@@ -14,6 +14,7 @@
 // the test runner. The cases assert on what a restore writes instead.
 
 import assert from "node:assert/strict";
+import * as crypto from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
@@ -149,6 +150,41 @@ describe("a restore that fails part-way", () => {
       },
     );
     assert.equal(await read("rosstalk-settings.json"), PRIOR);
+  });
+});
+
+describe("a restore's images", () => {
+  // A real one-pixel PNG, so the content check passes, under its content name.
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const NAME = `${crypto.createHash("sha256").update(PNG).digest("hex").slice(0, 16)}.png`;
+  const images = (dir: string) => fsp.readdir(at(dir)).catch(() => [] as string[]);
+
+  afterEach(async () => {
+    await fsp.rm(at("branding-images"), { recursive: true, force: true });
+  });
+
+  it("are staged with the files: a later failure leaves no image and no scratch", async () => {
+    await fsp.writeFile(at("rosstalk-settings.json"), "{}", "utf8");
+    const bundle = { ...snapshotOf({ "rosstalk-settings.json": { simulate: true } }), images: { [`branding-images/${NAME}`]: PNG.toString("base64") } };
+    await failRenames(
+      (to) => path.basename(to) === NAME,
+      async () => {
+        await assert.rejects(() => configSnapshot.apply(bundle), /rolled back/);
+      },
+    );
+    assert.equal(await read("rosstalk-settings.json"), "{}");
+    assert.deepEqual(await images("branding-images"), [], "an image or its scratch was left behind");
+  });
+
+  it("refuses one whose extension is a prototype member, writing nothing", async () => {
+    // The guard restoreImage's MIME_BY_EXT lookup used to carry, now held by the
+    // restore check alone (storedImageProblem).
+    const bundle = { ...snapshotOf({}), images: { "branding-images/0123456789abcdef.constructor": PNG.toString("base64") } };
+    await assert.rejects(() => configSnapshot.apply(bundle), /not the name of a stored image/);
+    assert.deepEqual(await images("branding-images"), []);
   });
 });
 

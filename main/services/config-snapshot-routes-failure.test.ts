@@ -1,0 +1,88 @@
+// What the config routes answer when a backup is refused or a restore rolls back,
+// driven through the real request handler: api.md promises a 503 naming the file
+// for each, and the text reaches the operator through replyMessage.
+
+import assert from "node:assert/strict";
+import fsp from "node:fs/promises";
+import * as path from "node:path";
+import { after, afterEach, before, describe, it } from "node:test";
+
+import { failRenames } from "./fixtures/tear-writes.js";
+import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+const TMP = tempDataDir("config-snapshot-routes-failure-", { home: true });
+
+const { RemoteServer } = await import("./remote-server.js");
+const { livePoller } = await import("./live-poller.js");
+const { stageController } = await import("./stage-controller.js");
+const { pcoHttp } = await import("./pco-http.js");
+// As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
+pcoHttp.configure(null, null);
+
+let server: SocketServer;
+const realWarn = console.warn;
+const realError = console.error;
+
+before(async () => {
+  console.warn = () => {};
+  console.error = () => {};
+  server = await serveOnSocket(new RemoteServer().handle);
+});
+
+after(async () => {
+  await server.close();
+  console.warn = realWarn;
+  console.error = realError;
+});
+
+afterEach(async () => {
+  livePoller.stop();
+  const c = stageController as unknown as Record<string, ReturnType<typeof setInterval> | null>;
+  for (const k of ["autoRefreshTimer", "updateCheckTimer"]) {
+    if (c[k]) clearInterval(c[k]!);
+    c[k] = null;
+  }
+  for (const f of ["notes.json", "rosstalk-settings.json", "saved-colors.json"]) await fsp.rm(path.join(TMP, f), { force: true });
+});
+
+const errorOf = (body: string) => (JSON.parse(body) as { error?: string }).error ?? "";
+
+describe("a refused backup", () => {
+  for (const [label, method, pathname, body] of [
+    ["GET /api/config/export", "GET", "/api/config/export", undefined],
+    ["POST /api/config/snapshots", "POST", "/api/config/snapshots", JSON.stringify({ name: "Before" })],
+  ] as const) {
+    it(`${label} answers 503 naming a config file that does not parse`, async () => {
+      await fsp.writeFile(path.join(TMP, "notes.json"), '{"x": PLAINTEXT', "utf8");
+      const r = await server.send(method, pathname, {
+        headers: { "Content-Type": "application/json" },
+        ...(body === undefined ? {} : { body }),
+      });
+      assert.equal(r.status, 503, r.body);
+      assert.match(errorOf(r.body), /notes\.json does not parse/);
+      assert.doesNotMatch(r.body, /PLAINTEXT/);
+    });
+  }
+});
+
+describe("a restore that rolls back", () => {
+  it("POST /api/config/import answers 503 saying what was put back, and the file is as it was", async () => {
+    const prior = '{ "simulate":false }\n';
+    await fsp.writeFile(path.join(TMP, "rosstalk-settings.json"), prior, "utf8");
+    const bundle = { kind: "stage-utility-config", version: 1, files: { "rosstalk-settings.json": { simulate: true }, "saved-colors.json": ["#ff0000"] } };
+    let r!: { status: number; body: string };
+    await failRenames(
+      (to) => path.basename(to) === "saved-colors.json",
+      async () => {
+        r = await server.send("POST", "/api/config/import", {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bundle }),
+        });
+      },
+    );
+    assert.equal(r.status, 503, r.body);
+    assert.match(errorOf(r.body), /rolled back: saved-colors\.json could not be put in place \(EIO\); every file it had replaced was put back/);
+    assert.equal(await fsp.readFile(path.join(TMP, "rosstalk-settings.json"), "utf8"), prior);
+  });
+});
