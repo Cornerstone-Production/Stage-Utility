@@ -1122,9 +1122,9 @@ export async function rebuildServiceBaptisms(serviceKey: string): Promise<Baptis
 
   const serviceDate = await serviceDateOf(serviceKey);
   if (!serviceDate) {
-    // Same distinction rebuildServiceRecords draws: this key names no
-    // recording at all, which is the caller's mistake, not a recording with
-    // nothing behind it — so this stays a 500 rather than the 409 below.
+    // This key names no recording at all, not a recording with nothing
+    // behind it, so it is not the 409 below. A merge into such a key is a 404
+    // (MergeRefusedError); a rebuild of one stays a RebuildFailedError (500).
     const reason = `no record for "${serviceKey}" names a service date, so its raw rows cannot be located`;
     console.warn(`[baptism] rebuild of ${scrub(serviceKey)} failed: ${scrub(reason)}`);
     throw new RebuildFailedError(reason);
@@ -1210,6 +1210,18 @@ function mergeRunsInTimeOrder<T extends { itemId: string; startedAt: string; seq
   return runs;
 }
 
+/** A merge that was not started: the same recording twice (400), or a target
+ *  that names no recording (404). Nothing was changed. */
+export class MergeRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly status: 400 | 404,
+  ) {
+    super(message);
+    this.name = "MergeRefusedError";
+  }
+}
+
 /** What a merge actually did, per store. Reported rather than assumed: this
  *  rewrites the source of truth, and "it worked" is not evidence. */
 export interface MergeOutcome {
@@ -1260,13 +1272,15 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
  */
 export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
   const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false };
-  if (!sourceKey || !targetKey || sourceKey === targetKey) return outcome;
+  if (!sourceKey || !targetKey || sourceKey === targetKey) {
+    throw new MergeRefusedError("Choose two different recordings to merge.", 400);
+  }
   await assertEditable("merged", sourceKey, targetKey);
 
   // Read this before anything moves so a source-only store can re-key onto the target.
   const targetIdentity = await identityOf(targetKey);
   if (!targetIdentity) {
-    throw new Error(`Nothing to merge into: no record found for "${targetKey}".`);
+    throw new MergeRefusedError(`Nothing to merge into: no record found for "${scrub(targetKey)}".`, 404);
   }
 
   // Release both keys before the first write (see forgetAll).
