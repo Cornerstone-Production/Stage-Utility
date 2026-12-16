@@ -244,16 +244,16 @@ describe("cueSlugs", () => {
   const slugs = cueSlugs(pairs, singles);
 
   test("a base used on one page keeps its plain name", () => {
-    assert.equal(slugs.pairs.get("1:lobby_tvs"), "lobby_tvs");
-    assert.equal(slugs.pairs.get("2:rig"), "rig");
+    assert.equal(slugs.pairs.get(pairs.find((p) => p.page === 1 && p.base === "Lobby: TVs")!), "lobby_tvs");
+    assert.equal(slugs.pairs.get(pairs.find((p) => p.page === 2 && p.base === "Rig")!), "rig");
   });
 
   test("a base used on TWO pages is prefixed with the page, on both", () => {
     // Found on the real Companion this was built against: "Conf TVs ON" exists
     // on two auditoriums' pages driving different televisions. Without this the
     // second import is refused as a duplicate and one room quietly has no cue.
-    assert.equal(slugs.pairs.get("1:projectors"), "room_a_screens_projectors");
-    assert.equal(slugs.pairs.get("2:projectors"), "room_a_lighting_projectors");
+    assert.equal(slugs.pairs.get(pairs.find((p) => p.page === 1 && p.base === "Projectors")!), "room_a_screens_projectors");
+    assert.equal(slugs.pairs.get(pairs.find((p) => p.page === 2 && p.base === "Projectors")!), "room_a_lighting_projectors");
   });
 
   test("no two offers end up with the same cue name", () => {
@@ -262,6 +262,36 @@ describe("cueSlugs", () => {
       ...[...slugs.buttons.values()].filter(Boolean),
     ];
     assert.equal(new Set(names).size, names.length);
+  });
+
+  test("page-qualified collisions get unique cue names in a deterministic order", () => {
+    const together = [
+      ...[at(1, 0, 1)!, at(1, 0, 2)!].map((b) => ({ ...b, pageName: "Stage!" })),
+      ...[at(1, 0, 1)!, at(1, 0, 2)!].map((b) => ({ ...b, page: 2, pageName: "Stage" })),
+      { ...at(1, 2, 3)!, label: "Stage Projectors ON" },
+      { ...at(1, 2, 1)!, label: "2 Stage Projectors OFF" },
+    ];
+    const names = () => [...importedCues(together).values()].map((c) => c.slug);
+    const expected = [
+      "3_stage_projectors_on", "3_stage_projectors_off",
+      "4_stage_projectors_on", "4_stage_projectors_off",
+      "stage_projectors_on", "2_stage_projectors_off",
+    ];
+    assert.deepEqual(names(), expected);
+    assert.deepEqual(names(), expected);
+  });
+
+  test("same-page pairs with distinct labels that slug alike both get names", () => {
+    const on = at(1, 0, 1)!;
+    const off = at(1, 0, 2)!;
+    const together = [
+      { ...on, pageName: "Stage", label: "Rig-A ON" },
+      { ...off, pageName: "Stage", label: "Rig-A OFF" },
+      { ...on, pageName: "Stage", label: "Rig A ON", row: 1 },
+      { ...off, pageName: "Stage", label: "Rig A OFF", row: 1 },
+    ];
+    assert.deepEqual([...importedCues(together).values()].map((c) => c.slug).sort(),
+      ["2_stage_rig_a_off", "2_stage_rig_a_on", "stage_rig_a_off", "stage_rig_a_on"]);
   });
 
   test("a single button and a PAIR half that would share a name are both qualified", () => {
@@ -288,7 +318,7 @@ describe("cueSlugs", () => {
     const s = cueSlugs(p, singleButtons(together, p));
 
     assert.equal(s.buttons.get("1:2:1"), "room_a_screens_house_lights_on");
-    assert.equal(s.pairs.get("2:house_lights"), "room_a_lighting_house_lights");
+    assert.equal(s.pairs.get(p[0]!), "room_a_lighting_house_lights");
   });
 
   test("a pair is NOT qualified by a single button whose name collides with neither half", () => {
@@ -302,7 +332,7 @@ describe("cueSlugs", () => {
     ];
     const p = findPairs(together);
     const s = cueSlugs(p, singleButtons(together, p));
-    assert.equal(s.pairs.get("1:projectors"), "projectors");
+    assert.equal(s.pairs.get(p[0]!), "projectors");
     assert.equal(s.buttons.get("1:2:3"), "projectors");
   });
 });
@@ -400,6 +430,11 @@ describe("customVariableNames", () => {
 });
 
 describe("parseVariableRef", () => {
+  test("rejects names made entirely of dots", () => {
+    const refs = [".", "custom:..", "Device:...", "internal:."];
+    assert.deepEqual(refs.map(parseVariableRef), [null, null, null, null]);
+  });
+
   test("a bare name stays a CUSTOM variable", () => {
     // Every binding written before module variables could be named is a bare
     // name, and each has to go on meaning exactly what it meant.

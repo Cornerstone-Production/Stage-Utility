@@ -1,11 +1,9 @@
 // archive-bundle.ts — the data archive: export, inspect, import.
 //
-// Separate from the config snapshot on purpose. History is excluded from that
-// bundle because restoring it onto another install would fabricate services the
-// machine never ran — true when cloning onto someone else's box, not true when
-// rebuilding your own, which is what this exists for. Two bundles, two file names,
-// two importers, so neither can be mistaken for the other; handing one to the
-// other is refused by name.
+// Separate from the config snapshot on purpose: that bundle excludes history
+// (restoring it onto another box would fabricate services), while this one exists
+// to rebuild your own. Two bundles, two file names, two importers; handing one to
+// the other is refused by name.
 //
 // Import merges and never overwrites: a serviceKey already here is skipped and
 // reported. See `importArchive` for the ordering that keeps a corrupt file from
@@ -102,15 +100,9 @@ export interface ImportResult {
   merged: string[];
   replaced: string[];
   baptismSessionsAdded: number;
-  /**
-   * Raw archive files this import could not write, with the reason.
-   *
-   * A per-file failure must not abort an import whose summary records are
-   * already applied — but it must not be invisible either. On a full card every
-   * write throws and the operator would otherwise be told the import succeeded,
-   * with the raw sample layer silently absent and the bundle possibly deleted by
-   * the time anyone notices. Empty on a clean import.
-   */
+  /** Raw archive files this import could not write, with the reason: a failure
+   *  here must not abort an import whose summary records are applied, nor be
+   *  invisible. Empty on a clean import. */
   rawFilesFailed: { file: string; reason: string }[];
   /**
    * Records and baptism sessions written as they came although their fields
@@ -120,13 +112,9 @@ export interface ImportResult {
   recordsFlagged: Flagged[];
   /** Attendance samples a merge left out because they were not readings. */
   samplesLeftOut: { serviceKey: string; count: number }[];
-  /**
-   * Item time corrections a MERGE could not keep, per service.
-   *
-   * A merged run that loses the clash with this box's own takes its correction
-   * with it — correct, since the run it described is not the one that survived,
-   * but invisible without this. Empty on a clean import and on every replace.
-   */
+  /** Item time corrections a MERGE could not keep, per service: a merged run that
+   *  loses the clash takes its correction with it. Empty on a clean import and on
+   *  every replace. */
   itemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
   /**
    * Imported services whose records a boot-time close had left half-closed,
@@ -161,9 +149,8 @@ async function readDirInto(root: string, prefix: string, into: Map<string, Uint8
   try {
     entries = await fs.readdir(root, { withFileTypes: true });
   } catch (err) {
-    // No archive dir yet — a box that has not recorded since this shipped. One
-    // that is there and cannot be listed fails the export rather than leaving
-    // every raw file out of it.
+    // No archive dir yet is fine; one that cannot be listed fails the export
+    // rather than leaving every raw file out of it.
     if (isNotFound(err)) return;
     throw unreadableArchiveFile(root, "", err);
   }
@@ -196,18 +183,15 @@ export async function exportArchive(): Promise<{ zip: Uint8Array; findings: stri
   const files = new Map<string, Uint8Array>();
   await readDirInto(archiveRoot(), "archive/", files);
 
-  // Built from the stores rather than read off disk, so the bundle format stays
-  // the same shape regardless of how the stores lay themselves out. (They are one
-  // file per service now; they used to be one document for all of them.)
+  // Built from the stores, not read off disk, so the bundle format does not
+  // depend on how the stores lay themselves out.
   const encode = (v: unknown) => strToU8(JSON.stringify(v, null, 2));
   files.set("stores/spl-history.json", encode({ services: byKey(await splHistoryStore.listStrict()) }));
   files.set("stores/attendance-history.json", encode({ services: byKey(await attendanceStore.listStrict()) }));
-  // RAW records, deliberately — including `itemTimeEdits` rather than the times
-  // they resolve to. This bundle round-trips back into the store, so baking an
-  // operator's item time correction into the items would make it permanent and
-  // take Reset (and a rebuild from events.csv) with it. The History workbook
-  // does the opposite and exports the effective times, because that one is a
-  // report, not a backup.
+  // RAW records, with `itemTimeEdits` rather than the times they resolve to: this
+  // bundle round-trips into the store, and baking a correction into the items
+  // would make it permanent. The History workbook exports effective times; it is
+  // a report, not a backup.
   files.set("stores/service-timeline.json", encode({ services: byKey(await serviceTimelineStore.listStrict()) }));
   try {
     files.set("stores/baptism.json", new Uint8Array(await fs.readFile(path.join(getUserDataPath(), "baptism.json"))));
@@ -309,10 +293,9 @@ interface Bundle {
 
 /**
  * Unpack and check everything, so a caller reads only what passed. Throws a
- * readable reason, on an [archive] line, rather than half-reading, for what
- * would corrupt a store: the import writes nothing before this returns, so that
- * refuses the whole archive. inspect runs the same, so an archive it accepts is
- * one import takes.
+ * readable reason, on an [archive] line, for what would corrupt a store: nothing
+ * is written before this returns. inspect runs the same, so an archive it
+ * accepts is one import takes.
  */
 function open(zip: Uint8Array): Bundle {
   let files: Map<string, Uint8Array>;
@@ -320,9 +303,7 @@ function open(zip: Uint8Array): Bundle {
     files = unzipBounded(zip);
   } catch (err) {
     if (err instanceof ArchiveRefusedError) throw err;
-    // The realistic mistake is the config snapshot, which is a .json rather than a
-    // zip and so never gets as far as the kind check below. Name it here instead of
-    // leaving the operator with "not a readable zip" and nowhere to go.
+    // The realistic mistake is a config snapshot (plain JSON): name it here.
     throw refuseArchive(
       looksLikeConfigSnapshot(zip)
         ? "That is a config snapshot, not a Stage Utility data archive. Restore it under Config snapshots."
@@ -432,10 +413,8 @@ export async function inspectArchive(zip: Uint8Array): Promise<ImportPlan> {
   const local = await localServices();
   const services = manifest.services;
 
-  // A service already here is not automatically uninteresting: the archive's copy
-  // may hold a longer recording of the same service (a box that stayed up through
-  // the whole thing, against one that restarted). Comparing content is what turns
-  // "41 already here" into the one number worth acting on.
+  // Compare content: the archive's copy may hold a longer recording of a service
+  // already here, which is the one number worth acting on.
   const mine = await localRecordsByKey();
   const theirs = archiveRecordsByKey(bundle);
   const differs = (key: string) => canonicalJson(mine.get(key) ?? {}) !== canonicalJson(theirs.get(key) ?? {});
@@ -455,10 +434,9 @@ export async function inspectArchive(zip: Uint8Array): Promise<ImportPlan> {
 /**
  * Merge an archive into this install.
  *
- * Read and validate everything first, then write. A corrupt member found halfway
- * through must not leave half a year imported, which is the failure this ordering
- * exists to prevent — so every parse and check happens in `open`, above the first
- * upsert.
+ * Read and validate everything first, then write: every parse and check happens
+ * in `open`, above the first upsert, so a corrupt member cannot leave half a year
+ * imported.
  */
 export async function importArchive(
   zip: Uint8Array,
@@ -468,13 +446,12 @@ export async function importArchive(
   const { files, manifest, spl, attendance, timeline } = bundle;
   const local = await localServices();
 
-  // `mode` is the choice for the whole import, one header rather than a list of
-  // keys, which would outgrow the header limit on a big archive.
+  // `mode` is the choice for the whole import. The UI sends only the mode: a list
+  // of every key would pass the HTTP header limit.
   //
-  // Mode applies only to services whose content actually DIFFERS. A service already
-  // here and identical has nothing to merge or replace, so it stays skipped — which
-  // is also what keeps the result matching the readout the operator agreed to
-  // ("50 differ" must not come back as "merged 56").
+  // Mode applies only to services whose content DIFFERS, so the result matches
+  // the readout the operator agreed to ("50 differ" must not come back as
+  // "merged 56").
   const mode = opts.mode ?? "skip";
   const mineByKey = await localRecordsByKey();
   const theirsByKey = archiveRecordsByKey(bundle);
@@ -500,8 +477,8 @@ export async function importArchive(
 
   const localBaptismIds = new Set((await baptismStore.listSessions()).map((s) => s.id));
   const freshSessions = bundle.sessions.filter((s) => !localBaptismIds.has(s.id));
-  // The sessions are added last, so a refusal there would come after every
-  // record and raw file above was already written.
+  // Sessions are added last: a refusal there would come after everything else
+  // was written.
   const baptismRefused = freshSessions.length > 0 ? baptismStore.refusingSaves() : null;
   if (baptismRefused) throw baptismRefused;
 
@@ -552,8 +529,8 @@ export async function importArchive(
       const { record, frames, implausible, skippedSamples, convertedToRaw: toRaw } = mergeAttendanceRecord(a as never, b as never);
       const key = (a as { serviceKey: string }).serviceKey;
       if (toRaw) convertedToRaw.add(key);
-      // Either way the two series were joined as they stood, unshifted: the
-      // curve may step where they meet. "implausible": a baseline is wrong.
+      // Either way the series were joined unshifted, so the curve may step where
+      // they meet. "implausible": a baseline is wrong.
       if (frames === "implausible") {
         console.warn(
           `[archive] import into ${scrub(key)}: merged the attendance without aligning it, because ` +
@@ -574,11 +551,8 @@ export async function importArchive(
       return record as never;
     },
   );
-  // A timeline merge can fail to keep a correction: the run it names loses the
-  // clash with this box's own, and "fill, never overwrite" takes the correction
-  // with it. Reported per service rather than swallowed — it is the operator's
-  // work, and an import that quietly discards it looks identical to one that did
-  // not have any.
+  // A correction whose run loses the merge clash is reported per service, not
+  // swallowed: it is the operator's work.
   const itemTimeEditsDropped: { serviceKey: string; runs: string[] }[] = [];
   await write(
     timeline,
@@ -604,32 +578,22 @@ export async function importArchive(
   const rawFilesFailed: { file: string; reason: string }[] = [];
   for (const s of touched) {
     if (!s.dir) continue;
-    // `s.dir` is the uploaded manifest's claim about where its files go — it is
-    // attacker-controlled and never used as a path. The export side always writes
-    // serviceDirName(serviceKey, serviceDate), so recomputing it here is identical
-    // for any real bundle and immune to a crafted one; `..` in the manifest can no
-    // longer walk out of the archive root and drop a file anywhere the service user
-    // can write. It stays a plain string match against the zip's entry names.
+    // s.dir is the manifest's claim: used only to match entry names; the
+    // destination is recomputed by serviceDirName, so a crafted manifest cannot
+    // walk out of the archive root.
     const prefix = `archive/${s.dir}/`;
     const dirName = serviceDirName(s.serviceKey, s.serviceDate);
     for (const [name, bytes] of files) {
       if (!name.startsWith(prefix)) continue;
-      // basename() alone is not a safe filename. An entry ending in `/..` yields
-      // "..", whose join is the archive ROOT — which isInside accepts, and writing
-      // to it throws EISDIR partway through an import that has already upserted
-      // records, breaking this function's own "validate everything, then write"
-      // contract. An entry ending in `/.` yields ".", which writes a FILE where the
-      // service's directory belongs, so every later recording for that key fails
-      // at mkdir with ENOTDIR. A NUL byte throws outright. None of these need to
-      // traverse anywhere to do damage.
+      // Reject '', '.', '..' and NUL leaves: '..' joins to the archive root (EISDIR
+      // after records were written), '.' writes a file where the service dir belongs.
       const leaf = path.basename(name);
       if (leaf === "" || leaf === "." || leaf === ".." || leaf.includes("\0")) {
         console.warn(`[archive] skipped a bundle entry with an unusable name: ${scrub(JSON.stringify(name))}`);
         continue;
       }
       const dest = path.join(archiveRoot(), dirName, leaf);
-      // Belt and braces: whatever the pieces above did, the result is under root —
-      // and strictly under it, never the root itself.
+      // Strictly under the root, never the root itself.
       if (!isInside(archiveRoot(), dest) || path.resolve(dest) === path.resolve(archiveRoot())) continue;
       try {
         await fs.mkdir(path.dirname(dest), { recursive: true });
@@ -640,42 +604,29 @@ export async function importArchive(
             existing = await fs.readFile(dest, "utf8");
           } catch (err) {
             // Nothing here yet: take theirs whole. A file that is there and
-            // cannot be read is not nothing, and taking theirs whole replaced
-            // the rows this box recorded. It fails this member instead.
+            // cannot be read fails this member rather than being replaced.
             if (!isNotFound(err)) throw err;
           }
           // A null merge means the column sets disagree, so the rows cannot be
           // interleaved. Keep what is here rather than produce a ragged file.
           if (existing) out = mergeCsv(existing, out, parseRows, encodeRow) ?? existing;
         }
-        // Aside and renamed into place: a merge rewrites a CSV this box recorded,
-        // and a write torn halfway (a full card) would otherwise leave the
-        // operator's own rows truncated. The appender reopens by path on every
-        // append, so a rename cannot strand a live recording's next row.
+        // atomicWrite: a torn merge would truncate this box's own rows. The
+        // appender reopens by path, so a rename cannot strand a live recording.
         await atomicWrite(dest, name.endsWith(".csv") ? out : bytes);
       } catch (err) {
-        // One unwritable member must not abort an import whose records are already
-        // applied — but swallowing it reported success for work that did not
-        // happen. On a full card every write here throws, and the operator was
-        // told the import succeeded while the raw sample layer was absent. Record
-        // it and let the caller decide what to say.
+        // Raw-file failures are returned, not thrown: records already landed.
         const reason = replyText(errorMessage(err));
-        // `dest` carries a name out of the uploaded bundle, so it is scrubbed, and kept out of
-        // the format string: a `%s` in it would consume the reason and leave the operator
-        // with "could not write" and no reason.
+        // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
+        // format string (a `%s` would consume the reason).
         console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
         rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason });
       }
     }
   }
 
-  // Baptism sessions dedupe on id, not serviceKey: the id is a UUID and one service
-  // can hold several sessions.
-  //
-  // One call, not one per session. addSession re-applies its live cap on every
-  // call, so looping here silently deleted the operator's OWN oldest sessions —
-  // importing 45 into a box holding 80 destroyed 25 of them, while the result
-  // reported only what had been added.
+  // Sessions dedupe on id, not serviceKey (one service can hold several). Call
+  // addSessions once: addSession re-applies the cap per call.
   const baptismSessionsAdded = await baptismStore.addSessions(freshSessions);
 
   // The boot repair ran before these records were here. Its failure is
