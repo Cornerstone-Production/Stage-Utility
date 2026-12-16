@@ -869,8 +869,8 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
     };
   }, [active, probeUrl, feedRef]);
 
-  // A probe's session handed over but never taken — the widget went off
-  // screen or away in between — is closed rather than left open on the relay.
+  // A probe's session handed over but never taken is closed on unmount; one
+  // left behind while mounted is closed by the effect after the attempt effect.
   useEffect(
     () => () => {
       void adoptedRef.current?.session.stop();
@@ -1035,6 +1035,20 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
       samplerRef.current = null;
     };
   }, [active, video, retryToken, attemptChoice, epoch, feedRef, onLogRef, onListenFailedRef]);
+
+  // After the attempt effect, which takes any handed-over session when it runs:
+  // one still here was not taken (the widget left the screen, lost its element,
+  // or stopped calling for an attempt as it was handed over), so it is closed
+  // rather than left receiving video from the relay. Back on screen, WebRTC
+  // opens a session of its own.
+  useEffect(() => {
+    const orphan = adoptedRef.current;
+    if (!orphan) return;
+    adoptedRef.current = null;
+    void orphan.session.stop();
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAdoptedUrl(null);
+  }, [active, video, attemptChoice, adoptedUrl]);
 
   const listen: ListenOutcome = verdict.kind === "attempt" || verdict.kind === "cant-play" ? verdict.listen : "off";
 

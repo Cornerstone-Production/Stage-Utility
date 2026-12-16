@@ -1847,6 +1847,73 @@ test("an adopted session that then shows no frame goes back to HLS without loggi
   }
 });
 
+test("a probe's session handed over as the widget leaves the screen is closed, not left receiving; back on screen, WebRTC reopens", async () => {
+  const g = stubGlobals(refuseFirstThen("succeed"));
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const undoHls = allowNativeHls();
+  const video = new FakeVideo();
+  const screen = { active: true };
+  const whepPosts = () => g.calls.filter((c) => c.method === "POST" && c.url.endsWith("/whep")).length;
+  const deletes = () => g.calls.filter((c) => c.method === "DELETE").length;
+  const phases: string[] = [];
+  try {
+    const { rerender } = renderHook(() => {
+      const r = useVideoSession({
+        active: screen.active,
+        feed: RELAY_LIVE,
+        feedDeleted: false,
+        video: video as unknown as HTMLVideoElement,
+        allowHls: true,
+        relayRunning: true,
+      });
+      if (screen.active) phases.push(r.phase);
+      return r;
+    });
+    await act(async () => {
+      await flush();
+    });
+    act(() => video.fireFrame());
+    FakePeerConnection.trackStream = { id: "probe-stream" };
+    await act(async () => {
+      mock.timers.tick(WEBRTC_RETRY_AFTER_MS);
+      await flush();
+    });
+    assert.equal(whepPosts(), 2, "expected the probe's own POST");
+    const probe = FakePeerConnection.instances.at(-1)!;
+    probe.framesReceived = 4;
+
+    // The probe hands its session over in the same render that takes the
+    // widget off screen (the off-screen teardown landing beside the handover):
+    // no attempt runs to take it.
+    await act(async () => {
+      screen.active = false;
+      mock.timers.tick(PROBE_POLL_MS);
+      await flush();
+      await flush();
+    });
+    assert.equal(probe.closed, true, "an off-screen widget kept the probe's peer connection receiving video");
+    assert.equal(deletes(), 1, "expected the untaken probe session DELETEd on the relay");
+
+    screen.active = true;
+    const back = phases.length;
+    await act(async () => {
+      rerender();
+      await flush();
+    });
+    assert.equal(whepPosts(), 3, "back on screen, WebRTC opens a session of its own");
+    assert.deepEqual(
+      phases.slice(back).filter((p) => p !== "connecting"),
+      [],
+      `back on screen must read Connecting until its own frame, not the picture it had before it left: ${phases.slice(back).join(",")}`,
+    );
+  } finally {
+    cleanup();
+    undoHls();
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
 test("a probe that never sees a frame closes its session within PROBE_TIMEOUT_MS, and HLS plays on", async () => {
   const g = stubGlobals(refuseFirstThen("succeed"));
   mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
