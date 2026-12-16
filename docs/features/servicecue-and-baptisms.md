@@ -31,7 +31,10 @@ keeps polling from the launcher to the rundown and back, and keeps its text size
 
 An empty launcher says why and links to the fix: **Connect Planning Center** goes to
 Integrations, and with no service types enabled the message goes to the layouts page with
-Landing page open.
+Landing page open. A launcher that could not read its service types or layouts says so, and
+tries again every minute until the read succeeds (in the building; the public page reads
+again when the Worker says a document changed), so a tablet opened while Planning Center was
+still waking needs no reload.
 
 The tablet's `/servicecue` and the public page draw a brand image centred above the list:
 the Branding page's **Empty slot image**, recolored to the theme, else the **Logo** as it is
@@ -110,8 +113,8 @@ shut once one is; a notice when some category is in no role (see
 link to where it is set up. `/servicecue/presets#landing` opens the Landing page row,
 and keeps opening it on reload.
 
-A saved layout or role reaches every open ServiceCue screen and rundown page at once,
-without a reload: the server announces the save on the shared event stream
+A saved layout or role reaches every open ServiceCue screen, rundown page and launcher at
+once, without a reload: the server announces the save on the shared event stream
 (`servicecue:lists`, no contents on it) and each page reads both lists again. A read that
 failed is retried every minute until it succeeds (in the building; the public page reads when
 the Worker says a document changed), and a failure is a line on
