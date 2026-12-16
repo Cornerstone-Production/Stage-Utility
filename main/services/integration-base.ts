@@ -24,8 +24,16 @@ export const OUTPUT_RECONNECT_CEILING_MS = 30_000;
 /** The one key this integration's outage log keeps its run under. */
 const OUTAGE_KEY = "connection";
 
-export abstract class ConnectionLifecycle {
+/**
+ * @typeParam S what this integration connects to (host, port, credentials), for
+ *   the integrations whose whole configuration is one value. The others keep
+ *   their own fields and override `configured`.
+ */
+export abstract class ConnectionLifecycle<S = never> {
   protected running = false;
+
+  /** Where to connect, or null when the operator has not said. Set by retarget(). */
+  protected target: S | null = null;
 
   /** Restart stops and starts in one tick. Capture run before an await and check current(run) afterward to discard an old answer. */
   private runId = 0;
@@ -62,7 +70,14 @@ export abstract class ConnectionLifecycle {
   protected abstract connect(): Promise<void>;
 
   /** True when configured enough to attempt a connection at all. */
-  protected abstract get configured(): boolean;
+  protected get configured(): boolean {
+    return this.target !== null;
+  }
+
+  /** The line start() logs, after `[tag]`, or null for none. */
+  protected get startNote(): string | null {
+    return null;
+  }
 
   /** Extra teardown on stop() — poll timers, stream closers. */
   protected teardown(): void {}
@@ -102,6 +117,8 @@ export abstract class ConnectionLifecycle {
 
   start(): void {
     if (this.running || !this.configured) return;
+    const note = this.startNote;
+    if (note) console.log(`[${this.log}] ${note}`);
     this.running = true;
     this.reconnectAttempt = 0;
     // A start is a fresh look: nothing learned about the old target or the old
@@ -135,6 +152,25 @@ export abstract class ConnectionLifecycle {
     if (this.configured) this.start();
   }
 
+  /** Point at `target` (null: nowhere) and start over. */
+  protected retarget(target: S | null): void {
+    this.target = target;
+    this.reconfigure();
+  }
+
+  /** After a settings change: forget what was learned about the old target, let the next report through, and restart. */
+  protected reconfigure(): void {
+    this.forgetTarget();
+    this.resetReport();
+    this.restart();
+  }
+
+  /** Clear what is cached about the old target (a host's playlists, an account's token). Runs on every reconfigure. */
+  protected forgetTarget(): void {}
+
+  /** Publish the offline state, for an integration that has one. */
+  protected goOffline(): void {}
+
   /** The current run, to capture before an await. See `runId`. */
   protected get run(): number {
     return this.runId;
@@ -162,6 +198,25 @@ export abstract class ConnectionLifecycle {
     this.reportedMessage = null;
   }
 
+  /** A good answer: forgive the back-off and report connected. Called on every one; report() drops a repeat. */
+  protected reachable(message: string): void {
+    this.resetBackoff();
+    this.report("connected", message);
+  }
+
+  /**
+   * A failed attempt of `run`: said once per outage, reported, offline, and
+   * retried with back-off (or after `retryInMs`). Nothing when `run` has been
+   * replaced, since the failure belongs to a target the operator moved away from.
+   */
+  protected failAttempt(run: number, line: string, message: string, retryInMs?: number): void {
+    if (!this.current(run)) return;
+    this.noteOutage(line);
+    this.report("error", message);
+    this.goOffline();
+    if (retryInMs === undefined) this.scheduleReconnect(run);
+    else this.scheduleIn(retryInMs, run);
+  }
 
   /** The connection is answering: forgive the back-off, and let the outage log
    *  see the recovery. Call it on a success, as every integration already did. */
@@ -255,12 +310,12 @@ export abstract class ConnectionLifecycle {
    * dormant ceiling otherwise). The raw delay is deliberately unbounded — the
    * clamp is what keeps it finite, and service-window.test.ts pins that.
    */
-  protected scheduleReconnect(): void {
-    if (!this.running) return;
+  protected scheduleReconnect(run: number = this.runId): void {
+    if (!this.current(run)) return;
     // A retry means the connection did not hold, whether or not a failure was
     // said first (a socket the far end closes cleanly says none).
     this.clearSettle();
-    this.scheduleIn(this.nextReconnectDelayMs());
+    this.scheduleIn(this.nextReconnectDelayMs(), run);
   }
 
   /**
@@ -287,9 +342,12 @@ export abstract class ConnectionLifecycle {
    * Queue the next connect() at an explicit delay. Polling integrations (REAPER)
    * drive their steady cadence through this so the poll and the back-off share
    * ONE timer — two timers would double the poll rate after a reconnect.
+   *
+   * `run` is the run asking, captured before its await: a replaced run cannot
+   * arm the timer of the run that replaced it. Omitted, it is the current run.
    */
-  protected scheduleIn(delayMs: number): void {
-    if (!this.running) return;
+  protected scheduleIn(delayMs: number, run: number = this.runId): void {
+    if (!this.current(run)) return;
     this.clearReconnect();
     this.reconnectTimer = armTimeout(() => void this.connect(), delayMs);
     if (this.unrefReconnect) this.reconnectTimer.unref();
@@ -301,7 +359,7 @@ export abstract class ConnectionLifecycle {
 }
 
 /** An integration that publishes a status snapshot on its channel. */
-export abstract class StatusIntegration<T extends { connected: boolean; rev?: number }> extends ConnectionLifecycle {
+export abstract class StatusIntegration<T extends { connected: boolean; rev?: number }, S = never> extends ConnectionLifecycle<S> {
   protected last: T;
 
   protected constructor(log: string, channel: string, protected readonly offline: T) {
@@ -354,7 +412,7 @@ export abstract class StatusIntegration<T extends { connected: boolean; rev?: nu
 
   /** Drop to OFFLINE, but only if we were connected — avoids re-broadcasting
    *  the same offline snapshot on every failed retry. */
-  protected goOffline(): void {
+  protected override goOffline(): void {
     if (this.last.connected) this.emit(this.offline);
   }
 

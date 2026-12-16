@@ -112,8 +112,7 @@ export function pvpFetch(origin: PvpOrigin, url: PvpUrl, init: RequestInit): Pro
   return fetch(pinToOrigin(origin, url, "pvp"), init);
 }
 
-class PvpService extends StatusIntegration<PvpStatusDTO> {
-  private target: PvpTarget | null = null;
+class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
   private imageDurationSec: number = DEFAULT_IMAGE_DURATION_SEC;
   private lastBroadcastAtMs = 0;
   private mediaSince = new Map<string, MediaSinceEntry>();
@@ -128,10 +127,6 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
 
   constructor() {
     super("pvp", "pvp:status", PVP_OFFLINE);
-  }
-
-  protected get configured(): boolean {
-    return !!this.target;
   }
 
   configure(host: string, port: number, https: boolean, token: string | null, imageDurationSec: number): void {
