@@ -780,19 +780,9 @@ export interface OutOfBandSetup {
 }
 
 /**
- * Integrations that keep their setup somewhere OTHER than `state.config`, and
- * what "set up" means for each.
- *
- * These declare `configSchema: []`, so `state.config` is `{}` — and
- * `Object.values({}).some(…)`, the fallback every other integration uses, is
- * false forever. Without an entry here an integration is therefore NEVER
- * configured: its card reopens itself on every visit to the page and it never
- * leaves "Not set up". Live scores shipped exactly that way.
- *
- * Each answer is the operator's own list, which is also what the applier already
- * treats as "ready to start" — an OSC row with no targets and a scores row with
- * no teams are equally not set up, and saying so keeps the card open on the
- * panel that would let them finish. `empty-schema-configured.test.ts` fails if a
+ * Integrations that keep their setup outside `state.config` (their schema is
+ * empty, so the generic "any value present" fallback is false forever), and
+ * what "set up" means for each. `empty-schema-configured.test.ts` fails if a
  * schema-less integration is added without an entry.
  */
 const OUT_OF_BAND_CONFIGURED = new Map<IntegrationId, (setup: OutOfBandSetup) => boolean>([
@@ -865,17 +855,11 @@ export function configuredFor(
   inbound: boolean,
 ): boolean {
   if (inbound) return true; // the other end dials us — nothing to set up
-  // Cast at the READ, deliberately: the ids reaching here come off HTTP bodies
-  // and descriptors as plain strings, while the table is keyed by IntegrationId
-  // so a typo in the table itself is a compile error. An unknown id here is a
-  // miss, which is the same answer a string-keyed table would have given.
+  // Cast at the read: ids arrive as plain strings, the table is keyed by IntegrationId.
   const outOfBand = OUT_OF_BAND_CONFIGURED.get(state.id as IntegrationId);
   if (outOfBand) return outOfBand(setup);
-  // YouTube asks for one of two sets of fields depending on how it is set to
-  // check, so "any value present" would call it configured the moment the mode
-  // select alone was saved — and the page would stop listing the one thing
-  // still needed. The masked secrets read as present here, which is right:
-  // a mask means a secret is stored.
+  // Two field sets depending on mode, so "any value present" would pass on the mode select alone.
+  // A masked secret counts as present: the mask means one is stored.
   if (state.id === "youtube") {
     const c = state.config;
     return configComplete({
@@ -887,9 +871,7 @@ export function configuredFor(
       refreshToken: String(c.refreshToken ?? ""),
     });
   }
-  // Planning Center carries defaulted selects (the countdown target), so "any
-  // value present" called a box that never had credentials configured. It is
-  // the credentials, and the masked secret reads as present, as above.
+  // Defaulted selects (countdown target) would pass "any value present"; only the credentials count.
   if (state.id === "planning-center") {
     return String(state.config.appId ?? "") !== "" && String(state.config.secret ?? "") !== "";
   }
@@ -915,11 +897,7 @@ const SECRET_KEYS = new Map<IntegrationId, readonly string[]>([
   // live under secretsStore's own `video:<feedId>` slot (video-service.ts),
   // never under this integration's own id — there is no video-level secret.
   ["video", []],
-  // safeSpaceId is here for the reason safespace-client.ts states in capitals:
-  // "THE SPACE ID IS THE ENTIRE CREDENTIAL. There is no key, no token and no
-  // account check." It was ordinary config, so it sat in settings.json and rode
-  // verbatim into every config snapshot — a bundle the UI presents as safe to
-  // hand to somebody.
+  // safeSpaceId is the entire credential (see safespace-client.ts), so it must not ride into config snapshots.
   ["sensource", ["clientSecret", "apiToken", "safeSpaceId"]],
   ["ross-tsl", []],
 ]);
@@ -952,9 +930,7 @@ export function planSecretMigration(
   for (const [id, cfg] of Object.entries(configs)) {
     const keys = secretKeysFor(id).filter((k) => {
       const v = cfg[k];
-      // A mask is not a value: an older build wrote "••••" into settings.json
-      // for a slot whose real value was already in secrets.bin, and storing that
-      // would replace the credential with a row of bullets.
+      // A mask is not a value; storing it would replace the credential with bullets.
       return isTypedSecret(v);
     });
     if (keys.length === 0) continue;
@@ -963,13 +939,10 @@ export function planSecretMigration(
     for (const key of keys) {
       values[key] = cfg[key] as string;
       delete rest[key];
-      // The key NAME. The value is the thing this whole pass exists to stop
-      // appearing anywhere it can be read.
+      // The key name only, never the value.
       moved.push(`${id}.${key}`);
     }
-    // The presence of the id was SafeSpace's switch. Moving the id out of
-    // settings.json takes the switch with it unless this is recorded, and a box
-    // that upgrades would come back with SafeSpace silently off.
+    // The id's presence was SafeSpace's switch; record it or the upgrade turns SafeSpace off.
     if (id === "sensource" && keys.includes("safeSpaceId")) rest[SAFESPACE_ENABLED_KEY] = true;
     found[id] = values;
     cleaned[id] = rest;
@@ -1253,29 +1226,15 @@ class IntegrationManager {
     this.applyCompanionRow();
   }
 
-  /**
-   * What this app found the last time it dialled Companion.
-   *
-   * `message` null clears the slot — a host that just changed, no host at all, or
-   * a Companion too old to report its connection status. `failed` is what puts
-   * the row in error, and only a Test sets it: see applyCompanionRow.
-   */
+  /** Last outbound result; `message` null clears the slot. Only a Test sets `failed`. */
   setCompanionOutbound(message: string | null, opts: { failed?: boolean } = {}): void {
     this.companionOutbound = message === null ? null : { failed: opts.failed ?? false, message };
     this.applyCompanionRow();
   }
 
   /**
-   * The Companion row: the inbound client count, then whatever the outbound half
-   * last said.
-   *
-   * `error` comes from a FAILED TEST and from nothing else. A Test is this app
-   * dialling Companion and being unable to, which is this integration being
-   * down; connections in error behind a Companion that answered are gear in the
-   * building, and a red row for a light in an office is a row an operator learns
-   * to ignore. Note that the row therefore CAN be in error — an earlier comment
-   * on companion-info-panel.tsx claimed it never was, which was wrong and is the
-   * ordinary case for a Companion that is switched off.
+   * The Companion row: the inbound client count, then the outbound half's last message.
+   * `error` comes from a failed Test only: gear in error behind a Companion that answered is not this integration being down.
    */
   private applyCompanionRow(): void {
     const count = this.companionClients;
@@ -2335,12 +2294,7 @@ class IntegrationManager {
       this.setConnectionState("planning-center", "disconnected", null);
       return;
     }
-    // Credentials being PRESENT is not the same as them being VALID. This used to
-    // report "connected" on any non-empty pair, so a revoked or mistyped token
-    // showed a green badge while every refresh failed with "PCO auth failed" —
-    // the panel and the app disagreed and the panel was the convincing one.
-    // Ask PCO instead. Unlike the other integrations there is no socket whose
-    // success speaks for itself: PCO is stateless HTTPS, so a request IS the check.
+    // Present is not valid: PCO is stateless HTTPS, so only a request proves the credentials.
     this.setConnectionState("planning-center", "connecting", "Checking credentials…");
   }
 
