@@ -72,8 +72,7 @@ export class ShureUlxd extends ShureBaseProvider {
       }
 
       default:
-        // The tokens every family answers the same way live on the base. Only
-        // what neither the switch above nor that handler claims is unrecognised.
+        // Tokens every family answers the same way live on the base.
         if (!this.handleCommonReport(channel, token, value, state)) {
           console.debug(`[shure:${this.id}] ch${channel} unrecognized field: ${token}`);
         }
