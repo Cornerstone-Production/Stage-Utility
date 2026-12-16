@@ -8,7 +8,7 @@
 // through `data-state`, which is the same value the colours are chosen from.
 
 import { strict as assert } from "node:assert";
-import { after, describe, test } from "node:test";
+import { after, describe, mock, test } from "node:test";
 
 import { installDom, settle as sharedSettle, unmountAndTeardown } from "../test-dom.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
@@ -16,11 +16,11 @@ import { NoStream } from "../test-fixtures/no-stream.js";
 const teardown = installDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
 const { ObjectContent } = await import("./layout-renderer.js");
 const { makeRenderCtx } = await import("./test-render-ctx.js");
-const { cueButtonDeps } = await import("./cue-button.js");
+const { cueButtonDeps, CUE_NOTE_MS } = await import("./cue-button.js");
 type CuesLive = import("./use-cue-live.js").CuesLive;
 type ManifestSwitch = CuesLive["manifest"]["switches"][number];
 type LiveState = import("./use-cue-live.js").LiveState;
@@ -170,6 +170,28 @@ describe("cue button", () => {
     fireEvent.click(container.querySelector("button")!);
     await settle();
     assert.match(container.textContent ?? "", /Simulated: nothing was sent/);
+  });
+
+  test("a failure note goes away by itself, and the device line comes back", async () => {
+    // Said on the press and never cleared, it sat over the device sub-line (and over
+    // "Turning on…") for the rest of the service after a one-off blip.
+    cueButtonDeps.call = async () => {
+      throw new Error("Failed to fetch");
+    };
+    const { container } = mount(live(), "haze");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      fireEvent.click(container.querySelector("button")!);
+      await settle();
+      assert.match(container.textContent ?? "", /Could not reach the server/);
+      await act(async () => mock.timers.tick(CUE_NOTE_MS - 1));
+      assert.match(container.textContent ?? "", /Could not reach the server/, "cleared before its time was up");
+      await act(async () => mock.timers.tick(1));
+      assert.doesNotMatch(container.textContent ?? "", /Could not reach the server/, "the failure note never cleared");
+      assert.match(container.textContent ?? "", /Haze/);
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   test("a refusal is shown, not swallowed", async () => {
