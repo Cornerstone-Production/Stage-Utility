@@ -468,17 +468,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   /** When the trend buffer last took a sample. Its own clock, not the poll's. */
   private lastHistoryAt = 0;
 
-  /**
-   * Add a building-total sample to the rolling trend buffer, no more often than
-   * HISTORY_MIN_GAP_MS.
-   *
-   * The gate is a floor, not a ceiling: an operator who polls every five minutes
-   * still gets a point every five minutes. It only stops a fast poll from
-   * spending the fixed 240-point buffer on minutes instead of hours.
-   *
-   * Spacing is measured between the timestamps actually stored, not wall-clock
-   * call times, so the gate and the graph agree on what "45s apart" means.
-   */
+  /** Sample the trend buffer at most every HISTORY_MIN_GAP_MS, measured on stored timestamps. A floor, not a ceiling. */
   private appendHistory(dto: PeopleCountDTO): void {
     const parsed = Date.parse(dto.updatedAt ?? "");
     const at = Number.isFinite(parsed) ? parsed : Date.now();
@@ -492,34 +482,11 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     if (this.history.length > HISTORY_CAP) this.history.splice(0, this.history.length - HISTORY_CAP);
   }
 
-  /**
-   * Something started needing counts — poll now rather than finishing the wait.
-   *
-   * The idle gate decides the cadence at the END of each poll, so a consumer
-   * appearing just after one was scheduled waits out the full idle minute. That
-   * is exactly what happens at the start of a service: the recorder opens its
-   * record on a live tick, and the first sample of the pre-service arrival ramp
-   * — the steepest part of the curve, and the part an operator watches — could
-   * be up to a minute stale, with the graph drawing a flat lead-in that never
-   * happened.
-   *
-   * Only pre-empts an IDLE wait. A poll already scheduled at the service
-   * cadence is close enough, and cancelling it would let a flapping consumer
-   * poll faster than the operator's configured rate — the thing the gate's
-   * `Math.max` exists to prevent.
-   */
+  /** A consumer arrived: poll now instead of waiting out the idle interval.
+   *  Pre-empts only an IDLE wait, so a flapping consumer cannot poll faster than the configured rate. */
   pollNowIfIdle(): void {
     if (!this.running || !this.inDemand) return;
-    // THREE tickers now, so three gates. The SafeSpace and attendance readings
-    // have the same problem — each one's next tick is up to a minute out and
-    // the number it holds is what the arriving consumer is about to read — but
-    // neither can be gated on `polledIdle`, which belongs to the Vea poll and is
-    // false whenever the Vea interval alone is 60s or more. Gated on its own
-    // flag each pre-empts an IDLE wait only, so a flapping consumer still cannot
-    // read either faster than its configured rate.
-    //
-    // No "is SafeSpace even on" check here any more: each ticker's own
-    // `wanted()` answers that, in one place, for every caller that arms it.
+    // Each ticker has its own idle flag; `polledIdle` belongs to the Vea poll alone.
     if (this.safeSpacePolledIdle) {
       this.safeSpacePolledIdle = false;
       this.safeSpaceTicker.arm(0);
@@ -606,32 +573,13 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
 
   // ── SafeSpace ─────────────────────────────────────────────────────────────
 
-  /**
-   * What the SafeSpace half of this integration is doing.
-   *
-   *   "off"   — the operator has not switched it on. Vea answers everything, and
-   *             that is the ordinary state, not a fault. Nothing is said.
-   *   "on"    — switched on with an id; the reading runs.
-   *   "no-id" — switched on and the id is GONE. The usual cause is a config
-   *             snapshot restored onto another box: the snapshot carries the
-   *             marker and deliberately leaves the credential behind.
-   *
-   * "no-id" exists because the alternative is the failure this is guarding —
-   * falling back to Vea, which is CORRECT, while looking exactly like a site
-   * that never had SafeSpace. The count still comes through, so nothing else in
-   * the app has any reason to complain.
-   */
+  /** "no-id" = switched on but the id is gone (a config snapshot restored onto another box leaves the credential behind). Without it the Vea fallback looks like a site that never had SafeSpace. */
   private safeSpaceState(): "off" | "on" | "no-id" {
     if (this.cfg?.safeSpaceId) return "on";
     return this.cfg?.safeSpaceEnabled ? "no-id" : "off";
   }
 
-  /**
-   * What the integration row says about SafeSpace, appended to its message.
-   *
-   * Empty in every state but "no-id" — a row that is working has nothing to add,
-   * and a row saying "SafeSpace off" on sixteen sites that never had it is noise.
-   */
+  /** Appended to the row message; empty except in "no-id". */
   private safeSpaceNote(): string {
     return this.safeSpaceState() === "no-id"
       ? " — SafeSpace is on but has no space ID; re-enter it in Settings → Integrations → SenSource Vea"
@@ -657,8 +605,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   /** Publish the reading immediately instead of waiting for Vea. */
   private async readSafeSpace(): Promise<SafeSpaceReading | "skip"> {
     const id = this.cfg?.safeSpaceId;
-    // Defer during Test because cfg then holds the unsaved space id.
-    // Avoid concurrent reads because overlapping responses would distort the measured request cost.
+    // Skip during Test (cfg holds the unsaved id) and while a read is in flight.
     if (!id || this.safeSpaceInFlight || this.testing) return "skip";
     this.safeSpaceInFlight = true;
     const epoch = this.pollEpoch;
@@ -678,8 +625,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
 
   /** Keep apply separate so readSafeSpace clears the in-flight flag even if applying throws. */
   private applySafeSpace(reading: SafeSpaceReading, epoch: number): void {
-    // Reconfigured mid-read: this answer describes a space the operator has
-    // replaced, and the new configuration's start() has already armed a timer.
+    // Reconfigured mid-read: this answer is for a replaced space.
     if (!this.running || epoch !== this.pollEpoch) return;
 
     const now = Date.now();
@@ -689,56 +635,30 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       if (back.log) console.log(`[sensource] SafeSpace live occupancy is answering again${back.note}`);
       this.republishOccupancy(reading.occupancy, "safespace");
     } else {
-      // Not this reading's number — but the last one may still be young enough
-      // to stand, which is what carries the occupancy over the one reading in six
-      // that comes back empty. Silent while it does: nothing a display shows has
-      // changed, and the empty response is the normal case.
+      // About one reading in six is empty by design; a young held value carries over, silently.
       const held = this.safeSpaceOccupancy(now);
       if (held !== null) this.republishOccupancy(held, "safespace");
       else {
         this.noteSafeSpaceOutage(reading, now);
-        // ...and the payload says the same thing the line just did. Every read,
-        // not only the one that logged: emit() drops a re-broadcast that repeats
-        // itself, so this costs nothing after the first.
+        // Republish on every read, not only the logged one; emit() drops repeats.
         if (this.veaOccupancy !== null) this.republishOccupancy(this.veaOccupancy, "vea");
       }
     }
   }
 
-  /**
-   * How long until the next reading, at whichever cadence the moment calls for.
-   *
-   * `"skip"` and `null` (the tick threw) both take the ordinary cadence: a tick
-   * that never reached the endpoint has learned nothing about the quota, and
-   * deferring it by one interval is the whole cost of a deferral.
-   */
+  /** Next delay. "skip" and null (the tick threw) take the ordinary cadence; they learned nothing about the quota. */
   private safeSpaceDelayMs(reading: SafeSpaceReading | "skip" | null): number {
     const sec = this.safeSpaceSeconds();
     const demand = this.inDemand;
     this.safeSpacePolledIdle = !demand && IDLE_POLL_MS > sec * 1000;
     const normal = demand ? sec * 1000 : Math.max(sec * 1000, IDLE_POLL_MS);
-    // A held reading already knows when the bucket refills, and waking every ten
-    // seconds through a five-minute hold to be told "still held" thirty times is
-    // work for nothing. Never SHORTER than the normal cadence.
+    // A held reading knows when the bucket refills; never wait less than the normal cadence.
     return reading && reading !== "skip" && reading.kind === "held"
       ? Math.max(normal, reading.untilMs - Date.now())
       : normal;
   }
 
-  /**
-   * Say — once per outage — that the occupancy has gone back to Vea.
-   *
-   * Called only when there is no usable SafeSpace number at all, which is the
-   * event an operator can actually see. An empty response with a young value
-   * behind it is NOT reported: about one sample in six is empty by design, and a
-   * line for each would be six an hour saying nothing changed.
-   *
-   * The KIND is taken from the reading's shape and never from its prose. A
-   * "waiting 20s" countdown inside the message would be a different kind on every
-   * report, which makes each one a fresh first failure and defeats the reminder
-   * floor: the same mistake, one level down, that this integration's per-poll
-   * logging was.
-   */
+  /** Say once per outage that occupancy fell back to Vea. The kind comes from the reading's shape, never its prose: a countdown in the text would make every report a fresh first failure. */
   private noteSafeSpaceOutage(
     reading: Exclude<SafeSpaceReading, { kind: "ok" }>,
     now: number,
@@ -747,11 +667,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       reading.kind === "failed" ? (reading.status ? `HTTP ${reading.status}` : "transport") : reading.kind;
     const out = this.safeSpaceOutages.fail("safespace", kind, now);
     if (out.log) {
-      // `reading.why` arrives redacted and scrubbed: safespace-client.ts is the
-      // ONE choke point for the space id, because it is the only thing that knows
-      // the URL. A second redact() here was tried and removed — it could not be
-      // shown to do anything, and defence that cannot be proved is how a guard
-      // goes green on the bug it was written for.
+      // `reading.why` arrives redacted: safespace-client.ts is the one choke point for the space id.
       console.warn(
         `[sensource] SafeSpace live occupancy unavailable (${reading.why}); ` +
           `the occupancy falls back to Vea${out.note}`,
@@ -759,9 +675,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     }
   }
 
-  /** Publish the last snapshot again with a newer occupancy, naming its source.
-   *  Nothing else about it has changed, and emit() drops a re-broadcast that says
-   *  the same thing. */
+  /** Republish the last snapshot with a newer occupancy and its source. */
   private republishOccupancy(occupancy: number, source: "vea" | "safespace"): void {
     const last = this.last;
     if (!last.connected) return;
@@ -776,40 +690,22 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
 
   // ── Attendance interval ──────────────────────────────────────────────────
 
-  /** The effective Vea poll interval, floored — what start() and the
-   *  poll-rearm code below each computed inline before this factored out a
-   *  third caller: attendanceSeconds() anchors its own fallback to it. */
+  /** The effective Vea poll interval, floored. */
   private veaSeconds(): number {
     return Math.max(MIN_POLL_SECONDS, this.cfg?.pollSeconds || DEFAULT_POLL_SECONDS);
   }
 
-  /** The attendance interval in seconds, floored. Falls back to the Vea
-   *  interval itself, not a constant of its own — see the field's doc comment
-   *  on SenSourceConfig for why. */
+  /** The attendance interval in seconds, floored; falls back to the Vea interval. */
   private attendanceSeconds(): number {
     return Math.max(MIN_POLL_SECONDS, this.cfg?.attendancePollSeconds || this.veaSeconds());
   }
 
-  /** Is the attendance interval actually faster than the Vea poll it would
-   *  otherwise just repeat? Equal or slower is "unset" in effect: the main
-   *  cycle's own traffic fetch already IS that tick's attendance reading, and a
-   *  second timer alongside it would only ever ask Vea the same question twice,
-   *  never sooner than the poll already does. */
+  /** Equal or slower than the Vea poll is "unset": the main cycle's traffic fetch already is that reading. */
   private attendanceIsFaster(): boolean {
     return this.attendanceSeconds() < this.veaSeconds();
   }
 
-  /**
-   * The one /data/traffic query the main poll and the fast attendance read
-   * both use, kept in one place so they can never drift into asking two
-   * different questions of the same endpoint.
-   *
-   * The Vea /data/traffic endpoint has NO working location/zone filter param
-   * (locationIds/entityIds are silently ignored — confirmed against the public
-   * API + every reference client), so both callers always request all zones
-   * for today and narrow to the selected zones CLIENT-SIDE. excludeClosedHours
-   * matches the reference clients (drops after-hours sensor noise).
-   */
+  /** The one /data/traffic query for the main poll and the fast read. The endpoint silently ignores location/zone filters, so all zones are fetched and narrowed client-side. */
   private trafficPath(): string {
     const params = new URLSearchParams({
       relativeDate: "today",
@@ -821,63 +717,22 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     return `/data/traffic?${params.toString()}`;
   }
 
-  /**
-   * Record a fresh zone-derived attendance sample from whichever poller just
-   * fetched /data/traffic, and push the fast attendance timer out from now.
-   *
-   * Called from the MAIN cycle's own success path too, not only the fast
-   * read's — the main cycle already IS an attendance sample, and re-arming the
-   * fast timer from here is what stops the two from ever landing on the same
-   * tick. Without this, a fast interval that divides evenly into the poll
-   * interval coincides with it at their LCM forever, not just once at start();
-   * pushing the fast timer out from every successful fetch — the main cycle's
-   * or its own — keeps it always at least a full attendance interval away from
-   * the last one, from either source.
-   */
+  /** Record a zone-derived sample and push the fast timer out from now. Also called from the main cycle, so the two never coincide at their LCM. */
   private noteAttendanceSample(published: number, zoneAttendance: number): void {
     this.attendanceAnchor = { published, zoneAttendance };
     this.attendanceTicker.arm(this.attendanceSeconds() * 1000);
   }
 
-  /**
-   * One fast attendance read: fetch /data/traffic alone, advance the anchor by
-   * how far it has moved, publish, re-arm.
-   *
-   * Deliberately the ONE endpoint this feature touches: re-fetching
-   * /data/occupancy here for the authoritative space-derived figure would be
-   * the second and third request per fast tick the whole feature exists to
-   * avoid, and the main cycle already supplies that number on its own
-   * schedule — see attendanceAnchor's own note on why this advances it
-   * instead of asking Vea for it again.
-   */
+  /** One fast read: /data/traffic only, advance the anchor by how far it moved, publish. */
   private async readAttendance(): Promise<TickOutcome> {
-    // THREE DEFERRALS, and a return value rather than a bare `return` for the
-    // reason readSafeSpace's are — attendanceTicker arms the next tick whichever
-    // way this goes, so none of them can cancel the reading.
-    //
-    // `testing` is the Test-connection button, for the same reason
-    // readSafeSpace checks it: test() swaps this.cfg for the operator's
-    // UNSAVED form config across an await, and a read landing in that window
-    // would advance the anchor with a scope nobody has saved.
-    //
-    // `mainPollInFlight` is checked FIRST and before any await in this
-    // function, for the same reason it is set before the poll's own first
-    // await: when the fast interval divides evenly into the poll interval,
-    // both tickers share a target instant and both callbacks run in the same
-    // timer-phase sweep, main's first. By the time this line runs, a
-    // same-tick main poll has already set the flag — checking it here is what
-    // actually stops the redundant fetch; noteAttendanceSample's re-arm only
-    // stops the NEXT tick from coinciding again.
+    // `testing`: test() swaps cfg for the unsaved form. `mainPollInFlight`: a same-sweep main poll already fetched; check before any await.
     if (this.attendanceInFlight || this.testing || this.mainPollInFlight) return "skip";
     this.attendanceInFlight = true;
     const epoch = this.pollEpoch;
     try {
       const allow = await this.resolveAllowedZones();
       const traffic = await this.apiGet<{ results?: unknown[] }>(this.trafficPath());
-      // Reconfigured mid-read: this answer describes a scope the operator has
-      // replaced, the same guard the poll and applySafeSpace() both open with.
-      // The ticker sees the moved generation and leaves the timer to whoever
-      // moved it, so this is a plain return rather than an outcome.
+      // Reconfigured mid-read: drop the answer; the ticker leaves the timer to configure().
       if (!this.running || epoch !== this.pollEpoch) return "done";
       const zoneAttendance = zoneAttendanceOf(reduceTraffic(traffic.results ?? [], allow));
       const anchor = this.attendanceAnchor;
@@ -889,10 +744,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       const back = this.attendanceOutages.ok("attendance", Date.now());
       if (back.log) console.log(`[sensource] the fast attendance read is answering again${back.note}`);
     } catch (err) {
-      // Not swallowed: reported through the same outage log every other part of
-      // this poller uses, once per outage rather than once per failing tick —
-      // and NOT rethrown, because this runs off its own ticker with no caller to
-      // hand a rejection to, the same shape the poll and readSafeSpace are in.
+      // Reported once per outage, not rethrown: a ticker has no caller to hand it to.
       const kind =
         err instanceof SenSourceHttpError ? `HTTP ${err.status}` : scrub(errorMessage(err), 60) || "unknown";
       const out = this.attendanceOutages.fail("attendance", kind, Date.now());
@@ -908,9 +760,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     return "done";
   }
 
-  /** How long until the next fast attendance read, at whichever cadence the
-   *  moment calls for — the same idle handling safeSpaceDelayMs uses, on the
-   *  attendance interval instead of SafeSpace's. */
+  /** Next fast read, with the idle handling safeSpaceDelayMs uses. */
   private attendanceDelayMs(): number {
     const sec = this.attendanceSeconds();
     const demand = this.inDemand;
@@ -918,9 +768,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     return demand ? sec * 1000 : Math.max(sec * 1000, IDLE_POLL_MS);
   }
 
-  /** Publish the last snapshot again with a newer attendance — republishOccupancy's
-   *  shape, for the other half of the DTO. Nothing else about it has changed,
-   *  and emit() drops a re-broadcast that says the same thing. */
+  /** Republish the last snapshot with a newer attendance. */
   private republishAttendance(attendance: number): void {
     const last = this.last;
     if (!last.connected) return;
@@ -929,25 +777,15 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     this.emit(next);
   }
 
-  /**
-   * What Test connection says about SafeSpace, or "" when it is switched off.
-   *
-   * Never fails the test. Vea IS the integration and SafeSpace layers one field
-   * onto it, so a wrong space id — or a missing one — is worth reporting and is
-   * not worth calling the whole connection broken. Uses the live client, so a
-   * Test pressed while the poller is holding off on the quota says so rather
-   * than spending it.
-   */
+  /** What Test says about SafeSpace, "" when off. Never fails the test: a wrong id is reported, not a broken connection. Uses the live client, so a quota hold-off is reported rather than spent. */
   private async testSafeSpace(cfg: SenSourceConfig): Promise<string> {
     const id = cfg.safeSpaceId;
-    // Switched on with no id. Test is where an operator looks first after a
-    // restore, and "Authenticated — 3 location(s) visible" on its own would tell
-    // them everything is fine while the occupancy quietly came from Vea.
+    // On with no id (typical after a restore): say so rather than a bare "Authenticated".
     if (!id && cfg.safeSpaceEnabled) return "; SafeSpace is on but has no space ID — re-enter it";
     if (!id) return "";
     const reading = await this.safeSpace.read(id);
     if (reading.kind === "ok") return `; SafeSpace reading ${reading.occupancy}`;
-    // `why` arrives redacted from the client — see the note in noteSafeSpaceOutage.
+    // `why` arrives redacted from the client.
     return `; SafeSpace did not answer (${reading.why})`;
   }
 
@@ -960,9 +798,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       this.resetAuth();
       try {
         const locations = await this.listLocations();
-        // The descriptor's help walks an operator through pasting a space id, so
-        // Test is where they will expect it checked. It used to report a green
-        // "Authenticated" for a wrong one and leave a /log line as the only hint.
+        // Test is where an operator expects a pasted space id to be checked.
         const safeSpace = await this.testSafeSpace(cfg);
         return {
           ok: true,
