@@ -1,12 +1,4 @@
-// attendance-recorder.ts — Records the building-total attendance/occupancy trend
-// across a live service. Driven from the live-poller (the single server-side
-// writer) alongside the SPL recorder, so it never double-counts across kiosks.
-//
-// On each live tick with an item in progress (and the service happening today —
-// see isLiveServiceToday) it samples the latest SenSource totals, folds the peaks,
-// and appends a down-sampled point to that service occurrence's trend. Records are
-// keyed `${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}` and persisted,
-// so a mid-service restart resumes the same record.
+// Records building-wide attendance and occupancy trends per service occurrence. See attendance-phase.ts for phases.
 
 import { ATTENDANCE_REMOVED_CHANNEL } from "../types/history.js";
 import type { AttendanceSample, PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
