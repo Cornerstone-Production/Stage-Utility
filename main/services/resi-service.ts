@@ -203,14 +203,11 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     this.username = nextUser;
     this.password = nextPass;
     this.encoderIds = encoderIds.filter(Boolean);
-    this.resetReport();
-    this.restart();
+    this.reconfigure();
   }
 
-  override start(): void {
-    if (this.running || !this.configured) return;
-    console.log("[resi] polling encoder status");
-    super.start();
+  protected override get startNote(): string {
+    return "polling encoder status";
   }
 
   /** One-shot check for the Integrations "Test connection" button. */
@@ -373,10 +370,7 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       const watched = selectedEncoders(all, this.encoderIds);
       const live = watched.filter(encoderIsLive);
 
-      if (!this.last.connected) {
-        this.resetBackoff();
-        this.report("connected", `Connected to Resi — watching ${watched.length || "all"} encoder(s)`);
-      }
+      if (!this.last.connected) this.reachable(`Connected to Resi — watching ${watched.length || "all"} encoder(s)`);
 
       this.emitIfChanged({
         connected: true,
@@ -385,17 +379,12 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
         detail: this.nameList(live.length ? live : watched),
       });
 
-      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS);
+      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
     } catch (err) {
-      // A failure of a replaced run must not drop the new token, report, blank or reschedule.
-      if (!this.current(run)) return;
+      // A rejected token is dropped so the next attempt re-authenticates; a replaced run's failure keeps the new run's.
+      if (this.current(run)) this.token = null;
       const msg = errorMessage(err);
-      this.noteOutage(`status unavailable (${msg}) — backing off quietly`);
-      // A rejected token is dropped so the next attempt re-authenticates.
-      this.token = null;
-      this.report("error", `Can't reach Resi — ${msg}`);
-      this.goOffline();
-      this.scheduleReconnect();
+      this.failAttempt(run, `status unavailable (${msg}) — backing off quietly`, `Can't reach Resi — ${msg}`);
     }
   }
 

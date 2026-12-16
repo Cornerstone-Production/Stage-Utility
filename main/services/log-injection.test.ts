@@ -523,7 +523,6 @@ const NOT_SCANNED = new Map<string, string>([
       "of a file its caller writes (a store, a record, a backup), scrubbed, and an errno code. " +
       "Audited, not just excused.",
   ],
-  ["youtube-service.ts", DEVICE],
 ]);
 
 /** The files an HTTP request's own data can reach, as paths. */
