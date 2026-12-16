@@ -1233,6 +1233,45 @@ export interface MergeOutcome {
   archivesMoved: boolean;
 }
 
+/** A merge that stopped part-way. `outcome` is what landed before `failed`;
+ *  the cause is on the log line, not in the reply, which reaches the LAN. */
+export class MergePartlyFailedError extends Error {
+  readonly status = 500;
+  constructor(
+    readonly failed: string,
+    readonly outcome: MergeOutcome,
+    cause: unknown,
+  ) {
+    const landed = [...outcome.merged, ...outcome.moved];
+    const archive = outcome.archivesMoved ? ", and the raw samples had moved to the target" : "";
+    super(
+      `The merge stopped at the ${failed} record: ` +
+        (landed.length ? `${landed.join(", ")} had already merged${archive}.` : `nothing had merged yet${archive}.`) +
+        " The log says why.",
+      { cause },
+    );
+    this.name = "MergePartlyFailedError";
+  }
+}
+
+/** Run one leg of a merge; a failure is logged and stops the merge with what landed so far. */
+async function mergeLeg(
+  name: string,
+  sourceKey: string,
+  targetKey: string,
+  outcome: MergeOutcome,
+  run: () => Promise<void>,
+): Promise<void> {
+  try {
+    await run();
+  } catch (err) {
+    console.error(
+      `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: could not write the ${scrub(name)} record, so the merge stopped: ${scrubCause(errorMessage(err))}`,
+    );
+    throw new MergePartlyFailedError(name, { ...outcome, merged: [...outcome.merged], moved: [...outcome.moved] }, err);
+  }
+}
+
 /** Move the source's raw rows into the target's archive, and say what moved.
  *  Logged rather than silent: this rewrites the source of truth and deletes a
  *  directory, and the operator's only other evidence is the merged record. */
@@ -1290,101 +1329,112 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
   // Move the archive first because rebuilds read it and a failure here touches no record.
   outcome.archivesMoved = await mergeArchives(sourceKey, targetKey);
 
+  // Each leg stops the merge where it fails, and the error names what already landed.
+  const leg = (name: string, run: () => Promise<void>) => mergeLeg(name, sourceKey, targetKey, outcome, run);
+
   // ── Timeline ──
-  const [srcTl, tgtTl] = await Promise.all([
-    serviceTimelineStore.get(sourceKey),
-    serviceTimelineStore.get(targetKey),
-  ]);
-  if (srcTl && tgtTl) {
-    // Edits are keyed by (itemId, sequence), so bind them to item objects before renumbering.
-    const boundEdits = bindItemTimeEdits(tgtTl, srcTl);
-    tgtTl.items = mergeRunsInTimeOrder(tgtTl.items, srcTl.items);
-    const rekeyed = rekeyItemTimeEdits(boundEdits, tgtTl.items);
-    if (rekeyed.edits.length) tgtTl.itemTimeEdits = rekeyed.edits;
-    else delete tgtTl.itemTimeEdits;
-    tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
-    await serviceTimelineStore.upsert(tgtTl);
-    logOrphanedItemTimeEdits(targetKey, "a merge", rekeyed.orphaned);
-    await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
-    broadcastTimeline(tgtTl);
-    outcome.merged.push("timeline");
-  } else if (srcTl) {
-    // Source-only: re-key rather than leave it behind over a moved archive.
-    const moved = adoptIdentity(srcTl, targetIdentity);
-    await serviceTimelineStore.upsert(moved);
-    await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
-    broadcastTimeline(moved);
-    outcome.moved.push("timeline");
-  }
+  await leg("timeline", async () => {
+    const [srcTl, tgtTl] = await Promise.all([
+      serviceTimelineStore.get(sourceKey),
+      serviceTimelineStore.get(targetKey),
+    ]);
+    if (srcTl && tgtTl) {
+      // Edits are keyed by (itemId, sequence), so bind them to item objects before renumbering.
+      const boundEdits = bindItemTimeEdits(tgtTl, srcTl);
+      tgtTl.items = mergeRunsInTimeOrder(tgtTl.items, srcTl.items);
+      const rekeyed = rekeyItemTimeEdits(boundEdits, tgtTl.items);
+      if (rekeyed.edits.length) tgtTl.itemTimeEdits = rekeyed.edits;
+      else delete tgtTl.itemTimeEdits;
+      tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
+      await serviceTimelineStore.upsert(tgtTl);
+      logOrphanedItemTimeEdits(targetKey, "a merge", rekeyed.orphaned);
+      await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
+      broadcastTimeline(tgtTl);
+      outcome.merged.push("timeline");
+    } else if (srcTl) {
+      // Source-only: re-key rather than leave it behind over a moved archive.
+      const moved = adoptIdentity(srcTl, targetIdentity);
+      await serviceTimelineStore.upsert(moved);
+      await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
+      broadcastTimeline(moved);
+      outcome.moved.push("timeline");
+    }
+  });
 
   // ── Attendance ──
-  const [srcAt, tgtAt] = await Promise.all([
-    attendanceStore.get(sourceKey),
-    attendanceStore.get(targetKey),
-  ]);
-  if (srcAt && tgtAt) {
-    // Each side uses raw samples minus its own baseline. Align before joining (see alignAttendance).
-    const aligned = alignAttendance(tgtAt, srcAt);
-    if (aligned.frames === "unknown") {
-      console.warn(
-        `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: one record already holds attendance joined without aligning, ` +
-          "or has a baseline that is not a number, so the two were merged without aligning them.",
-      );
+  await leg("attendance", async () => {
+    const [srcAt, tgtAt] = await Promise.all([
+      attendanceStore.get(sourceKey),
+      attendanceStore.get(targetKey),
+    ]);
+    if (srcAt && tgtAt) {
+      // Each side uses raw samples minus its own baseline. Align before joining (see alignAttendance).
+      const aligned = alignAttendance(tgtAt, srcAt);
+      if (aligned.frames === "unknown") {
+        console.warn(
+          `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: one record already holds attendance joined without aligning, ` +
+            "or has a baseline that is not a number, so the two were merged without aligning them.",
+        );
+      }
+      tgtAt.attendanceBaseline = aligned.attendanceBaseline;
+      tgtAt.samples = aligned.samples;
+      // Keep unaligned joins marked so later merges and imports leave their frames alone.
+      if (srcAt.attendanceUnaligned || aligned.frames === "unknown") tgtAt.attendanceUnaligned = true;
+      tgtAt.endedAt = laterEnd(tgtAt.endedAt, srcAt.endedAt);
+      tgtAt.totalAttendance = Math.max(tgtAt.totalAttendance, srcAt.totalAttendance);
+      const skipped = recomputeAttendance(tgtAt);
+      await attendanceStore.upsert(tgtAt);
+      if (aligned.convertedToRaw) {
+        console.log(
+          `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: attendance converted to raw counts to join a recording with no start count; ` +
+            "its figures now read as the day's running total.",
+        );
+      }
+      sayNotRebased(targetKey, "merge", skipped);
+      await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
+      broadcast("attendance:history", tgtAt);
+      outcome.merged.push("attendance");
+    } else if (srcAt) {
+      const moved = adoptIdentity(srcAt, targetIdentity);
+      await attendanceStore.upsert(moved);
+      await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
+      broadcast("attendance:history", moved);
+      outcome.moved.push("attendance");
     }
-    tgtAt.attendanceBaseline = aligned.attendanceBaseline;
-    tgtAt.samples = aligned.samples;
-    // Keep unaligned joins marked so later merges and imports leave their frames alone.
-    if (srcAt.attendanceUnaligned || aligned.frames === "unknown") tgtAt.attendanceUnaligned = true;
-    tgtAt.endedAt = laterEnd(tgtAt.endedAt, srcAt.endedAt);
-    tgtAt.totalAttendance = Math.max(tgtAt.totalAttendance, srcAt.totalAttendance);
-    const skipped = recomputeAttendance(tgtAt);
-    await attendanceStore.upsert(tgtAt);
-    if (aligned.convertedToRaw) {
-      console.log(
-        `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: attendance converted to raw counts to join a recording with no start count; ` +
-          "its figures now read as the day's running total.",
-      );
-    }
-    sayNotRebased(targetKey, "merge", skipped);
-    await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
-    broadcast("attendance:history", tgtAt);
-    outcome.merged.push("attendance");
-  } else if (srcAt) {
-    const moved = adoptIdentity(srcAt, targetIdentity);
-    await attendanceStore.upsert(moved);
-    await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
-    broadcast("attendance:history", moved);
-    outcome.moved.push("attendance");
-  }
+  });
 
   // ── SPL ──
-  const [srcSpl, tgtSpl] = await Promise.all([
-    splHistoryStore.get(sourceKey),
-    splHistoryStore.get(targetKey),
-  ]);
-  if (srcSpl && tgtSpl) {
-    tgtSpl.items = mergeRunsInTimeOrder(tgtSpl.items, srcSpl.items);
-    tgtSpl.endedAt = laterEnd(tgtSpl.endedAt, srcSpl.endedAt);
-    await splHistoryStore.upsert(tgtSpl);
-    await deleteAnnounced(splHistoryStore, null, sourceKey);
-    broadcast("spl:history", tgtSpl);
-    outcome.merged.push("spl");
-  } else if (srcSpl) {
-    const moved = adoptIdentity(srcSpl, targetIdentity);
-    await splHistoryStore.upsert(moved);
-    await deleteAnnounced(splHistoryStore, null, sourceKey);
-    broadcast("spl:history", moved);
-    outcome.moved.push("spl");
-  }
+  await leg("spl", async () => {
+    const [srcSpl, tgtSpl] = await Promise.all([
+      splHistoryStore.get(sourceKey),
+      splHistoryStore.get(targetKey),
+    ]);
+    if (srcSpl && tgtSpl) {
+      tgtSpl.items = mergeRunsInTimeOrder(tgtSpl.items, srcSpl.items);
+      tgtSpl.endedAt = laterEnd(tgtSpl.endedAt, srcSpl.endedAt);
+      await splHistoryStore.upsert(tgtSpl);
+      await deleteAnnounced(splHistoryStore, null, sourceKey);
+      broadcast("spl:history", tgtSpl);
+      outcome.merged.push("spl");
+    } else if (srcSpl) {
+      const moved = adoptIdentity(srcSpl, targetIdentity);
+      await splHistoryStore.upsert(moved);
+      await deleteAnnounced(splHistoryStore, null, sourceKey);
+      broadcast("spl:history", moved);
+      outcome.moved.push("spl");
+    }
+  });
 
   // ── Baptism sessions ──
-  // Re-tag the source's sessions in the flat store. The CSV moved with the archive.
-  const rekeyedSessions = await baptismStore.rekeyServiceKey(sourceKey, targetKey);
-  if (rekeyedSessions.size > 0) {
-    outcome.moved.push("baptism sessions");
-    // reload-on-baptism-change.ts listens for baptism:rebuilt.
-    broadcast("baptism:rebuilt", { serviceKey: targetKey, ids: [...rekeyedSessions] });
-  }
+  await leg("baptism sessions", async () => {
+    // Re-tag the source's sessions in the flat store. The CSV moved with the archive.
+    const rekeyedSessions = await baptismStore.rekeyServiceKey(sourceKey, targetKey);
+    if (rekeyedSessions.size > 0) {
+      outcome.moved.push("baptism sessions");
+      // reload-on-baptism-change.ts listens for baptism:rebuilt.
+      broadcast("baptism:rebuilt", { serviceKey: targetKey, ids: [...rekeyedSessions] });
+    }
+  });
 
   console.log(
     `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: ` +

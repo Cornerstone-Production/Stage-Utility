@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 
-import type { ServiceTimeline } from "../types/stage.js";
+import type { ServiceAttendance, ServiceTimeline } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -47,6 +47,21 @@ function timeline(key: string, items: { itemId: string; sequence: number; at: nu
       actualDurationSec: 300,
     })),
   } as unknown as ServiceTimeline;
+}
+
+function attendance(key: string): ServiceAttendance {
+  return {
+    ...identity(key),
+    serviceStartedAt: iso(0),
+    samples: [{ t: iso(0), attendance: 0, occupancy: 10 }],
+    attendanceBaseline: 10,
+    totalAttendance: 10,
+    peakAttendance: 0,
+    peakOccupancy: 10,
+    minOccupancy: 10,
+    lastAttendance: 0,
+    lastOccupancy: 10,
+  } as unknown as ServiceAttendance;
 }
 
 beforeEach(async () => {
@@ -107,5 +122,57 @@ describe("item time corrections a merge cannot keep", () => {
     await mergeServiceRecords("m-src", "m-tgt");
 
     assert.deepEqual(lines.filter((l) => l.includes("item time correction")), [], lines.join("\n"));
+  });
+});
+
+describe("a merge that fails part-way says what already merged", () => {
+  it("names the leg that failed and the ones that landed, on the error and in the log", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "a", sequence: 0, at: 0 }]));
+    await serviceTimelineStore.upsert(timeline("m-src", [{ itemId: "b", sequence: 0, at: 600_000 }]));
+    await attendanceStore.upsert(attendance("m-tgt"));
+    await attendanceStore.upsert(attendance("m-src"));
+    t.mock.method(attendanceStore, "upsert", async () => {
+      throw new Error("disk full");
+    });
+
+    await assert.rejects(
+      () => mergeServiceRecords("m-src", "m-tgt"),
+      (err: unknown) => {
+        const e = err as Error & { status?: number; failed?: string; outcome?: { merged: string[]; moved: string[] } };
+        assert.equal(e.failed, "attendance");
+        assert.deepEqual(e.outcome?.merged, ["timeline"]);
+        assert.deepEqual(e.outcome?.moved, []);
+        assert.match(e.message, /timeline/);
+        assert.match(e.message, /attendance/);
+        assert.equal(e.status, 500);
+        return true;
+      },
+    );
+    assert.equal(
+      lines.filter((l) => l.startsWith("[history-edit] merge m-src -> m-tgt: could not write the attendance record")).length,
+      1,
+      lines.join("\n"),
+    );
+    assert.ok(await attendanceStore.get("m-src"), "a leg that failed leaves its source in place");
+  });
+
+  it("a failure on the first leg says nothing had merged", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "a", sequence: 0, at: 0 }]));
+    await serviceTimelineStore.upsert(timeline("m-src", [{ itemId: "b", sequence: 0, at: 600_000 }]));
+    t.mock.method(serviceTimelineStore, "upsert", async () => {
+      throw new Error("disk full");
+    });
+    await assert.rejects(
+      () => mergeServiceRecords("m-src", "m-tgt"),
+      (err: unknown) => {
+        const e = err as Error & { failed?: string; outcome?: { merged: string[] } };
+        assert.equal(e.failed, "timeline");
+        assert.deepEqual(e.outcome?.merged, []);
+        assert.match(e.message, /nothing/i);
+        return true;
+      },
+    );
   });
 });
