@@ -133,6 +133,18 @@ describe("the published stage plots page", () => {
     assert.equal(document.querySelector("[data-testid=plot-background]")?.getAttribute("href"), `/stageplots/${SECRET}/image/0000000000000001`);
   });
 
+  test("draws no background for a hash the publisher would never write", async () => {
+    for (const hash of ["../x", "0000000000000001/../../other", "0000000000000001?x", "ABCDEF0000000001", "00000000000000011", ""]) {
+      STORED.set("plot/p-2", plot("p-2", "Special", hash));
+      await mount();
+      const href = document.querySelector("[data-testid=plot-background]")?.getAttribute("href") ?? null;
+      const drawn = document.querySelector("svg[role=img]") !== null;
+      cleanup();
+      assert.equal(href, null, `drew a background for ${JSON.stringify(hash)}`);
+      assert.ok(drawn, "the plot was not drawn without its background");
+    }
+  });
+
   test("a tap on a linked connection point lists the channels it was published with, not its inputs", async () => {
     const p = plot("p-2", "Special", null);
     p.items = [

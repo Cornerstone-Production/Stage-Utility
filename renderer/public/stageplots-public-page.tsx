@@ -14,7 +14,7 @@
 import { useEffect, useState } from "react";
 
 import { isRecord } from "@main/types/is-record";
-import { STAGEPLOTS_PATH, stagePlotsPath } from "@main/types/servicecue-publish";
+import { STAGEPLOTS_PATH, stagePlotsImageKey, stagePlotsPath } from "@main/types/servicecue-publish";
 import type { Plot, PlotBackground, PublishedPlot, PublishedVenue } from "@main/types/stageplots";
 
 import { ErrorBoundary } from "../components/ui/error-boundary-view";
@@ -169,7 +169,9 @@ export function StagePlotsPublicPage({ path }: { path: string }) {
   const backgroundOf = (plot: Plot): PlotBackground | null => {
     const bg = loaded.plots.get(plot.id)?.doc?.background;
     if (!bg) return null;
-    return { url: bg.hash ? `${base}/image/${bg.hash}` : "", converted: { hash: bg.hash ?? "", width: bg.width, height: bg.height, bytes: 0 } };
+    // Only a hash as the publisher names an image: anything else draws the plot with no background.
+    const key = bg.hash === null ? null : stagePlotsImageKey(bg.hash);
+    return { url: key ? `${base}/${key}` : "", converted: { hash: key ? bg.hash! : "", width: bg.width, height: bg.height, bytes: 0 } };
   };
   const shown = plots.find((p) => p.id === index.shown.plotId) ?? null;
   return (
