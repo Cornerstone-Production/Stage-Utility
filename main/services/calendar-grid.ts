@@ -1,20 +1,5 @@
-// calendar-grid.ts — a month of Planning Center events, bucketed into squares.
-//
-// WHY THIS IS SERVER-SIDE. The renderer has no access to main/services/app-
-// timezone.ts, deliberately: the app's wall-clock zone is an operator setting
-// that lives on the server, and a browser's own zone is whatever the laptop or
-// the Pi happens to be set to. Bucketing in the browser therefore buckets in the
-// WRONG zone, and the error is one square wide and completely silent.
-//
-// It is not hypothetical. All-day events arrive from PCO as local midnight
-// expressed in UTC — "05:00Z" in a UTC-5 summer, "06:00Z" in a UTC-6 winter —
-// and the app's servers run UTC. A UTC bucket puts every all-day event on the
-// wrong day for half the year, and every event after 19:00 local on the wrong
-// day all year. The same assumption once stopped every recorder mid-service.
-//
-// The one thing the renderer does need is the zone itself, which the grid
-// carries: an event's TIME still has to be printed, and printing it in the
-// browser's zone is the same failure a formatting step later.
+// Bucket PCO events on the server in the app time zone so all-day and evening events land on the right day.
+// The grid carries that zone so the renderer can format event times in it.
 
 import { pad2 } from "./duration-format.js";
 import type { CalendarDay, CalendarEventDTO, CalendarGrid } from "../types/calendar.js";
@@ -142,16 +127,7 @@ export function monthOffsetOf(key: string, zone: TimeZone = appTimeZone(), nowMs
   return offset;
 }
 
-/**
- * The instants to ask PCO for, covering the WHOLE visible grid.
- *
- * Not the calendar month. The six-week grid shows up to eleven days of the
- * adjacent months, and a month-shaped window leaves those squares empty — which
- * on screen is indistinguishable from a day with nothing booked.
- *
- * Both bounds are explicit instants because the client rejects a bare date: PCO
- * reads one in the ORG's zone, which need not be the app's.
- */
+/** Use explicit instants for all 42 visible days to fill adjacent-month squares and avoid PCO interpreting dates in the org's zone. */
 export function gridWindow(monthAnchorIso: string, zone: TimeZone = appTimeZone()): { fromIso: string; toIso: string } {
   const startKey = gridStartKey(anchorParts(monthAnchorIso, zone));
   const from = startOfZonedDay(startKey, zone);
@@ -169,18 +145,7 @@ function compareEvents(a: CalendarEventDTO, b: CalendarEventDTO): number {
   return byStart !== 0 ? byStart : a.id.localeCompare(b.id);
 }
 
-/**
- * Bucket `events` into the six-week grid around `monthAnchorIso`.
- *
- * A multi-day event lands on every square it touches, clipped to the grid — an
- * event that began before the window still belongs on the days of it that are
- * visible, and dropping it is the same absence-with-no-signal the overlap query
- * in pco-calendar-service.ts exists to avoid.
- *
- * An event ending exactly at local midnight does NOT get the following square: a
- * booking from 8pm to midnight is one evening, and drawing it on two days makes
- * every evening booking look like an overnight one.
- */
+/** A multi-day event lands on every visible square it touches. An event ending exactly at local midnight stops on the preceding square. */
 export function buildGrid(
   events: readonly CalendarEventDTO[],
   monthAnchorIso: string,
@@ -214,8 +179,6 @@ export function buildGrid(
     if (endMs > startMs && endMs === startOfZonedDay(toKey, zone)) toKey = addDays(toKey, -1);
 
     // YYYY-MM-DD sorts lexicographically, so clipping to the grid is a compare.
-    // Both ends clamped before the loop, not in its condition — the upper bound
-    // does not change while it runs.
     const firstVisible = fromKey < firstKey ? firstKey : fromKey;
     const lastVisible = toKey > lastKey ? lastKey : toKey;
     for (let key = firstVisible; key <= lastVisible; key = addDays(key, 1)) {
