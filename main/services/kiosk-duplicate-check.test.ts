@@ -131,7 +131,14 @@ describe("the schedule", () => {
 });
 
 describe("a check that could not be sent", () => {
-  test("a send that rejects reads as failed, and evidence heard later still starts a round", async () => {
+  test("with nothing flagged, a failed send is tried again on the re-check schedule until it goes out", async () => {
+    await round("255.255.255.255: ENETUNREACH");
+    assert.equal(duplicateCheckState().check.state, "failed");
+    await nextRound();
+    assert.equal(duplicateCheckState().check.state, "ok", "a server that booted ahead of its network never checked again");
+  });
+
+  test("a send that rejects reads as failed, and the check is tried again", async () => {
     stopDuplicateCheck();
     let calls = 0;
     startDuplicateCheck({
@@ -148,8 +155,8 @@ describe("a check that could not be sent", () => {
     await flush();
     assert.equal(duplicateCheckState().check.state, "failed", "a rejected send left the check where it was");
     assert.ok(duplicateCheckState().check.reason?.includes("ERR_SOCKET_DGRAM_NOT_RUNNING"));
-    heardDuplicate("192.0.2.60", "it checked for this id");
+    mock.timers.tick(RECHECK);
     await flush();
-    assert.equal(calls, 2, "a rejected send stranded the round: nothing heard later starts another");
+    assert.equal(calls, 2, "a rejected send stranded the round: the check never went out again");
   });
 });

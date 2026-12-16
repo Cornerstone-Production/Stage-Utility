@@ -6,7 +6,8 @@
 // server checking for it). Module state, one responder per process.
 //
 // A round goes out at start, on an id change, and on evidence heard while idle;
-// each finished round schedules the next only while something is flagged.
+// each finished round schedules the next only while something is flagged or
+// the send failed.
 // CLEAR_AFTER_MISSES rounds of silence clear an address, so one lost datagram
 // cannot flicker the flag.
 
@@ -162,13 +163,14 @@ function countRound(): void {
 
 /**
  * The end of every round, counted or failed: the one place the next is scheduled.
- * Only while something is flagged; a failed send while flagged still retries,
- * because a round that goes out is the only way a flag clears.
+ * Only while something is flagged, or the send failed: a round that goes out is
+ * the only way a flag clears, and a server that booted ahead of its network
+ * has not checked at all.
  */
 function finishRound(): void {
   inFlight = false;
   report();
-  if (recheckTimer || !opts || duplicates.size === 0) return;
+  if (recheckTimer || !opts || (duplicates.size === 0 && check.state !== "failed")) return;
   recheckTimer = armTimeout(() => {
     recheckTimer = null;
     checkNow();
