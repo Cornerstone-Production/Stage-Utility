@@ -2117,7 +2117,7 @@ test("a WHEP attempt stopped while its answer is applied still DELETEs the sessi
   }
 });
 
-test("an HLS attempt stopped while hls.js is still loading destroys the instance it then builds", async () => {
+test("an HLS attempt stopped while hls.js is still loading builds nothing on the element", async () => {
   let loaded!: () => void;
   const gate = new Promise<void>((resolve) => (loaded = resolve));
   const undoHls = installFakeHls(async () => {
@@ -2131,7 +2131,7 @@ test("an HLS attempt stopped while hls.js is still loading destroys the instance
     attempt.stop();
     loaded();
     await flush();
-    assert.deepEqual(FakeHls.last?.calls, ["loadSource /video/p/index.m3u8", "attachMedia", "destroy"]);
+    assert.equal(FakeHls.instances.length, 0, "a stopped attempt loaded into, or attached to, an element a newer attempt may own");
     assert.deepEqual(calls.filter((c) => c.fn !== "onPhase"), []);
   } finally {
     undoHls();

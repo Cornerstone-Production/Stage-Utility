@@ -493,6 +493,7 @@ export function startPlaybackAttempt(
       onFatal: (why) => {
         if (!ended) onDroppedAfterFrame(`hls.js: ${why}`);
       },
+      signal: controller.signal,
     })
       .then((hls) => {
         if (ended) {
