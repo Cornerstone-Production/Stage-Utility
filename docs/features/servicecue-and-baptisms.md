@@ -458,7 +458,9 @@ What the public sees is what ServiceCue shows here:
   layout and **All columns**
 - the rundown each of those types opens on, and every plan of theirs in the plan
   switcher, from the last 7 days through the next 60 days: last week's rundowns stay
-  public for up to 7 days
+  public for up to 7 days. A type that opens on a plan the switcher does not offer
+  (its next plan is more than 60 days out) has no rundown on the page until it does:
+  the page says the service has not been sent yet
 - the live position and the SPL peaks, for the plan the page offers and only that one.
   Of the live position that is the current item's id, label and length, the countdown
   target, the mode, whether Live has passed the plan's **SERVICE END** header, and the

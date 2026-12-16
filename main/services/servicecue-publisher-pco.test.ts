@@ -28,7 +28,7 @@ const { RATE_COUNT_HEADER, RATE_LIMIT_HEADER, RATE_PERIOD_HEADER } = await impor
 
 setPcoAccount(pcoHttp, "app", "secret");
 
-type Mutable = { state: Record<string, unknown> };
+type Mutable = { state: Record<string, unknown>; reads: { clear(): void } };
 const ctl = stageController as unknown as Mutable;
 
 const DAY = 86_400_000;
@@ -38,6 +38,8 @@ let asked: string[] = [];
 let used = 5;
 /** What the stub answers every Planning Center request with: 401 is credentials it refuses. */
 let pcoStatus = 200;
+/** How many days out each plan the stub lists is: the plans are 1001, 1002, ... in this order. */
+let planDays = [3, 6];
 
 function stubPco(): void {
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
@@ -56,10 +58,10 @@ function stubPco(): void {
         u.searchParams.get("filter") === "past"
           ? json([])
           : json(
-              [1, 2].map((i) => ({
-                id: `100${i}`,
+              planDays.map((days, i) => ({
+                id: `100${i + 1}`,
                 type: "Plan",
-                attributes: { title: `Plan ${i}`, sort_date: new Date(Date.now() + i * 3 * DAY).toISOString(), dates: "soon" },
+                attributes: { title: `Plan ${i + 1}`, sort_date: new Date(Date.now() + days * DAY).toISOString(), dates: "soon" },
               })),
             );
     } else if (/\/item_note_categories$/.test(p)) body = json([{ id: "1", type: "ItemNoteCategory", attributes: { name: "Audio", sequence: 0 } }]);
@@ -90,6 +92,7 @@ beforeEach(async () => {
   pcoHttp.resetRateLimit();
   used = 5;
   pcoStatus = 200;
+  planDays = [3, 6];
   asked = [];
   page.requests.length = 0;
   stubPco();
@@ -126,6 +129,21 @@ describe("the publisher and the Planning Center gate", () => {
     const first = asked.length;
     await pub.runCycle();
     assert.equal(asked.length, first, "an unchanged install went back to Planning Center inside its own cache lifetime");
+  });
+
+  it("leaves off the page the rundown of a type whose next plan is past the switcher's 60 days, and its notes with it", async () => {
+    // Nothing followed on this type, so it opens on its nearest plan, 90 days out: Planning Center lists it, the switcher does not.
+    planDays = [90];
+    ctl.state = { ...ctl.state, planId: null };
+    // The controller keeps its own copy of the plan list, which outlives the API cache: the last case's list would be this one's.
+    ctl.reads.clear();
+    await pub.start();
+    await pub.runCycle();
+    await pub.trickle();
+    assert.deepEqual(JSON.parse(page.docs.get("plans-upcoming")!).plans, [], "the stub's plan is inside the switcher's window");
+    assert.deepEqual(page.putKeys().filter((k) => k.startsWith("rundown-")), [], "a rundown went out for a plan the switcher does not offer");
+    for (const r of page.requests) assert.equal(r.body.includes("Song"), false, `${r.method} ${r.path} carries an item of a plan the switcher does not offer`);
+    assert.deepEqual(page.manifests().at(-1)!.docs.filter((k) => k.startsWith("rundown-")), []);
   });
 
   it("tells the page the zone the app's clocks run in, which is not the state's own null", async () => {

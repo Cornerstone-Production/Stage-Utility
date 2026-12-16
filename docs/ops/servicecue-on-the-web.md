@@ -17,7 +17,8 @@ How it works is in [ServiceCue publishing protocol](../reference/servicecue-publ
   the plan switcher (from the last 7 days through the next 60 days, so last week's
   rundowns stay public for up to 7 days), the live item, whether the service has passed its
   SERVICE END header, the countdown and the clock, and the whole rundown
-  of every plan that is published. **Every note on a published plan is public**, in
+  of every plan that is published. A service type whose next plan is further out than
+  60 days opens on no rundown until that plan comes into the switcher's window. **Every note on a published plan is public**, in
   every column: audio and band notes, lighting and video cues, and whatever else is
   written in a plan's item notes. Do not publish a plan whose notes you would not put
   on a poster in the lobby.

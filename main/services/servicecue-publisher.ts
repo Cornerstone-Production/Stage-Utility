@@ -244,6 +244,8 @@ class Run {
   readonly unsure = { docs: new Set<string>(), assets: new Set<string>() };
   readonly nextDue = new Map<string, number>();
   readonly currentKeys = new Set<string>();
+  /** The landing types whose last good read opened on a plan the switcher does not offer: their own rundown is kept off the page. */
+  readonly withheld = new Set<string>();
   /** The manifest the page last accepted, and what the last status said it holds. */
   manifestKey: string | null = null;
   pageHolds: PageStatus | null = null;
@@ -822,6 +824,8 @@ export class ServiceCuePublisher {
     }
 
     // The rundown each type opens on, and the same plan under its own key: the page asks for it that way once somebody picks it in the switcher.
+    // Only for a plan the switcher offers, which is not known before the first plan list.
+    if (!run.havePlans) return;
     run.currentKeys.clear();
     for (const id of ids) {
       if (!this.alive(run) || !this.pcoClear(run)) return;
@@ -829,10 +833,17 @@ export class ServiceCuePublisher {
       if (typeKey === null) continue;
       const r = await this.pcoRead(run, typeKey, `the rundown for service type ${id}`, () => source.rundown(id, null));
       if (!r.ok) continue;
-      await this.put(run, typeKey, JSON.stringify(r.value));
       const planId = r.value.planId;
+      // A type opens on its nearest plan, which can be past the switcher's window. A type with no plan opens on an empty rundown: nothing to keep back.
+      if (planId !== null && !this.publishes(run, id, planId)) {
+        if (!run.withheld.has(id)) console.log(`[publish] service type ${scrub(id)} opens on a plan the plan switcher does not offer; its rundown is kept off the page until the switcher offers it`);
+        run.withheld.add(id);
+        continue;
+      }
+      run.withheld.delete(id);
+      await this.put(run, typeKey, JSON.stringify(r.value));
       const planKey = planId ? rundownKey(id, planId) : null;
-      if (planKey !== null && this.plansOf(run).some((p) => p.serviceTypeId === id && p.planId === planId)) {
+      if (planKey !== null) {
         run.currentKeys.add(planKey);
         // The one read is that plan's too, which a trickle that failed it is waiting to retry.
         this.sourceRead(run, planKey);
@@ -897,7 +908,8 @@ export class ServiceCuePublisher {
       if (!this.pcoClear(run)) return;
       const r = await this.pcoRead(run, key, `the rundown for plan ${plan.planId}`, () => this.deps.source.rundown(plan.serviceTypeId, plan.planId));
       run.nextDue.set(key, Date.now() + (r.ok ? this.slowEveryMs() : this.timings.failRetryMs));
-      if (r.ok) await this.put(run, key, JSON.stringify(r.value));
+      // The list can change during the read: a plan it no longer offers is not sent.
+      if (r.ok && this.publishes(run, plan.serviceTypeId, plan.planId)) await this.put(run, key, JSON.stringify(r.value));
       await this.pause(run, this.timings.staggerMs);
     }
   }
@@ -977,7 +989,8 @@ export class ServiceCuePublisher {
   /**
    * Every document the page should hold, whether or not it has been sent this run: all the contract's
    * fixed keys (so one added to it cannot be deleted by the manifest for being forgotten here), less the
-   * two that need Planning Center while it is not connected, and a rundown for each landing type and each plan offered.
+   * two that need Planning Center while it is not connected, and a rundown for each plan offered and each landing type
+   * not known to open on a plan that is not.
    */
   private wantedDocs(run: Run): string[] {
     const keys = new Set<string>(FIXED_DOC_KEYS);
@@ -985,7 +998,8 @@ export class ServiceCuePublisher {
       keys.delete("service-types");
       keys.delete("plans-upcoming");
     } else {
-      const rundowns = [...run.known.landingIds.map((id) => rundownKey(id)), ...this.plansOf(run).map((p) => rundownKey(p.serviceTypeId, p.planId))];
+      const opened = run.known.landingIds.filter((id) => !run.withheld.has(id));
+      const rundowns = [...opened.map((id) => rundownKey(id)), ...this.plansOf(run).map((p) => rundownKey(p.serviceTypeId, p.planId))];
       for (const key of rundowns) if (key !== null) keys.add(key);
     }
     return [...keys].sort();

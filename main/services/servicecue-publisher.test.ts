@@ -361,6 +361,67 @@ describe("when Planning Center is read", () => {
   });
 });
 
+describe("the rundown a type opens on", () => {
+  // The plan list offers the last 7 days through the next 60 and the followed plan. A type with no plan in that window
+  // still opens on its nearest one, which is not offered, so its notes must not leave the building as the type's own copy.
+  const offeredWithout200 = () => PLANS.filter((p) => p.serviceTypeId !== "200");
+
+  it("is left off the page when the plan switcher does not offer its plan, and an offered one still goes", async (t) => {
+    const lines = logs(t);
+    const h = await harness();
+    h.source.data.plans = offeredWithout200();
+    await publishAll(h);
+    assert.deepEqual(h.page.putKeys().filter((k) => k.startsWith("rundown-200")), [], "a type's rundown went out for a plan the switcher does not offer");
+    for (const r of h.page.requests) assert.equal(/\b2001\b/.test(`${r.path}${r.body}`), false, `${r.method} ${r.path} carries the plan the switcher does not offer`);
+    assert.deepEqual(h.page.manifests().at(-1)!.docs.filter((k) => k.startsWith("rundown-")), ["rundown-100", "rundown-100-1001", "rundown-100-1002"]);
+    assert.equal(JSON.parse(lastPut(h, "rundown-100")!).planId, "1001", "the offered type no longer opens");
+    await h.pub.runCycle();
+    assert.equal(lines.filter((l) => /^\[publish\] service type 200 opens on a plan the plan switcher does not offer/.test(l)).length, 1, JSON.stringify(lines));
+  });
+
+  it("is taken off the page when its plan leaves the switcher, and sent again once it is back", async () => {
+    const h = await harness();
+    await publishAll(h);
+    assert.ok(h.page.docs.has("rundown-200"));
+    // Three complete lists without it, and the plan is no longer offered; the type still opens on it.
+    h.source.data.plans = offeredWithout200();
+    for (let i = 0; i < 3; i++) await h.pub.runCycle();
+    assert.equal(h.page.docs.has("rundown-200"), false, "the page still holds a type's rundown for a plan the switcher no longer offers");
+    assert.equal(h.page.manifests().at(-1)!.docs.includes("rundown-200"), false);
+    h.source.data.plans = PLANS;
+    const before = h.page.puts().length;
+    await h.pub.runCycle();
+    assert.ok(h.page.puts().slice(before).some((p) => p.key === "rundown-200"), "a type whose plan is offered again was not sent again");
+    assert.ok(h.page.manifests().at(-1)!.docs.includes("rundown-200"));
+  });
+
+  it("leaves out the other plans too, when the switcher stops offering one while it is being read", async () => {
+    const h = await harness();
+    h.source.data.rundownMs = 50;
+    await h.pub.start();
+    // The cycle starts the pass over the other plans as it ends.
+    await h.pub.runCycle();
+    const pass = h.pub.trickle();
+    await waitFor(() => h.source.calls.rundown.some((c) => c.planId === "1002"), "the read of plan 1002", 2000);
+    // Taken off the landing page mid-read: its plans leave the switcher.
+    h.source.data.landing = ["200"];
+    await h.pub.runCycle();
+    await pass;
+    assert.equal(h.page.putKeys().includes("rundown-100-1002"), false, "a plan the switcher stopped offering during its read was sent");
+  });
+
+  it("is not read until the plan list has been, since nothing is known to be offered before it", async (t) => {
+    const lines = logs(t);
+    const h = await harness();
+    h.source.data.unavailable = "PCO API error 500";
+    await h.pub.start();
+    await h.pub.runCycle();
+    assert.deepEqual(h.source.calls.rundown, [], "a rundown was read before any plan list");
+    assert.deepEqual(h.page.putKeys().filter((k) => k.startsWith("rundown-")), []);
+    assert.equal(lines.some((l) => /plan switcher does not offer/.test(l)), false, JSON.stringify(lines));
+  });
+});
+
 describe("the manifest", () => {
   it("drops what the page should no longer keep, and says what the page removed", async (t) => {
     const lines = logs(t);
@@ -453,7 +514,8 @@ describe("the manifest", () => {
     await h.pub.runCycle();
     assert.deepEqual(rundowns(), ["rundown-200", "rundown-200-2001"], "a plan was dropped before three complete lists");
     await h.pub.runCycle();
-    assert.deepEqual(rundowns(), ["rundown-200"], "a plan stayed after three complete lists without it");
+    // The type still opens on that plan, so its own copy goes with it.
+    assert.deepEqual(rundowns(), [], "a plan stayed after three complete lists without it");
     assert.equal(h.page.docs.has("rundown-200-2001"), false, "the page still holds a plan that was dropped");
   });
 
