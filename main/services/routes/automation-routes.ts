@@ -28,6 +28,7 @@ import { planOwnedPress, rewriteOf, type DraftButton, type OwnedPressRequest } f
 import type { OwnedBy } from "../../types/automation.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
 import { propresenterManager } from "../propresenter-service.js";
+import { isCooldown } from "../rule-steps.js";
 import { scrub } from "../scrub.js";
 import { stageController } from "../stage-controller.js";
 
@@ -69,7 +70,7 @@ function stepOf(field: string, v: unknown): { id: string; params: Record<string,
 }
 
 /**
- * The name and steps of a rule body, checked and normalised BEFORE anything reads them:
+ * The name, flags and steps of a rule body, checked and normalised BEFORE anything reads them:
  * the engine, ruleIssues and the validators all assume trigger and action are
  * objects and conditions an array, so a body that is not is the caller's
  * mistake, a 400 here, not a TypeError out of them.
@@ -78,8 +79,10 @@ function stepOf(field: string, v: unknown): { id: string; params: Record<string,
  * changes. `conditions` is optional on a create, per docs/automation.md ("zero or
  * more"): `forCreate` saves a missing one as [].
  *
- * One of the two places a rule's step shape is checked: rulesRestoreCheck in
- * automation-store.ts is the other, for a restored file. Change one, change both.
+ * One of three places a rule's shape is checked: rulesRestoreCheck in
+ * automation-store.ts is another, for a restored file, and withSteps in
+ * rule-steps.ts the third, for whatever the file holds at boot. Change one,
+ * change all three.
  */
 function normalizeSteps(
   body: Record<string, unknown>,
@@ -88,6 +91,12 @@ function normalizeSteps(
   // Required on a create. A name of only spaces lists as an empty row in Automation.
   if ((forCreate || "name" in body) && (typeof body.name !== "string" || !body.name.trim())) {
     return { problem: "body.name must be text that is not blank" };
+  }
+  for (const key of ["enabled", "oncePerService"] as const) {
+    if (key in body && typeof body[key] !== "boolean") return { problem: `body.${key} must be true or false` };
+  }
+  if ("cooldownSec" in body && !isCooldown(body.cooldownSec)) {
+    return { problem: "body.cooldownSec must be a number of seconds, 0 or more" };
   }
   const out = { ...body };
   for (const key of ["trigger", "action"] as const) {
