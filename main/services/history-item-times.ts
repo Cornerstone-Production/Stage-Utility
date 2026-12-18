@@ -18,17 +18,6 @@ import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "
 import { broadcast } from "./broadcaster.js";
 import { scrub } from "./scrub.js";
 
-/** What an overlay did, including what it could not place. */
-export interface ItemTimeOverlay {
-  /** The record as the operator should see it: raw items with the corrections on top. */
-  record: ServiceTimeline;
-  /** Edits whose (itemId, sequence) names no run in this record — a rebuild or a
-   *  merge moved the run out from under them. Returned rather than swallowed:
-   *  the caller decides whether to tell the operator, and the edit itself is
-   *  kept, so the run coming back restores the correction. */
-  orphaned: ServiceItemTimeEdit[];
-}
-
 /** A run's identity as a map key. JSON rather than a joined string: an itemId is
  *  a Planning Center value, and any separator picked by hand is a separator two
  *  different runs could collide on. (An earlier version used a literal NUL,
@@ -63,11 +52,14 @@ function rawItem(it: ServiceTimelineItem): ServiceTimelineItem {
   };
 }
 
-/** Pure overlay. Recomputes actualDurationSec from the effective stamps so Actual and overrun follow the edit. */
-export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
+/** The record as the operator should see it: raw items with the corrections on
+ *  top. Pure. Recomputes actualDurationSec from the effective stamps so Actual
+ *  and overrun follow the edit. An edit naming a run the record no longer has is
+ *  not applied, and kept, so the run coming back restores the correction. */
+export function overlaidTimeline(record: ServiceTimeline): ServiceTimeline {
   const items = record.items.map(rawItem);
   const edits = record.itemTimeEdits ?? [];
-  if (edits.length === 0) return { record: { ...record, items }, orphaned: [] };
+  if (edits.length === 0) return { ...record, items };
 
   // At most ONE correction per run is applied, and it is the LAST.
   //
@@ -80,13 +72,9 @@ export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
   const byRun = new Map<string, ServiceItemTimeEdit>();
   for (const e of edits) byRun.set(runKey(e), e);
 
-  const orphaned: ServiceItemTimeEdit[] = [];
   for (const edit of edits) {
     const i = items.findIndex((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-    if (i < 0) {
-      orphaned.push(edit);
-      continue;
-    }
+    if (i < 0) continue; // no such run now
     if (byRun.get(runKey(edit)) !== edit) continue; // superseded
     const raw = items[i];
     const startedAt = edit.startedAt ?? raw.startedAt;
@@ -103,11 +91,7 @@ export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
       editedFrom: { startedAt: raw.startedAt, endedAt: raw.endedAt, actualDurationSec: raw.actualDurationSec },
     };
   }
-  return { record: { ...record, items }, orphaned };
-}
-
-export function overlaidTimeline(record: ServiceTimeline): ServiceTimeline {
-  return applyItemTimeEdits(record).record;
+  return { ...record, items };
 }
 
 /** Every push of this channel carries the overlay. */
@@ -126,32 +110,39 @@ export function broadcastTimeline(record: ServiceTimeline): void {
  * references it was given, so object identity is the one handle that survives
  * the renumber.
  */
-export function bindItemTimeEdits(
-  ...records: ServiceTimeline[]
-): Map<ServiceTimelineItem, ServiceItemTimeEdit> {
-  const bound = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
+export function bindItemTimeEdits(...records: ServiceTimeline[]): BoundItemTimeEdits {
+  const byItem = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
+  const unbound: ServiceItemTimeEdit[] = [];
   for (const rec of records) {
     for (const edit of rec.itemTimeEdits ?? []) {
       const item = rec.items.find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-      if (item) bound.set(item, edit);
+      if (item) byItem.set(item, edit);
+      else unbound.push(edit);
     }
   }
-  return bound;
+  return { byItem, unbound };
 }
 
-/** Re-key bound edits onto the items' CURRENT sequence numbers. Items that did
- *  not survive the merge drop their edit with them, which is what "the local run
- *  wins" already means for the timings themselves. */
-export function rekeyItemTimeEdits(
-  bound: Map<ServiceTimelineItem, ServiceItemTimeEdit>,
-  items: ServiceTimelineItem[],
-): ServiceItemTimeEdit[] {
-  const out: ServiceItemTimeEdit[] = [];
+/** Edits bound to item objects, and those whose run was not in their own record. */
+export interface BoundItemTimeEdits {
+  byItem: Map<ServiceTimelineItem, ServiceItemTimeEdit>;
+  unbound: ServiceItemTimeEdit[];
+}
+
+/** Re-key bound edits onto the items' CURRENT sequence numbers. An edit whose
+ *  item did not survive the merge, or that never bound, is returned orphaned
+ *  for the caller to log. */
+export function rekeyItemTimeEdits(bound: BoundItemTimeEdits, items: ServiceTimelineItem[]): CarriedItemTimeEdits {
+  const edits: ServiceItemTimeEdit[] = [];
+  const landed = new Set<ServiceItemTimeEdit>();
   for (const item of items) {
-    const edit = bound.get(item);
-    if (edit) out.push({ ...edit, itemId: item.itemId, sequence: item.sequence });
+    const edit = bound.byItem.get(item);
+    if (!edit) continue;
+    edits.push({ ...edit, itemId: item.itemId, sequence: item.sequence });
+    landed.add(edit);
   }
-  return out;
+  const orphaned = [...bound.unbound, ...[...bound.byItem.values()].filter((e) => !landed.has(e))];
+  return { edits, orphaned };
 }
 
 /** The result of carrying edits onto a freshly derived item list. */
@@ -188,7 +179,7 @@ export function carryItemTimeEdits(
   const edits = prior.itemTimeEdits ?? [];
   if (edits.length === 0) return { edits: [], orphaned: [] };
 
-  // Keyed on the PRIOR numbering. Last wins, matching applyItemTimeEdits, so a
+  // Keyed on the PRIOR numbering. Last wins, matching overlaidTimeline, so a
   // record that somehow holds two edits for one run carries the same one that
   // was being applied rather than a different one.
   const byRun = new Map<string, ServiceItemTimeEdit>();
@@ -243,8 +234,7 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
 
   const lo = Date.parse(record.startedAt);
   const hi = record.endedAt ? Date.parse(record.endedAt) : Number.POSITIVE_INFINITY;
-  const clamp = (iso: string | undefined): string | undefined => {
-    if (iso == null) return undefined;
+  const clamp = (iso: string): string => {
     const t = Date.parse(iso);
     // An unparseable stamp is not evidence about where it belongs, and moving it
     // to a window edge would invent a time. Left for the drop test below.

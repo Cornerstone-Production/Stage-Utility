@@ -252,7 +252,10 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
     const ctx = { serviceKey: this.current.serviceKey, serviceDate: this.current.serviceDate };
     void sampleArchive
       .writeManifest(ctx)
-      .then(() => sampleArchive.closeService(ctx.serviceKey))
+      .then(() => {
+        // Reopened while the manifest flushed: its writers are in use again.
+        if (this.getOpenRecord()?.serviceKey !== ctx.serviceKey) sampleArchive.closeService(ctx.serviceKey);
+      })
       .catch((err) => console.error("[spl-recorder] archive close failed:", scrubError(err)));
   }
 }

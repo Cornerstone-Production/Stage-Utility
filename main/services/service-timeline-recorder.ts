@@ -60,15 +60,13 @@ class ServiceTimelineRecorder extends ItemRecorder<ServiceTimeline> {
 
   protected recordTick(live: LiveItemTick, record: ServiceTimeline): void {
     if (!this.advanceItem(live)) return; // closes the OUTGOING item
-    this.openItem(live); // create/reopen the now-current item
+    this.openItem(live, record); // create/reopen the now-current item
     broadcastTimeline(record);
     this.schedulePersist();
   }
 
   /** Open (or reopen) the current item — snapshot planned length + actual start. */
-  private openItem(live: LiveItemTick): void {
-    const record = this.current;
-    if (!record) return;
+  private openItem(live: LiveItemTick, record: ServiceTimeline): void {
     const id = live.currentItemId;
     const title = liveItemTitle(live);
     const planned = plannedLengthSec(live);

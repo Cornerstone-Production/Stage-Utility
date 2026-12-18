@@ -244,7 +244,8 @@ export function recomputeAttendance(att: ServiceAttendance): RebaseSkipped | nul
     else if (baseline == null) skipped = "no-baseline";
     else {
       att.attendanceBaseline = baseline + base;
-      if (base !== 0) for (const x of s) x.attendance -= base;
+      // A reading that is not a number is carried as is, as alignAttendance does.
+      if (base !== 0) for (const x of s) if (finiteOrNull(x.attendance) != null) x.attendance -= base;
     }
   }
   Object.assign(att, attendanceStats(s));

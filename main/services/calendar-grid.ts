@@ -128,7 +128,7 @@ export function monthOffsetOf(key: string, zone: TimeZone = appTimeZone(), nowMs
 }
 
 /** Use explicit instants for all 42 visible days to fill adjacent-month squares and avoid PCO interpreting dates in the org's zone. */
-export function gridWindow(monthAnchorIso: string, zone: TimeZone = appTimeZone()): { fromIso: string; toIso: string } {
+export function gridWindow(monthAnchorIso: string, zone: TimeZone): { fromIso: string; toIso: string } {
   const startKey = gridStartKey(anchorParts(monthAnchorIso, zone));
   const from = startOfZonedDay(startKey, zone);
   // One second before the next day begins, so the bound is inclusive of the last
@@ -149,7 +149,7 @@ function compareEvents(a: CalendarEventDTO, b: CalendarEventDTO): number {
 export function buildGrid(
   events: readonly CalendarEventDTO[],
   monthAnchorIso: string,
-  zone: TimeZone = appTimeZone(),
+  zone: TimeZone,
 ): CalendarGrid {
   const p = anchorParts(monthAnchorIso, zone);
   const monthPrefix = `${p.year}-${pad2(p.month)}`;
@@ -182,7 +182,7 @@ export function buildGrid(
     const firstVisible = fromKey < firstKey ? firstKey : fromKey;
     const lastVisible = toKey > lastKey ? lastKey : toKey;
     for (let key = firstVisible; key <= lastVisible; key = addDays(key, 1)) {
-      byKey.get(key)?.push(ev);
+      byKey.get(key)!.push(ev); // every key in [firstKey, lastKey] is a square
     }
   }
 

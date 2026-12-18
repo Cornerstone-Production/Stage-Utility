@@ -160,6 +160,9 @@ test("no live-poller tick for a while (a dropped PCO poll, or the plan deselecte
       for (const r of [splRecorder, attendanceRecorder, serviceTimelineRecorder]) {
         (r as unknown as { lastLiveAt: number }).lastLiveAt = Date.now() - SERVICE_GAP_MS - 1;
       }
+      // Attendance also counts the last tick that reached its open record (the
+      // arrival ramp has no running tick), and no tick has come since either.
+      (attendanceRecorder as unknown as { lastRecordTickAt: number }).lastRecordTickAt = Date.now() - SERVICE_GAP_MS - 1;
 
       await act(async () => {
         mock.timers.tick(30_000);

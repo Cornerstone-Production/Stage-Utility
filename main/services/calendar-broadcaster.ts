@@ -8,35 +8,20 @@ import { broadcast, channelHasSubscribers } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
-import type { CalendarGrid } from "../types/calendar.js";
-import { CALENDAR_REFRESH_MS } from "../types/calendar.js";
-import { clearedInterval } from "./timers.js";
+import { CALENDAR_REFRESH_MS, type CalendarGridFrame } from "../types/calendar.js";
 
 /** The SSE channel. Also listed in renderer/lib/sse-channels.ts (hydrated, because
  *  a calendar is state) and in automation-coverage.test.ts's BROADCAST_CHANNELS. */
 export const CALENDAR_CHANNEL = "calendar:grid";
 
-/**
- * How often the server re-reads Planning Center. ONE read for the building,
- * however many walls are showing it.
- *
- * The period lives in types/calendar.ts because the calendar client's cache TTL
- * is derived from it. Written out separately in both places, they were both
- * three minutes — and a cache entry stamped when its read COMPLETES outlives a
- * tick exactly three minutes later, so every other tick was served the cache and
- * the real interval was six minutes. The TTL is now a minute shorter than this
- * by construction.
- */
-const REFRESH_MS = CALENDAR_REFRESH_MS;
-
 /** What one view's read did. A view that failed keeps its last good grid. */
-export interface CalendarRefreshFailure {
+interface CalendarRefreshFailure {
   viewId: string;
   message: string;
 }
 
 class CalendarBroadcaster {
-  private latest: Record<string, CalendarGrid> = {};
+  private latest: CalendarGridFrame = {};
   /** Structural signature of `latest`, for the change test below. */
   private signature = "";
   private timer: NodeJS.Timeout | null = null;
@@ -58,7 +43,7 @@ class CalendarBroadcaster {
 
   /** Latest grids by view id — the hello burst's snapshot, so a display opened
    *  mid-month is not blank until something happens to change. */
-  getLatest(): Record<string, CalendarGrid> {
+  getLatest(): CalendarGridFrame {
     return this.latest;
   }
 
@@ -77,13 +62,9 @@ class CalendarBroadcaster {
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => this.refreshInBackground("timer"), REFRESH_MS);
+    this.timer = setInterval(() => this.refreshInBackground("timer"), CALENDAR_REFRESH_MS);
     // An idle timer must not hold the process open.
     this.timer.unref?.();
-  }
-
-  stop(): void {
-    this.timer = clearedInterval(this.timer);
   }
 
   /**
@@ -97,21 +78,25 @@ class CalendarBroadcaster {
       this.trailingWanted = true;
       return await this.inFlight;
     }
-    this.inFlight = this.refreshUntilQuiet().finally(() => {
-      this.inFlight = null;
-    });
+    this.inFlight = this.refreshUntilQuiet();
     return await this.inFlight;
   }
 
   /** Read, and read once more if anything asked while that was happening. */
+  /** Clears inFlight in the same step as the last trailing check, so a refresh
+   *  arriving after it starts a pass rather than awaiting a finished one. */
   private async refreshUntilQuiet(): Promise<CalendarRefreshFailure[]> {
-    for (;;) {
-      this.trailingWanted = false;
-      const force = this.pendingForce;
-      this.pendingForce = false;
-      const failed = await this.readAndBroadcast(force);
-      if (!this.trailingWanted) return failed;
-      console.log("[calendar] a refresh arrived while one was running — folding it into one more pass");
+    try {
+      for (;;) {
+        this.trailingWanted = false;
+        const force = this.pendingForce;
+        this.pendingForce = false;
+        const failed = await this.readAndBroadcast(force);
+        if (!this.trailingWanted) return failed;
+        console.log("[calendar] a refresh arrived while one was running — folding it into one more pass");
+      }
+    } finally {
+      this.inFlight = null;
     }
   }
 
@@ -119,7 +104,7 @@ class CalendarBroadcaster {
     if (!force && !channelHasSubscribers(CALENDAR_CHANNEL)) return [];
 
     const views = stageController.getState().views.filter((v) => v.kind === "calendar");
-    const next: Record<string, CalendarGrid> = {};
+    const next: CalendarGridFrame = {};
     const failed: CalendarRefreshFailure[] = [];
 
     for (const view of views) {

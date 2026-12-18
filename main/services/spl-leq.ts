@@ -18,12 +18,12 @@
  * Fold one more `sample` (dB) into a running Leq.
  *
  * `leq` is the level so far across `count` samples, or null when this is the
- * first. Accumulating in the level domain rather than keeping a running sum of
+ * first. `sample` must be finite: every caller drops a reading that is not
+ * before it counts it. Accumulating in the level domain rather than keeping a running sum of
  * powers keeps the stored record readable and bounded — the intermediate
  * 10^(L/10) never exceeds ~1e13 for any real-world SPL.
  */
 export function addLeqSample(leq: number | null, count: number, sample: number): number {
-  if (!Number.isFinite(sample)) return leq ?? 0;
   if (leq == null || count <= 0) return sample;
   const total = count * 10 ** (leq / 10) + 10 ** (sample / 10);
   return 10 * Math.log10(total / (count + 1));

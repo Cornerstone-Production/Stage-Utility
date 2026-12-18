@@ -488,7 +488,7 @@ thing.
 | POST | `/api/history/rebuild` | Recompute the timing, SPL, attendance and baptism summaries for `serviceKey` from the [raw rows](../data-archive.md). Answers `{ timeline, spl, attendance, baptism, baptismDetail?, failed, gapRepair }`, each of the first four `{ rebuilt, items, missing }`, and `gapRepair` what the boot repair's rule then did to a gap a boot-time close left (`none`, `repaired`, `left`, `waiting` while an attendance record cannot be read, or `failed`; see [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)); `409` while the service is recording or when there are no raw rows at all — both carry a body of `{ error, code }`, `code` being `"live"` for the first and `"no-raw-rows"` for the second (see `/api/baptism/rebuild` below) — `500` for any other failure (no detail in the body — the reason is on the server's own log) |
 | POST | `/api/history/item-counted` | Override whether one item counts toward the service timers: `{serviceKey, itemId, counted}`. Answers `{ok: true}` |
 | POST | `/api/history/item-times` | Correct one run of one item's recorded start/end. `{ serviceKey, itemId, sequence, startedAt?, endedAt? }` — ISO strings, `null` clears that override, an absent field leaves it alone. Answers the updated record with the correction applied |
-| POST | `/api/history/merge` | Merge `sourceKey` into `targetKey` and delete the source, raw samples included. Answers `{ok: true, …}` with what each of the three stores did |
+| POST | `/api/history/merge` | Merge `sourceKey` into `targetKey` and delete the source, raw samples included. Answers `{ok: true, …}` with what each of the three stores did. `400` when the two keys are the same or one is empty, `404` when `targetKey` names no recording or `sourceKey` has nothing to merge. A record that cannot be written stops the merge there with a `500` whose message names the records that had already merged; the `[history-edit]` log line has the cause |
 | POST | `/api/log/client` | `{ tag, message }` — one line onto the server log, so a browser-side failure reaches [`/log`](../ops/updates-and-logs.md). `tag` is a short lower-case word (`history`), written as `[history] …` at `warn`. Both fields are scrubbed, the message is cut at 300 characters, a bad `tag` or a blank `message` is `400`, a success answers `{ok: true}`, and a client is cut off after ten lines a minute with `429` — the cut-off writes one line of its own, so a throttled browser does not read as one that stopped failing |
 | GET | `/api/history/milestones` | The operator's dated marks for the Trends chart |
 | POST | `/api/history/milestones` | Add or replace one. `{ date, label, serviceTypeId? }`, plus `id` to replace. `400` with the reason for a `date` that is not a real `YYYY-MM-DD` day, a blank or over-60-character `label`, or a `serviceTypeId` nothing has recorded — each would store a mark nobody would ever see. Answers the whole list |
@@ -500,7 +500,8 @@ thing.
 Two things to know:
 
 - **A service that is recording right now cannot be edited or deleted** — these
-  answer `409`. The recorder holds the same record and would write its own copy
+  answer `409`. That includes the attendance record of the arrival ramp before
+  the service starts, which is sampled with nothing yet live. The recorder holds the same record and would write its own copy
   back over any change, and releasing it only makes the next live tick start a
   fresh empty record in its place. Correcting a recording is a post-hoc repair.
   A service whose record a recorder could not save yet is refused the same way,
@@ -512,7 +513,9 @@ Two things to know:
   the raw rows cannot undo it and clearing it restores what the recorder saw. An
   edited item carries `editedFrom` with the recorded values. `400` if the end is
   not after the start or either time falls outside the recording's own window.
-  Neighbouring items are not moved.
+  Neighbouring items are not moved. A merge carries each correction onto its
+  item's new place; one whose run the merge did not keep (the target already
+  had that run) is dropped and named on a `[history]` line.
 - **Deleting a recording keeps its raw samples.** The
   [data archive](../data-archive.md) is the source of truth the records are
   derived from; removing it is a separate, irreversible decision. A merge does
