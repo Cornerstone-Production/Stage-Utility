@@ -4,8 +4,7 @@
 
 import { type RouteCtx, json, error, pcoReadFailed, readJsonObject } from "./context.js";
 import type { PatchFile, ServiceCueLayout, Slot } from "../../types/stage.js";
-import type { CategoryRole } from "../../types/servicecue-roles.js";
-import { SlotsNotFoundError, stageController } from "../stage-controller.js";
+import { stageController } from "../stage-controller.js";
 import { PatchLinksNotUpdated, patchStore } from "../patch-store.js";
 import { patchShapeProblem } from "../patch-shape.js";
 import { parseXlsx } from "../patch-xlsx.js";
@@ -14,10 +13,8 @@ import { attachmentDisposition } from "../export-filename.js";
 import { toCsv } from "../patch-export-csv.js";
 import { toXlsx } from "../patch-export-xlsx.js";
 import { servicecuePublisher } from "../servicecue-publisher-instance.js";
-import { LayoutNameRefused } from "../servicecue-slug.js";
 import { layoutsRefusal } from "../servicecue-layout-shape.js";
 import { serviceTypeIdsRefusal } from "../servicecue-config-store.js";
-import { RolesRefused } from "../servicecue-roles-store.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { errorMessage } from "../errors.js";
 import { slotsBodyProblem } from "../slots-target-body.js";
@@ -39,13 +36,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
         error(res, refusal);
         return;
       }
-      try {
-        json(res, await stageController.saveServiceCueLayouts(body.layouts as ServiceCueLayout[]));
-      } catch (err) {
-        if (!(err instanceof LayoutNameRefused)) throw err;
-        error(res, err.message); // a name the save may not use: the editor shows why
-        return;
-      }
+      json(res, await stageController.saveServiceCueLayouts(body.layouts as ServiceCueLayout[])); // a refused name answers 400: the editor shows why
       servicecuePublisher.nudge(); // the public page follows an edit within a second or so
       return;
     }
@@ -176,16 +167,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.roles (array) required");
         return;
       }
-      let saved: CategoryRole[];
-      try {
-        saved = await stageController.saveServiceCueRoles(body.roles);
-      } catch (err) {
-        if (!(err instanceof RolesRefused)) throw err;
-        console.warn(`[servicecue] refused a roles save: ${scrub(err.message)}`);
-        error(res, err.message);
-        return;
-      }
-      json(res, saved);
+      json(res, await stageController.saveServiceCueRoles(body.roles));
       servicecuePublisher.nudge();
       return;
     }
@@ -304,12 +286,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       const displayId = typeof body.displayId === "string" ? body.displayId : "";
-      try {
-        json(res, await stageController.setSlots(displayId, body.slots as Slot[]));
-      } catch (err) {
-        if (!(err instanceof SlotsNotFoundError)) throw err;
-        error(res, err.message, err.status);
-      }
+      json(res, await stageController.setSlots(displayId, body.slots as Slot[]));
       return;
     }
 

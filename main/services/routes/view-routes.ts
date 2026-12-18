@@ -21,7 +21,7 @@ import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFI
 import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
-import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
+import { LayoutConflictError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
@@ -32,12 +32,6 @@ const IDS_ERROR = "body.ids must be a list of ids, each one text";
 /** `stage-utility-view-left-mic-display-2026-08-17.json`. */
 export function exportFilename(name: string, now: Date): string {
   return datedExportFilename("stage-utility-view", name, now);
-}
-
-/** Answer SlotsNotFoundError here and leave other failures to the dispatcher. */
-function slotsFailure(res: RouteCtx["res"], err: unknown): void {
-  if (!(err instanceof SlotsNotFoundError)) throw err;
-  error(res, err.message, err.status);
 }
 
 /** What a failed re-read of the imported views tells the operator, and the log. */
@@ -154,11 +148,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const want = wantType
         ? { serviceTypeId: wantType, planId: url.searchParams.get("planId") }
         : undefined;
-      try {
-        json(res, await stageController.getSlotTargets(scope, decodeURIComponent(targetsMatch[2]), want));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.getSlotTargets(scope, decodeURIComponent(targetsMatch[2]), want));
       return;
     }
 
@@ -170,15 +160,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     );
     if (method === "DELETE" && overrideMatch) {
       const scope: SlotsScope = overrideMatch[1] === "views" ? "view" : "object";
-      try {
-        json(res, await stageController.clearSlotsOverride(
-          scope,
-          decodeURIComponent(overrideMatch[2]),
-          decodeURIComponent(overrideMatch[3]),
-        ));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.clearSlotsOverride(
+        scope,
+        decodeURIComponent(overrideMatch[2]),
+        decodeURIComponent(overrideMatch[3]),
+      ));
       return;
     }
 
@@ -192,15 +178,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       const scope: SlotsScope = promoteMatch[1] === "views" ? "view" : "object";
-      try {
-        json(res, await stageController.promoteSlotsOverride(
-          scope,
-          decodeURIComponent(promoteMatch[2]),
-          body.planId,
-        ));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.promoteSlotsOverride(
+        scope,
+        decodeURIComponent(promoteMatch[2]),
+        body.planId,
+      ));
       return;
     }
 
@@ -218,11 +200,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, TARGET_ERROR);
         return;
       }
-      try {
-        json(res, await stageController.setViewSlots(viewSlotsMatch[1], body.slots as Slot[], target));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.setViewSlots(viewSlotsMatch[1], body.slots as Slot[], target));
       return;
     }
 
@@ -240,11 +218,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, TARGET_ERROR);
         return;
       }
-      try {
-        json(res, await stageController.setLayoutObjectSlots(objectSlotsMatch[1], body.slots as Slot[], target));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.setLayoutObjectSlots(objectSlotsMatch[1], body.slots as Slot[], target));
       return;
     }
 
@@ -316,11 +290,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.boardId (a board id, or null for none) required");
         return;
       }
-      try {
-        json(res, await stageController.setViewBoard(decodeURIComponent(viewBoardMatch[1]), boardId));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.setViewBoard(decodeURIComponent(viewBoardMatch[1]), boardId));
       return;
     }
 
@@ -337,11 +307,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, TARGET_ERROR);
         return;
       }
-      try {
-        json(res, await stageController.copyViewSlots(viewCopySlotsMatch[1], body.fromViewId, target));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.copyViewSlots(viewCopySlotsMatch[1], body.fromViewId, target));
       return;
     }
 
@@ -437,11 +403,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         } catch (err) {
           if (err instanceof LayoutConflictError) {
             json(res, { error: err.message, code: err.code, currentRev: err.currentRev }, 409);
-            return;
-          }
-          // A slots widget pointing at a board that does not exist.
-          if (err instanceof SlotsNotFoundError) {
-            error(res, err.message, err.status);
             return;
           }
           throw err;

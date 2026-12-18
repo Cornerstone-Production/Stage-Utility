@@ -7,7 +7,7 @@ import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from 
 import type { Slot } from "../../types/stage.js";
 import { MAX_PRESET_NAME } from "../presets-store.js";
 import { readablePresets } from "../slot-shape.js";
-import { SlotsNotFoundError, stageController } from "../stage-controller.js";
+import { stageController } from "../stage-controller.js";
 import { isOneLine } from "../../types/is-record.js";
 
 const PRESET_NAME_ERROR = `A preset name must be a non-empty single line of at most ${MAX_PRESET_NAME} characters.`;
@@ -33,12 +33,7 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
       }
       const name = (body.name as string).trim();
       if (typeof body.boardId === "string" && body.boardId) {
-        try {
-          json(res, readablePresets(await stageController.savePresetFromBoard(body.boardId, name)));
-        } catch (err) {
-          if (!(err instanceof SlotsNotFoundError)) throw err;
-          error(res, err.message, err.status);
-        }
+        json(res, readablePresets(await stageController.savePresetFromBoard(body.boardId, name)));
         return;
       }
       const displayIdForPreset =
@@ -69,13 +64,8 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.boardId must be a board id");
         return;
       }
-      try {
-        const presets = await stageController.importPreset((body.name as string).trim(), body.slots as Slot[], body.boardId as string | undefined);
-        json(res, readablePresets(presets));
-      } catch (err) {
-        if (!(err instanceof SlotsNotFoundError)) throw err;
-        error(res, err.message, err.status);
-      }
+      const presets = await stageController.importPreset((body.name as string).trim(), body.slots as Slot[], body.boardId as string | undefined);
+      json(res, readablePresets(presets));
       return;
     }
 
@@ -107,13 +97,8 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
         error(res, TARGET_ERROR);
         return;
       }
-      try {
-        const { state, viewId } = await stageController.applyPreset(target, id, slotsTarget);
-        json(res, { ...state, appliedViewId: viewId });
-      } catch (err) {
-        if (!(err instanceof SlotsNotFoundError)) throw err;
-        error(res, err.message, err.status);
-      }
+      const { state, viewId } = await stageController.applyPreset(target, id, slotsTarget);
+      json(res, { ...state, appliedViewId: viewId });
       return;
     }
 
@@ -144,16 +129,10 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       // Overwrite before renaming so a refusal leaves both unchanged.
-      try {
-        if (body.slots !== undefined) {
-          presets = await stageController.overwritePreset(id, "", body.slots as Slot[], body.boardId as string | undefined);
-        } else if (typeof body.overwriteFromDisplayId === "string") {
-          presets = await stageController.overwritePreset(id, body.overwriteFromDisplayId);
-        }
-      } catch (err) {
-        if (!(err instanceof SlotsNotFoundError)) throw err;
-        error(res, err.message, err.status);
-        return;
+      if (body.slots !== undefined) {
+        presets = await stageController.overwritePreset(id, "", body.slots as Slot[], body.boardId as string | undefined);
+      } else if (typeof body.overwriteFromDisplayId === "string") {
+        presets = await stageController.overwritePreset(id, body.overwriteFromDisplayId);
       }
       if (named.name !== undefined) presets = await stageController.renamePreset(id, named.name);
       json(res, readablePresets(presets));

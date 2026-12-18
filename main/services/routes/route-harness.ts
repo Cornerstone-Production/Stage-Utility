@@ -13,7 +13,8 @@
 import type * as http from "node:http";
 import { Readable } from "node:stream";
 
-import type { RouteCtx } from "./context.js";
+import { Refused } from "../refused.js";
+import { type RouteCtx, replyFailure } from "./context.js";
 
 /** What a handler wrote back. */
 export interface Captured {
@@ -102,13 +103,19 @@ export async function callRoute(
   req.url = path;
   req.headers = opts.headers ?? {};
 
-  await route({
-    req,
-    res,
-    pathname: url.pathname,
-    url,
-    method: (opts.method ?? "GET").toUpperCase(),
-  });
+  try {
+    await route({
+      req,
+      res,
+      pathname: url.pathname,
+      url,
+      method: (opts.method ?? "GET").toUpperCase(),
+    });
+  } catch (err) {
+    // A Refused is answered by the dispatcher with its own status; any other throw is the test's to see.
+    if (!(err instanceof Refused)) throw err;
+    replyFailure(res, err);
+  }
 
   return captured;
 }
