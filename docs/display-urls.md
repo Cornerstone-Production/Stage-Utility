@@ -202,17 +202,21 @@ second client expiry, so a backed-off client is not dropped from the registry
 every cycle. A page brought back into view polls immediately rather than waiting
 out the rest of its interval.
 
-The server names polling clients on [`/log`](ops/updates-and-logs.md):
+The server counts polling clients and open streams on
+[`/log`](ops/updates-and-logs.md), at most one line every 10 seconds:
 
 ```
-[events] poll client 1cef964f-8175-4b73-bc5e-693de5785d9f started
-[events] poll client 1cef964f-8175-4b73-bc5e-693de5785d9f expired (no poll for 30s)
+[events] 3 streams, 1 poll client (was 3 streams, 0 poll clients)
 ```
+
+The server holds at most 64 polling clients (and 256 streams). A page past that
+is refused, backs off as from any failed poll, and gets in once another client
+has gone quiet for 30 seconds; the refusal is an `[events] poll clients: refused
+one` line on `/log`.
 
 A client that has not polled for 30 seconds is treated as gone, and any producer
 that only runs while something is watching stands down with it — the same
-accounting an open stream gets. Open streams are named too, as
-`[events] stream client connected (3 streams)`.
+accounting an open stream gets.
 
 ## QR codes
 
