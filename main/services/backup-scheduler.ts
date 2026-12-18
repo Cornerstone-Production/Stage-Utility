@@ -162,17 +162,8 @@ export function isDue(sched: BackupSchedule, now: number): boolean {
   return now - last >= sched.intervalDays * 24 * 60 * 60 * 1000;
 }
 
-/**
- * Files this scheduler itself wrote: prefix + the exact stamp + extension.
- *
- * A bare `startsWith(prefix)` was not good enough to delete by. The destination
- * is a plain path so it can point at a share, and an operator pointing it at an
- * existing backups folder on the NAS — which is the obvious thing to do — could
- * already hold `config-2024.json` or `archive-old.zip` from another tool. prune
- * would delete those on its first successful run, silently. The project's rule is
- * that an operator's data is never deleted to tidy something up, and a file this
- * app did not write is by definition theirs.
- */
+/** Match only names this scheduler writes. A shared destination may hold
+ *  another tool's backups or other operator files that pruning must preserve. */
 export function ownBackupPattern(prefix: string, ext: string): RegExp {
   return new RegExp(`^${prefix}\\d{4}-\\d{2}-\\d{2}T[\\d-]+\\${ext}$`);
 }

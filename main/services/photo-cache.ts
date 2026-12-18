@@ -19,19 +19,8 @@ import { armTimeout } from "./timers.js";
 const MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 const MAX_BYTES = 250 * 1024 * 1024;
 
-/**
- * Hosts this proxy will fetch from.
- *
- * `/photos?u=` is reachable unauthenticated from the LAN and hands the response
- * body straight back, so without this it is an open proxy: `?u=http://192.168.1.1/`
- * or `?u=http://127.0.0.1:9090/metrics` makes the appliance fetch an internal host
- * the caller cannot reach itself, and reads the result. Every photo URL originates
- * from a PCO Person record — production serves them all from
- * avatars.planningcenteronline.com — so the legitimate surface is one domain.
- *
- * If PCO ever moves its avatars to another CDN the symptom is a default avatar
- * plus a named line in /log, not a silent blank: see the rejection log below.
- */
+/** The allowlist keeps the photo endpoint from becoming an open proxy.
+ *  Planning Center serves avatars from one domain. */
 const ALLOWED_HOSTS = ["planningcenteronline.com"];
 
 /** Is this a URL we are willing to fetch on a caller's behalf? */
@@ -79,11 +68,7 @@ async function cachedPhotoPath(photoUrl: string): Promise<string | null> {
   }
 }
 
-/**
- * Fetches in flight, by upstream URL. Thirteen slots across a Screens page ask
- * for the same few photos at once; without this each one fetched and wrote the
- * same file, and a reader could open it half-written.
- */
+/** Share one fetch per URL so readers never see a half-written file. */
 const inflight = new Map<string, Promise<string | null>>();
 
 export function getPhotoPath(photoUrl: string): Promise<string | null> {
@@ -103,14 +88,10 @@ async function loadPhoto(photoUrl: string): Promise<string | null> {
     const cached = await cachedPhotoPath(photoUrl);
     if (cached) return cached;
 
-    // Fetch with a timeout + one retry: PCO photo URLs occasionally blip, and a
-    // hung connection would otherwise stall the slot. Failures aren't cached, so
-    // the next request (or the client's retry) re-attempts.
+    // Failures stay uncached so a later request can retry.
     const buffer = await fetchPhoto(photoUrl);
     if (!buffer) return null;
-    // Written aside and renamed into place (atomicWrite), so the file is either
-    // absent or whole: it is served immutable, and a torn one would be kept for
-    // a year.
+    // Publish atomically because clients cache photos as immutable.
     const filePath = path.join(await getCacheDir(), urlToFilename(photoUrl));
     await atomicWrite(filePath, buffer);
     return filePath;
@@ -123,23 +104,13 @@ async function loadPhoto(photoUrl: string): Promise<string | null> {
 /** A cached photo, and whether it is the size that was asked for. */
 export interface SizedPhoto {
   path: string;
-  /**
-   * True when the smaller copy could not be had and this is the photo at the
-   * geometry it was given instead. The caller must not cache that as the sized
-   * answer: it is the right image at the wrong size, and would stay wrong for a
-   * year under an immutable header.
-   */
+  /** A fallback is the original and must not be cached as the sized answer. */
   fellBack: boolean;
 }
 
 /** How long a smaller copy PCO failed to give is not asked for again. */
 const SIZED_RETRY_MS = 5 * 60 * 1000;
-/**
- * How long a request waits on PCO for the small copy when the original is
- * already on disk to stand in. Long enough for a healthy fetch (a few hundred
- * ms), so the small copy is what gets served; short enough that an unreachable
- * PCO costs a display this rather than fetchPhoto's 16 s of timeouts.
- */
+/** Bound the wait for a sized copy when the original is already cached. */
 const SIZED_WAIT_MS = 1500;
 
 /** `p`, or null if it has not settled within `ms`. `p` carries on regardless. */
@@ -176,15 +147,7 @@ function recordSizedFailure(sizedUrl: string): boolean {
   return news;
 }
 
-/**
- * Fetch the smaller copy, remembering it if PCO will not give it.
- *
- * Every request waiting on the same copy shares one fetch, and each of them
- * lands here when it fails. Only the first records it as news, so one failure is
- * one line. The line says what happens next rather than what was served: this
- * request may yet be answered by the original, or by nothing, and a failure of
- * the original is its own line.
- */
+/** A shared sized fetch logs and remembers its first failure only once. */
 async function fetchSized(photoUrl: string, sizedUrl: string, size: number): Promise<string | null> {
   const got = await getPhotoPath(sizedUrl);
   if (!got && recordSizedFailure(sizedUrl)) {
@@ -209,28 +172,10 @@ function firstFound<T>(ps: Promise<T | null>[]): Promise<T | null> {
 }
 
 /**
- * The photo at `photoUrl`, at most `size` device pixels on its longest side.
- *
- * `size` null means the geometry the URL already carries — the server's choice,
- * and what every request got before displays said how big they draw.
- *
- * The smaller copy comes from PCO's own resizer (see avatar-geometry.ts), not
- * from resizing here: no image library, and PCO's CDN caches every variant. Its
- * disk entry is keyed by the sized upstream URL, and the size is IN that URL's
- * geometry — so a full-size photo already on disk from before sizes existed has
- * a different key and is never handed out as the small one.
- *
- * PCO gets SIZED_WAIT_MS to deliver the small copy. If it has not, the photo at
- * its own geometry stands in (`fellBack`), so a slot shows the right face rather
- * than a broken image: from disk at once if it is there, otherwise fetched
- * alongside the small copy, whichever arrives first. Without the cap an
- * unreachable PCO held every load for 16 s, for a face that was on disk all
- * along, and 32 s for one that was not. The small copy's fetch carries on, so
- * the next load gets it.
- *
- * A small copy PCO failed is not asked for again for SIZED_RETRY_MS, so an outage
- * costs one fetch and one line per photo, not one per load. Null only when
- * neither the small copy nor the original can be had.
+ * `size` caps the longest side via PCO's resizer and the sized URL is the cache key.
+ * A null size uses the original URL. After SIZED_WAIT_MS, the original can stand in
+ * while the sized fetch continues. Retry failed sizes after SIZED_RETRY_MS.
+ * Returns null when neither copy is available.
  */
 export async function getSizedPhotoPath(photoUrl: string, size: number | null): Promise<SizedPhoto | null> {
   const sizedUrl = size === null || !isAllowedPhotoUrl(photoUrl) ? photoUrl : downscaleAvatarUrl(photoUrl, size);
@@ -242,7 +187,6 @@ export async function getSizedPhotoPath(photoUrl: string, size: number | null): 
   const sizedHit = await cachedPhotoPath(sizedUrl);
   if (sizedHit) return { path: sizedHit, fellBack: false };
 
-  // Neither of these rejects: getPhotoPath logs its own failure and returns null.
   const fetching = sizedRecentlyFailed(sizedUrl) ? null : fetchSized(photoUrl, sizedUrl, size);
   if (fetching) {
     const quick = await within(fetching, SIZED_WAIT_MS);
@@ -275,14 +219,8 @@ export async function prunePhotoCache(): Promise<void> {
 async function fetchPhoto(photoUrl: string): Promise<Buffer | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      // redirect: "manual" is load-bearing, not a tidy-up. fetch follows redirects
-      // by default and only the FIRST url is checked against the allowlist, so a
-      // single redirect on any allowed host — including https to plain http —
-      // walks straight to an internal address and hands the body back to the
-      // caller. That is the exact attack the allowlist exists to stop, and it
-      // reduced the guarantee to "PCO has no open redirect anywhere on its
-      // domain", which this code cannot assert. Real avatars answer 200 with no
-      // Location, so refusing 3xx costs nothing.
+      // Keep redirects manual. A followed redirect could bypass the host allowlist
+      // and reach the LAN.
       const response = await fetch(photoUrl, {
         signal: AbortSignal.timeout(8000),
         redirect: "manual",
@@ -298,25 +236,13 @@ async function fetchPhoto(photoUrl: string): Promise<Buffer | null> {
         if (response.status >= 400 && response.status < 500) return null; // don't retry client errors
         continue;
       }
-      // What is cached is served immutable for a year, so a 200 that is a web page
-      // (a captive portal, a proxy's error page) must not be kept as the photo.
-      // A denylist, not "must be image/*": a CDN that serves avatars as
-      // binary/octet-stream is still serving avatars.
+      // Refuse obvious error pages before immutable caching while allowing binary CDN responses.
       const contentType = response.headers.get("content-type") ?? "";
       if (/^(text\/|application\/(json|xml))/i.test(contentType)) {
         console.error(`[photo-cache] refused a ${scrub(contentType)} body from ${scrub(photoUrl)}: not an image`);
         return null;
       }
-      // The 250 MB cache cap is only enforced by a once-daily prune, so without a
-      // per-photo ceiling a stream of large responses can fill a Pi's card between
-      // runs. An avatar that trips this is not an avatar.
-      //
-      // The declared length is a fast path, not the guard. A chunked response has
-      // no content-length, Number(null) is 0, and the check passed — so the cap
-      // only ever applied to responses that declared a size, and everything else
-      // was fully materialised in a Pi's heap before the size was even looked at.
-      // The body is therefore read incrementally and abandoned the moment it goes
-      // over, which is what the guarantee needs to be.
+      // Content-Length is a fast path. readCapped enforces the limit on the body.
       const declared = Number(response.headers.get("content-length"));
       if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) {
         console.error(`[photo-cache] refused ${scrub(declared)} declared bytes from ${scrub(photoUrl)} (over cap)`);
@@ -329,9 +255,6 @@ async function fetchPhoto(photoUrl: string): Promise<Buffer | null> {
       }
       return buf;
     } catch (err) {
-      // The URL is a caller's string (/photos?u=), so it goes through scrub() like
-      // every other value here. One template, no trailing arguments: a `%s` in the
-      // URL then has nothing to eat.
       console.error(`[photo-cache] fetch attempt ${scrub(attempt + 1)} failed for ${scrub(photoUrl)}: ${scrubCause(err)}`);
     }
   }

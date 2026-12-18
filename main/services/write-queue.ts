@@ -1,17 +1,5 @@
-// write-queue.ts — serialise writes to one file, and name temp files uniquely.
-//
-// Two stores had independently grown the same need and only one had solved it.
-// DataStore serialises through a promise chain so concurrent callers cannot
-// interleave a read-modify-write; secrets.ts had no such guard and, worse, wrote
-// through a temp path fixed at `${file}.tmp`. Two overlapping saves then wrote
-// the SAME temp file with different ciphertexts — a non-atomic writeFile, so the
-// bytes could interleave — and the first rename promoted a blob whose AES-GCM
-// auth tag no longer verified. Every integration credential and wireless
-// password, gone, with the loser's rename failing ENOENT out of an HTTP handler.
-//
-// So this exists once, and both use it. A unique temp name per write means two
-// writers can never share a scratch file even if they are never serialised; the
-// queue means, for one store, they are.
+// One queue per store serialises read-modify-write. A unique temp name per
+// write keeps concurrent writers from sharing a scratch file.
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
