@@ -1,10 +1,5 @@
 // log-routes.ts — the /log viewer, its /logs alias, and the JSON behind them.
-//
-// Not in ROUTE_MODULES. Those run AFTER the static build is offered, and the
-// viewer has to be served before it, or the SPA fallback swallows /log. It is
-// still a route module in shape so route-harness can drive the real handler —
-// the token gate is the kind of thing that must be tested by running it, not by
-// reading it.
+// This runs before ROUTE_MODULES so /log can answer before the SPA fallback.
 
 import { appTimeZone, isFollowingHostTimeZone } from "../app-timezone.js";
 import { getLevelCounts, getLogSince } from "../log-buffer.js";
@@ -17,17 +12,7 @@ import { SERVER_VERSION } from "../server-version.js";
 import { type RouteCtx, error, json, queryNumber } from "./context.js";
 import { CANONICAL_LOG_PATH, LOG_PAGE_PATHS } from "./log-paths.js";
 
-
-/**
- * Optional token gate for the log surfaces. The app has no auth (LAN-trusted),
- * so these are open by default like everything else; set STAGE_UTILITY_LOG_TOKEN
- * to require `?token=…`. Logs can carry internal detail, so this is the one
- * surface with a lock available.
- *
- * Read per request rather than captured at import: it is one env lookup on a
- * diagnostic route, and capturing it made the gate untestable without reloading
- * the module.
- */
+/** Read the token per request so tests can set it. */
 export function logAuthed(url: URL): boolean {
   const token = process.env.STAGE_UTILITY_LOG_TOKEN || null;
   return !token || secretsMatch(url.searchParams.get("token") ?? "", token);
@@ -38,19 +23,14 @@ export async function logRoutes(c: RouteCtx): Promise<void> {
   if (method !== "GET") return;
 
   if ((LOG_PAGE_PATHS as readonly string[]).includes(pathname)) {
-    // ONE gate for both paths, checked before the redirect. Redirecting first
-    // would answer an unauthorised /logs with a 302 and leave the 401 to happen
-    // somewhere else — indistinguishable, from the outside, from an alias that
-    // skips the check.
+    // Check the token before redirecting /logs.
     if (!logAuthed(url)) {
       res.writeHead(401, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Unauthorized — append ?token=…");
       return;
     }
     if (pathname !== CANONICAL_LOG_PATH) {
-      // 302, not 301: a permanent redirect is cached by the browser until the
-      // user clears it, and there is no way to reach into an operator's browser
-      // on a LAN appliance if this ever has to change.
+      // Use 302 because the server cannot clear a cached 301 from an operator’s browser.
       res.writeHead(302, { Location: CANONICAL_LOG_PATH + url.search, "Cache-Control": "no-store" });
       res.end();
       return;
@@ -69,8 +49,6 @@ export async function logRoutes(c: RouteCtx): Promise<void> {
     const slice = getLogSince(queryNumber(url, "since"));
     json(res, {
       ...slice,
-      // Counted over the whole buffer, not over the slice — "3 errors" has to
-      // mean the log, not whatever arrived in the last two seconds.
       checks: buildLogChecks({
         version: SERVER_VERSION,
         uptimeSec: process.uptime(),
@@ -79,9 +57,6 @@ export async function logRoutes(c: RouteCtx): Promise<void> {
         ...getLevelCounts(),
         states: integrationManager.getStates(),
         descriptors: integrationManager.getDescriptors(),
-        // PCO's own report of the quota, from the headers it puts on every
-        // response. Not a connection state, so not in the integration row: PCO
-        // can be perfectly reachable and one request from refusing the next.
         pcoRate: pcoHttp.rateLimitStatus(),
       }),
     });
