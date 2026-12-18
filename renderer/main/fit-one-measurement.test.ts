@@ -53,6 +53,11 @@ function isResizeObserver(n: ts.Node): n is ts.NewExpression {
   return (ts.isIdentifier(e) && e.text === "ResizeObserver") || (ts.isPropertyAccessExpression(e) && e.name.text === "ResizeObserver");
 }
 
+/** A call to the one guarded observer, `observeResize(el, cb)` (lib/use-element-size.ts). */
+function isObserveResize(n: ts.Node): n is ts.CallExpression {
+  return ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "observeResize";
+}
+
 /** The nearest named declaration around a node: the component or hook an effect lives in. */
 function declaration(node: ts.Node): ts.Node | undefined {
   for (let n: ts.Node | undefined = node; n; n = n.parent) {
@@ -70,7 +75,7 @@ function declaredName(node: ts.Node): string {
 const rel = (file: string) => path.relative(RENDERER, file).split(path.sep).join("/");
 
 /**
- * Every place that observes a box AND reads a content size back, as `file:name`.
+ * Every place that observes a box (through observeResize, or a raw ResizeObserver) AND reads a content size back, as `file:name`.
  *
  * Per DECLARATION, not per file: a second fit added as one more function inside a
  * file that already measures (layout-renderer.tsx has three observers) is a new
@@ -88,7 +93,7 @@ function measurements(file: string): string[] {
   const out: string[] = [];
   const seen = new Map<string, number>();
   walk(parse(file), (n) => {
-    if (!isResizeObserver(n)) return;
+    if (!isResizeObserver(n) && !isObserveResize(n)) return;
     const around = declaration(n);
     if (!around) return;
     let reads = false;
@@ -139,6 +144,24 @@ describe("one fit-to-box measurement", () => {
       "main/transcript-feed.tsx:useFollowNewest",
       "settings/brand-header.tsx:BrandHeader",
     ]);
+  });
+
+  test("a ResizeObserver is constructed only in these files", () => {
+    // observeResize is the guarded one: a browser without a ResizeObserver
+    // throws from `new ResizeObserver` at mount and the widget blanks. The
+    // second file is layout-renderer.tsx, whose two observers another change
+    // owns; it leaves this list when they move.
+    const found = sources(RENDERER)
+      .filter((f) => {
+        let made = false;
+        walk(parse(f), (n) => {
+          if (isResizeObserver(n)) made = true;
+        });
+        return made;
+      })
+      .map(rel)
+      .sort();
+    assert.deepEqual(found, ["lib/use-element-size.ts", "main/layout-renderer.tsx"]);
   });
 
   test("the bisection is declared once, in fit-to-box.ts", () => {
