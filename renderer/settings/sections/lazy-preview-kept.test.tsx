@@ -88,12 +88,14 @@ async function mount(n: number) {
   await act(async () => { view = render(page(n, "visible")); });
   const cardBox = (i: number) => view.container.querySelector(`[data-card="${i}"] > div`)!;
   const scroll = (i: number, on: boolean) => act(async () => { io.get(cardBox(i))!([{ isIntersecting: on }]); });
+  /** Several crossings the browser reports in one callback, oldest first. */
+  const crossings = (i: number, ons: boolean[]) => act(async () => { io.get(cardBox(i))!(ons.map((on) => ({ isIntersecting: on }))); });
   for (let i = 0; i < n; i++) await scroll(i, true);
   const frame = (i: number) => view.container.querySelector<HTMLIFrameElement>(`[data-card="${i}"] iframe`);
   const hide = () => act(async () => { view.rerender(page(n, "hidden")); });
   const show = () => act(async () => { view.rerender(page(n, "visible")); });
   const frames = () => view.container.querySelectorAll("iframe").length;
-  return { view, scroll, frame, hide, show, frames };
+  return { view, scroll, crossings, frame, hide, show, frames };
 }
 
 const tick = (ms: number) => act(async () => { mock.timers.tick(ms); });
@@ -239,4 +241,14 @@ test("a kept card that had not gone live when the page was hidden keeps its ten 
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("crossings batched into one callback: the latest decides whether the card is in view", async () => {
+  const { scroll, crossings, frames } = await mount(1);
+  await scroll(0, false);
+  await tick(FADE_MS);
+  assert.equal(frames(), 0, "a card scrolled out of view kept its iframe");
+
+  await crossings(0, [false, true]);
+  assert.equal(frames(), 1, "read the older crossing: a card back in view shows no preview");
 });
