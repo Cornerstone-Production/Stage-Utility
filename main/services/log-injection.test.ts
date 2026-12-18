@@ -468,7 +468,6 @@ const NOT_SCANNED = new Map<string, string>([
       "the fixed reason the address parser gives. An environment variable is the operator's, not a request's.",
   ],
   ["slots-store.ts", UNAUDITED],
-  ["smaart-service.ts", DEVICE],
   [
     "stageplots-store.ts",
     "logs one fixed sentence when stageplots.json's overrides are not a list, naming nothing the file " +
@@ -524,7 +523,6 @@ const NOT_SCANNED = new Map<string, string>([
       "of a file its caller writes (a store, a record, a backup), scrubbed, and an errno code. " +
       "Audited, not just excused.",
   ],
-  ["youtube-service.ts", DEVICE],
 ]);
 
 /** The files an HTTP request's own data can reach, as paths. */

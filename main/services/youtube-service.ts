@@ -205,19 +205,14 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       this.uploadsPlaylist = null;
     }
     this.cfg = { ...next };
-    this.resetReport();
-    this.restart();
+    this.reconfigure();
   }
 
-  override start(): void {
-    if (this.running || !this.configured) return;
-    // The OAuth line says what that mode cannot see (viewer count, a missed scheduled start); both are silent on a widget.
-    console.log(
-      this.cfg.mode === "key"
-        ? "[youtube] polling live status (public channel)"
-        : "[youtube] polling live status (OAuth) — no viewer count on this path, and a missed scheduled start is not visible until the broadcast is live",
-    );
-    super.start();
+  /** The OAuth line says what that mode cannot see (viewer count, a missed scheduled start); both are silent on a widget. */
+  protected override get startNote(): string {
+    return this.cfg.mode === "key"
+      ? "polling live status (public channel)"
+      : "polling live status (OAuth) — no viewer count on this path, and a missed scheduled start is not visible until the broadcast is live";
   }
 
   async test(cfg: YouTubeConfig): Promise<{ ok: boolean; message?: string }> {
@@ -391,25 +386,15 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       // The run, not `running`: a reconfigure restarts inside this await.
       if (!this.current(run)) return;
 
-      if (!this.last.connected) {
-        this.resetBackoff();
-        this.report("connected", "Connected to YouTube");
-      }
-
+      this.reachable("Connected to YouTube");
       this.emitIfChanged({ connected: true, ...seen });
-      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS);
+      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
     } catch (err) {
-      // A failure of a replaced run must not drop the token, report, blank or arm the quota wait.
-      if (!this.current(run)) return;
+      // A refused token is worth dropping so the next attempt re-exchanges; a replaced run's failure keeps the new run's.
+      if (this.current(run)) this.accessToken = null;
       const msg = errorMessage(err);
-      this.noteOutage(`${msg} — backing off quietly`);
-      // A refused token is worth dropping so the next attempt re-exchanges.
-      this.accessToken = null;
-      this.report("error", msg);
-      this.goOffline();
       // Quota is not a connection problem: wait it out rather than re-asking every 3 seconds.
-      if (this.quotaSpent) this.scheduleIn(QUOTA_BACKOFF_MS);
-      else this.scheduleReconnect();
+      this.failAttempt(run, `${msg} — backing off quietly`, msg, this.quotaSpent ? QUOTA_BACKOFF_MS : undefined);
     }
   }
 

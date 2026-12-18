@@ -340,6 +340,9 @@ and YouTube over the internet) log an outage on one rule:
   192.168.1.50:8080 — … — backing off quietly`.
 - The same failure again is not logged. A different failure inside the same
   outage (refused, then timing out) is.
+- An attempt that fails before it reaches the device, such as an address the
+  connection library refuses, takes the same path:
+  `[smaart] the connection attempt failed before it started (…) — backing off quietly`.
 - An outage that goes on is reminded every 15 minutes, with
   `— still failing after N attempts (M min)` on the end of the line.
 - A recovery is logged once no failure has followed it for two minutes:

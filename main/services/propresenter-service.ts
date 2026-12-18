@@ -426,11 +426,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     this.stop();
   }
 
-  override start(): void {
-    if (this.running || !this.configured) return;
-    super.start();
-  }
-
   get isRunning(): boolean {
     return this.running;
   }
@@ -442,9 +437,9 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   }
 
   /** Record the scheduled delay so the reconnect log can report it. */
-  protected override scheduleIn(delayMs: number): void {
+  protected override scheduleIn(delayMs: number, run?: number): void {
     this.nextDelayMs = delayMs;
-    super.scheduleIn(delayMs);
+    super.scheduleIn(delayMs, run);
   }
 
   protected override teardown(): void {
@@ -588,13 +583,9 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       }
       if (outcome.kind === "failed") throw outcome.error;
     } catch (err) {
-      if (!this.current(run)) return;
       const msg = errorMessage(err);
       // Once per outage — a machine off all week shouldn't spam the log every retry.
-      this.noteOutage(`${host}:${port} unreachable (${msg}) — backing off, will keep retrying quietly`);
-      this.goOffline();
-      this.report("error", `Can't reach ${host}:${port} — ${msg}`);
-      this.scheduleReconnect();
+      this.failAttempt(run, `${host}:${port} unreachable (${msg}) — backing off, will keep retrying quietly`, `Can't reach ${host}:${port} — ${msg}`);
     }
   }
 

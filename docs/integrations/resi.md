@@ -61,8 +61,11 @@ clock counts from whenever a broadcast matching the live encoder is on the list.
 
 Where there is no matching broadcast, the elapsed time is measured from the
 moment Stage Utility **watched it go live** — a poll that found Resi reachable
-and off air, followed by one that found it streaming. That moment is saved, so
-restarting the server mid-service does not reset the clock to zero.
+and off air, followed by one that found it streaming. The sighting has to be
+unbroken: a failed poll, switching the integration off, or saving a different
+account or encoder choice in between means the start was not watched. That
+moment is saved, so restarting the server mid-service does not reset the clock
+to zero; it is dropped when the account changes.
 
 A stream with neither — already running the first time Stage Utility looked, and
 no matching broadcast on the list — shows **Live** with no elapsed time. This is
