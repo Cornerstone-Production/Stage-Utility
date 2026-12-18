@@ -24,11 +24,7 @@ export interface OscTargetConfig {
   id: string;
   name: string;
   enabled: boolean;
-  /**
-   * Written with every target since a switched-off target is sent nothing.
-   * Absent on one an earlier release wrote, whose switch did not stop sends: such
-   * a target is read as switched on (osc-store.ts readAsSwitchedOn).
-   */
+  /** Legacy targets without offMeansOff are read as enabled. */
   offMeansOff?: true;
   config: {
     host?: string;
