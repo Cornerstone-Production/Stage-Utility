@@ -1,35 +1,17 @@
-// A screen's role now comes from the view it shows; this takes the role an
-// older build stored on the screen out of the data, without changing what any
-// screen does.
+// A screen's role now comes from the view it shows; this removes the `mode` an
+// older build stored on the screen, without changing what any screen does.
 //
-// An older build stored `mode: "display" | "panel"` on a screen and `surface:
-// "display" | "console"` on a view, and the server forced the two to agree. The
-// screen's copy was redundant, and is gone. What is stored on an install is not
-// always in agreement, though (a restored backup, a hand edit, an API call that
-// took a view id as given), and the one pairing that must never change on the
-// way through is a screen that was read-only becoming live: a console on a wall
+// Invariant: a read-only screen must never become live. A console on a wall
 // screen drew its buttons and did nothing, and must not start working because
-// the field that said so was removed.
+// the field that said so was removed. A "panel" on a wall view keeps live
+// buttons (the view becomes a console, or screens share a control-surface copy).
 //
-//   agree, or no view         the stored role is dropped. Nothing changes.
-//   was "display", on a       the screen keeps showing what it showed, read-only,
-//   console                   by pointing at a wall copy of the view.
-//   was "panel", on a wall    its buttons were live, so they stay live: the view
-//   view                      becomes a console when every screen showing it was
-//                             a panel; otherwise those screens share a control-
-//                             surface copy. A view with nothing to operate (not
-//                             a custom view or a calendar) has no buttons to
-//                             keep, so only the role is dropped.
+// A screen with no stored role was a read-only display, so on the FIRST pass
+// (`absentIsDisplay`) it is treated as one; `liveScreenIds` names the screens the
+// surface migration just made live, which never had a stored role.
 //
-// A screen with no stored role was a read-only display. That is what the old
-// readers assumed, so on the FIRST pass (`absentIsDisplay`) it is treated the
-// same: a console shown by a screen that never said so is copied, not woken up.
-// The exception is a screen the surface migration just made live, which arrives
-// as `liveScreenIds`: it never had a stored role, and its buttons worked.
-//
-// Pure: no I/O, no logging. It decides; the controller makes the copies (a
-// copy takes new ids and a slots board) and reports. A second pass over its own
-// output finds nothing, because that output carries no stored role.
+// Pure: it decides, the controller makes the copies and reports. A second pass
+// over its own output finds nothing.
 
 import { type Output, screenName, screensShowing, type View, viewCanBeControlSurface, viewSurface, type ViewSurface } from "../types/views.js";
 

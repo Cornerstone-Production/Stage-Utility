@@ -13,12 +13,9 @@ export const PUSH_PROTOCOL_LABEL: Record<PushProtocol, string> = {
   whip: "WHIP (OBS)",
 };
 
-/** What newPushPassword()'s kick attempt did, three ways rather than a
- *  boolean — "none" and "failed" are both "nothing got dropped," but only
- *  one of them means a device really was pushing and stayed connected
- *  under the old password: "dropped" a publisher was actually dropped; "none" nobody was
- *  publishing, or no relay is running to ask; "failed" a publisher WAS
- *  there and the attempt to drop it failed. */
+/** What newPushPassword()'s kick attempt did: "dropped" a publisher was dropped;
+ *  "none" nobody was publishing, or no relay is running; "failed" a publisher WAS
+ *  there and dropping it failed, so a device may still be connected under the old password. */
 export type KickResult = "dropped" | "none" | "failed";
 
 export const EMBED_PLAYERS = ["youtube-channel", "youtube-video", "resi"] as const;
@@ -168,24 +165,13 @@ export interface VideoFeedView {
 
 /**
  * One Video widget instance's playback health, carried in the presence
- * heartbeat's `video` field alongside every other instance currently showing
- * a picture — never one per feed: two widgets playing the same feed each
- * report their own numbers.
+ * heartbeat's `video` field (one per instance, not per feed).
  *
- * `decoded`, `dropped` and `stalls` are deltas since the LAST report, not the
- * session's running total, so two heartbeats can be summed or charted without
- * re-deriving a rate from two cumulative reads — a counter that goes
- * backwards (a fresh session replacing the one being sampled) contributes a
- * zero delta rather than a negative one. `width`/`height` are the frame's
- * current size, never a delta.
- *
- * `jitterBufferMs` is the WebRTC-only receive-delay figure, in milliseconds,
- * measured over this report's interval: how long the average frame waited in
- * the browser's own jitter buffer. It says whether a lagging picture's delay
- * is held by the screen itself or lives upstream. Null when the browser could
- * not measure it (a WebRTC report without the needed stats); absent on an HLS
- * report, which never can, and on a report from a page older than the figure.
- * The server reads absent as null.
+ * `decoded`, `dropped` and `stalls` are deltas since the last report, not
+ * totals; a counter that goes backwards contributes zero. `width`/`height` are
+ * the current size. `jitterBufferMs` is the WebRTC receive delay over this
+ * interval: null when the browser could not measure it, absent on HLS or an
+ * older page (the server reads absent as null).
  */
 export interface VideoPlaybackReport {
   feedId: string;
@@ -198,61 +184,30 @@ export interface VideoPlaybackReport {
   jitterBufferMs?: number | null;
 }
 
-/**
- * One (output, feed) pair's playback health over the last rolling minute —
- * computed server-side (main/services/video/playback-health.ts) from every
- * VideoPlaybackReport that pair has sent, and carried in VideoState.screens
- * so the Screens page can warn about a screen without asking the relay
- * itself anything: presence heartbeats already carry the numbers.
- *
- * One entry per (outputId, feedId), never per widget instance — two widgets
- * on one screen playing the same feed are folded into a single pair, the
- * same way `VideoPlaybackReport`'s own comment describes them arriving.
- */
+/** One (output, feed) pair's playback health over the last rolling minute, computed server-side (playback-health.ts) and carried in VideoState.screens. One entry per pair, never per widget instance. */
 export interface ScreenVideoHealth {
   outputId: string;
   feedId: string;
   via: "webrtc" | "hls";
-  /** Sticky: set the moment the rolling window crosses a threshold, held for
-   *  CLEAR_AFTER_MS after the last sample that kept it true — never a bare
-   *  re-read of the instantaneous window fraction, which a later CLEAN
-   *  sample's own decoded count would otherwise dilute back under threshold
-   *  while the bad sample that caused it is still sitting in the window. */
+  /** Sticky: set when the window crosses a threshold, held CLEAR_AFTER_MS after the last sample that kept it true, so a later clean sample cannot dilute it away. */
   struggling: boolean;
   droppedInWindow: number;
   decodedInWindow: number;
   stallsInWindow: number;
-  /** Sticky, like `struggling` and separate from it — a pair can be either,
-   *  both or neither: the window's worst `jitterBufferMs` went over 1000 ms,
-   *  held for CLEAR_AFTER_MS after the last sample that did. The screen's own
-   *  browser is holding that much delay, so look at its network or decoding. */
+  /** Sticky like `struggling`, and independent of it: the window's worst `jitterBufferMs` went over 1000 ms, so the screen's own browser holds that delay. */
   lagging: boolean;
-  /** The worst `jitterBufferMs` any report in the window carried, or null when
-   *  none carried one (HLS, or a browser that does not report it). A window
-   *  figure, so as of the last re-read like the totals above. */
+  /** The worst `jitterBufferMs` in the window, or null when none carried one (HLS, or a browser that does not report it). */
   jitterBufferMsInWindow: number | null;
-  /** The frame's current size, as of the pair's last report — never a delta,
-   *  same as VideoPlaybackReport's own width/height. */
+  /** The frame's current size as of the last report; never a delta. */
   width: number;
   height: number;
-  /** Epoch ms of this pair's last report. snapshot() drops a pair once
-   *  `now - reportedAt >= WINDOW_MS`: nothing has reported it in a minute,
-   *  so it is not read as "clean" — it is gone. */
+  /** Epoch ms of this pair's last report; a pair is dropped once `now - reportedAt >= WINDOW_MS`, not read as clean. */
   reportedAt: number;
   /**
-   * The worst window this pair has had since `struggling` turned true —
-   * same shape as the live `droppedInWindow`/`decodedInWindow`/
-   * `stallsInWindow`/`width`/`height` fields above, but frozen at whichever
-   * report made the window worst, not the live one. The live window's own
-   * totals dilute as an old bad sample ages out from under a sticky flag
-   * that is still holding it struggling — a card or log line built off the
-   * live fields alone can end up describing a cause (stalls, say) that has
-   * already aged out of what it is currently showing. `episode` is what a
-   * screen's own card and the `[video]` struggling line read from instead.
-   *
-   * Null while not struggling, and cleared the instant the sticky flag
-   * clears — see playback-health.ts's own comment on Pair.episode for how
-   * "worst" is judged.
+   * The worst window since `struggling` turned true, frozen at the report that made
+   * it worst: the live window's totals dilute as an old bad sample ages out under
+   * a sticky flag. The card and the `[video]` struggling line read this. Null
+   * while not struggling.
    */
   episode: {
     droppedInWindow: number;
@@ -261,32 +216,16 @@ export interface ScreenVideoHealth {
     width: number;
     height: number;
   } | null;
-  /**
-   * The worst `jitterBufferMs` since `lagging` last turned true — what the card
-   * and the `[video]` lagging line read, for the same reason `episode` exists:
-   * the live window's figures age out from under a flag that is still holding.
-   * Null while not lagging.
-   */
+  /** The worst `jitterBufferMs` since `lagging` last turned true, frozen like `episode`. Null while not lagging. */
   laggingEpisode: { jitterBufferMs: number } | null;
 }
 
 /**
- * Which failing case this is — separate from `reason` (free text an operator
- * reads) because two different UI/logic decisions turn on knowing the CASE,
- * not the words:
- *
- * - "Change ports in Advanced" only helps a `port-conflict`; showing it for
- *   an unsupported platform or a download failure sends the operator to a
- *   page with nothing to fix.
- * - A pull/push feed reads "offline" rather than "standby" only once a relay
- *   PROCESS has actually run in this outage — true for `crash-loop` (a child
- *   ran and exited) and `not-answering` (one is running; its API just is
- *   not), never for the other five, all raised before any child exists at
- *   all (relay-lifecycle.ts's own pre-supervisor sequence never gets far
- *   enough to have spawned anything a source could have reached).
- *
- * `unsupported` is the one kind that never retries (no pinned asset exists
- * for this platform/arch, ever) — `retryAt` is always null for it.
+ * Which failing case this is, separate from the free-text `reason`, because UI
+ * and logic turn on the CASE: "Change ports in Advanced" only helps a
+ * `port-conflict`, and a feed reads "offline" rather than "standby" only once a
+ * relay process has run in this outage (`crash-loop`, `not-answering`).
+ * `unsupported` never retries, so `retryAt` is null for it.
  */
 export type RelayFailureKind =
   | "port-conflict"
@@ -300,23 +239,11 @@ export type RelayFailureKind =
 export type RelayStatus =
   | { state: "off" }
   | { state: "downloading"; receivedBytes: number; totalBytes: number }
-  /** `version` is null only if no process has EVER printed a startup banner
-   *  — once one has, it never resets, surviving every later restart. A
-   *  "starting" supervisor has no live child at all yet (one is not spawned
-   *  until AFTER "starting"), so a non-null version here describes a
-   *  PREVIOUS run, never proof that the current attempt has printed
-   *  anything. */
+  /** `version` is null only if no process has ever printed a banner; a non-null one may describe a PREVIOUS run. */
   | { state: "starting"; version: string | null }
   | { state: "running"; version: string; ports: VideoPorts }
-  /** `placeArchiveAt` is the downloads folder relative to the data folder
-   *  ("video-relay/downloads"), never the full path: any LAN client reads
-   *  this, and the server log has the full one.
-   *  `assetName` is set only once a real pinned asset exists to place —
-   *  never for "no asset for this platform/arch at all" (acquire.ts's
-   *  `ensureBinary` says which case it is directly, rather than a caller
-   *  guessing from whether `placeArchiveAt` looks like a bare directory or a
-   *  full file path). The renderer never derives it by splitting
-   *  `placeArchiveAt` on "/" — that breaks on Windows. */
+  /** `placeArchiveAt` is relative to the data folder ("video-relay/downloads"), never the full path: any LAN client reads this.
+   *  `assetName` is set only once a real pinned asset exists to place; the renderer never derives it by splitting `placeArchiveAt` on "/" (breaks on Windows). */
   | {
       state: "failing";
       reason: string;
@@ -331,29 +258,14 @@ export interface VideoState {
   relay: RelayStatus;
   /** The Source kinds this build offers; the page's dropdown lists exactly these. */
   kinds: VideoSourceKind[];
-  /** The STORED ports — what the next start (or restart) will use, and what
-   *  the Advanced page's ports card edits. Independent of `relay`: a running
-   *  relay's OWN ports (relay.state === "running" ? relay.ports : never) can
-   *  differ from this for the moment between a ports save and the restart it
-   *  triggers, which is exactly why the two are separate fields rather than
-   *  one "ports" the running state alone carries. */
+  /** The STORED ports the next start uses. Independent of `relay`: a running relay's own ports can differ between a ports save and the restart. */
   ports: VideoPorts;
-  /** Whether the pinned MediaMTX binary is already extracted on this
-   *  machine — from relayDir's own versioned binary existing, checked fresh
-   *  on every read. Lets the "off" status line tell "never downloaded" (show
-   *  the download-size sentence) from "downloaded once, just switched off
-   *  since" (say nothing) apart — `relay.state` alone cannot: both read
-   *  "off". */
+  /** Whether the pinned MediaMTX binary is already extracted; lets the "off" line tell "never downloaded" from "switched off since". */
   binaryPresent: boolean;
-  /** Whether the pinned archive is already in video-relay/downloads (placed
-   *  by hand, say), extracted or not — so the "off" line says the relay sets
-   *  up from it rather than naming a download that will not happen. */
+  /** Whether the pinned archive is already in video-relay/downloads (placed by hand), so the "off" line says the relay sets up from it. */
   archivePresent: boolean;
   feeds: VideoFeedView[];
-  /** Every (output, feed) pair a presence heartbeat has reported playback
-   *  for in the last rolling minute — struggling or not, so the feed list's
-   *  "On N screens" can count every screen actually showing a feed, not only
-   *  the struggling ones. See ScreenVideoHealth's own comment. */
+  /** Every (output, feed) pair a presence heartbeat reported playback for in the last minute, struggling or not, so "On N screens" counts every screen showing a feed. */
   screens: ScreenVideoHealth[];
 }
 
@@ -447,8 +359,7 @@ export type ImportChoice = "replace" | "keep";
 export interface ImportRequest {
   bundle: unknown;
   choices?: Record<string, ImportChoice>;
-  /** The status each feed had in the review the operator saw. A feed that is
-   *  not that any more is skipped, not written. */
+  /** Feed id to the `here` fingerprint of the review. A feed that no longer matches is skipped, not written. */
   expect?: Record<string, string>;
   ports?: boolean;
 }
