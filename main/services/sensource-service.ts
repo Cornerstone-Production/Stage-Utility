@@ -17,6 +17,7 @@ import { StatusIntegration } from "./integration-base.js";
 import { pinToOrigin } from "./pinned-origin.js";
 import { retryAfterMs } from "./retry-after.js";
 import { parseJsonResponse } from "./parse-json.js";
+import { num, numParsed as numLoose } from "../types/json-read.js";
 
 
 const AUTH_URL = "https://auth.sensourceinc.com/oauth/token";
@@ -207,16 +208,6 @@ export interface SpaceOccupancy {
   spaces: number;
 }
 
-/** Coerce a number OR a numeric string (Vea returns avgoccupancy as a string). */
-function numLoose(v: unknown): number | null {
-  if (typeof v === "number" && Number.isFinite(v)) return v;
-  if (typeof v === "string") {
-    const n = Number.parseFloat(v);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
-
 /** Net the space-occupancy rows into a building total. `allow` (space ids) scopes
  *  client-side; empty/undefined sums every returned space. peak/min/avg are summed
  *  across spaces (exact for a single space — the common case; an approximation for
@@ -360,10 +351,6 @@ export function reduceTraffic(rows: unknown[], allow?: Set<string> | null): Redu
     };
   });
   return { zones, totalIns, totalOuts };
-}
-
-function num(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
 /** Zone-derived attendance for one /data/traffic result: Σ ins, clamped ≥0.

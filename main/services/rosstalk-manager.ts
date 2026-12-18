@@ -6,7 +6,7 @@ import type { RossTalkFamily, RossTalkTarget, RossTalkTargetConfig } from "../ty
 import { broadcast } from "./broadcaster.js";
 import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { ROSSTALK_COMMANDS, formatCommand, sanitiseRaw } from "./rosstalk-commands.js";
-import { rosstalkStore } from "./rosstalk-store.js";
+import { rosstalkSettings, rosstalkTargets } from "./rosstalk-store.js";
 import { errorMessage } from "./errors.js";
 import { scrubCause } from "./scrub.js";
 import { SavedList } from "./saved-list.js";
@@ -99,14 +99,14 @@ class RossTalkManager {
     write: (list) => {
       this.targets = withLiveState(list, this.targets);
     },
-    save: (next) => rosstalkStore.saveTargets(next.map(configOf)),
+    save: (next) => rosstalkTargets.save(next.map(configOf)),
     switching: { off: (t) => ({ ...t, enabled: false }), back: (t, was) => ({ ...t, enabled: was.enabled }) },
   });
 
   async init(): Promise<void> {
-    const saved = await rosstalkStore.loadTargets();
+    const saved = await rosstalkTargets.load();
     this.targets = saved.map(idleTarget);
-    this.simulate = await rosstalkStore.loadSimulate();
+    this.simulate = (await rosstalkSettings.load()).simulate !== false;
     this.reapply();
   }
 
@@ -133,7 +133,7 @@ class RossTalkManager {
     const call = ++this.simulateCall;
     if (on) this.simulate = true;
     try {
-      await rosstalkStore.saveSimulate(on);
+      await rosstalkSettings.update((c) => ({ ...c, simulate: on }));
     } catch (err) {
       if (on) {
         this.broadcastTargets();

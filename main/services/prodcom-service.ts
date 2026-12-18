@@ -13,6 +13,7 @@ import { ConnectionLifecycle, type ConnState } from "./integration-base.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
 import { armTimeout, cleared, clearedInterval, trailing } from "./timers.js";
 import { createSseReader, keepSocketAlive, parseSseBlock, SSE_MAX_BUFFER, type SseEvent } from "./sse-reader.js";
+import { asRecord, strNonBlank } from "../types/json-read.js";
 
 const RECONNECT_MS = 4000;
 /** Cap for one raw frame under `PRODCOM_DEBUG=1`; scrub()'s default 200 would cut a frame short. */
@@ -115,13 +116,7 @@ function isSpokenAudio(entry: Record<string, unknown>): boolean {
   return nonAudioSource(entry) === null;
 }
 
-function asRecord(v: unknown): Record<string, unknown> | null {
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-}
-function str(o: Record<string, unknown>, k: string): string | null {
-  const v = o[k];
-  return typeof v === "string" && v.trim() ? v : null;
-}
+const str = (o: Record<string, unknown>, k: string): string | null => strNonBlank(o[k]);
 function bool(o: Record<string, unknown>, k: string): boolean | null {
   const v = o[k];
   return typeof v === "boolean" ? v : null;

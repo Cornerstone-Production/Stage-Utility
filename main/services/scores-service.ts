@@ -12,7 +12,7 @@ import {
   type ScoreBaseline,
 } from "./scores-parse.js";
 import { SLOWEST_POLL_MS, nextPoll } from "./scores-schedule.js";
-import { scoresStore } from "./scores-store.js";
+import { scoresFavourites } from "./scores-store.js";
 import {
   LEAGUES,
   SCORES_OFFLINE,
@@ -248,8 +248,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
   }
 
   async init(): Promise<void> {
-    await scoresStore.init();
-    this.configure(scoresStore.get().favourites);
+    this.configure((await scoresFavourites.load()).favourites);
   }
 }
 
