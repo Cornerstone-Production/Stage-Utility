@@ -3,6 +3,11 @@
 // are captured; bounded (last MAX lines) so it can never grow without limit.
 //
 // initLogCapture() must run BEFORE other modules log, so call it first in server.ts.
+//
+// One record is one line: push() escapes control characters, and the console
+// write, the buffer and the disk sink all get that one escaped string.
+
+import { escapeControl } from "./scrub.js";
 
 // Held in memory and mirrored to disk by log-persist.ts, which replays this many
 // lines back on boot — so /log shows the run-up to a restart, not just what has
@@ -10,7 +15,8 @@
 const MAX = 10_000;
 
 /** Set by log-persist to mirror each line to disk. Kept as a hook rather than a
- *  direct import so log-buffer stays dependency-free and safe to load first. */
+ *  direct import so log-buffer stays safe to load first: its one import, scrub.ts,
+ *  logs nothing and touches no disk. */
 let sink: ((line: LogLine) => void) | null = null;
 export function setLogSink(fn: (line: LogLine) => void): void {
   sink = fn;
@@ -47,38 +53,48 @@ function safeStringify(v: unknown): string {
 /** The one place a line enters the buffer, so seq assignment and the cap cannot
  *  drift between the console patch and the direct-append path. */
 function push(level: LogLevel, msg: string, t: string): LogLine {
-  const line: LogLine = { seq: nextSeq++, t, level, msg };
+  const line: LogLine = { seq: nextSeq++, t, level, msg: escapeControl(msg) };
   lines.push(line);
   if (lines.length > MAX) lines.splice(0, lines.length - MAX);
   return line;
 }
 
-function record(level: LogLevel, args: unknown[]): void {
-  const msg = args
-    .map((a) =>
-      typeof a === "string" ? a : a instanceof Error ? (a.stack ?? a.message) : safeStringify(a),
-    )
-    .join(" ");
-  // Push first, unconditionally: the buffer is what /log reads, and it must fill
-  // even when log-persist never got as far as installing its disk sink.
-  const line = push(level, msg, new Date().toISOString());
-  sink?.(line);
+/** A console call's arguments joined as /log shows them: no `%s` substitution,
+ *  an Error as its stack. */
+function render(args: unknown[]): string {
+  try {
+    return args
+      .map((a) =>
+        typeof a === "string" ? a : a instanceof Error ? (a.stack ?? a.message) : safeStringify(a),
+      )
+      .join(" ");
+  } catch {
+    // A throwing `stack` getter or `toString`: say so rather than drop the line.
+    return `[log-buffer] a console line could not be rendered (${args.length} argument(s))`;
+  }
 }
 
-/** Patch console.{log,info,warn,error} to also capture into the ring buffer. The
- *  original still writes to stdout/stderr; capture never throws. Idempotent. */
+/** Push first: /log must fill even when log-persist never installed its sink.
+ *  Returns the escaped text, which the console writes too. */
+function record(level: LogLevel, args: unknown[]): string {
+  const line = push(level, render(args), new Date().toISOString());
+  try {
+    sink?.(line);
+  } catch {
+    /* the line is in the buffer; a failed disk mirror must not break the caller */
+  }
+  return line.msg;
+}
+
+/** Patch console.{log,info,warn,error} to capture into the ring buffer and write
+ *  the same escaped line to stdout/stderr; capture never throws. Idempotent. */
 export function initLogCapture(): void {
   if (installed) return;
   installed = true;
   (["log", "info", "warn", "error"] as const).forEach((level) => {
     const orig = console[level].bind(console);
     console[level] = (...args: unknown[]) => {
-      orig(...args);
-      try {
-        record(level, args);
-      } catch {
-        /* never let logging break the app */
-      }
+      orig(record(level, args));
     };
   });
 }
