@@ -27,6 +27,8 @@ interface Clip {
 }
 
 let held: Clip | null = null;
+/** The last write was refused, so storage holds an older copy than `held`. */
+let storageStale = false;
 
 /**
  * Whether `v` is a copy whose items the server would accept on a save (stageplot-items.ts, the
@@ -41,6 +43,7 @@ function isClip(v: unknown): v is Clip {
 }
 
 function current(): Clip | null {
+  if (storageStale) return held;
   const stored = readStored<Clip | null>(
     CLIPBOARD_KEY,
     (raw) => {
@@ -54,7 +57,7 @@ function current(): Clip | null {
 
 function keep(clip: Clip): void {
   held = clip;
-  writeStored(CLIPBOARD_KEY, JSON.stringify(clip));
+  storageStale = !writeStored(CLIPBOARD_KEY, JSON.stringify(clip));
 }
 
 /** Copy items. `cut` makes the first paste land where they were. */
@@ -83,5 +86,6 @@ export function takePaste(): { items: PlotItem[]; offset: number } | null {
 /** For a test: forget what is copied. */
 export function clearClipboard(): void {
   held = null;
+  storageStale = false;
   removeStored(CLIPBOARD_KEY);
 }
