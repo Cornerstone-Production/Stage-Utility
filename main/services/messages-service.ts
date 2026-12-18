@@ -1,19 +1,8 @@
 // messages-service.ts — stage messages: send, end an alert, keep the day's
 // thread, clear it nightly, and say so to every screen.
 //
-// WHAT IT OWNS
-//   - the day's messages, in memory and in messages.json, written before the
-//     in-memory list changes and awaited, so a send that failed to save fails
-//     for the caller instead of reading as sent until the next restart;
-//   - the `messages:state` channel: one frame per change, stamped with a `rev`;
-//   - one timer for the alert that is running, so the state goes back to "no
-//     alert" at the moment the alert runs out on screens that keep no timer of
-//     their own;
-//   - the nightly clear, and the 200-message cap;
-//   - replies: who may answer from which widget (the stored layouts and outputs
-//     decide, see reply()), and the 20-reply cap on one message;
-//   - the server's clock, stamped as `serverNow` on every snapshot, which screens
-//     correct their own clock from.
+// The day's messages are saved (awaited) before the in-memory list changes, so a send
+// that failed to save fails for the caller instead of reading as sent until a restart.
 //
 // THE CLOCK. "What day is it" is asked of app-timezone.ts and never of the host:
 // a UTC box rolls its date at 19:00 in Chicago, and clearing the thread in the
@@ -22,10 +11,8 @@
 // alert down against the server clock, from `alertUntil`, so a Pi with a wrong
 // clock still ends it on time.
 //
-// EVERY RUNNING ALERT IN THE STATE. `alerts` lists each message whose alert is
-// still running, newest first: two can run at once, to different groups, and a
-// screen draws the ones sent to its own groups. Each running alert has its own
-// timer, so each alert's end goes out as its own frame (see armAlertTimers).
+// Every running alert is in the state (newest first) with its own timer, so each end
+// goes out as its own frame (see armAlertTimers).
 
 import { randomBytes } from "node:crypto";
 
@@ -99,12 +86,7 @@ export interface ReplyInput {
   outputId?: unknown;
 }
 
-/**
- * What a reply came to. A refusal the caller can act on is returned, with the
- * status a route answers it, rather than thrown: it is not a failure of ours. (A
- * body that breaks a rule still throws MessageRefused, as a send does, and a
- * write that failed still throws.)
- */
+/** What a reply came to. A refusal the caller can act on is returned with its status, not thrown. */
 export type ReplyResult =
   | { ok: true; reply: MessageReply }
   | { ok: false; status: 403 | 404 | 409; reason: string };
@@ -268,16 +250,12 @@ export class MessagesService {
   // ── Life cycle ─────────────────────────────────────────────────────────
 
   /**
-   * Load the day's messages, compare the date against the day they belong to
-   * (a server that was off at midnight clears on boot), take off the screens any
-   * group the config does not have, and start the once-a-minute check.
+   * Load the day's messages, roll the day (a server off at midnight clears on boot),
+   * take unknown groups off the screens, and start the once-a-minute check.
    *
-   * Returns what failed, each with what it was, instead of throwing: a data
-   * directory that cannot be written must not stop the server booting and blank
-   * every screen, and the caller says so on /log, in each one's own words. Empty
-   * when everything worked. The second step is skipped, and says so, when the
-   * config did not read cleanly from messaging.json: a config that fell back to
-   * its defaults mentions no group, and every screen would lose its own.
+   * Returns what failed instead of throwing: a data dir that cannot be written must
+   * not stop boot. The group heal is skipped, and says so, when messaging.json did
+   * not read cleanly: a config that fell back to defaults names no group.
    */
   async start(): Promise<StartFailure[]> {
     await this.ensureLoaded();
@@ -298,13 +276,7 @@ export class MessagesService {
     return failures;
   }
 
-  /**
-   * A group id left on a screen that the config no longer has: a deletion that
-   * failed half-way, or a settings file edited by hand. Healed here so it does
-   * not wait for the next save of the groups. Only on a clean read of
-   * messaging.json (see start()); a save of the groups is the operator's own
-   * decision and runs it regardless.
-   */
+  /** Heals a group id left on a screen by a half-failed delete or a hand edit. Skipped on an unclean read of messaging.json (see start()). */
   private async healGroupsAtStart(): Promise<void> {
     if (messagingStore.readCleanly()) {
       await this.takeUnknownGroupsOffScreens([]);
@@ -387,25 +359,18 @@ export class MessagesService {
   /**
    * Answer a message from a Messages widget.
    *
-   * WHO MAY ANSWER is checked here against the stored layouts and outputs. The
-   * app has no logins, so this keeps honest clients honest and is not
-   * authentication: anyone who knows a real panel and a widget it draws can still
-   * sign as it.
-   *   - the widget is found by `objectId` across every view's layout and must be
-   *     a Messages widget: 404 otherwise;
-   *   - with an `outputId`, that output must be a control surface (its
-   *     view is a console; a wall display is read-only and draws no buttons) and must DRAW the widget, in its routed
-   *     view or one it embeds: 403 otherwise;
-   *   - with no `outputId` (a console in the app, which is no screen) the widget
-   *     must have groups of its own: 403 for one that follows a screen;
-   *   - its groups are its own list when it has one, else the output's;
-   *   - 403 unless the message went to Everyone or to one of those groups. The
-   *     message's own `to` decides.
+   * Who may answer is checked against the stored layouts and outputs. The app has
+   * no logins: this keeps honest clients honest, it is not authentication (a forged
+   * request can still name a real panel that draws the widget).
+   *   - 404: no message has that id (an id nobody issued, or cleared at midnight;
+   *     the day is rolled first), or no Messages widget does;
+   *   - 403 with an `outputId`: the output is not a control surface (a wall display
+   *     is read-only) or does not draw the widget, in its routed view or one it embeds;
+   *   - 403 without one: the widget follows a screen's groups, and none was named;
+   *   - 403 unless the message went to Everyone or to a group the widget has (its
+   *     own list when it has one, else the output's);
+   *   - 409: the message already holds MESSAGE_REPLIES_MAX replies.
    * `from` is the output's name, else the name of the view holding the widget.
-   *
-   * A message that is not there is 404 too: an id nobody issued, or one cleared
-   * at midnight (the day is rolled first, so a reply cannot land on a thread the
-   * nightly check had not yet swept).
    */
   async reply(messageId: string, input: ReplyInput): Promise<ReplyResult> {
     await this.ensureLoaded();
@@ -426,9 +391,7 @@ export class MessagesService {
       const widget = findMessagesWidget(views, objectId);
       if (!widget) return refuse(404, "no Messages widget has that id");
 
-      // The screen it says it is on, if it says. The app has no logins, so this is
-      // not authentication: it keeps an honest client honest, because a forged
-      // request has to name a real panel that really draws this widget.
+      // The screen it says it is on, if it says (see the doc above).
       let output: Output | undefined;
       if (outputId !== null) {
         output = outputs.find((o) => o.id === outputId);
@@ -446,9 +409,8 @@ export class MessagesService {
         return refuse(403, "that widget does not follow a group this message was sent to");
       }
 
-      // Last, after who may answer: someone who may not should hear that, not that
-      // the thread is full. Refused, not trimmed, so no reply a console sent
-      // silently vanishes.
+      // Last: someone who may not answer should hear that, not that the thread is full.
+      // Refused, not trimmed, so no reply silently vanishes.
       if (message.replies.length >= MESSAGE_REPLIES_MAX) {
         return refuse(409, `that message already has ${MESSAGE_REPLIES_MAX} replies, the most one keeps`);
       }
@@ -484,16 +446,13 @@ export class MessagesService {
     await messagingStore.init();
     const { config, removed, stateChanged } = await messagingStore.replace(input);
     try {
-      // Every time, whether or not this save removed anything: what is taken off
-      // the screens is whatever the screens hold that the config does not, so a
-      // deletion whose strip failed is finished by the next save.
+      // Every time: a deletion whose strip failed is finished by the next save.
       await this.takeUnknownGroupsOffScreens(removed);
     } catch (err) {
       console.error("[messages] saved the groups but could not take deleted groups off the screens:", scrubError(err));
       throw new GroupsNotCleared(err);
     } finally {
-      // Re-sent even when that failed: the config is saved either way, and the
-      // screens must not keep drawing a group that is gone.
+      // Re-sent even on failure: the config is saved, and screens must drop the gone group.
       if (stateChanged) this.publish();
     }
     return config;
