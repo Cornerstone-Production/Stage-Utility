@@ -26,6 +26,7 @@ import * as path from "node:path";
 import { beforeEach, describe, it } from "node:test";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Output, View } from "../types/views.js";
 
 const TMP = tempDataDir("stage-view-role-", { home: true });
 

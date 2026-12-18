@@ -1,7 +1,7 @@
 // Persists non-secret settings: service type/plan selection, planMode,
 // integration configs (non-secret fields), display options.
 
-import type { BaptismAutoStart, BaptismMode, DisplayInfo, Output } from "../types/stage.js";
+import type { AutoUpdateSettings, BaptismAutoStart, BaptismMode, DisplayInfo, Output, ReconnectSchedule, TaperWindow, UpdateMode } from "../types/stage.js";
 import { NO_APP_ICON, type AppIconSettings } from "./app-icon.js";
 import { setAppTimeZone } from "./app-timezone.js";
 import { externalizeBrandingImages } from "./branding-image-store.js";
@@ -127,11 +127,11 @@ export interface SettingsData extends AppIconSettings {
    *  instead of the distinct auto color. Off by default. */
   followProdcomColors?: boolean;
   /** Scheduled in-app auto-update window. */
-  autoUpdate: { mode?: "manual" | "auto-install" | "auto-full"; enabled?: boolean; dayOfWeek: number | null; hour: number };
+  autoUpdate: Omit<AutoUpdateSettings, "mode"> & { mode?: UpdateMode };
   /** Time-aware integration reconnect tunables (leadMin/tailMin/dormantMin). */
-  reconnectSchedule?: { enabled: boolean; leadMin: number; tailMin: number; dormantMin: number };
+  reconnectSchedule?: ReconnectSchedule;
   /** Attendance ramp/taper capture windows in minutes (preMin/postMin). */
-  taperWindow?: { preMin: number; postMin: number };
+  taperWindow?: TaperWindow;
   /** IANA zone every wall-clock decision is made in (schedules, day-of-week and
    *  time-of-day automation conditions, which day a service files under). Null =
    *  follow the host clock — fine on a machine set to local time, wrong on the

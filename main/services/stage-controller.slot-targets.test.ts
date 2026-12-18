@@ -21,6 +21,7 @@ import { describe, it, before, beforeEach, after } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PcoReadCache } from "./pco-read-cache.js";
+import type { Slot, UpcomingPlan } from "../types/pco.js";
 
 tempDataDir("stage-slot-targets-", { home: true });
 

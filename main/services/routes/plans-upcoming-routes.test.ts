@@ -15,6 +15,8 @@ import { describe, it, before, beforeEach } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import type { PcoReadCache } from "../pco-read-cache.js";
 import type { UpcomingList } from "../upcoming-plans.js";
+import type { PlanDTO, ServiceTypeDTO, UpcomingPlansDTO } from "../../types/pco.js";
+import type { StageState } from "../../types/state.js";
 
 tempDataDir("stage-plans-upcoming-", { home: true });
 

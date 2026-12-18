@@ -15,7 +15,7 @@ import { isRecord } from "@main/types/is-record";
 import { validateItems } from "@main/services/stageplot-items";
 
 import { readStored, removeStored, writeStored } from "../../lib/safe-storage";
-import { uid } from "../../lib/uid";
+import { uid } from "@main/services/uid";
 import { DUPLICATE_OFFSET } from "./editor-state";
 
 export const CLIPBOARD_KEY = "stageplots:clipboard";

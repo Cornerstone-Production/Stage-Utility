@@ -17,6 +17,7 @@ import { describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Output, View } from "../types/views.js";
 
 const TMP = tempDataDir("stage-allowhls-", { home: true });
 

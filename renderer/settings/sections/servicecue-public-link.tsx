@@ -32,7 +32,7 @@ import { SkeletonRows } from "../../components/ui/skeleton";
 import { invoke } from "../../lib/api";
 import { useCopyFeedback } from "../../lib/use-copy-feedback";
 import { useInAppLink } from "../../lib/use-search-param";
-import { docsPageUrl } from "../../lib/docs-url";
+import { docsPageUrl } from "@main/services/docs-url";
 import { cn } from "../../lib/cn";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { useNow } from "../../lib/use-now";
