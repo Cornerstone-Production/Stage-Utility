@@ -42,8 +42,7 @@ import {
   findPairs,
   isCompanionVariableName,
   isCompanionVariableRef,
-  parseButtons,
-  parsePages,
+  parseExport,
   parseVariableRef,
   substituteVariables,
 } from "./companion-export.js";
@@ -335,11 +334,10 @@ class CompanionApi {
           return { ok: false, reason };
         }
         const raw = await parseJsonResponse(res, "Companion's export");
-        const buttons = parseButtons(raw);
+        const { buttons, summaries: pages, views: pageViews } = parseExport(raw);
         const pairs = findPairs(buttons);
         const build = exportBuild(raw);
         const customVariables = customVariableNames(raw);
-        const { summaries: pages, views: pageViews } = parsePages(raw);
         console.log(
           `[companion] export fetched: ${pages.length} pages (${pages.filter((p) => p.labelled > 0).length} with buttons), ` +
             `${buttons.length} buttons, ${customVariables.length} custom variables`,
