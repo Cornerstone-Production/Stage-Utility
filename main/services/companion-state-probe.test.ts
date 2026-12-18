@@ -389,6 +389,76 @@ describe("probing", () => {
   });
 });
 
+describe("batching", () => {
+  /** Hold every read open, so how many are in flight at once is observable. */
+  function holdReads(throwsOn = "") {
+    let inFlight = 0;
+    let peak = 0;
+    const answer = stateProbeDeps.read;
+    stateProbeDeps.read = async (ref) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await flush();
+      inFlight--;
+      if (ref === throwsOn) throw new Error("boom");
+      return answer(ref);
+    };
+    return () => peak;
+  }
+  const refs = Array.from({ length: 10 }, (_, i) => `Rack:v${i}`);
+
+  test("probeRefs asks four at a time", async () => {
+    const peak = holdReads();
+    await probeRefs(refs);
+    assert.equal(reads.length, 10);
+    assert.equal(peak(), 4);
+  });
+
+  test("probeRefs stops after the batch that met a transport error, not before it ends", async () => {
+    stateProbeDeps.read = async (ref) => {
+      reads.push(ref);
+      return ref === "Rack:v1"
+        ? { error: "fetch failed" }
+        : { error: `no such variable ${ref} in Companion` };
+    };
+    assert.equal(await probeRefs(refs), null);
+    assert.deepEqual(reads, refs.slice(0, 4), "the batch it was in finishes; the next never starts");
+  });
+
+  test("probeRefs keeps going past 404s", async () => {
+    await probeRefs(refs);
+    assert.deepEqual(reads, refs);
+  });
+
+  test("a read that rejects is the transport error, and its batch still finishes", async () => {
+    stateProbeDeps.read = async (ref) => {
+      reads.push(ref);
+      if (ref === "Rack:v2") throw new Error("socket hang up");
+      return { value: "x" };
+    };
+    assert.equal(await probeRefs(refs), null);
+    assert.deepEqual(reads, refs.slice(0, 4));
+  });
+
+  test("a press's before-snapshot reads four at a time, and a rejection loses only that ref", async () => {
+    const peak = holdReads("Rack:v3");
+    values = new Map(refs.map((r) => [r, "a"]));
+    press({
+      ruleId: "id-rack_on",
+      base: "rack",
+      want: "on",
+      params: learningParams(refs, {
+        attempts: 0,
+        observed: new Map(),
+        probedAt: new Date(clock).toISOString(),
+      }),
+    });
+    for (let i = 0; i < 6; i++) await flush();
+    assert.equal(peak(), 4);
+    assert.equal(reads.length, 9, "the ref that threw is not recorded, and did not stop the others");
+  });
+});
+
 describe("watching a press", () => {
   const learningOn = (candidates: string[], observed: [string, { values: string[] }][] = []) =>
     learningParams(candidates, {

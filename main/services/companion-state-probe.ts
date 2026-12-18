@@ -24,7 +24,8 @@
 // probe on the first failure — every name would fail the same way, and 19
 // three-second timeouts is a minute of nothing.
 
-import { companionApi } from "./companion-api.js";
+import { companionApi, type VariableResult } from "./companion-api.js";
+import { readEach } from "./companion-read-each.js";
 import { errorMessage } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
 import {
@@ -188,38 +189,22 @@ export async function probeRefs(
   // `constructor` are both legal Companion variable names. See
   // LearningState.observed.
   const values = new Map<string, string>();
-  let unreachable = "";
-
-  for (let i = 0; i < refs.length && !unreachable; i += PROBE_CONCURRENCY) {
-    const batch = refs.slice(i, i + PROBE_CONCURRENCY);
-    const results = await Promise.all(
-      batch.map(async (ref) => {
-        try {
-          return { ref, result: await stateProbeDeps.read(ref) };
-        } catch (err) {
-          // readVariable is documented as never throwing; a rejection here is
-          // still returned rather than thrown on, because one bad name must not
-          // abandon the batch.
-          return {
-            ref,
-            result: { error: errorMessage(err) } as { error: string },
-          };
-        }
-      }),
-    );
-    for (const { ref, result } of results) {
-      if ("value" in result) {
-        existing.push(ref);
-        values.set(ref, result.value);
-        continue;
-      }
-      // "no such variable X in Companion" is the 404 sentence companion-api
-      // writes for a name that does not exist. Anything else is the transport.
-      if (!result.error.startsWith("no such variable")) unreachable = result.error;
+  // "no such variable X in Companion" is the 404 sentence companion-api writes
+  // for a name that does not exist. Anything else is the transport, and stops
+  // the pass after the batch it was found in.
+  const isTransport = (r: VariableResult) =>
+    "error" in r && !r.error.startsWith("no such variable");
+  const results = await readEach(refs, stateProbeDeps.read, {
+    batch: PROBE_CONCURRENCY,
+    stop: (batch) => batch.some(isTransport),
+  });
+  for (const { ref, result } of results) {
+    if ("value" in result) {
+      existing.push(ref);
+      values.set(ref, result.value);
     }
   }
-
-  if (unreachable) return null;
+  if (results.some((r) => isTransport(r.result))) return null;
   // The order of `refs` is preserved: `existing` is pushed batch by batch and
   // Promise.all keeps a batch in order, so a candidate list reads in
   // CANDIDATE_VARIABLES order and pickCandidate's "else the first" is the
@@ -379,24 +364,11 @@ export function notePressForLearning(input: {
 /** Every candidate's value, the ones that could be read. */
 async function readAll(refs: readonly string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  for (let i = 0; i < refs.length; i += PROBE_CONCURRENCY) {
-    const batch = refs.slice(i, i + PROBE_CONCURRENCY);
-    const results = await Promise.all(
-      batch.map(async (ref) => {
-        try {
-          return { ref, result: await stateProbeDeps.read(ref) };
-        } catch (err) {
-          return {
-            ref,
-            result: { error: errorMessage(err) } as { error: string },
-          };
-        }
-      }),
-    );
-    // A ref that could not be read is ABSENT rather than "": the pure fold
-    // treats an absent reading as "no evidence" and an empty string as a real
-    // value a module writes for a device it has not heard from.
-    for (const { ref, result } of results) if ("value" in result) out.set(ref, result.value);
+  // A ref that could not be read is ABSENT rather than "": the pure fold
+  // treats an absent reading as "no evidence" and an empty string as a real
+  // value a module writes for a device it has not heard from.
+  for (const { ref, result } of await readEach(refs, stateProbeDeps.read, { batch: PROBE_CONCURRENCY })) {
+    if ("value" in result) out.set(ref, result.value);
   }
   return out;
 }
