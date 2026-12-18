@@ -25,6 +25,8 @@
 // written into a string by hand, as a backstop to the type and not a substitute
 // for it.
 
+import { onOrigin } from "./pinned-origin.js";
+
 export const PCO_BASE = "https://api.planningcenteronline.com/services/v2";
 
 /**
@@ -146,10 +148,7 @@ export type PcoUrl = string & { readonly [PCO_URL]: true };
  * touch the origin.
  */
 export function pcoUrlOf(parsed: URL): PcoUrl {
-  const rebuilt = new URL(PCO_BASE);
-  rebuilt.pathname = parsed.pathname;
-  rebuilt.search = parsed.search;
-  return rebuilt.toString() as PcoUrl;
+  return onOrigin(PCO_BASE, parsed) as PcoUrl;
 }
 
 /**
