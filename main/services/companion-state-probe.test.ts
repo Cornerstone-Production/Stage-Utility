@@ -27,6 +27,7 @@ import {
   __resetWatches,
   notePressForLearning,
   probeRefs,
+  PROBE_EVERY_MS,
   probeStateCandidates,
   probeTargets,
   stateProbeDeps,
@@ -310,6 +311,30 @@ describe("probing", () => {
     clock += 2 * 60 * 1000;
     assert.equal((await probeStateCandidates(again.pairs, again.found)).length, 1);
     assert.equal(reads.length, CANDIDATE_VARIABLES.length);
+  });
+
+  test("a pass that takes time is still due an hour after it STARTED", async () => {
+    // Stamped after the reads, a probe that took a few seconds recorded a time
+    // later than the next hourly pass's own start, which skipped it: every two
+    // hours instead of every hour.
+    const start = clock;
+    const read = stateProbeDeps.read;
+    stateProbeDeps.read = async (ref) => {
+      clock += 1000;
+      return read(ref);
+    };
+    const { pairs, found } = pairAnd();
+    const first = await probeStateCandidates(pairs, found);
+    assert.equal(parseLearning(first[0]!.patch).probedAt, new Date(start).toISOString());
+    const again = pairAnd(first[0]!.patch);
+    assert.equal(probeTargets(again.pairs, again.found, start + PROBE_EVERY_MS).length, 1);
+  });
+
+  test("a connection labelled custom is not probed, and does not stop later pairs", async () => {
+    const custom = pairAnd({}, { on: { learnConnections: ["custom"] }, off: { learnConnections: [] } });
+    assert.deepEqual(probeTargets(custom.pairs, custom.found, clock), []);
+    assert.deepEqual(await probeStateCandidates(custom.pairs, custom.found), []);
+    assert.deepEqual(reads, [], "nothing was asked of the custom-variables namespace");
   });
 
   test("stops asking after three probes that find nothing, with a line", async () => {
