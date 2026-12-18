@@ -352,14 +352,13 @@ class CompanionApi {
    * comes back as its own sentence rather than as "HTTP 404".
    */
   async readCustomVariable(name: string): Promise<VariableResult> {
-    const variable = name.trim();
     // Refused rather than sent: the name goes into a URL path, and a name
     // Companion could not have is a request that cannot succeed.
-    if (!isCompanionVariableName(variable)) {
-      return { error: `"${variable}" is not a Companion variable name` };
+    if (!isCompanionVariableName(name)) {
+      return { error: `"${name}" is not a Companion variable name` };
     }
     return this.readValueAt(
-      `/api/custom-variable/${encodeURIComponent(variable)}/value`,
+      `/api/custom-variable/${encodeURIComponent(name)}/value`,
       "no such custom variable in Companion",
     );
   }
@@ -375,12 +374,12 @@ class CompanionApi {
    * connection.
    */
   async readModuleVariable(label: string, name: string): Promise<VariableResult> {
-    const ref = `${label.trim()}:${name.trim()}`;
+    const ref = `${label}:${name}`;
     if (!isCompanionVariableRef(ref)) {
       return { error: `"${ref}" is not a Companion variable name` };
     }
     return this.readValueAt(
-      `/api/variable/${encodeURIComponent(label.trim())}/${encodeURIComponent(name.trim())}/value`,
+      `/api/variable/${encodeURIComponent(label)}/${encodeURIComponent(name)}/value`,
       `no such variable ${ref} in Companion`,
     );
   }

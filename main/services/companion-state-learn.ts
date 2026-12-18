@@ -253,9 +253,7 @@ export function parseLearning(params: Record<string, string | number>): Learning
   const rec = parsed;
   const observed = new Map<string, CandidateObservation>();
   for (const [ref, entry] of Object.entries(
-    typeof rec.observed === "object" && rec.observed && !Array.isArray(rec.observed)
-      ? (rec.observed as Record<string, unknown>)
-      : {},
+    isRecord(rec.observed) ? rec.observed : {},
   )) {
     if (!isRecord(entry)) continue;
     const e = entry;

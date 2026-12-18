@@ -807,7 +807,7 @@ export function togglePairSlug(slug: string, label: string): string {
  * pages would silently cross them, and the operator would only find out by
  * saying the cue out loud during setup.
  */
-export function findPairs(buttons: CompanionButton[]): CompanionPair[] {
+export function findPairs(buttons: readonly CompanionButton[]): CompanionPair[] {
   const byPage = new Map<number, Map<string, Record<string, CompanionButton>>>();
 
   for (const b of buttons) {
@@ -1036,7 +1036,7 @@ export function importedCues(buttons: readonly CompanionButton[]): Map<string, I
   const key = (b: CompanionButton): string => `${b.page}:${b.row}:${b.col}`;
   const out = new Map<string, ImportedCue>();
 
-  const pairs = findPairs([...buttons]);
+  const pairs = findPairs(buttons);
   const singles = singleButtons(buttons, pairs);
   const slugs = cueSlugs(pairs, singles);
   for (const p of pairs) {
