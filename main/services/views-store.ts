@@ -2,9 +2,7 @@
 //
 // Storage shape:  View[]  in views.json
 //
-// Slot data for slots-kind Views is NOT stored here — it lives in slots.json
-// (see slots-store.ts) keyed by the View id, so Views migrated 1:1 from the old
-// per-display model reuse their existing slot storage with no rewrite.
+// Slot data lives in slots.json, keyed by board.
 
 import type { View } from "../types/stage.js";
 import { isSelectionList } from "../types/calendar.js";
@@ -73,13 +71,6 @@ const restoreCheck = checked((raw) => {
   });
 });
 
-/**
- * This IS the DataStore — there is no wrapper.
- *
- * The object that used to sit here forwarded load() and save() verbatim and
- * added nothing else, in seven files. It had to be edited every time the store's
- * own API grew, and it hid update() and reload() from callers for no reason.
- */
 /** An entry of views.json a reader can take as a view: an object with a text id. */
 function isViewEntry(v: unknown): boolean {
   return isRecord(v) && typeof v.id === "string";
