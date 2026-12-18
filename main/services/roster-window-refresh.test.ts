@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { test, describe, beforeEach, afterEach, mock } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { setPcoAccount } from "./fixtures/pco-request.js";
+import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
 tempDataDir("roster-window-", { home: true });
 
@@ -68,6 +68,8 @@ describe("roster refresh inside a service window", () => {
     // No service-type or plan id from any real organisation: made-up strings.
     ctl.state = { ...ctl.state, pcoConfigured: true, serviceTypeId: "1001", planId: "2001" };
     setPcoAccount(pcoHttp, "app-id", "secret");
+    // A tick also reads the prep tag groups, which the roster stub below does not cover.
+    stubPcoRequest(pcoHttp, () => jsonApi([]));
     ctl.teamMembers = [];
     ctl.teamMembersKey = null;
 
@@ -90,6 +92,7 @@ describe("roster refresh inside a service window", () => {
   });
 
   afterEach(() => {
+    restorePcoRequest(pcoHttp);
     pcoServicesApi.listTeamMembers = realList;
     ctl.broadcast = realBroadcast;
     stageController.stopAutoRefresh();
@@ -194,27 +197,15 @@ describe("roster refresh inside a service window", () => {
     // roster moving.
     pcoServicesApi.listTeamMembers = realList;
     pcoServicesApi.clearCache();
-    const realFetch = globalThis.fetch;
-    let requests = 0;
-    globalThis.fetch = (async () => {
-      requests++;
-      return {
-        ok: true,
-        status: 200,
-        statusText: "OK",
-        headers: new Headers(),
-        json: async () => ({ data: [], included: [] }),
-        text: async () => JSON.stringify({ data: [], included: [] }),
-      } as unknown as Response;
-    }) as typeof fetch;
+    const stub = stubPcoRequest(pcoHttp, () => jsonApi([]));
 
     try {
       inWindow(true);
       await ctl.rosterRefreshTick();
       await ctl.rosterRefreshTick();
-      assert.equal(requests, 2, "the second tick was served a cached roster");
+      const rosterReads = stub.urls.filter((u) => u.includes("/team_members")).length;
+      assert.equal(rosterReads, 2, "the second tick was served a cached roster");
     } finally {
-      globalThis.fetch = realFetch;
       pcoServicesApi.clearCache();
     }
   });
