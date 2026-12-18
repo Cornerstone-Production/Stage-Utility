@@ -259,28 +259,27 @@ export class Updater {
     if (this.status.phase === "updating") return this.getStatus();
     this.status.phase = "checking";
     this.status.error = null;
+    let found: { fields: Partial<UpdateStatus>; error: string | null };
     try {
       // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
-      const { fields, error } = (await this.isCheckout())
+      found = (await this.isCheckout())
         ? { fields: await this.checkout.check(), error: null }
         : await this.packaged.check(this.version());
-      this.status = {
-        ...this.status,
-        ...fields,
-        version: this.version(),
-        lastCheckedAt: new Date().toISOString(),
-        phase: "idle",
-        error,
-      };
     } catch (err) {
       console.warn(`[updater] the update check failed: ${scrubCause(errorMessage(err))}`);
-      this.status = {
-        ...this.status,
-        phase: "idle",
-        lastCheckedAt: new Date().toISOString(),
-        error: replyText(errorMessage(err)),
-      };
+      found = { fields: {}, error: replyText(errorMessage(err)) };
     }
+    this.status = {
+      ...this.status,
+      ...found.fields,
+      version: this.version(),
+      lastCheckedAt: new Date().toISOString(),
+      // Read now, not at the start: an apply can launch while the check
+      // awaits, and the phase is then the run's. The result is kept, since a
+      // failed or deferred-restart apply leaves this process to pin from it.
+      phase: this.phase === "updating" ? "updating" : "idle",
+      error: found.error,
+    };
     this.broadcast();
     return this.getStatus();
   }
