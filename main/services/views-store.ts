@@ -8,9 +8,9 @@
 
 import type { View } from "../types/stage.js";
 import { isSelectionList } from "../types/calendar.js";
-import { isDisplayKind, isLayoutShape, isSlotsLayoutValue } from "../types/views.js";
+import { isDisplayKind, isLayoutShape, isSlotsLayoutValue, MAX_NDI_SOURCE } from "../types/views.js";
 import { DataStore, type KeepAside } from "./data-store.js";
-import { isRecord } from "../types/is-record.js";
+import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
 import { asArray, checked, restoredAround, restoredName } from "./restore-check.js";
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
@@ -64,6 +64,11 @@ const restoreCheck = checked((raw) => {
     if (v.slotsLayout !== undefined && !isSlotsLayoutValue(v.slotsLayout)) drop("slotsLayout");
     for (const k of ["boardId", "serviceCueLayoutId", "ndiSource"]) {
       if (v[k] !== undefined && v[k] !== null && typeof v[k] !== "string") drop(k);
+    }
+    if (typeof v.ndiSource === "string" && !isOneLine(v.ndiSource, MAX_NDI_SOURCE)) {
+      const held = v.ndiSource;
+      v.ndiSource = fitOneLine(held, MAX_NDI_SOURCE) || null;
+      said(`${what}'s NDI source`, held, `not one line of at most ${MAX_NDI_SOURCE} characters; restored as ${JSON.stringify(v.ndiSource)}`);
     }
     if (typeof v.boardId === "string" && !isSafeKey(v.boardId)) drop("boardId", "not an allowed board id; dropped, so the view shows no board");
     for (const k of ["hideChrome", "showInSidebar"]) if (v[k] !== undefined && typeof v[k] !== "boolean") drop(k);

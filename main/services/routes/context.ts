@@ -155,6 +155,13 @@ export function typedFields<const S extends Record<string, FieldKind>>(
   return Object.fromEntries(out) as { [K in keyof S]?: FieldValue<S[K]> };
 }
 
+/** `body[key]` when it is a `kind`, else a Refused: "body.<key> (<kind>) required". */
+export function requiredField<const K extends "string" | "boolean">(body: Record<string, unknown>, key: string, kind: K): FieldValue<K> {
+  const v = body[key];
+  if (typeof v !== kind) throw new Refused(`body.${key} (${kind}) required`);
+  return v as FieldValue<K>;
+}
+
 /**
  * Refuse a browser request that comes from another site: a 403 and a
  * `[remote-server] rejected cross-origin` line, the same line the mutating-method

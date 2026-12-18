@@ -3,7 +3,7 @@
 // Integration config/enable/test, wireless connections, and OSC targets.
 
 import { replyMessage } from "../reply-error.js";
-import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject } from "./context.js";
+import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, requiredField } from "./context.js";
 import { integrationManager } from "../integration-manager.js";
 import { deviceManager } from "../device-manager.js";
 import { stageController } from "../stage-controller.js";
@@ -231,11 +231,8 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && enabledMatch) {
       const id = enabledMatch[1];
       const body = await readJsonObject(req);
-      if (typeof body.enabled !== "boolean") {
-        error(res, "body.enabled (boolean) required");
-        return;
-      }
-      const state = await integrationManager.setEnabled(id, body.enabled);
+      const enabled = requiredField(body, "enabled", "boolean");
+      const state = await integrationManager.setEnabled(id, enabled);
       json(res, state);
       return;
     }
