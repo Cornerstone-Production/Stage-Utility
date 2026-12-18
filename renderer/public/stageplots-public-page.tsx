@@ -13,9 +13,12 @@
 
 import { useEffect, useState } from "react";
 
-import { STAGEPLOTS_PATH, stagePlotsPath } from "@main/types/servicecue-publish";
+import { isValidTimeZone } from "@main/services/app-timezone";
+import { isRecord } from "@main/types/is-record";
+import { STAGEPLOTS_PATH, stagePlotsImageKey, stagePlotsPath } from "@main/types/servicecue-publish";
 import type { Plot, PlotBackground, PublishedPlot, PublishedVenue } from "@main/types/stageplots";
 
+import { ErrorBoundary } from "../components/ui/error-boundary-view";
 import { useTheme } from "../lib/use-theme";
 import { VenuePlots } from "../main/stageplots/venue-plots";
 import { planDateLabel } from "../settings/sections/plan-date-label";
@@ -35,10 +38,49 @@ type Loaded =
   | { kind: "failed" }
   | { kind: "ready"; index: PublishedVenue; plots: Map<string, PlotRead> };
 
-async function read<T>(url: string): Promise<{ ok: true; value: T } | { ok: false; status: number }> {
+const isText = (v: unknown): v is string => typeof v === "string";
+const isTextOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
+
+/**
+ * Is this an index the page can draw. What a publisher of another version, or a hand-made
+ * doc, sends is checked here, before render reads it: an index that does not fit is a read
+ * that failed, never a page that throws.
+ */
+function isVenue(v: unknown): v is PublishedVenue {
+  return (
+    isRecord(v) &&
+    isText(v.name) &&
+    isText(v.notes) &&
+    Array.isArray(v.plots) &&
+    v.plots.every((p) => isRecord(p) && isText(p.id) && isText(p.name)) &&
+    isTextOrNull(v.defaultPlotId) &&
+    isRecord(v.shown) &&
+    isTextOrNull(v.shown.plotId) &&
+    (v.shown.reason === "plan" || v.shown.reason === "default") &&
+    (v.plan === null || (isRecord(v.plan) && isTextOrNull(v.plan.date) && isTextOrNull(v.plan.dates))) &&
+    isText(v.timeZone)
+  );
+}
+
+/** Is this a plot the page can hand the drawing: its items a list of items with an id and a type. Their other fields are the drawing's to read. */
+function isPlot(v: unknown): v is PublishedPlot {
+  return (
+    isRecord(v) &&
+    typeof v.bgFade === "number" &&
+    Array.isArray(v.items) &&
+    v.items.every((it) => isRecord(it) && isText(it.id) && isText(it.type)) &&
+    (v.background === null ||
+      v.background === undefined ||
+      (isRecord(v.background) && isTextOrNull(v.background.hash) && typeof v.background.width === "number" && typeof v.background.height === "number"))
+  );
+}
+
+/** Read a doc. One that is not JSON, or not the shape `fits` wants, is a failed read (status 0). */
+async function read<T>(url: string, fits: (v: unknown) => v is T): Promise<{ ok: true; value: T } | { ok: false; status: number }> {
   const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) return { ok: false, status: res.status };
-  return { ok: true, value: (await res.json()) as T };
+  const value: unknown = await res.json().catch(() => undefined);
+  return fits(value) ? { ok: true, value } : { ok: false, status: 0 };
 }
 
 /**
@@ -48,12 +90,12 @@ async function read<T>(url: string): Promise<{ ok: true; value: T } | { ok: fals
  */
 async function load(secret: string, before: Loaded): Promise<Loaded> {
   const base = `${STAGEPLOTS_PATH}/${secret}`;
-  const index = await read<PublishedVenue>(`${base}/index`);
+  const index = await read(`${base}/index`, isVenue);
   if (!index.ok) return index.status === 404 ? { kind: "missing" } : { kind: "failed" };
   const plots = new Map<string, PlotRead>();
   await Promise.all(
     index.value.plots.map(async ({ id }) => {
-      const r = await read<PublishedPlot>(`${base}/plot/${encodeURIComponent(id)}`).catch(() => null);
+      const r = await read(`${base}/plot/${encodeURIComponent(id)}`, isPlot).catch(() => null);
       const last = before.kind === "ready" ? before.plots.get(id) : undefined;
       plots.set(id, r && r.ok ? { doc: r.value, stale: false } : last?.doc ? { doc: last.doc, stale: true } : { doc: null });
     }),
@@ -103,7 +145,8 @@ export function StagePlotsPublicPage({ path }: { path: string }) {
   }, [name]);
 
   if (!secret || loaded.kind === "missing") return <Message>This link is not published.</Message>;
-  if (loaded.kind === "failed") return <Message>The stage plots could not be loaded. Try again in a moment.</Message>;
+  const failed = <Message>The stage plots could not be loaded. Try again in a moment.</Message>;
+  if (loaded.kind === "failed") return failed;
   if (loaded.kind === "loading") return <Message>Loading…</Message>;
 
   const { index } = loaded;
@@ -115,26 +158,31 @@ export function StagePlotsPublicPage({ path }: { path: string }) {
   const backgroundOf = (plot: Plot): PlotBackground | null => {
     const bg = loaded.plots.get(plot.id)?.doc?.background;
     if (!bg) return null;
-    return { url: bg.hash ? `${base}/image/${bg.hash}` : "", converted: { hash: bg.hash ?? "", width: bg.width, height: bg.height, bytes: 0 } };
+    // Only a hash as the publisher names an image: anything else draws the plot with no background.
+    const key = bg.hash === null ? null : stagePlotsImageKey(bg.hash);
+    return { url: key ? `${base}/${key}` : "", converted: { hash: key ? bg.hash! : "", width: bg.width, height: bg.height, bytes: 0 } };
   };
   const shown = plots.find((p) => p.id === index.shown.plotId) ?? null;
   return (
     <main className="mx-auto px-3 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:max-w-[1100px] sm:px-5 sm:pt-6">
-      <VenuePlots
-        id="published"
-        name={index.name}
-        notes={index.notes}
-        plots={plots}
-        defaultPlotId={index.defaultPlotId}
-        resolved={{ plot: shown, reason: index.shown.reason }}
-        planDay={index.plan ? planDateLabel(index.plan.date, index.timeZone, { dates: index.plan.dates }) : null}
-        backgroundOf={backgroundOf}
-        channelsOf={(plot, itemId) => loaded.plots.get(plot.id)?.doc?.items.find((it) => it.id === itemId)?.patch ?? null}
-        plotState={(plot) => {
-          const r = loaded.plots.get(plot.id);
-          return !r?.doc ? "failed" : r.stale ? "stale" : "ok";
-        }}
-      />
+      {/* A read that answers clears a drawing that threw: the next one may draw. */}
+      <ErrorBoundary resetKey={loaded} fallback={failed}>
+        <VenuePlots
+          id="published"
+          name={index.name}
+          notes={index.notes}
+          plots={plots}
+          defaultPlotId={index.defaultPlotId}
+          resolved={{ plot: shown, reason: index.shown.reason }}
+          planDay={index.plan ? (isValidTimeZone(index.timeZone) ? planDateLabel(index.plan.date, index.timeZone, { dates: index.plan.dates }) : index.plan.dates) : null}
+          backgroundOf={backgroundOf}
+          channelsOf={(plot, itemId) => loaded.plots.get(plot.id)?.doc?.items.find((it) => it.id === itemId)?.patch ?? null}
+          plotState={(plot) => {
+            const r = loaded.plots.get(plot.id);
+            return !r?.doc ? "failed" : r.stale ? "stale" : "ok";
+          }}
+        />
+      </ErrorBoundary>
     </main>
   );
 }

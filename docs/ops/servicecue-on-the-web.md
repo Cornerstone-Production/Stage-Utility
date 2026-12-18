@@ -474,8 +474,8 @@ page, and keeps the address it was on
   says, once each time it starts, that the page carries no build id or that no page is
   in the deploy at all: build with `npm run servicecue:build` and deploy again.
 - **A visitor is told the page is full, or has too many pages open.** The Worker holds
-  500 sockets, and 25 to an address: a building whose devices share one address and
-  open more than 25 needs `MAX_VIEWERS_PER_ADDRESS` raised
+  500 sockets, and 25 to a network (an IPv4 address, or an IPv6 /64): a building whose
+  devices share one address and open more than 25 needs `MAX_VIEWERS_PER_ADDRESS` raised
   ([limits](#what-it-costs-and-what-it-limits)).
 
 ## Rotating the token, and taking it down
@@ -596,7 +596,8 @@ A flood that used the allowance up would stop the public page until 00:00 UTC (t
 files it loads from Cloudflare's static service are not counted, so they keep loading)
 and nothing else: your server never depends on it.
 
-The Worker holds at most 500 sockets, 25 to an address, closes ones that have stopped
+The Worker holds at most 500 sockets, 25 to a network (an IPv4 address, or an IPv6
+/64, which one subscriber can rotate through), closes ones that have stopped
 pinging when it needs the room, accepts bodies up to 2 MB, and closes a socket that
 sends anything but a keep-alive. `MAX_VIEWERS`, `MAX_VIEWERS_PER_ADDRESS` and
 `VIEWER_IDLE_MS` (milliseconds) change those; the defaults are 500, 25 and 90000. Set
