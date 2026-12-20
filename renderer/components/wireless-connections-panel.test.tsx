@@ -243,17 +243,21 @@ describe("a stored password in the panel", () => {
     );
   });
 
-  test("is not overwritten by text typed after the mask", async () => {
-    const { id, field } = await storedPassword("Masked append");
-    const before = bridge.writes.length;
-    fireEvent.focus(field);
-    fireEvent.change(field, { target: { value: `${FORM_MASK}typed` } });
-    fireEvent.blur(field);
-    await settle({ turns: 3 });
-    const sent = bridge.writes.slice(before).filter((w) => w.method === "PATCH");
-    assert.equal(sent.length, 0, "the bullets plus the typed text were sent as the password");
-    assert.equal((await secretsStore.getSecrets(wirelessSecretSlot(id))).password, "working-secret");
-    assert.equal(field.value, FORM_MASK, "the refused draft stayed in the field");
+  test("is not overwritten by text typed into the mask", async () => {
+    // After the mask, and over part of it: a click that deselects, a few backspaces, then typing.
+    for (const typed of [`${FORM_MASK}typed`, "•••typed"]) {
+      const { id, field } = await storedPassword(`Masked ${typed}`);
+      const before = bridge.writes.length;
+      fireEvent.focus(field);
+      fireEvent.change(field, { target: { value: typed } });
+      fireEvent.blur(field);
+      await settle({ turns: 3 });
+      const sent = bridge.writes.slice(before).filter((w) => w.method === "PATCH");
+      assert.equal(sent.length, 0, `"${typed}" was sent as the password`);
+      assert.equal((await secretsStore.getSecrets(wirelessSecretSlot(id))).password, "working-secret");
+      assert.equal(field.value, FORM_MASK, "the refused draft stayed in the field");
+      cleanup();
+    }
   });
 });
 
