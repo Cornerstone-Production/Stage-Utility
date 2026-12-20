@@ -33,24 +33,26 @@ const team = (teamId: string, displayName: string): ScoreFavourite => ({
 });
 const STORED = team("901", "Harbour City Anchors");
 const OTHER = team("902", "Prairie Line Threshers");
+const THIRD = team("903", "Summit Pass Wardens");
 
 /** How the stored list's read answers. */
-type Read = "pending" | "fails" | "loads";
+type Read = "pending" | "fails" | "loads" | "then-fails";
 
 function stub(read: Read) {
   const posts: string[][] = [];
   let gets = 0;
   const f = stubFetchWithLog((url, init) => {
-    if (url.startsWith("/api/scores/teams")) return ok([STORED, OTHER]);
+    if (url.startsWith("/api/scores/teams")) return ok([STORED, OTHER, THIRD]);
     if (url.startsWith("/api/scores/favourites")) {
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as { favourites: ScoreFavourite[] };
         posts.push(body.favourites.map((x) => x.teamId));
+        if (read === "then-fails") return reply(500, { error: "disk full" });
         return ok(body);
       }
       gets++;
       if (read === "pending") return new Promise(() => {});
-      if (read === "fails") return reply(500, { error: "disk unreadable" });
+      if (read === "fails" || (read === "then-fails" && gets > 1)) return reply(500, { error: "disk unreadable" });
       return ok({ favourites: [STORED] });
     }
     return ok({});
@@ -118,4 +120,26 @@ describe("followed teams are only edited once they have been read", () => {
       f.restore();
     }
   });
+});
+
+// The picker can already be open when the list goes unreadable: a save is refused,
+// the panel reads the stored list back, and that read fails too. The open picker
+// is still clickable then, so it is the writer that must refuse the edit.
+test("a toggle in an open picker after the list became unreadable writes nothing", async () => {
+  const f = stub("then-fails");
+  try {
+    mount();
+    await eventually(() => assert.ok(screen.queryByRole("button", { name: `Stop following ${STORED.displayName}` })));
+    await tryToggle();
+    // The refused save, then the read-back and its one retry, both failing.
+    await eventually(() => assert.ok(f.gets() >= 3, `${f.gets()} reads so far`));
+    await settle({ ms: 20 });
+    const third = screen.queryByRole("option", { name: new RegExp(THIRD.displayName) });
+    assert.ok(third, "the picker closed, so this test no longer reaches the writer");
+    fireEvent.click(third);
+    await settle({ ms: 20 });
+    assert.deepEqual(f.posts, [["901", "902"]], `a toggle on an unread list saved ${JSON.stringify(f.posts.slice(1))} over the stored list`);
+  } finally {
+    f.restore();
+  }
 });
