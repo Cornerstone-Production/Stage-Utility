@@ -16,7 +16,7 @@ import { NoStream } from "../test-fixtures/no-stream.js";
 const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
 const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider } = await import("../components/ui/index.js");
@@ -37,7 +37,6 @@ const viewWith = (objects: unknown[], layoutRev = 1) => ({
   layout: { version: 1, canvas: { width: 1920, height: 1080, background: null }, objects },
 });
 
-const settleAct = async () => act(async () => settle());
 const unsaved = () => screen.queryByRole("button", { name: "Discard" });
 
 async function mount(onSave: (l: Saved) => Promise<void>, view = viewWith([container("o1")])) {
@@ -59,8 +58,8 @@ async function mount(onSave: (l: Saved) => Promise<void>, view = viewWith([conta
             onSaveTemplate: async () => {}, onUpdateTemplate: async () => {}, onDeleteTemplate: async () => {},
           }))));
   const r = render(tree(view));
-  await settleAct();
-  await settleAct();
+  await settle();
+  await settle();
   return { f, router, rerender: (v: unknown) => r.rerender(tree(v)) };
 }
 
@@ -78,21 +77,21 @@ function heldSave() {
 async function openCanvas() {
   if (!screen.queryByRole("textbox", { name: "Canvas width" })) {
     fireEvent.click(screen.getByRole("button", { name: /^Canvas/ }));
-    await settleAct();
+    await settle();
   }
 }
 async function setCanvasWidth(w: number) {
   await openCanvas();
   fireEvent.change(screen.getByRole("textbox", { name: "Canvas width" }), { target: { value: String(w) } });
-  await settleAct();
+  await settle();
 }
 async function clickSave() {
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await settleAct();
+  await settle();
 }
 async function clickUndo() {
   fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
-  await settleAct();
+  await settle();
 }
 
 describe("an edit made while a save is in flight", () => {
@@ -103,7 +102,8 @@ describe("an edit made while a save is in flight", () => {
       await setCanvasWidth(1280);
       assert.ok(unsaved(), "the edit never read as unsaved");
       await clickSave();
-      await act(async () => { s.land(); await settle(); });
+      s.land();
+      await settle();
       assert.equal(unsaved(), null, "a save with nothing after it still reads as unsaved");
       assert.equal((screen.getByRole("button", { name: /Undo/ }) as HTMLButtonElement).disabled, true, "the saved steps are still on Undo");
     } finally {
@@ -119,14 +119,16 @@ describe("an edit made while a save is in flight", () => {
       await clickSave();
       // While the save is out: lock the object from the Layers row.
       fireEvent.click(screen.getAllByRole("button", { name: "Lock" })[0]!);
-      await settleAct();
-      await act(async () => { s.land(); await settle(); });
+      await settle();
+      s.land();
+      await settle();
       assert.equal(s.saved.length, 1);
       assert.ok(unsaved(), "the edit made during the save reads as saved");
       const undo = screen.getByRole("button", { name: /Undo/ }) as HTMLButtonElement;
       assert.equal(undo.disabled, false, "the edit made during the save lost its Undo step");
 
-      await act(async () => { void router.history.push("/elsewhere"); await settle(); });
+      void router.history.push("/elsewhere");
+      await settle();
       assert.ok(screen.queryByText(/Save them before leaving\?/), "leaving went through with an unsaved edit");
     } finally {
       f.restore();
@@ -140,7 +142,8 @@ describe("an edit made while a save is in flight", () => {
       await setCanvasWidth(1280);
       await clickSave();
       await setCanvasWidth(1440);
-      await act(async () => { s.land(); await settle(); });
+      s.land();
+      await settle();
       assert.equal(s.saved[0]!.canvas.width, 1280);
       assert.ok(unsaved(), "the canvas edit made during the save reads as saved");
     } finally {
@@ -180,9 +183,9 @@ describe("Undo", () => {
     try {
       const trigger = screen.getByRole("button", { name: /Replace/ });
       fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      await settleAct();
+      await settle();
       fireEvent.click(screen.getByRole("menuitem", { name: /Ultritouch-4 strip/ }));
-      await settleAct();
+      await settle();
       await clickUndo();
       await clickSave();
       const l = saved.at(-1)!;
@@ -203,14 +206,14 @@ describe("a run of changes to one field", () => {
       // Three earlier edits, each its own step.
       await setCanvasWidth(1280);
       fireEvent.click(screen.getByRole("button", { name: "Responsive" }));
-      await settleAct();
+      await settle();
       fireEvent.change(screen.getByRole("textbox", { name: "Canvas height" }), { target: { value: "900" } });
-      await settleAct();
+      await settle();
       // A caption typed a character at a time: ten changes.
       const caption = () => screen.getByRole("textbox", { name: "Caption" }) as HTMLInputElement;
       for (let i = 1; i <= 10; i++) {
         fireEvent.change(caption(), { target: { value: "Count down".slice(0, i) } });
-        await settleAct();
+        await settle();
       }
       assert.equal(caption().value, "Count down");
 
@@ -242,7 +245,7 @@ describe("a slots widget sent as Define here", () => {
       await setCanvasWidth(1280);
       await clickSave();
       rerender(viewWith([elsewhere], 2));
-      await settleAct();
+      await settle();
       await setCanvasWidth(1440);
       await clickSave();
       assert.deepEqual(saved.at(-1)!.objects[0]!.config, elsewhere.config, "the saved pointer was not adopted");
@@ -262,11 +265,11 @@ describe("a slots widget sent as Define here", () => {
       await setCanvasWidth(1280);
       await clickSave();
       fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-      await settleAct();
+      await settle();
       assert.equal(unsaved(), null);
       // Someone else saves the view.
       rerender(viewWith([elsewhere], 2));
-      await settleAct();
+      await settle();
       fail = false;
       await setCanvasWidth(1440);
       await clickSave();
