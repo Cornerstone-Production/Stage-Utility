@@ -84,6 +84,16 @@ const REGISTRY = {
   conditions: [
     { id: "service.is-not-live", label: "No service is live", params: [] },
     {
+      // The real shape (automation-conditions.ts): two plain strings, which the
+      // server refuses with a 400 unless each is HH:MM.
+      id: "time.between",
+      label: "Time is between",
+      params: [
+        { key: "from", label: "From", type: "string", help: "HH:MM, 24-hour" },
+        { key: "to", label: "To", type: "string", help: "HH:MM, 24-hour" },
+      ],
+    },
+    {
       id: "battery.below",
       label: "Battery falls below",
       params: [{ key: "threshold", label: "Battery (%)", type: "number", min: 0, max: 100 }],
@@ -1063,5 +1073,32 @@ describe("a table with two rows holding the same key", () => {
     await press(button("Save"), "Save");
     const body = JSON.parse(writes()[0]?.body ?? "{}") as { action?: { params?: { rows?: string } } };
     assert.deepEqual(JSON.parse(body.action?.params?.rows ?? "{}"), { "01 Vox": "a", "02 Keys": "b" });
+  });
+});
+
+// The server refuses a time window that is not HH:MM with a 400 for the whole
+// write, unrelated edits included. The editor says so on the field and does not
+// send a save the server would refuse whole.
+describe("a time window the server would refuse", () => {
+  beforeEach(() => {
+    RULES = [planRule({ conditions: [{ id: "time.between", params: { from: "9am", to: "17:00" } }] })];
+  });
+
+  test("is named on its field, and Save waits until it is fixed", async () => {
+    await mount();
+    await openRow("Lights at item 3");
+    await typeIn(field("Name"), "Lights at nine", "Name");
+    await press(button("Save"), "Save");
+
+    assert.deepEqual(writes(), [], "Save sent a write the server refuses whole");
+    assert.match(document.body.textContent ?? "", /From must be a 24-hour time in HH:MM format/, "the field did not say what is wrong");
+    assert.match(document.body.textContent ?? "", /1 field needs attention\. Fix it to save\./, "the footer did not say why nothing saved");
+    assert.equal(editors(), 1, "the editor closed over a save it did not send");
+
+    await typeIn(field("From"), "09:00", "From");
+    await press(button("Save"), "Save");
+    const body = JSON.parse(writes()[0]?.body ?? "{}") as Partial<Rule>;
+    assert.equal(body.name, "Lights at nine");
+    assert.deepEqual(body.conditions, [{ id: "time.between", params: { from: "09:00", to: "17:00" } }]);
   });
 });

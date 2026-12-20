@@ -295,7 +295,8 @@ A time window requires two 24-hour times in `HH:MM` format (`00:00` through
 `23:59`). It may cross midnight, for example `22:00` to `02:00`. Day-of-week
 uses the days you tick and matches every day when no days are selected. Both
 conditions use the app's time zone (Settings → Advanced → General). A save with
-invalid time or day values is refused. A malformed condition already stored on
+invalid time or day values is refused. The editor and New cue name the field and send
+nothing until it is fixed; the footer reads **Fix it to save**. A malformed condition already stored on
 disk does not hold and writes one `[automation]` warning per rule per server run
 when evaluated.
 

@@ -48,6 +48,9 @@ export interface RuleIssue extends ParamIssue {
   /** The field's own label, prefixed with the condition's label when a rule has
    *  more than one condition — otherwise there is nothing to disambiguate. */
   label: string;
+  /** The server refuses the whole write over this one rather than saving the
+   *  rule turned off. Only `ruleIssues`' `conditionValues` option sets it. */
+  refused?: true;
 }
 
 /** "1 field needs attention" / "4 fields need attention" — the rule editor's
@@ -104,16 +107,22 @@ export function weekdayList(value: unknown): number[] | null {
   return days.map(Number);
 }
 
-/** A malformed condition value is refused when submitted, even on a disabled rule. */
-export function conditionValueProblem(id: string, params: Record<string, unknown>): string | null {
+/** Each malformed value of one condition, by the field it is in. */
+function conditionValueIssues(id: string, params: Record<string, unknown>): ParamIssue[] {
+  const issues: ParamIssue[] = [];
   if (id === "time.between") {
-    if (clockMinutes(params.from) === null) return "From must be a 24-hour time in HH:MM format (00:00–23:59).";
-    if (clockMinutes(params.to) === null) return "To must be a 24-hour time in HH:MM format (00:00–23:59).";
+    if (clockMinutes(params.from) === null) issues.push({ key: "from", message: "From must be a 24-hour time in HH:MM format (00:00–23:59)." });
+    if (clockMinutes(params.to) === null) issues.push({ key: "to", message: "To must be a 24-hour time in HH:MM format (00:00–23:59)." });
   }
   if (id === "time.day-of-week" && weekdayList(params.days) === null) {
-    return "Days must be comma-separated integers from 0 to 6 with no blanks or duplicates.";
+    issues.push({ key: "days", message: "Days must be comma-separated integers from 0 to 6 with no blanks or duplicates." });
   }
-  return null;
+  return issues;
+}
+
+/** A malformed condition value is refused when submitted, even on a disabled rule. */
+export function conditionValueProblem(id: string, params: Record<string, unknown>): string | null {
+  return conditionValueIssues(id, params)[0]?.message ?? null;
 }
 
 /** A "key-value" param's stored JSON, as key/value pairs — [] for blank, null for
@@ -305,6 +314,11 @@ export function ruleIssues(
      *  STORED rule this way, since such a rule can never run (a hand-edited file,
      *  an id a later release removed); a draft in the browser is still choosing. */
     unknownSteps?: boolean;
+    /** Add each condition value the server refuses outright (conditionValueProblem),
+     *  marked `refused`, where the field has no other issue. The editor asks, so the
+     *  field says so before Save; the server's own judgement does not include them,
+     *  since it answers them with a 400 before it judges anything. */
+    conditionValues?: boolean;
   } = {},
 ): RuleIssue[] {
   const out: RuleIssue[] = [];
@@ -319,13 +333,19 @@ export function ruleIssues(
       if (unknownSteps) out.push({ ...unknownStep("condition", c.id), index });
       return;
     }
-    for (const issue of validateParams(condition.params, c.params)) {
-      const own = fieldLabel(condition.params, issue.key);
+    const own = validateParams(condition.params, c.params);
+    const refused = opts.conditionValues
+      ? conditionValueIssues(c.id, c.params)
+          .filter((r) => !own.some((i) => i.key === r.key))
+          .map((r) => ({ ...r, refused: true as const }))
+      : [];
+    for (const issue of [...own, ...refused]) {
+      const field = fieldLabel(condition.params, issue.key);
       out.push({
         ...issue,
         step: "condition",
         index,
-        label: multipleConditions ? `${condition.label} · ${own}` : own,
+        label: multipleConditions ? `${condition.label} · ${field}` : field,
       });
     }
   });

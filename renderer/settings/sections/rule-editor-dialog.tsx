@@ -1747,12 +1747,18 @@ export function RuleEditorDialog({
   // Recomputed on every keystroke, which is what "fields re-check live after
   // the first press" needs — this is a pure walk of a handful of params, not
   // a network call.
-  const onIssues = useMemo(() => ruleIssues(onDraft, lookup), [onDraft, lookup]);
-  const offIssues = useMemo(() => (offDraft ? ruleIssues(offDraft, lookup) : []), [offDraft, lookup]);
+  // With the condition values the server refuses outright marked `refused`, so a
+  // field says so before Save sends a write that would be refused whole.
+  const onIssues = useMemo(() => ruleIssues(onDraft, lookup, { conditionValues: true }), [onDraft, lookup]);
+  const offIssues = useMemo(
+    () => (offDraft ? ruleIssues(offDraft, lookup, { conditionValues: true }) : []),
+    [offDraft, lookup],
+  );
   const totalIssues = onIssues.length + offIssues.length;
   // Fields Save cannot send as they stand, which it refuses rather than saving
-  // the rule turned off: a table with two rows under one key.
-  const { held: refused, report: reportHeld } = useHeldRows();
+  // the rule turned off: those, and a table with two rows under one key.
+  const { held, report: reportHeld } = useHeldRows();
+  const refused = held + [...onIssues, ...offIssues].filter((i) => i.refused).length;
   // Matches the save() gate exactly: a save only turns a half back on when
   // its OWN switch reads on. "All set. Save to turn it back on." is a lie for
   // a half whose switch is off — nothing is about to turn back on for it — so

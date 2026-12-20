@@ -483,3 +483,52 @@ describe("validateParams — companion.press's real shape, unpicked", () => {
     assert.deepEqual(validateParams(specs, { page: 1, row: 0, col: 0 }), []);
   });
 });
+
+// The server refuses a malformed time window or day list with a 400 for the
+// whole write (conditionValueProblem in automation-routes.ts). The editor asks
+// ruleIssues for the same check, marked refused, so it can say so on the field
+// instead of sending a save that is refused whole. The server's own calls do not
+// pass the option and judge exactly as before.
+describe("ruleIssues with conditionValues", () => {
+  const conditions = new Map(Object.values(AUTOMATION_CONDITIONS).map((c) => [c.id, c]));
+  const lookup: StepSpecLookup = (kind, id) => {
+    const c = kind === "condition" ? conditions.get(id) : undefined;
+    if (c) return { label: c.label, params: c.params };
+    return kind === "condition" ? null : { label: id, params: [] };
+  };
+  const withWindow = (from: string, to: string): RuleStepsLike => ({
+    trigger: { id: "t", params: {} },
+    conditions: [{ id: "time.between", params: { from, to } }],
+    action: { id: "a", params: {} },
+  });
+
+  test("a time the server refuses is an issue on its own field, marked refused", () => {
+    assert.deepEqual(ruleIssues(withWindow("9am", "17:00"), lookup, { conditionValues: true }), [
+      {
+        key: "from",
+        message: "From must be a 24-hour time in HH:MM format (00:00–23:59).",
+        step: "condition",
+        index: 0,
+        label: "From",
+        refused: true,
+      },
+    ]);
+    assert.deepEqual(ruleIssues(withWindow("9am", "17:00"), lookup), [], "the server's own judgement changed");
+  });
+
+  test("each bad field is named, and a blank one stays Required rather than doubling up", () => {
+    const issues = ruleIssues(withWindow("", "5pm"), lookup, { conditionValues: true });
+    assert.deepEqual(
+      issues.map((i) => [i.key, i.refused === true]),
+      [["from", false], ["to", true]],
+    );
+  });
+
+  test("a day list the server refuses is marked on Days", () => {
+    const r: RuleStepsLike = { ...withWindow("09:00", "10:00"), conditions: [{ id: "time.day-of-week", params: { days: "1,1" } }] };
+    assert.deepEqual(
+      ruleIssues(r, lookup, { conditionValues: true }).map((i) => [i.key, i.refused]),
+      [["days", true]],
+    );
+  });
+});
