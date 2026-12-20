@@ -275,6 +275,22 @@ describe("ticking a category reaches the handler", () => {
     assert.equal(calls.length, 1, `the picker rendered and did nothing. Saw: ${JSON.stringify(calls)}`);
     assert.deepEqual(calls[0], [["Band Notes"], ["Audio Team"]]);
   });
+
+  it("two ticks before the server answers both land: the second carries the first", async () => {
+    // The props do not change between the two (no broadcast arrives), which is the
+    // window two quick ticks fall in; the server replaces both lists whole.
+    const { node, calls } = props({});
+    render(node);
+    await settle();
+
+    open("categories");
+    fireEvent.click(await eventually(() => within(rows()).getByText("Band Notes")));
+    open("teams");
+    fireEvent.click(await eventually(() => within(rows()).getByText("Audio Team")));
+
+    await eventually(() => assert.equal(calls.length, 2, `Saw: ${JSON.stringify(calls)}`));
+    assert.deepEqual(calls[1], [["Band Notes"], ["Audio Team"]], "the second tick wiped the first: it was built from stale props");
+  });
 });
 
 describe("Clear ticks", () => {
