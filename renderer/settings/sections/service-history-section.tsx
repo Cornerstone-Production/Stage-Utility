@@ -607,8 +607,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
    *  operator's edit arriving over SSE) drops through without clobbering a row
    *  being typed in elsewhere in the table. */
   const [itemTimeDraft, setItemTimeDraft] = useState<Record<string, { start: string; end: string }>>({});
-  /** Rows with a save in flight, so a double-click cannot send two. */
-  const [itemTimeSaving, setItemTimeSaving] = useState<Set<string>>(new Set());
+  /** Row writes in flight (a row's times by rowKey(), an item's counted flag
+   *  by `counted:` and its id), so a second press cannot send another. */
+  const [rowWrites, setRowWrites] = useState<ReadonlySet<string>>(new Set());
   const [mergingFor, setMergingFor] = useState<string | null>(null);
   /** A service action (Save, Recalculate, Rebuild, Merge, Reset pacing) is out,
    *  its confirm included; every button that writes is disabled until it
@@ -1555,34 +1556,47 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      */
     async function commitRow(it: ServiceTimelineItem, startedAt: string | null, endedAt: string | null, done: string, failed: string) {
       const key = rowKey(it);
-      if (itemTimeSaving.has(key)) return;
-      setItemTimeSaving((s) => new Set(s).add(key));
+      await oneRowWrite(key, async () => {
+        try {
+          await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt, endedAt });
+          setItemTimeDraft((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+          toast.success(done);
+        } catch (e) {
+          toast.error(`${failed}: ${errorMessage(e)}`);
+        }
+      });
+    }
+    /** Run one write per key at a time; its controls are disabled meanwhile. */
+    async function oneRowWrite(key: string, run: () => Promise<void>) {
+      if (rowWrites.has(key)) return;
+      setRowWrites((s) => new Set(s).add(key));
       try {
-        await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt, endedAt });
-        setItemTimeDraft((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-        toast.success(done);
-      } catch (e) {
-        toast.error(`${failed}: ${errorMessage(e)}`);
+        await run();
       } finally {
-        setItemTimeSaving((s) => {
+        setRowWrites((s) => {
           const next = new Set(s);
           next.delete(key);
           return next;
         });
       }
     }
+    const countedKey = (it: ServiceTimelineItem) => `counted:${it.itemId}`;
 
-    async function toggleCounted(item: ServiceTimelineItem) {
+    /** The box's own new value, sent once: a second click before the push
+     *  that flips it lands would send the same value again. */
+    async function toggleCounted(item: ServiceTimelineItem, counted: boolean) {
       // Broadcasts service-timeline:history → detail refreshes via the SSE handler.
-      try {
-        await invoke("history:setItemCounted", { serviceKey: det.serviceKey, itemId: item.itemId, counted: !isCountedItem(item, det) });
-      } catch (e) {
-        toast.error(`Couldn't update: ${errorMessage(e)}`);
-      }
+      await oneRowWrite(countedKey(item), async () => {
+        try {
+          await invoke("history:setItemCounted", { serviceKey: det.serviceKey, itemId: item.itemId, counted });
+        } catch (e) {
+          toast.error(`Couldn't update: ${errorMessage(e)}`);
+        }
+      });
     }
     // The include/exclude checkbox column only shows while editing times.
     // A narrow table drops #, Plan, Started and Ended (the `wideOnly` cells) so
@@ -1715,7 +1729,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
             const edited = it.editedFrom != null;
             const draft = draftFor(it);
             const dirty = itemTimesDirty(it);
-            const saving = itemTimeSaving.has(rowKey(it));
+            const saving = rowWrites.has(rowKey(it));
             return (
               // Keyed by sequence too: a plan item can run twice in one record
               // (reprised, or a second service caught before the split), and a
@@ -1727,7 +1741,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                   >
                     <Checkbox
                       checked={counted}
-                      onCheckedChange={() => toggleCounted(it)}
+                      disabled={rowWrites.has(countedKey(it))}
+                      onCheckedChange={(c) => void toggleCounted(it, c === true)}
                       className="justify-self-center"
                       aria-label={counted ? "Counted in the service timers" : "Excluded from the service timers"}
                     />

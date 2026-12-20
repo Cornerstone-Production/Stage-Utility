@@ -454,4 +454,26 @@ describe("History: an edit belongs to the service it was opened for", () => {
       "a record the server announced deleted was put back on the page",
     );
   });
+
+  test("a quick second click on an item's counted box is not sent while the first is out", async () => {
+    const { server, release } = holding("/api/history/item-counted");
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+    await settle();
+    const box = () => view.container.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]')[1]!;
+    fireEvent.click(box());
+    await settle();
+    fireEvent.click(box());
+    await settle();
+    // Both clicks would send the same value: the box reads the record, and the
+    // push that flips it has not landed.
+    assert.deepEqual(
+      posted(server, "/api/history/item-counted").map((s) => s.body.counted),
+      [false],
+      "a second click sent the same value again while the first was out",
+    );
+    release();
+    await settle();
+  });
 });
