@@ -259,6 +259,7 @@ export function installRenderDom({
   // the state stream. Left unstubbed the hook throws on mount; left real it
   // outlives the test and settles after the DOM has gone, which surfaces as the
   // FILE failing while every test in it passes.
+  const hadEventSource = Object.getOwnPropertyDescriptor(g, "EventSource");
   g.EventSource = class {
     static readonly CONNECTING = 0;
     readyState = 0;
@@ -270,7 +271,8 @@ export function installRenderDom({
   };
 
   return () => {
-    delete g.EventSource;
+    if (hadEventSource) Object.defineProperty(g, "EventSource", hadEventSource);
+    else delete g.EventSource;
     teardown();
   };
 }
@@ -493,7 +495,12 @@ export function readLedger(): ReadLedger {
         counted = true;
       };
       const { json, text } = res;
-      return { ...res, json: async () => (take(), json()), text: async () => (take(), text()) };
+      // Shadowed in place, not spread: a real Response keeps ok, status and headers on its
+      // prototype, and a spread copies none of them (`ok` read undefined).
+      return Object.defineProperties(res, {
+        json: { value: async () => (take(), json.call(res)), configurable: true, writable: true },
+        text: { value: async () => (take(), text.call(res)), configurable: true, writable: true },
+      });
     },
     failed: () => void (taken += 1),
     pending: () => begun - taken,
