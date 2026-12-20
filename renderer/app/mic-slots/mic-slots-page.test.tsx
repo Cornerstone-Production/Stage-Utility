@@ -2203,3 +2203,37 @@ describe("importing a saved layout from a file", () => {
     assert.equal(JSON.parse(posts("/api/presets/import")[0]!.body!).name, "Easter");
   });
 });
+
+describe("a failed board write is on /log, not only in a toast", () => {
+  const logged = () => requests.filter((r) => r.method === "POST" && r.url.endsWith("/api/log/client")).map((r) => (JSON.parse(r.body!) as { tag: string; message: string }));
+  const line = (start: string) => logged().find((l) => l.tag === "mic-slots" && l.message.startsWith(start));
+
+  test("a board write that was refused (delete)", async () => {
+    failing = new Set(["DELETE /api/boards/b-right"]);
+    await mount();
+    await openMenu(screen.getByRole("button", { name: "Board actions for Right wall" }));
+    await choose(screen.getByRole("menuitem", { name: "Delete board…" }));
+    await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete board" }));
+    assert.ok(line("could not delete the board"), `no /log line: ${JSON.stringify(logged())}`);
+  });
+
+  test("a copy whose source could not be read", async () => {
+    upcomingPlans = PLANS_TWO_TYPES();
+    failing = new Set(["GET /api/boards/b-left/targets"]);
+    await mount();
+    await copyEveryBoardFromYouth();
+    assert.ok(line("could not read what to copy"), `no /log line: ${JSON.stringify(logged())}`);
+  });
+
+  test("a revert some boards refused", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    failing = new Set(["DELETE /api/boards/b-left/override/p1"]);
+    await mount();
+    await openMenu(screen.getByRole("button", { name: "Plan board actions" }));
+    await choose(screen.getByRole("menuitem", { name: /^Revert/ }));
+    await click(within(alertDialog()).getByRole("button", { name: "Revert" }));
+    await settle();
+    assert.ok(line("could not revert every board"), `no /log line: ${JSON.stringify(logged())}`);
+  });
+});

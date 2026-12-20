@@ -693,6 +693,7 @@ export function useMicSlots() {
       return await run();
     } catch (err) {
       toast.error(`Couldn't ${what}: ${errorMessage(err)}`);
+      logFailure("mic-slots", what, err);
       return undefined;
     }
   }
@@ -831,6 +832,7 @@ export function useMicSlots() {
       }
     } catch (err) {
       toast.error(`Couldn't read what to copy: ${errorMessage(err)}`);
+      logFailure("mic-slots", "read what to copy", err, sourceName);
       return false;
     }
     if (copies.length === 0) {
@@ -910,6 +912,7 @@ export function useMicSlots() {
     if (r.failed.length === 0) return;
     const names = r.failed.map((f) => `${f.name} (${f.message})`).join("; ");
     toast.error(`${what}: ${r.done} of ${r.done + r.failed.length} boards done. Not done: ${names}`);
+    logFailure("mic-slots", `${what.toLowerCase()} every board`, names, `${r.done} of ${r.done + r.failed.length} done`);
   }
 
   const nameOf = (id: string) => boards.find((b) => b.id === id)?.name ?? id;
