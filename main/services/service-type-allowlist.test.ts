@@ -18,6 +18,7 @@
 // ones, which is the same bug again.
 
 import assert from "node:assert/strict";
+import { withoutComments } from "../../renderer/source-comments.js";
 import { describe, it } from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -42,7 +43,7 @@ describe("an empty allowlist means every service type", () => {
     // data dir, a settings file and the PCO client; the defect lives in one
     // expression, and that expression is what this reads.
     const src = fs.readFileSync(path.join(MAIN, "services", "stage-controller.ts"), "utf8");
-    const code = stripLineComments(src);
+    const code = withoutComments(src);
     const hydration = code.match(/const allowedServiceTypeIds[^;]+;/s);
     assert.ok(hydration, "the hydration expression moved — this guard no longer reads anything");
     assert.ok(
@@ -87,20 +88,6 @@ const ID_ARRAY = new RegExp(
  * the formatter has wrapped — only a scan that reads the whole file does.
  */
 const ID_ARRAY_ALL = new RegExp(ID_ARRAY.source, "g");
-
-/**
- * Full-line comments blanked, so prose about the bug cannot satisfy the scan.
- *
- * Blanked rather than deleted: the whole-file scan reports the line a match
- * starts on, and dropping lines would number every offender against a file that
- * does not exist on disk.
- */
-function stripLineComments(src: string): string {
-  return src
-    .split("\n")
-    .map((l) => (/^\s*(\/\/|\*|\/\*)/.test(l) ? "" : l))
-    .join("\n");
-}
 
 /**
  * Every shipped source root, so the scan cannot be stepped around by putting the
@@ -208,7 +195,7 @@ describe("no organisation's ids are baked into the source", () => {
       // so whether this SECURITY guard fired came down to how long the pasted
       // ids happened to be. Four invented ids on one line were caught; the same
       // four wrapped across lines walked straight past it.
-      const code = stripLineComments(fs.readFileSync(file, "utf8"));
+      const code = withoutComments(fs.readFileSync(file, "utf8"));
       for (const m of code.matchAll(ID_ARRAY_ALL)) {
         const line = code.slice(0, m.index).split("\n").length;
         // Collapsed so a wrapped literal is reported as the one thing it is.

@@ -16,7 +16,6 @@ import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
 
-const React = await import("react");
 const { render, cleanup, act } = await import("@testing-library/react");
 const { useBarFit } = await import("./bar-fit.js");
 
