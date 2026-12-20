@@ -17,7 +17,7 @@
 // every display with its URL, which is the same job done in the place you go to
 // think about screens.
 
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Loader2Icon, PencilIcon, CheckIcon } from "lucide-react";
 import { useRouter } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -33,19 +33,20 @@ import { flashTarget } from "../flash";
 import { HOME_VIEW_ID, defaultHomeLayout } from "@main/services/home-view";
 import type { LayoutObject } from "@main/types/views";
 import { homeMode } from "./home-mode";
-import { addCard, cardsForNow, removeCard, replaceCard, setSize, setWhen } from "./home-cards";
+import { cardsForNow, removeCard, replaceCard, setWhen, withUniqueIds } from "./home-cards";
 import { pickedValue } from "./card-toggles";
 import { buildCardMenu } from "./card-menu";
 import { ButtonPressSheet, buttonConfigOf } from "./button-press-sheet";
 import { useCueLive } from "../../main/use-cue-live";
 import { useSplState } from "../../main/use-spl-state";
 import { invoke } from "../../lib/api";
+import { logToServer } from "../../lib/client-log";
 import { bindGesture, type GestureHandle } from "../../lib/pointer-gesture";
 import { ContextMenu, type ContextMenuItem } from "../../components/ui/context-menu";
 import { ROW_PX, GRID_GAP_PX } from "./home-grid";
 import { COLUMNS } from "./home-cards";
 import {
-  boxesOf, clampCol, isPlaced, placeAt, placeNewCard, pushAway, resetPlacement, resizeCard, type Box,
+  addNewCard, boxesOf, clampCol, isPlaced, placeAt, pushAway, resetPlacement, resizeCard, type Box,
 } from "./home-placement";
 import { HomeGrid } from "./home-grid";
 import { AddWidgetSheet, CardChrome } from "./home-editor";
@@ -188,12 +189,24 @@ export function HomeRoute() {
     editRef.current = null;
   });
 
+  // Two cards under one id (stored before ids were unique) are drawn and saved
+  // as two: Remove on one would otherwise remove both.
+  const storedObjects = homeView?.layout?.objects;
+  const uniqueObjects = useMemo(() => storedObjects && withUniqueIds(storedObjects), [storedObjects]);
+  const reidLogged = useRef(false);
+  useEffect(() => {
+    if (!storedObjects || uniqueObjects === storedObjects || reidLogged.current) return;
+    reidLogged.current = true;
+    const repeated = uniqueObjects!.filter((o, i) => o.id !== storedObjects[i]?.id).length;
+    logToServer("home", `the stored Home layout repeats ${repeated} card id(s); each later copy has a new id, stored at the next edit`);
+  }, [storedObjects, uniqueObjects]);
+
   const hasHome = homeView != null;
   // The commands, for the name beside Presses… in a Button's menu. Read only while that
   // menu is open on a Button: Home with no Button on it opens no cue channel at all.
   const menuIsButton =
     menu !== null &&
-    (pending ?? homeView?.layout?.objects ?? []).some((o) => o.id === menu.cardId && buttonConfigOf(o) !== null);
+    (pending ?? uniqueObjects ?? []).some((o) => o.id === menu.cardId && buttonConfigOf(o) !== null);
   const menuCues = useCueLive(menuIsButton);
   /**
    * The followed teams, for the "Game" submenu on a scores card.
@@ -207,7 +220,7 @@ export function HomeRoute() {
    * not to make. Read from the operator's optimistic copy first so a scores card
    * added a moment ago counts immediately.
    */
-  const wantsFavourites = (pending ?? homeView?.layout?.objects ?? []).some(
+  const wantsFavourites = (pending ?? uniqueObjects ?? []).some(
     (o) => pickedValue(o, "game") != null,
   );
   const { data: scoresConfig } = useQuery({
@@ -223,7 +236,7 @@ export function HomeRoute() {
    * the page every operator lands on, and opening an SPL subscription for a card
    * nobody placed is the always-on traffic this app tries not to make.
    */
-  const wantsMeters = (pending ?? homeView?.layout?.objects ?? []).some(
+  const wantsMeters = (pending ?? uniqueObjects ?? []).some(
     (o) => pickedValue(o, "meterId") != null,
   );
   const spl = useSplState(wantsMeters);
@@ -232,7 +245,7 @@ export function HomeRoute() {
    * services card. Gated like the two above: a summary read for a card nobody
    * has switched the line on for is traffic for nothing.
    */
-  const wantsSplMetrics = (pending ?? homeView?.layout?.objects ?? []).some(
+  const wantsSplMetrics = (pending ?? uniqueObjects ?? []).some(
     (o) => pickedValue(o, "splMetric") != null,
   );
   const { data: splSummary } = useQuery({
@@ -318,7 +331,7 @@ export function HomeRoute() {
   // inside one round-trip both built on the pre-edit array: switching two cards
   // off in quick succession brought the first one back, and a switch followed by
   // a drag moved the wrong card. Cleared when the server's revision advances.
-  const objects = pending ?? layout.objects;
+  const objects = pending ?? uniqueObjects ?? layout.objects;
 
   /**
    * Apply a change to the card list and store it.
@@ -523,12 +536,7 @@ export function HomeRoute() {
         onClose={() => setAdding(false)}
         onAdd={(type, size) => {
           setAdding(false);
-          save((objs) => {
-            const id = `home-${type}-${objs.length + 1}-${objs.length}`;
-            // Below everything on a page that has been arranged, rather than into
-            // the first free cell — which is often a gap somebody left on purpose.
-            return placeNewCard(setSize(addCard(objs, type, id), id, size), id);
-          });
+          save((objs) => addNewCard(objs, type, size));
         }}
       />
 

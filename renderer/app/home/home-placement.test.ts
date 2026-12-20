@@ -9,8 +9,9 @@ import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 
 import type { LayoutObject } from "@main/types/views";
-import { visibleCards } from "./home-cards.js";
+import { removeCard, visibleCards, withUniqueIds } from "./home-cards.js";
 import {
+  addNewCard,
   boxesForPage,
   boxesOf,
   clampCol,
@@ -299,5 +300,33 @@ describe("a page drawn for reading", () => {
     const spans = [card("big", "l", { col: 1, row: 1 }), card("s", "s", { col: 3, row: 4 })];
     // Rows 1-2 are the Large's, row 3 is empty, row 4 holds the Small.
     assert.deepEqual(rowsOf(boxesForPage(spans, false)), ["big:1:1", "s:3:3"]);
+  });
+});
+
+describe("Add widget", () => {
+  const add = (cards: LayoutObject[], type: string) => addNewCard(cards, type, "s");
+
+  test("a card added after another is removed gets an id no card has", () => {
+    // Counting the list handed out home-T-4-3 twice here, and Remove on one removed both.
+    let cards = [card("a", "s"), card("b", "s"), card("c", "s")];
+    cards = add(cards, "cue-button");
+    cards = removeCard(cards, "a");
+    cards = add(cards, "cue-button");
+    const ids = cards.map((o) => o.id);
+    assert.equal(new Set(ids).size, ids.length, `ids repeat: ${ids.join(", ")}`);
+    const last = ids.at(-1)!;
+    assert.equal(removeCard(cards, last).length, cards.length - 1, "Remove took more than one card");
+  });
+});
+
+describe("a stored layout with a repeated id", () => {
+  test("keeps every card, giving each later copy an id of its own", () => {
+    const cards = [card("x", "s"), card("x", "m"), card("x-2", "s"), card("x", "l")];
+    assert.deepEqual(withUniqueIds(cards).map((o) => o.id), ["x", "x-3", "x-2", "x-4"]);
+  });
+
+  test("is the same array when nothing repeats, so a page that needs no change is not re-saved", () => {
+    const cards = [card("x", "s"), card("y", "s")];
+    assert.equal(withUniqueIds(cards), cards);
   });
 });

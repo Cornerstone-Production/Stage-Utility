@@ -10,6 +10,7 @@ import type { HomeCardSize, HomeVisibility, LayoutObject, LayoutObjectConfig } f
 import { LAYOUT_OBJECTS, defaultStyleFor } from "../../main/layout-objects";
 import type { HomeMode, HomeModeOrUnknown } from "./home-mode";
 import { externKeyed } from "@main/types/extern-keyed";
+import { firstFree } from "@main/services/first-free";
 
 /** Columns in the grid. Every size is a whole number of these. */
 export const COLUMNS = 3;
@@ -124,6 +125,37 @@ export function addCard(
       style: defaultStyleFor(type as keyof typeof LAYOUT_OBJECTS, { hostDrawsFrame: true }),
     } as LayoutObject,
   ];
+}
+
+/** An id for a new card of `type` that no card in `objects` has. Counting the
+ *  list instead repeated an id once a card was removed, and Remove on one of
+ *  the pair removed both. */
+export function freshCardId(objects: readonly LayoutObject[], type: string): string {
+  const taken = new Set(objects.map((o) => o.id));
+  return firstFree(`home-${type}`, (id) => taken.has(id));
+}
+
+/**
+ * `objects` with each repeated id after its first given a fresh one, or the same
+ * array when none repeat. A layout saved before ids were unique can hold two
+ * cards under one id; both are kept, so the operator loses neither, and the next
+ * save stores the new id.
+ */
+export function withUniqueIds(objects: readonly LayoutObject[]): LayoutObject[] {
+  const all = new Set(objects.map((o) => o.id));
+  const taken = new Set<string>();
+  let changed = false;
+  const out = objects.map((o) => {
+    if (!taken.has(o.id)) {
+      taken.add(o.id);
+      return o;
+    }
+    changed = true;
+    const id = firstFree(o.id, (c) => taken.has(c) || all.has(c));
+    taken.add(id);
+    return { ...o, id };
+  });
+  return changed ? out : (objects as LayoutObject[]);
 }
 
 export function removeCard(objects: readonly LayoutObject[], id: string): LayoutObject[] {

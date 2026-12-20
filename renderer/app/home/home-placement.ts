@@ -23,7 +23,7 @@
 // things around a screen is a grid engine nobody can check.
 
 import type { HomeCardSize, LayoutObject } from "@main/types/views";
-import { COLUMNS, SIZES, sizeOf } from "./home-cards";
+import { COLUMNS, SIZES, addCard, freshCardId, setSize, sizeOf } from "./home-cards";
 
 /** One card's footprint. `col`/`row` are 1-based, like CSS grid lines. */
 export interface Box {
@@ -235,4 +235,12 @@ export function placeNewCard(cards: readonly LayoutObject[], id: string): Layout
   const others = cards.filter((o) => o.id !== id);
   const row = rowsNeeded(boxesOf(others), 1);
   return cards.map((o) => (o.id === id ? { ...o, home: { ...o.home, col: 1, row } } : o));
+}
+
+/** Add widget: a card of `type` at `size`, under an id no card has, below
+ *  everything on a page that has been arranged rather than into the first free
+ *  cell, which is often a gap somebody left on purpose. */
+export function addNewCard(cards: readonly LayoutObject[], type: string, size: HomeCardSize): LayoutObject[] {
+  const id = freshCardId(cards, type);
+  return placeNewCard(setSize(addCard(cards, type, id), id, size), id);
 }
