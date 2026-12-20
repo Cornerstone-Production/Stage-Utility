@@ -64,16 +64,24 @@ export function registerTargetGuard(id: string, guard: TargetGuard | null): void
   else guards.delete(id);
 }
 
+/** The newest request made. A guard can be a dialog, so two requests can overlap. */
+let latestRequest = 0;
+
 /**
  * Move the editor, asking every registered guard first.
  *
  * Resolves false when a guard refused — the caller leaves the switcher where it
- * was. Sequential, so two editors do not both raise a dialog.
+ * was. Sequential, so two editors do not both raise a dialog. Also false when a
+ * later request was made while this one was asking: the last click wins, not the
+ * last guard to finish.
  */
 export async function requestEditingTarget(next: EditingTarget | null): Promise<boolean> {
+  const mine = ++latestRequest;
   for (const guard of [...guards.values()]) {
     if (!(await guard())) return false;
+    if (mine !== latestRequest) return false;
   }
+  if (mine !== latestRequest) return false;
   pinned = next;
   emit();
   return true;
