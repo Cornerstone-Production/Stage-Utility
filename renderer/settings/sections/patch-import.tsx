@@ -149,6 +149,10 @@ export function PatchImport({
     // `continue` above, and the preview cannot warn about it because it prints
     // the raw cell rather than the parsed number — map a column like "Input A"
     // to Channel # and every row is dropped while the preview still looks full.
+    if (added === 0 && channels === 0) {
+      setErr(`${rack?.name ?? "This rack"} has no ${dir === "in" ? "inputs" : "outputs"}, so nothing was imported. Set its count under Devices, or import into another rack.`);
+      return;
+    }
     if (added === 0) {
       setErr(
         `None of the ${parsed.rows.length} rows had a usable channel number in "${parsed.headers[map.index] || `Col ${map.index + 1}`}". Nothing was imported — check the Channel # column.`,
@@ -244,11 +248,14 @@ export function PatchImport({
               ))}
             </div>
           )}
-          {unusable.length > 0 && (
+          {unusable.length > 0 && channels > 0 && (
             <p className="text-caption2 text-warn-11">
               {unusable.length === 1 ? "1 row is" : `${unusable.length} rows are`} skipped: a channel must be one whole number from 1 to {channels} on {rack?.name ?? "this rack"}
-              {" "}({unusable.slice(0, 8).map((r) => `"${channelCell(r)}"`).join(", ")}{unusable.length > 8 ? ", …" : ""}).
+              {" "}({unusable.slice(0, 8).map((r) => (channelCell(r) ? `"${channelCell(r)}"` : "blank")).join(", ")}{unusable.length > 8 ? ", …" : ""}).
             </p>
+          )}
+          {parsed.rows.length > 0 && channels === 0 && (
+            <p className="text-caption2 text-warn-11">{rack?.name ?? "This rack"} has no {dir === "in" ? "inputs" : "outputs"} to import into.</p>
           )}
 
           <div className="flex items-center gap-2">

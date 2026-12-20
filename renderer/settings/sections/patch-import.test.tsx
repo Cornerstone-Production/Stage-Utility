@@ -27,13 +27,13 @@ const RACK = { id: "rack", name: "Rack", kind: "rack", inputs: 16, outputs: 0 } 
 
 type Change = PatchEndpoint[] | ((prev: PatchEndpoint[]) => PatchEndpoint[]);
 
-async function importCsv(csv: string) {
+async function importCsv(csv: string, rack: PatchDevice = RACK) {
   const calls: Change[] = [];
   const { container } = render(
     React.createElement(
       React.Fragment,
       null,
-      React.createElement(PatchImport, { devices: [RACK], dir: "in", onChange: ((c: Change) => void calls.push(c)) as never, onClose: () => undefined }),
+      React.createElement(PatchImport, { devices: [rack], dir: "in", onChange: ((c: Change) => void calls.push(c)) as never, onClose: () => undefined }),
       React.createElement(Toaster),
     ),
   );
@@ -71,4 +71,20 @@ test("a channel that is not one whole number on the rack is flagged before Apply
 test("control: a file whose channels are all usable flags nothing", async () => {
   await importCsv(["Ch,Source", "1,Kick", "2,Snare"].join("\n"));
   assert.doesNotMatch(document.body.textContent ?? "", /skipped/);
+});
+
+test("a rack with no channels on this side says so, rather than blaming the channel column", async () => {
+  const calls = await importCsv(["Ch,Source", "1,Kick", ",Blank"].join("\n"), { ...RACK, inputs: 0 });
+  assert.match(document.body.textContent ?? "", /Rack has no inputs to import into/);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Apply import" }));
+  });
+  assert.equal(calls.length, 0);
+  assert.match(document.body.textContent ?? "", /Rack has no inputs, so nothing was imported/);
+  assert.doesNotMatch(document.body.textContent ?? "", /check the Channel # column/);
+});
+
+test("a blank channel cell is named as blank in the skipped list", async () => {
+  await importCsv(["Ch,Source", "1,Kick", ",Nothing"].join("\n"));
+  assert.match(document.body.textContent ?? "", /1 row is skipped: .*\(blank\)/);
 });
