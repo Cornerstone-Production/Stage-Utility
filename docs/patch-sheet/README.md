@@ -166,7 +166,10 @@ you filled from.
 — `B-1`, `S11`, and so on.
 
 **Import** accepts CSV and Excel with column mapping, for bringing in an existing
-spreadsheet.
+spreadsheet. A row's channel must be one whole number on the chosen rack, from 1 to
+its last channel; label text around it (`Ch 3`, `#3`) is fine. A row whose channel
+is anything else (`1-2`, `1.5`, past the rack's last channel) is flagged before
+**Apply import** and left out.
 
 ## Export and print
 

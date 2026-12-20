@@ -33,6 +33,14 @@ function autoMap(headers: string[]): Record<FieldKey, number> {
   };
 }
 
+/** A channel cell's number: one whole number, label text around it allowed ("Ch 3", "#3"), from 1 to the rack's
+ *  last channel. Null for anything else ("1-2", "1.5", past the rack), which is flagged and not imported. */
+function channelOf(cell: string, channels: number): number | null {
+  const m = /^\D*(\d+)\D*$/.exec(cell.trim());
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isInteger(n) && n >= 1 && n <= channels ? n : null;
+}
+
 const truthy = (v: string) => /^(x|y|yes|true|1|48v?)$/i.test(v.trim());
 
 /** Best-effort parse of a "From" cell ("Snake B-1", "SL Drop Snake - 1", or an
@@ -118,14 +126,19 @@ export function PatchImport({
   }
 
   const preview = useMemo(() => (parsed ? parsed.rows.slice(0, 3) : []), [parsed]);
+  const rack = racks.find((r) => r.id === rackId);
+  const channels = (dir === "in" ? rack?.inputs : rack?.outputs) ?? 0;
+  const channelCell = (r: string[]) => (r[map.index] ?? "").trim();
+  // Every row whose channel will not import, not only the previewed ones: a bad row 40 is as lost as a bad row 2.
+  const unusable = parsed && map.index >= 0 ? parsed.rows.filter((r) => channelOf(channelCell(r), channels) === null) : [];
 
   function apply() {
     if (!parsed || !rackId || map.index < 0) return;
     const key = (i: number) => `${rackId}:${dir}:${i}`;
     const rows: { idx: number; cell: (k: FieldKey) => string }[] = [];
     for (const r of parsed.rows) {
-      const idx = parseInt((r[map.index] ?? "").replace(/[^\d]/g, ""), 10);
-      if (!Number.isFinite(idx) || idx <= 0) continue;
+      const idx = channelOf(channelCell(r), channels);
+      if (idx === null) continue;
       rows.push({ idx, cell: (k: FieldKey) => (map[k] >= 0 ? (r[map[k]] ?? "").trim() : "") });
     }
     const added = rows.length;
@@ -162,7 +175,7 @@ export function PatchImport({
       }
       return Array.from(next.values());
     });
-    toast.success(`Imported ${plural(added, "channel")}`);
+    toast.success(`Imported ${plural(added, "channel")}${unusable.length ? `; skipped ${unusable.length}` : ""}`);
     onClose();
   }
 
@@ -225,10 +238,17 @@ export function PatchImport({
               <div className="mb-1 font-semibold uppercase tracking-wider text-fg-subtle">Preview</div>
               {preview.map((r, i) => (
                 <div key={i} className="tabular-nums">
-                  #{(r[map.index] ?? "").trim() || "—"} · {map.label >= 0 ? (r[map.label] ?? "").trim() : "(no source)"}
+                  #{channelCell(r) || "—"} · {map.label >= 0 ? (r[map.label] ?? "").trim() : "(no source)"}
+                  {channelOf(channelCell(r), channels) === null && <span className="text-warn-11"> · skipped</span>}
                 </div>
               ))}
             </div>
+          )}
+          {unusable.length > 0 && (
+            <p className="text-caption2 text-warn-11">
+              {unusable.length === 1 ? "1 row is" : `${unusable.length} rows are`} skipped: a channel must be one whole number from 1 to {channels} on {rack?.name ?? "this rack"}
+              {" "}({unusable.slice(0, 8).map((r) => `"${channelCell(r)}"`).join(", ")}{unusable.length > 8 ? ", …" : ""}).
+            </p>
           )}
 
           <div className="flex items-center gap-2">
