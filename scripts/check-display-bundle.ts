@@ -111,7 +111,7 @@ function main(): void {
   }
   if (errors.length > 0) process.exitCode = 2;
   else if (findings.length > 0) process.exitCode = 1;
-  else console.log(`[display-bundle] no lookbehind in the ${chunks.length} chunks a display loads: ${chunks.join(", ")}`);
+  else console.log(`[display-bundle] no lookbehind in the ${chunks.length} chunks a panel can load: ${chunks.join(", ")}`);
 }
 
 if (isMain(import.meta.url, process.argv[1])) main();
