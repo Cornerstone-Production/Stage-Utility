@@ -60,6 +60,7 @@ import { logReadFailure, logToServer } from "../../lib/client-log";
 import { CueAccessCard, CueButtonStatus, ImportPairsDialog } from "./companion-cues";
 import { PageSearchBox, PageTabBar } from "../../components/page-tabs";
 import { usePageTabs } from "../../lib/use-page-tabs";
+import { useResyncOn } from "../../lib/use-resync-on";
 import {
   AUTOMATION_SEARCH_TAB_ID,
   AUTOMATION_TABS,
@@ -287,8 +288,8 @@ function runResultText(r: RunResult): string {
  * One rule's Run, shared by a single rule's row and each half of a pair's.
  *
  * A confirm rule's first press arms the button; a second within RUN_CONFIRM_MS
- * fires. The timer is the only thing that resets it. Disarming while armed
- * cancels the question at once (`asking`), and the timer clears the state.
+ * fires. The timer resets it, and so does Disarm: Re-arm starts clean, so the
+ * next press asks again rather than finding the old question still open.
  */
 function useRunByHand(
   rule: { id: string; confirmRequired?: boolean },
@@ -302,7 +303,10 @@ function useRunByHand(
     const t = setTimeout(() => setArmed(false), RUN_CONFIRM_MS);
     return () => clearTimeout(t);
   }, [armed]);
-  const asking = armed && !disarmed;
+  useResyncOn([disarmed], () => {
+    if (disarmed) setArmed(false);
+  });
+  const asking = armed;
 
   async function run() {
     if (rule.confirmRequired && !asking) {

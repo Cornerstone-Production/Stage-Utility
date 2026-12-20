@@ -50,7 +50,10 @@ let RUN: { status: number; body: unknown } = { status: 200, body: { outcome: "fi
   const method = init?.method ?? "GET";
   let status = 200;
   let body: unknown = {};
-  if (method === "POST" && url.endsWith("/run")) {
+  if (method === "POST" && url.endsWith("/api/automation/settings")) {
+    const patch = JSON.parse(String(init?.body ?? "{}")) as { disarmed?: boolean };
+    if (typeof patch.disarmed === "boolean") DISARMED = patch.disarmed;
+  } else if (method === "POST" && url.endsWith("/run")) {
     requests.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
     status = RUN.status;
     body = RUN.body;
@@ -214,6 +217,28 @@ describe("a rule marked confirm before running", () => {
     assert.equal(runs().length, 1);
     assert.deepEqual(JSON.parse(runs()[0]!.body ?? "{}"), { confirmed: true });
     assert.equal(runState(), "idle");
+  });
+
+  test("disarming and re-arming inside the five seconds does not bring the question back", async () => {
+    await mount();
+    await press();
+    assert.equal(runState(), "armed");
+    const pressSwitch = async (name: string) => {
+      const b = [...document.querySelectorAll("button")].find((x) => x.textContent?.trim() === name);
+      assert.ok(b, `no ${name} button`);
+      fireEvent.click(b);
+      await settle();
+      await client!.invalidateQueries();
+      await settle();
+    };
+    await pressSwitch("Disarm all");
+    assert.equal(runButton()?.disabled, true, "the page did not disarm");
+    await pressSwitch("Re-arm");
+    assert.equal(runButton()?.disabled, false, "the page did not re-arm");
+    assert.equal(runState(), "idle", "the old Run it? came back after Re-arm");
+    await press();
+    assert.deepEqual(runs(), [], "the press after Re-arm ran the rule with no fresh confirm");
+    assert.equal(runState(), "armed");
   });
 
   test("the question lapses after five seconds", async () => {
