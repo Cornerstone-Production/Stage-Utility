@@ -121,6 +121,8 @@ let holdSave: Promise<void> | null = null;
 let holdAfterWrite: Promise<void> | null = null;
 /** While set, a board PATCH answers (with the list as it was when the write arrived) only once it resolves. */
 let holdBoardWrite: Promise<void> | null = null;
+/** How the next saved-layout reorders answer, in order: refused, or written and answered, once `until` resolves. */
+let nextReorder: { refuse: boolean; until: Promise<void> }[] = [];
 /** While set, a copy, revert or promote answers only once it resolves. */
 let holdBoardAction: Promise<void> | null = null;
 /** A custom view with two slots widgets on Left wall, and its layout revision. */
@@ -188,6 +190,27 @@ const STATE = () =>
     };
   } else if (path === "/api/plans/upcoming") out = { plans: upcomingPlans, cacheAgeMs: 0 };
   else if (path === "/api/presets" && method === "GET") out = presets;
+  else if (path === "/api/presets/import" && method === "POST") {
+    const sent = JSON.parse(body ?? "{}") as { name: string; slots: Slot[]; boardId?: string };
+    presets = [...presets, { id: `p-${presets.length + 1}`, name: sent.name, slots: sent.slots, createdAt: "2026-09-20T00:00:00Z", ...(sent.boardId ? { boardId: sent.boardId } : {}) }];
+    out = presets;
+  } else if (path === "/api/presets/reorder" && method === "POST") {
+    const held = nextReorder.shift();
+    if (held?.refuse) {
+      await held.until;
+      status = 500;
+      out = { error: "the stub refused this reorder" };
+    } else {
+      const ids = (JSON.parse(body ?? "{}") as { ids: string[] }).ids;
+      presets = ids.map((id) => presets.find((x) => x.id === id)!).filter(Boolean);
+      out = presets;
+      if (held) await held.until; // written, answered late
+    }
+  } else if (/^\/api\/presets\/[^/]+$/.test(path) && method === "PATCH") {
+    const id = path.split("/")[3];
+    presets = presets.map((x) => (x.id === id ? { ...x, ...(JSON.parse(body ?? "{}") as Partial<SlotPreset>) } : x));
+    out = presets;
+  }
   else if (path === "/api/integrations/wireless/channels") out = [];
   else if (path === "/api/integrations/wireless/statuses") out = wirelessStatuses;
   else if (path === "/api/integrations/wireless/chargers") out = chargerBays;
@@ -293,6 +316,7 @@ beforeEach(async () => {
   holdAfterWrite = null;
   holdBoardWrite = null;
   holdBoardAction = null;
+  nextReorder = [];
   wirelessStatuses = [];
   chargerBays = [];
   withWidgets = false;
@@ -2035,5 +2059,76 @@ describe("where Save all writes", () => {
     await click(rightSlot());
     await click(screen.getByRole("button", { name: "Save all" }));
     assert.equal((sentBoards()[0]!.target as { sortDate?: string | null }).sortDate, "2026-09-13T14:00:00Z", "an undated override is one the prune cannot age out");
+  });
+});
+
+describe("saved layouts written one at a time", () => {
+  const three = (): SlotPreset[] =>
+    ["One", "Two", "Three"].map((name, i) => ({ id: `p${i + 1}`, name, slots: board("q"), createdAt: "2026-04-02T00:00:00Z", boardId: "b-left" }) as SlotPreset);
+  const shown = () => [...document.querySelectorAll("[data-saved-layout]")].map((el) => el.getAttribute("data-saved-layout")).join(",");
+
+  /** Drag one saved layout's grip onto another's row (rows 50px apart). */
+  async function dragRow(fromId: string, toId: string) {
+    install();
+    try {
+      document.querySelectorAll("[data-saved-layout]").forEach((row, i) => {
+        rects.set(row, { x: 0, y: i * 50, w: 300, h: 40 });
+        rects.set(row.querySelector("button")!, { x: 0, y: i * 50, w: 20, h: 40 });
+      });
+      const s = centre(document.querySelector(`[data-saved-layout="${fromId}"] button`)!);
+      const t = centre(document.querySelector(`[data-saved-layout="${toId}"]`)!);
+      const grip = document.querySelector(`[data-saved-layout="${fromId}"] button`)!;
+      await act(async () => {
+        fireEvent.mouseDown(grip, { button: 0, clientX: s.x, clientY: s.y });
+        fireEvent.mouseMove(document, { clientX: s.x, clientY: s.y + 8 });
+      });
+      await settle();
+      await act(async () => {
+        fireEvent.mouseMove(document, { clientX: t.x, clientY: t.y });
+      });
+      await settle();
+      await act(async () => {
+        fireEvent.mouseUp(document, { clientX: t.x, clientY: t.y });
+      });
+      await settle();
+    } finally {
+      uninstall();
+    }
+  }
+
+  /** A reorder answer held until the returned function is called. */
+  function hold(refuse: boolean): () => void {
+    let release!: () => void;
+    nextReorder.push({ refuse, until: new Promise<void>((r) => (release = r)) });
+    return release;
+  }
+
+  test("two refused reorders leave the list as the server holds it, not as the first drag drew it", async () => {
+    presets = three();
+    const first = hold(true);
+    const second = hold(true);
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    await dragRow("p3", "p1");
+    await dragRow("p2", "p3");
+    await act(async () => first());
+    await settle();
+    await act(async () => second());
+    await settle();
+    await settle();
+    assert.equal(shown(), "p1,p2,p3", "a refusal put back a list the server never held");
+  });
+
+  test("answers are installed in the order the writes were sent", async () => {
+    presets = three();
+    const first = hold(false); // written at once, answered late
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    await dragRow("p3", "p1");
+    await dragRow("p2", "p3");
+    await act(async () => first());
+    await settle();
+    await settle();
+    assert.equal(shown(), presets.map((p) => p.id).join(","), "an older answer landed over a newer one");
   });
 });

@@ -31,6 +31,8 @@ import { invoke as ipc } from "../../lib/api";
 import { useSortableRow } from "../../lib/use-sortable-row";
 import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
+import { WriteQueue } from "@main/services/serial-queue";
+import { reportFailure } from "../../lib/report-failure";
 import { usePointerSensors } from "../drag-parts";
 import { QUERY_KEYS, useSlotPresets } from "../queries";
 import { downloadJson, fileSlug } from "./download";
@@ -199,13 +201,18 @@ export function SavedLayouts({
 
   const saveBoard = mic.boards.find((b) => b.id === (pickedBoard ?? boardId))?.id ?? mic.boards[0]?.id ?? null;
 
-  /** A write to the saved-layouts bank; the failure is said, and false returned. */
+  // Every write answers with the whole bank, so they go one at a time and each
+  // answer is installed before the next write is sent: two in flight landed in
+  // network order, and the older answer could be the one left on screen.
+  const [queue] = useState(() => new WriteQueue());
+
+  /** A write to the saved-layouts bank; the failure is said (and logged), and false returned. */
   async function bank(what: string, run: () => Promise<SlotPreset[]>): Promise<boolean> {
     try {
-      qc.setQueryData(QUERY_KEYS.slotPresets, await run());
+      await queue.enqueue(async () => qc.setQueryData(QUERY_KEYS.slotPresets, await run()));
       return true;
     } catch (err) {
-      toast.error(`Couldn't ${what}: ${errorMessage(err)}`);
+      reportFailure("mic-slots", what, err);
       return false;
     }
   }
@@ -260,11 +267,11 @@ export function SavedLayouts({
     if (from < 0 || to < 0) return;
     const reordered = arrayMove(ids, from, to);
     const byId = new Map(presets.map((p) => [p.id, p]));
-    // Optimistic, and put back if the server refuses.
-    const before = presets;
+    // Optimistic. A refusal reads the bank back rather than putting back the list
+    // from before the drag: a write that landed since would be undone on screen only.
     qc.setQueryData(QUERY_KEYS.slotPresets, reordered.map((id) => byId.get(id)!));
     void bank("reorder the layouts", () => ipc<SlotPreset[]>("presets:reorder", { ids: reordered })).then((ok) => {
-      if (!ok) qc.setQueryData(QUERY_KEYS.slotPresets, before);
+      if (!ok) void qc.invalidateQueries({ queryKey: QUERY_KEYS.slotPresets });
     });
   }
 
