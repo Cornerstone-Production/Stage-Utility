@@ -76,12 +76,20 @@ function installFetch(server: Server) {
     if (url === "/api/attendance/history?summary=1") return ok([]);
     if (url === "/api/spl/summary") return ok([]);
     if (url === "/api/baptism/sessions") return ok([]);
+    if (url === "/api/state" || url === "/api/history/trends-prefs") return ok({});
     const one = /^\/api\/service-timeline\/([^/]+)$/.exec(url);
     if (one) return ok(RECORDS.get(decodeURIComponent(one[1]!)) ?? null);
     if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(null);
     if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(null);
     throw new Error(`unexpected fetch: ${method} ${url}`);
   };
+}
+
+/** A promise the test resolves by hand: a request held in flight. */
+function held() {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  return { gate, release };
 }
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
@@ -255,5 +263,79 @@ describe("History: an edit belongs to the service it was opened for", () => {
     await eventually(() =>
       assert.match(toasts().slice(before).join(" | "), /not (sent|saved)/i, "the refused trim said nothing"),
     );
+  });
+
+  /** Hold every write to `path` until released; answer the rest at once. */
+  function holding(path: string) {
+    const h = held();
+    const server: Server = { sent: [], answer: async (s) => (s.url === path ? (await h.gate, ok({ ok: true, rebuilt: [], skipped: [], failed: [] })) : undefined) };
+    return { server, release: h.release };
+  }
+
+  for (const [label, path] of [
+    ["Save", "/api/history/window"],
+    ["Recalculate", "/api/history/recalc"],
+  ] as const) {
+    test(`a double-click on ${label} sends one request`, async () => {
+      const { server, release } = holding(path);
+      const view = await mount(server);
+      await open(view, "First Service");
+      fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+      await settle();
+      // A real change, so Save has something to send.
+      fireEvent.change(view.container.querySelector<HTMLInputElement>('input[type="time"]')!, { target: { value: "09:05" } });
+      // Two clicks before React re-renders, as a real double-click lands.
+      const button = await buttonLater(view.container, label, `no ${label} button`);
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await settle();
+      assert.equal(posted(server, path).length, 1, `two ${label} requests were sent for one double-click`);
+      // Re-queried: a disabled Button with a tooltip is re-wrapped, so the
+      // element clicked above is not the one on the page now.
+      assert.ok((await buttonLater(view.container, label, `${label} went away`)).disabled, `${label} stays enabled while its request is out`);
+      release();
+      await settle();
+      // Save closes the form when it lands; Recalculate stays and comes back.
+      await eventually(() => {
+        const now = [...view.container.querySelectorAll("button")].find((x) => text(x) === label);
+        assert.ok(!now?.disabled, `${label} never came back`);
+      });
+    });
+  }
+
+  test("Rebuild from raw cannot be sent again while one is out", async () => {
+    const { server, release } = holding("/api/history/rebuild");
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Rebuild from raw", "no Rebuild button"));
+    await settle();
+    fireEvent.click(await buttonLater(document.querySelector('[role="alertdialog"]')!, "Rebuild", "the rebuild was never confirmed"));
+    await settle();
+    fireEvent.click(await buttonLater(view.container, "Rebuild from raw", "Rebuild went away"));
+    await settle();
+    assert.equal(document.querySelectorAll('[role="alertdialog"]').length, 0, "a second rebuild confirm opened while the first rebuild was out");
+    assert.equal(posted(server, "/api/history/rebuild").length, 1);
+    release();
+    await settle();
+  });
+
+  test("Merge cannot be sent again while one is out", async () => {
+    const { server, release } = holding("/api/history/merge");
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Merge…", "no Merge button"));
+    await settle();
+    fireEvent.change(view.container.querySelector("select")!, { target: { value: B } });
+    await settle();
+    fireEvent.click(await buttonLater(view.container, "Merge + delete this", "no Merge + delete this"));
+    await settle();
+    fireEvent.click(await buttonLater(document.querySelector('[role="alertdialog"]')!, "Merge + delete this", "the merge was never confirmed"));
+    await settle();
+    fireEvent.click(await buttonLater(view.container, "Merge + delete this", "the merge panel closed"));
+    await settle();
+    assert.equal(document.querySelectorAll('[role="alertdialog"]').length, 0, "a second merge confirm opened while the first merge was out");
+    assert.equal(posted(server, "/api/history/merge").length, 1);
+    release();
+    await settle();
   });
 });

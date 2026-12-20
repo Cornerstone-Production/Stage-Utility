@@ -611,6 +611,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   /** Rows with a save in flight, so a double-click cannot send two. */
   const [itemTimeSaving, setItemTimeSaving] = useState<Set<string>>(new Set());
   const [mergingFor, setMergingFor] = useState<string | null>(null);
+  /** A service action (Save, Recalculate, Rebuild, Merge, Reset pacing) is out,
+   *  its confirm included; every button that writes is disabled until it
+   *  answers. A click is a discrete event, so React renders the disabled button
+   *  before a double-click's second press arrives. */
+  const [busy, setBusy] = useState(false);
   const [mergeTarget, setMergeTarget] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   // Export builder: date range + which sheets. None checked by default — the user
@@ -1243,6 +1248,15 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       toast.error(`${what} not sent: the page has moved off the service it was for`);
       return false;
     }
+    /** Run one service action at a time: see `busy`. */
+    async function oneAtATime(run: () => Promise<void>) {
+      setBusy(true);
+      try {
+        await run();
+      } finally {
+        setBusy(false);
+      }
+    }
     /** Close a form only if it is still the one for `key`. */
     const closeFor = (key: string) => (cur: string | null) => (cur === key ? null : cur);
     const linkedBap = linkBaptisms(baptisms ?? [], detail);
@@ -1289,7 +1303,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * first reading of its time after the start, so a service that ran past
      * midnight ends on the next day.
      */
-    async function saveTimes(trim = false) {
+    async function sendTimes(trim: boolean) {
       const key = det.serviceKey;
       if (!stillOn(key, trim ? "Trim" : "Times")) return;
       const z = editZone;
@@ -1319,7 +1333,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
             message: errorMessage(e),
             confirmLabel: "Trim",
             destructive: true,
-          })) await saveTimes(true);
+          })) await sendTimes(true);
           return;
         }
         toast.error(`Couldn't update times: ${errorMessage(e)}`);
@@ -1581,9 +1595,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           onEditTimes={startEditTimes}
           onCopyReport={copyServiceReport}
           onMerge={mergeCandidates.length > 0 ? () => { setMergingFor(merging ? null : det.serviceKey); setEditingFor(null); } : undefined}
-          onRebuild={rebuildFromRaw}
+          onRebuild={() => void oneAtATime(rebuildFromRaw)}
           onDelete={() => void deleteService(det.serviceKey, det.planTitle ?? det.serviceKey)}
-          onResetPacing={doResetPacing}
+          onResetPacing={() => void oneAtATime(doResetPacing)}
+          busy={busy}
         />
         {merging && (
           <div className="flex flex-wrap items-end gap-3 rounded-lg border border-warn-9/40 bg-warn-9/8 p-3">
@@ -1603,7 +1618,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                 </SelectContent>
               </Select>
             </label>
-            <Button variant="accent" size="small" disabled={!mergeTarget} onClick={doMerge}>Merge + delete this</Button>
+            <Button variant="accent" size="small" disabled={!mergeTarget || busy} onClick={() => void oneAtATime(doMerge)}>Merge + delete this</Button>
             <Button variant="transparent" size="small" onClick={() => setMergingFor(null)}>Cancel</Button>
             <span className="text-caption2 text-fg-muted flex-1 min-w-[14rem]">
               Moves this recording's items + attendance samples into the chosen service (matching items aren't duplicated), then deletes this record. For reuniting a service split across two records (e.g. one that overran into the next occurrence).
@@ -1620,9 +1635,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               End
               <input type="time" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
             </label>
-            <Button variant="accent" size="small" onClick={() => void saveTimes()}>Save</Button>
+            <Button variant="accent" size="small" disabled={busy} onClick={() => void oneAtATime(() => sendTimes(false))}>Save</Button>
             <Button variant="transparent" size="small" onClick={() => setEditingFor(null)}>Cancel</Button>
-            <Button variant="transparent" size="small" onClick={recalc} tooltip="Re-derive peak/min from samples without changing the window">Recalculate</Button>
+            <Button variant="transparent" size="small" disabled={busy} onClick={() => void oneAtATime(recalc)} tooltip="Re-derive peak/min from samples without changing the window">Recalculate</Button>
             <span className="text-caption2 text-fg-muted flex-1 min-w-[14rem]">
               {/* The zone, said only when it differs from this browser's: the
                   rundown's read-only times are still in the browser's zone, and
