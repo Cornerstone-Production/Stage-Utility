@@ -231,9 +231,11 @@ function SubmenuItem({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={(e) => {
+          // Open, never toggle: hover has usually opened it already, and a touch
+          // browser sends mouseenter before the click, so toggling shut it again.
           // detail 0 is Enter or Space: from the keyboard, go in.
           if (e.detail === 0) focusIn.current = !open;
-          setOpen((o) => !o);
+          setOpen(true);
         }}
         onKeyDown={(e) => {
           if (e.key !== "ArrowRight") return;
@@ -345,7 +347,10 @@ export function ContextMenu({
     const menu = ref.current?.querySelector<HTMLElement>('[role="menu"]');
     if (menu) rowsOf(menu)[0]?.focus();
     return () => {
-      if (before?.isConnected) before.focus();
+      // Only when focus has nowhere better to be: an item that opened a field
+      // (Rename) or focused something has already put it where it belongs.
+      const now = document.activeElement;
+      if (before?.isConnected && (!now || now === document.body)) before.focus();
     };
   }, [hasItems]);
 

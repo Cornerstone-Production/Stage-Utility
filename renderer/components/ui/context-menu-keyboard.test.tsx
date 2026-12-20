@@ -107,11 +107,34 @@ describe("a submenu is reachable by keyboard", () => {
     assert.equal(document.activeElement, metric());
   });
 
-  test("a click toggles it, for touch, where there is no hover", async () => {
+  test("a click opens it, for touch, and a second click leaves it open", async () => {
     open();
     await act(async () => { fireEvent.click(metric()); });
     assert.equal(metric().getAttribute("aria-expanded"), "true");
+    // Hover has already opened it for a mouse; the click must not shut it again.
     await act(async () => { fireEvent.click(metric()); });
-    assert.equal(metric().getAttribute("aria-expanded"), "false");
+    assert.equal(metric().getAttribute("aria-expanded"), "true");
+  });
+});
+
+describe("closing leaves focus where the chosen item put it", () => {
+  test("an item that focuses something is not pulled back to the opener", () => {
+    const opener = document.createElement("button");
+    const field = document.createElement("input");
+    document.body.append(opener, field);
+    opener.focus();
+    const r = render(
+      React.createElement(ContextMenu, {
+        x: 0,
+        y: 0,
+        items: [{ label: "Rename", onSelect: () => field.focus() }],
+        onClose: noop,
+      }),
+    );
+    fireEvent.click(document.querySelector('[role="menuitem"]')!);
+    r.unmount();
+    assert.equal(document.activeElement, field, "focus was taken back from the field the item focused");
+    opener.remove();
+    field.remove();
   });
 });
