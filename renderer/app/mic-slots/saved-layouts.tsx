@@ -217,17 +217,30 @@ export function SavedLayouts({
     }
   }
 
+  // Enter and the button share one Save: a second press (or a key repeat) while
+  // it is out would save a second layout of the same name. A ref, because two
+  // presses can arrive before a render shows the button off.
+  const savingName = useRef(false);
+  const [saving, setSaving] = useState(false);
+
   async function save() {
     const trimmed = name.trim();
-    if (!trimmed || !saveBoard) return;
+    if (!trimmed || !saveBoard || savingName.current) return;
     const slots = mic.boardsMap[saveBoard] ?? [];
     if (slots.length === 0) {
       toast.error("That board has no slots to save.");
       return;
     }
-    if (await bank("save the layout", () => ipc<SlotPreset[]>("presets:import", { name: trimmed, slots, boardId: saveBoard }))) {
-      setName("");
-      toast.success(`Saved "${trimmed}".`);
+    savingName.current = true;
+    setSaving(true);
+    try {
+      if (await bank("save the layout", () => ipc<SlotPreset[]>("presets:import", { name: trimmed, slots, boardId: saveBoard }))) {
+        setName("");
+        toast.success(`Saved "${trimmed}".`);
+      }
+    } finally {
+      savingName.current = false;
+      setSaving(false);
     }
   }
 
@@ -332,7 +345,7 @@ export function SavedLayouts({
               aria-label="Saved layout name"
               className="min-w-0 flex-1"
             />
-            <Button variant="accent" size="small" disabled={!name.trim() || !saveBoard} onClick={() => void save()}>
+            <Button variant="accent" size="small" disabled={!name.trim() || !saveBoard || saving} onClick={() => void save()}>
               Save
             </Button>
           </div>

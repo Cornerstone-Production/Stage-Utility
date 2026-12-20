@@ -2132,3 +2132,21 @@ describe("saved layouts written one at a time", () => {
     assert.equal(shown(), presets.map((p) => p.id).join(","), "an older answer landed over a newer one");
   });
 });
+
+describe("saving a layout under a name", () => {
+  test("Enter pressed twice saves one layout", async () => {
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    const field = screen.getByLabelText("Saved layout name");
+    await act(async () => {
+      fireEvent.change(field, { target: { value: "Christmas Eve" } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(field, { key: "Enter" });
+      fireEvent.keyDown(field, { key: "Enter" });
+    });
+    await settle();
+    assert.equal(posts("/api/presets/import").length, 1, "two layouts of the same name were saved");
+    assert.equal(presets.length, 1);
+  });
+});
