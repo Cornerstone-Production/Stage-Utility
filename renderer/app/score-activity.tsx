@@ -38,6 +38,7 @@ import { halfInning, halfInningLabel } from "./score-capsule-state";
 // global CSS override collapses `transition-duration` and cannot reach a
 // `transform` or a class set from JS.
 import { prefersReducedMotion } from "../lib/use-slide-on-move";
+import { observeResize } from "../lib/use-element-size";
 
 /** The gap between two cards in the stack, in px. Mirrored in no stylesheet:
  *  the stack is positioned entirely from JS, so this is the only copy. */
@@ -493,10 +494,8 @@ export function ScoreActivityHost({ scores }: { scores: ScoresStatusDTO | null }
   // whose height this sets, which would observe its own writes.
   useEffect(() => {
     const el = clipRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => relayout());
-    ro.observe(el);
-    return () => ro.disconnect();
+    if (!el) return;
+    return observeResize(el, relayout);
   }, [relayout]);
 
   // Nothing inside the shell may transition until the shell has landed — see the

@@ -14,6 +14,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 
 import { retuneEmbedFontSize } from "./stage-controller.js";
+import type { LayoutObject, View } from "../types/views.js";
 
 const embed = (fontSize: number | undefined, id = "e1"): LayoutObject => ({
   id, x: 0, y: 0.5, w: 1, h: 0.5, z: 1,

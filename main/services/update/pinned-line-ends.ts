@@ -1,20 +1,7 @@
-// pinned-line-ends.ts — put back a pinned file that differs from git only in its
-// line ends.
-//
-// .gitattributes marks some files `-text`: checked out as their exact bytes,
-// whatever core.autocrlf says, because the release signs those bytes (see the
-// comment in .gitattributes). A checkout made before that attribute existed, on a
-// machine with core.autocrlf=true (Git for Windows' default), already has such a
-// file with CRLF line ends, and git rewrites a file on checkout only when its blob
-// changed. So the file stays CRLF, `git status` calls the tree dirty, and the
-// updater refuses every update and track switch from then on.
-//
-// This finds each modified file that is pinned `-text` and is, once every CRLF in
-// it is made LF, byte for byte the blob in the index, and checks it out again.
-// The comparison is exact on purpose: any other change, a trailing space or a
-// final newline removed included, is the operator's edit and is left for the
-// dirty-tree refusal that follows to report. Each path is handled on its own, and
-// one that fails is returned with why, not allowed to stop the rest.
+// Releases sign files marked -text as exact bytes.
+// An older checkout can retain CRLF and look dirty to Git, which blocks updates.
+// Restore a file only when converting CRLF to LF makes it byte-for-byte identical
+// to the index, so operator edits stay in place.
 
 import * as crypto from "node:crypto";
 import { execFile } from "node:child_process";

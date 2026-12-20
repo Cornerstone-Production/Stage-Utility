@@ -120,7 +120,6 @@ declare global {
   type PlanSwitcherMode = Stage.PlanSwitcherMode;
   type UpdateStatus = Stage.UpdateStatus;
   type View = Stage.View;
-  type ViewKind = Stage.ViewKind;
 
   // ── RossTalk (main/types/rosstalk.ts) ──
   type RossTalkFamily = RossTalk.RossTalkFamily;

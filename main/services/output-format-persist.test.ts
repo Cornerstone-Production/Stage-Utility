@@ -10,6 +10,7 @@ import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Output } from "../types/views.js";
 
 const TMP = tempDataDir("stage-output-format-persist-", { home: true });
 

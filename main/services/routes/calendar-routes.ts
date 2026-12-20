@@ -16,10 +16,7 @@ export async function calendarRoutes(c: RouteCtx): Promise<void> {
   const { res, pathname, url, method } = c;
 
   if (method === "GET" && pathname === "/api/pco/calendar") {
-    // `month` is optional and, when present, must be a real YYYY-MM within the
-    // paging bound. Rejected rather than coerced: falling back to the current
-    // month would draw the operator a different month than the one they asked
-    // for, with nothing on screen to say so.
+    // Reject a malformed month because a fallback would draw one nobody asked for.
     const month = url.searchParams.get("month");
     let offset = 0;
     if (month !== null) {
@@ -33,11 +30,7 @@ export async function calendarRoutes(c: RouteCtx): Promise<void> {
     try {
       json(res, await stageController.getCalendarGrid(url.searchParams.get("viewId"), offset));
     } catch (err) {
-      // 502, not 400: the request was well-formed — `month` was validated above —
-      // so reaching Planning Center is the only way this gets here, and a 400
-      // would blame the caller for the upstream being down. Rethrowing instead
-      // would leave the response unsent, which the dispatcher reads as unhandled
-      // — see the ONE RULE in context.ts.
+      // A 502 here means Planning Center failed after month validation.
       pcoReadFailed(res, "calendar", err);
     }
     return;

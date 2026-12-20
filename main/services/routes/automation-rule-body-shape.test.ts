@@ -94,6 +94,21 @@ describe("POST /api/automation/rules body shape", () => {
     });
   }
 
+  for (const [key, value] of [
+    ["enabled", "false"],
+    ["enabled", 1],
+    ["oncePerService", "false"],
+    ["cooldownSec", "600"],
+    ["cooldownSec", -1],
+  ] as const) {
+    test(`${key} as ${JSON.stringify(value)} is 400 and creates nothing`, async () => {
+      const res = await post(rule({ [key]: value }));
+      assert.equal(res.status, 400);
+      assert.match(errorOf(res), new RegExp(`body\\.${key}`));
+      assert.equal(automationEngine.listRules().length, 0);
+    });
+  }
+
   test("a step with no params is saved with params {}", async () => {
     const res = await post(rule({ conditions: [{ id: "service.live" }] }));
     assert.equal(res.status, 201);
@@ -125,6 +140,14 @@ describe("PATCH /api/automation/rules/:id body shape", () => {
       assert.deepEqual(automationEngine.listRules()[0][key], before);
     });
   }
+
+  test("a switch sent as text is 400 and leaves the rule off", async () => {
+    const id = await existing();
+    const res = await patch(id, { enabled: "true" });
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.enabled/);
+    assert.equal(automationEngine.listRules()[0].enabled, false);
+  });
 
   test("a name of only spaces is 400 and leaves the rule alone", async () => {
     const id = await existing();

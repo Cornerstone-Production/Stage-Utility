@@ -1,37 +1,19 @@
 // main/services/video/mediamtx-relay.ts — MediaMTX as a loopback REST API:
 // making its live paths and publish users match a feed list.
 //
-// Every call goes to http://127.0.0.1:<apiPort>, the relay's own control API
-// (mediamtx-config.ts binds it to 127.0.0.1 only), so nothing here ever
-// touches the LAN or credentials on the wire in a log line — a non-2xx
-// answer's Error carries only the relay's own `error` text, never the
-// request body or URL a caller supplied.
+// Calls go to 127.0.0.1 only. A non-2xx answer's Error carries only the relay's
+// own `error` text, never the request body or URL a caller supplied.
 //
-// reconcile() patches `authInternalUsers` before adding any path: a push
-// feed's device may start dialling the instant its path exists, and the
-// relay checks a publisher's credentials against whatever
-// `authInternalUsers` holds at that moment — adding the path first would
-// let the very first connection race a user that is not there yet.
+// reconcile() patches `authInternalUsers` before adding any path: a push device
+// may dial the instant its path exists, and the relay checks credentials against
+// whatever users it holds then.
 //
-// Two things about `GET /v3/config/global/get`, confirmed against the real
-// v1.21.1 binary and not in its docs:
-//
-// 1. It normalizes a bare IP in `ips` to CIDR ("127.0.0.1" comes back
-//    "127.0.0.1/32", "::1" comes back "::1/128"). Comparing the raw values
-//    would see READER_USER as changed on every single call and re-patch
-//    forever — canonicalUsers() below normalizes both sides the same way
-//    before the diff, so a converged reader-only relay makes no writes.
-// 2. It redacts a non-empty password to the literal string "<redacted>" —
-//    there is no way to read back what a push user's password currently is.
-//    So comparing `pass` literally means a push feed's PATCH looks
-//    "changed" on every reconcile (desired is a real password; current is
-//    always "<redacted>"), and this always re-sends it. That is
-//    deliberate, not missed: the alternative — excluding `pass` from the
-//    comparison so an unchanged relay makes no writes — would also skip
-//    the patch on a GENUINE password rotation (a push feed's "New password"),
-//    since nothing else about that user changes. A silently stale
-//    publish password is worse than an extra harmless PATCH (every live
-//    publisher and reader survives it, observed against the same binary).
+// `GET /v3/config/global/get` (v1.21.1, undocumented):
+// 1. It returns a bare IP in `ips` as CIDR ("127.0.0.1/32"), so both sides are
+//    canonicalized before the diff or READER_USER would re-patch forever.
+// 2. It redacts a non-empty password to "<redacted>", so a push user's `pass`
+//    always differs and is deliberately always re-sent: skipping it would also
+//    skip a genuine password rotation. An extra PATCH is harmless.
 
 import { isDeepStrictEqual } from "node:util";
 
@@ -45,9 +27,7 @@ import { apiUser, type RelayUser } from "./mediamtx-config.js";
 
 const REQUEST_TIMEOUT_MS = 5000;
 
-/** `source.type` on a runtime path, mapped to the plural the kick endpoint
- *  takes. The only three a push feed of this app can ever be (srt, rtmp,
- *  whip — PUSH_PROTOCOLS in types/video.ts). */
+/** `source.type` on a runtime path, mapped to the kick endpoint's plural (srt, rtmp, whip only). */
 const KICK_ENDPOINT: ReadonlyMap<string, string> = new Map([
   ["rtmpConn", "rtmpconns"],
   ["srtConn", "srtconns"],
@@ -62,10 +42,7 @@ interface GlobalConfig {
   authInternalUsers?: RelayUser[];
 }
 
-/** MediaMTX's names for the video codecs it can carry (v1.21.1 spells them AV1,
- *  VP9, VP8, H265, H264, M-JPEG, MPEG-4 Video and MPEG-1/2 Video), compared with
- *  everything but letters and digits dropped so a spelling change such as MJPEG
- *  for M-JPEG still counts. Anything else it lists is audio or data. */
+/** MediaMTX's video codec names, compared with all but letters and digits dropped so a spelling change still counts. Anything else it lists is audio or data. */
 const VIDEO_CODECS = new Set(["AV1", "VP9", "VP8", "H265", "H264", "MJPEG", "MPEG4VIDEO", "MPEG12VIDEO"]);
 
 function isVideoCodec(codec: string): boolean {
@@ -77,11 +54,7 @@ const AUDIO_CODECS = new Set([
   "OPUS", "MPEG4AUDIO", "MPEG4AUDIOLATM", "MPEG12AUDIO", "AC3", "SPEEX", "VORBIS", "G711", "G722", "G726", "LPCM",
 ]);
 
-/** The codec of the path's first audio track, as MediaMTX names it ("MPEG-4
- *  Audio", "Opus", "G711"); null when the path is ready and lists none;
- *  undefined when it is not ready or lists no tracks at all, which says nothing
- *  about whether it has any. A track counts as audio when MediaMTX names it as
- *  one or gives it a sample rate (a picture track has none). */
+/** The codec of the path's first audio track as MediaMTX names it; null when ready and none listed; undefined when not ready or no tracks listed. A track counts as audio when named so or given a sample rate. */
 function audioCodec(item: RuntimePathItem): string | null | undefined {
   if (!item.ready || item.tracks2 === undefined) return undefined;
   const track = item.tracks2.find(
@@ -103,10 +76,7 @@ interface RuntimePathsListResponse {
   items?: RuntimePathItem[];
 }
 
-/** A bare IP, canonicalized to the CIDR form the relay itself always
- *  answers with — see the file header. Already-CIDR values pass through
- *  unchanged, so this is safe to apply to both the desired and the
- *  relay-reported side of a comparison. */
+/** A bare IP in the CIDR form the relay answers with; safe on both sides of a comparison. */
 function canonicalIp(ip: string): string {
   if (ip.includes("/")) return ip;
   return ip.includes(":") ? `${ip}/128` : `${ip}/32`;
@@ -116,19 +86,13 @@ function canonicalUsers(users: RelayUser[]): RelayUser[] {
   return users.map((user) => ({ ...user, ips: user.ips.map(canonicalIp) }));
 }
 
-/** For the users comparison only: the API user's password as the relay
- *  answers it back ("<redacted>", like every non-empty one). It never
- *  changes for the life of a MediaMtxRelay, so unlike a push feed's it needs
- *  no re-patch to stay right, and a reader-only relay still converges. */
+/** For the users comparison only: the API user's password as the relay answers it ("<redacted>"). It never changes, so it needs no re-patch. */
 function withApiPassRedacted(users: RelayUser[]): RelayUser[] {
   const name = apiUser("").user;
   return users.map((u) => (u.user === name && u.pass ? { ...u, pass: "<redacted>" } : u));
 }
 
-/** MediaMTX, driven through its own control API. The only implementation of
- *  VideoRelay; everything else in the app sees relay.ts's interface. Every
- *  call authenticates as the API user (mediamtx-config.ts's apiUser), with
- *  the password its relay was started with. */
+/** MediaMTX, driven through its own control API; the only VideoRelay implementation. Every call authenticates as the API user. */
 export class MediaMtxRelay implements VideoRelay {
   private readonly authorization: string;
 
@@ -151,8 +115,7 @@ export class MediaMtxRelay implements VideoRelay {
     try {
       data = text.length > 0 ? JSON.parse(text) : undefined;
     } catch {
-      // JSON.parse's own message quotes the start of the body, which is
-      // relay text this module has not vetted — never the Error's message.
+      // JSON.parse's message quotes unvetted relay text; never use it.
       throw new Error(`MediaMTX answered ${res.status}, not JSON`);
     }
     if (!res.ok) {
@@ -182,10 +145,7 @@ export class MediaMtxRelay implements VideoRelay {
       await this.request("PATCH", "/v3/config/global/patch", { authInternalUsers: desiredUsers });
     }
 
-    // Every path is attempted whatever an earlier one did: a path the relay
-    // rejects must not keep the others from being added, replaced or removed.
-    // The failures are rethrown together, so the caller still sees a failed
-    // reconcile and retries.
+    // Every path is attempted whatever an earlier one did; failures are rethrown together so the caller retries.
     const plan = planReconcile(feeds, current);
     const writes: [string, () => Promise<unknown>][] = [
       ...plan.add.map(([name, conf]): [string, () => Promise<unknown>] => [
@@ -210,10 +170,8 @@ export class MediaMtxRelay implements VideoRelay {
       }
     }
     if (failures.length > 0) {
-      // Names the paths and the reasons, never how many were attempted: a retry
-      // only attempts what is still pending, so a count ("1 of 3", then "1 of 1")
-      // would make one outage read as a new one to the caller's OutageLog, which
-      // keys on the message.
+      // Count-free on purpose: OutageLog keys on this message, and a retry only
+      // attempts what is still pending, so a count would read one outage as a new one.
       throw new RelayReconcileError(
         `could not set up relay paths (${failures.map((f) => `${f.name}: ${f.reason}`).join("; ")})`,
         failures.map((f) => f.name),
@@ -224,12 +182,8 @@ export class MediaMtxRelay implements VideoRelay {
   async status(): Promise<RelayPath[]> {
     const list = (await this.request("GET", "/v3/paths/list")) as RuntimePathsListResponse;
     return (list.items ?? []).map((item) => {
-      // The picture's track, not just the first: a publisher may list its
-      // audio first, and an audio track has no size. A track whose size is
-      // not known yet (an H.264 stream still waiting for its first frame)
-      // falls back to the first VIDEO track, so an audio-first publisher does
-      // not report Opus as its picture; only a path with no video track at all
-      // falls through to whatever is listed first.
+      // The picture's track: a publisher may list audio first, and a track with no
+      // size yet falls back to the first VIDEO track, not Opus.
       const track =
         item.tracks2?.find((t) => t.codecProps?.width !== undefined) ??
         item.tracks2?.find((t) => isVideoCodec(t.codec)) ??

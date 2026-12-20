@@ -1,19 +1,12 @@
-// main/services/video/reconcile-plan.ts — working out what the relay's
-// paths and publish users should become, without ever touching the network.
-//
-// Pure, so "add this one, replace that one, remove a third, leave a fourth
-// alone" is tested against plain objects. mediamtx-relay.ts is the only
-// thing that turns a plan into HTTP calls.
+// main/services/video/reconcile-plan.ts — what the relay's paths and publish
+// users should become. Pure; mediamtx-relay.ts makes the HTTP calls.
 
 import { listenPathName } from "./audio-listen.js";
 import { apiUser, listenPublisherUser, READER_USER, type RelayUser } from "./mediamtx-config.js";
 import { LISTEN_START_TIMEOUT_MS } from "../../types/video.js";
 import type { RelayFeed } from "./relay.js";
 
-/** The subset of a MediaMTX path's config this app ever sets. `GET
- *  /v3/config/paths/list` reports dozens of other keys (recording,
- *  playback, every other protocol's own timeouts) — none of them are here,
- *  and a match check below never looks at them. */
+/** The subset of a MediaMTX path's config this app sets. */
 export interface PathConf {
   source: string;
   sourceOnDemand?: boolean;
@@ -26,40 +19,16 @@ export interface PathConf {
   runOnDemandCloseAfter?: string;
 }
 
-/** MediaMTX's own built-in catch-all path. It is never in `desired` — no
- *  feed is ever named "all_others" (feed-id.ts's pattern does not produce
- *  it) — so without this it would always read as "the relay has a path we
- *  don't want" and get deleted, refusing every connection to a path nobody
- *  configured instead of the relay's own "path not found." */
+/** MediaMTX's built-in catch-all path; never in `desired`, must not be deleted. */
 const ALL_OTHERS = "all_others";
 
-/** A literal `%` survives the WHATWG `URL` username/password setters
- *  unescaped — confirmed against Node's own `URL` (`new URL("rtsp://h/s")`
- *  with `.password = "s3c%zret"` serializes as `s3c%zret`, verbatim): `%`
- *  is not in the userinfo percent-encode set, since the setters treat a URL
- *  as already-encoded input, not a raw credential to encode. Pre-escaping
- *  it here is what makes the setters' own encoding of `@`, `:`, `/` and the
- *  rest correct as a ROUND TRIP: `50%off!` must reach the device as
- *  `50%off!`, not `50` truncated at a `%` a real client tries to decode as
- *  an escape. `searchParams.set` (the SRT branch below) does not need this
- *  — form-urlencoded serialization already encodes `%` as `%25` on its
- *  own, confirmed the same way. */
+/** A literal `%` survives the URL userinfo setters unescaped, so it is pre-escaped; `searchParams.set` encodes it itself. */
 function encodePercent(s: string): string {
   return s.replace(/%/g, "%25");
 }
 
-/** A pull feed's address with its credentials folded in — what a `RelayFeed`
- *  of kind "pull" carries as `source`. Never logs: the return value carries
- *  a password, and nothing that touches it here is a log call.
- *
- *  rtsp/rtsps/http/https put the credentials in the URL's own userinfo,
- *  percent-encoded by the `URL` setters (`p@ss` becomes `p%40ss`) after a
- *  literal `%` is pre-escaped (see encodePercent); srt has no userinfo
- *  convention of its own, so its password goes in the query as
- *  `passphrase=<pw>`; it has no username (feed-input.ts refuses one) —
- *  MediaMTX authenticates an SRT pull by passphrase alone. An empty
- *  username with no password leaves `url` untouched.
- */
+/** A pull feed's address with its credentials folded in. Never logs: the result carries a password.
+ *  srt has no userinfo: the password goes in the query as `passphrase`, with no username. */
 export function pullSource(url: string, username: string, password: string | undefined): string {
   const parsed = new URL(url);
 

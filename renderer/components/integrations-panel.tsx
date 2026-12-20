@@ -25,7 +25,7 @@ import { IpListField } from "./ip-list-field";
 import { integrationDialogClass } from "./integration-dialog-size";
 import { initialConfig, isSecretField, numberFieldValue } from "./integration-number-fields";
 import { useUpdateStatus } from "../app/queries";
-import { docsUrl } from "../lib/docs-url";
+import { docsUrl } from "@main/services/docs-url";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
 import { UnsavedChangesDialog } from "../editor/unsaved-changes-dialog";
 import { UnsavedWorkProvider, useUnsavedWork } from "./unsaved-work";
