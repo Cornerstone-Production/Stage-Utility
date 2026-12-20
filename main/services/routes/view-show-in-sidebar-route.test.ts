@@ -10,6 +10,7 @@ import * as fs from "node:fs/promises";
 import { describe, it } from "node:test";
 
 import { outputRouteHarness } from "../fixtures/output-routes.js";
+import type { View } from "../../types/views.js";
 
 const { viewRoutes, callRoute, stageController } = await outputRouteHarness("stage-showinsidebar-route-");
 

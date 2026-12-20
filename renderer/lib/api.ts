@@ -16,7 +16,7 @@ import { monotonicNow, serverClock } from "./server-clock";
 import { HYDRATED_CHANNELS, HYDRATED_SET, REMOVAL_CHANNELS, hasRemovalChannel, staleByRemoval, withRemovalChannels } from "./sse-channels";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "@main/types/sse";
 import { createSubscribeReporter } from "./subscribe-reporter";
-import { uid } from "./uid";
+import { uid } from "@main/services/uid";
 
 type Params = Record<string, unknown> | undefined;
 

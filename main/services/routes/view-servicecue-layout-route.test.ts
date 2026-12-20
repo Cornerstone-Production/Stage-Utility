@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
 import { outputRouteHarness } from "../fixtures/output-routes.js";
+import type { View } from "../../types/views.js";
 
 const { viewRoutes, callRoute, stageController } = await outputRouteHarness("stage-servicecue-layout-route-");
 

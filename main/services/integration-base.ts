@@ -1,18 +1,5 @@
-// integration-base.ts — shared lifecycle for the LAN integrations.
-//
-// Every integration that talks to a box on the network (OBS, REAPER, Smaart,
-// ProdCom, Ross TSL, ProPresenter) had grown its own copy of the same scaffold:
-// a `running` flag, an exponential reconnect with a window-aware cap, a
-// de-duplicated connection-state report, and — for the ones that publish a
-// snapshot — a `last` DTO plus a broadcast on change. Five copies of
-// `scheduleReconnect()` had drifted into three different clamping idioms.
-//
-// Two layers, because the integrations genuinely come in two shapes:
-//   ConnectionLifecycle   — connect/retry/report only. Enough for the ones that
-//                           push data outward (TSL) or stream it (ProdCom).
-//   StatusIntegration<T>  — adds the "latest snapshot" contract: hydrate a
-//                           freshly-loaded display via getLatest(), broadcast on
-//                           change, and fall back to an OFFLINE DTO on drop.
+// ConnectionLifecycle owns start, stop, retries and connection reports.
+// StatusIntegration adds demand tracking and change-driven status snapshots.
 
 import {
   addChannelDemandSource,
@@ -40,19 +27,7 @@ const OUTAGE_KEY = "connection";
 export abstract class ConnectionLifecycle {
   protected running = false;
 
-  /**
-   * Which run of this integration is current. Bumped by every stop(); capture
-   * it (`const run = this.run`) before an await and ask `current(run)` after it.
-   *
-   * `running` cannot answer that. restart() is stop() then start() in the same
-   * tick, so `running` goes false and back to true while a read against the OLD
-   * host is still in flight; the read resumes, sees `running`, and acts for the
-   * new host. A failure wrote "Can't reach <old host>" on the new host's row,
-   * blanked its displays and replaced its healthy poll timer with a back-off; a
-   * success was published as the new box's state. PVP, ProPresenter and OBS
-   * each carried a guard of their own for it, and REAPER, Resi, YouTube and
-   * Smaart did not.
-   */
+  /** Restart stops and starts in one tick. Capture run before an await and check current(run) afterward to discard an old answer. */
   private runId = 0;
 
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -172,37 +147,7 @@ export abstract class ConnectionLifecycle {
     return this.running && run === this.runId;
   }
 
-  /**
-   * Report a change once — a repeat of the same state AND the same message is
-   * dropped, so a quiet retry loop doesn't spam the Integrations panel.
-   *
-   * THE MESSAGE COUNTS, not just the state. This compared the state alone and
-   * ignored the message entirely, so the FIRST message of a run was the one the
-   * row kept, however long the run went on and however much the message changed
-   * underneath it. OBS reported "OBS connection dropped — reconnecting" and then
-   * "OBS rejected the password. Not reconnecting" — the second never reached the
-   * badge, which went on offering a retry that was never coming. SenSource
-   * reports `… occ via safespace/space×1/minute` on every connected poll and the
-   * source genuinely varies, so the grid said the count came from SafeSpace for
-   * hours after SafeSpace stopped answering and the occupancy reverted to Vea.
-   * That is a badge asserting something no longer true, which is the class of
-   * defect the badge was rewritten to fix.
-   *
-   * Measured before changing it, because this app is deliberately change-driven
-   * and subscriber-gated and every report that passes costs a full
-   * `integrations:state-changed` broadcast. Instrumented report() and ran the
-   * whole suite: of 351 calls across 11 integrations, the ones whose message
-   * changed while the state did not were obs (5 of 21) and sensource (34 of
-   * 137); the other nine integrations had ZERO. Every obs case was a real
-   * transition. SenSource's error message was the only thing that varied per
-   * POLL — it carried an auth countdown, so a failing box produced a fresh
-   * string every 15s — and that message was made stable rather than this dedupe
-   * being weakened. See sensource-service.authHeader/exchangeToken.
-   *
-   * Re-measured with the change in: 261 reports pass where 220 did, 41 more
-   * over the whole suite, and every one of them is the row saying something
-   * different. Nothing left changes per poll.
-   */
+  /** A changed message matters even when the state is unchanged, such as OBS reporting a rejected password after a drop. */
   protected report(state: ConnState, message: string | null): void {
     if (this.reported === state && this.reportedMessage === message) return;
     this.reported = state;
@@ -217,14 +162,6 @@ export abstract class ConnectionLifecycle {
     this.reportedMessage = null;
   }
 
-  // NOTE: there is deliberately no `attempt` getter any more.
-  //
-  // It was read by twelve copies of `if (this.attempt === 0) console.warn(...)`.
-  // The counter resets on every success, so an upstream that flaps made every
-  // failure a fresh "first failure" and wrote a line per flap, indefinitely —
-  // the rule repeat-log.ts records costing 3,527 lines in five days. Say a
-  // failure through noteOutage instead; without the getter the old gate does
-  // not compile.
 
   /** The connection is answering: forgive the back-off, and let the outage log
    *  see the recovery. Call it on a success, as every integration already did. */
@@ -297,14 +234,6 @@ export abstract class ConnectionLifecycle {
     this.settleTimer = cleared(this.settleTimer);
   }
 
-  // NOTE: there is deliberately no `hasSubscribers` here any more.
-  //
-  // It answered "is a BROWSER watching", every polling integration reached for it
-  // as if it meant "is anyone using this", and that is the whole bug: REAPER's
-  // cadence and ProPresenter's both ignored in-process consumers, as smaart's
-  // broadcast had before them. `inDemand` below is the question a subclass
-  // actually wants; a genuinely browser-only gate calls channelHasSubscribers
-  // directly, where reading it says so.
 
   /**
    * Register a consumer that needs this channel produced even with no browser
@@ -315,7 +244,7 @@ export abstract class ConnectionLifecycle {
     addChannelDemandSource(this.channel, wantsBroadcast);
   }
 
-  /** Is anything — a browser or an in-process consumer — actually using this? */
+  /** Browser-only gates call channelHasSubscribers directly. */
   protected get inDemand(): boolean {
     return channelInDemand(this.channel);
   }
@@ -380,30 +309,7 @@ export abstract class StatusIntegration<T extends { connected: boolean; rev?: nu
     this.last = offline;
   }
 
-  /**
-   * Monotonic version of what this integration has published, bumped ONLY when a
-   * frame actually goes out on the channel.
-   *
-   * It exists to order the two ways a client learns the truth. A status hook
-   * hydrates with a one-shot read and subscribes to this channel; if a push lands
-   * before the read resolves, the older read overwrote the newer push — and
-   * because the channel broadcasts only on change, the wrong value then stuck
-   * until the next real change, which in a quiet building is hours.
-   *
-   * Both halves carry the same counter (`getLatest()` stamps it too, and every
-   * hydrate route answers from `getLatest()`), so the client can compare them and
-   * drop a read that is older than a push it already applied.
-   *
-   * "Only on a real change" is what makes the comparison meaningful: two frames
-   * with the same rev describe the same published value, whichever arrived first.
-   * A read may legitimately be FRESHER than the last push at the same rev —
-   * Smaart keeps `last` current between throttled broadcasts — which is why the
-   * client's rule is "apply unless strictly older" rather than "strictly newer".
-   *
-   * Deliberately NOT stored on `this.last`: emitIfChanged() compares every key of
-   * the DTO, so a rev living inside the snapshot would differ on every comparison
-   * and turn a change-driven channel into an unconditional one.
-   */
+  /** Keep rev off last because emitIfChanged compares snapshot keys. Clients apply frames unless rev is strictly older. */
   private rev = 0;
 
   /** Copy of a snapshot stamped with the current published version. */
@@ -424,28 +330,6 @@ export abstract class StatusIntegration<T extends { connected: boolean; rev?: nu
     return this.stamped(this.last);
   }
 
-  /**
-   * Is `next` worth a frame?
-   *
-   * THE ONLY THING A SUBCLASS OVERRIDES. The tail below — emit, or else keep
-   * `last` current silently — was copied verbatim into three of them, and the
-   * `else this.last = next` half is easy to read as dead code and drop: it is
-   * what lets a display connecting between changes hydrate with the truth
-   * instead of a stale snapshot, and nothing about the line says so where it is
-   * written out for the fourth time. A pure predicate has nowhere to put that
-   * mistake.
-   *
-   * Shallow, over every key of the DTO. Resi and YouTube each carried a
-   * hand-written copy comparing the same four fields by name, which is a list to
-   * forget to extend the next time a field is added to the DTO. It is also the
-   * wrong answer for any DTO holding an array — a fresh array is never `===` its
-   * predecessor — which is why PVP and scores override it.
-   *
-   * Three integrations override this today: REAPER ticks every poll while
-   * recording on purpose so a timecode display advances; PVP compares a
-   * signature that deliberately omits every time-varying field; scores compares
-   * the games rather than the fetch timestamp.
-   */
   protected changed(prev: T, next: T): boolean {
     const keys = new Set([...Object.keys(prev), ...Object.keys(next)]) as Set<keyof T>;
     for (const k of keys) {
@@ -454,17 +338,7 @@ export abstract class StatusIntegration<T extends { connected: boolean; rev?: nu
     return false;
   }
 
-  /**
-   * Broadcast only when something actually changed; otherwise keep `last` fresh
-   * silently.
-   *
-   * Both halves matter. Skipping the frame is the house SSE rule -- a poll every
-   * few seconds must not be an SSE frame every few seconds. Keeping `last`
-   * current is what lets a display that connects between changes hydrate with
-   * the truth instead of a stale snapshot.
-   *
-   * Not overridden anywhere: subclasses override `changed`.
-   */
+  /** Refresh last even when there is no change worth broadcasting. */
   protected emitIfChanged(next: T): void {
     if (this.changed(this.last, next)) this.emit(next);
     else this.last = next;

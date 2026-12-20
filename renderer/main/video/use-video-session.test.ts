@@ -10,7 +10,7 @@
 // and routing a real relay/external feed view through to the right verdict.
 //
 import { strict as assert } from "node:assert";
-import { after, afterEach, mock, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import type { VideoFeedView } from "@main/types/video";
 import { LISTEN_START_TIMEOUT_MS } from "@main/types/video";
@@ -205,6 +205,15 @@ function makeCallbacks() {
 afterEach(() => {
   FakePeerConnection.reset();
 });
+
+// Retry and probe delays are jittered (withJitter); every test here reads them
+// exact, with no jitter, unless it sets its own draw.
+let jitterDraw = 0;
+beforeEach(() => {
+  jitterDraw = 0;
+  mock.method(Math, "random", () => jitterDraw);
+});
+afterEach(() => mock.restoreAll());
 
 test("connects and a frame arrives: live, no unusable/dropped verdict", async () => {
   const g = stubGlobals("succeed");
@@ -599,6 +608,97 @@ test("an HLS picture gets HLS_FRAME_STALL_MS before it counts as frozen", async 
     undoHls();
   }
 });
+
+// A browser with no getVideoPlaybackQuality (an old panel's engine) reads the
+// element's playback position instead. Whether a real stalled MediaStream
+// stops currentTime, rather than letting it run on with the clock, is a
+// browser's behaviour jsdom cannot show; these hold the logic to it.
+
+/** A <video> with no decoded-frame count, and with or without the frame callback. */
+function positionOnlyVideo(frameCallback: boolean): FakeVideo & { readyState: number } {
+  const video = new FakeVideo() as FakeVideo & { readyState: number };
+  Object.assign(video, { getVideoPlaybackQuality: undefined, readyState: 0 });
+  if (!frameCallback) Object.assign(video, { requestVideoFrameCallback: undefined, cancelVideoFrameCallback: undefined });
+  return video;
+}
+
+/** Plays for `ms`: the position moves with the clock, a frame to show. */
+function playFor(video: FakeVideo & { readyState: number }, ms: number, poll: number): void {
+  video.readyState = 4;
+  for (let t = 0; t < ms; t += poll) {
+    video.currentTime += poll / 1000;
+    mock.timers.tick(poll);
+  }
+}
+
+test("with neither the frame callback nor a decoded-frame count, a moving playback position is the first frame", async () => {
+  const g = stubGlobals("succeed");
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const video = positionOnlyVideo(false);
+  const { calls, cb } = makeCallbacks();
+  try {
+    const attempt = startPlaybackAttempt(video as unknown as HTMLVideoElement, WHEP_RELAY, cb);
+    await flush();
+    FakePeerConnection.instances[0]!.setConnectionState("connected");
+    playFor(video, 1000, FRAME_POLL_MS);
+    mock.timers.tick(FIRST_FRAME_TIMEOUT_MS);
+    await flush();
+    assert.deepEqual(
+      calls.map((c) => c.arg ?? c.fn),
+      ["connecting", "live"],
+      "a picture that plays must go live in a browser with neither frame API",
+    );
+    attempt.stop();
+  } finally {
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
+test("a position moved with no frame to show (a seek before data) is not a first frame", async () => {
+  const g = stubGlobals("succeed");
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const video = positionOnlyVideo(false);
+  const { calls, cb } = makeCallbacks();
+  try {
+    startPlaybackAttempt(video as unknown as HTMLVideoElement, WHEP_RELAY, cb);
+    await flush();
+    FakePeerConnection.instances[0]!.setConnectionState("connected");
+    video.readyState = 1; // metadata only
+    video.currentTime = 100;
+    mock.timers.tick(FIRST_FRAME_TIMEOUT_MS);
+    await flush();
+    assert.deepEqual(calls.filter((c) => c.fn !== "onPhase").map((c) => c.fn), ["onWebrtcUnusable"], "a seek with nothing loaded lifted the cover");
+  } finally {
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
+for (const frameCallback of [false, true]) {
+  test(`with no decoded-frame count${frameCallback ? " but the frame callback" : " and no frame callback"}, a playback position that stops is a frozen picture`, async () => {
+    const g = stubGlobals("succeed");
+    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const video = positionOnlyVideo(frameCallback);
+    const { calls, cb } = makeCallbacks();
+    try {
+      startPlaybackAttempt(video as unknown as HTMLVideoElement, WHEP_RELAY, cb);
+      await flush();
+      FakePeerConnection.instances[0]!.setConnectionState("connected");
+      if (frameCallback) video.fireFrame();
+      playFor(video, 30_000, FRAME_POLL_MS);
+      assert.deepEqual(calls.filter((c) => c.fn === "onDropped"), [], "a picture that keeps playing is never dropped");
+
+      // One poll more: the stall poll's phase follows whichever signal saw the first frame.
+      mock.timers.tick(FRAME_STALL_MS + STALL_POLL_MS);
+      await flush();
+      assert.deepEqual(calls.filter((c) => c.fn !== "onPhase"), [{ fn: "onDropped", arg: "the picture froze: no new frame for 5 s" }]);
+    } finally {
+      mock.timers.reset();
+      g.restore();
+    }
+  });
+}
 
 test("through the hook: a frozen picture shows the offline cover, reconnects by itself, and a freeze that recurs is one outage with one recovery line", async () => {
   const g = stubGlobals("succeed");
@@ -1031,6 +1131,31 @@ test("the retry delay grows 1, 2, 4, 8, 16 s and caps at 30 s across consecutive
       attempts: () => g.calls.filter((c) => c.method === "POST").length,
       fail: () => {},
       expected: EXPECTED_DELAYS,
+    });
+  } finally {
+    cleanup();
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
+test("each retry delay is shortened at random, so screens that dropped together do not retry together", async () => {
+  const g = stubGlobals("reject");
+  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  jitterDraw = 0.5;
+  const video = new FakeVideo();
+  try {
+    renderHook(() =>
+      useVideoSession({ active: true, feed: EXTERNAL_WHEP, feedDeleted: false, video: video as unknown as HTMLVideoElement, allowHls: true, relayRunning: true }),
+    );
+    await act(async () => {
+      await flush();
+    });
+    await measureDelays({
+      rounds: EXPECTED_DELAYS.length,
+      attempts: () => g.calls.filter((c) => c.method === "POST").length,
+      fail: () => {},
+      expected: EXPECTED_DELAYS.map((d) => d * 0.75),
     });
   } finally {
     cleanup();
@@ -1735,6 +1860,37 @@ test("a relay feed on HLS probes WebRTC every WEBRTC_RETRY_AFTER_MS without taki
   }
 });
 
+test("the WebRTC probe's wait is shortened at random, so screens that fell back together do not probe together", async () => {
+  const g = stubGlobals({ status: 415 });
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const undoHls = allowNativeHls();
+  jitterDraw = 0.5;
+  const video = new FakeVideo();
+  const whepPosts = () => g.calls.filter((c) => c.method === "POST" && c.url.endsWith("/whep")).length;
+  try {
+    renderRelaySession(video, []);
+    await act(async () => {
+      await flush();
+    });
+    act(() => video.fireFrame());
+    await act(async () => {
+      mock.timers.tick(WEBRTC_RETRY_AFTER_MS * 0.75 - 1);
+      await flush();
+    });
+    assert.equal(whepPosts(), 1, "probed before its jittered wait");
+    await act(async () => {
+      mock.timers.tick(1);
+      await flush();
+    });
+    assert.equal(whepPosts(), 2, "expected the probe at three quarters of WEBRTC_RETRY_AFTER_MS with this draw");
+  } finally {
+    cleanup();
+    undoHls();
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
 test("a probe whose frames arrive is adopted: the picture moves to that session with no second connection", async () => {
   const g = stubGlobals(refuseFirstThen("succeed"));
   mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
@@ -1838,6 +1994,73 @@ test("an adopted session that then shows no frame goes back to HLS without loggi
       logs.filter((l) => l.includes("unusable")).length,
       1,
       "the same outage is not logged twice: WebRTC never held in between",
+    );
+  } finally {
+    cleanup();
+    undoHls();
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
+test("a probe's session handed over as the widget leaves the screen is closed, not left receiving; back on screen, WebRTC reopens", async () => {
+  const g = stubGlobals(refuseFirstThen("succeed"));
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const undoHls = allowNativeHls();
+  const video = new FakeVideo();
+  const screen = { active: true };
+  const whepPosts = () => g.calls.filter((c) => c.method === "POST" && c.url.endsWith("/whep")).length;
+  const deletes = () => g.calls.filter((c) => c.method === "DELETE").length;
+  const phases: string[] = [];
+  try {
+    const { rerender } = renderHook(() => {
+      const r = useVideoSession({
+        active: screen.active,
+        feed: RELAY_LIVE,
+        feedDeleted: false,
+        video: video as unknown as HTMLVideoElement,
+        allowHls: true,
+        relayRunning: true,
+      });
+      if (screen.active) phases.push(r.phase);
+      return r;
+    });
+    await act(async () => {
+      await flush();
+    });
+    act(() => video.fireFrame());
+    FakePeerConnection.trackStream = { id: "probe-stream" };
+    await act(async () => {
+      mock.timers.tick(WEBRTC_RETRY_AFTER_MS);
+      await flush();
+    });
+    assert.equal(whepPosts(), 2, "expected the probe's own POST");
+    const probe = FakePeerConnection.instances.at(-1)!;
+    probe.framesReceived = 4;
+
+    // The probe hands its session over in the same render that takes the
+    // widget off screen (the off-screen teardown landing beside the handover):
+    // no attempt runs to take it.
+    await act(async () => {
+      screen.active = false;
+      mock.timers.tick(PROBE_POLL_MS);
+      await flush();
+      await flush();
+    });
+    assert.equal(probe.closed, true, "an off-screen widget kept the probe's peer connection receiving video");
+    assert.equal(deletes(), 1, "expected the untaken probe session DELETEd on the relay");
+
+    screen.active = true;
+    const back = phases.length;
+    await act(async () => {
+      rerender();
+      await flush();
+    });
+    assert.equal(whepPosts(), 3, "back on screen, WebRTC opens a session of its own");
+    assert.deepEqual(
+      phases.slice(back).filter((p) => p !== "connecting"),
+      [],
+      `back on screen must read Connecting until its own frame, not the picture it had before it left: ${phases.slice(back).join(",")}`,
     );
   } finally {
     cleanup();
@@ -2117,7 +2340,7 @@ test("a WHEP attempt stopped while its answer is applied still DELETEs the sessi
   }
 });
 
-test("an HLS attempt stopped while hls.js is still loading destroys the instance it then builds", async () => {
+test("an HLS attempt stopped while hls.js is still loading builds nothing on the element", async () => {
   let loaded!: () => void;
   const gate = new Promise<void>((resolve) => (loaded = resolve));
   const undoHls = installFakeHls(async () => {
@@ -2131,7 +2354,7 @@ test("an HLS attempt stopped while hls.js is still loading destroys the instance
     attempt.stop();
     loaded();
     await flush();
-    assert.deepEqual(FakeHls.last?.calls, ["loadSource /video/p/index.m3u8", "attachMedia", "destroy"]);
+    assert.equal(FakeHls.instances.length, 0, "a stopped attempt loaded into, or attached to, an element a newer attempt may own");
     assert.deepEqual(calls.filter((c) => c.fn !== "onPhase"), []);
   } finally {
     undoHls();

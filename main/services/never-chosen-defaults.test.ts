@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 
 import { migrateNeverChosenDefaults, countNeverChosen, migrateCardHairline, countFaintHairlines } from "./never-chosen-defaults.js";
 import { CARD_HAIRLINE, IDIOM_TYPES, LEGACY_TRANSLUCENT_GROUNDS } from "../types/readout-types.js";
-import { CARD_PRESETS } from "../../renderer/main/layout-objects.js";
+import { CARD_PRESETS } from "../types/card-presets.js";
 import type { View } from "../types/views.js";
 
 // This edits the operator's layouts, so the tests are as much about what it must

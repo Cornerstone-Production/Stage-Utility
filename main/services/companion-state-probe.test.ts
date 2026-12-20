@@ -27,6 +27,7 @@ import {
   __resetWatches,
   notePressForLearning,
   probeRefs,
+  PROBE_EVERY_MS,
   probeStateCandidates,
   probeTargets,
   stateProbeDeps,
@@ -40,7 +41,7 @@ import {
 } from "./companion-state-learn.js";
 import { SETTLE_MS, SETTLE_POLL_MS } from "./cue-states.js";
 import { cuePairs } from "./cue-pairs.js";
-import { CALL_TRIGGER_ID } from "./automation-triggers.js";
+import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { CompanionButton } from "./companion-export.js";
 import type { Rule } from "../types/automation.js";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
@@ -312,6 +313,30 @@ describe("probing", () => {
     assert.equal(reads.length, CANDIDATE_VARIABLES.length);
   });
 
+  test("a pass that takes time is still due an hour after it STARTED", async () => {
+    // Stamped after the reads, a probe that took a few seconds recorded a time
+    // later than the next hourly pass's own start, which skipped it: every two
+    // hours instead of every hour.
+    const start = clock;
+    const read = stateProbeDeps.read;
+    stateProbeDeps.read = async (ref) => {
+      clock += 1000;
+      return read(ref);
+    };
+    const { pairs, found } = pairAnd();
+    const first = await probeStateCandidates(pairs, found);
+    assert.equal(parseLearning(first[0]!.patch).probedAt, new Date(start).toISOString());
+    const again = pairAnd(first[0]!.patch);
+    assert.equal(probeTargets(again.pairs, again.found, start + PROBE_EVERY_MS).length, 1);
+  });
+
+  test("a connection labelled custom is not probed, and does not stop later pairs", async () => {
+    const custom = pairAnd({}, { on: { learnConnections: ["custom"] }, off: { learnConnections: [] } });
+    assert.deepEqual(probeTargets(custom.pairs, custom.found, clock), []);
+    assert.deepEqual(await probeStateCandidates(custom.pairs, custom.found), []);
+    assert.deepEqual(reads, [], "nothing was asked of the custom-variables namespace");
+  });
+
   test("stops asking after three probes that find nothing, with a line", async () => {
     // THE COST. A connection that publishes none of the 19 names would
     // otherwise be asked 19 times an hour for the rest of the year, learning
@@ -361,6 +386,76 @@ describe("probing", () => {
     clock += 24 * 60 * 60 * 1000;
     assert.deepEqual(await probeStateCandidates(again.pairs, again.found), []);
     assert.deepEqual(reads, []);
+  });
+});
+
+describe("batching", () => {
+  /** Hold every read open, so how many are in flight at once is observable. */
+  function holdReads(throwsOn = "") {
+    let inFlight = 0;
+    let peak = 0;
+    const answer = stateProbeDeps.read;
+    stateProbeDeps.read = async (ref) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await flush();
+      inFlight--;
+      if (ref === throwsOn) throw new Error("boom");
+      return answer(ref);
+    };
+    return () => peak;
+  }
+  const refs = Array.from({ length: 10 }, (_, i) => `Rack:v${i}`);
+
+  test("probeRefs asks four at a time", async () => {
+    const peak = holdReads();
+    await probeRefs(refs);
+    assert.equal(reads.length, 10);
+    assert.equal(peak(), 4);
+  });
+
+  test("probeRefs stops after the batch that met a transport error, not before it ends", async () => {
+    stateProbeDeps.read = async (ref) => {
+      reads.push(ref);
+      return ref === "Rack:v1"
+        ? { error: "fetch failed" }
+        : { error: `no such variable ${ref} in Companion` };
+    };
+    assert.equal(await probeRefs(refs), null);
+    assert.deepEqual(reads, refs.slice(0, 4), "the batch it was in finishes; the next never starts");
+  });
+
+  test("probeRefs keeps going past 404s", async () => {
+    await probeRefs(refs);
+    assert.deepEqual(reads, refs);
+  });
+
+  test("a read that rejects is the transport error, and its batch still finishes", async () => {
+    stateProbeDeps.read = async (ref) => {
+      reads.push(ref);
+      if (ref === "Rack:v2") throw new Error("socket hang up");
+      return { value: "x" };
+    };
+    assert.equal(await probeRefs(refs), null);
+    assert.deepEqual(reads, refs.slice(0, 4));
+  });
+
+  test("a press's before-snapshot reads four at a time, and a rejection loses only that ref", async () => {
+    const peak = holdReads("Rack:v3");
+    values = new Map(refs.map((r) => [r, "a"]));
+    press({
+      ruleId: "id-rack_on",
+      base: "rack",
+      want: "on",
+      params: learningParams(refs, {
+        attempts: 0,
+        observed: new Map(),
+        probedAt: new Date(clock).toISOString(),
+      }),
+    });
+    for (let i = 0; i < 6; i++) await flush();
+    assert.equal(peak(), 4);
+    assert.equal(reads.length, 9, "the ref that threw is not recorded, and did not stop the others");
   });
 });
 

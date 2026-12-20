@@ -42,7 +42,8 @@ const { companionExportFixture, FIXTURE_PAGES, FIXTURE_PAGE_IDS, fixtureActionId
 type CompanionButton = import("../companion-export.js").CompanionButton;
 const { stageController } = await import("../stage-controller.js");
 const { integrationManager } = await import("../integration-manager.js");
-const { AUTOMATION_TRIGGERS, CALL_TRIGGER_ID } = await import("../automation-triggers.js");
+const { AUTOMATION_TRIGGERS } = await import("../automation-triggers.js");
+const { CALL_TRIGGER_ID } = await import("../cue-aliases.js");
 const { fingerprintParams, readFingerprint } = await import("../companion-fingerprint.js");
 const { runCompanionReconcile } = await import("../companion-reconcile.js");
 const { cueStates, SETTLE_MS } = await import("../cue-states.js");
@@ -700,6 +701,7 @@ describe("guards on a call", () => {
     assert.equal((second.json as { reason: string }).reason, "cooldown");
     assert.match((second.json as { error: string }).error, /try again in \d+ seconds?/);
     assert.equal(presses.length, 1, "exactly one press reached Companion");
+    assert.deepEqual(second.json, { error: "projectors_on just ran — try again in 60 seconds", reason: "cooldown" });
   });
 
   test("disarmed refuses everything, cue or not", async () => {
@@ -779,6 +781,7 @@ describe("oncePerService on a CALL", () => {
     const second = await call("projectors_on");
     assert.equal(second.status, 409);
     assert.equal((second.json as { reason: string }).reason, "once-per-service");
+    assert.deepEqual(second.json, { error: "projectors_on has already run for this service", reason: "once-per-service" });
     assert.equal(presses.length, 1, "exactly one press reached Companion");
   });
 

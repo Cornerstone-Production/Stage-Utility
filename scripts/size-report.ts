@@ -93,7 +93,7 @@ export const AREA_RULES: [number, RegExp][] = [
   [3, /^main\/types\/(integrations|pvp|osc|rosstalk|scores|devices)\.ts$/],
   [4, /^main\/services\/(video\/|output-|display-presence|screen-|kiosk-)/],
   [4, /^main\/types\/(video|output-)/],
-  [5, /^main\/services\/(remote-server|routes\/|data-store|store|config-snapshot|update\/|archive\/)/],
+  [5, /^main\/services\/(remote-server|event-stream|static-files|routes\/|data-store|store|config-snapshot|update\/|archive\/)/],
   [6, /^main\/services\/(automation-|companion-|cue-|builtin-cues|action-)/],
   [6, /^main\/types\/(automation|object-capabilities)\.ts$/],
   [7, /^(main\/services\/(servicecue|stageplots|publish)|main\/types\/(servicecue|stageplots)|publish\/servicecue\/|renderer\/public\/)/],

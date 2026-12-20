@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { BrandLogo } from "../components/brand-logo";
+import { observeResize } from "../lib/use-element-size";
 
 // The name sits on a SINGLE line next to a compact logo (matches the mockup).
 // It shrinks by width only (never wraps), down to a floor, so long church names
@@ -39,9 +40,7 @@ export function BrandHeader({
     };
 
     fit();
-    const ro = new ResizeObserver(fit);
-    ro.observe(box);
-    return () => ro.disconnect();
+    return observeResize(box, fit);
   }, [name]);
 
   return (

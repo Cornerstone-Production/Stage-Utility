@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { LayoutObject } from "../types/views.js";
-import { uid } from "../../renderer/lib/uid.js";
+import { uid } from "./uid.js";
 import { cloneWithFreshIds, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 
 const o = (id: string, children?: LayoutObject[]): LayoutObject =>

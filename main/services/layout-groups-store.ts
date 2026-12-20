@@ -12,11 +12,4 @@ import { checked, libraryEntries } from "./restore-check.js";
  *  isLayoutObjectBody. */
 const restoreCheck = checked((raw) => libraryEntries(raw, "the layout groups", "saved group", (g) => isRecord(g.object)));
 
-/**
- * This IS the DataStore — there is no wrapper.
- *
- * The object that used to sit here forwarded load() and save() verbatim and
- * added nothing else, in seven files. It had to be edited every time the store's
- * own API grew, and it hid update() and reload() from callers for no reason.
- */
 export const layoutGroupsStore = new DataStore<LayoutGroup[]>("layout-groups.json", [], "config", { restoreCheck });

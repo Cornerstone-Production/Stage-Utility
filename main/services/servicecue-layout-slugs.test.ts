@@ -24,6 +24,7 @@ const { LayoutNameRefused } = await import("./servicecue-slug.js");
 const { serviceCueRoutes } = await import("./routes/servicecue-routes.js");
 const { servicecuePublisher } = await import("./servicecue-publisher-instance.js");
 const { callRoute } = await import("./routes/route-harness.js");
+const { layoutsSizeRefusal, MAX_LAYOUTS, MAX_LAYOUT_TEXT } = await import("./servicecue-layout-shape.js");
 
 afterEach(() => mock.restoreAll());
 
@@ -204,7 +205,7 @@ describe("an imported layout", () => {
     await serviceCueLayoutsStore.save([]);
     // Ordered after the file's, so a clash settled by order alone would hand "audio" to the import.
     await serviceCueLayoutsStore.save([{ id: "here", name: "Audio", order: 5, columnRoles: [] }]);
-    const renamed = await serviceCueLayoutsStore.importLayouts([
+    const { renamed } = await serviceCueLayoutsStore.importLayouts([
       { id: "f1", name: "audio", order: 0, slug: "audio", autoNamed: true, columnRoles: [] },
       { id: "f2", name: "Booth", order: 1, slug: "booth-crew", columnRoles: [] },
       { id: "f3", name: "   ", order: 2, slug: "Bad Slug", columnRoles: [] },
@@ -241,5 +242,76 @@ describe("an imported layout", () => {
     assert.deepEqual(logLines.filter((l) => l.startsWith("[view-import] ServiceCue layout")), [
       '[view-import] ServiceCue layout "AUDIO" imported as "AUDIO 2": that name was taken here',
     ]);
+  });
+});
+
+describe("an imported layout past a limit a save is held to", () => {
+  const bundleWith = (serviceCueLayouts: unknown[], pinnedTo: string) => ({
+    kind: "stage-utility-view", version: 1, appVersion: "1.0.0",
+    createdAt: "2026-08-17T00:00:00.000Z", source: { server: "Elsewhere" },
+    views: [{ id: "view-1", name: "Pinned", kind: "script", createdAt: 0, serviceCueLayoutId: pinnedTo }],
+    sideData: { slots: {}, notes: {}, serviceCueLayouts },
+    targets: { osc: [], rosstalk: [] },
+    images: {},
+  });
+
+  test("is fitted, not refused: what a save would refuse is cut or left out, said once on [servicecue]", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await serviceCueLayoutsStore.save([]);
+    const LONG = "N".repeat(10_000);
+    const { cut } = await serviceCueLayoutsStore.importLayouts([
+      {
+        id: "big", name: LONG, order: 0, slug: "s".repeat(300), accentRole: "r".repeat(600),
+        columnRoles: ["c".repeat(600), ...Array.from({ length: 250 }, (_, i) => `role-${i}`)],
+      },
+      { id: "i".repeat(201), name: "Long id", order: 1, columnRoles: [] },
+    ]);
+    const after = await serviceCueLayoutsStore.load();
+    assert.equal(layoutsSizeRefusal(after, []), null, "the import stored what a save refuses");
+    assert.deepEqual(after.map((l) => l.id), ["big"], "a layout whose id is past the limit was stored");
+    const big = after[0];
+    assert.equal(big.name, LONG.slice(0, MAX_LAYOUT_TEXT));
+    assert.equal(big.accentRole, undefined);
+    assert.equal(big.columnRoles?.length, 200);
+    assert.equal(big.columnRoles?.[0], "role-0");
+    assert.ok(big.slug && big.slug.length <= MAX_LAYOUT_TEXT);
+    assert.deepEqual(cut.map((c) => [c.id.length, c.dropped]), [[3, false], [201, true]]);
+    const said = lines.filter((l) => l.startsWith("[servicecue]") && /to fit/.test(l));
+    assert.equal(said.length, 1, lines.join("\n"));
+    assert.ok(said[0].length < 2000, "the line carried the long values");
+  });
+
+  test("past the count, adds only what fits, and a name cut to the limit still fits once renamed", async () => {
+    await serviceCueLayoutsStore.save([]);
+    const LONG = "A".repeat(500);
+    await serviceCueLayoutsStore.save([
+      { id: "here", name: LONG.slice(0, MAX_LAYOUT_TEXT), order: 0, columnRoles: [] },
+      ...Array.from({ length: MAX_LAYOUTS - 3 }, (_, i) => ({ id: `h${i}`, name: `H${i}`, order: i + 1, columnRoles: [] })),
+    ]);
+    await serviceCueLayoutsStore.importLayouts(Array.from({ length: 5 }, (_, i) => ({ id: `f${i}`, name: LONG, order: 300 + i, columnRoles: [] })));
+    const after = await serviceCueLayoutsStore.load();
+    assert.equal(after.length, MAX_LAYOUTS);
+    assert.equal(layoutsSizeRefusal(after, []), null, "a renamed name went past the limit");
+    assert.deepEqual(after.filter((l) => l.id.startsWith("f")).map((l) => l.id), ["f0", "f1"]);
+  });
+
+  test("through a view import, a layout left out is reported, and a view pinned to it says it is not here", async () => {
+    const { applyViewBundle } = await import("./view-import.js");
+    await serviceCueLayoutsStore.save([]);
+    const longId = "i".repeat(201);
+    const report = await applyViewBundle(bundleWith([{ id: longId, name: "Long id", order: 0, columnRoles: [] }], longId) as never);
+    assert.deepEqual(await serviceCueLayoutsStore.load(), []);
+    assert.ok(report.skipped.some((s) => /ServiceCue layout "Long id"/.test(s) && /left out/.test(s)), report.skipped.join("\n"));
+    assert.ok(report.skipped.some((s) => /points at a ServiceCue layout that is not in the file or here/.test(s)), report.skipped.join("\n"));
+  });
+});
+
+describe("many imported layouts with one name", () => {
+  test("are numbered on from the last number given, skipping one already here", async () => {
+    const { prepareLayoutsImport } = await import("./servicecue-slug.js");
+    const stored = [{ id: "a", name: "X", order: 0 }, { id: "b", name: "x 3", order: 1 }];
+    const incoming = Array.from({ length: 4 }, (_, i) => ({ id: `f${i}`, name: "X", order: 10 + i }));
+    const { renamed } = prepareLayoutsImport(incoming, stored);
+    assert.deepEqual(renamed.map((r) => r.to), ["X 2", "X 4", "X 5", "X 6"]);
   });
 });

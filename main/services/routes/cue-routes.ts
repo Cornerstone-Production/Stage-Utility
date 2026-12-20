@@ -53,7 +53,7 @@ import { stateBindingParams, stateBindingProblem } from "../cue-pairs.js";
 import { fingerprintParams } from "../companion-fingerprint.js";
 import { runCompanionReconcile } from "../companion-reconcile.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
-import { CALL_TRIGGER_ID } from "../automation-triggers.js";
+import { CALL_TRIGGER_ID } from "../cue-aliases.js";
 import { homeAssistantYaml } from "../home-assistant-yaml.js";
 import { originFromHost } from "../http-origin.js";
 import { attachmentDisposition } from "../export-filename.js";

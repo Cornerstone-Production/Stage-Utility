@@ -19,15 +19,25 @@ import { OPERATOR_PATHS } from "./routes/operator-paths.js";
 
 /**
  * Paths the app serves itself. A display slug may never take one of these.
- * Operator paths are derived from OPERATOR_PATHS, so a new operator route is reserved when it is routed.
+ *
+ * The operator surfaces are DERIVED from OPERATOR_PATHS rather than restated.
+ * They were listed by hand until the operator app took them over, and adding
+ * /automation and /integrations there left both unreserved — a display slugged
+ * "automation" would have resolved to the operator app and never rendered.
+ * Deriving removes that class of mistake: a new operator route is reserved the
+ * moment it is routed.
  */
 export const RESERVED_SLUGS: readonly string[] = [
   "", // the display picker
   "settings",
   "photos",
-  // Both log spellings, derived the same way.
+  // Both spellings of the log viewer, DERIVED for the same reason the operator
+  // paths are: `/logs` was added as an alias of `/log` and reserving it by hand
+  // is exactly the step that gets missed. A display slugged "logs" would resolve
+  // to the redirect and never render.
   ...LOG_PAGE_PATHS.map((p) => p.replace(/^\//, "")),
-  // Every kiosk opens /enroll.
+  // The one URL every kiosk device opens. An output slug of "enroll" would
+  // shadow it and leave every unclaimed screen showing that output instead.
   "enroll",
   ...OPERATOR_PATHS.map((p) => p.replace(/^\//, "")),
 ];
@@ -49,28 +59,27 @@ export type SlugRejection =
   | { ok: false; reason: string };
 
 /**
- * Validate a proposed display slug.
+ * Validate a proposed display slug. `slug` is already trimmed and lowercased: every
+ * caller normalises it first, and one that does not is refused as malformed.
  *
  * `taken` is every id and slug already in use, EXCLUDING the output being edited —
  * otherwise re-saving an output would reject its own slug.
  */
 export function validateSlug(slug: string, taken: Iterable<string>): SlugRejection {
-  const s = slug.trim().toLowerCase();
+  if (slug === "") return { ok: true }; // clearing the alias is always allowed
 
-  if (s === "") return { ok: true }; // clearing the alias is always allowed
-
-  if (!SLUG_PATTERN.test(s)) {
+  if (!SLUG_PATTERN.test(slug)) {
     return { ok: false, reason: "Use lowercase letters, numbers and hyphens only." };
   }
-  if (s.startsWith(RESERVED_SLUG_PREFIX)) {
+  if (slug.startsWith(RESERVED_SLUG_PREFIX)) {
     return { ok: false, reason: `"${RESERVED_SLUG_PREFIX}" is reserved for layout previews.` };
   }
-  if (RESERVED_SLUGS.includes(s)) {
-    return { ok: false, reason: `"/${s}" is a built-in page.` };
+  if (RESERVED_SLUGS.includes(slug)) {
+    return { ok: false, reason: `"/${slug}" is a built-in page.` };
   }
   for (const t of taken) {
-    if (t.toLowerCase() === s) {
-      return { ok: false, reason: `"/${s}" is already used by another display.` };
+    if (t.toLowerCase() === slug) {
+      return { ok: false, reason: `"/${slug}" is already used by another display.` };
     }
   }
   return { ok: true };

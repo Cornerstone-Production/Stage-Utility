@@ -163,9 +163,15 @@ const rec = (v: unknown): Record<string, unknown> =>
 
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
-/** Layers the style draws, in export order. */
-export function enabledLayers(style: Record<string, unknown>): Record<string, unknown>[] {
-  return arr(style.layers).map(rec).filter((layer) => rec(layer.enabled).value !== false);
+/** The layers of one type a key's style draws, in export order. */
+export function enabledLayers(control: Record<string, unknown>, type: string): Record<string, unknown>[] {
+  return arr(rec(control.style).layers).map(rec).filter((layer) => layer.type === type && rec(layer.enabled).value !== false);
+}
+
+/** `fn` run once per key, however often it is asked. Lives as long as the walk that made it, so an edited export is read afresh. */
+function memoOf<K, V extends object>(fn: (key: K) => V): (key: K) => V {
+  const done = new Map<K, V>();
+  return (key) => done.get(key) ?? done.set(key, fn(key)).get(key)!;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -187,18 +193,12 @@ function textPartsOf(control: Record<string, unknown>): TextPart[] {
   const style = rec(control.style);
   const parts: TextPart[] = [];
   if (typeof style.text === "string") parts.push({ text: style.text, expression: false });
-  for (const l of enabledLayers(style)) {
-    if (l.type !== "text") continue;
+  for (const l of enabledLayers(control, "text")) {
     const t = l.text;
     if (typeof t === "string") parts.push({ text: t, expression: false });
     else if (typeof rec(t).value === "string") parts.push({ text: rec(t).value as string, expression: rec(t).isExpression === true });
   }
   return parts;
-}
-
-/** The drawn text joined and collapsed into the button's label. */
-function labelOf(control: Record<string, unknown>): string {
-  return collapse(textPartsOf(control).map((p) => p.text).join(" "));
 }
 
 /** A line's inner whitespace collapsed, its ends trimmed. */
@@ -209,10 +209,10 @@ const tidyLine = (line: string): string => line.replace(/[ \t\u00a0]+/g, " ").tr
  * breaks the line; nothing else about the whitespace survives. An expression keeps the
  * collapsed form `label` has, because it is not text until Companion evaluates it.
  */
-function displayTextOf(control: Record<string, unknown>): { text: string; vars: string[] } {
+function displayTextOf(parts: readonly TextPart[]): { text: string; vars: string[] } {
   const lines: string[] = [];
   const vars = new Set<string>();
-  for (const part of textPartsOf(control)) {
+  for (const part of parts) {
     if (part.expression) {
       const flat = collapse(part.text);
       if (flat) lines.push(flat);
@@ -268,8 +268,7 @@ const PT_TO_PERCENT = 100 / 60;
  */
 function textLayoutOf(control: Record<string, unknown>): { size: number | null; halign: TextAlign | null; valign: TextVAlign | null } {
   const style = rec(control.style);
-  for (const l of enabledLayers(style)) {
-    if (l.type !== "text") continue;
+  for (const l of enabledLayers(control, "text")) {
     const t = rec(l.text);
     if (typeof l.text !== "string" && !(typeof t.value === "string" && t.value.trim() !== "")) continue;
     const fs = rec(l.fontsize);
@@ -327,15 +326,8 @@ function actionsOf(control: Record<string, unknown>): Record<string, unknown>[] 
  * as pickable is looked up in the list when it is picked, and a key that is not there
  * cannot be pressed.
  */
-function isListed(control: Record<string, unknown>, label: string): boolean {
-  return label !== "" || connectionsOf(control).length > 0;
-}
-
-/** Connection ids referenced by any action of a control. */
-function connectionsOf(control: Record<string, unknown>): string[] {
-  return actionEntriesOf(control)
-    .map((a) => a.connectionId)
-    .filter((id) => id !== "");
+function isListed(label: string, actions: readonly ControlEntry[]): boolean {
+  return label !== "" || actions.some((a) => a.connectionId !== "");
 }
 
 /**
@@ -345,8 +337,8 @@ function connectionsOf(control: Record<string, unknown>): string[] {
  * action's connection, and a button whose first action is the projector and
  * whose second is a house-lights macro is a button about the projector.
  */
-function actionEntriesOf(control: Record<string, unknown>): ControlEntry[] {
-  return actionsOf(control).map((a) => ({
+function actionEntriesOf(actions: readonly Record<string, unknown>[]): ControlEntry[] {
+  return actions.map((a) => ({
     // 5.x names it connectionId; 3.x named it instance.
     connectionId: str(a.connectionId) || str(a.instance),
     definitionId: str(a.definitionId),
@@ -395,14 +387,10 @@ export function parseConnections(raw: unknown): Record<string, ExportConnection>
  * SORTED here and nowhere else, so a comparison is a string compare and cannot
  * depend on the order Companion happened to write the steps in.
  */
-export function actionIdsOf(control: unknown): string[] {
-  const ids = new Set<string>();
-  for (const a of actionsOf(rec(control))) {
-    const id = str(a.id);
-    if (id) ids.add(id);
-  }
-  return [...ids].sort();
-}
+export const actionIdsOf = (control: unknown): string[] => idsOf(actionsOf(rec(control)));
+
+const idsOf = (actions: readonly Record<string, unknown>[]): string[] =>
+  [...new Set(actions.map((a) => str(a.id)).filter((id) => id !== ""))].sort();
 
 /**
  * Every page in an export as [number, page], whatever shape the document keeps
@@ -452,13 +440,12 @@ function hexOf(value: unknown): string | null {
  * null, and the picker shows the default.
  */
 function layerColor(control: Record<string, unknown>, layerType: "box" | "text"): string | null {
-  const style = rec(control.style);
-  for (const l of enabledLayers(style)) {
-    if (l.type !== layerType) continue;
-    const c = rec(l.color);
-    if (c.isExpression === true) return null;
-    return hexOf(c.value);
+  const layer = enabledLayers(control, layerType)[0];
+  if (layer) {
+    const c = rec(layer.color);
+    return c.isExpression === true ? null : hexOf(c.value);
   }
+  const style = rec(control.style);
   return hexOf(layerType === "box" ? style.bgcolor : style.color);
 }
 
@@ -470,8 +457,7 @@ function layerColor(control: Record<string, unknown>, layerType: "box" | "text")
  * name this server cannot draw. Only the first is returned.
  */
 function iconOf(control: Record<string, unknown>): string | null {
-  for (const l of enabledLayers(rec(control.style))) {
-    if (l.type !== "image") continue;
+  for (const l of enabledLayers(control, "image")) {
     const v = rec(l.base64Image).value;
     if (typeof v === "string" && v.startsWith("data:image/")) return v;
   }
@@ -495,11 +481,13 @@ function parseLocation(v: unknown): { page: number; row: number; col: number } |
  * a real install is 150-odd controls that press nothing on the gear.
  */
 export function parseButtons(raw: unknown): CompanionButton[] {
-  const doc = rec(raw);
+  return buttonsIn(raw, walkOf(rec(raw)));
+}
+
+function buttonsIn(raw: unknown, walk: Walk): CompanionButton[] {
   const connections = parseConnections(raw);
   const out: CompanionButton[] = [];
-  const pages = pagesOf(doc);
-  const index = indexControls(pages);
+  const { pages, look, actions } = walk;
 
   for (const [pageNum, page] of pages) {
     const pageName = collapse(str(page.name)) || `Page ${pageNum}`;
@@ -510,21 +498,17 @@ export function parseButtons(raw: unknown): CompanionButton[] {
 
       // The label the key DISPLAYS, so a button drawn with another's style is listed and
       // found by that name. The press target stays this control's own location.
-      const { label, bg, fg } = lookOf(control, index);
-      const driven = connectionsOf(control);
-      if (!isListed(control, label)) continue;
-
-      const drives = [...new Set(driven)]
-        .map((id) => connections[id]?.moduleId ?? "")
-        .filter((m) => m !== "");
-
-      // The same two lists feed the inference and the learnable-connection
-      // walk, built ONCE: they are the button's whole evidence and reading
-      // the control twice for them would be two walks over every action set.
+      const { label, bg, fg } = look(control);
+      const controlActions = actions(control);
       const entries = {
         feedbacks: feedbackEntriesOf(control),
-        actions: actionEntriesOf(control),
+        actions: actionEntriesOf(controlActions),
       };
+      if (!isListed(label, entries.actions)) continue;
+
+      const drives = [...new Set(entries.actions.map((a) => a.connectionId).filter((id) => id !== ""))]
+        .map((id) => connections[id]?.moduleId ?? "")
+        .filter((m) => m !== "");
 
       out.push({
         page: pageNum,
@@ -534,7 +518,7 @@ export function parseButtons(raw: unknown): CompanionButton[] {
         col,
         label,
         drives,
-        actionIds: actionIdsOf(control),
+        actionIds: idsOf(controlActions),
         stateSource: inferStateSource(entries, connections),
         learnConnections: learnableConnections(entries, connections),
         bg,
@@ -558,7 +542,8 @@ function isPressable(control: Record<string, unknown>): boolean {
 
 /** A control's own look: what its own layers draw. */
 function ownLookOf(control: Record<string, unknown>) {
-  return { label: labelOf(control), ...displayTextOf(control), ...textLayoutOf(control), ...colorsOf(control), icon: iconOf(control) };
+  const parts = textPartsOf(control);
+  return { label: collapse(parts.map((p) => p.text).join(" ")), ...displayTextOf(parts), ...textLayoutOf(control), bg: layerColor(control, "box"), fg: layerColor(control, "text"), icon: iconOf(control) };
 }
 
 /** Every pressable-or-not control in an export by "page/row/col", so a location can be followed. */
@@ -603,20 +588,29 @@ function lookOf(control: Record<string, unknown>, index: ControlIndex) {
   return ownLookOf(control);
 }
 
-function indexControls(pages: ReturnType<typeof pagesOf>): ControlIndex {
+/** Is this key inside the grid a page is drawn with. */
+const inGrid = ([row, col]: [number, number, unknown]): boolean =>
+  Number.isInteger(row) && Number.isInteger(col) && row >= 0 && col >= 0 && row < MAX_ROWS && col < MAX_COLS;
+
+/**
+ * What both parsers read an export through, worked out once: its pages, the controls by
+ * location, and each control's look as Companion draws it and actions it runs.
+ */
+function walkOf(doc: Record<string, unknown>) {
+  const pages = pagesOf(doc);
   const index: ControlIndex = new Map();
   for (const [n, page] of pages) {
-    for (const [row, col, control] of controlsOf(page)) {
-      if (Number.isInteger(row) && Number.isInteger(col) && row >= 0 && col >= 0 && row < MAX_ROWS && col < MAX_COLS) index.set(`${n}/${row}/${col}`, control);
-    }
+    for (const [row, col, control] of controlsOf(page).filter(inGrid)) index.set(`${n}/${row}/${col}`, control);
   }
-  return index;
+  return {
+    pages,
+    index,
+    look: memoOf((control: Record<string, unknown>) => lookOf(control, index)),
+    actions: memoOf(actionsOf),
+  };
 }
 
-/** A button's own background and text colour: the part of its look a rule's button list needs too. */
-function colorsOf(control: Record<string, unknown>): { bg: string | null; fg: string | null } {
-  return { bg: layerColor(control, "box"), fg: layerColor(control, "text") };
-}
+type Walk = ReturnType<typeof walkOf>;
 
 /** What a key with nothing to draw looks like: a reference that points nowhere, a page control. */
 const noLook = (): Pick<CompanionPageKey, "label" | "text" | "size" | "halign" | "valign" | "vars" | "bg" | "fg" | "icon"> => ({
@@ -652,9 +646,16 @@ const MAX_ROWS = 64;
  * names nothing.
  */
 export function parsePages(raw: unknown): { summaries: CompanionPageSummary[]; views: CompanionPageView[] } {
-  const pages = pagesOf(rec(raw));
-  const inGrid = ([row, col]: [number, number, unknown]) => Number.isInteger(row) && Number.isInteger(col) && row >= 0 && col >= 0 && row < MAX_ROWS && col < MAX_COLS;
-  const controlAt = indexControls(pages);
+  return pagesIn(walkOf(rec(raw)));
+}
+
+/** Both parses of one export over a single walk, which is what a caller that wants both should ask for. */
+export function parseExport(raw: unknown): { buttons: CompanionButton[]; summaries: CompanionPageSummary[]; views: CompanionPageView[] } {
+  const walk = walkOf(rec(raw));
+  return { buttons: buttonsIn(raw, walk), ...pagesIn(walk) };
+}
+
+function pagesIn({ pages, index: controlAt, look, actions }: Walk): { summaries: CompanionPageSummary[]; views: CompanionPageView[] } {
 
   const summaries: CompanionPageSummary[] = [];
   const views: CompanionPageView[] = [];
@@ -672,24 +673,24 @@ export function parsePages(raw: unknown): { summaries: CompanionPageSummary[]; v
         const target = parseLocation(rec(control.options).location);
         const pointed = target ? controlAt.get(`${target.page}/${target.row}/${target.col}`) : undefined;
         const resolved = pointed && isPressable(pointed) ? pointed : null;
-        const look = resolved ? lookOf(resolved, controlAt) : noLook();
+        const shown = resolved ? look(resolved) : noLook();
         keys.push({
           row,
           col,
           kind: "reference",
-          ...look,
-          pickable: !!resolved && isListed(resolved, look.label),
+          ...shown,
+          pickable: !!resolved && isListed(shown.label, actionEntriesOf(actions(resolved))),
           ...(target ? { target } : {}),
         });
       } else if (isPressable(control)) {
-        const look = lookOf(control, controlAt);
-        if (look.label) labelled++;
+        const shown = look(control);
+        if (shown.label) labelled++;
         keys.push({
           row,
           col,
           kind: "button",
-          ...look,
-          pickable: isListed(control, look.label),
+          ...shown,
+          pickable: isListed(shown.label, actionEntriesOf(actions(control))),
         });
       } else {
         keys.push({ row, col, kind: "page-control", ...noLook(), pickable: false });
@@ -751,12 +752,8 @@ const SUFFIXES = [...new Set(SUFFIX_PAIRS.flat())];
  * while "Deck 2 START" and "Encoder STOP" share nothing and cannot pair.
  */
 function splitSuffix(label: string): { base: string; suffix: string } | null {
-  const m = /^(.*?)[\s]+(\S+)$/.exec(collapse(label));
-  if (!m) return null;
-  const suffix = m[2]!.toLowerCase();
-  const base = m[1]!.trim();
-  if (!base || !SUFFIXES.includes(suffix)) return null;
-  return { base, suffix };
+  const { base, word } = splitToggleLabel(label);
+  return SUFFIXES.includes(word) ? { base, suffix: word } : null;
 }
 
 /**
@@ -807,7 +804,7 @@ export function togglePairSlug(slug: string, label: string): string {
  * pages would silently cross them, and the operator would only find out by
  * saying the cue out loud during setup.
  */
-export function findPairs(buttons: CompanionButton[]): CompanionPair[] {
+export function findPairs(buttons: readonly CompanionButton[]): CompanionPair[] {
   const byPage = new Map<number, Map<string, Record<string, CompanionButton>>>();
 
   for (const b of buttons) {
@@ -1036,7 +1033,7 @@ export function importedCues(buttons: readonly CompanionButton[]): Map<string, I
   const key = (b: CompanionButton): string => `${b.page}:${b.row}:${b.col}`;
   const out = new Map<string, ImportedCue>();
 
-  const pairs = findPairs([...buttons]);
+  const pairs = findPairs(buttons);
   const singles = singleButtons(buttons, pairs);
   const slugs = cueSlugs(pairs, singles);
   for (const p of pairs) {

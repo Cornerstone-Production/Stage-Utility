@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
+import * as http from "node:http";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 
@@ -919,6 +920,20 @@ describe("plot drafts", () => {
   const notes: unknown[] = [];
   addBroadcastListener((channel, payload) => {
     if (channel === STAGEPLOT_DRAFTS_CHANNEL) notes.push(payload);
+  });
+  // stageplots:drafts goes out only while a client watches it, so an event stream
+  // is held open for these tests, as the editor holds one.
+  let watcher: http.ClientRequest;
+  before(async () => {
+    await new Promise<void>((resolve) => {
+      watcher = http.get({ host: "127.0.0.1", port: server.port, path: "/api/events" }, (res) => {
+        res.once("data", () => resolve());
+      });
+      watcher.on("error", () => {});
+    });
+  });
+  after(() => {
+    watcher.destroy();
   });
   beforeEach(async () => {
     await plotDraftsStore.update(() => []);

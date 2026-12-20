@@ -13,7 +13,7 @@ Orientation for working in the codebase.
 ├── vite.config.ts             # Multi-page build + dev proxy + React Compiler
 ├── vite.servicecue.config.ts  # The public ServiceCue page's own build, into publish/servicecue/public/
 ├── main/                      # Backend
-│   ├── services/              # stage-controller, remote-server, pco-http,
+│   ├── services/              # stage-controller, remote-server, event-stream, static-files, pco-http,
 │   │   │                      #   pco-services-api, pco-live, live-poller, one <id>-service.ts per integration,
 │   │   │                      #   integration-manager, the automation engine,
 │   │   │                      #   the recorders, the stores, encryption, broadcaster
@@ -66,7 +66,7 @@ Orientation for working in the codebase.
 | `npm --prefix publish/servicecue run typecheck` | The Worker package's own `tsc`, which covers the files that import `cloudflare:workers` |
 | `npm --prefix publish/servicecue test` | Runs the Worker in workerd with `wrangler dev` and drives it over HTTP and a real WebSocket; nothing is sent to Cloudflare |
 | `npm test` | The whole suite, on Node's test runner. Flags pass through: `npm test -- --test-shard=2/4` runs the second quarter, as CI does. Test file paths replace the suite: `npm test -- scripts/ci-scope.test.ts` runs that file alone. It fails, naming the test and the file, when a test reads documentation or a ServiceCue Worker file that `scripts/ci-scope.ts` would let a pull request skip it for. A test that runs longer than two minutes fails with its name instead of hanging the run; a `--test-timeout` of your own replaces that limit |
-| `npm run type-check` | `tsc --noEmit` |
+| `npm run type-check` | `tsc --noEmit`, then the same over `main/` alone (`main/tsconfig.json`), then `tsconfig.tooling.json` |
 | `npm run lint` | ESLint (flat config + react-hooks) |
 | `npm run format` | Format with `oxfmt` |
 

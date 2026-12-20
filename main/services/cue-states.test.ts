@@ -29,7 +29,7 @@ import {
   SETTLE_POLL_MS,
 } from "./cue-states.js";
 import type { VariableResult } from "./companion-api.js";
-import { CALL_TRIGGER_ID } from "./automation-triggers.js";
+import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { Rule } from "../types/automation.js";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
 
@@ -351,6 +351,25 @@ describe("the reads themselves", () => {
     } finally {
       // In a finally: a failed assertion with the gate still shut leaves the
       // read hanging and the whole file times out with no line number.
+      release();
+      await pending;
+    }
+  });
+
+  test("a dozen variables are all in flight at once: there is no batch limit", async () => {
+    // Home Assistant's poll waits on this read, so it must not be batched the
+    // way the learning probe's reads are.
+    const names = Array.from({ length: 12 }, (_, i) => `p${i}`);
+    rules = names.flatMap((n) => pair(n));
+    let release = () => {};
+    gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const pending = cueStates.read();
+    try {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      assert.equal(reads.length, 12);
+    } finally {
       release();
       await pending;
     }
