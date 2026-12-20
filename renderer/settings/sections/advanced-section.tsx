@@ -35,6 +35,7 @@ import { logReadFailure } from "../../lib/client-log";
 import { DataArchivePanel } from "./data-archive-panel";
 import { SERVER_ID_FLASH, ServerIdStatus } from "./server-id-field";
 import { HostNamesCard } from "./host-names-card";
+import { listLoadState, useLogLoadFailure } from "../../components/integration-row-list";
 import { HistoryMilestonesPanel } from "./history-milestones-panel";
 import { WhatsNewButton } from "./whats-new";
 import { GuardedButton } from "./guarded-button";
@@ -770,11 +771,13 @@ async function boundScreens(): Promise<number | null> {
 // archive, since "did my backups run" should have one answer, not two.
 function AutoBackupPanel() {
   const queryClient = useQueryClient();
-  const { data: sched } = useQuery({
+  const schedule = useQuery({
     queryKey: ["backup:schedule"],
     queryFn: () => invoke<BackupSchedule>("backup:getSchedule"),
     staleTime: 10_000,
   });
+  const sched = schedule.data;
+  useLogLoadFailure("backup", "the backup schedule", schedule.error);
   const [busy, setBusy] = useState(false);
   const [dest, setDest] = useState("");
   const stored = sched?.destination ?? "";
@@ -815,7 +818,24 @@ function AutoBackupPanel() {
     }
   }
 
-  if (!sched) return null;
+  if (!sched) {
+    // A schedule that could not be read is not one that is unset: say so where the
+    // control would be, rather than drawing no backup setting at all.
+    if (!schedule.error) return null;
+    return (
+      <FieldSet flat data-setting-id="auto-backups">
+        <div className="px-4">
+          {listLoadState({
+            loading: schedule.isFetching,
+            error: schedule.error,
+            hasRows: false,
+            onRetry: () => void schedule.refetch(),
+            noun: "the automatic backup schedule",
+          })}
+        </div>
+      </FieldSet>
+    );
+  }
 
   const text = settingText("auto-backups");
   return (

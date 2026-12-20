@@ -5,6 +5,8 @@
 // - The schedule's numeric fields save on every keystroke, and the schedule has no
 //   push to correct a reply painted out of order. Typing "30" sent 3 then 30, and
 //   a 3 that reached the server last left it holding 3.
+// - A schedule that could not be read hid the whole Automatic backups control,
+//   so the operator could not tell backups were unset.
 //
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND: node:assert inspects
 // `actual` to build its message, and inspecting a live jsdom element does not
@@ -14,7 +16,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
@@ -90,6 +92,26 @@ test("two quick schedule saves leave the server and the field on the second", as
     assert.equal(server.intervalDays, 30, `typed 30 and the server holds ${server.intervalDays}`);
     const shown = (screen.getByRole("textbox", { name: "Backup interval (days)" }) as HTMLInputElement).value;
     assert.equal(shown, "30", `the server holds ${server.intervalDays} and the field shows ${shown}`);
+  } finally {
+    f.restore();
+  }
+});
+
+test("a schedule that cannot be read says so, with a retry, instead of hiding Automatic backups", async () => {
+  const f = stubFetchWithLog((url, init) => {
+    if (url.includes("/api/backup/schedule")) return reply(500, { error: "schedule unreadable" });
+    return inert(url, init);
+  });
+  try {
+    mount();
+    await eventually(() =>
+      assert.match(
+        document.querySelector('[data-setting-id="auto-backups"]')?.textContent ?? "NOTHING DRAWN",
+        /Couldn’t load the automatic backup schedule/,
+      ),
+    );
+    assert.ok(screen.queryByRole("button", { name: "Retry" }), "no Retry beside the failed read");
+    assert.ok(f.logs.some((l) => l.tag === "backup"), "the failed read never reached /log");
   } finally {
     f.restore();
   }
