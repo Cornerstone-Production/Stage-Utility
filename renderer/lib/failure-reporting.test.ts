@@ -30,8 +30,6 @@ const LOGGING_CALLS = new Set(["logFailure", "logReadFailure", "logToServer", "r
 
 /** Sorted, one file per line. Why each is here is in the report that added this. */
 const NOT_YET_LOGGING = [
-  "app/mic-slots/saved-layouts.tsx", // mic-slots is held by another branch
-  "app/mic-slots/use-mic-slots.ts", // mic-slots is held by another branch
   "components/integrations-panel.tsx", // held by another branch; console.error only
 ];
 
