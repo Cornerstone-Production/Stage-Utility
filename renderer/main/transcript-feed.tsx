@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { cn } from "../lib/cn";
 import { lineColor } from "./channel-color";
+import { observeResize } from "../lib/use-element-size";
 
 interface TranscriptFeedProps {
   lines: TranscriptLineDTO[];
@@ -204,17 +205,11 @@ function useFollowNewest(
     const content = contentRef.current;
     if (!enabled || !el) return;
     setFollowing(el, followingRef, followingRef.current);
-    // Guarded: not every embedded or kiosk browser this app runs in has it, and
-    // the follow on each new line does not depend on it.
-    const ro =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(() => pinOrRelease(el, followingRef, lastTopRef));
-    ro?.observe(el);
-    if (content) ro?.observe(content);
+    const pin = () => pinOrRelease(el, followingRef, lastTopRef);
+    const stops = [el, content].flatMap((box) => (box ? [observeResize(box, pin)] : []));
     return () => {
       el.style.overflowAnchor = "";
-      ro?.disconnect();
+      for (const stop of stops) stop();
     };
   }, [scrollRef, contentRef, enabled, hasLines]);
 

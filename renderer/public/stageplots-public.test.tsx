@@ -133,6 +133,18 @@ describe("the published stage plots page", () => {
     assert.equal(document.querySelector("[data-testid=plot-background]")?.getAttribute("href"), `/stageplots/${SECRET}/image/0000000000000001`);
   });
 
+  test("draws no background for a hash the publisher would never write", async () => {
+    for (const hash of ["../x", "0000000000000001/../../other", "0000000000000001?x", "ABCDEF0000000001", "00000000000000011", ""]) {
+      STORED.set("plot/p-2", plot("p-2", "Special", hash));
+      await mount();
+      const href = document.querySelector("[data-testid=plot-background]")?.getAttribute("href") ?? null;
+      const drawn = document.querySelector("svg[role=img]") !== null;
+      cleanup();
+      assert.equal(href, null, `drew a background for ${JSON.stringify(hash)}`);
+      assert.ok(drawn, "the plot was not drawn without its background");
+    }
+  });
+
   test("a tap on a linked connection point lists the channels it was published with, not its inputs", async () => {
     const p = plot("p-2", "Special", null);
     p.items = [
@@ -222,6 +234,75 @@ describe("the published stage plots page", () => {
     await act(async () => release());
     for (let i = 0; i < 5; i++) await settle();
     assert.match(document.body.textContent ?? "", /New name/, "the older read, answering last, put its venue back");
+  });
+
+  test("an index of the wrong shape says the plots could not be loaded, and the page does not throw", async () => {
+    const { shown: _shown, ...noShown } = index();
+    for (const bad of [
+      noShown,
+      index({ plots: [null] as unknown as PublishedVenue["plots"] }),
+      index({ name: 5 as unknown as string }),
+      index({ plan: { date: 7 } as unknown as PublishedVenue["plan"] }),
+      index({ timeZone: 5 as unknown as string }),
+      ["not", "an", "index"],
+    ]) {
+      STORED.set("index", bad);
+      await mount();
+      assert.match(document.body.textContent ?? "", /The stage plots could not be loaded\./, JSON.stringify(bad));
+      cleanup();
+    }
+  });
+
+  test("a later index of the wrong shape keeps the venue it had", async () => {
+    await mount();
+    const { shown: _shown, ...noShown } = index({ name: "Broken" });
+    STORED.set("index", noShown);
+    await comeBack();
+    assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Room One");
+  });
+
+  test("a plot of the wrong shape is a plot that could not be read, not a blank page", async () => {
+    for (const items of [5, [null], [{ type: "box" }]]) {
+      STORED.set("plot/p-2", { ...plot("p-2", "Special", null), items });
+      await mount();
+      assert.equal(screen.getByRole("tab", { selected: true }).textContent, "Special");
+      assert.match(screen.getByRole("alert").textContent ?? "", /This plot could not be loaded\./, JSON.stringify(items));
+      cleanup();
+    }
+  });
+
+  test("a plot that still throws while it is drawn says the plots could not be loaded, and a good read brings them back", async () => {
+    // Item fields are the drawing's to read; one it cannot draw is caught around it.
+    const cable = { id: "c-1", type: "cable", x: 0, y: 0, w: 1, h: 1, rotation: 0, label: "", color: null, notes: "", inputs: [], points: 5, dashed: false };
+    STORED.set("plot/p-2", { ...plot("p-2", "Special", null), items: [cable] });
+    const errors = console.error;
+    console.error = () => {};
+    try {
+      await mount();
+      assert.match(document.body.textContent ?? "", /The stage plots could not be loaded\./);
+      STORED.set("plot/p-2", plot("p-2", "Special", null));
+      await comeBack();
+      assert.ok(document.querySelector('[data-id="i-p-2"]'), "a good read after a bad one did not draw the plot");
+    } finally {
+      console.error = errors;
+    }
+  });
+
+  test("a read when the tab comes back keeps the plot the visitor chose", async () => {
+    await mount();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /Standard/ }));
+    });
+    await settle();
+    assert.equal(screen.getByRole("tab", { selected: true }).textContent, "StandardDefault");
+    await comeBack();
+    assert.equal(screen.getByRole("tab", { selected: true }).textContent, "StandardDefault", "a refresh put the visitor back on the plan's plot");
+  });
+
+  test("a time zone this browser does not know shows the plan's own words for its date", async () => {
+    STORED.set("index", index({ timeZone: "Not/A_Zone" }));
+    await mount();
+    assert.equal(screen.getByTestId("plan-badge").textContent, "For this plan · November 15, 2026");
   });
 
   test("a link with nothing behind it says so, and asks for nothing more", async () => {

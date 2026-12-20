@@ -1,20 +1,6 @@
-// stream-start-store.ts — when we first saw each platform go live.
-//
-// Only needed because a platform may report that it IS streaming without saying
-// since when. Resi's encoder status is the case in hand: it carries a state, not
-// a start time. The elapsed clock has to come from somewhere, and the only
-// honest alternative to a real start time is the first moment this app observed
-// the stream.
-//
-// Persisted, because the failure it prevents is specific and happens at the
-// worst time: the server restarts mid-service — an update, a crash, a power
-// blip — and an in-memory start would reset to zero. The number on the wall
-// would then say the stream began seconds ago when it has been running for
-// forty minutes.
-//
-// RUNTIME, not config. It is an observation about a stream that happened, not
-// the operator's work, and restoring last month's backup must not tell today's
-// service it went live in July.
+// First observed start for platforms that report live status without a start time.
+// Persisted so a mid-service restart keeps the clock.
+// Runtime data so restores cannot attach a previous start to today's stream.
 
 import { DataStore } from "./data-store.js";
 import { scrubError } from "./scrub.js";
@@ -41,20 +27,8 @@ export const streamStartStore = {
   },
 
   /**
-   * Record NOW as the moment this stream started.
-   *
-   * ONLY CALL THIS HAVING WATCHED THE STREAM GO LIVE — the previous poll saw the
-   * platform connected and off air, and this one sees it live. Calling it on any
-   * first sighting is what produced a stream that claimed to have started the
-   * moment the integration was configured: set Resi up mid-service and the wall
-   * read 0:00 on a broadcast forty minutes old.
-   *
-   * "We do not know" is a real answer here and the widgets render it — LIVE with
-   * no number under it. A number is worse than no number when it is wrong,
-   * because nobody can tell.
-   *
-   * Reads through the cache rather than awaiting a load, because the caller is a
-   * poll tick and must not block on disk.
+   * Call only after seeing the stream go live. A first sighting may be mid-broadcast.
+   * Read from cache because the poll tick cannot wait on disk.
    */
   observe(platform: string): string {
     const existing = cache[platform];

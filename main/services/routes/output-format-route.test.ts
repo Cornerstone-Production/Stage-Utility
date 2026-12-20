@@ -13,6 +13,7 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import { outputRouteHarness } from "../fixtures/output-routes.js";
+import type { Output } from "../../types/views.js";
 
 const { viewRoutes, callRoute, stageController } = await outputRouteHarness("stage-output-format-");
 

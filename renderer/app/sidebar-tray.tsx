@@ -29,6 +29,7 @@ import { DRAGGABLE } from "./drag-parts";
 import type { BarSet } from "./set-bar-items";
 import type { RailDrag } from "./rail-drop";
 import { restorePage } from "./sidebar-edits";
+import { observeResize } from "../lib/use-element-size";
 
 export function CustomizeTray({
   isMobile,
@@ -52,10 +53,9 @@ export function CustomizeTray({
     const root = document.documentElement;
     const publish = () => root.style.setProperty("--su-tray-h", `${el.offsetHeight}px`);
     publish();
-    const ro = new ResizeObserver(publish);
-    ro.observe(el);
+    const stop = observeResize(el, publish);
     return () => {
-      ro.disconnect();
+      stop();
       root.style.removeProperty("--su-tray-h");
     };
   }, [trayRef]);

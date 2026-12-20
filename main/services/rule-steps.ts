@@ -8,14 +8,24 @@
 // which no trigger, condition or action has, so the rule never fires. Engine init
 // names it on /log at every boot (an empty id counts, since the repaired rule is
 // saved that way), and the rules page lists it under Needs setup. A step with no
-// params gets empty ones. The rule is never dropped.
+// params gets empty ones. A switch, cooldown or once-per-service of the wrong
+// type (`enabled: "false"` is truthy, so it ran) is named the same way and the
+// rule is turned off, with a cooldown of 0 and once-per-service false until it
+// is saved again. The rule is never dropped.
 
 import type { Rule } from "../types/automation.js";
 import { isRecord } from "../types/is-record.js";
 
 type Step = Rule["trigger"];
 
-/** The rule with every step readable, and the steps that were not a step at all. */
+const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
+
+/** A rule's cooldown as a save and a restore accept it: a number of seconds, 0 or more. */
+export function isCooldown(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0;
+}
+
+/** The rule with every step and flag readable, and the ones that could not be read. */
 export function withSteps(rule: Rule): { rule: Rule; malformed: string[] } {
   const raw = rule as unknown as Record<string, unknown>;
   const malformed: string[] = [];
@@ -29,5 +39,17 @@ export function withSteps(rule: Rule): { rule: Rule; malformed: string[] } {
   const trigger = step("trigger", raw.trigger);
   const action = step("action", raw.action);
   const conditions = Array.isArray(raw.conditions) ? raw.conditions.map((c, i) => step(`condition ${i + 1}`, c)) : [];
-  return { rule: { ...rule, trigger, action, conditions }, malformed };
+  const stepsMalformed = malformed.length;
+  const flag = <T>(name: string, v: unknown, ok: (v: unknown) => v is T, fallback: T): T => {
+    if (v === undefined) return fallback;
+    if (ok(v)) return v;
+    malformed.push(name);
+    return fallback;
+  };
+  const enabled = flag("switch", raw.enabled, isBoolean, false);
+  const cooldownSec = flag("cooldown", raw.cooldownSec, isCooldown, 0);
+  const oncePerService = flag("once per service", raw.oncePerService, isBoolean, false);
+  // A flag that could not be read turns the rule off: what it was meant to do is unknown.
+  const flagsRead = malformed.length === stepsMalformed;
+  return { rule: { ...rule, trigger, action, conditions, enabled: enabled && flagsRead, cooldownSec, oncePerService }, malformed };
 }

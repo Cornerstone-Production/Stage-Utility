@@ -71,7 +71,7 @@ type EditFavourites = (change: (current: ScoreFavourite[]) => ScoreFavourite[]) 
  * in a row is the intended flow, the list being multi-select. A browser opens
  * several connections per origin and orders nothing between them, so
  * `{favourites:[A,B]}` could reach the server after `{favourites:[A]}` was sent
- * but before it arrived; scoresStore.setFavourites replaces outright, so B was
+ * but before it arrived; setFavourites replaces outright, so B was
  * gone from disk with nothing on screen, in the log or in a toast to say so. The
  * operator found out the following Sunday, when the wall showed two of the three
  * teams they had ticked.

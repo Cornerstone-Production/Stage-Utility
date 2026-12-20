@@ -254,7 +254,7 @@ export class RemoteServer {
       if (!serverId) {
         serverId = randomUUID();
         await settingsStore.patch({ serverId });
-        console.log(`[remote-server] made this server's id ${serverId}; screens set up here will bind to it`);
+        console.log(`[remote-server] made this server's id ${scrub(serverId)}; screens set up here will bind to it`);
       }
       stageController.setServerId(serverId);
       // `overrides` is for a test: where the check goes and how fast, never the wiring.
@@ -296,7 +296,7 @@ export class RemoteServer {
           // retries produced three "listening" lines for a single bind.
           const onListening = () => {
             this.server!.removeListener("error", onError);
-            console.log(`[remote-server] listening on 0.0.0.0:${PORT} (LAN: ${this.getLanUrl()})`);
+            console.log(`[remote-server] listening on 0.0.0.0:${scrub(PORT)} (LAN: ${scrub(this.getLanUrl())})`);
             void this.startDiscovery();
             resolve();
           };
@@ -316,21 +316,21 @@ export class RemoteServer {
         if (!described) {
           described = true;
           description = await describePortHolder(PORT);
-          console.warn(`[remote-server] port ${PORT} in use — ${description}`);
+          console.warn(`[remote-server] port ${scrub(PORT)} in use — ${scrub(description)}`);
         }
 
         const waited = Date.now() - started;
         if (waited >= GIVE_UP_AFTER_MS) {
           console.error(
-            `[remote-server] port ${PORT} is still held after ${Math.round(waited / 1000)}s. ` +
-              `Holder: ${description ?? rawPortHolder(PORT)}. ` +
-              `Stop that process (kill its pid, or: sudo fuser -k ${PORT}/tcp) and start the service again.`,
+            `[remote-server] port ${scrub(PORT)} is still held after ${scrub(Math.round(waited / 1000))}s. ` +
+              `Holder: ${scrub(description ?? rawPortHolder(PORT))}. ` +
+              `Stop that process (kill its pid, or: sudo fuser -k ${scrub(PORT)}/tcp) and start the service again.`,
           );
           throw err;
         }
         console.warn(
-          `[remote-server] port ${PORT} in use, retrying in ${RETRY_MS / 1000}s ` +
-            `(${Math.round(waited / 1000)}s so far). Holder: ${rawPortHolder(PORT)}`,
+          `[remote-server] port ${scrub(PORT)} in use, retrying in ${scrub(RETRY_MS / 1000)}s ` +
+            `(${scrub(Math.round(waited / 1000))}s so far). Holder: ${scrub(rawPortHolder(PORT))}`,
         );
         await new Promise<void>((r) => armTimeout(r, RETRY_MS));
       }
@@ -384,7 +384,7 @@ export class RemoteServer {
           : err.code === "EADDRINUSE"
             ? `port ${FRIENDLY_PORT} still in use (likely a restart releasing it)`
             : err.message;
-        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${scrubCause(why)}. Serving :${PORT} and retrying in the background.`);
+        console.warn(`[remote-server] port ${scrub(FRIENDLY_PORT)} not bound yet — ${scrubCause(why)}. Serving :${scrub(PORT)} and retrying in the background.`);
       }
       // Fast retries first (covers the restart-release race), then back off — but
       // never give up, so 80 is reclaimed the moment it frees up.
@@ -396,7 +396,7 @@ export class RemoteServer {
     friendly.listen(FRIENDLY_PORT, "0.0.0.0", () => {
       this.friendlyServer = friendly;
       this.friendlyRetryTimer = cleared(this.friendlyRetryTimer);
-      console.log(`[remote-server] also listening on 0.0.0.0:${FRIENDLY_PORT} (port-free URL)${attempt > 0 ? ` — bound after ${plural(attempt, "retry", "retries")}` : ""}`);
+      console.log(`[remote-server] also listening on 0.0.0.0:${scrub(FRIENDLY_PORT)} (port-free URL)${scrub(attempt > 0 ? ` — bound after ${plural(attempt, "retry", "retries")}` : "")}`);
     });
   }
 
@@ -437,10 +437,19 @@ export class RemoteServer {
    * calls handleRequest, after every one of them.
    */
   readonly handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
-    const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+    // `//`, `//x:99999/` and `http://[/` are request targets HTTP carries and
+    // URL refuses. Thrown here, outside the try below, each was an unhandled
+    // rejection and a request that never got an answer.
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+    } catch {
+      error(res, "bad request path", 400);
+      return;
+    }
     const pathname = url.pathname;
 
-    if (DEBUG_HTTP) console.log(`[remote-server] ${req.method} ${pathname}`);
+    if (DEBUG_HTTP) console.log(`[remote-server] ${scrub(req.method)} ${scrub(pathname)}`);
 
     // A request by a name this server does not answer to is the shape of DNS
     // rebinding: a page whose own hostname was made to resolve here. Checked

@@ -5,6 +5,7 @@
 import { beforeEach } from "node:test";
 
 import { tempDataDir } from "./temp-data-dir.js";
+import type { Output, View } from "../../types/views.js";
 
 type Mutable = { state: { views: View[]; outputs: Output[]; [k: string]: unknown }; broadcast: () => void };
 

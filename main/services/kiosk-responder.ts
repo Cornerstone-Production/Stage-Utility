@@ -1,12 +1,5 @@
-// The UDP half of enrolment: listen for probes, decide, answer.
-//
-// node:dgram, no dependency — the same broadcast/respond shape the OSC manager
-// and the Sennheiser provider already use.
-//
-// Everything this module DECIDES lives in kiosk-discovery.ts as pure functions,
-// and the duplicate-id check's schedule in kiosk-duplicate-check.ts; what is left
-// here is the socket, which is the part that cannot be unit tested and therefore
-// should hold no policy.
+// The UDP half of enrolment: listen for probes, decide, answer. node:dgram only.
+// Policy lives in kiosk-discovery.ts and kiosk-duplicate-check.ts; this is the socket.
 
 import { randomBytes } from "node:crypto";
 import * as dgram from "node:dgram";
@@ -81,15 +74,8 @@ export function startKioskResponder(opts: ResponderOptions): void {
     });
   }
 
-  /** One duplicate-id check, out on every target. Null when it went out anywhere:
-   *  one interface refusing is not the check failing.
-   *
-   *  A server older than the check takes it for a screen bound to its id, and lists
-   *  "Stage Utility server" under Not set up yet while it is answered. That is not
-   *  shaped away on purpose: such a server answers a probe bound to its own id from
-   *  the same branch of decideProbe that lists it (rule 3), so a check it would not
-   *  list is one it would not answer, and an older server sharing this id would go
-   *  unfound. docs/kiosk-devices.md says so. */
+  /** One duplicate-id check, out on every target. Null when it went out anywhere.
+   *  An older server lists the check under Not set up yet (it answers what it lists, rule 3); see docs/kiosk-devices.md. */
   async function sendCheck(): Promise<string | null> {
     if (broadcastRefused) return `broadcast refused (${broadcastRefused})`;
     const targets = opts.probeTo
@@ -120,12 +106,8 @@ export function startKioskResponder(opts: ResponderOptions): void {
   async function handle(buf: Buffer, rinfo: dgram.RemoteInfo): Promise<void> {
     const probe = decodeProbe(buf);
     if (!probe) {
-      // An answer to this server's duplicate-id check: a reply only ever comes
-      // here because we probed, and we never answer our own check, so one that
-      // carries our id is another server that has it. One carrying our own URL
-      // is our own answer to someone else's check, handed back to us: with two
-      // servers on one machine sharing the port, the kernel gives a unicast to
-      // whichever socket it likes.
+      // A reply carrying our id is another server that has it. One carrying our own
+      // URL is our own answer coming back: a reuseAddr socket shares a unicast.
       const reply = decodeReply(buf);
       if (reply && reply.serverId === opts.serverId() && reply.url !== opts.url()) {
         heardDuplicate(rinfo.address, "it answered this server's check", { url: reply.url, name: reply.name });
@@ -133,25 +115,20 @@ export function startKioskResponder(opts: ResponderOptions): void {
       // Anything else is not ours, malformed, or oversized. A broadcast port hears everything.
       return;
     }
-    // Another server's duplicate-id check, before the same-machine rule: a second
-    // server on this machine shares its MACs, and its check is still evidence.
+    // Another server's duplicate-id check comes before the same-machine rule: its MACs may be ours, and it is still evidence.
     if (probe.check) {
       if (!isDuplicateCheck(probe, opts.serverId(), ownCheckId)) return;
       heardDuplicate(rinfo.address, "it checked for this id");
       replyTo(rinfo, false);
       return;
     }
-    // Our own announcement bouncing back, or this machine running an agent
-    // against itself — either way it is not a screen on the wall. A helper's
-    // outputs are the exception: see isFromThisMachine.
+    // This machine talking to itself is not a screen on the wall (helper outputs excepted).
     if (isFromThisMachine(probe, mine)) return;
 
-    // load() is cached after the first read, so this is not a file read per
-    // datagram — except while the file cannot be read, when each probe retries.
+    // load() is cached after the first read.
     const devices = await kioskDevicesStore.load();
-    // Not knowing which devices are bound is not the same as none being bound:
-    // answered from the defaults, every device bound here would be told this
-    // server does not know it, and forget it. Silence keeps it probing.
+    // Unreadable bindings mean silence, not the defaults: answering from defaults
+    // would tell every bound device this server does not know it, and it would forget us.
     if (kioskDevicesStore.unreadable()) {
       if (!bindingsUnreadable) console.error("[kiosk-responder] device bindings unreadable; not answering probes until they read");
       bindingsUnreadable = true;
@@ -164,9 +141,6 @@ export function startKioskResponder(opts: ResponderOptions): void {
     if (!bound && probe.boundTo === serverId) noteReleased(probe.id);
 
     // Listed means somebody could set it up, or it cannot reach its own server.
-    // Which is which is decideProbe's call; this only records it. A new device is
-    // listed whether or not a page is scanning; answering it is a separate
-    // decision (see rule 4 there).
     if (decision.list === "unclaimed" || decision.list === "elsewhere") {
       recordSeen({
         id: probe.id,
@@ -181,20 +155,14 @@ export function startKioskResponder(opts: ResponderOptions): void {
       });
     }
     if (decision.list === "none") {
-      // Heard, and not ours to show. If it WAS listed (it was unclaimed a moment
-      // ago and has since been set up on another server) it leaves the list now,
-      // not when its last sighting ages out 90 s later.
+      // Heard, not ours to show: drop it from the list now, not 90 s from now.
       forgetSeen(probe.id);
     }
     if (decision.list === "mine") {
-      // Keep the stored hardware facts current.
-      // update(), not load()+save(): the atomic read-modify-write, so a probe
-      // landing while an operator is claiming cannot lose one of the two.
-      // touch() returns the SAME array when nothing changed, so a probe every
-      // two seconds does not become a file write every two seconds.
-      // Skipped while saves to the bindings are refused (DataStore.refusingSaves):
-      // [data-store] has said so once, and each probe would warn again. And while a
-      // config restore lands (bindingWritesHeld): the next probe says it all again.
+      // Keep the stored hardware facts current. update() is the atomic
+      // read-modify-write; touch() returns the SAME array when nothing changed, so
+      // a probe every two seconds is not a file write. Skipped while saves are
+      // refused or a config restore is landing (bindingWritesHeld).
       if (!kioskDevicesStore.refusingSaves() && !bindingWritesHeld()) {
         try {
           await updateDevices((current) =>
@@ -204,9 +172,7 @@ export function startKioskResponder(opts: ResponderOptions): void {
             }),
           );
         } catch (err) {
-          // Reported, not swallowed, and not fatal: the probe is still answered
-          // below and the next one tries again. Losing a hostname is not worth
-          // failing enrolment over.
+          // Not fatal: the probe is still answered and the next one retries.
           console.warn("[kiosk-responder] could not record device details:", scrubError(err));
         }
       }

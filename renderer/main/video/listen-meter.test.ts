@@ -6,6 +6,7 @@ import { strict as assert } from "node:assert";
 import { mock, test } from "node:test";
 
 import { METER_BARS, attachMeter } from "./listen-meter.js";
+import { __resetListenForTests } from "./listen.js";
 
 function graph(fill: (bins: Uint8Array) => void) {
   const log: string[] = [];
@@ -63,9 +64,24 @@ test("silence reads as zero, so a quiet feed is told apart from a broken one", (
   }
 });
 
-test("a stream with no audio track, or a context that refuses, gives no meter and no error", () => {
-  const { ctx } = graph(() => {});
-  assert.equal(attachMeter(ctx, withTracks(0), () => {}), null);
-  const refusing = { createMediaStreamSource: () => { throw new Error("InvalidStateError"); }, createAnalyser: () => ({}) } as unknown as AudioContext;
-  assert.equal(attachMeter(refusing, withTracks(1), () => {}), null);
+test("a stream with no audio track, or a context that refuses, gives no meter and no error; only the refusal is logged, once", () => {
+  __resetListenForTests();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
+  const warned = mock.method(console, "warn", () => {});
+  try {
+    const { ctx } = graph(() => {});
+    assert.equal(attachMeter(ctx, withTracks(0), () => {}), null);
+    assert.equal(warned.mock.callCount(), 0, "a stream with no sound is not a failure");
+    const refusing = { createMediaStreamSource: () => { throw new Error("InvalidStateError"); }, createAnalyser: () => ({}) } as unknown as AudioContext;
+    assert.equal(attachMeter(refusing, withTracks(1), () => {}), null);
+    assert.equal(attachMeter(refusing, withTracks(1), () => {}), null);
+    assert.deepEqual(
+      warned.mock.calls.map((c) => c.arguments[0]),
+      ["[video] the Listen meter could not read the sound (InvalidStateError); the sound plays without it"],
+    );
+  } finally {
+    warned.mock.restore();
+    globalThis.fetch = realFetch;
+  }
 });

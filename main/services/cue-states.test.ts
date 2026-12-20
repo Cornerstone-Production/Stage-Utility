@@ -356,6 +356,25 @@ describe("the reads themselves", () => {
     }
   });
 
+  test("a dozen variables are all in flight at once: there is no batch limit", async () => {
+    // Home Assistant's poll waits on this read, so it must not be batched the
+    // way the learning probe's reads are.
+    const names = Array.from({ length: 12 }, (_, i) => `p${i}`);
+    rules = names.flatMap((n) => pair(n));
+    let release = () => {};
+    gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const pending = cueStates.read();
+    try {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      assert.equal(reads.length, 12);
+    } finally {
+      release();
+      await pending;
+    }
+  });
+
   test("two pairs bound to ONE variable read it once", async () => {
     rules = [
       cue("main_on", { stateVariable: "shared_state" }),

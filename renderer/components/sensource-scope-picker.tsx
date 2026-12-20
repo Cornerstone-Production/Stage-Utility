@@ -1,5 +1,5 @@
 import { errorMessage } from "@main/services/errors";
-import { isSecretStored } from "@main/services/mask";
+import { isMask } from "@main/services/mask";
 import { applyReplyUnlessPushed, invoke } from "../lib/api";
 import { useState, useEffect, useCallback } from "react";
 import {
@@ -52,7 +52,7 @@ function SafeSpaceIdMissingNotice({
 }) {
   const [turningOff, setTurningOff] = useState(false);
   const on = state.config.safeSpaceEnabled === true;
-  const stored = isSecretStored(state.config.safeSpaceId);
+  const stored = isMask(state.config.safeSpaceId);
   if (!on || stored) return null;
 
   async function turnOff() {

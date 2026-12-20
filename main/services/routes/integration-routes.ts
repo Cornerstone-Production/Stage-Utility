@@ -1,9 +1,6 @@
 // integration-routes.ts — Integrations, wireless, OSC
 //
 // Integration config/enable/test, wireless connections, and OSC targets.
-//
-// Extracted verbatim from remote-server.ts's route chain; a bare `return` still
-// means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { replyMessage } from "../reply-error.js";
 import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject } from "./context.js";
@@ -19,6 +16,7 @@ import { SHA256_FINGERPRINT } from "../../providers/wireless/tls-certificate.js"
 import { inRange } from "../clamp.js";
 import { METER_RATE_MS, integrationConfigProblem } from "../settings-rules.js";
 import { OSC_CONFIG_RULES, parseTargetPatch, wrappedPatch } from "../target-list.js";
+import type { OscArg } from "../../types/osc.js";
 
 
 export async function integrationRoutes(c: RouteCtx): Promise<void> {
@@ -256,10 +254,6 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // ── YouTube device-flow connect ──────────────────────────────────────
-    // Same-origin browser writes, like every other integration write above —
-    // the global cross-origin gate in remote-server.ts already refuses a
-    // mutating request whose Origin names somebody else.
 
     if (method === "POST" && pathname === "/api/integrations/youtube/connect") {
       const ctx = await integrationManager.getYouTubeConnectContext();

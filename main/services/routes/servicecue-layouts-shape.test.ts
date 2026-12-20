@@ -156,3 +156,23 @@ describe("POST /api/servicecue/layouts", () => {
     assert.deepEqual(ids(r.json), ["full"]);
   });
 });
+
+describe("two layouts with one id", () => {
+  it("are refused with a 400 naming the id, and nothing is stored", async () => {
+    const before = stored();
+    const r = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", {
+      method: "POST",
+      body: { layouts: [{ id: "twin", name: "A", order: 0 }, { id: "twin", name: "B", order: 1 }] },
+    });
+    assert.equal(r.status, 400, r.body);
+    assert.match(String((r.json as { error?: string }).error), /"twin"/);
+    assert.deepEqual(stored(), before);
+  });
+
+  it("already stored, save back as they are: the save refuses only a repeat it adds", async () => {
+    const { prepareLayoutsSave } = await import("../servicecue-slug.js");
+    const twins = [{ id: "twin", name: "A", order: 0 }, { id: "twin", name: "B", order: 1 }];
+    assert.equal(prepareLayoutsSave(twins, twins).length, 2);
+    assert.throws(() => prepareLayoutsSave([...twins, { id: "twin", name: "C", order: 2 }], twins), /"twin"/);
+  });
+});

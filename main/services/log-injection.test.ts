@@ -192,6 +192,9 @@ const REQUEST_FACING = [
   // PRODCOM_DEBUG frame and the error text ProdCom sends back, all off its socket
   // or REST replies.
   "prodcom-service.ts",
+  // The request handler itself: its lines name a request's method and path, the
+  // path a handler threw on and the error it threw.
+  "remote-server.ts",
   // Its one line carries the error text a route's reply was shortened from, which
   // can be anything a request caused: scrubbed at the logger.
   "reply-error.ts",
@@ -309,6 +312,9 @@ const REQUEST_FACING = [
   // Run by POST /api/stageplots/venues/:id/publish and the rest: its lines name a venue's
   // name, the page's host and whatever the page or the network said back. Never the secret.
   "stageplots-publish.ts",
+  // Its one line names a build file it could not read, a path under the build
+  // directory taken from a GET's URL.
+  "static-files.ts",
   "timers.ts",
   // Its change line names a metric typed into POST /api/history/trends-prefs;
   // scrubbed, and the value must also match a fixed shape.
@@ -442,7 +448,6 @@ const NOT_SCANNED = new Map<string, string>([
   ["reconcile-records.ts", UNAUDITED],
   // Its one line is a fixed sentence naming a test hook; no value reaches it.
   ["release-signing-key.ts", "one fixed sentence, with nothing interpolated"],
-  ["remote-server.ts", DEVICE],
   ["resi-service.ts", DEVICE],
   ["rosstalk-manager.ts", DEVICE],
   ["scores-service.ts", DEVICE],
@@ -601,9 +606,9 @@ function requestFacingFiles(): string[] {
     // A cue token's LABEL is typed into an HTTP body ("Home Assistant") and is
     // logged when the token is minted.
     path.join(HERE, "cue-tokens.ts"),
-    // Its two lines name a poll client's `cid`, which is whatever string a
-    // caller put on the /api/events/poll query string — an attacker's value,
-    // verbatim, reaching /log.
+    // Holds a poll client's `cid`, whatever string a caller put on the
+    // /api/events/poll query string. It logs nothing now (event-stream.ts says
+    // the count), and is scanned so the next line added is under the scan.
     path.join(HERE, "event-poll.ts"),
     // Opens the streams GET /api/events asks for and takes the display heartbeat
     // POST /api/displays/presence carries. Its lines are counts and a screen-size
@@ -698,6 +703,8 @@ function requestFacingFiles(): string[] {
     // title-fallback warning names a Planning Center plan item TITLE, read back
     // out of the raw archive, and POST /api/history/rebuild is what runs it.
     path.join(HERE, "archive/rebuild.ts"),
+    // The request handler: its lines name a request's method and path; see REQUEST_FACING.
+    path.join(HERE, "remote-server.ts"),
     // Its one line carries the error text a route's reply was shortened from, which
     // can be anything a request caused: scrubbed at the logger.
     path.join(HERE, "reply-error.ts"),
@@ -743,6 +750,8 @@ function requestFacingFiles(): string[] {
     path.join(HERE, "stageplots-files.ts"),
     // Its lines name a venue typed into the editor and what the page said back; see REQUEST_FACING.
     path.join(HERE, "stageplots-publish.ts"),
+    // Names an unreadable build file from a GET's URL; see REQUEST_FACING.
+    path.join(HERE, "static-files.ts"),
     // A cadence it clamps can come from a setting an HTTP body saved.
     path.join(HERE, "timers.ts"),
     // Its change line names a metric typed into POST /api/history/trends-prefs.

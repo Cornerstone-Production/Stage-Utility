@@ -19,7 +19,13 @@ import {
   type FixedDocKey,
   type PublicState,
 } from "../../../main/types/servicecue-publish.js";
-import { isRecord } from "../../../main/types/is-record.js";
+
+/**
+ * A plain object, not an array or null. main/types/is-record.ts holds the app's copy;
+ * the Worker keeps its own so that nothing from main/ but the contract reaches the
+ * public bundle (scripts/servicecue-worker-imports.test.ts pins that).
+ */
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string; status: 400 | 413 };
 

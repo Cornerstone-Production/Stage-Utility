@@ -20,7 +20,7 @@ import { oscStore } from "./osc-store.js";
 import { rosstalkTargets } from "./rosstalk-store.js";
 import { settingsStore } from "./settings-store.js";
 import { readLayoutImage } from "./layout-image-store.js";
-import { appVersion } from "./config-snapshot.js";
+import { pkgVersion } from "./app-version.js";
 import type { ViewBundle } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
 import type { ViewRefs } from "../types/view-bundle.js";
@@ -146,7 +146,7 @@ export async function bundleEnvelope(): Promise<Pick<ViewBundle, "kind" | "versi
   return {
     kind: "stage-utility-view",
     version: 1,
-    appVersion: appVersion(),
+    appVersion: pkgVersion(),
     createdAt: new Date().toISOString(),
     source: { server: settings.appName || "Stage Utility" },
   };

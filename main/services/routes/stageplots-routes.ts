@@ -1,90 +1,8 @@
 // stageplots-routes.ts — venues, stage-plot backgrounds and plots.
-//
-// Every route must finish responding before it returns (see RouteCtx).
-//
-//   GET    /api/stageplots                          the whole document, backgrounds with URLs; never a
-//                                                   secret (the crew's /stageplots reads it too)
-//   GET    /api/stageplots/venues/:id/link          { url }: the venue's public link, null while it is
-//                                                   not published; the only answer with a secret
-//   GET    /api/stageplots/patch                    the patch file, for linked connection points;
-//                                                   503 when it cannot be read, never the seed sheets
-//   POST   /api/stageplots/venues                   { name, kind, notes? } → 201 venue, its address
-//                                                   made from its name (-2, -3… when taken)
-//   PATCH  /api/stageplots/venues/:id               { name?, kind?, notes?, plotIds?, slug?, oldSlugs? };
-//                                                   plotIds names each of its plots once, in tab
-//                                                   order; a new slug keeps the old one as an
-//                                                   alias, and oldSlugs may only drop aliases
-//   DELETE /api/stageplots/venues/:id               the venue, its plots and its overrides; a published
-//                                                   one is unpublished first → { ok, notice? };
-//                                                   503 while a config restore is landing
-//   POST   /api/stageplots/venues/:id/default       { plotId }
-//   POST   /api/stageplots/backgrounds?name=        raw PNG or JPEG (12 MB) → 201 background
-//   POST   /api/stageplots/backgrounds/pdf?name=    raw PDF (25 MB) → 201 { originalHash, bytes };
-//                                                   409 while 5 PDFs wait for their page
-//   POST   /api/stageplots/backgrounds?name=&original=&page=&pages=
-//                                                   raw PNG of that PDF's page → 201 background
-//   PATCH  /api/stageplots/backgrounds/:id          { name?, cleanup? }; clean-up re-converts
-//   DELETE /api/stageplots/backgrounds/:id          409 { error, plots } while a plot uses it
-//   POST   /api/stageplots/plots                    { venueId, name, backgroundId? } → 201 plot
-//   POST   /api/stageplots/plots/:id/duplicate      → 201 the copy, "<name> copy"
-//   PATCH  /api/stageplots/plots/:id                { name?, backgroundId?, bgFade? }
-//   DELETE /api/stageplots/plots/:id                → { ok, clearedPlans, defaultPlotId }: the
-//                                                   plans whose override named it, which go
-//                                                   with it, and the venue's default after
-//                                                   (the first plot left when it was the default)
-//   PUT    /api/stageplots/plots/:id/items          { version, items } → { plot }, version + 1;
-//                                                   409 { error, version } when the plot
-//                                                   changed since that version
-//   GET    /api/stageplots/drafts                   { drafts: [{ plotId, baseVersion, items, savedAt }] }:
-//                                                   the editor's kept drafts, one per plot; a draft
-//                                                   whose plot is gone is left out, and said, and
-//                                                   never deleted here (a damaged stageplots.json
-//                                                   reads as no plots at all)
-//   PUT    /api/stageplots/plots/:id/draft          { baseVersion, items } → { plotId, baseVersion, savedAt };
-//                                                   items held to a save's rules; 404 unknown plot
-//   DELETE /api/stageplots/plots/:id/draft          → { ok }; nothing there is not an error
-//                                                   A draft never touches stageplots.json, never
-//                                                   broadcasts stageplots:updated and is never
-//                                                   published: it broadcasts { drafts: [{ plotId,
-//                                                   savedAt }] } on stageplots:drafts. A saved item
-//                                                   list deletes its plot's draft, and deleting a plot
-//                                                   or venue deletes the drafts of the plots it
-//                                                   removed. A drafts write that fails after one of
-//                                                   those, or a rename's carry, never turns it into a
-//                                                   failure: the answer carries `draftNotice`.
-//   PUT    /api/stageplots/overrides               { planId, venueId, plotId | null, planDate? }
-//                                                   → the document; null removes the
-//                                                   plan's override for that venue
-//   POST   /api/stageplots/venues/:id/publish       → the venue, published behind a new secret link
-//   POST   /api/stageplots/venues/:id/regenerate    → the venue under a new link; the old one is queued
-//                                                   for removal and removed when the page takes it
-//   POST   /api/stageplots/venues/:id/unpublish     → the venue, its link deleted from the page; with no
-//                                                   page to ask, queued, and the answer adds notice
-//   POST   /api/stageplots/venues/:id/publish-now   → the venue, everything sent again
-//   POST   /api/stageplots/venues/:id/listed        { listed } → the venue, shown on (or taken off) its
-//                                                   page's landing page, once the page has the list;
-//                                                   409 when it is not published, notice beside it
-//                                                   when the page could not take the list
-//   POST   /api/stageplots/pending/remove           → { removed, left, waiting }: Remove now
-//                                                   Each venue action: 404 for an unknown venue, 409
-//                                                   when it is (not) published, no page is set up
-//                                                   (publish, regenerate, publish-now) or the queue is
-//                                                   full, 502 { error } when the page refused or did
-//                                                   not answer, 400 for a plot too large to publish.
-//                                                   Each of the five: 503 while a config restore is
-//                                                   landing (said on [stageplots] here); Remove now
-//                                                   also when the queue cannot be read, and an action
-//                                                   whose new link could not be saved, and was taken
-//                                                   back (stageplots-publish.ts)
-//
-// Every change saves at once and broadcasts the whole document on
-// stageplots:updated, so a second browser follows without a reload. A change
-// that changes nothing (an empty PATCH, an unchanged item list) writes and
-// broadcasts nothing. Every refused upload and item save is said on
-// [stageplots], with why. A body
-// that breaks a rule is a 400 that says which; an id that names nothing is a
-// 404. The store holds every write to checkStagePlotsDoc, so no route can
-// leave a plot pointing at a venue or background that is gone.
+// Route reference in docs/reference/api.md#stageplots.
+// Refused uploads and item saves log why on [stageplots].
+// A rule violation is 400 and an unknown id is 404.
+// checkStagePlotsDoc checks every write for missing venues or backgrounds.
 
 import { randomBytes } from "node:crypto";
 import { formatBytes } from "../bytes-format.js";
@@ -147,7 +65,6 @@ import { BodyTooLargeError, type RouteCtx, error, json, queryNumber, readObjectB
 const PREFIX = "/api/stageplots";
 
 /** A refusal raised inside a store update, so the update writes nothing. */
-/** Exported for stageplots-refused-reply.test.ts. */
 export class Refused extends Error {
   constructor(
     readonly status: number,
@@ -161,8 +78,6 @@ export class Refused extends Error {
 function newId(prefix: "v" | "p" | "b"): string {
   return `${prefix}-${randomBytes(6).toString("hex")}`;
 }
-
-
 
 /** Exported for stageplots-refused-reply.test.ts. */
 export function answer(res: http.ServerResponse, err: Refused): void {
