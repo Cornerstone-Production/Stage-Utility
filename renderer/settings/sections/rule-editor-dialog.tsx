@@ -2011,16 +2011,26 @@ export function RuleEditorDialog({
     );
     if (!ok) return;
     setBusy(true);
+    // Which half is being deleted, so a failure says which. The server answers a
+    // delete of an id it no longer has with the list, so a retry over a half
+    // already gone is safe.
+    let removing = { id: onDraft.id, half: isPair ? "Turn on" : "" };
     try {
       await invoke("automation:removeRule", { id: onDraft.id });
-      if (offDraft) await invoke("automation:removeRule", { id: offDraft.id });
-      onChanged();
+      if (offDraft) {
+        removing = { id: offDraft.id, half: "Turn off" };
+        await invoke("automation:removeRule", { id: offDraft.id });
+      }
       onClose();
     } catch (e) {
-      toast.error(errorMessage(e));
-      logFailure("automation", "remove a rule", e, onDraft.id);
+      const survivor = isPair && removing.id === offDraft?.id ? ` ${target.pair.onName} was deleted; ${target.pair.offName} is still there.` : "";
+      toast.error(`${removing.half ? `${removing.half}: ` : ""}${errorMessage(e)}${survivor}`);
+      logFailure("automation", "remove a rule", e, removing.id);
     } finally {
       setBusy(false);
+      // Whatever happened: a pair whose ON half is gone and whose OFF half failed
+      // has changed, and the list has to show the half that is left.
+      onChanged();
     }
   }
 

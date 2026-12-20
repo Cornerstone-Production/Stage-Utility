@@ -128,6 +128,8 @@ let REFUSE: { id: string; error: string } | null = null;
 /** Answer POST .../run the way the server does for a confirm rule: 428 until the
  *  body says `confirmed: true`. */
 let RUN_NEEDS_CONFIRM = false;
+/** A rule id the server fails to delete, once: the next DELETE of it succeeds. */
+let FAIL_DELETE: string | null = null;
 
 (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
   const url = String(input);
@@ -172,11 +174,25 @@ let RUN_NEEDS_CONFIRM = false;
       const done = { outcome: "fired", detail: "ran" };
       return { ok: true, status: 200, json: async () => done, text: async () => JSON.stringify(done) };
     }
+    if (method === "DELETE" && FAIL_DELETE === id) {
+      FAIL_DELETE = null;
+      const failure = { error: "could not save the rules file" };
+      return {
+        ok: false,
+        status: 500,
+        statusText: "Internal Server Error",
+        json: async () => failure,
+        text: async () => JSON.stringify(failure),
+      };
+    }
+    // The real route answers a DELETE of an id it no longer has with 200 and the
+    // list (AutomationEngine.removeRule), so a retry over a half already gone is safe.
     if (method === "DELETE") RULES = RULES.filter((r) => r.id !== id);
   }
   let body: unknown = {};
   if (url.includes("/api/automation/registry")) body = REGISTRY;
   else if (url.includes("/api/automation/rules")) {
+    if (method === "GET") rulesReads++;
     body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
   } else if (url.includes("/api/automation/log")) body = { entries: [] };
   else if (url.includes("/api/automation/plan-items")) body = { items: [] };
@@ -195,6 +211,7 @@ const { render, cleanup, act, fireEvent } = await import("@testing-library/react
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { Toaster } = await import("../../components/ui/index.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { AutomationSection } = await import("./automation-section.js");
 
@@ -221,6 +238,7 @@ async function mount() {
         null,
         React.createElement(AutomationSection, { tab }),
         React.createElement(ConfirmHost, {}),
+        React.createElement(Toaster),
       ),
     ),
   );
@@ -307,12 +325,16 @@ async function typeIn(el: HTMLInputElement | null, value: string, what: string) 
 }
 
 const writes = () => requests.filter((r) => r.url.includes("/api/automation/rules/"));
+/** How many times the page has read the rules list. */
+let rulesReads = 0;
+const listReads = () => rulesReads;
 
 beforeEach(() => {
   RULES = [];
   USAGE = {};
   REFUSE = null;
   RUN_NEEDS_CONFIRM = false;
+  FAIL_DELETE = null;
   requests = [];
 });
 afterEach(async () => {
@@ -778,6 +800,35 @@ describe("a pair", () => {
       ["DELETE rule-projectors_on", "DELETE rule-projectors_off"],
     );
     assert.equal(editors(), 0, "the editor stayed open over a rule that is gone");
+  });
+
+  test("a pair delete that fails on the OFF half refreshes the list, says which half, and the rest can be deleted", async () => {
+    // Two calls, ON first. When the second fails the ON half is already gone, so
+    // the list must be read again (it would otherwise go on showing a pair that no
+    // longer exists), the toast must say which half failed and which survives,
+    // and the surviving half must be deletable.
+    FAIL_DELETE = "rule-projectors_off";
+    await mount();
+    await openPair("the projectors");
+    const before = listReads();
+    await press(button("Delete"), "Delete");
+    await press(button("Delete both"), "Delete both");
+
+    assert.ok(listReads() > before, "the list was not read again after half the pair was deleted");
+    const toast = document.body.textContent ?? "";
+    assert.match(toast, /Turn off: could not save the rules file/, "the toast did not say the OFF half failed");
+    assert.match(toast, /projectors_off is still there/, "the toast did not say which command survives");
+    assert.equal(editors(), 0, "the editor stayed open over a pair that no longer exists");
+    assert.ok(document.querySelector('[data-rule-name="Rule projectors_off"]'), "the surviving half is not in the list");
+
+    await openRow("Rule projectors_off");
+    await press(button("Delete"), "Delete");
+    await press([...document.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Delete").at(-1), "the confirm's Delete");
+    assert.deepEqual(
+      writes().map((r) => `${r.method} ${r.url.split("/").pop()}`),
+      ["DELETE rule-projectors_on", "DELETE rule-projectors_off", "DELETE rule-projectors_off"],
+    );
+    assert.deepEqual(RULES.map((r) => r.id), [], "a half of the pair is still on the server");
   });
 
   test("Delete lists the screens whose Buttons press the pair, in the confirm", async () => {
