@@ -41,7 +41,7 @@
 // says so on the log, because a pair quietly probing 19 names an hour forever is
 // worse than a pair an operator binds by hand in ten seconds.
 
-import { isCompanionVariableRef } from "./companion-export.js";
+import { isCompanionVariableRef, parseVariableRef } from "./companion-export.js";
 import { STATE_SOURCES } from "./companion-state-source.js";
 import { plural } from "./plural.js";
 import { isRecord } from "../types/is-record.js";
@@ -103,7 +103,14 @@ export function candidateRefs(labels: readonly string[]): string[] {
       // A label Companion sanitised to something the ref grammar refuses
       // cannot be read back at all. Dropped here rather than sent, so the
       // probe never builds a URL that answers 404 for the wrong reason.
-      if (isCompanionVariableRef(ref) && !out.includes(ref)) out.push(ref);
+      //
+      // MODULE refs only. `custom:<name>` is Companion's spelling for a custom
+      // variable, so a connection labelled `custom` would be read from the
+      // custom namespace and a variable of that name could be bound as the
+      // device's state. Companion's own label check reserves `custom` (any
+      // case), so a current install cannot have one; an export carrying one is
+      // stale, and it is not probed.
+      if (parseVariableRef(ref)?.kind === "module" && !out.includes(ref)) out.push(ref);
     }
   }
   return out;
@@ -246,9 +253,7 @@ export function parseLearning(params: Record<string, string | number>): Learning
   const rec = parsed;
   const observed = new Map<string, CandidateObservation>();
   for (const [ref, entry] of Object.entries(
-    typeof rec.observed === "object" && rec.observed && !Array.isArray(rec.observed)
-      ? (rec.observed as Record<string, unknown>)
-      : {},
+    isRecord(rec.observed) ? rec.observed : {},
   )) {
     if (!isRecord(entry)) continue;
     const e = entry;

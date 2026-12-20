@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 
 import { migrateSurfaces, migrationLog } from "./surface-migration.js";
-import { viewSurface, screenIsControlSurface } from "../types/views.js";
+import { type LayoutDTO, type LayoutObject, type Output, screenIsControlSurface, type View, viewSurface } from "../types/views.js";
 
 // The migration exists so that upgrading does not silently disable the buttons
 // on a control surface that works today. These build real layouts and run the real

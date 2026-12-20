@@ -20,7 +20,7 @@
 // until it had them.
 
 import { HYDRATED_SET, staleByRemoval, withRemovalChannels } from "./sse-channels";
-import { uid } from "./uid";
+import { uid } from "@main/services/uid";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "../../main/types/sse";
 import { SUBSCRIBE_REPORT_TIMEOUT_MS, createSubscribeReporter } from "./subscribe-reporter";
 

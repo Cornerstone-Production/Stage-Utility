@@ -44,7 +44,7 @@ import { sidebarListIo } from "./set-sidebar";
 import { revisionOf, useSavedList } from "./use-saved-list";
 import { setViewShowInSidebar } from "./set-view-show-in-sidebar";
 import { addSection, hidePage } from "./sidebar-edits";
-import { uid } from "../lib/uid";
+import { uid } from "@main/services/uid";
 import { BarDragGhost, RailDragGhost } from "./rail-drag-ghost";
 import { isBarDrag, useBarEditor } from "./bar-editor";
 import { usePointerSensors } from "./drag-parts";

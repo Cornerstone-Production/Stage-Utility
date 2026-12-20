@@ -19,7 +19,7 @@
 // field pointless rather than merely unavailable — the order the standing rule
 // requires before a knob comes out.
 
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import {
   GAP_SCALE, CAPTION_LEADING, VALUE_LEADING, SUB_LEADING, PAD_SCALE, fitComposition,
@@ -28,6 +28,7 @@ import { MeterFill } from "./readout-meter";
 import { DEFAULT_READOUT_ALIGN } from "@main/types/readout-types";
 import type { LayoutHAlign } from "@main/types/views";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
+import { observeResize } from "../lib/use-element-size";
 
 /**
  * The height of the box this readout sits in, in LAYOUT pixels.
@@ -61,9 +62,7 @@ export function useBoxSize(): [React.RefObject<HTMLDivElement | null>, number, n
           : prev,
       );
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(box);
-    return () => ro.disconnect();
+    return observeResize(box, measure);
   }, []);
   return [ref, size.h, size.w];
 }
@@ -84,32 +83,36 @@ function useShrinkToWidth(deps: unknown[]): {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const elRef = useRef<HTMLSpanElement | null>(null);
   const [scale, setScale] = useState(1);
-  // The observer subscribes once per dep change, so its callback would otherwise
-  // close over a stale `scale` and converge to the wrong number. Written in an
+  // The observer's callback outlives every render, so it reads the current
+  // `scale` through a ref, or it would converge to a stale number. Written in an
   // effect, never during render — the same rule that caught the first attempt at
   // Home's pending-edit ref.
   const scaleRef = useLatestRef(scale);
-  useLayoutEffect(() => {
+  const measure = useCallback(() => {
     const wrap = wrapRef.current;
     const el = elRef.current;
     if (!wrap || !el) return;
-    const measure = () => {
-      const avail = wrap.clientWidth;
-      if (avail <= 1) return;
-      const cur = scaleRef.current;
-      const natural = el.scrollWidth / cur;
-      if (natural <= 0) return;
-      // Floor at 0.35 so a pathological string degrades to "small" rather than
-      // to "invisible" — an unreadable value is the same as no value.
-      const want = Math.max(0.35, Math.min(1, avail / natural));
-      if (Math.abs(want - cur) > 0.01) setScale(want);
-    };
+    const avail = wrap.clientWidth;
+    if (avail <= 1) return;
+    const cur = scaleRef.current;
+    const natural = el.scrollWidth / cur;
+    if (natural <= 0) return;
+    // Floor at 0.35 so a pathological string degrades to "small" rather than
+    // to "invisible" — an unreadable value is the same as no value.
+    const want = Math.max(0.35, Math.min(1, avail / natural));
+    if (Math.abs(want - cur) > 0.01) setScale(want);
+  }, [scaleRef]);
+  // Measured again when the value changes (the clock ticks every second)...
+  useLayoutEffect(() => {
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(wrap);
-    return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
+  // ...but observed once: the box does not change with the value, and a fresh
+  // observer per tick is a fresh allocation per second per readout on a Pi.
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    return wrap ? observeResize(wrap, measure) : undefined;
+  }, [measure]);
   return { wrapRef, elRef, scale };
 }
 

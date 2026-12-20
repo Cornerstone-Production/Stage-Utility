@@ -639,7 +639,7 @@ export class StagePlotsPublisher {
       const landed = await this.land(client, venueId, venue.name, secret, target.origin, stateAfterSend(secret, target.origin, at, at, r, [secret], false), null);
       if (!landed.ok) {
         say("error", [secret], `"${venue.name}" was not published: ${landed.message}`);
-        return { ok: false, status: 503, error: hide(landed.message, [secret]) };
+        return { ok: false, status: 503, error: hide(replyText(landed.message), [secret]) };
       }
       const saved = landed.venue;
       if (!saved) {
@@ -703,7 +703,7 @@ export class StagePlotsPublisher {
       if (!landed.ok) {
         const message = `The link was not changed: ${landed.message}`;
         await this.venueFailed(venue, message);
-        return { ok: false, status: 503, error: hide(message, all) };
+        return { ok: false, status: 503, error: hide(replyText(message), all) };
       }
       const saved = landed.venue;
       if (!saved) {
@@ -941,7 +941,7 @@ export class StagePlotsPublisher {
     if (!landed.ok) {
       const message = `Not moved to ${host}: ${landed.message} The link on ${hostOf(pub.origin)} stays as it is.`;
       await this.venueFailed(venue, message);
-      return { ok: false, status: 503, error: hide(message, all) };
+      return { ok: false, status: 503, error: hide(replyText(message), all) };
     }
     const saved = landed.venue;
     if (!saved) {
@@ -1027,7 +1027,7 @@ export class StagePlotsPublisher {
       // before goes now. What it took is not sent again (the fingerprint).
       await this.republishAll();
     }
-    if (notes.length > 0) this.followNote = { at: this.at(), message: notes.join(" ") };
+    if (notes.length > 0) this.followNote = { at: this.at(), message: replyText(notes.join(" ")) };
     if (hadNote || this.followNote) await this.tellCard();
   }
 
@@ -1096,7 +1096,7 @@ export class StagePlotsPublisher {
   /** The landing list of the page set up that did not get through: shown on the card, said once, and the list made and sent again later. */
   private async landingFailed(secrets: readonly string[], message: string): Promise<void> {
     const changed = this.landingNote?.message !== message;
-    this.landingNote = { at: this.at(), message };
+    this.landingNote = { at: this.at(), message: replyText(message) };
     if (changed) {
       say("warn", secrets, `${message} It is tried again after a minute, and on every change.`);
       await this.tellCard();
@@ -1228,7 +1228,8 @@ export class StagePlotsPublisher {
     try {
       return await this.deps.target();
     } catch (err) {
-      const cause = errorMessage(err);
+      // The text goes to replies and the card: no file of the server's is named in it.
+      const cause = replyText(errorMessage(err));
       return { ok: false, message: `The page settings could not be read: ${cause}`, unreadable: { cause } };
     }
   }
@@ -1360,7 +1361,7 @@ export class StagePlotsPublisher {
       } catch (err) {
         const message = `The old links waiting to be removed could not be read or saved: ${errorMessage(err)}`;
         say("error", [], message);
-        return { ok: false, message };
+        return { ok: false, message: replyText(message) };
       }
     });
   }
@@ -1574,7 +1575,7 @@ export class StagePlotsPublisher {
     }
     const lost = unpublished.filter((u) => opts.required.includes(u.hash));
     if (lost.length > 0) {
-      return { ok: false, status: 502, sent: count, message: `${plural(lost.length, "background")} the old link has could not be published: ${lost[0]!.why}` };
+      return { ok: false, status: 502, sent: count, message: `${plural(lost.length, "background")} the old link has could not be published: ${replyText(lost[0]!.why)}` };
     }
 
     const put = async (key: string, text: string): Promise<PushResult | null> => {

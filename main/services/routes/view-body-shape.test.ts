@@ -7,7 +7,7 @@
 // temp data dir. Every id and name is invented.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 
 import { outputRouteHarness } from "../fixtures/output-routes.js";
 
@@ -15,6 +15,13 @@ const { viewRoutes, callRoute, stageController } = await outputRouteHarness("sta
 const { layoutTemplatesStore } = await import("../layout-templates-store.js");
 const { layoutGroupsStore } = await import("../layout-groups-store.js");
 const { replyStatus } = await import("../reply-error.js");
+
+// Nothing in this file reads Planning Center; a background plan re-selection this
+// file sets off gets an empty answer from the transport, never the network.
+const { pcoHttp } = await import("../pco-http.js");
+const { jsonApi, restorePcoRequest, stubPcoRequest } = await import("../fixtures/pco-request.js");
+stubPcoRequest(pcoHttp, () => jsonApi([]));
+after(() => restorePcoRequest(pcoHttp));
 
 /**
  * Every route that takes a list of ids. Sorted, one per line.

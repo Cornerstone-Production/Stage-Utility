@@ -1,14 +1,5 @@
-// probe.ts — ask a camera to describe its stream, without streaming it.
-//
-// The relay pulls a source only while something shows it, so a pulled feed
-// reads Standby until clicked and a wrong address looks like a quiet camera.
-// A probe is the cheap question that tells them apart: RTSP DESCRIBE, or a GET
-// of an HLS playlist. Pure I/O: no stores, no timers outside one request, no
-// logging. The scheduler (probe-scheduler.ts) decides when to ask and what to
-// say about the answer.
-//
-// A credential never leaves this file except on the wire to the camera it
-// belongs to: every reason below names the host and port, nothing else.
+// probe.ts — ask a camera to describe its stream, without streaming it (RTSP DESCRIBE, or a GET of an HLS playlist).
+// Every reason names the host and port only; a credential never leaves this file except on the wire to its camera.
 
 import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
@@ -20,12 +11,10 @@ import { untrustedCertificateCode } from "../errors.js";
 import { spropResolution } from "./h264-sps.js";
 import { armTimeout } from "../timers.js";
 
-/** The whole probe, connect to verdict, including a login retry. */
 export const PROBE_TIMEOUT_MS = 5000;
 
 const DEFAULT_RTSP_PORT = 554;
 const DEFAULT_RTSPS_PORT = 322;
-/** Most of a reply this reads; a camera's SDP or a playlist's head is far smaller. */
 const MAX_REPLY_BYTES = 64 * 1024;
 
 export interface ProbeTarget {
@@ -37,10 +26,8 @@ export interface ProbeTarget {
 export type ProbeResult =
   | { state: "ready"; codec?: string; width?: number; height?: number }
   | { state: "failed"; reason: string }
-  /** Not asked: the only way to ask is to stream it (SRT). */
   | { state: "unchecked" }
-  /** The camera was there but kept answering 406 — see BUSY_RETRIES. Says
-   *  nothing either way about the feed, so the scheduler keeps what it had. */
+  /** Kept answering 406 (BUSY_RETRIES): says nothing about the feed, so the scheduler keeps what it had. */
   | { state: "busy" };
 
 /** How a source address is probed, or null when it cannot be cheaply. */
@@ -143,9 +130,8 @@ const basicHeader = (t: ProbeTarget): string => `Basic ${Buffer.from(`${t.userna
 
 const LOGIN_REQUIRED = "The camera wants a login · add the username and password";
 const LOGIN_REFUSED = "The camera refused the login · check the username and password";
-/** The relay checks the certificate too (MediaMTX does unless given a
- *  sourceFingerprint, which this app never sets), so a camera this cannot
- *  trust is one the relay cannot pull: say so rather than report it ready. */
+/** MediaMTX also verifies the certificate, so a camera this cannot trust is one the relay cannot pull:
+ *  say so rather than report it ready. */
 const UNTRUSTED_CERT_REASON = "The camera's certificate is not trusted, so the relay cannot pull it either · use an address without TLS, or give the camera a trusted certificate";
 
 /** What a connection error says, in the operator's words. */
@@ -157,7 +143,6 @@ function describeConnectError(err: unknown, host: string, port: number, connecte
   return `${host} is not reachable`;
 }
 
-/** "The camera answered 503 Service Unavailable", the camera's own words kept short and printable. */
 function otherStatus(status: number, reason: string): string {
   // eslint-disable-next-line no-control-regex
   const clean = reason.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim().slice(0, 60);
@@ -318,13 +303,8 @@ export function rtspEndpoint(url: string): { secure: boolean; host: string; port
   return { secure, host: u.hostname, port, uri: `${u.protocol}//${u.host}${u.pathname}${u.search}` };
 }
 
-/**
- * How many more times a DESCRIBE answered 406 is asked again, and the base of
- * the jittered wait between asks. An encoder seen on site (a Magewell) answers
- * one DESCRIBE at a time and 406 to any other in flight: two servers checking
- * the same camera, or a check landing while the relay dials it. That is the
- * camera busy, not the camera down, and must never read as Not answering.
- */
+/** A 406 DESCRIBE is retried: an encoder seen on site (a Magewell) answers one DESCRIBE at a time and 406s the rest,
+ *  which is the camera busy, not down, and must never read as Not answering. Base wait is jittered. */
 const BUSY_RETRIES = 2;
 const BUSY_WAIT_MS = 250;
 
@@ -397,9 +377,8 @@ function probeHls(target: ProbeTarget, deadline: number): Promise<ProbeResult> {
       // The request path, never the credentialed form.
       path: `${u.pathname}${u.search}`,
       headers,
-      // One connection per check, closed after it. On the default agent a
-      // finished response puts the socket back in a keep-alive pool, where
-      // req.destroy() can no longer reach it and the camera holds it open.
+      // One connection per check: on the default agent a finished response goes back to a keep-alive pool
+      // where req.destroy() cannot reach it.
       agent: false,
     };
     const req = (secure ? https : http).request(options, (res) => {
@@ -429,7 +408,6 @@ function probeHls(target: ProbeTarget, deadline: number): Promise<ProbeResult> {
       res.on("data", (chunk: Buffer) => {
         chunks.push(chunk);
         total += chunk.length;
-        // A live playlist is a few KB. Past the cap this is not one.
         if (total > MAX_REPLY_BYTES) finish(() => reject(new ProbeFailure(`${host} answered with more than a camera should · check the address`)));
       });
       res.on("end", done);
@@ -469,8 +447,7 @@ export async function probeFeed(target: ProbeTarget, timeoutMs: number = PROBE_T
     return kind === "rtsp" ? await probeRtsp(target, deadline) : await probeHls(target, deadline);
   } catch (err) {
     if (err instanceof ProbeFailure) return { state: "failed", reason: err.message };
-    // A URL that does not parse, or anything unforeseen: still a result the
-    // caller can show, and the address is the only thing this can be about.
+    // A URL that does not parse, or anything unforeseen.
     return { state: "failed", reason: "The address could not be checked · check it is a full address" };
   }
 }

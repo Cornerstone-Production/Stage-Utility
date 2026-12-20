@@ -1,27 +1,5 @@
-// propresenter-service.ts — Reads live status from ProPresenter 7.9+ via its
-// official local HTTP API (LAN, no auth) and broadcasts it on "propresenter:status"
-// for the dashboard + stage displays.
-//
-// Holds ONE server-sent-event stream per instance rather than polling. The old
-// shape was six requests per cycle (`/version` plus five reads, plus a sixth when
-// the playlist changed) against every configured machine: with two auditoriums,
-// one at 500ms and one at 1000ms, roughly 18 requests a second all week, and
-// slide latency of up to a poll interval. `POST /v1/status/updates?sse` replaces
-// all of it — a snapshot frame per endpoint on subscribe, then a frame when one
-// changes, and no requests at all in between.
-//
-// The one poll left is the FALLBACK (see `streamFallback`): `status/updates`
-// needs a ProPresenter far below the one this is verified against, but a hard
-// dependency on it would turn an unexpected version into an outage.
-//
-// Field paths are verified against ProPresenter 21.3 (API v1) but written
-// defensively (every field degrades to null), so a different point-release shows
-// blanks rather than crashing. Tune in buildStatus()/sectionsFor() if anything
-// reads blank (device shows exact shapes at Settings → Network → API Documentation).
-//
-// It also WRITES, in exactly one place: `triggerMacro` runs an operator's own
-// ProPresenter macro for the `propresenter.macro` automation action. Nothing else
-// here sends anything ProPresenter acts on.
+// Read live status over one SSE stream via POST /v1/status/updates?sse, verified with ProPresenter 21.3.
+// Older versions use a fallback poll. triggerMacro is the sole write.
 
 import { clamp } from "./clamp.js";
 import { errorMessage, fetchFailureMessage } from "./errors.js";
@@ -35,19 +13,9 @@ import { armTimeout, backoffMs, cleared } from "./timers.js";
 import { scrubCause } from "./scrub.js";
 import { parseJson } from "./parse-json.js";
 
-/** Fallback poll only — see streamFallback. Exported so the case that pins the
- *  fallback's demand gate can assert the two cadences rather than "one is
- *  smaller than the other", which a one-millisecond difference satisfies. */
 export const POLL_INTERVAL_MS = 1000;
-// Reconnect back-off when the machine is unreachable (off for the week, etc.): start
-// at 5s and double, clamped by the service-window scheduler (≤2 min in/near a service,
-// stretched toward the idle ceiling otherwise). Resets once the stream delivers data.
 const ERROR_BASE_MS = 5000;
-// FALLBACK POLL ONLY. When NOTHING is using this instance's channel — no browser
-// subscribed and no in-process consumer registered, which is what `inDemand`
-// asks and a browser check alone does not — the poll drops to a slow keepalive
-// instead of hammering 6 requests/sec. The STREAM has no such gate — see the
-// note above subscribe().
+// Fallback poll only. Slow to 5 seconds when nothing consumes it.
 export const IDLE_INTERVAL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 4000;
 
@@ -68,103 +36,25 @@ const STREAM_ENDPOINTS = [
   "timer/system_time",
 ] as const;
 
-/**
- * How long the six snapshot frames (or a slide's two) are allowed to gather
- * before one DTO is published.
- *
- * A slide advance is `status/slide` AND `presentation/slide_index`, sent as two
- * frames; publishing between them broadcasts new text against the old index, and
- * because the channel is change-driven that mismatched frame really does reach
- * every display. Short enough to be imperceptible next to the poll interval it
- * replaces, which was 500-1000ms.
- */
+/** Coalesce slide text and index frames so a publish between them cannot pair mismatched values. */
 const PUBLISH_COALESCE_MS = 20;
 
-/**
- * How long the socket may sit quiet before TCP starts probing the peer.
- *
- * THE BACKSTOP, not the primary check, and this number is only the idle time
- * before the FIRST probe. The retry interval and the probe count are the
- * operating system's, and the defaults macOS and Linux both ship — a probe every
- * 75 seconds, eight or nine of them — put a dead peer ten to twelve minutes
- * away. No service runs long enough for that to matter, so this never fires
- * first; STREAM_IDLE_MS below is what actually re-dials a half-open socket
- * inside a service. Kept because it costs nothing and does eventually close out
- * a stream held across a quiet week.
- */
+/** TCP keepalive backs up the stream watchdog. */
 const SOCKET_KEEPALIVE_MS = 30_000;
 
-/**
- * How long the stream may say nothing before it is given up on: fifteen missed
- * heartbeats.
- *
- * THE PRIMARY LIVENESS CHECK — DO NOT DELETE IT on the strength of the socket
- * keepalive above. A half-open socket — the booth Mac unplugged, its switch port
- * dropped — emits neither 'end' nor 'error', so nothing closes, nothing errors,
- * and the stage display keeps showing the slide from before the drop for the
- * rest of the service. Keepalive is eleven minutes from noticing that; this is
- * fifteen seconds from it. This file has already shipped the neighbouring
- * mistake once, a timeout on test() and none on the long-lived path.
- *
- * Safe ONLY because `timer/system_time` is subscribed and ticks at 1Hz — a
- * silence watchdog over a set of slow-changing endpoints would fire during every
- * quiet stretch and reconnect all week. A false trip costs one re-subscribe and
- * blanks nothing; a missed dead stream costs the rest of the service, so the
- * threshold leans tight.
- */
+/** The primary liveness check relies on timer/system_time arriving at 1 Hz even while idle. */
 const STREAM_IDLE_MS = 15_000;
 
-/**
- * How many consecutive streams may deliver NOTHING before the badge says so.
- *
- * A ProPresenter whose HTTP server is alive but whose update publisher is wedged
- * accepts the subscription, emits zero bytes and loops: report("connected") ->
- * the watchdog above -> endStream -> reconnect -> /version answers -> repeat.
- * endStream deliberately leaves the badge alone, reasoning that "the next
- * connect() probes /version, and a machine that is genuinely gone fails THERE" —
- * which holds only when /version also fails. Here it does not, so the card stays
- * green while every stage display shows the slide from before the wedge:
- * precisely what STREAM_IDLE_MS's own note says it exists to prevent, arriving
- * by the other door.
- *
- * Two, not one: a single silent stream is one subscribe that lost a race, and
- * two is about thirty-five seconds — fast enough to matter during a service and
- * slow enough that a re-dial across a flapping switch port does not flap the
- * card with it.
- */
+/** A wedged publisher can answer /version and the subscription with 2xx while sending no frames. */
 const SILENT_STREAMS_BEFORE_ERROR = 2;
 
-/**
- * Buffer cap for this stream, four times the shared default.
- *
- * `presentation/active` carries the whole document — every group, slide, note and
- * arrangement — and the shared reader drops an unterminated run once it passes
- * the cap, so a document larger than this one would silently lose the frame that
- * drives sections, slide count and progress. A five-section worship song measured
- * 14,305 bytes on ProPresenter 21.3; a sermon deck is the untested worst case, so
- * the cap is set at ~70x the measurement rather than the 18x the 256,000 default
- * would give. The cost of the headroom is a transient megabyte in a process that
- * stays up for weeks; the cost of being under is a blank panel nobody can explain.
- */
+/** A measured presentation frame was 14 KB, so the cap leaves about 70 times that much room. */
 const STREAM_MAX_BUFFER = 1_000_000;
 
-/**
- * How long a playlist that could not be read waits before it is asked for again,
- * doubling to a ceiling.
- *
- * `/v1/playlist/<uuid>` answers 404 for a Planning Center linked playlist, so
- * this is the ordinary case here rather than an outage. Thirty seconds is short
- * enough that an operator who fixes the playlist mid-service sees the "next item"
- * name come back within a song, and the ceiling keeps a permanently-404ing one to
- * six reads an hour instead of one per frame.
- */
+/** Back off failed playlist reads so one bad playlist cannot trigger a request on each frame. */
 const PLAYLIST_RETRY_BASE_MS = 30_000;
 const PLAYLIST_RETRY_MAX_MS = 10 * 60_000;
-// The macro list is asked for every time the rule editor opens, once per
-// configured instance, and it changes only when somebody edits ProPresenter.
-// Thirty seconds rather than the Companion export's five minutes: that list has
-// a Refresh button and this one does not, so a macro added mid-setup has to show
-// up on the next open rather than after a coffee break.
+// Cache macro names briefly so reopening the rule editor does not fetch again.
 const MACRO_CACHE_MS = 30_000;
 /** Thumbnail width requested from ProPresenter (px). */
 export const THUMBNAIL_QUALITY = 400;
@@ -430,64 +320,7 @@ function streamEndpointOf(name: string | null): string | null {
   return trimmed.replace(/^\/?(?:v\d+\/)?/, "") || null;
 }
 
-/**
- * The named timers currently doing something, in ProPresenter's own order.
- *
- * ## `time` IS PASSED THROUGH VERBATIM, AND MUST BE. NOT ANCHORED.
- *
- * A running timer re-sends `timers/current` once a second with a new `time`, and
- * `emit()` compares the whole DTO — so a ten-minute timer is 600 SSE frames to
- * every connected browser. The OBS record clock (obs-record-clock.ts), the PVP
- * progress bar (pvp-progress.ts) and the PCO countdown all answer that shape the
- * same way: the DTO carries an anchor and a rate, the client interpolates, and a
- * ten-minute recording costs 25 frames instead of 604.
- *
- * That trade is NOT AVAILABLE HERE, and this comment exists so nobody spends the
- * afternoon rediscovering why. Four reasons, in order of how hard they are to
- * work around:
- *
- * 1. **There is no number.** `timers/current` carries `{ id, time, state }` and
- *    nothing else — `time` is ProPresenter's own formatted text. OBS was
- *    tractable because it ships `outputDuration` in milliseconds BESIDE its
- *    timecode string. `GET /v1/timers` and `GET /v1/timer/<id>` return the
- *    timer's CONFIGURATION (`countdown.duration`, `count_down_to_time`,
- *    `elapsed.start_time`/`end_time`, `allows_overrun`) and never its position.
- *    Interpolating therefore means parsing and re-formatting ProPresenter's
- *    display text, and both consumers — the `pp-timer` layout object and the
- *    stage display's header — render `time` as-is, so any difference is visible
- *    on a wall.
- *
- * 2. **The format is not pinned.** In ProPresenter's own OpenAPI document the
- *    field's schema example is `00:00:01.00` and its response examples are
- *    `00:00:01`, `-00:00:02` and `00:21:43` — three precisions for one field.
- *    21.3 answers whole seconds for a STOPPED timer, which is the one state
- *    filtered out below and so the one state no browser ever sees.
- *
- * 3. **Two of the five states advance in a direction the payload does not
- *    carry.** `state` is one of stopped / running / complete / overrunning /
- *    overran. `running` counts DOWN for a `countdown` and a `count_down_to_time`
- *    and UP for an `elapsed` timer; the type is only in `/v1/timers`, keyed by a
- *    uuid this DTO does not carry. `overrunning` on an elapsed timer past its
- *    `end_time` has no documented behaviour at all.
- *
- * 4. **The zero crossing is per-timer configuration.** `allows_overrun` decides
- *    whether a countdown may go negative. A client interpolating forward across
- *    zero on a timer with `allows_overrun: false` would draw `-00:00:01` on a
- *    timer configured never to show one — for up to a second, at the most-watched
- *    moment of its life. "A client interpolating a stopped timer forward is worse
- *    than a stale one" applies here at full strength.
- *
- * The cost of leaving it is measured rather than guessed: see "what a ticking
- * timer costs" in propresenter-stream.test.ts, which drives the real stream and
- * counts the frames that reach the channel.
- *
- * ## Stopped timers are dropped
- *
- * `stopped` is the resting state of every configured timer, so a booth with two
- * timers set up would otherwise put two frozen readouts on every display that
- * shows one. Dropping them here is also what keeps reason 4 above hypothetical:
- * nothing that is not advancing reaches a browser at all.
- */
+/** Use ProPresenter's display text verbatim. Its payload has no numeric position, no fixed text format and no reliable per-timer direction or overrun setting. Drop stopped timers. */
 function proTimersFrom(timers: unknown): ProTimer[] {
   if (!Array.isArray(timers)) return [];
   return timers
@@ -519,13 +352,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   private playlistRetryAt = 0;
   private playlistFailures = 0;
 
-  /**
-   * Latest frame per subscribed endpoint. buildStatus() takes exactly these five
-   * — the poll used to hand it the results of five parallel GETs, and it now gets
-   * the last thing the stream said instead, which is the same data one frame
-   * fresher. `timer/system_time` is deliberately absent: it feeds the watchdog
-   * and contributes nothing to the DTO, so a heartbeat must not cost a rebuild.
-   */
   private frames: {
     active: unknown;
     slide: unknown;
@@ -539,11 +365,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   private req: http.ClientRequest | null = null;
   private publishTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  // Which run is current is the base's (integration-base.ts `run` and
-  // `current(run)`), captured at the top of every async method here and
-  // re-checked after EVERY await in place of `running`. configure() used to
-  // land inside connect()'s /version round trip and subscribe a second stream
-  // nothing ever closed; see the base's note on `runId`.
   /** True while publish() is inside the playlist fetch; see publishSerially. */
   private publishing = false;
   /** A frame landed while a publish was in flight — run one more when it ends. */
@@ -553,37 +374,13 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   private unreadable = new Set<string>();
   /** Set once this instance's ProPresenter refuses the subscription; see connect(). */
   private streamFallback = false;
-  /** Last delay handed to scheduleIn — the reconnect log line needs the number
-   *  the base class computed, and duplicating that expression here is how two
-   *  copies of a back-off drift apart. */
+  /** Keep the scheduled delay for the reconnect log. */
   private nextDelayMs = 0;
-  /** STREAM_IDLE_MS, as an instance field so a test can shorten it rather than
-   *  spend fifteen seconds proving the watchdog fires. */
   private streamIdleMs = STREAM_IDLE_MS;
-  /** Has the CURRENT stream delivered a single byte? Set by the data handler,
-   *  cleared when a stream opens. A stream that ends having delivered nothing is
-   *  a wedged publisher, not an outage — see SILENT_STREAMS_BEFORE_ERROR. */
   private streamHadData = false;
-  /** Consecutive streams that ended having delivered nothing. */
   private silentStreams = 0;
-  /**
-   * Fires once the current stream has lasted long enough to be worth forgiving
-   * the back-off for — see sustainMs(). Null while nothing is held.
-   *
-   * The reset used to live in the 'data' handler, whose own comment says data
-   * rather than a 2xx is what proves a stream is real. It is not enough: a peer
-   * that sends its six-frame subscribe snapshot and hangs up delivers data every
-   * time, so `attempt` went back to 0 on every cycle. The delay then never left
-   * the 5s base, and endStream's "first failure" gate (since replaced by the
-   * base's outage log) was always true — so the line that is supposed to be said
-   * once was written every five to twenty seconds, indefinitely.
-   */
+  /** Forgive backoff only after a sustained stream because a peer can send one snapshot and hang up each time. */
   private sustainTimer: ReturnType<typeof setTimeout> | null = null;
-  /** PLAYLIST_RETRY_BASE_MS and PLAYLIST_RETRY_MAX_MS, for the same reason: the
-   *  doubling and the ceiling are only observable by letting real deadlines
-   *  elapse, and at the shipped numbers that is thirty minutes of waiting. A
-   *  test that writes `playlistRetryAt` itself instead exercises the consumer
-   *  and leaves the line that SETS the deadline unguarded. */
   private playlistRetryBaseMs = PLAYLIST_RETRY_BASE_MS;
   private playlistRetryMaxMs = PLAYLIST_RETRY_MAX_MS;
 
@@ -618,49 +415,16 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     return this.getLatest();
   }
 
-  /**
-   * Point this instance at a machine — WHERE, and nothing about WHETHER.
-   *
-   * Split from start()/stop() because the two used to be one call and the target
-   * then outlived the lifecycle. `this.host` and `this.port` were written here
-   * and nowhere else, and both disable paths (the integration switched off, or
-   * the host cleared) call stop() WITHOUT calling this — so the old address
-   * survived. The consequences were live:
-   *
-   *   Host is auditorium A. The operator changes it to B and unticks Enabled in
-   *   one save. stop() drops the macro cache; the host stays A. The rule editor
-   *   asks every instance with `hasTarget`, which is still true, reads MACHINE A,
-   *   and offers A's macros as this instance's. They pick one that does not exist
-   *   on B and it 404s on Sunday. That is verbatim the failure b12bda22 was
-   *   written to prevent — that commit closed the stale-CACHE door and this is
-   *   the stale-TARGET door beside it.
-   *
-   * Called on every apply pass with whatever the settings currently say, so
-   * clearing the host makes `hasTarget` false the moment the operator saves.
-   *
-   * A changed target tears down; an unchanged one does NOT. The poll interval is
-   * not a reason to drop a healthy stream — and it was: the manager calls the
-   * apply pass on every settings write, so a bare interval change re-dialled the
-   * booth machine, and listMacros() reported a perfectly healthy machine as
-   * "reconfigured while its macros were being read" because the run had moved
-   * under a save that changed nothing about where to dial.
-   */
+  /** Set the address without starting a connection. Tear down only on a target change because every settings save calls this. */
   setTarget(host: string | null, port: number | null, pollMs?: number): void {
     const nextHost = host?.trim() || null;
     const nextPort = port && port > 0 ? Math.floor(port) : null;
     const moved = nextHost !== this.host || nextPort !== this.port;
     this.host = nextHost;
     this.port = nextPort;
-    // Clamp to a sane floor so a bad setting can't hammer ProPresenter. Only the
-    // fallback poll reads this, and it reads the field live, so a change takes
-    // effect on the next cycle without a reconnect.
+    // The service substitutes its default below 200 ms.
     this.pollMs = pollMs && pollMs >= 200 ? Math.floor(pollMs) : POLL_INTERVAL_MS;
     if (!moved) return;
-    // Everything this instance has learned belongs to the machine it is leaving:
-    // the macro names, the playlist, the frames, the fallback verdict. stop()
-    // ends the run and teardown() drops all of it. Starting again is the
-    // caller's call, because only the caller knows whether it is switched on.
-    // stop() resets the report, so a repoint gets fresh feedback too.
     this.stop();
   }
 
@@ -669,46 +433,17 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     super.start();
   }
 
-  /**
-   * Is this instance switched on?
-   *
-   * Public because both appliers have to tell "I am starting this" from "this
-   * was already running": start() is a no-op on a running instance, and a row
-   * told "Connecting to h:p" that nothing then re-dials sits on that message for
-   * the rest of the service. See applyPropresenter and ProPresenterManager.apply.
-   */
   get isRunning(): boolean {
     return this.running;
   }
 
-  /**
-   * Forget what the row was last told, then end the run (the base's stop()),
-   * so every continuation parked on an await abandons its work when it resumes.
-   *
-   * Every other integration resets the report in configure(), which runs on
-   * every apply pass; this one deliberately
-   * does not re-dial an unchanged target, so stop() is the only moment left that
-   * means "the operator changed something". Without it, switching the
-   * integration OFF and back ON left the row on the applier's "Connecting to
-   * h:p" for ever: the stream came straight back up, reported the identical
-   * "Streaming from h:p" it had reported before the disable, and report() —
-   * which compares the state AND the message — dropped it. A live, healthy
-   * stream under a row that says it is still connecting, and toggling an
-   * integration off and on is the first thing anybody tries.
-   */
+  /** Reset the connection report so toggling off and on reports again. */
   override stop(): void {
     this.resetReport();
     super.stop();
   }
 
-  /**
-   * Record the delay the base class chose, then arm it.
-   *
-   * The "reconnecting in Ns" log line has to say the real number, and the only
-   * place that number exists is inside scheduleReconnect(). Reading it here beats
-   * a second copy of `base * 2 ** attempt`, capped by serviceWindow, that would
-   * start telling the operator a different figure the first time either changes.
-   */
+  /** Record the scheduled delay so the reconnect log can report it. */
   protected override scheduleIn(delayMs: number): void {
     this.nextDelayMs = delayMs;
     super.scheduleIn(delayMs);
@@ -717,31 +452,15 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   protected override teardown(): void {
     this.activeUuid = null;
     this.slideIdxZero = null;
-    // Drop the playlist-items cache too, so a reconnect to a different (or edited)
-    // service can't leak a stale "next item" from the previous playlist.
+    // Everything learned belongs to the machine being left.
     this.playlistUuid = null;
     this.playlistItems = [];
     this.playlistRetryAt = 0;
     this.playlistFailures = 0;
-    // And the macro names, for the same reason one line up and a worse
-    // consequence. teardown() runs on every configure(), so repointing this
-    // instance at a DIFFERENT booth machine would otherwise keep serving the
-    // previous machine's macro list for the rest of MACRO_CACHE_MS: an operator
-    // who changes the host and opens a rule sees macros that do not exist on the
-    // new machine, picks one, and gets a 404 at the worst possible moment.
     this.macroCache = null;
     this.closeStream();
     this.frames = { active: null, slide: null, slideIndex: null, playlistActive: null, timers: null };
-    // Re-probe the subscription on the next start(). An operator who upgrades
-    // ProPresenter and reconfigures the integration gets the stream back without
-    // restarting Stage; short of that the fallback is for the life of the run,
-    // which the log line says out loud.
     this.streamFallback = false;
-    // And the silent-stream run, for the same reason the macro cache above goes:
-    // it is a fact about the machine this instance is leaving. Carried across a
-    // repoint it would put the new machine's card red on its first missed
-    // stream, or — the other way round — swallow the threshold line because the
-    // count had already passed it.
     this.silentStreams = 0;
   }
 
@@ -754,13 +473,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     const { stream, req } = this;
     this.stream = null;
     this.req = null;
-    // Listeners first: destroying a held response emits 'error'/'aborted', and a
-    // handler still attached would schedule a reconnect for a stream we closed
-    // on purpose — which is a second timer racing the one stop() just cleared.
-    //
-    // BY NAME. A bare removeAllListeners() strips Node's own internal listeners
-    // on the response too, and gets away with it only because the destroy below
-    // follows immediately; these three are the ones subscribe() attaches.
+    // Remove listeners first so destroying the stream cannot schedule a reconnect.
     for (const event of ["data", "end", "error"] as const) stream?.removeAllListeners(event);
     stream?.destroy();
     req?.destroy();
@@ -792,22 +505,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     return this.configured;
   }
 
-  /**
-   * This instance's macro names, in ProPresenter's own order.
-   *
-   * Cached briefly (see MACRO_CACHE_MS): the rule editor asks every configured
-   * instance every time it opens, and that is a LAN round trip per booth machine
-   * for a list that changes when somebody edits ProPresenter.
-   *
-   * A failure comes back on `error` rather than as a throw — the caller has to
-   * be able to answer the editor with a list either way.
-   *
-   * The cache is dropped by teardown(), so it cannot outlive the machine it was
-   * read from, and the read itself checks the target it was made against, so a
-   * reconfigure landing INSIDE the round trip cannot write the old machine's
-   * names back over the cache teardown() just cleared (see below). This is
-   * legitimate work on an instance that is configured but not running.
-   */
+  /** Cache macro names for 30 seconds per instance. Failures are returned in error. */
   async listMacros(): Promise<MacroListResult> {
     const { host, port } = this;
     if (!host || !port) return { names: [], error: "ProPresenter is not configured" };
@@ -817,17 +515,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     }
     try {
       const body = await getJson(host, port, "/v1/macros");
-      // Answered — but by `host`, which this instance may no longer be pointed
-      // at. Returning these names would be the same lie the stale cache told,
-      // one round trip wide instead of thirty seconds, so it is a returned
-      // failure and nothing is cached. The next open reads the new machine.
-      //
-      // THE TARGET, not the run. The question here is "is this answer still
-      // about the machine I am pointed at", and the run answered a broader
-      // one: it moves on any stop(), so with the old configure() a save that
-      // only changed the poll interval reported a perfectly healthy machine as
-      // unreachable and the editor showed an empty list. Comparing the address
-      // asks what the guard is actually for.
+      // Discard the answer if this instance now points to a different machine.
       if (this.host !== host || this.port !== port) {
         console.warn(
           `[propresenter] macro list from ${host}:${port} discarded — ` +
@@ -841,51 +529,22 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       this.macroCache = { at: Date.now(), names };
       return { names, error: null };
     } catch (err) {
-      // Not cached: a failed read must not pin an empty list for the next
-      // MACRO_CACHE_MS, or the editor opened during a reboot stays empty long
-      // after the machine came back.
       return { names: [], error: fetchFailureMessage(err, `${host}:${port}`) };
     }
   }
 
-  /**
-   * Run one macro BY NAME, for the `propresenter.macro` action.
-   *
-   * NEVER THROWS: not configured, unreachable and "no such macro" all come back
-   * as `{ ok: false }`, exactly as reaperService.transport does, so one booth
-   * machine that is off cannot stop the engine.
-   *
-   * `label` is the instance's display name — the operator picked "Main", not
-   * `inst-2`, and the log line has to say the word they would recognise.
-   *
-   * The trigger is `GET /v1/macro/<id>/trigger`. A GET that changes state is
-   * ProPresenter's own design, not a mistake here. `<id>` takes a uuid, a name
-   * or an index; the NAME is what is stored, because names are portable across
-   * the two booth machines and survive a re-import where a uuid is per-machine —
-   * the same reasoning as plan-items storing a title rather than an id.
-   */
+  /** Trigger by GET using the stored macro name. A 404 means it was renamed or deleted. */
   async triggerMacro(macro: string, label: string): Promise<MacroResult> {
     const name = String(macro ?? "").trim();
     if (!name) return { ok: false, detail: "no macro chosen" };
     const { host, port } = this;
     if (!host || !port) return { ok: false, detail: `${label} is not configured` };
-    // SWITCHED OFF is not the same as unconfigured, and it is a refusal too. The
-    // action had no enablement gate at all, so a `propresenter.macro` rule
-    // firing while the operator had this integration turned off still issued a
-    // real trigger at the configured booth machine. `running` is exactly the
-    // question now that start()/stop() carry enablement alone — see setTarget.
     if (!this.running) {
       return { ok: false, detail: `${label} is switched off — nothing was sent to ${host}:${port}` };
     }
     try {
-      // Names contain spaces (SONG INTRO), so the name is a single encoded path
-      // segment — unencoded it would be three segments and a 404 at best.
       const status = await getStatusCode(host, port, `/v1/macro/${encodeURIComponent(name)}/trigger`);
       if (status === 404) {
-        // The failure that will actually happen months from now is a renamed or
-        // deleted macro. "HTTP 404" alone costs a Sunday morning; the reason
-        // names the macro and the machine. The log line carries the macro in its
-        // prefix already, so the reason there does not repeat it.
         console.warn(`[propresenter] macro "${name}" failed: no such macro on ${label} (404)`);
         return { ok: false, detail: `no macro called "${name}" on ${label}` };
       }
@@ -896,8 +555,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       console.log(`[propresenter] macro "${name}" triggered on ${label}`);
       return { ok: true, detail: `triggered "${name}" on ${label}` };
     } catch (err) {
-      // NOT errorMessage: a destroyed request says only "timeout", and the
-      // operator needs to know which machine did not answer.
       const detail = fetchFailureMessage(err, `${host}:${port}`);
       console.warn(`[propresenter] macro "${name}" failed: ${scrubCause(detail)}`);
       return { ok: false, detail };
@@ -910,13 +567,9 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     const port = this.port;
     const run = this.run;
     try {
-      // Connectivity probe — gates the card badge and is the same request the
-      // Test button makes. Kept ahead of the subscription so an unreachable
-      // machine reads as unreachable rather than as an unsupported endpoint.
+      // Probe /version first so an unreachable host reads as unreachable.
       await getJson(host, port, "/version");
-      // stop() — or a restart, which puts `running` back to true inside the same
-      // tick — can land inside that await. Without this the subscription below
-      // opens a second stream nothing will ever close. See the base's `runId`.
+      // Check current(run) after each await so a stale run cannot report.
       if (!this.current(run)) return;
 
       if (this.streamFallback) {
@@ -925,9 +578,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       }
 
       const outcome = await this.subscribe(host, port);
-      // Same gap on the way out: a run that ended while the subscribe was in
-      // flight must not pin the NEXT run into the fallback, nor report an
-      // outage for a socket its own stop() destroyed.
       if (!this.current(run)) return;
       if (outcome.kind === "unsupported") {
         console.warn(
@@ -938,16 +588,8 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         await this.pollOnce(host, port, run);
         return;
       }
-      // "failed" is a transport failure on the subscribe itself — the machine
-      // answered /version and then went away, which is an outage and not an
-      // unsupported endpoint. Into the shared catch, so it backs off like one.
       if (outcome.kind === "failed") throw outcome.error;
-      // "streaming": nothing more to schedule. The stream drives from here, and
-      // holding it open is the whole point — see the note above subscribe().
     } catch (err) {
-      // stop() destroys the in-flight request, which surfaces here as a failure.
-      // A deliberate shutdown is not an outage and must not write one to the log,
-      // and a superseded run must not schedule a reconnect racing the live one.
       if (!this.current(run)) return;
       const msg = errorMessage(err);
       // Once per outage — a machine off all week shouldn't spam the log every retry.
@@ -958,20 +600,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     }
   }
 
-  /**
-   * Open the one held stream, and say what came back.
-   *
-   * NO DEMAND GATE, deliberately, and this reverses what the poll did. Five
-   * requests a second at nobody was worth dropping to a five-second keepalive;
-   * an idle subscription costs one ~40-byte heartbeat frame a second and no
-   * requests at all, so it is cheaper than the keepalive poll that gate fell
-   * back to. Closing it when the last browser leaves would buy nothing and cost
-   * the first display that opens a blank panel until the subscribe completes —
-   * and it would put the in-process consumers `inDemand` exists to count back
-   * in the same hole.
-   *
-   * Never throws: the three outcomes are all things the caller must tell apart.
-   */
+  /** Keep the stream open without demand because an idle stream costs one 40-byte frame per second. */
   private subscribe(host: string, port: number): Promise<SubscribeOutcome> {
     return new Promise((resolve) => {
       const body = JSON.stringify(STREAM_ENDPOINTS);
@@ -982,10 +611,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         resolve(outcome);
       };
 
-      // Declared ahead of the request so the response handler can clear it. As a
-      // `const` after the http.request() call it sits in a temporal dead zone
-      // that only Node's promise never to call the handler synchronously keeps
-      // safe, and that is not a thing to depend on.
       let headerTimer: ReturnType<typeof setTimeout> | null = null;
       const clearHeaderTimer = (): void => {
         headerTimer = cleared(headerTimer);
@@ -1009,28 +634,18 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
           if (status < 200 || status >= 300) {
             res.resume();
             res.destroy();
-            // Forget the request: the caller is about to start polling, and a
-            // late 'error' on this dead handle must not schedule a reconnect on
-            // top of the poll timer. endStream's guard reads these two fields.
+            // Null the request so a late error on this dead handle cannot schedule a second reconnect.
             this.req = null;
             settle({ kind: "unsupported", status });
             return;
           }
-          // Deliberately NOT gated on a text/event-stream content-type: 21.3
-          // answers this request with `transfer-encoding: chunked` and no
-          // content-type at all, so requiring one would reject the live shape.
+          // ProPresenter 21.3 can omit Content-Type.
           this.stream = res;
           res.setEncoding("utf8");
           this.streamHadData = false;
           this.armSustainTimer();
           console.log(`[propresenter] streaming ${STREAM_ENDPOINTS.length} endpoints from ${host}:${port}`);
-          // A 2xx is NOT proof while the publisher is wedged — a 2xx is exactly
-          // what a wedged one gives, every fifteen seconds, for ever. Reporting
-          // it here unconditionally is what put the row back to green after the
-          // threshold had turned it red and left it there: the listener saw
-          // connected, error, connected, and nothing red it again because the
-          // count had already passed the threshold. Past the threshold the row
-          // waits for a BYTE (below), which a wedged publisher never sends.
+          // Past the silent threshold, the first byte proves recovery. A 2xx alone is insufficient.
           if (this.silentStreams < SILENT_STREAMS_BEFORE_ERROR) this.reportStreaming(host, port);
 
           const reader = createSseReader({
@@ -1041,19 +656,8 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
               ),
           });
           res.on("data", (chunk: string) => {
-            // Data proves the stream is REAL. It does not prove it is WORTH
-            // anything, which is why the back-off reset is not here any more: a
-            // peer that sends its subscribe snapshot and hangs up delivers data
-            // on every cycle, and resetting on it pinned the delay at the base
-            // for ever. Lasting longer than sustainMs() is what forgives the
-            // back-off now; this only records that the stream was not silent.
             if (!this.streamHadData) {
               this.streamHadData = true;
-              // The first byte, and the ONLY thing a wedged publisher cannot
-              // fake. For an ordinary stream this is a no-op — report() drops
-              // the identical pair already sent on the 2xx above — and past the
-              // threshold it is what clears the red row, because the 2xx no
-              // longer does.
               this.reportStreaming(host, port);
             }
             this.armIdleWatchdog();
@@ -1066,21 +670,10 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         },
       );
       this.req = req;
-      // A deadline on the RESPONSE HEADERS only, cleared the moment they arrive.
-      //
-      // Not `timeout:` on the request, which is a socket-inactivity timer and
-      // would go on killing a perfectly healthy stream every time the stage is
-      // quiet — the exact shape of the bug this file has already shipped once,
-      // where a timeout sat on test() and not on the long-lived path. Without
-      // something here, a peer that accepts the TCP connection and then never
-      // answers leaves this promise pending for ever: connect() never returns,
-      // nothing is scheduled, and the instance is wedged with no log line.
+      // Time out headers only so a quiet healthy stream can stay open.
       headerTimer = setTimeout(() => {
         req.destroy(new Error(`no response to status/updates within ${REQUEST_TIMEOUT_MS}ms`));
       }, REQUEST_TIMEOUT_MS);
-      // The backstop, for a stream held across a quiet week. The watchdog armed
-      // on the response is what notices a drop inside a service — see
-      // SOCKET_KEEPALIVE_MS and STREAM_IDLE_MS.
       keepSocketAlive(req, SOCKET_KEEPALIVE_MS);
       req.on("error", (err) => {
         clearHeaderTimer();
@@ -1088,11 +681,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         // died mid-stream). Only the first is an outcome; the second is an end.
         if (settled) this.endStream(errorMessage(err));
         else {
-          // Same reason as the unsupported branch above, and the other half of
-          // the same fix: the caller is about to back off and re-dial, and a
-          // late event on this dead handle would reach endStream — whose only
-          // guard is these two fields — and schedule a second reconnect racing
-          // the first.
           this.req = null;
           settle({ kind: "failed", error: err });
         }
@@ -1101,54 +689,24 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     });
   }
 
-  /** The stream is over. Log it once per outage, then back off and re-dial. */
   private endStream(reason: string): void {
     if (!this.stream && !this.req) return; // already torn down on purpose
     const hadData = this.streamHadData;
     this.closeStream();
     if (!this.running) return;
-    // A stream that delivered NOTHING is not an outage of the machine — /version
-    // will answer, the subscribe will be accepted, and the whole cycle will
-    // repeat. Counting them is what lets the badge stop agreeing with a display
-    // that has been frozen since the publisher wedged.
     this.silentStreams = hadData ? 0 : this.silentStreams + 1;
-    // Once per outage, through the base's outage log: a peer flapping
-    // open/closed says it once and then rides the ramp. The kind is fixed, so
-    // a reason that varies per stream is not mistaken for a new problem.
-    // Scheduled first, because the line says the delay that was chosen.
     this.scheduleReconnect();
     this.noteOutage(
       `stream ended (${reason}) — reconnecting in ${Math.round(this.nextDelayMs / 1000)}s`,
       "stream ended",
     );
-    // The badge is left alone for an ordinary drop, on purpose: the next
-    // connect() probes /version, a machine that is genuinely gone fails THERE
-    // and reports the error with an address in it, and flipping it here would
-    // flap the card green/red on every reconnect.
-    //
-    // That reasoning holds only while /version can fail. A ProPresenter whose
-    // HTTP server is alive and whose update publisher is wedged answers
-    // /version, accepts the subscribe and then says nothing — so nothing ever
-    // fails "THERE", the card stays green, and every stage display holds the
-    // slide from before the wedge.
-    //
-    // AT OR PAST the threshold, not exactly at it. Strict equality reported the
-    // wedge once, at two, and never again — so the next stream's 2xx put the row
-    // back to green and the third, fourth and fifth silent streams could not
-    // take it back. The row on a permanently wedged publisher read green, which
-    // is the whole thing this counter exists to stop.
+    // Leave the badge alone on an ordinary drop so the next /version failure can name the address.
     if (this.silentStreams >= SILENT_STREAMS_BEFORE_ERROR) {
       const detail =
         `${this.host}:${this.port} accepts the status subscription and then sends nothing — ` +
         "the displays are holding the last slide it sent. Is ProPresenter's Network view wedged?";
-      // ONCE in the log, at the threshold: an operator wants the line, not one
-      // every fifteen seconds for the rest of the service. The counter resets on
-      // the first byte of any stream, so a machine that recovers and wedges
-      // again says so again.
+      // At and beyond the threshold, report each time and log once.
       if (this.silentStreams === SILENT_STREAMS_BEFORE_ERROR) console.warn(`[propresenter] ${detail}`);
-      // EVERY time. report() drops the identical pair, so while the row is
-      // already red this costs nothing — and if anything on the stream path ever
-      // reports connected in between, the next silent stream takes it back.
       this.report("error", detail);
       this.goOffline();
     }
@@ -1161,37 +719,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     this.report("connected", `Streaming from ${host}:${port}`);
   }
 
-  /**
-   * How long a stream must hold before its back-off is forgiven.
-   *
-   * TWO heartbeat windows, plus the delay that got us here — and that third term
-   * CAPPED at one more window, which is the whole point of the Math.min.
-   *
-   * Two rather than one because surviving exactly one window is a dead heat with
-   * the idle watchdog — both are armed at the same instant on the same
-   * response — and a stream that only just outlived the watchdog has proved
-   * nothing anyway. Plus the back-off, so a peer that accepts the subscription
-   * and dies cannot reset a ramp it is supposed to be climbing however far out
-   * the ramp has got. `streamIdleMs` rather than the constant, so a test that
-   * shortens the watchdog shortens this with it.
-   *
-   * UNCAPPED, that third term made the bar move with the ramp and the ramp could
-   * never be forgiven. At the shipped 5s base and 15s watchdog the windows ran
-   * 35s, 40s, 50s, 70s, 110s, 150s: a booth machine whose SSE dies every ~25s
-   * reaches attempt 3 in a couple of minutes, and from then on a 60-second
-   * stream delivering a heartbeat a second cannot clear a bar that has moved
-   * past it. It re-dials on the 2-minute service-window clamp instead of the 5s
-   * base it used to, and said nothing in the log, because endStream's
-   * "first failure" gate (since replaced by the base's outage log) was false for
-   * ever.
-   *
-   * Capped at one window the worst case is 3 x streamIdleMs — 45s — which is
-   * under the 2-minute reconnect ceiling, so a stream that survives a single
-   * reconnect cycle always forgives. The gradient the term was for survives; the
-   * unboundedness that made it a regression does not. The case it was written
-   * for — a peer that accepts the subscription and hangs up — is covered by the
-   * silent-stream counter, which the back-off is not the right tool for.
-   */
+  /** Require two idle windows plus the delay that got us here. Cap the delay term at one idle window so the threshold cannot outrun the ramp. */
   private sustainMs(): number {
     return Math.min(this.nextDelayMs, this.streamIdleMs) + this.streamIdleMs * 2;
   }
@@ -1410,19 +938,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     this.scheduleIn(this.inDemand ? this.pollMs : IDLE_INTERVAL_MS);
   }
 
-  /**
-   * Current + next service (playlist) item names.
-   *
-   * Caches the items list and re-reads `/v1/playlist/{uuid}` only when the active
-   * playlist changes — or when a recorded failure comes due for a retry.
-   *
-   * THE UUID IS RECORDED EITHER WAY. It used to be assigned only on the success
-   * path, so a playlist that could not be read never satisfied the "has it
-   * changed?" guard and was re-fetched on every single cycle, for ever. That is
-   * not hypothetical: the API answers 404 for a Planning Center linked playlist,
-   * which is a normal Sunday here, so the failing branch was the steady state and
-   * it cost a request per poll on top of the six.
-   */
   private async resolveServiceItems(
     host: string,
     port: number,
@@ -1434,9 +949,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     const curIndex = asNumber(pick(playlistActive, "presentation", "item", "index"));
     if (!pUuid) return { current: curName, next: null };
 
-    // A different playlist is read at once; the same one that failed waits out
-    // its back-off. Checked in that order on purpose — an operator switching to
-    // a readable playlist must not be made to wait for the broken one's timer.
     const changed = pUuid !== this.playlistUuid;
     const retryDue = this.playlistRetryAt > 0 && Date.now() >= this.playlistRetryAt;
     if (changed || retryDue) {
@@ -1446,9 +958,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       }
       try {
         const pl = await getJson(host, port, `/v1/playlist/${pUuid}`);
-        // teardown() empties this cache precisely so a reconnect to a different
-        // (or edited) service cannot leak a stale "next item". A read that was
-        // already in flight must not put the old one straight back.
         if (!this.current(run)) return { current: curName, next: null };
         const items = pick(pl, "items");
         this.playlistItems = Array.isArray(items)
@@ -1464,19 +973,13 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         this.playlistRetryAt = 0;
       } catch (err) {
         if (!this.current(run)) return { current: curName, next: null };
-        // Not rethrown, and this is the one place in this file that degrades
-        // rather than propagates: the caller is about to publish a whole status
-        // frame, and failing it because one optional field could not be resolved
-        // would blank the slide, the sections and the timers along with it. The
-        // failure IS returned — `next` comes back null, which is what the display
-        // shows — and it is on the log with the reason and the address.
+        // Record the playlist uuid even on failure to avoid refetching each frame. Degrade the playlist fields so the slide stays visible.
         this.playlistUuid = pUuid; // recorded on failure too: see the note above
         this.playlistItems = [];
         this.playlistFailures++;
         const wait = backoffMs(this.playlistFailures, this.playlistRetryBaseMs, this.playlistRetryMaxMs);
         this.playlistRetryAt = Date.now() + wait;
         if (this.playlistFailures === 1) {
-          // Once per playlist, not once per frame. The retry is quiet after this.
           console.warn(
             `[propresenter] playlist unreadable on ${host}:${port} (${scrubCause(errorMessage(err))}) — ` +
               `no next-item name, retrying in ${Math.round(wait / 1000)}s`,
@@ -1582,13 +1085,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     // not anchored the way the OBS record clock is lives on that function.
     const runningTimers: ProTimer[] = proTimersFrom(timers);
 
-    // Stash preview target + key (thumbnail index is the 0-based slide index).
-    // The key includes the current arrangement so that reordering a song (same
-    // presentation uuid + same index, but a different slide there) still busts the
-    // <img> cache and refetches the live thumbnail.
-    // The thumbnail proxy fetches by ProPresenter's own slide index, so keep the
-    // RAW index here (not the content-matched counter). The key also includes the
-    // arrangement so a live reorder busts the <img> cache.
+    // Use the raw ProPresenter index for the thumbnail proxy and include the arrangement so reordering invalidates the cached image.
     const arrUuid = asString(pick(active, "presentation", "current_arrangement"));
     this.activeUuid = asString(pick(active, "presentation", "id", "uuid"));
     this.slideIdxZero = idxZeroRaw;
@@ -1623,17 +1120,10 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
 
   protected override emit(status: ProPresenterStatusDTO): void {
     this.last = status;
-    // Only push when something actually changed — at 2 Hz an unchanged broadcast
-    // would re-render every dashboard for nothing.
     const json = JSON.stringify(status);
     if (json === this.lastJson) return;
     this.lastJson = json;
-    // Stamped, and bumped only here — past the unchanged-frame return above, so
-    // the version advances exactly when a real change is published. The hydrate
-    // read answers from getLatest(), which carries the same counter, letting a
-    // dashboard drop a read that is older than a push it already applied.
-    // `lastJson` is taken from the UNSTAMPED status so the change test is
-    // unaffected by the counter.
+    // Bump rev only on a changed frame.
     this.bumpRev();
     broadcast(this.channel, this.stamped(status));
     this.onEmitCb?.();

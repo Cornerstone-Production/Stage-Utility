@@ -200,6 +200,14 @@ export const TYPE_NAMES: Record<IconKey, string> = {
   dimension: "Dimension",
 };
 
+/** Drawn for a symbol kind this bundle does not know: a tab on an older bundle meets a symbol the server gained. */
+const UNKNOWN_SYMBOL: SymbolDef = { name: "Unknown symbol", box: [24, 24], parts: [{ el: "rect", x: 3, y: 3, width: 18, height: 18, rx: 3 }, path("M9 9h6v6H9z")] };
+
+/** The drawing for `kind`, or the placeholder; an own-property check, so "constructor" is not a kind. */
+function symbolDef(kind: string): SymbolDef {
+  return Object.prototype.hasOwnProperty.call(SYMBOLS, kind) ? SYMBOLS[kind as SymbolKind] : UNKNOWN_SYMBOL;
+}
+
 /** The palette key an item is drawn and listed under. */
 export function iconKeyOf(it: Pick<PlotItem, "type" | "symbol" | "textKind">): IconKey | `sym:${SymbolKind}` {
   if (it.type === "symbol" && it.symbol) return `sym:${it.symbol}`;
@@ -209,7 +217,7 @@ export function iconKeyOf(it: Pick<PlotItem, "type" | "symbol" | "textKind">): I
 
 /** An item's palette icon. */
 export function iconDrawing(key: IconKey | `sym:${SymbolKind}`): Drawing {
-  return key.startsWith("sym:") ? SYMBOLS[key.slice(4) as SymbolKind] : TYPE_ICONS[key as IconKey];
+  return key.startsWith("sym:") ? symbolDef(key.slice(4)) : TYPE_ICONS[key as IconKey];
 }
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -224,20 +232,20 @@ export function fitTransform(d: Drawing, x: number, y: number, w: number, h: num
 
 /** What an item is, as the inspector heads it: "Symbol · Drum kit", "Text · Callout", "Box". */
 export function itemTypeName(it: Pick<PlotItem, "type" | "symbol" | "textKind">): string {
-  if (it.type === "symbol" && it.symbol) return `Symbol · ${SYMBOLS[it.symbol].name}`;
+  if (it.type === "symbol" && it.symbol) return `Symbol · ${symbolDef(it.symbol).name}`;
   if (it.type === "text") return `Text · ${TYPE_NAMES[it.textKind ?? "label"]}`;
   return TYPE_NAMES[it.type as IconKey];
 }
 
 /** What an item is, short, for a tap's details: "Drum kit", "Connection point". */
 export function itemKindName(it: Pick<PlotItem, "type" | "symbol" | "textKind">): string {
-  return it.type === "symbol" && it.symbol ? SYMBOLS[it.symbol].name : itemTypeName(it);
+  return it.type === "symbol" && it.symbol ? symbolDef(it.symbol).name : itemTypeName(it);
 }
 
 /** A symbol as large as fits in the w x h box at (x, y), centred, in `color`, its
  *  line `strokeWidth` screen pixels at any scale. The plot and the legend draw it. */
 export function SymbolDrawing({ kind, x, y, w, h, strokeWidth, color }: { kind: SymbolKind; x: number; y: number; w: number; h: number; strokeWidth: number; color: string }) {
-  const def = SYMBOLS[kind];
+  const def = symbolDef(kind);
   return (
     <g
       data-symbol={kind}

@@ -1,0 +1,7 @@
+[
+  {
+    "commit": "4e05d294f",
+    "betaOnly": true,
+    "reason": "Corrects 15e218318 from the same branch, which moved the subscriber checks to load; neither reached main, and the trailer was missed before the push."
+  }
+]

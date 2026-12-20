@@ -29,6 +29,7 @@ import { servicePeakLevel, type ServicePeakLevel } from "./spl-history-section";
 import { peakLabel, type PlotPrefs } from "./sound-plot";
 import { fmtDelta, fmtDur, fmtTime, isCountedItem, summarize } from "./overview-data";
 import { QUIET_LINK } from "../../lib/link-classes";
+import { observeResize } from "../../lib/use-element-size";
 
 /** Mean per-item over/under (seconds) + how many ran over, for items with both
  *  planned and actual times. Lives here because the "Avg overrun" KPI is its
@@ -467,11 +468,9 @@ export function useHeaderInset(ref: React.RefObject<HTMLElement | null>): number
       // down by the height of a header no longer on screen.
       root.style.removeProperty(HEADER_INSET_VAR);
     };
-    if (typeof ResizeObserver === "undefined") return drop;
-    const obs = new ResizeObserver(write);
-    obs.observe(el);
+    const stop = observeResize(el, write);
     return () => {
-      obs.disconnect();
+      stop();
       drop();
     };
     // `ref` is a parameter here (unlike the component-local useRef() this
