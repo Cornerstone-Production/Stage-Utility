@@ -2,9 +2,11 @@
 // JSON from a file or a request, where an array or null is a malformed value
 // rather than an object, and isStringList for a list of names.
 //
-// Lives in main/types, not main/services: the ServiceCue Worker imports it from
-// validate.ts, and a type module never imports from services.
+// Lives in main/types, not main/services: type modules and the renderer import
+// it, and a type module never imports from services.
 // One definition: a reader of untrusted JSON imports it instead of writing it again.
+// The ServiceCue Worker is the exception: it imports nothing from main/ but the
+// contract (servicecue-publish.ts), so validate.ts keeps a copy of isRecord.
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);

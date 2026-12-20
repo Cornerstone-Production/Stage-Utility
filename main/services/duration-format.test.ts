@@ -22,7 +22,7 @@ describe("formatHms", () => {
     ["a negative clamps when flooring", -0.4, { round: "floor" }, "0:00"],
     ["a negative with a minus", -65, { negative: "minus" }, `${M}1:05`],
     ["a negative with a minus past an hour", -4500, { negative: "minus" }, `${M}1:15:00`],
-    ["a hair under zero keeps its minus", -0.4, { negative: "minus" }, `${M}0:00`],
+    ["a hair under zero rounds to a plain zero, as formatSignedHms does", -0.4, { negative: "minus" }, "0:00"],
     ["hours never: minutes keep counting", 4500, { hours: "never" }, "75:00"],
     ["hours never, short", 65, { hours: "never" }, "1:05"],
     ["hours always, padded", 4500, { hours: "always", padHours: true }, "01:15:00"],

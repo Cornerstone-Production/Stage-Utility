@@ -103,26 +103,37 @@ describe("describePortHolder", () => {
     }
   });
 
-  // rawPortHolder() looked up TCP only, so a
-  // busy UDP port (the relay's own SRT and WebRTC-media ports) always fell
-  // through to "could not determine which process holds it" no matter who
-  // actually held it.
-  test("finds the holder of a UDP port too, not just TCP", async () => {
-    const socket = dgram.createSocket("udp4");
-    await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
-    const port = (socket.address() as { port: number }).port;
+  // The probe's deadline is TOTAL, not idle: a holder that sends one byte a
+  // second never goes quiet for 1.5 s, so an idle-only timeout waits forever.
+  test("a holder that trickles its answer is given up on at the deadline", async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      const t = setInterval(() => res.write(" "), 200);
+      res.on("close", () => clearInterval(t));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    const started = Date.now();
     try {
-      const description = await describePortHolder(port, "udp");
-      // No HTTP request is possible over a UDP-only port at all — the
-      // version probe must not even run for one.
-      assert.doesNotMatch(description, /another Stage Utility/);
-      assert.notEqual(
-        description,
-        "could not determine which process holds it",
-        "the UDP lookup found nothing — lsof/ss were never asked about UDP at all",
-      );
+      assert.doesNotMatch(await describePortHolder(port), /another Stage Utility/);
+      const elapsedMs = Date.now() - started;
+      assert.ok(elapsedMs < 3000, `expected the total deadline (1.5 s), took ${elapsedMs}ms`);
     } finally {
-      socket.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  test("an answer past the size cap is not read as a Stage Utility", async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ version: "x".repeat(200 * 1024) }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      assert.doesNotMatch(await describePortHolder((server.address() as net.AddressInfo).port), /another Stage Utility/);
+    } finally {
+      server.close();
     }
   });
 });

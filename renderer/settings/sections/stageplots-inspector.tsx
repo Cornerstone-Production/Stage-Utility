@@ -17,7 +17,7 @@ import { Input } from "../../components/ui/input";
 import { NumberInput } from "../../components/ui/number-input";
 import { Switch } from "../../components/ui/switch";
 import { cn } from "../../lib/cn";
-import { uid } from "../../lib/uid";
+import { uid } from "@main/services/uid";
 import type { EditorAction } from "../../main/stageplots/editor-state";
 import { keepsShape } from "../../main/stageplots/geometry";
 import { labelSuggestions, venueLabels } from "../../main/stageplots/label-suggestions";

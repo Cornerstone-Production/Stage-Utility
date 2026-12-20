@@ -1,8 +1,4 @@
-// layout-image-store.ts — Stores images uploaded for custom-layout "image" objects
-// as files in the data dir, referenced by a short URL. Keeping the bytes out of the
-// layout JSON matters: layouts ride inside stage:state, which is broadcast to every
-// display — a base64 image there would bloat every push. The layout only holds
-// "/layout-images/<hash>.<ext>"; the file is served + cached like any static asset.
+// Images for custom-layout image objects, served from /layout-images/.
 
 import * as fs from "fs/promises";
 import * as path from "path";

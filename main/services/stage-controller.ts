@@ -26,7 +26,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { adoptLegacyStoreFiles } from "./store-file-adoption.js";
 import { migrateNeverChosenDefaults, countNeverChosen, migrateCardHairline, countFaintHairlines } from "./never-chosen-defaults.js";
 import { liveRulesDeps, runActionButtonMigration } from "./action-button-migration.js";
-import { seedHomeView, screensListViews, HOME_VIEW_ID } from "./home-view";
+import { seedHomeView, screensListViews, HOME_VIEW_ID } from "./home-view.js";
 import { messagingStore } from "./messaging-store.js";
 import { notesStore, type NotesContent } from "./notes-store.js";
 import { checklistTicksStore } from "./checklist-ticks-store.js";
@@ -70,6 +70,7 @@ import { serviceRunning, shouldRecordLive } from "./live-service-gate.js";
 import { isStringList } from "../types/is-record.js";
 import { PCO_FAILURE_HOLD_MS, PcoReadCache } from "./pco-read-cache.js";
 import {
+  admitsType,
   incompleteOf,
   isDefaultRundownPlan,
   planWindow,
@@ -1489,8 +1490,13 @@ export class StageController {
       // Planning Center's failure is an answer; anything else is a bug and propagates.
       if (!(err instanceof UpcomingUnavailable)) throw err;
       // The last good list, from any window, with `unavailable` set, or an empty one.
+      // Only its rows of types this allowlist covers: it may have been read under
+      // another, by a read that was still running when the allowlist changed and was
+      // kept after setAllowedServiceTypes dropped the old one, or before an allowlist
+      // moved by anything else.
       const last = this.reads.lastGood<UpcomingList>(upcomingKept(acct.appId));
-      return { plans: last?.value.plans ?? [], cacheAgeMs: last ? Date.now() - last.at : 0, unavailable: err.message };
+      const plans = (last?.value.plans ?? []).filter((p) => admitsType(allowed, p.serviceTypeId));
+      return { plans, cacheAgeMs: last ? Date.now() - last.at : 0, unavailable: err.message };
     }
   }
 

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it, before, beforeEach } from "node:test";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Output, View } from "../types/views.js";
 
 tempDataDir("stage-surface-", { home: true });
 

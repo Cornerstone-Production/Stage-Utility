@@ -446,6 +446,14 @@ describe("config restore checks", () => {
     assert.deepEqual(await readOnDisk("automation-rules.json"), [ok]);
   });
 
+  test("refuses a cooldown or once-per-service that is not a number or a boolean, naming it", async () => {
+    const rule = (GOOD["automation-rules.json"] as Record<string, unknown>[])[0];
+    const refused = (over: Record<string, unknown>) => configSnapshot.apply(bundleOf({ "automation-rules.json": [{ ...rule, ...over }] }));
+    await assert.rejects(() => refused({ cooldownSec: "600" }), /rule 1's cooldownSec must be a number/);
+    await assert.rejects(() => refused({ cooldownSec: -1 }), /rule 1's cooldownSec must be a number of seconds, 0 or more/);
+    await assert.rejects(() => refused({ oncePerService: "false" }), /rule 1's oncePerService must be true or false/);
+  });
+
   test("refuses ids that would reach the prototype, and a binding to no screen", async () => {
     const rule = (GOOD["automation-rules.json"] as object[])[0];
     const cases: [string, unknown, RegExp][] = [

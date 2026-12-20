@@ -11,7 +11,7 @@
 // answers do not depend on whether this checkout has been built.
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { after, before, test } from "node:test";
 import * as zlib from "node:zlib";
@@ -125,6 +125,20 @@ test("with no built index, / falls back to the control page when one is installe
   assert.equal(r.body, "<html>control</html>");
 });
 
+test("an installed control page the server cannot read is a 500 and a log line, not a silent one", { skip: process.getuid?.() === 0 }, async () => {
+  chmodSync(path.join(root, "control.html"), 0o000);
+  try {
+    let home!: Awaited<ReturnType<typeof get>>;
+    const lines = await errorLines(async () => {
+      home = await get("/");
+    });
+    assert.equal(home.status, 500);
+    assert.ok(lines.some((l) => l.startsWith("[remote-server] handler error /:")), `nothing logged:\n${lines.join("\n")}`);
+  } finally {
+    chmodSync(path.join(root, "control.html"), 0o644);
+  }
+});
+
 test("an HTML document is stamped with the version it was built at, and the extensionless path falls back to the kiosk shell", async () => {
   put("index.html", "<html><head><title>Kiosk</title></head><body>k</body></html>");
   const doc = await get("/index.html");
@@ -143,4 +157,63 @@ test("a path the API owns is never answered by the static build", async () => {
   const r = await get("/api/not-a-route");
   assert.equal(r.status, 404);
   assert.equal(r.headers["content-type"], "application/json");
+});
+
+test("a path through a file, a directory or a name too long for the disk answers as a path that is not there", async () => {
+  // index.html exists from here on (the test above wrote it), so each is the kiosk shell.
+  // (`/` is not one of them: it is an operator path, app.html, which this build lacks.)
+  for (const pathname of ["/index.html/x", "/assets", `/${"a".repeat(300)}`]) {
+    const r = await get(pathname);
+    assert.equal(r.status, 200, pathname);
+    assert.match(r.body, /<body>k<\/body>/, pathname);
+  }
+  const deep = await get(`/assets/${"a".repeat(300)}.js`);
+  assert.equal(deep.status, 404, "with an extension it is the JSON 404, as a missing file is");
+});
+
+// chmod cannot lock root out, so these mean nothing run as root.
+const asRoot = process.getuid?.() === 0;
+
+/** console.error's lines while `fn` runs. */
+async function errorLines(fn: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
+  try {
+    await fn();
+  } finally {
+    console.error = original;
+  }
+  return lines;
+}
+
+test("a build file the server cannot read is a 500 and one log line naming it, however often it is asked for", { skip: asRoot }, async () => {
+  put("assets/locked-abc123.js", BIG_JS);
+  chmodSync(path.join(build, "assets/locked-abc123.js"), 0o000);
+  try {
+    let first!: Awaited<ReturnType<typeof get>>;
+    const lines = await errorLines(async () => {
+      first = await get("/assets/locked-abc123.js");
+      await get("/assets/locked-abc123.js");
+    });
+    assert.equal(first.status, 500, "not the 404 of a file that is not there");
+    assert.doesNotMatch(first.body, /locked-abc123|EACCES|\//, "the reply names no file");
+    assert.deepEqual(lines, [`[remote-server] could not read the app's ${path.join("assets", "locked-abc123.js")} (EACCES)`]);
+  } finally {
+    chmodSync(path.join(build, "assets/locked-abc123.js"), 0o644);
+  }
+});
+
+test("a kiosk shell the server cannot read is a 500, not the control page", { skip: asRoot }, async () => {
+  chmodSync(path.join(build, "index.html"), 0o000);
+  try {
+    let shell!: Awaited<ReturnType<typeof get>>;
+    const lines = await errorLines(async () => {
+      shell = await get("/display-9");
+    });
+    assert.equal(shell.status, 500);
+    assert.deepEqual(lines, ["[remote-server] could not read the app's index.html (EACCES)"]);
+  } finally {
+    chmodSync(path.join(build, "index.html"), 0o644);
+  }
 });

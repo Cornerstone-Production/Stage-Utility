@@ -19,6 +19,7 @@ import {
   withinWindow,
   UPCOMING_LOOKBACK_DAYS,
 } from "./upcoming-plans.js";
+import type { PlanDTO, ServiceTypeDTO, UpcomingPlan } from "../types/pco.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** 18:00 Chicago on Tuesday 8 September 2026 — after a UTC box has rolled its

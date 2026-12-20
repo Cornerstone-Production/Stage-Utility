@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { asMigratedConsole, findLeftoverCopy, planScreenRoles, type StoredOutput } from "./screen-role-migration.js";
-import { screenIsControlSurface, viewCanBeControlSurface, viewSurface } from "../types/views.js";
+import { screenIsControlSurface, type View, viewCanBeControlSurface, viewSurface } from "../types/views.js";
 
 // A screen's role now comes from its view. This takes the role an older build
 // stored on the screen out of the data, and the property it must keep is the one

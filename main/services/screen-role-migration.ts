@@ -13,7 +13,7 @@
 // Pure: it decides, the controller makes the copies and reports. A second pass
 // over its own output finds nothing.
 
-import { screenName, screensShowing, viewCanBeControlSurface, viewSurface, type ViewSurface } from "../types/views.js";
+import { type Output, screenName, screensShowing, type View, viewCanBeControlSurface, viewSurface, type ViewSurface } from "../types/views.js";
 
 /** What the copy of a view made for one screen is called. */
 function copyViewName(view: Pick<View, "name">, surface: ViewSurface): string {

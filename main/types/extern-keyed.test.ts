@@ -27,7 +27,7 @@ const TMP = tempDataDir("stage-extern-keyed-", { home: true });
 const { externKeyed } = await import("./extern-keyed.js");
 const { CAPABILITIES, hasCapability } = await import("./object-capabilities.js");
 const { LEGACY_TRANSLUCENT_GROUNDS, opaqueGroundFor } = await import("./readout-types.js");
-const { KIND_DRAWS_TOP_BAR } = await import("./views.js");
+const { KIND_CAN_BE_CONSOLE, KIND_DRAWS_TOP_BAR } = await import("./views.js");
 const { AUTOMATION_ACTIONS } = await import("../services/automation-actions.js");
 const { AUTOMATION_CONDITIONS, firstFailingCondition } = await import(
   "../services/automation-conditions.js"
@@ -63,6 +63,7 @@ const EXPORTED: Record<string, object> = {
   ROSSTALK_COMMANDS,
   CAPABILITIES,
   LEGACY_TRANSLUCENT_GROUNDS,
+  KIND_CAN_BE_CONSOLE,
   KIND_DRAWS_TOP_BAR,
 };
 
@@ -76,6 +77,7 @@ const EXPECTED_TABLES = [
   "AUTOMATION_CONDITIONS",
   "AUTOMATION_TRIGGERS",
   "CAPABILITIES",
+  "KIND_CAN_BE_CONSOLE",
   "KIND_DRAWS_TOP_BAR",
   "LEGACY_TRANSLUCENT_GROUNDS",
   "PVP_ACTIONS",

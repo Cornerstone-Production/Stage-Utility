@@ -23,6 +23,7 @@ import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 
 import { APP_ROOT } from "./app-root.js";
+import { pkgVersion } from "./app-version.js";
 import { summarizeChangelog } from "./changelog.js";
 import { updateNoticesStore } from "./update-notices-store.js";
 import * as fs from "node:fs";
@@ -62,29 +63,9 @@ const REPO_ROOT = APP_ROOT;
 // "main" = stable/production, "beta" = pre-release test track.
 const TRACKS = ["main", "beta"];
 
-/**
- * The running version.
- *
- * A checkout carries package.json; a packaged install ships a VERSION file
- * instead, because the artifact contains no manifest. Without the second source a
- * packaged server reports 0.0.0 — which the UI shows, and which makes every
- * release look older than the one before it.
- */
-export function pkgVersion(): string {
-  try {
-    const v = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version;
-    if (v) return v;
-  } catch {
-    // no manifest — packaged install
-  }
-  try {
-    const v = fs.readFileSync(path.join(REPO_ROOT, "VERSION"), "utf8").trim();
-    if (v) return v;
-  } catch {
-    // neither — fall through
-  }
-  return "0.0.0";
-}
+// Lives in app-version.ts so the config snapshot and the data archive read it the
+// same way; re-exported because the rest of the app has always imported it here.
+export { pkgVersion };
 
 /** Seams for tests: a fake git and a canned releases response let a test drive
  *  the REAL checkForUpdate path as a packaged install, on a machine that is a
