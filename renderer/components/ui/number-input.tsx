@@ -132,6 +132,10 @@ export function NumberInput({
    *  `onChange`, and the press's release `onCommit`, with the stepped value, and a
    *  blur that committed it again would be writing the same number twice. */
   const edited = React.useRef(false);
+  /** The value when this visit's first keystroke landed: what junk left in the
+   *  box goes back to, since the keystrokes before it ("12" of "12abc") have
+   *  already been reported live. */
+  const visitStart = React.useRef<number | null>(value);
 
   useResyncOn([value, editing], () => {
     if (!editing) setText(display(value));
@@ -144,6 +148,7 @@ export function NumberInput({
   };
 
   function commitText(raw: string) {
+    if (!edited.current) visitStart.current = value;
     edited.current = true;
     setText(raw);
     if (raw.trim() === "") {
@@ -342,17 +347,21 @@ export function NumberInput({
           // was never set to committed that 0, clamped up to `min`, for nothing
           // more than a click in and a click out.
           //
-          // JUNK ("abc") is not an answer, so it reverts to whatever the value
-          // is — and where that value is itself absent, reverting IS going back
-          // to empty. Only the second clause makes that true; without it a typo
-          // on a blank field would have committed 0 by the branch below.
-          if (onUnset && (typed === "" || value == null)) {
+          // JUNK ("abc", "12abc", "1,000") is not an answer, so it reverts to
+          // the value the visit started with — and where that value was itself
+          // absent, reverting IS going back to empty. Only the second clause
+          // makes that true; without it a typo on a blank field would have
+          // committed 0 by the branch below.
+          const start = visitStart.current;
+          if (onUnset && (typed === "" || start == null)) {
             onUnset();
             setText("");
             return;
           }
-          setText(display(value));
-          onCommit?.(asNumber(value));
+          const back = Number.isFinite(start) ? start : value;
+          setText(display(back));
+          if (back !== value && typeof back === "number") onChange(back);
+          onCommit?.(asNumber(back));
         }}
         onChange={(e) => commitText(e.target.value)}
         // `placeholder:text-gray-a8` is the themed Input's own placeholder

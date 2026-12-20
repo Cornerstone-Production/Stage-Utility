@@ -54,7 +54,7 @@ function tap(el: Element) {
 // DOM this file installs has already been torn down.
 //
 // TWICE, not once: a held stepper fires many state updates in a single test
-// (up to nine `onChange`/`onCommit`/`setText` calls for the 1s-hold case),
+// (up to nine `onChange`/`setText` calls for the 1s-hold case),
 // and React's scheduler needed a second hop to fully settle after that many —
 // one `setImmediate` left a callback pending that then threw "window is not
 // defined" once the DOM came down, reproduced on the max-clamp repeat test.
@@ -161,6 +161,30 @@ describe("NumberInput", () => {
     }
   });
 
+  test("junk typed a key at a time goes back to the value the visit started with", () => {
+    // "12abc" typed: "1" and "12" are reported live, then "12a" is junk. The
+    // blur reverted to the live 12 and committed it.
+    for (const typed of ["12abc", "1,000"]) {
+      const commits: number[] = [];
+      const changes: number[] = [];
+      function Controlled() {
+        const [v, setV] = useState(5);
+        const change = (n: number) => {
+          changes.push(n);
+          setV(n);
+        };
+        return <NumberInput value={v} onChange={change} onCommit={(n) => commits.push(n)} aria-label="test field" />;
+      }
+      render(<Controlled />);
+      const field = screen.getByLabelText("test field") as HTMLInputElement;
+      fireEvent.focus(field);
+      for (let i = 1; i <= typed.length; i++) fireEvent.change(field, { target: { value: typed.slice(0, i) } });
+      fireEvent.blur(field);
+      assert.deepEqual({ shown: field.value, held: changes.at(-1), commits }, { shown: "5", held: 5, commits: [5] }, `"${typed}" typed a key at a time`);
+      cleanup();
+    }
+  });
+
   test("a whole number, a decimal and a sign are still read", () => {
     for (const [typed, n] of [["12", 12], [" 7 ", 7], ["2.5", 2.5], [".5", 0.5], ["-3", -3], ["4.", 4]] as const) {
       const { field, last } = setup({ value: 5 });
@@ -241,13 +265,13 @@ describe("NumberInput", () => {
   });
 
   test("held past the repeat delay steps more than once", async () => {
-    const { calls: commits } = setup({ value: 0, step: 1 });
+    const { calls: steps } = setup({ value: 0, step: 1 });
     const [, plus] = screen.getAllByRole("button");
 
     mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
     try {
       fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true });
-      assert.equal(commits.length, 1, "pressing down is one step by itself");
+      assert.equal(steps.length, 1, "pressing down is one step by itself");
       // Held for 1s: one step on press, then the repeat interval's first
       // firing lands at STEPPER_REPEAT_DELAY_MS + STEPPER_REPEAT_INTERVAL_MS
       // (an interval fires AFTER its period elapses, not at the moment it is
@@ -258,9 +282,9 @@ describe("NumberInput", () => {
       // itself, which is not how `setInterval` behaves.
       tickInSteps(1000);
       const expectedRepeats = Math.floor((1000 - STEPPER_REPEAT_DELAY_MS) / STEPPER_REPEAT_INTERVAL_MS);
-      assert.equal(commits.length, 1 + expectedRepeats, `expected ${1 + expectedRepeats} steps, got ${commits.length}`);
+      assert.equal(steps.length, 1 + expectedRepeats, `expected ${1 + expectedRepeats} steps, got ${steps.length}`);
       // Starting from 0, step 1: the Nth commit is worth N.
-      assert.equal(commits.at(-1), commits.length, "each repeat advances by exactly one step");
+      assert.equal(steps.at(-1), steps.length, "each repeat advances by exactly one step");
       fireEvent.pointerUp(plus, { pointerId: 1 });
     } finally {
       mock.timers.reset();
@@ -290,7 +314,7 @@ describe("NumberInput", () => {
   });
 
   test("a held stepper still clamps at max and stops advancing", async () => {
-    const { calls: commits } = setup({ value: 8, step: 1, max: 10 });
+    const { calls: steps } = setup({ value: 8, step: 1, max: 10 });
     const [, plus] = screen.getAllByRole("button");
 
     mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
@@ -298,12 +322,12 @@ describe("NumberInput", () => {
       fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true });
       tickInSteps(1000);
       fireEvent.pointerUp(plus, { pointerId: 1 });
-      assert.ok(commits.length >= 3, "expected multiple repeats before hitting max");
+      assert.ok(steps.length >= 3, "expected multiple repeats before hitting max");
       assert.ok(
-        commits.every((v) => v <= 10),
-        `a held stepper stepped past max: ${commits}`,
+        steps.every((v) => v <= 10),
+        `a held stepper stepped past max: ${steps}`,
       );
-      assert.equal(commits.at(-1), 10);
+      assert.equal(steps.at(-1), 10);
     } finally {
       mock.timers.reset();
       await flushReact();
@@ -415,8 +439,8 @@ describe("NumberInput", () => {
   });
 
   test("a stepper press followed by a blur commits once, not twice", () => {
-    // Why `bumpOnce` deliberately does not mark the box as edited: it has
-    // already reported the stepped value through both callbacks, and a blur
+    // Why `bumpOnce` deliberately does not mark the box as edited: the press
+    // has already reported the stepped value through both callbacks, and a blur
     // that committed the text it left behind would write the same number a
     // second time — a duplicate PATCH for every commit-on-blur caller.
     const { field, commits } = setup({ value: 5, step: 1 });
