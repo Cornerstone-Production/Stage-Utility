@@ -49,6 +49,7 @@ import { serverClock } from "../../lib/server-clock";
 import {
   Button,
   Checkbox,
+  confirm,
   DialogContent,
   DialogRoot,
   Input,
@@ -1335,6 +1336,13 @@ export function CueAccessCard() {
                   iconOnly
                   aria-label={`Revoke ${t.label}`}
                   onClick={async () => {
+                    const yes = await confirm({
+                      title: `Revoke ${t.label}?`,
+                      message: "Anything using this token stops working, Home Assistant included, until a new token is minted and pasted in. A token cannot be shown again.",
+                      confirmLabel: "Revoke",
+                      destructive: true,
+                    });
+                    if (!yes) return;
                     try {
                       await invoke("cues:revokeToken", { id: t.id });
                       refresh();
