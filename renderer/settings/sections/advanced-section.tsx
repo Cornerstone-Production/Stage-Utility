@@ -936,11 +936,12 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   // Read here rather than threaded down: the warning belongs beside the button
   // that causes it, and this is the same query the update panel already polls.
   const selfRecovers = useUpdateStatus().data?.selfRecovers;
-  const { data: snapshots } = useQuery({
+  const { data: snapshots, error: snapshotsError, isFetching: snapshotsFetching, refetch: refetchSnapshots } = useQuery({
     queryKey: ["config:listSnapshots"],
     queryFn: () => invoke<SnapshotMeta[]>("config:listSnapshots"),
     retry: 1,
   });
+  useLogLoadFailure("config-snapshot", "the saved snapshots", snapshotsError);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -1098,9 +1099,18 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
                 </div>
               ))}
             </div>
-          ) : (
+          ) : snapshotsError ? (
+            // A list that could not be read is not an empty one.
+            listLoadState({
+              loading: snapshotsFetching,
+              error: snapshotsError,
+              hasRows: false,
+              onRetry: () => void refetchSnapshots(),
+              noun: "the saved snapshots",
+            })
+          ) : snapshots ? (
             <p className="mt-2 text-caption2 text-gray-9">No saved snapshots yet.</p>
-          )}
+          ) : null}
         </Field>
       </FieldGroup>
     </FieldSet>

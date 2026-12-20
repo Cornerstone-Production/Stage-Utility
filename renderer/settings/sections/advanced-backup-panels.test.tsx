@@ -7,6 +7,8 @@
 //   a 3 that reached the server last left it holding 3.
 // - A schedule that could not be read hid the whole Automatic backups control,
 //   so the operator could not tell backups were unset.
+// - A snapshot list that could not be read said "No saved snapshots yet.", which
+//   an operator reads as no restore points existing.
 //
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND: node:assert inspects
 // `actual` to build its message, and inspecting a live jsdom element does not
@@ -112,6 +114,41 @@ test("a schedule that cannot be read says so, with a retry, instead of hiding Au
     );
     assert.ok(screen.queryByRole("button", { name: "Retry" }), "no Retry beside the failed read");
     assert.ok(f.logs.some((l) => l.tag === "backup"), "the failed read never reached /log");
+  } finally {
+    f.restore();
+  }
+});
+
+test("a snapshot list that cannot be read is shown as a failure, not as no snapshots", async () => {
+  let reads = 0;
+  const f = stubFetchWithLog((url, init) => {
+    if (url.includes("/api/backup/schedule")) return ok(SCHEDULE);
+    if (url.includes("/api/config/snapshots")) {
+      reads++;
+      return reply(500, { error: "snapshots unreadable" });
+    }
+    return inert(url, init);
+  });
+  try {
+    mount();
+    // The query retries once of its own accord; wait for both reads to have failed.
+    await eventually(() => assert.ok(reads >= 2, `${reads} reads so far`));
+    await eventually(() => assert.ok(screen.queryByText(/Couldn’t load the saved snapshots/), "the failed read is not shown"));
+    assert.equal(Boolean(screen.queryByText(/No saved snapshots yet/)), false, "a failed read is drawn as an empty list");
+    assert.ok(f.logs.some((l) => l.tag === "config-snapshot"), "the failed read never reached /log");
+  } finally {
+    f.restore();
+  }
+});
+
+test("control: an empty snapshot list still says there are none", async () => {
+  const f = stubFetchWithLog((url, init) => {
+    if (url.includes("/api/backup/schedule")) return ok(SCHEDULE);
+    return inert(url, init);
+  });
+  try {
+    mount();
+    await eventually(() => assert.ok(screen.queryByText(/No saved snapshots yet/), "an empty list no longer says so"));
   } finally {
     f.restore();
   }
