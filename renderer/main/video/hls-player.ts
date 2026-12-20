@@ -51,11 +51,14 @@ export function __setHlsLoaderForTests(load: (() => Promise<HlsModule>) | null):
 /** `onFatal`: a fatal hls.js error (`Hls.Events.ERROR` with `data.fatal`),
  *  reported so the widget can show Offline and retry with its backoff. Native
  *  HLS has no such event — a native failure surfaces as the `<video>` element's
- *  own `error` event, which the widget already listens for directly. */
+ *  own `error` event, which the widget already listens for directly.
+ *  `signal`: the attempt this belongs to has ended. Checked after the import,
+ *  since a newer attempt may own the element by then: nothing is built and the
+ *  promise rejects with an AbortError. */
 export async function startHls(
   url: string,
   video: HTMLVideoElement,
-  opts?: { onFatal?: (why: string) => void },
+  opts?: { onFatal?: (why: string) => void; signal?: AbortSignal },
 ): Promise<HlsSession> {
   if (!mseAvailable()) {
     video.src = url;
@@ -69,10 +72,12 @@ export async function startHls(
     };
   }
   const { default: Hls } = await loadHls();
+  if (opts?.signal?.aborted) throw new DOMException("the attempt ended while hls.js loaded", "AbortError");
   const hls = new Hls({ lowLatencyMode: true, backBufferLength: 10, maxLiveSyncPlaybackRate: MAX_LIVE_SYNC_RATE });
-  if (opts?.onFatal) {
+  const onFatal = opts?.onFatal;
+  if (onFatal) {
     hls.on(Hls.Events.ERROR, (_event, data) => {
-      if (data.fatal) opts.onFatal!(data.details ?? data.type);
+      if (data.fatal) onFatal(data.details ?? data.type);
     });
   }
   hls.loadSource(url);

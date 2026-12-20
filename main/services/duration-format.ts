@@ -1,6 +1,13 @@
 // duration-format.ts — seconds as "m:ss", "h:mm:ss" and signed deltas.
 //
-// Pure; ships in the public ServiceCue bundle (scripts/servicecue-public-build.test.ts).
+// One place for the shapes every clock, countdown and pacing readout prints.
+// It used to be written out a dozen times (pco-timer, recording status, the
+// overview, baptisms, the ServiceCue columns, the YouTube pairing countdown),
+// and two surfaces printed the same 4500 s item as "75:00" and "1:15:00".
+// Pure, and importable from the renderer and the server alike (like
+// app-timezone.ts); renderer/main/pco-timer.ts and servicecue-columns.tsx ship
+// in the public ServiceCue bundle, so this file is on that bundle's list in
+// scripts/servicecue-public-build.test.ts.
 
 export function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -24,13 +31,13 @@ export interface HmsOptions {
   zero?: string;
 }
 
-export const MINUS = "−";
+const MINUS = "−";
 
 /** Seconds as "m:ss" or "h:mm:ss". See HmsOptions for the deliberate variants. */
 export function formatHms(sec: number, opts: HmsOptions = {}): string {
   const { round = "round", hours = "auto", padHours = false, negative = "clamp", days = false, zero } = opts;
   const rounded = round === "floor" ? Math.floor(sec) : Math.round(sec);
-  const neg = negative === "minus" && sec < 0;
+  const neg = negative === "minus" && rounded < 0;
   const s = negative === "minus" ? Math.abs(rounded) : Math.max(0, rounded);
   if (s === 0 && zero !== undefined) return zero;
   const sign = neg ? MINUS : "";

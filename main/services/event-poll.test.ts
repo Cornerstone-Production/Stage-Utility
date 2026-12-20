@@ -27,7 +27,7 @@ const wantsAll = () => true;
 /** A hub with one attached client, which is what makes record() do anything. */
 function hubWithClient(opts: Partial<Parameters<typeof makeHub>[0]> = {}) {
   const hub = makeHub(opts);
-  captureLog(() => hub.hub.touch("c1")); // swallow the "started" line
+  hub.hub.touch("c1");
   return hub;
 }
 
@@ -234,20 +234,10 @@ describe("event-poll client registry", () => {
       hub.buildPollResponse("panel-1", 0, wantsAll, snapshot);
     });
     assert.equal(changes.length, 1, "a producer gated on subscribers must be started exactly once");
-    assert.deepEqual(lines, ["[events] poll client panel-1 started"]);
-    hub.stopSweep();
-  });
-
-  it("escapes a cid that would otherwise forge a log line", () => {
-    // The cid is whatever a caller put on the query string. /log renders one
-    // record per line, so a newline in it writes a line the server never wrote.
-    const { hub } = makeHub();
-    const lines = captureLog(() => {
-      hub.buildPollResponse("x\n[stage-controller] plan switched", null, wantsAll, snapshot);
-    });
-    assert.equal(lines.length, 1);
-    assert.ok(!lines[0].includes("\n"), `a raw newline reached the log: ${JSON.stringify(lines[0])}`);
-    assert.ok(lines[0].includes("x\\n[stage-controller]"), `expected the newline escaped, got: ${lines[0]}`);
+    assert.equal(hub.clientCount(), 1);
+    // Said as a count by event-stream.ts, at most once per 10 s. A line per
+    // client starting, with the cid a caller chose, was a flood a loop could write.
+    assert.deepEqual(lines, []);
     hub.stopSweep();
   });
 
@@ -261,11 +251,9 @@ describe("event-poll client registry", () => {
     });
     assert.deepEqual(expired, ["panel-1"]);
     assert.equal(changes.length, 2, "a producer must be allowed to stand down when the last poll client goes");
-    assert.ok(
-      lines.includes("[events] poll client panel-1 expired (no poll for 30s)"),
-      `expected an expiry line, got: ${lines.join(" | ")}`,
-    );
+    assert.deepEqual(lines, [], "the count is event-stream.ts's to say");
     assert.deepEqual([...hub.clientIds()], []);
+    assert.equal(hub.clientCount(), 0);
   });
 
   it("resyncs a client that expired and came back, whose seq looks current", () => {

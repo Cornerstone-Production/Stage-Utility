@@ -711,6 +711,47 @@ describe("a page whose settings cannot be read", () => {
     assert.deepEqual((await stageplotsStore.get()).pendingRemovals, []);
   });
 
+  const PATH = "/home/pi/.stage-utility/plots/a.png";
+  const pathError = () => new Error(`EACCES: permission denied, open '${PATH}'`);
+
+  test("a settings read that names a file on the server leaves no path in a delete's reply or the landing notice", async (t) => {
+    const h = await harness();
+    assert.ok((await h.publisher.publish("v-1")).ok);
+    (h.publisher as unknown as { deps: { target: () => Promise<unknown> } }).deps.target = async () => {
+      throw pathError();
+    };
+    captureConsole(t, "error", "warn");
+    const r = await h.publisher.retireForDelete("v-1");
+    assert.equal(r.ok, false);
+    assert.ok(!JSON.stringify(r).includes("/home/pi"), `a path left in the delete reply: ${JSON.stringify(r)}`);
+    h.hear("stageplots:updated");
+    await h.publisher.settle();
+    const landing = h.publisher.landingNotice()?.message ?? "";
+    assert.match(landing, /^The landing page could not be updated: /);
+    assert.ok(!landing.includes("/home/pi"), `a path left in the landing notice: ${landing}`);
+  });
+
+  test("Remove now, with the queue unsaveable, answers no path", async (t) => {
+    const h = await harness();
+    assert.ok((await h.publisher.publish("v-1")).ok);
+    const parsed = parsePublishUrl(h.page.origin);
+    assert.ok(parsed.ok);
+    await stageplotsStore.update((d) => ({
+      ...d,
+      pendingRemovals: [{ secret: "A".repeat(43), origin: parsed.ok ? parsed.origin : "", since: "2026-01-01T00:00:00.000Z", reason: "unpublished" }] as never,
+    }));
+    (h.publisher as unknown as { deps: { store: unknown } }).deps.store = {
+      get: () => stageplotsStore.get(),
+      update: async () => {
+        throw new Error(`ENOSPC: no space left on device, open '${PATH}.1.tmp'`);
+      },
+    };
+    captureConsole(t, "error", "warn");
+    const r = await h.publisher.removePending();
+    assert.ok("error" in r);
+    assert.ok(!JSON.stringify(r).includes("/home/pi"), `a path left in the reply: ${JSON.stringify(r)}`);
+  });
+
   test("Remove now answers the cause, and keeps the queue", async (t) => {
     const h = await harness();
     assert.ok((await h.publisher.publish("v-1")).ok);

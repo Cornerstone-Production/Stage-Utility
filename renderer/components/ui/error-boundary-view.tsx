@@ -37,10 +37,13 @@ export function ErrorBoundaryView({ error, reset }: { error: unknown; reset: () 
 // ── Class-based boundary — wraps subtrees to catch render errors ───────────────
 //
 // Use as:  <ErrorBoundary> <Child /> </ErrorBoundary>
+// `resetKey`: a caught error is cleared when it changes (new data to draw), without
+// remounting the children the way a `key` would on every change.
 
 interface ErrorBoundaryProps {
   children?: ReactNode;
   fallback?: ReactNode;
+  resetKey?: unknown;
 }
 
 interface State {
@@ -56,6 +59,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[ErrorBoundary]", error, info);
+  }
+
+  componentDidUpdate(prev: ErrorBoundaryProps) {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) this.setState({ error: null });
   }
 
   render() {

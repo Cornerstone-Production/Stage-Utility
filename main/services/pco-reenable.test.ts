@@ -6,8 +6,9 @@
 //
 // Seeded directly, never through integrationManager.init(), which starts reconnect
 // timers that never let the process exit: boot's Planning Center step is its own
-// method, startPco(), and is called directly. The check against Planning Center is
-// stubbed, so nothing here dials out.
+// method, startPco(), and is called directly. The check against Planning Center and
+// its transport are stubbed, so nothing here dials out (scripts/test-reads.ts fails a
+// test that does).
 //
 // Every test carries a timeout and the file stops the poller and the hourly refresh
 // at the end, so a broken switch fails here instead of hanging a CI shard: a test
@@ -15,6 +16,7 @@
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { jsonApi, restorePcoRequest, stubPcoRequest } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("pco-reenable-");
@@ -29,7 +31,12 @@ const { livePoller } = await import("./live-poller.js");
 
 const LIMIT = { timeout: 10_000 };
 
+// Configuring an account makes the stage controller read its service windows, whatever
+// the credential check says; with the real transport that is a request to Planning Center.
+stubPcoRequest(pcoHttp, () => jsonApi([]));
+
 after(() => {
+  restorePcoRequest(pcoHttp);
   livePoller.stop();
   stageController.stopAutoRefresh();
 });

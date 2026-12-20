@@ -174,6 +174,9 @@ describe("no organisation's ids are baked into the source", () => {
         // Checked when it was added to this list: commit-type names and a comment.
         // No digits at all.
         "main/services/commit-types.json",
+        // Checked when it was added: the parse of a synthetic Companion export; the
+        // only long digit runs are colour values and image data.
+        "main/services/fixtures/companion-export-walk.golden.json",
         "main/services/fixtures/espn-football-in-play.json",
         // Both arrived with the midnight-carry and poll-tier fixes. Checked when
         // they were added to this list: every id in them is invented (700001,

@@ -9,7 +9,7 @@ import { asArray, checked, restoredAround } from "./restore-check.js";
 import { isRecord } from "../types/is-record.js";
 import { RepeatLog } from "./repeat-log.js";
 import { scrub } from "./scrub.js";
-import { knownFields, layoutProblem, layoutsSizeRefusal, reservedBy, splitStored, withKnownFields } from "./servicecue-layout-shape.js";
+import { fitLayoutsImport, type ImportCut, knownFields, layoutProblem, layoutsSizeRefusal, MAX_LAYOUTS, reservedBy, splitStored, withKnownFields } from "./servicecue-layout-shape.js";
 import { SERVICECUE_LOG_TAG } from "./servicecue-legacy-names.js";
 import { announceServiceCueListsSaved } from "./servicecue-lists-changed.js";
 import { serviceCueRolesStore } from "./servicecue-roles-store.js";
@@ -138,6 +138,20 @@ async function read(): Promise<{ layouts: ServiceCueLayout[]; unreadable: unknow
   return { layouts: assignSlugs(readable.map(knownFields), reserved.slugs), unreadable, reserved };
 }
 
+/** How many layouts a log line names by name; the rest are counted. */
+const CUT_SHOWN = 10;
+
+/** What an import cut, for one log line: each layout left out or cut, the first few by name. */
+function cutLine(cut: readonly ImportCut[]): string {
+  const part = (dropped: boolean, verb: string) => {
+    const these = cut.filter((c) => c.dropped === dropped);
+    if (!these.length) return [];
+    const shown = these.slice(0, CUT_SHOWN).map((c) => `"${c.name}" (${c.what})`).join(", ");
+    return [`${verb} ${these.length}: ${shown}${these.length > CUT_SHOWN ? ` and ${these.length - CUT_SHOWN} more` : ""}`];
+  };
+  return `held its layouts to the limits a save is held to: ${[...part(true, "left out"), ...part(false, "cut to fit")].join("; ")}`;
+}
+
 async function load(): Promise<ServiceCueLayout[]> {
   return (await read()).layouts;
 }
@@ -171,18 +185,24 @@ export const serviceCueLayoutsStore = {
   },
 
   /** Appends layouts from an export file, whose ids the caller has checked are new. Never
-   *  refuses: a name already here is changed to a free one, and `renamed` says which (see
-   *  prepareLayoutsImport). Built inside the store's queue, as save() is. */
-  async importLayouts(incoming: ServiceCueLayout[]): Promise<{ from: string; to: string }[]> {
+   *  refuses: what is past a limit a save is held to is cut to fit or left out, and `cut`
+   *  says which (fitLayoutsImport), and a name already here is changed to a free one, and
+   *  `renamed` says which (prepareLayoutsImport). Built inside the store's queue, as save() is. */
+  async importLayouts(incoming: ServiceCueLayout[]): Promise<{ renamed: { from: string; to: string }[]; cut: ImportCut[] }> {
     await read(); // migrates what is stored first, if it needs it
     const known = withKnownFields(incoming as unknown as Record<string, unknown>[], "a layout import");
     let renamed: { from: string; to: string }[] = [];
+    let cut: ImportCut[] = [];
     await store.update((current) => {
       const { readable, unreadable, reserved } = splitList(current);
-      const out = prepareLayoutsImport(known, storedLayouts(readable, reserved), reserved);
+      const stored = storedLayouts(readable, reserved);
+      const fitted = fitLayoutsImport(known, MAX_LAYOUTS - stored.length);
+      const out = prepareLayoutsImport(fitted.layouts, stored, reserved);
       renamed = out.renamed;
+      cut = fitted.cut;
       return [...out.layouts, ...(unreadable as ServiceCueLayout[])];
     });
-    return renamed;
+    if (cut.length) console.warn(scrub(`[servicecue] a layout import ${cutLine(cut)}`));
+    return { renamed, cut };
   },
 };

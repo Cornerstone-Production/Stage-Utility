@@ -1,24 +1,10 @@
-// Colours the operator has kept.
-//
-// The picker ships with the app's own palette, which is what a widget should
-// usually be. This is the other half: the church's own colours — a series
-// green, a sponsor's blue, whatever last year's stage design used — mixed once
-// and reachable from every colour control afterwards.
-//
-// Operator config, so "config": somebody mixed these deliberately, and losing
-// them to a reinstall is losing their work. Being config is also what puts them
-// in every backup — the allowlist is derived from this classification.
-//
-// GLOBAL, not per-browser. localStorage was the cheaper option and the wrong
-// one: the same person sets a layout up on a laptop and touches it up on a
-// tablet by the desk, and a palette that existed on one of them would read as
-// having lost the colours rather than as being per-device.
+// Operator-mixed colours are config so backups carry them.
+// The palette is shared across browsers so an operator can edit from either device.
 
 import { isColorText } from "../types/css-color.js";
 import { DataStore } from "./data-store.js";
 import { asArray, checked, restoredAround } from "./restore-check.js";
 
-/** CSS colour strings, newest first — a colour just saved is where the eye is. */
 const DEFAULT: string[] = [];
 
 /** POST /api/saved-colors, restored around: an entry that is not a colour the
@@ -55,12 +41,6 @@ export const savedColorsStore = {
     return cache;
   },
 
-  /**
-   * Keep a colour. Newest first, no duplicates.
-   *
-   * Saving one that is already kept moves it to the front rather than adding it
-   * twice — the same gesture, and the operator plainly wants it to hand.
-   */
   async add(color: string): Promise<{ colors: string[]; dropped: string | null }> {
     let dropped: string | null = null;
     cache = await store.update((current) => {
@@ -71,8 +51,6 @@ export const savedColorsStore = {
     return { colors: cache, dropped };
   },
 
-  /** Forget one. Awaited, like every write of the operator's own work: a save
-   *  that silently failed would read as saved until the next restart. */
   async remove(color: string): Promise<string[]> {
     cache = await store.update((current) => current.filter((c) => typeof c === "string" && c !== color));
     return cache;

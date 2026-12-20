@@ -13,6 +13,7 @@ import { PvpLayerRow } from "./pvp-layer-row";
 import { noSuchLayer, pvpUnavailableReason } from "./pvp-progress";
 import type { LayoutObjectConfig } from "@main/types/stage";
 import { findPvpLayer, hasContent, type PvpLayerDTO, type PvpStatusDTO } from "@main/types/pvp";
+import { observeResize } from "../lib/use-element-size";
 
 type Config = Extract<LayoutObjectConfig, { type: "pvp-layers" }>;
 
@@ -100,9 +101,7 @@ function useClippedRows(container: React.RefObject<HTMLDivElement | null>, rowSh
       setClipped((prev) => (prev === n ? prev : n));
     };
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeResize(el, measure);
     // rowShape, not a row COUNT. Row heights vary — a plain row is one line, a
     // rolling clip with the progress rule under it is more — so four layers
     // gaining content, or the rule being switched on, re-flows the stack without

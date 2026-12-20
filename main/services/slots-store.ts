@@ -1,17 +1,5 @@
 // Persists the slot boards: what each slots screen and slots widget shows.
-//
-// A board is named, and any number of screens and widgets can point at one (a
-// View's `boardId`, a slots-grid object's `config.boardId`). This file holds the
-// boards' metadata and their layouts, in two halves, and the difference between
-// the halves is the whole point of this file:
-//
-//   defaults   the layout a service type comes back to, per board, per service type
-//   overrides  a layout saved for ONE Planning Center plan, used only while that
-//              plan is the current one
-//
-// A swap made for one week used to be stored per service type, so it silently
-// became every following week's board. An override expires by itself: the next
-// plan of that type falls back to the default.
+// Defaults follow the service type. Overrides apply to one Planning Center plan.
 //
 // Storage shape on disk (v4):
 //   { version: 4,
@@ -24,27 +12,13 @@
 // migration: each key is a board the migration merged into the value, kept
 // until views.json has stopped pointing at it (see migrateSlotBoards).
 //
-// IN MEMORY all three are Maps, not records. The keys are request derived — a
-// board id, a service type id, a plan id — and `obj[key] = value` with a key from
-// a request is a property write onto an object somebody else chooses the name
-// of. `Map.prototype.set` is not a property write at all, so the whole class of
-// prototype-pollution question stops being asked. normaliseSlotsFile() builds the
-// Maps on load and serialiseSlotsFile() turns them back into the records above on
-// every write.
+// Maps in memory because the keys come from requests.
+// v3 stays v3 until the boot migration can use views to supply board names and pointers.
 //
-// v3 is the same file without `boards`, keyed by the screen that owned it: a
-// view id, or an inline slots-grid's object id. Turning it into v4 needs the
-// views (for names and pointers), so it is not done here: slot-boards.ts
-// does it at boot, and until then a v3 file loads and saves as v3. A board's id
-// is the v3 key, so the migration moves no slot data.
 //
 // Migration from v2:  Record<key, Record<serviceTypeId, Slot[]>>  → `defaults`
 // Migration from v1:  Record<serviceTypeId, Slot[]>               → defaults["display-1"]
 // Migration from v0:  Slot[] (flat array)                         → defaults["display-1"]["default"]
-//
-// `version` numbers the FILE ENVELOPE. It is unrelated to the "v2 -> v3 slot
-// link" migration below, which renames a field inside an individual slot and has
-// never had a version stamp of its own. Two independent lineages, same digits.
 
 import type { Slot, SlotBoardMeta } from "../types/stage.js";
 import { stripResolvedFields } from "./slot-resolver.js";
@@ -57,8 +31,6 @@ import { fitOneLine, isRecord } from "../types/is-record.js";
 import { asObject, checked, refuse, restoredAround } from "./restore-check.js";
 import { firstTime, fitColumnWidth, isUnreadableSlot, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
 
-/** SERIALISED defaults — the on-disk and API shape. Outer key = board id, inner
- *  key = serviceTypeId. */
 export type SlotsDefaults = Record<string, Record<string, Slot[]>>;
 
 /** One plan's board. `sortDate` is the plan's PCO `sort_date`, recorded at save
@@ -132,25 +104,10 @@ export function describeSlotsTarget(target: SlotsTarget): string {
   return target.kind === "default" ? `default:${target.serviceTypeId}` : `plan:${target.planId}`;
 }
 
-// The file has held four shapes over its life, so what comes back off disk is
-// `unknown` and normalise() is the only thing that decides which one it is.
-// A list is the v0 shape, which normaliseSlotsFile still reads.
 const store = new DataStore<unknown>("slots.json", {}, "config", { kinds: ["object", "list"], restoreCheck: checked(checkRestoredSlots) });
-// Every write, from whichever path, tells an open Mic slots page which boards it
-// changed: see boards-changed.ts.
 store.onSaved(announceSlotsSaved);
 
-/**
- * A restored slots.json, read the way a load reads it — any of the five shapes,
- * through normaliseSlotsFile. Refused only when it is not a slots file at all,
- * or a board, service type or plan key reaches the prototype chain. Everything
- * else a reader would skip (a slot, a list that is not a list, an override with
- * no service type) is kept, and a board's name and width are restored as a load
- * reads them and fitted to what a save takes; each on one [config-snapshot] line.
- * Normalised on a copy, since the link migration edits slots in place; the file
- * is written as the backup holds it and migrated on the next load, as any old
- * file is.
- */
+/** Normalize a copy because the link migration edits slots in place. */
 function checkRestoredSlots(raw: unknown): unknown {
   // A bare list is the first shape this file had (v0: one board's slots), which
   // normaliseSlotsFile still reads; every later shape is an object.
@@ -178,8 +135,6 @@ function checkRestoredSlots(raw: unknown): unknown {
   for (const [id, b] of Object.entries(rawBoards)) {
     refuseKey(id, "the slot boards");
     const board = isRecord(b) ? b : {};
-    // What a load reads (a blank name as the board's id, a width that is not
-    // more than 0 as none), then held to what a save takes.
     const read = toBoardMeta(id, b);
     const name = fitOneLine(read.name, MAX_BOARD_NAME) || id;
     const width = fitColumnWidth(read.columnWidthIn);
@@ -233,16 +188,7 @@ function emptyFile(): SlotsFile {
   return { version: 4, boards: new Map(), defaults: new Map(), overrides: new Map() };
 }
 
-/**
- * Turn the in-memory Maps back into the record envelope written to disk, at the
- * version the file was read as: a v3 file stays v3 until the boot migration
- * writes it as v4, so a save made while that migration is pending (or after it
- * failed) cannot stamp a file v4 with no boards in it.
- *
- * `Object.fromEntries` DEFINES each own property rather than assigning it, so
- * even a key that survived from a hand-edited file cannot reach the prototype
- * chain on the way out.
- */
+/** Keep v3 on disk until the boot migration supplies boards. */
 export function serialiseSlotsFile(file: SlotsFile): SerialisedSlotsFile {
   // Kept-aside entries first, so a board written since wins its own key.
   const defaults: SlotsDefaults = Object.fromEntries([
@@ -263,9 +209,7 @@ export function serialiseSlotsFile(file: SlotsFile): SerialisedSlotsFile {
   };
 }
 
-/** A board's metadata as read off disk, made loadable. The restore check is
- *  what refuses a bad one; a file already on disk is read as well as it can be,
- *  because dropping a board here would drop the operator's layouts with it. */
+/** Read board metadata leniently so a malformed board keeps its layouts. */
 function toBoardMeta(id: string, raw: unknown): SlotBoardMeta {
   const b = isRecord(raw) ? raw : {};
   const name = typeof b.name === "string" && b.name.trim() ? b.name.trim() : id;
@@ -284,9 +228,7 @@ function toBoardMap(raw: unknown): Map<string, SlotBoardMeta> {
   return out;
 }
 
-/** An interrupted migration's merges, as far as they read as board -> board.
- *  Anything else is dropped: the migration then keeps the board it named,
- *  which loses nothing. */
+/** Skip unreadable merge entries so the boot migration keeps the boards they name. */
 function toPendingMerges(raw: unknown): Map<string, string> {
   const out = new Map<string, string>();
   if (!isRecord(raw)) return out;
@@ -340,17 +282,7 @@ function allSlotSets(file: SlotsFile): Slot[][] {
   return sets;
 }
 
-/**
- * Decide which shape `raw` is and return it as a v3 or v4 file. Every shape
- * before v3 comes back as v3; v3 stays v3 (see the header).
- *
- * PURE — it never writes. loadNormalised() persists the result when it changed;
- * the read-modify-write paths call this INSIDE `store.update`, where enqueuing a
- * save would deadlock against the update already holding the queue.
- *
- * The returned object is always freshly allocated at the top level, so
- * `store.update` never mistakes a mutated result for "nothing changed".
- */
+/** Keep this pure because queueing a write inside store.update would deadlock. */
 export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: string | null } {
   // v0: flat Slot[] at root.
   if (Array.isArray(raw)) {
@@ -385,16 +317,7 @@ export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: s
     return { file, migrated: linksChanged ? "v2 links -> v3 position ranges" : null };
   }
 
-  // v3: the envelope before boards. Halves are rebuilt into Maps rather than trusted,
-  // so a hand-edited file with a `defaults` that is not an object cannot poison
-  // a write.
-  //
-  // A record carrying BOTH halves is v3 whatever the stamp says. The stamp is
-  // one integer somebody hand-editing the file (or a truncated write) can lose,
-  // and without this the file falls through to the v2 branch, which would re-key
-  // the whole envelope under `defaults.defaults` — every wall blank, and then
-  // persisted in that shape. No view or layout-object key is called "defaults"
-  // AND "overrides" at the same time, so the pair is a safe signature.
+  // With no boards, both halves identify v3 regardless of the stamp.
   if (raw.version === 3 || (isRecord(raw.defaults) && isRecord(raw.overrides))) {
     const kept = emptyKept();
     const file: SlotsFile = {
@@ -405,9 +328,6 @@ export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: s
       ...withKept(kept),
     };
     const linksChanged = migrateLinks(allSlotSets(file));
-    // A restamp is worth persisting and worth a line: it means the file on disk
-    // had lost its version, and the next reader would otherwise have to work the
-    // shape out again.
     if (raw.version !== 3) return { file, migrated: "v3 envelope with no version stamp → restamped" };
     return { file, migrated: linksChanged ? "v2 links -> v3 position ranges" : null };
   }
@@ -428,14 +348,11 @@ export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: s
     return { file, migrated: "v1 (serviceType map) → defaults/display-1" };
   }
 
-  // v2: Record<key, Record<serviceTypeId, Slot[]>>. Becomes the DEFAULTS, board
-  // for board, with no overrides — the day this lands, nothing on any screen
-  // changes.
+  // v2 becomes defaults, board for board.
   const kept = emptyKept();
   const file: SlotsFile = { version: 3, boards: new Map(), defaults: toNestedMap<Slot[]>(raw, kept.defaults), overrides: new Map(), ...withKept(kept) };
   const linksChanged = migrateLinks(allSlotSets(file));
-  // An empty file is not a migration — a first run must not write and log. It
-  // is also not a v3 file with something to migrate: a fresh install starts v4.
+  // Start an empty store at v4 without writing a migration.
   if (values.length === 0) return { file: emptyFile(), migrated: null };
   return { file, migrated: linksChanged ? "v2 → v3 (defaults + links)" : "v2 → v3 (defaults)" };
 }
@@ -444,8 +361,7 @@ export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: s
 async function loadNormalised(): Promise<SlotsFile> {
   const { file, migrated } = normaliseSlotsFile(await store.load());
   if (migrated) {
-    // Migrated from the file committed when the write runs, which a save since
-    // has already brought up to date.
+    // Recheck the shape in the queue because a concurrent save may already have migrated it.
     await store.update((current) => {
       const now = normaliseSlotsFile(current);
       return now.migrated ? serialiseSlotsFile(now.file) : current;
@@ -697,8 +613,6 @@ export const slotsStore = {
   /** Forget a board entirely: its metadata and both halves. Resolves false when
    *  there was nothing under that id. */
   async deleteBoard(boardId: string): Promise<boolean> {
-    // Rejected rather than treated as a miss: a delete of "__proto__" once
-    // reported (and logged) a removal of a key that never existed.
     assertSafeKey(boardId, "boardId");
     let removed = false;
     await mutate((file) => {
@@ -749,8 +663,6 @@ export const slotsStore = {
   },
 
   async getDefault(boardId: string, serviceTypeId: string): Promise<Slot[]> {
-    // A read, but still request-reachable, and the caller of a rejected key is
-    // confused about something: this signature says it returns Slot[].
     assertSafeKey(boardId, "boardId");
     assertSafeKey(serviceTypeId, "serviceTypeId");
     const file = await loadNormalised();
@@ -758,8 +670,6 @@ export const slotsStore = {
   },
 
   async setDefault(boardId: string, serviceTypeId: string, slots: Slot[]): Promise<void> {
-    // Both keys arrive from a request. Rejected rather than sanitised: no
-    // legitimate board or service type is called "__proto__".
     assertSafeKey(boardId, "boardId");
     assertSafeKey(serviceTypeId, "serviceTypeId");
     assertReadable(slots, "the slots");
@@ -772,10 +682,7 @@ export const slotsStore = {
   /**
    * One plan's layout, or null.
    *
-   * Both keys are asserted on the READ as well as the write. A caller that got
-   * here with "__proto__" is confused, and the callers that branch on "is there
-   * an override?" (clearOverride, promoteOverride, getSlotTargets) would read a
-   * junk answer as yes.
+   * Reject unsafe keys so presence checks cannot mistake them for overrides.
    */
   async getOverride(boardId: string, planId: string): Promise<SlotsOverride | null> {
     assertSafeKey(boardId, "boardId");
@@ -823,8 +730,6 @@ export const slotsStore = {
   /** Drop one plan's override. Resolves TRUE when there was one to drop, so the
    *  caller can tell "reverted" from "there was nothing to revert". */
   async clearOverride(boardId: string, planId: string): Promise<boolean> {
-    // Asserted here as well as inside getOverride: this is a DELETE reachable
-    // from the LAN, and it reported true for `__proto__` with the file untouched.
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
     const existing = await this.getOverride(boardId, planId);
@@ -843,14 +748,9 @@ export const slotsStore = {
    * Make a plan's override the service type's default, then drop the override
    * ("Set as default").
    *
-   * The service type comes from the override record, not from the caller: the
-   * override knows which type its plan belongs to, and taking it from a request
-   * is how a promote could land on the wrong type's board.
+   * Use the override's service type so promotion cannot target the wrong default.
    */
   async promoteOverride(boardId: string, planId: string): Promise<SlotsOverride | null> {
-    // Before the read, not after it: an unsafe planId used to reach the delete
-    // below on Object.prototype and throw a TypeError, which the route turned
-    // into a 404.
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
     const existing = await this.getOverride(boardId, planId);
@@ -886,9 +786,7 @@ export const slotsStore = {
    */
   async resolve(boardId: string, serviceTypeId: string | null, planId: string | null): Promise<Slot[]> {
     if (!serviceTypeId) return [];
-    // Skipped rather than thrown, unlike every write above: this is the read
-    // every screen's rows come through, and an unsafe key reaching it means some
-    // caller is confused, not that the wall should go blank.
+    // Skip unsafe keys on read so one bad key does not break the whole render.
     if (!isSafeKey(boardId) || !isSafeKey(serviceTypeId)) return [];
     const file = await loadNormalised();
     if (planId && isSafeKey(planId)) {
@@ -919,9 +817,6 @@ export const slotsStore = {
           pruned++;
         }
       }
-      // Only once something actually went: mutating the file (even to drop an
-      // already-empty map) and then returning null would leave the store's cache
-      // disagreeing with the disk.
       if (pruned === 0) return null;
       for (const [key, byPlan] of file.overrides) {
         if (byPlan.size === 0) file.overrides.delete(key);
@@ -931,10 +826,7 @@ export const slotsStore = {
     return pruned;
   },
 
-  // One-time recovery for the primary display's board: if the active service
-  // type has no default slots but the legacy "default" bucket has some, adopt
-  // them and clear the bucket. Returns the RESOLVED rows, so a plan override
-  // still wins.
+  // Recover the legacy default bucket for the primary board. A plan override still wins on read.
   async adoptDefaultInto(boardId: string, serviceTypeId: string, planId: string | null): Promise<Slot[]> {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(serviceTypeId, "serviceTypeId");

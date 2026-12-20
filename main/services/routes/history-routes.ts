@@ -2,9 +2,6 @@
 //
 // Recorded service history: attendance counts, actual rundown timing, and
 // the baptism timer.
-//
-// Extracted verbatim from remote-server.ts's route chain; a bare `return` still
-// means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { type RouteCtx, json, error, pcoReadFailed, readJsonObject, replyFailure } from "./context.js";
 import { baptismTriggersStore } from "../baptism-triggers-store.js";
@@ -122,16 +119,6 @@ export type BaptismAction = (typeof BAPTISM_ACTIONS)[number];
 
 export async function historyRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
-    // Read-only: whether a service is live right now, for a CLIENT to decide
-    // whether to offer an action the server would otherwise refuse — the
-    // Baptisms header's own Rebuild button asks this before enabling itself,
-    // rather than guessing from a record it happens to already have (a guess
-    // that read a just-ended service as still live until the next tick, or a
-    // live one as safe the moment an unrelated broadcast arrived). This route
-    // and assertNotLive share isServiceLive, so THIS SERVER cannot disagree
-    // with its own refusal — a CLIENT's cached copy of the answer can still be
-    // stale for as long as it takes to ask again, which is a different problem
-    // the header solves with its own re-ask schedule, not this route.
     if (method === "GET" && pathname === "/api/history/live") {
       const serviceKey = c.url.searchParams.get("serviceKey");
       if (!serviceKey) {
@@ -151,8 +138,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       await editServiceWindow(body.serviceKey, {
         startedAt: typeof body.startedAt === "string" ? body.startedAt : undefined,
         endedAt: typeof body.endedAt === "string" ? body.endedAt : undefined,
-        // Only a literal true: a window that would delete recorded data is
-        // refused (409 trims-data) unless the caller says that is meant.
+        // Allow trimming recorded data only on literal true.
         trim: body.trim === true,
       });
       json(res, { ok: true });
@@ -168,10 +154,6 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       json(res, { ok: true });
       return;
     }
-    // Recompute all three summaries from the raw rows. Throws rather than
-    // reporting a partial success, and the dispatcher maps that: 409 while the
-    // service is still recording (ServiceIsLiveError), 500 with the reason
-    // otherwise. See rebuildServiceRecords.
     if (method === "POST" && pathname === "/api/history/rebuild") {
       const body = await readJsonObject(req);
       if (typeof body.serviceKey !== "string") {
@@ -191,13 +173,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       json(res, { ok: true });
       return;
     }
-    // Correct ONE run of ONE item's recorded start/end. Keyed by sequence as well
-    // as id because an item can run twice in a record and a timing is a statement
-    // about one run, not about the plan item (unlike item-counted above).
-    //
-    // An ABSENT field leaves that override alone; an explicit null clears it.
-    // Answers the updated record so the panel renders the effective times
-    // without a second read.
+    // Key the timing by item sequence as well as id because an item can run twice.
     if (method === "POST" && pathname === "/api/history/item-times") {
       const body = await readJsonObject(req);
       if (
@@ -227,9 +203,6 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.sourceKey + body.targetKey (strings) required");
         return;
       }
-      // Return WHAT happened, not just that it happened. A merge can legitimately
-      // touch only some of the three stores, and "ok: true" made a partial result
-      // indistinguishable from a complete one.
       const outcome = await mergeServiceRecords(body.sourceKey, body.targetKey);
       json(res, { ok: true, ...outcome });
       return;
@@ -244,8 +217,6 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await trendsPrefs.setSoundMetric(body.soundMetric));
       } catch (err) {
-        // A write that failed is left to the server's handler (500): a choice
-        // that did not save must not read as one that did.
         if (!(err instanceof TrendsPrefsRefused)) throw err;
         error(res, err.message);
       }
@@ -281,10 +252,6 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
           await recordedServiceTypeIds(),
         ));
       } catch (err) {
-        // The store REFUSES a milestone it cannot draw — a date that is not a
-        // day, a blank or over-long label, a service type nothing has recorded
-        // — rather than storing one the operator would never see a mark for.
-        // Returned, not swallowed: the form says why.
         replyFailure(res, err);
       }
       return;
@@ -293,9 +260,6 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       const msMatch = pathname.match(/^\/api\/history\/milestones\/([^/]+)$/);
       if (msMatch && method === "DELETE") {
         const left = await historyMilestonesStore.remove(decodeURIComponent(msMatch[1]));
-        // 404 for an id that is not there. A 200 said the deletion happened, so
-        // a client working from a stale list — two tabs, or a restored backup —
-        // was told it had removed something that was never there.
         if (left == null) {
           error(res, "no milestone with that id", 404);
           return;
@@ -341,11 +305,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/service-timeline/current/reset-pacing") {
-      // Mutates the SAME object the recorder holds (getCurrent() returns
-      // `this.current`, not a copy), so the next debounced persist writes this
-      // change too — no forget()/re-fetch dance, unlike the post-hoc edits in
-      // history-edit.ts, which operate on a record the recorder has already
-      // finalised and would otherwise overwrite with its own stale copy.
+      // getCurrent returns the live object, so the next debounced persist writes this change.
       const current = serviceTimelineRecorder.getCurrent();
       if (!current || current.endedAt != null) {
         error(res, "No service is live right now — pacing can only be reset while one is recording.", 409);
@@ -425,10 +385,6 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       }
     }
     if (method === "POST" && pathname.startsWith("/api/baptism/")) {
-      // Cast, not a runtime guard: the switch below is what decides whether
-      // this string is actually one of BAPTISM_ACTIONS. The cast exists so
-      // `tsc` treats `action` as that union for the exhaustiveness check at
-      // `default:` below, not to change what the value actually is.
       const action = pathname.slice("/api/baptism/".length) as BaptismAction;
       switch (action) {
         case "start": json(res, baptismTimerService.start()); return;
@@ -447,13 +403,6 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
           json(res, baptismTimerService.setMode(body.mode === "grouped" ? "grouped" : "per-person"));
           return;
         }
-        // Merges this service's baptism sessions from baptism.csv into the
-        // stored ones — the Baptisms tab's own Rebuild from raw, independent
-        // of the timing/SPL/attendance rebuild at /api/history/rebuild (which
-        // gains the same merge as its own baptism leg). Throws rather than
-        // reporting a partial success: 409 while the service is still
-        // recording or when it has no baptism.csv at all, 500 with the reason
-        // for an unknown serviceKey. See rebuildServiceBaptisms.
         case "rebuild": {
           const body = await readJsonObject(req);
           if (typeof body.serviceKey !== "string") {
@@ -464,11 +413,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
           return;
         }
         default: {
-          // If this line fails to compile, BAPTISM_ACTIONS above lists an
-          // action with no `case` — add one. A runtime string that was never
-          // one of BAPTISM_ACTIONS reaches here too (the cast above changes
-          // nothing about what the value actually is) and falls through to
-          // the routes below, same as any other unmatched path.
+          // Fails to compile when BAPTISM_ACTIONS lists an action with no case.
           const exhaustive: never = action;
           void exhaustive;
         }
@@ -487,12 +432,6 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.listPlanAttachments());
       } catch (err) {
-      // 502, not 500: the request was well-formed, so reaching Planning Center
-      // is the only way this fails, and a 500 tells the operator this app broke
-      // when the upstream is down. The calendar routes make the same argument
-      // the other way round: a 400 would blame the caller. Without a try this
-      // reached the dispatcher's generic arm, which is 500 by design because a
-      // status is opt-in.
         pcoReadFailed(res, "plan attachments", err);
       }
       return;

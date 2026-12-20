@@ -58,3 +58,59 @@ test("the heartbeat is a named event, which EventSource dispatches, not a commen
   req.destroy();
   assert.ok(names.includes(SSE_HEARTBEAT_EVENT));
 });
+
+// A stream whose client stopped reading is dropped, by the heartbeat and by a
+// broadcast alike: one 8 MB frame is more than the socket buffers take, so what is
+// left over sits in the server's write buffer, past the 2 MB a stream may hold.
+// Both paths go through the same drop; each test takes one of them.
+const { broadcast } = await import("./broadcaster.js");
+
+/** Open a stream, then stop reading it. Resolves once the hello burst has arrived. */
+function stalledStream(): Promise<{ closed: Promise<void>; req: http.ClientRequest }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: "127.0.0.1", port: server.port, path: "/api/events" }, (res) => {
+      const closed = new Promise<void>((done) => res.socket.once("close", () => done()));
+      res.once("data", () => {
+        res.pause();
+        resolve({ closed, req });
+      });
+    });
+    req.on("error", (err: NodeJS.ErrnoException) => (err.code === "ECONNRESET" ? undefined : reject(err)));
+  });
+}
+
+const STALL_FRAME = "x".repeat(8_000_000);
+
+async function droppedWithin(closed: Promise<void>, ms: number, what: string): Promise<void> {
+  let timer!: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`a stalled stream was not dropped by ${what}`)), ms);
+  });
+  try {
+    await Promise.race([closed, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+test("the heartbeat drops a stream whose client stopped reading", async () => {
+  const { closed, req } = await stalledStream();
+  try {
+    broadcast("reap:test", STALL_FRAME);
+    writeSseHeartbeats();
+    await droppedWithin(closed, 2000, "the heartbeat");
+  } finally {
+    req.destroy();
+  }
+});
+
+test("a broadcast drops a stream whose client stopped reading", async () => {
+  const { closed, req } = await stalledStream();
+  try {
+    broadcast("reap:test", STALL_FRAME);
+    broadcast("reap:test", "next");
+    await droppedWithin(closed, 2000, "a broadcast");
+  } finally {
+    req.destroy();
+  }
+});

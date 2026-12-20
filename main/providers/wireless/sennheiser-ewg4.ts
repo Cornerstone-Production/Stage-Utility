@@ -1,12 +1,6 @@
-// SennheiserEwG4 — Sennheiser evolution wireless G4 (EM 300/500 G4 etc.) via the
-// Sennheiser Sound Control protocol (SSCv1): JSON over UDP, default port 45.
-//
-// ⚠️ HARDWARE-UNVERIFIED, best-effort. The exact SSCv1 address tree for G4 isn't
-// published outside device-specific PDFs, so parsing stays permissive: it reads the
-// classic per-channel `rx{n}` tree AND the verified SSCv2-style paths (`m.rx{n}.rsqi`,
-// `mates.tx{n}.battery.gauge`) as fallbacks, so a G4 that answers either shape still
-// populates. Transport is UDP (the original TCP version could never reach a device).
-// Run with SENNHEISER_DEBUG=1 to log raw datagrams and confirm the real schema on-site.
+// G4 uses SSCv1 over UDP.
+// Hardware-unverified, so accept classic and SSCv2-style reply paths.
+// Use SENNHEISER_DEBUG=1 to inspect datagrams.
 
 import { SennheiserSscBase, buildQuery, formatSscFrequency, numOrNull, readPath, clampBars } from "./sennheiser-ssc.js";
 
@@ -66,7 +60,6 @@ export class SennheiserEwG4 extends SennheiserSscBase {
         if (aLvl != null) st.audioLevel = aLvl;
       }
 
-      // SSCv2-style fallbacks (some G4 firmware / SSC gateways answer these).
       const rsqi = numOrNull(readPath(frame, ["m", `rx${ch}`, "rsqi"]));
       if (rsqi != null) {
         st.rfBars = clampBars(Math.round((rsqi / 100) * 5));
@@ -78,11 +71,7 @@ export class SennheiserEwG4 extends SennheiserSscBase {
         st.battery = gauge;
         touched = true;
       }
-      // Runtime remaining, in minutes, on the SSCv2-shaped reply — the same path
-      // EW-DX answers. G4 hardware may well not send it, and that is fine: with
-      // no value the field stays null and the widgets draw a dash. Reading it
-      // costs nothing and stops a rack that DOES answer from being the one
-      // driver whose runtime is silently blank.
+      // SSCv2 path EW-DX answers. Runtime stays null on G4 if omitted.
       const lifetime = numOrNull(readPath(frame, ["mates", `tx${ch}`, "battery", "lifetime"]));
       if (lifetime != null && lifetime >= 0) {
         st.batteryMinutes = Math.round(lifetime);

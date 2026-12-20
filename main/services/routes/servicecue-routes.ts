@@ -1,9 +1,6 @@
 // servicecue-routes.ts — ServiceCue
 //
 // ServiceCue: the rundown pages and their layouts, which every service type shares.
-//
-// Extracted verbatim from remote-server.ts's route chain; a bare `return` still
-// means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { type RouteCtx, json, error, pcoReadFailed, readJsonObject } from "./context.js";
 import type { PatchFile, ServiceCueLayout, Slot } from "../../types/stage.js";
@@ -27,7 +24,6 @@ import { slotsBodyProblem } from "../slots-target-body.js";
 
 export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
-    // ── ServiceCue ───────────────────────────────────────────────────────────────
     if (method === "GET" && pathname === "/api/servicecue/layouts") {
       json(res, await stageController.listServiceCueLayouts());
       return;
@@ -77,9 +73,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // Download one sheet as a file. Registered BEFORE "/api/patch" so the more
-    // specific path wins; a plain navigation hits this, so the browser handles the
-    // download and honours the Content-Disposition filename.
+    // Register this before /api/patch so the longer path wins.
     if (method === "GET" && pathname === "/api/patch/export") {
       const sheetId = url.searchParams.get("sheetId") ?? "";
       const variantId = url.searchParams.get("variantId") || null;
@@ -88,8 +82,6 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
       const file = await patchStore.load();
       const sheet = file.sheets.find((s) => s.id === sheetId);
-      // 400 naming what was not found, not a 500: the request was well-formed, it
-      // just referenced something that is gone.
       if (!sheet) {
         error(res, `No patch sheet with id "${sheetId}"`);
         return;
@@ -104,17 +96,13 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
         return;
       }
 
-      // "This week" is a resolution, not a variant: default -> standing variant
-      // -> per-plan variant -> that plan's tweaks. Without planId the tab had
-      // nothing to send and silently exported the default patch.
+      // Send planId for “This week” so the export resolves the selected plan’s patch.
       const planId = url.searchParams.get("planId") || null;
       const serviceTypeId = url.searchParams.get("serviceTypeId") || null;
       const plan = planId ? { planId, serviceTypeId } : undefined;
 
       const rows = exportRows(sheet, variantId, { includeUnused, plan });
-      // Name it for what it is. A week export merges tweaks that belong to one
-      // plan, so labelling it with the underlying variant would put a file on
-      // the rack claiming to be the standing patch.
+      // Name the export for the week because it includes that plan’s tweaks.
       const label = plan ? "this-week" : (variant?.name ?? null);
       const filename = exportFilename(sheet.name, label, format);
       if (format === "xlsx") {
@@ -133,8 +121,6 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // Stage patch sheet — full file (devices + default endpoints + variants +
-    // assignments). Editor GETs on mount then listens for the change broadcast.
     if (method === "GET" && pathname === "/api/patch") {
       json(res, await patchStore.load());
       return;
@@ -143,15 +129,12 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/patch") {
       const body = await readJsonObject(req);
       const file = body.file as PatchFile | undefined;
-      // A sheet whose variants, overrides or assignments are not the shape every reader takes is
-      // refused whole and said: the editor never writes one (patch-shape.ts).
       const problem = patchShapeProblem(file);
       if (problem) {
         console.warn(`[patch] save refused: ${scrub(problem)}`);
         error(res, problem);
         return;
       }
-      // patchStore.save broadcasts patch:updated, for the editor, /patch and stage plots.
       try {
         json(res, await patchStore.save(file!));
       } catch (err) {
@@ -162,7 +145,6 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // Parse an uploaded .xlsx (base64) → { headers, rows } for the patch importer.
     if (method === "POST" && pathname === "/api/patch/parse-xlsx") {
       const body = await readJsonObject(req);
       const b64 = typeof body.xlsx === "string" ? body.xlsx : "";
@@ -208,8 +190,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // Adds a role for any category this service type defines that no role covers yet.
-    // Only ever adds — never merges, never removes.
+    // Add missing roles for this service type’s categories and leave existing roles alone.
     if (method === "POST" && pathname === "/api/servicecue/roles/seed") {
       const body = await readJsonObject(req);
       const serviceTypeId = typeof body.serviceTypeId === "string" ? body.serviceTypeId : "";
@@ -241,12 +222,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.listServiceCueNoteCategories(serviceTypeId));
       } catch (err) {
-      // 502, not 500: the request was well-formed, so reaching Planning Center
-      // is the only way this fails, and a 500 tells the operator this app broke
-      // when the upstream is down. The calendar routes make the same argument
-      // the other way round: a 400 would blame the caller. Without a try this
-      // reached the dispatcher's generic arm, which is 500 by design because a
-      // status is opt-in.
+      // A 502 here means the read failed in Planning Center.
         pcoReadFailed(res, "note categories", err);
       }
       return;
@@ -327,15 +303,10 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
         error(res, slotsProblem);
         return;
       }
-      // Optional displayId — defaults to primary display if omitted.
       const displayId = typeof body.displayId === "string" ? body.displayId : "";
       try {
         json(res, await stageController.setSlots(displayId, body.slots as Slot[]));
       } catch (err) {
-        // The legacy target resolver falls back to "already a view id, or an id
-        // we do not know", so an unknown displayId used to write a board nothing
-        // would ever read and answer 200. It is a 404 now; anything else here is
-        // a real fault and goes up to the dispatcher as a 500.
         if (!(err instanceof SlotsNotFoundError)) throw err;
         error(res, err.message, err.status);
       }
