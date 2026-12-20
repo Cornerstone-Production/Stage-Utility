@@ -2,7 +2,10 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { XIcon } from "lucide-react";
 import { cn } from "../../lib/cn";
-import { logFailure } from "../../lib/report-failure";
+import { errorMessage } from "@main/services/errors";
+// Not report-failure's logFailure, which says the same: the public pages share this kit, and report-failure is not in
+// their bundle (scripts/servicecue-public-build.test.ts). client-log already is, and stays quiet on a public page.
+import { logToServer } from "../../lib/client-log";
 import { Button } from "./button";
 
 // ── Low-level Radix primitives (re-exported for advanced use) ─────────────────
@@ -165,7 +168,7 @@ export function Dialog({
     outcome
       .then(
         (ok) => ok !== false && setOpen(false),
-        (err: unknown) => logFailure("settings", `finish "${title}"`, err),
+        (err: unknown) => logToServer("settings", `could not finish "${title}": ${errorMessage(err)}`),
       )
       .finally(() => setBusy(false));
   }
