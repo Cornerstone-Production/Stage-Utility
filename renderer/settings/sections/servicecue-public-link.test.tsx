@@ -296,6 +296,13 @@ describe("Not set up", () => {
     assert.match(a.rel, /noreferrer/);
   });
 
+  test("the publishing token field is masked and asks the browser not to offer it to a password manager", async () => {
+    await mount();
+    const el = input("Publishing token");
+    assert.equal(el.type, "password");
+    assert.equal(el.autocomplete, "new-password", "autoComplete=off is ignored on a password field, so the token can land in the password manager");
+  });
+
   test("puts a stored token back when its field is emptied and left, so the switch can still turn on", async () => {
     server.dto = { ...off(), url: ORIGIN, token: MASK };
     await mount();

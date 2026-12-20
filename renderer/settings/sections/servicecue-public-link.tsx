@@ -852,7 +852,7 @@ function ConnectionFields({
             placeholder="Paste the token"
             value={tok}
             disabled={disabled}
-            autoComplete="off"
+            autoComplete="new-password"
             onFocus={(e) => selectMask(e, tok)}
             onChange={(e) => onTok(e.target.value)}
             onBlur={(e) => {

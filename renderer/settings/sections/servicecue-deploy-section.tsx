@@ -321,7 +321,7 @@ export function CloudflareCredentialFields({
             placeholder="Paste a token to turn updating on"
             value={tok}
             disabled={disabled}
-            autoComplete="off"
+            autoComplete="new-password"
             onFocus={(e) => selectMask(e, tok)}
             onChange={(e) => onTok(e.target.value)}
             onBlur={onBlur}
