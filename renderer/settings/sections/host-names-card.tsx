@@ -22,6 +22,7 @@ import { plural } from "@main/services/plural";
 import {
   Button,
   Checkbox,
+  confirm,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -131,6 +132,21 @@ export function HostNamesCard({
 
   /** The name this page was opened by, normalised the way the server reads Host. */
   const currentName = hostnameOf(window.location.hostname);
+
+  /** Remove a listed name once the operator confirms, saying plainly when it is the one in use. */
+  async function removeName(name: string) {
+    const inUse = name === currentName;
+    const message = inUse
+      ? enforce
+        ? "You are using this name. Refusal is on, so removing it would lock this page out, and the server refuses it: remove it from the server's IP address, or turn refusal off first."
+        : "You are using this name. It is still answered while refusal is off, but turning refusal on will need it kept."
+      : enforce
+        ? "Screens, panels and Home Assistant using this name get a 403 from then on."
+        : "Refusal is off, so it is still answered until refusal is turned on.";
+    if (await confirm({ title: `Remove ${name}?`, message, confirmLabel: "Remove", destructive: true })) {
+      void send({ remove: name }, `Removed ${name}`);
+    }
+  }
 
   const parsed = listableName(draft);
   const hint = hintFor(draft);
@@ -242,7 +258,7 @@ export function HostNamesCard({
                   iconOnly
                   disabled={busy}
                   aria-label={`Remove ${a.name}`}
-                  onClick={() => void send({ remove: a.name })}
+                  onClick={() => void removeName(a.name)}
                 >
                   <Trash2Icon className="size-3.5 text-red-10" />
                 </Button>

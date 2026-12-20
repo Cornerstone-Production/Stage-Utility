@@ -12,13 +12,16 @@ import { after, afterEach, test } from "node:test";
 import { eventually, installRenderDom, unmountAndTeardown, mountInAct } from "../../test-dom.js";
 import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
-const teardown = installRenderDom();
+// Opened by a listed name, as an operator on the LAN would: the remove
+// confirmation says so when that is the name being removed.
+const PAGE_NAME = "stage.example.org";
+const teardown = installRenderDom({ url: `http://${PAGE_NAME}:8788/` });
 
 const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
 const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { HostNamesCard } = await import("./host-names-card.js");
-const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
+const { ConfirmHost, TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());
@@ -40,7 +43,7 @@ async function mount(addAnswer: () => unknown, view: Record<string, unknown> = V
     React.createElement(
       QueryClientProvider,
       { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(HostNamesCard), React.createElement(Toaster)),
+      React.createElement(TooltipProvider, null, React.createElement(HostNamesCard), React.createElement(Toaster), React.createElement(ConfirmHost)),
     ),
   );
   return stub;
@@ -192,7 +195,7 @@ test("cancel closes the dialog and changes nothing", async () => {
 });
 
 test("a refusal from the server keeps the dialog open and says why", async () => {
-  const rec = await recordPosts(() => reply(400, { error: 'You are using this server as "ha.example.org": keep it on the list, or turning refusal on would lock you out.' }));
+  const rec = await recordPosts(() => reply(409, { error: 'You are using this server as "ha.example.org": keep it on the list, or turning refusal on would lock you out.' }));
   try {
     await openConfirm();
     fireEvent.click(screen.getByRole("button", { name: "Turn on refusal" }));
@@ -230,6 +233,80 @@ test("a name that left the card's lists while the dialog was open is not sent", 
     fireEvent.click(screen.getByRole("button", { name: "Turn on refusal" }));
     await eventually(() => assert.equal(rec.bodies.length, 1));
     assert.deepEqual(rec.bodies[0], { enforce: true, names: ["ha.example.org"] });
+  } finally {
+    rec.restore();
+  }
+});
+
+// Removing a name confirms first, and says plainly when it is the name this page
+// was opened by. The server refuses that one while refusal is on (a 409); the
+// card's job is that nothing is removed on one click.
+
+const LISTED_VIEW = {
+  ...VIEW,
+  accepted: [
+    { name: PAGE_NAME, source: "added", at: "2026-10-01T00:00:00Z" },
+    { name: "ha.example.org", source: "added", at: "2026-10-01T00:00:00Z" },
+  ],
+};
+
+async function pressRemove(name: string): Promise<string> {
+  const button = (await screen.findByRole("button", { name: `Remove ${name}` })) as HTMLButtonElement;
+  await eventually(() => assert.equal(button.disabled, false));
+  fireEvent.click(button);
+  const dialog = await screen.findByRole("alertdialog");
+  return dialog.textContent ?? "";
+}
+
+test("Remove asks first: nothing is sent until confirmed, then exactly that name", async () => {
+  const rec = await recordPosts(() => ok(VIEW), LISTED_VIEW);
+  try {
+    const text = await pressRemove("ha.example.org");
+    assert.match(text, /Remove ha\.example\.org\?/);
+    assert.deepEqual(rec.bodies, [], "Remove posted before the confirmation");
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await eventually(() => assert.deepEqual(rec.bodies, [{ remove: "ha.example.org" }]));
+  } finally {
+    rec.restore();
+  }
+});
+
+test("cancelling the remove confirmation sends nothing", async () => {
+  const rec = await recordPosts(() => ok(VIEW), LISTED_VIEW);
+  try {
+    await pressRemove("ha.example.org");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await eventually(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
+    assert.deepEqual(rec.bodies, []);
+  } finally {
+    rec.restore();
+  }
+});
+
+test("with refusal on, removing the name in use warns it would lock this page out", async () => {
+  const rec = await recordPosts(() => ok(VIEW), { ...LISTED_VIEW, enforce: true });
+  try {
+    const text = await pressRemove(PAGE_NAME);
+    assert.match(text, /You are using this name/);
+    assert.match(text, /lock this page out/);
+  } finally {
+    rec.restore();
+  }
+});
+
+test("with refusal off, removing the name in use still says it is the one in use", async () => {
+  const rec = await recordPosts(() => ok(VIEW), LISTED_VIEW);
+  try {
+    assert.match(await pressRemove(PAGE_NAME), /You are using this name/);
+  } finally {
+    rec.restore();
+  }
+});
+
+test("control: removing another name does not claim it is in use", async () => {
+  const rec = await recordPosts(() => ok(VIEW), { ...LISTED_VIEW, enforce: true });
+  try {
+    assert.doesNotMatch(await pressRemove("ha.example.org"), /You are using this name/);
   } finally {
     rec.restore();
   }
