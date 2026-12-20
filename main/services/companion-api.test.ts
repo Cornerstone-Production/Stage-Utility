@@ -12,7 +12,7 @@
 //    an ActionDef that throws stops the whole engine.
 
 import assert from "node:assert/strict";
-import { afterEach, describe, test } from "node:test";
+import { afterEach, describe, mock, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // companion-api's getTarget seam reaches the integration manager, which resolves
@@ -818,6 +818,21 @@ describe("readVariable dispatches on the form of the binding", () => {
     assert.equal(calls[0]!.signal instanceof AbortSignal, true, "the read was sent with no timeout");
   });
 
+  test("a binding padded with spaces is read trimmed, for both kinds", async () => {
+    target({ host: "10.0.0.5", port: 8000 });
+    const calls = stub(() => new Response("on", { status: 200 }));
+
+    await companionApi.readVariable("  projectors_state ");
+    await companionApi.readVariable(" Booth-Overhead-Light:power_state  ");
+    assert.deepEqual(
+      calls.map((c) => c.url),
+      [
+        "http://10.0.0.5:8000/api/custom-variable/projectors_state/value",
+        "http://10.0.0.5:8000/api/variable/Booth-Overhead-Light/power_state/value",
+      ],
+    );
+  });
+
   test("404 on a module variable names it, rather than reading as HTTP 404", async () => {
     target({ host: "10.0.0.5", port: 8000 });
     stub(() => new Response("Not found", { status: 404 }));
@@ -847,5 +862,184 @@ describe("readVariable dispatches on the form of the binding", () => {
     assert.deepEqual(await companionApi.readVariable("Booth-Overhead-Light:power_state"), {
       error: "connect ECONNREFUSED 10.0.0.5:8000",
     });
+  });
+});
+
+// ── What every request to Companion shares ───────────────────────────────────
+//
+// press, the export, a variable read and the connection list each resolve the
+// host, send one fetch with a timeout, and say a failure in the same words.
+// These pin each call site's timeout, its "not configured" answer and its
+// failure sentence, so the shared request cannot change one while serving four.
+//
+// The timeout is read off `AbortSignal.timeout` itself: a signal cannot be asked
+// how long it has, and waiting out 8 and 20 seconds per case is not a unit test.
+// Recording the argument pins the constant; the elapsed-time cases above still
+// prove a signal that fires.
+const SENTENCE = "Companion host is not configured";
+
+function recordTimeouts(): { asked: number[]; restore: () => void } {
+  const asked: number[] = [];
+  const real = AbortSignal.timeout.bind(AbortSignal);
+  mock.method(AbortSignal, "timeout", (ms: number) => {
+    asked.push(ms);
+    return real(ms);
+  });
+  return { asked, restore: () => mock.restoreAll() };
+}
+
+describe("each Companion request is sent with its own timeout", () => {
+  const cases: Array<[string, number, () => Promise<unknown>]> = [
+    ["press", 8000, () => companionApi.press({ page: 1, row: 0, col: 0 })],
+    ["the export", 20_000, () => companionApi.fetchExport({ force: true })],
+    ["a custom variable", VARIABLE_TIMEOUT_MS, () => companionApi.readCustomVariable("projectors_state")],
+    ["a module variable", VARIABLE_TIMEOUT_MS, () => companionApi.readVariable("Booth-Overhead-Light:power_state")],
+    ["the connection list", CONNECTIONS_TIMEOUT_MS, () => companionApi.readConnections({ force: true })],
+  ];
+  for (const [name, ms, run] of cases) {
+    test(`${name}: ${ms} ms`, async () => {
+      target({ host: "10.0.0.5", port: 8000 });
+      stub(() => new Response("{}", { status: 200 }));
+      const t = recordTimeouts();
+      try {
+        await run();
+      } finally {
+        t.restore();
+      }
+      assert.deepEqual(t.asked, [ms]);
+    });
+  }
+});
+
+describe("each Companion request answers an unset host in the same words", () => {
+  test("press, with no log line", async () => {
+    target(null);
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      assert.deepEqual(await companionApi.press({ page: 1, row: 0, col: 0 }), {
+        ok: false,
+        status: null,
+        detail: SENTENCE,
+      });
+      assert.equal(warn.mock.callCount(), 0);
+    } finally {
+      mock.restoreAll();
+    }
+  });
+
+  test("the export, with its own log line", async () => {
+    target(null);
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      assert.deepEqual(await companionApi.fetchExport({ force: true }), { ok: false, reason: SENTENCE });
+      assert.deepEqual(
+        warn.mock.calls.map((c) => c.arguments[0]),
+        [`[companion] export unavailable: ${SENTENCE}`],
+      );
+    } finally {
+      mock.restoreAll();
+    }
+  });
+
+  test("a module variable", async () => {
+    target(null);
+    assert.deepEqual(await companionApi.readVariable("Booth-Overhead-Light:power_state"), { error: SENTENCE });
+  });
+
+  test("the connection list, which is not `unsupported`", async () => {
+    target(null);
+    assert.deepEqual(await companionApi.readConnections({ force: true }), {
+      ok: false,
+      unsupported: false,
+      reason: SENTENCE,
+    });
+  });
+});
+
+describe("each Companion request says a failed fetch in the same words", () => {
+  const refused = () => {
+    companionDeps.fetch = async () => {
+      throw new TypeError("fetch failed");
+    };
+  };
+
+  test("press names the coordinate and the address, and logs it", async () => {
+    target({ host: "10.0.0.5", port: 8000 });
+    refused();
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      const r = await companionApi.press({ page: 17, row: 2, col: 6 });
+      assert.deepEqual(r, { ok: false, status: null, detail: "could not reach 17/2/6 at http://10.0.0.5:8000" });
+      assert.equal(warn.mock.callCount(), 1);
+      assert.match(String(warn.mock.calls[0]!.arguments[0]), /^\[companion\] press p17 r2 c6 failed: /);
+    } finally {
+      mock.restoreAll();
+    }
+  });
+
+  test("press falls back to the coordinate alone when the host could not be resolved", async () => {
+    companionDeps.getTarget = async () => {
+      throw new TypeError("fetch failed");
+    };
+    const r = await companionApi.press({ page: 17, row: 2, col: 6 });
+    assert.equal(r.detail, "could not reach p17 r2 c6");
+  });
+
+  test("the export", async () => {
+    target({ host: "10.0.0.5", port: 8000 });
+    refused();
+    assert.deepEqual(await companionApi.fetchExport({ force: true }), {
+      ok: false,
+      reason: "could not reach http://10.0.0.5:8000",
+    });
+  });
+
+  test("a module variable", async () => {
+    target({ host: "10.0.0.5", port: 8000 });
+    refused();
+    assert.deepEqual(await companionApi.readVariable("Booth-Overhead-Light:power_state"), {
+      error: "could not reach http://10.0.0.5:8000",
+    });
+  });
+
+  test("the connection list", async () => {
+    target({ host: "10.0.0.5", port: 8000 });
+    refused();
+    assert.deepEqual(await companionApi.readConnections({ force: true }), {
+      ok: false,
+      unsupported: false,
+      reason: "could not reach http://10.0.0.5:8000",
+    });
+  });
+
+  // The body is read after the fetch resolves. A failure there is the same
+  // failure, said the same way, and not a throw.
+  test("a body that cannot be read, on each of the three that read one", async () => {
+    target({ host: "10.0.0.5", port: 8000 });
+    companionDeps.fetch = async () =>
+      ({
+        ok: true,
+        status: 200,
+        text: async () => {
+          throw new TypeError("fetch failed");
+        },
+      }) as unknown as Response;
+    const said = "could not reach http://10.0.0.5:8000";
+    assert.deepEqual(await companionApi.readVariable("projectors_state"), { error: said });
+    assert.deepEqual(await companionApi.fetchExport({ force: true }), { ok: false, reason: said });
+    assert.deepEqual(await companionApi.readConnections({ force: true }), {
+      ok: false,
+      unsupported: false,
+      reason: said,
+    });
+  });
+});
+
+describe("testConnection's connection sentence", () => {
+  test("is the one the row carries", async () => {
+    target({ host: "10.0.0.5", port: 8000 });
+    stubBoth(() => Response.json(connectionsBody()));
+    const r = await companionApi.testConnection();
+    assert.equal(r.message, "Companion 5.0.3+9703-stable-2daa0d7670 — 30 button(s), 6 on/off pair(s), 1 of 3 connection(s) in error, 1 not reporting");
   });
 });

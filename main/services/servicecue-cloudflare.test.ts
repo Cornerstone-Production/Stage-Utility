@@ -16,6 +16,7 @@ import {
   cloudflareOrigin,
   contentTypeOf,
   createCloudflare,
+  parseManifest,
   readBundle,
   readManifest,
   versionOfMessage,
@@ -446,5 +447,20 @@ describe("the folder", () => {
     fs.rmSync(path.join(bundle.dir, "public"), { recursive: true });
     fs.mkdirSync(path.join(bundle.dir, "public"));
     assert.throws(() => readBundle(bundle.dir), /no files/);
+  });
+});
+
+describe("a name from the build folder that an Object has as a member", () => {
+  it("is a file of no known type, as an unknown extension is", () => {
+    for (const ext of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      assert.equal(contentTypeOf(`/assets/x.${ext}`), contentTypeOf("/assets/x.zzz"), ext);
+    }
+  });
+
+  it("is a binding deploy.json cannot read, said as such", () => {
+    for (const type of ["__proto__", "constructor", "toString"]) {
+      const raw = { ...MANIFEST, bindings: [{ type, name: "x" }] };
+      assert.throws(() => parseManifest(raw), (e: unknown) => e instanceof BundleUnavailable && /has a binding it cannot read/.test(e.message), type);
+    }
   });
 });

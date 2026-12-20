@@ -1,0 +1,2913 @@
+{
+ "fixture": {
+  "buttons": [
+   {
+    "page": 1,
+    "pageId": "3lVPQDLdnlx1NnYWLuv63",
+    "pageName": "Room A: Screens",
+    "row": 0,
+    "col": 1,
+    "label": "Projectors ON",
+    "drives": [
+     "generic-pjlink"
+    ],
+    "actionIds": [
+     "TnNdeYkM9Xu8JHlZMXKz0"
+    ],
+    "stateSource": {
+     "variable": "Projectors:powerState",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "generic-pjlink"
+    },
+    "learnConnections": [],
+    "bg": "#2e6691",
+    "fg": "#f4f0ec"
+   },
+   {
+    "page": 1,
+    "pageId": "3lVPQDLdnlx1NnYWLuv63",
+    "pageName": "Room A: Screens",
+    "row": 0,
+    "col": 2,
+    "label": "Projectors OFF",
+    "drives": [
+     "generic-pjlink"
+    ],
+    "actionIds": [
+     "abbtdO5apnkMl0Rf9HCBP"
+    ],
+    "stateSource": {
+     "variable": "Projectors:powerState",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "generic-pjlink"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 1,
+    "pageId": "3lVPQDLdnlx1NnYWLuv63",
+    "pageName": "Room A: Screens",
+    "row": 1,
+    "col": 1,
+    "label": "Lobby: TVs ON",
+    "drives": [
+     "generic-tcp-udp"
+    ],
+    "actionIds": [
+     "NEUSmEc6S5GmTvpC9l7z7"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Old Thing"
+    ],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 1,
+    "pageId": "3lVPQDLdnlx1NnYWLuv63",
+    "pageName": "Room A: Screens",
+    "row": 1,
+    "col": 2,
+    "label": "Lobby: TVs OFF",
+    "drives": [
+     "generic-tcp-udp"
+    ],
+    "actionIds": [
+     "glk6cgV8n0otMXgpBAxVH"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Old Thing"
+    ],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 1,
+    "pageId": "3lVPQDLdnlx1NnYWLuv63",
+    "pageName": "Room A: Screens",
+    "row": 2,
+    "col": 1,
+    "label": "House Lights ON",
+    "drives": [
+     "malighting-msc"
+    ],
+    "actionIds": [
+     "YQBw5lWfF0YBBexLVIQZu"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Lighting"
+    ],
+    "bg": null,
+    "fg": "#ffffff"
+   },
+   {
+    "page": 1,
+    "pageId": "3lVPQDLdnlx1NnYWLuv63",
+    "pageName": "Room A: Screens",
+    "row": 2,
+    "col": 3,
+    "label": "Take Screens",
+    "drives": [
+     "generic-pjlink"
+    ],
+    "actionIds": [
+     "ueBiy5G1YYIGRlxR7vnwo"
+    ],
+    "stateSource": {
+     "variable": "Projectors:powerState",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "generic-pjlink"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 1,
+    "pageId": "3lVPQDLdnlx1NnYWLuv63",
+    "pageName": "Room A: Screens",
+    "row": 3,
+    "col": 0,
+    "label": "",
+    "drives": [
+     "generic-pjlink"
+    ],
+    "actionIds": [
+     "Oy6PjxCBU3IMkTOdtnxSo"
+    ],
+    "stateSource": {
+     "variable": "Projectors:powerState",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "generic-pjlink"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 2,
+    "pageId": "cHzil3itOXFhpnj1RK0Le",
+    "pageName": "Room A: Lighting",
+    "row": 0,
+    "col": 0,
+    "label": "Rig Startup",
+    "drives": [
+     "malighting-msc"
+    ],
+    "actionIds": [
+     "egM8FHMGyD5NfYxPt2liv"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Lighting"
+    ],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 2,
+    "pageId": "cHzil3itOXFhpnj1RK0Le",
+    "pageName": "Room A: Lighting",
+    "row": 0,
+    "col": 1,
+    "label": "Rig Shutdown",
+    "drives": [
+     "malighting-msc"
+    ],
+    "actionIds": [
+     "7KELhE0Nk0mWvY6w0UkdG"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Lighting"
+    ],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 2,
+    "pageId": "cHzil3itOXFhpnj1RK0Le",
+    "pageName": "Room A: Lighting",
+    "row": 1,
+    "col": 0,
+    "label": "Projectors ON",
+    "drives": [
+     "malighting-msc"
+    ],
+    "actionIds": [
+     "WYTZS9rRCjR8AIB8YF1wa"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Lighting"
+    ],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 2,
+    "pageId": "cHzil3itOXFhpnj1RK0Le",
+    "pageName": "Room A: Lighting",
+    "row": 1,
+    "col": 1,
+    "label": "Projectors OFF",
+    "drives": [
+     "malighting-msc"
+    ],
+    "actionIds": [
+     "5FwzrQ7h9jbWpe3RSjlPT"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Lighting"
+    ],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 2,
+    "pageId": "cHzil3itOXFhpnj1RK0Le",
+    "pageName": "Room A: Lighting",
+    "row": 2,
+    "col": 0,
+    "label": "Booth Light ON",
+    "drives": [
+     "tplink-kasasmartplug"
+    ],
+    "actionIds": [
+     "2KNRIXz4brXiaDr6N0n8X"
+    ],
+    "stateSource": {
+     "variable": "Booth-Overhead-Light:power_state",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "tplink-kasasmartplug"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 2,
+    "pageId": "cHzil3itOXFhpnj1RK0Le",
+    "pageName": "Room A: Lighting",
+    "row": 2,
+    "col": 1,
+    "label": "Desk Lamp Toggle",
+    "drives": [
+     "tplink-kasasmartbulb"
+    ],
+    "actionIds": [
+     "ko0mmYoNSQ4fnvVVIuPR7"
+    ],
+    "stateSource": {
+     "variable": "Desk-Lamp:power_state",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "tplink-kasasmartbulb"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 3,
+    "pageId": "WjT7JvntZlwGFcMavYa8C",
+    "pageName": "Room A: Cameras",
+    "row": 0,
+    "col": 0,
+    "label": "Cam 1",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 3,
+    "pageId": "WjT7JvntZlwGFcMavYa8C",
+    "pageName": "Room A: Cameras",
+    "row": 0,
+    "col": 1,
+    "label": "Record Toggle",
+    "drives": [
+     "generic-pjlink"
+    ],
+    "actionIds": [
+     "9Oq7FX61EonqG2INq9K60",
+     "Q5Gk95RM3jEZ8H5kaFcBQ"
+    ],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 3,
+    "pageId": "WjT7JvntZlwGFcMavYa8C",
+    "pageName": "Room A: Cameras",
+    "row": 1,
+    "col": 0,
+    "label": "Cam 2",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 3,
+    "pageId": "WjT7JvntZlwGFcMavYa8C",
+    "pageName": "Room A: Cameras",
+    "row": 2,
+    "col": 0,
+    "label": "OBS Rec Toggle",
+    "drives": [
+     "obs-studio"
+    ],
+    "actionIds": [
+     "Pgv8hUrdwY8drE4CT3GZC"
+    ],
+    "stateSource": {
+     "variable": "Studio-OBS:recording",
+     "onValue": "Recording",
+     "offValue": "*",
+     "moduleId": "obs-studio"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 3,
+    "pageId": "WjT7JvntZlwGFcMavYa8C",
+    "pageName": "Room A: Cameras",
+    "row": 2,
+    "col": 1,
+    "label": "OBS Stream Toggle",
+    "drives": [
+     "obs-studio"
+    ],
+    "actionIds": [
+     "uxBP5jqs3xgBWEYVqxO7g"
+    ],
+    "stateSource": {
+     "variable": "Studio-OBS:streaming",
+     "onValue": "Live",
+     "offValue": "*",
+     "moduleId": "obs-studio"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 3,
+    "pageId": "WjT7JvntZlwGFcMavYa8C",
+    "pageName": "Room A: Cameras",
+    "row": 3,
+    "col": 0,
+    "label": "TV Wall ON",
+    "drives": [],
+    "actionIds": [
+     "YTRh0QaP3DF8J9AzBDF8l"
+    ],
+    "stateSource": {
+     "variable": "Lobby-TV-1:power",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "vizio-smartcast"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 0,
+    "col": 0,
+    "label": "Deck 2 START",
+    "drives": [
+     "bmd-hyperdeck"
+    ],
+    "actionIds": [
+     "JeeC7ye4wgiBQcNPvva4S"
+    ],
+    "stateSource": {
+     "variable": "Main_HyperDeck_01:status",
+     "onValue": "Record",
+     "offValue": "*",
+     "moduleId": "bmd-hyperdeck"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 0,
+    "col": 1,
+    "label": "Encoder STOP",
+    "drives": [
+     "magewell-ultrastream"
+    ],
+    "actionIds": [
+     "2nJzj9fmrQHPN5Ekmv0zH"
+    ],
+    "stateSource": {
+     "variable": "UltraEncode01-Main-PGM:record_status",
+     "onValue": "Recording",
+     "offValue": "*",
+     "moduleId": "magewell-ultrastream"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 1,
+    "col": 0,
+    "label": "Deck 1 START",
+    "drives": [
+     "bmd-hyperdeck"
+    ],
+    "actionIds": [
+     "cU17g21hTeKiPX26432iA"
+    ],
+    "stateSource": {
+     "variable": "Main_HyperDeck_01:status",
+     "onValue": "Record",
+     "offValue": "*",
+     "moduleId": "bmd-hyperdeck"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 1,
+    "col": 1,
+    "label": "Deck 1 STOP",
+    "drives": [
+     "bmd-hyperdeck"
+    ],
+    "actionIds": [
+     "4KXmiUAaPctquKLqFrJtd"
+    ],
+    "stateSource": {
+     "variable": "Main_HyperDeck_01:status",
+     "onValue": "Record",
+     "offValue": "*",
+     "moduleId": "bmd-hyperdeck"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 2,
+    "col": 0,
+    "label": "PGM Rec Toggle",
+    "drives": [
+     "magewell-ultrastream"
+    ],
+    "actionIds": [
+     "Zbot6jFBCem4A9PCDXCq6"
+    ],
+    "stateSource": {
+     "variable": "UltraEncode01-Main-PGM:record_status",
+     "onValue": "Recording",
+     "offValue": "*",
+     "moduleId": "magewell-ultrastream"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 2,
+    "col": 1,
+    "label": "PGM Stream Toggle",
+    "drives": [
+     "magewell-ultrastream"
+    ],
+    "actionIds": [
+     "TAkSy9CJvjQ7z3bmMuA8x"
+    ],
+    "stateSource": {
+     "variable": "UltraEncode01-Main-PGM:stream_status",
+     "onValue": "Streaming",
+     "offValue": "*",
+     "moduleId": "magewell-ultrastream"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 3,
+    "col": 0,
+    "label": "PTZ ON",
+    "drives": [
+     "panasonic-cameras"
+    ],
+    "actionIds": [
+     "H2ppYIRmuu0fq5TWfbbWK"
+    ],
+    "stateSource": {
+     "variable": "PTZ-Camera-1:power",
+     "onValue": "ON",
+     "offValue": "OFF",
+     "moduleId": "panasonic-cameras"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 3,
+    "col": 1,
+    "label": "PTZ OFF",
+    "drives": [
+     "panasonic-cameras"
+    ],
+    "actionIds": [
+     "wOvaquuBGIf80x8pneaJs"
+    ],
+    "stateSource": {
+     "variable": "PTZ-Camera-1:power",
+     "onValue": "ON",
+     "offValue": "OFF",
+     "moduleId": "panasonic-cameras"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 3,
+    "col": 2,
+    "label": "PTZ SD Rec",
+    "drives": [
+     "panasonic-cameras"
+    ],
+    "actionIds": [
+     "2jdVOYM8KblhJEvMP23sy"
+    ],
+    "stateSource": {
+     "variable": "PTZ-Camera-1:recording",
+     "onValue": "ON",
+     "offValue": "OFF",
+     "moduleId": "panasonic-cameras"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 4,
+    "col": 0,
+    "label": "Cam 1 REC START",
+    "drives": [
+     "red-rcp2"
+    ],
+    "actionIds": [
+     "4I9w8cAm1XRz3ymGTFdMd"
+    ],
+    "stateSource": {
+     "variable": "Cine-Cam-1:recording",
+     "onValue": "Recording",
+     "offValue": "*",
+     "moduleId": "red-rcp2"
+    },
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   },
+   {
+    "page": 5,
+    "pageId": "xyp7lKmhOxQa6HTkCITMD",
+    "pageName": "Room A: Recorders",
+    "row": 5,
+    "col": 0,
+    "label": "Format Decks",
+    "drives": [
+     "bmd-hyperdeck"
+    ],
+    "actionIds": [
+     "cULzygpMAAgLWnyWduH1b"
+    ],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": "#000000",
+    "fg": "#ffffff"
+   }
+  ],
+  "summaries": [
+   {
+    "page": 1,
+    "name": "Room A: Screens",
+    "labelled": 6
+   },
+   {
+    "page": 2,
+    "name": "Room A: Lighting",
+    "labelled": 6
+   },
+   {
+    "page": 3,
+    "name": "Room A: Cameras",
+    "labelled": 6
+   },
+   {
+    "page": 4,
+    "name": "PAGE",
+    "labelled": 0
+   },
+   {
+    "page": 5,
+    "name": "Room A: Recorders",
+    "labelled": 11
+   }
+  ],
+  "views": [
+   {
+    "page": 1,
+    "name": "Room A: Screens",
+    "cols": 8,
+    "rows": 8,
+    "keys": [
+     {
+      "row": 0,
+      "col": 1,
+      "kind": "button",
+      "label": "Projectors ON",
+      "text": "Projectors ON",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#2e6691",
+      "fg": "#f4f0ec",
+      "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 2,
+      "kind": "button",
+      "label": "Projectors OFF",
+      "text": "Projectors OFF",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 1,
+      "kind": "button",
+      "label": "Lobby: TVs ON",
+      "text": "Lobby:\nTVs ON",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 2,
+      "kind": "button",
+      "label": "Lobby: TVs OFF",
+      "text": "Lobby:\nTVs OFF",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 1,
+      "kind": "button",
+      "label": "House Lights ON",
+      "text": "House Lights ON",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 3,
+      "kind": "button",
+      "label": "Take Screens",
+      "text": "Take Screens",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 3,
+      "col": 0,
+      "kind": "button",
+      "label": "",
+      "text": "",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 7,
+      "col": 0,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 1,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 2,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "name": "Room A: Lighting",
+    "cols": 8,
+    "rows": 8,
+    "keys": [
+     {
+      "row": 0,
+      "col": 0,
+      "kind": "button",
+      "label": "Rig Startup",
+      "text": "Rig Startup",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 1,
+      "kind": "button",
+      "label": "Rig Shutdown",
+      "text": "Rig Shutdown",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 0,
+      "kind": "button",
+      "label": "Projectors ON",
+      "text": "Projectors ON",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 1,
+      "kind": "button",
+      "label": "Projectors OFF",
+      "text": "Projectors OFF",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 0,
+      "kind": "button",
+      "label": "Booth Light ON",
+      "text": "Booth Light ON",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 1,
+      "kind": "button",
+      "label": "Desk Lamp Toggle",
+      "text": "Desk Lamp Toggle",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 7,
+      "col": 0,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 1,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 2,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     }
+    ]
+   },
+   {
+    "page": 3,
+    "name": "Room A: Cameras",
+    "cols": 13,
+    "rows": 8,
+    "keys": [
+     {
+      "row": 0,
+      "col": 0,
+      "kind": "button",
+      "label": "Cam 1",
+      "text": "Cam 1",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 1,
+      "kind": "button",
+      "label": "Record Toggle",
+      "text": "Record Toggle",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 0,
+      "kind": "button",
+      "label": "Cam 2",
+      "text": "Cam 2",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 0,
+      "kind": "button",
+      "label": "OBS Rec Toggle",
+      "text": "OBS Rec Toggle",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 1,
+      "kind": "button",
+      "label": "OBS Stream Toggle",
+      "text": "OBS Stream Toggle",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 3,
+      "col": 0,
+      "kind": "button",
+      "label": "TV Wall ON",
+      "text": "TV Wall ON",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 5,
+      "col": 11,
+      "kind": "reference",
+      "label": "Projectors ON",
+      "text": "Projectors ON",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#2e6691",
+      "fg": "#f4f0ec",
+      "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      "pickable": true,
+      "target": {
+       "page": 1,
+       "row": 0,
+       "col": 1
+      }
+     },
+     {
+      "row": 5,
+      "col": 12,
+      "kind": "reference",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false,
+      "target": {
+       "page": 99,
+       "row": 0,
+       "col": 0
+      }
+     },
+     {
+      "row": 7,
+      "col": 0,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 1,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 2,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     }
+    ]
+   },
+   {
+    "page": 4,
+    "name": "PAGE",
+    "cols": 8,
+    "rows": 8,
+    "keys": [
+     {
+      "row": 7,
+      "col": 0,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 1,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 2,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     }
+    ]
+   },
+   {
+    "page": 5,
+    "name": "Room A: Recorders",
+    "cols": 8,
+    "rows": 8,
+    "keys": [
+     {
+      "row": 0,
+      "col": 0,
+      "kind": "button",
+      "label": "Deck 2 START",
+      "text": "Deck 2 START",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 1,
+      "kind": "button",
+      "label": "Encoder STOP",
+      "text": "Encoder STOP",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 0,
+      "kind": "button",
+      "label": "Deck 1 START",
+      "text": "Deck 1 START",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 1,
+      "kind": "button",
+      "label": "Deck 1 STOP",
+      "text": "Deck 1 STOP",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 0,
+      "kind": "button",
+      "label": "PGM Rec Toggle",
+      "text": "PGM Rec Toggle",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 1,
+      "kind": "button",
+      "label": "PGM Stream Toggle",
+      "text": "PGM Stream Toggle",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 3,
+      "col": 0,
+      "kind": "button",
+      "label": "PTZ ON",
+      "text": "PTZ ON",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 3,
+      "col": 1,
+      "kind": "button",
+      "label": "PTZ OFF",
+      "text": "PTZ OFF",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 3,
+      "col": 2,
+      "kind": "button",
+      "label": "PTZ SD Rec",
+      "text": "PTZ SD Rec",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 4,
+      "col": 0,
+      "kind": "button",
+      "label": "Cam 1 REC START",
+      "text": "Cam 1 REC START",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 5,
+      "col": 0,
+      "kind": "button",
+      "label": "Format Decks",
+      "text": "Format Decks",
+      "vars": [],
+      "size": 11.7,
+      "halign": null,
+      "valign": null,
+      "bg": "#000000",
+      "fg": "#ffffff",
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 7,
+      "col": 0,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 1,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 7,
+      "col": 2,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     }
+    ]
+   }
+  ],
+  "pairs": [
+   [
+    "Lobby: TVs",
+    "Lobby: TVs ON",
+    "Lobby: TVs OFF"
+   ],
+   [
+    "Projectors",
+    "Projectors ON",
+    "Projectors OFF"
+   ],
+   [
+    "Projectors",
+    "Projectors ON",
+    "Projectors OFF"
+   ],
+   [
+    "Rig",
+    "Rig Startup",
+    "Rig Shutdown"
+   ],
+   [
+    "Deck 1",
+    "Deck 1 START",
+    "Deck 1 STOP"
+   ],
+   [
+    "PTZ",
+    "PTZ ON",
+    "PTZ OFF"
+   ]
+  ],
+  "cues": [
+   [
+    "1:1:1",
+    {
+     "slug": "lobby_tvs_on",
+     "pair": {
+      "base": "lobby_tvs",
+      "half": "on"
+     }
+    }
+   ],
+   [
+    "1:1:2",
+    {
+     "slug": "lobby_tvs_off",
+     "pair": {
+      "base": "lobby_tvs",
+      "half": "off"
+     }
+    }
+   ],
+   [
+    "1:0:1",
+    {
+     "slug": "room_a_screens_projectors_on",
+     "pair": {
+      "base": "room_a_screens_projectors",
+      "half": "on"
+     }
+    }
+   ],
+   [
+    "1:0:2",
+    {
+     "slug": "room_a_screens_projectors_off",
+     "pair": {
+      "base": "room_a_screens_projectors",
+      "half": "off"
+     }
+    }
+   ],
+   [
+    "2:1:0",
+    {
+     "slug": "room_a_lighting_projectors_on",
+     "pair": {
+      "base": "room_a_lighting_projectors",
+      "half": "on"
+     }
+    }
+   ],
+   [
+    "2:1:1",
+    {
+     "slug": "room_a_lighting_projectors_off",
+     "pair": {
+      "base": "room_a_lighting_projectors",
+      "half": "off"
+     }
+    }
+   ],
+   [
+    "2:0:0",
+    {
+     "slug": "rig_on",
+     "pair": {
+      "base": "rig",
+      "half": "on"
+     }
+    }
+   ],
+   [
+    "2:0:1",
+    {
+     "slug": "rig_off",
+     "pair": {
+      "base": "rig",
+      "half": "off"
+     }
+    }
+   ],
+   [
+    "5:1:0",
+    {
+     "slug": "deck_1_on",
+     "pair": {
+      "base": "deck_1",
+      "half": "on"
+     }
+    }
+   ],
+   [
+    "5:1:1",
+    {
+     "slug": "deck_1_off",
+     "pair": {
+      "base": "deck_1",
+      "half": "off"
+     }
+    }
+   ],
+   [
+    "5:3:0",
+    {
+     "slug": "ptz_on",
+     "pair": {
+      "base": "ptz",
+      "half": "on"
+     }
+    }
+   ],
+   [
+    "5:3:1",
+    {
+     "slug": "ptz_off",
+     "pair": {
+      "base": "ptz",
+      "half": "off"
+     }
+    }
+   ],
+   [
+    "1:2:1",
+    {
+     "slug": "house_lights_on",
+     "pair": null
+    }
+   ],
+   [
+    "1:2:3",
+    {
+     "slug": "take_screens",
+     "pair": null
+    }
+   ],
+   [
+    "2:2:0",
+    {
+     "slug": "booth_light_on",
+     "pair": null
+    }
+   ],
+   [
+    "2:2:1",
+    {
+     "slug": "desk_lamp_toggle",
+     "pair": null
+    }
+   ],
+   [
+    "3:0:0",
+    {
+     "slug": "cam_1",
+     "pair": null
+    }
+   ],
+   [
+    "3:0:1",
+    {
+     "slug": "record_toggle",
+     "pair": null
+    }
+   ],
+   [
+    "3:1:0",
+    {
+     "slug": "cam_2",
+     "pair": null
+    }
+   ],
+   [
+    "3:2:0",
+    {
+     "slug": "obs_rec_toggle",
+     "pair": null
+    }
+   ],
+   [
+    "3:2:1",
+    {
+     "slug": "obs_stream_toggle",
+     "pair": null
+    }
+   ],
+   [
+    "3:3:0",
+    {
+     "slug": "tv_wall_on",
+     "pair": null
+    }
+   ],
+   [
+    "5:0:0",
+    {
+     "slug": "deck_2_start",
+     "pair": null
+    }
+   ],
+   [
+    "5:0:1",
+    {
+     "slug": "encoder_stop",
+     "pair": null
+    }
+   ],
+   [
+    "5:2:0",
+    {
+     "slug": "pgm_rec_toggle",
+     "pair": null
+    }
+   ],
+   [
+    "5:2:1",
+    {
+     "slug": "pgm_stream_toggle",
+     "pair": null
+    }
+   ],
+   [
+    "5:3:2",
+    {
+     "slug": "ptz_sd_rec",
+     "pair": null
+    }
+   ],
+   [
+    "5:4:0",
+    {
+     "slug": "cam_1_rec_start",
+     "pair": null
+    }
+   ],
+   [
+    "5:5:0",
+    {
+     "slug": "format_decks",
+     "pair": null
+    }
+   ]
+  ]
+ },
+ "walk": {
+  "buttons": [
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 0,
+    "label": "Hi there $(custom:x)",
+    "drives": [
+     "tplink-kasasmartplug",
+     "generic-tcp-udp"
+    ],
+    "actionIds": [
+     "a-if",
+     "a-nested",
+     "a-toggle"
+    ],
+    "stateSource": {
+     "variable": "Lights:power_state",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "tplink-kasasmartplug"
+    },
+    "learnConnections": [
+     "Old"
+    ],
+    "bg": "#2e6691",
+    "fg": "#f4f0ec"
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 1,
+    "label": "Chain End",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": "#112233",
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 2,
+    "label": "Chain End",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": "#112233",
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 3,
+    "label": "Chain End",
+    "drives": [
+     "tplink-kasasmartplug"
+    ],
+    "actionIds": [
+     "a-on"
+    ],
+    "stateSource": {
+     "variable": "Lights:power_state",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "tplink-kasasmartplug"
+    },
+    "learnConnections": [],
+    "bg": "#112233",
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 4,
+    "label": "Dead Style",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 5,
+    "label": "Skipped Style",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 1,
+    "col": 0,
+    "label": "Cycle A",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 1,
+    "col": 3,
+    "label": "",
+    "drives": [
+     "generic-tcp-udp"
+    ],
+    "actionIds": [
+     "a-quiet"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Old"
+    ],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 3,
+    "col": 1,
+    "label": "Legacy ON",
+    "drives": [
+     "generic-tcp-udp"
+    ],
+    "actionIds": [
+     "a-legacy"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Old"
+    ],
+    "bg": "#010203",
+    "fg": "#040506"
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 99,
+    "col": 0,
+    "label": "Out Of Grid Row",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 2,
+    "pageId": "page-two",
+    "pageName": "Page 2",
+    "row": 0,
+    "col": 0,
+    "label": "Lights OFF",
+    "drives": [
+     "tplink-kasasmartplug"
+    ],
+    "actionIds": [
+     "a-off"
+    ],
+    "stateSource": {
+     "variable": "Lights:power_state",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "tplink-kasasmartplug"
+    },
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   }
+  ],
+  "summaries": [
+   {
+    "page": 1,
+    "name": "Walk One",
+    "labelled": 8
+   },
+   {
+    "page": 2,
+    "name": "Page 2",
+    "labelled": 1
+   }
+  ],
+  "views": [
+   {
+    "page": 1,
+    "name": "Walk One",
+    "cols": 8,
+    "rows": 4,
+    "keys": [
+     {
+      "row": 0,
+      "col": 0,
+      "kind": "button",
+      "label": "Hi there $(custom:x)",
+      "text": "Hi\nthere $(custom:x)",
+      "vars": [
+       "custom:x"
+      ],
+      "size": 50,
+      "halign": "left",
+      "valign": "bottom",
+      "bg": "#2e6691",
+      "fg": "#f4f0ec",
+      "icon": "data:image/png;base64,AAAA",
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 1,
+      "kind": "button",
+      "label": "Chain End",
+      "text": "Chain End",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": "#112233",
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 2,
+      "kind": "button",
+      "label": "Chain End",
+      "text": "Chain End",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": "#112233",
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 3,
+      "kind": "button",
+      "label": "Chain End",
+      "text": "Chain End",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": "#112233",
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 4,
+      "kind": "button",
+      "label": "Dead Style",
+      "text": "Dead Style",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 5,
+      "kind": "button",
+      "label": "Skipped Style",
+      "text": "Skipped Style",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 0,
+      "kind": "button",
+      "label": "Cycle A",
+      "text": "Cycle A",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 1,
+      "kind": "button",
+      "label": "",
+      "text": "",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 1,
+      "col": 2,
+      "kind": "button",
+      "label": "",
+      "text": "",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 1,
+      "col": 3,
+      "kind": "button",
+      "label": "",
+      "text": "",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 0,
+      "kind": "reference",
+      "label": "Hi there $(custom:x)",
+      "text": "Hi\nthere $(custom:x)",
+      "vars": [
+       "custom:x"
+      ],
+      "size": 50,
+      "halign": "left",
+      "valign": "bottom",
+      "bg": "#2e6691",
+      "fg": "#f4f0ec",
+      "icon": "data:image/png;base64,AAAA",
+      "pickable": true,
+      "target": {
+       "page": 1,
+       "row": 0,
+       "col": 0
+      }
+     },
+     {
+      "row": 2,
+      "col": 1,
+      "kind": "reference",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false,
+      "target": {
+       "page": 1,
+       "row": 2,
+       "col": 0
+      }
+     },
+     {
+      "row": 2,
+      "col": 2,
+      "kind": "reference",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 2,
+      "col": 3,
+      "kind": "reference",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false,
+      "target": {
+       "page": 1,
+       "row": 3,
+       "col": 0
+      }
+     },
+     {
+      "row": 2,
+      "col": 4,
+      "kind": "reference",
+      "label": "",
+      "text": "",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false,
+      "target": {
+       "page": 1,
+       "row": 1,
+       "col": 2
+      }
+     },
+     {
+      "row": 3,
+      "col": 0,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 3,
+      "col": 1,
+      "kind": "button",
+      "label": "Legacy ON",
+      "text": "Legacy ON",
+      "vars": [],
+      "size": 30,
+      "halign": "left",
+      "valign": "top",
+      "bg": "#010203",
+      "fg": "#040506",
+      "icon": null,
+      "pickable": true
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "name": "Page 2",
+    "cols": 8,
+    "rows": 4,
+    "keys": [
+     {
+      "row": 0,
+      "col": 0,
+      "kind": "button",
+      "label": "Lights OFF",
+      "text": "Lights OFF",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     }
+    ]
+   }
+  ],
+  "pairs": [],
+  "cues": [
+   [
+    "1:0:0",
+    {
+     "slug": "hi_there_custom_x",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:1",
+    {
+     "slug": "walk_one_chain_end",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:2",
+    {
+     "slug": "2_walk_one_chain_end",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:3",
+    {
+     "slug": "3_walk_one_chain_end",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:4",
+    {
+     "slug": "dead_style",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:5",
+    {
+     "slug": "skipped_style",
+     "pair": null
+    }
+   ],
+   [
+    "1:1:0",
+    {
+     "slug": "cycle_a",
+     "pair": null
+    }
+   ],
+   [
+    "1:3:1",
+    {
+     "slug": "legacy_on",
+     "pair": null
+    }
+   ],
+   [
+    "1:99:0",
+    {
+     "slug": "out_of_grid_row",
+     "pair": null
+    }
+   ],
+   [
+    "2:0:0",
+    {
+     "slug": "lights_off",
+     "pair": null
+    }
+   ]
+  ]
+ },
+ "walkArray": {
+  "buttons": [
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 0,
+    "label": "Hi there $(custom:x)",
+    "drives": [
+     "tplink-kasasmartplug",
+     "generic-tcp-udp"
+    ],
+    "actionIds": [
+     "a-if",
+     "a-nested",
+     "a-toggle"
+    ],
+    "stateSource": {
+     "variable": "Lights:power_state",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "tplink-kasasmartplug"
+    },
+    "learnConnections": [
+     "Old"
+    ],
+    "bg": "#2e6691",
+    "fg": "#f4f0ec"
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 1,
+    "label": "Chain End",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": "#112233",
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 2,
+    "label": "Chain End",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": "#112233",
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 3,
+    "label": "Chain End",
+    "drives": [
+     "tplink-kasasmartplug"
+    ],
+    "actionIds": [
+     "a-on"
+    ],
+    "stateSource": {
+     "variable": "Lights:power_state",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "tplink-kasasmartplug"
+    },
+    "learnConnections": [],
+    "bg": "#112233",
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 4,
+    "label": "Dead Style",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 0,
+    "col": 5,
+    "label": "Skipped Style",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 1,
+    "col": 0,
+    "label": "Cycle A",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 1,
+    "col": 3,
+    "label": "",
+    "drives": [
+     "generic-tcp-udp"
+    ],
+    "actionIds": [
+     "a-quiet"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Old"
+    ],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 3,
+    "col": 1,
+    "label": "Legacy ON",
+    "drives": [
+     "generic-tcp-udp"
+    ],
+    "actionIds": [
+     "a-legacy"
+    ],
+    "stateSource": null,
+    "learnConnections": [
+     "Old"
+    ],
+    "bg": "#010203",
+    "fg": "#040506"
+   },
+   {
+    "page": 1,
+    "pageId": "page-one",
+    "pageName": "Walk One",
+    "row": 99,
+    "col": 0,
+    "label": "Out Of Grid Row",
+    "drives": [],
+    "actionIds": [],
+    "stateSource": null,
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   },
+   {
+    "page": 3,
+    "pageId": "page-two",
+    "pageName": "Page 3",
+    "row": 0,
+    "col": 0,
+    "label": "Lights OFF",
+    "drives": [
+     "tplink-kasasmartplug"
+    ],
+    "actionIds": [
+     "a-off"
+    ],
+    "stateSource": {
+     "variable": "Lights:power_state",
+     "onValue": "On",
+     "offValue": "Off",
+     "moduleId": "tplink-kasasmartplug"
+    },
+    "learnConnections": [],
+    "bg": null,
+    "fg": null
+   }
+  ],
+  "summaries": [
+   {
+    "page": 1,
+    "name": "Walk One",
+    "labelled": 8
+   },
+   {
+    "page": 2,
+    "name": "Page 2",
+    "labelled": 0
+   },
+   {
+    "page": 3,
+    "name": "Page 3",
+    "labelled": 1
+   }
+  ],
+  "views": [
+   {
+    "page": 1,
+    "name": "Walk One",
+    "cols": 8,
+    "rows": 4,
+    "keys": [
+     {
+      "row": 0,
+      "col": 0,
+      "kind": "button",
+      "label": "Hi there $(custom:x)",
+      "text": "Hi\nthere $(custom:x)",
+      "vars": [
+       "custom:x"
+      ],
+      "size": 50,
+      "halign": "left",
+      "valign": "bottom",
+      "bg": "#2e6691",
+      "fg": "#f4f0ec",
+      "icon": "data:image/png;base64,AAAA",
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 1,
+      "kind": "button",
+      "label": "Chain End",
+      "text": "Chain End",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": "#112233",
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 2,
+      "kind": "button",
+      "label": "Chain End",
+      "text": "Chain End",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": "#112233",
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 3,
+      "kind": "button",
+      "label": "Chain End",
+      "text": "Chain End",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": "#112233",
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 4,
+      "kind": "button",
+      "label": "Dead Style",
+      "text": "Dead Style",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 0,
+      "col": 5,
+      "kind": "button",
+      "label": "Skipped Style",
+      "text": "Skipped Style",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 0,
+      "kind": "button",
+      "label": "Cycle A",
+      "text": "Cycle A",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 1,
+      "col": 1,
+      "kind": "button",
+      "label": "",
+      "text": "",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 1,
+      "col": 2,
+      "kind": "button",
+      "label": "",
+      "text": "",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 1,
+      "col": 3,
+      "kind": "button",
+      "label": "",
+      "text": "",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     },
+     {
+      "row": 2,
+      "col": 0,
+      "kind": "reference",
+      "label": "Hi there $(custom:x)",
+      "text": "Hi\nthere $(custom:x)",
+      "vars": [
+       "custom:x"
+      ],
+      "size": 50,
+      "halign": "left",
+      "valign": "bottom",
+      "bg": "#2e6691",
+      "fg": "#f4f0ec",
+      "icon": "data:image/png;base64,AAAA",
+      "pickable": true,
+      "target": {
+       "page": 1,
+       "row": 0,
+       "col": 0
+      }
+     },
+     {
+      "row": 2,
+      "col": 1,
+      "kind": "reference",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false,
+      "target": {
+       "page": 1,
+       "row": 2,
+       "col": 0
+      }
+     },
+     {
+      "row": 2,
+      "col": 2,
+      "kind": "reference",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 2,
+      "col": 3,
+      "kind": "reference",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false,
+      "target": {
+       "page": 1,
+       "row": 3,
+       "col": 0
+      }
+     },
+     {
+      "row": 2,
+      "col": 4,
+      "kind": "reference",
+      "label": "",
+      "text": "",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false,
+      "target": {
+       "page": 1,
+       "row": 1,
+       "col": 2
+      }
+     },
+     {
+      "row": 3,
+      "col": 0,
+      "kind": "page-control",
+      "label": "",
+      "text": "",
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "vars": [],
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": false
+     },
+     {
+      "row": 3,
+      "col": 1,
+      "kind": "button",
+      "label": "Legacy ON",
+      "text": "Legacy ON",
+      "vars": [],
+      "size": 30,
+      "halign": "left",
+      "valign": "top",
+      "bg": "#010203",
+      "fg": "#040506",
+      "icon": null,
+      "pickable": true
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "name": "Page 2",
+    "cols": 8,
+    "rows": 4,
+    "keys": []
+   },
+   {
+    "page": 3,
+    "name": "Page 3",
+    "cols": 8,
+    "rows": 4,
+    "keys": [
+     {
+      "row": 0,
+      "col": 0,
+      "kind": "button",
+      "label": "Lights OFF",
+      "text": "Lights OFF",
+      "vars": [],
+      "size": null,
+      "halign": null,
+      "valign": null,
+      "bg": null,
+      "fg": null,
+      "icon": null,
+      "pickable": true
+     }
+    ]
+   }
+  ],
+  "pairs": [],
+  "cues": [
+   [
+    "1:0:0",
+    {
+     "slug": "hi_there_custom_x",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:1",
+    {
+     "slug": "walk_one_chain_end",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:2",
+    {
+     "slug": "2_walk_one_chain_end",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:3",
+    {
+     "slug": "3_walk_one_chain_end",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:4",
+    {
+     "slug": "dead_style",
+     "pair": null
+    }
+   ],
+   [
+    "1:0:5",
+    {
+     "slug": "skipped_style",
+     "pair": null
+    }
+   ],
+   [
+    "1:1:0",
+    {
+     "slug": "cycle_a",
+     "pair": null
+    }
+   ],
+   [
+    "1:3:1",
+    {
+     "slug": "legacy_on",
+     "pair": null
+    }
+   ],
+   [
+    "1:99:0",
+    {
+     "slug": "out_of_grid_row",
+     "pair": null
+    }
+   ],
+   [
+    "3:0:0",
+    {
+     "slug": "lights_off",
+     "pair": null
+    }
+   ]
+  ]
+ }
+}

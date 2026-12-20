@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
+import { observeResize } from "./use-element-size";
 
 /** The root font size in px, which is what a `rem` threshold is worth right now. */
 function rootFontPx(): number {
@@ -24,7 +25,8 @@ function rootFontPx(): number {
  * Measured before the first paint, so a page that opens wide never flashes the
  * narrow layout. 0 until the first measurement, which is taken when the hook
  * mounts, so the element must already be attached then (the page's wrapper is
- * always rendered); in an environment with no ResizeObserver it is measured once. Measures offsetWidth, which includes a
+ * always rendered); in an environment with no ResizeObserver it is measured on
+ * mount and on window resize. Measures offsetWidth, which includes a
  * classic scrollbar, so the layout the answer picks cannot change the scrollbar
  * and with it the width the answer was picked from.
  */
@@ -42,10 +44,7 @@ export function useElementTier(ref: RefObject<HTMLElement | null>, minRems: read
       setTier(rems.filter((r) => px >= r * unit).length);
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeResize(el, measure);
   }, [ref, key]);
   return tier;
 }

@@ -1,14 +1,4 @@
-// Telling the operator once, and only once they were there to hear it.
-//
-// The obvious shape — "mark it announced when the check finds it" — spends the
-// announcement on an empty room. An update found by the hourly check at 3am,
-// with no browser connected, would be recorded as announced and never mentioned
-// again. So the mark goes down only when the message actually had somebody to
-// go to.
-//
-// This is why `announcedTag` is a stored fact rather than component state: the
-// point is that a second tab, a second machine, and tomorrow morning all agree
-// it has already been said.
+// Mark announced only once a subscriber heard it.
 
 import { broadcast, channelHasSubscribers } from "../broadcaster.js";
 import { updateNoticesStore } from "../update-notices-store.js";
@@ -25,17 +15,10 @@ export interface UpdateNoticePayload {
   count: number;
 }
 
-/**
- * Announce an available update, at most once per tag.
- *
- * Returns whether it announced, which is what the tests assert on — a caller in
- * production has nothing useful to do with the answer.
- */
+/** Announce an available update, at most once per tag. */
 export async function announceIfNew(status: UpdateStatus | null | undefined): Promise<boolean> {
   if (!isUpdateAvailable(status)) return false;
 
-  // The tag is the identity. Falling back to the version keeps a box whose
-  // targetTag is unknown from announcing on every single check.
   const tag = status?.targetTag ?? status?.version ?? null;
   if (!tag) return false;
 

@@ -14,6 +14,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import type { LayoutDTO, Output, View } from "../../types/views.js";
 
 const TMP = tempDataDir("stage-screen-write-route-", { home: true });
 

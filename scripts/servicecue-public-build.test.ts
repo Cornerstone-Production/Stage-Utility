@@ -179,7 +179,6 @@ describe("what is in the bundle", () => {
       "renderer/lib/server-clock.ts",
       "renderer/lib/sse-channels.ts",
       "renderer/lib/subscribe-reporter.ts",
-      "renderer/lib/uid.ts",
       // The stage plots page's plot width, which its labels are sized by.
       "renderer/lib/use-element-size.ts",
       "renderer/lib/use-failed-reads.ts",
@@ -261,6 +260,8 @@ describe("what is in the bundle", () => {
       "main/services/slug.ts",
       // A plot's height and which plot a plan shows: pure, and imports only types.
       "main/services/stageplots-doc.ts",
+      // A new id: crypto.randomUUID where there is one, getRandomValues where not.
+      "main/services/uid.ts",
       // The color grammar the picker reads (color-math.ts re-exports it): pure
       // functions over the text they are given, no data, no imports.
       "main/types/css-color.ts",

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { sameJson } from "@main/services/canonical-json";
 import { applyReplyUnlessPushed, invoke } from "../lib/api";
 import { reportFailure } from "../lib/report-failure";
-import { uid } from "../lib/uid";
+import { uid } from "@main/services/uid";
 import { toast } from "./ui";
 import { useReportUnsavedWork } from "./unsaved-work";
 

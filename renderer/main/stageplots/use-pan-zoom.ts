@@ -5,8 +5,9 @@
 // in, so scrolling past a plot on a page still scrolls the page. Buttons zoom
 // in, out and back to the whole plot.
 //
-// The geometry is pure functions below; the pointer handling needs a layout
-// engine (jsdom measures every element as 0 by 0) and is checked in a browser.
+// The geometry is pure functions below. The pointer handling needs a layout engine
+// (jsdom measures every element as 0 by 0): use-pan-zoom-gestures.test.ts stubs the
+// frame for the bookkeeping, and capture and the feel of a drag are checked in a browser.
 
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 
@@ -27,6 +28,8 @@ export interface View {
 export const MAX_ZOOM = 8;
 /** What one press of zoom in or out multiplies the zoom by. */
 export const ZOOM_STEP = 1.25;
+/** Pixels in one line of a line-mode wheel. */
+const WHEEL_LINE_PX = 16;
 
 
 export function fitView(full: { w: number; h: number }): View {
@@ -71,6 +74,7 @@ export interface PanZoom {
     onPointerMove: (e: PointerEvent<SVGSVGElement>) => void;
     onPointerUp: (e: PointerEvent<SVGSVGElement>) => void;
     onPointerCancel: (e: PointerEvent<SVGSVGElement>) => void;
+    onLostPointerCapture: (e: PointerEvent<SVGSVGElement>) => void;
   };
 }
 
@@ -94,15 +98,19 @@ export function usePanZoom(svgRef: RefObject<SVGSVGElement | null>, fullW: numbe
     const onWheel = (e: WheelEvent) => {
       const m = measure();
       if (!m) return;
+      // Firefox's mouse wheel reports lines, not pixels (deltaMode 1; 2 is pages).
+      const px = e.deltaMode === 1 ? WHEEL_LINE_PX : e.deltaMode === 2 ? m.r.height : 1;
+      const dx = e.deltaX * px;
+      const dy = e.deltaY * px;
       const v = viewRef.current;
       const full = fullRef.current;
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const at = { x: v.x + (e.clientX - m.r.left) * m.k, y: v.y + (e.clientY - m.r.top) * m.k };
-        setView(zoomView(v, full, Math.exp(-e.deltaY * 0.003), at));
+        setView(zoomView(v, full, Math.exp(-dy * 0.003), at));
       } else if (v.w < full.w) {
         e.preventDefault();
-        setView(panView(v, full, -e.deltaX * m.k, -e.deltaY * m.k));
+        setView(panView(v, full, -dx * m.k, -dy * m.k));
       }
     };
     // Not React's onWheel: that listener is passive and cannot stop the page scrolling.
@@ -126,6 +134,11 @@ export function usePanZoom(svgRef: RefObject<SVGSVGElement | null>, fullW: numbe
   };
   const onPointerMove = (e: PointerEvent<SVGSVGElement>) => {
     const ps = pointers.current;
+    // A move with no button down is a pointer that is no longer pressed whose release was never heard.
+    if (e.buttons === 0) {
+      onPointerUp(e);
+      return;
+    }
     const prev = ps.get(e.pointerId);
     if (!prev) return;
     const m = measure();
@@ -161,6 +174,6 @@ export function usePanZoom(svgRef: RefObject<SVGSVGElement | null>, fullW: numbe
     zoomOut: () => setView(zoomView(view, { w: fullW, h: fullH }, 1 / ZOOM_STEP, center())),
     fit: () => setView(fitView({ w: fullW, h: fullH })),
     claim: (pointerId: number) => claimed.current.add(pointerId),
-    handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
+    handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp, onLostPointerCapture: onPointerUp },
   };
 }

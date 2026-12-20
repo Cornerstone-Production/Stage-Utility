@@ -10,6 +10,7 @@ import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import { asArray, asObject, checked, optional, refuse, required, uniqueIds } from "./restore-check.js";
 import { isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
+import { isCooldown } from "./rule-steps.js";
 
 /**
  * A restored rules file: each rule shaped the way POST /api/automation/rules
@@ -24,9 +25,10 @@ import { scrub } from "./scrub.js";
  * rule's params, so one missing failed inside ANOTHER rule's check with a
  * TypeError naming neither. Other steps may omit them, as a save allows.
  *
- * One of the two places a rule's step shape is checked: normalizeSteps in
- * routes/automation-routes.ts is the other, for a request body. Change one,
- * change both.
+ * One of three places a rule's shape is checked: normalizeSteps in
+ * routes/automation-routes.ts is another, for a request body, and withSteps in
+ * rule-steps.ts the third, for whatever the file holds at boot. Change one,
+ * change all three.
  */
 const rulesRestoreCheck = checked(async (raw) => {
   const list = asArray(raw, "the rules");
@@ -44,6 +46,8 @@ const rulesRestoreCheck = checked(async (raw) => {
       else if (step === "trigger" && s.id === CALL_TRIGGER_ID) refuse(`${label} is a called command with no trigger params`);
     }
     optional(rule.enabled, "boolean", `${what}'s enabled`);
+    optional(rule.oncePerService, "boolean", `${what}'s oncePerService`);
+    if (rule.cooldownSec !== undefined && !isCooldown(rule.cooldownSec)) refuse(`${what}'s cooldownSec must be a number of seconds, 0 or more`);
     if (rule.conditions !== undefined) {
       asArray(rule.conditions, `${what}'s conditions`).forEach((entry, j) => {
         const c = asObject(entry, `${label}'s condition ${j + 1}`);

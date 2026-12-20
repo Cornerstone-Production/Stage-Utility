@@ -1,6 +1,6 @@
 // New slots and spacers for the Mic slots page.
 
-import { uid } from "../../lib/uid";
+import { uid } from "@main/services/uid";
 import { isSpacer } from "./board-model";
 
 const EMPTY_DEVICE: SlotDevice = {

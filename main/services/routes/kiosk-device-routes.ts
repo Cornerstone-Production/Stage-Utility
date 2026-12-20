@@ -34,8 +34,6 @@ import { isSafeKey } from "../safe-key.js";
 import { isOneLine } from "../../types/is-record.js";
 import { isStamped, originFromHost, stampOrigin } from "../kiosk-installer-origin.js";
 
-/** Exactly what may be served from scripts/kiosk. An allowlist rather than a
- *  path join, because this reads a file from disk on request. */
 const KIOSK_INSTALLERS = new Set(["install-linux.sh", "install-macos.sh", "install-windows.ps1", "kiosk-windows.ps1", "kiosk-update-windows.ps1"]);
 
 /** What each Mac helper and Windows kiosk last said about its updates. Runtime;
@@ -127,8 +125,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
   // ── The device's own URL ────────────────────────────────────────────────
   if (method === "GET" && pathname === "/enroll") {
     const id = clean(url.searchParams.get("device"));
-    // The device's own secret, generated at install. Over unicast HTTP, never in
-    // the broadcast probe.
+    // The device token travels over unicast HTTP and stays out of the broadcast probe.
     const token = clean(url.searchParams.get("token"));
     if (!id) {
       // No id at all: a person opened this by hand. Say so rather than 404.
@@ -136,15 +133,11 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       res.end(holdingScreen({ id: null, reason: "no-device" }));
       return;
     }
-    // Strict here and below: while the bindings cannot be read, an empty list
-    // would show a bound screen the unclaimed holding screen. A failure says so.
     let devices;
     try {
       devices = await kioskDevicesStore.loadStrict();
     } catch (err) {
-      // A kiosk browser shows whatever it is given and reloads nothing of its own,
-      // so a JSON 503 would sit on the wall until somebody restarted it. A page
-      // that reloads itself recovers once the file can be read again.
+      // A kiosk browser will leave a JSON 503 on screen, so serve a page that retries.
       if (!(err instanceof StoreReadError)) throw err;
       if (!enrollUnreadableLogged) {
         enrollUnreadableLogged = true;
@@ -155,15 +148,10 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     enrollUnreadableLogged = false;
-    // Remember it even when unclaimed: this is what claim() pins, and it is the
-    // only channel a shell-script-and-a-browser agent has to tell us its secret.
     if (token) rememberSecret(id, token);
     const device = authorise(devices, id, token);
     if (device) {
       forgetSecretMismatch(id);
-      // Claimed before it had ever enrolled — pin what it just showed us. Not while a
-      // restore holds the bindings: the screen still goes to its display, and its next
-      // enrolment pins it, where refusing would leave it on an error page.
       if (device.token === "" && token && !bindingWritesHeld()) {
         await updateDevices((current) => pinSecret(current, id, token));
       }
@@ -173,13 +161,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       const screen = stageController.getOutputs().find((o) => o.id === device.outputId);
       if (screen) {
         missingScreenLogged.delete(id);
-        // Bound and proven. Straight to its display — this is the path taken on
-        // every boot forever after the one time somebody claimed it.
-        //
-        // The device id rides along so its heartbeats are attributable. Without it
-        // ANY browser opening this screen's URL — a phone checking the wall panel —
-        // reports its own size as the screen's, and the card then shows 390 x 844
-        // until the real device next checks in.
+        // Carry the device id so only the bound device sets the screen size.
         res.writeHead(302, {
           location: `/${encodeURIComponent(screen.id)}?device=${encodeURIComponent(id)}`,
           "cache-control": "no-store",
@@ -189,11 +171,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       }
       noteMissingScreen(id, device.outputId);
     } else {
-      // Unbound, or a token that does not match. Both are the same thing from
-      // here: this device is not (yet) allowed to show a display.
-      //
-      // A helper output whose token was replaced on its Mac is the second, and its
-      // screen only says "waiting to be assigned", so the log says why, once.
       const pinned = findById(devices, id);
       if (token && pinned?.output && firstSecretMismatch(id)) {
         console.log(
@@ -201,9 +178,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
         );
       }
     }
-    // The holding screen puts its own size on the reload URL. It is the only
-    // way a Mac or a PC reports one before it is claimed — the physical mode in
-    // the probe comes from /sys/class/drm, which is Linux only.
     const reported = screenFromQuery(url.searchParams);
     if (reported) rememberScreen(id, reported);
     const seen = seenDevices().find((d) => d.id === id);
@@ -220,31 +194,19 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
   }
 
   // ── The installer, served by the server it installs against ─────────────
-  // So the whole setup is one line typed at the screen, and the URL in it is the
-  // server you are standing in front of.
   if (method === "GET" && (pathname.startsWith("/kiosk/install-") || pathname === "/kiosk/kiosk-windows.ps1" || pathname === "/kiosk/kiosk-update-windows.ps1")) {
     const name = pathname.slice("/kiosk/".length);
-    // Allowlist, not a path join: this reads a file from disk on request.
     if (!KIOSK_INSTALLERS.has(name)) {
       error(res, "unknown installer", 404);
       return;
     }
     let body: string;
     try {
-      // APP_ROOT, not a path relative to this module. `import.meta.url` is
-      // main/services/routes/ in a checkout but the bundled server.mjs at the
-      // install root, where "../../../scripts" resolves to file:///scripts and
-      // 404s. app-root.ts exists for exactly this and is used in five other
-      // places; this was the copy that drifted.
       body = await readFile(kioskScript(name), "utf8");
     } catch {
       error(res, "installer not found in this build", 404);
       return;
     }
-    // The Mac installer downloads the output helper from the server it came
-    // from, and the Windows one its launcher, and each is told which that is
-    // here. The Linux one carries no address. A missing marker throws, and is the
-    // server's fault, not a missing file.
     if (isStamped(name)) {
       const secure = "encrypted" in req.socket && req.socket.encrypted === true;
       try {
@@ -305,9 +267,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     try {
       await pipeline(createReadStream(got.file), res);
     } catch (err) {
-      // Headers are out, so there is no status left to send: closing the socket
-      // is what tells the client the file is short, and curl then fails the
-      // transfer. The line is for whoever asks why the install stopped.
       console.warn(`[output-helper] transfer of ${scrub(asset.name)} did not finish: ${scrubCause(err)}`);
       res.destroy();
     }
@@ -320,15 +279,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     const seen = seenDevices();
     json(res, {
       scanning: scanning(),
-      // Tokens stripped: reads are open on this server, and a listing that hands
-      // out the secret makes the token check meaningless.
       bound: withoutTokens(bound),
-      // Everything currently heard that we have NOT already bound. A device
-      // bound elsewhere only reaches this list when it says it cannot reach the
-      // server that owns it — see decideProbe.
-      // No stripping needed: a device's secret is not a field on the record any
-      // more, it lives in its own map. A field that had to be removed on the way
-      // out was removed here and forgotten on the SSE broadcast.
       seen: seen.filter((s) => !bound.some((b) => b.id === s.id)),
       // What each helper output last reported about itself, for the ones that
       // are still reporting. Runtime: never stored, gone on restart.
@@ -336,14 +287,9 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       // Each Mac helper and Windows kiosk that has checked for updates lately.
       updates: machineUpdates.list(),
       updatesListeningFor: machineUpdates.listeningFor(),
-      // For each unclaimed device, which bound devices share a MAC — the
-      // "this looks like Left Mic Display" hint. A suggestion, never a binding.
       matches: Object.fromEntries(
         seen
           .filter((s) => !bound.some((b) => b.id === s.id))
-          // An output of a helper Mac shares its MAC with every sibling output, so
-          // matching it against them would flag each as a look-alike of the others.
-          // Only a device that is not an output can be what it is replacing.
           .map((s) => [s.id, matchByMac(s.output ? bound.filter((b) => !b.output) : bound, s.macs).map((d) => d.id)])
           .filter(([, ids]) => (ids as string[]).length > 0),
       ),
@@ -369,8 +315,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     const devices = await kioskDevicesStore.loadStrict();
     const known = findById(devices, id);
     const secret = clean(headerValue(req.headers, "x-device-token") || null);
-    // authorise() trusts the first secret an UNPINNED binding is shown, which is
-    // right for /enroll and would let anyone who knew an id report for it here.
+    // authorise trusts the first secret, so this route also requires a pinned one.
     if (!known || known.token === "" || !authorise(devices, id, secret)) {
       error(res, "the device id or secret is missing or wrong", 401);
       return;
@@ -380,8 +325,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       error(res, parsed.error, 400);
       return;
     }
-    // The Mac says it changed its own switch: that is the one post allowed to
-    // override Screens. Any other only echoes what the Mac holds.
     const heard = parsed.report.enabled;
     if (parsed.changed !== undefined && heard !== undefined && takeChange(id, parsed.changed) && (known.enabled !== false) !== heard) {
       const now = heard ? "on" : "off";
@@ -396,11 +339,8 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       if (wrote) console.log(`[output-helper] ${scrub(id)} was switched ${scrub(now)} on its Mac`);
       else console.warn(`[output-helper] ${scrub(id)} said it was switched ${scrub(now)} on its Mac, but this binding has no output to switch; ignored`);
     }
-    // Read again: the line above may just have changed it.
     const wanted = findById(await kioskDevicesStore.loadStrict(), id)?.enabled !== false;
     recordHealth(id, parsed.report, known.output?.kind);
-    // An old helper says nothing about it, and an output that is on in Screens has
-    // nothing to say, so only a switch that is off or a helper that answers counts.
     if (heard !== undefined || !wanted) noteSwitchAnswer(id, wanted, heard);
     json(res, { ok: true, enabled: wanted });
     return;
@@ -481,36 +421,13 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     const label = body.label;
-    // Refused before a screen is made for it: a restore is landing, and the binding
-    // could not be written. The dispatcher answers it 503, try again in a moment.
     if (bindingWritesHeld()) throw new BindingsRestoring();
     const seen = seenDevices().find((d) => d.id === id);
-    // No output named: this is a brand new screen. Creating one HERE rather than
-    // when the device was first heard is deliberate — a spare machine booting
-    // must not mint a screen nobody asked for, and deleting a phantom would not
-    // stick while it kept announcing itself. Creation is the operator pressing
-    // "Set up as a new screen".
-    //
-    // Through createScreen, the same path POST /api/outputs takes, so the guided
-    // setup can name a role, a view, a friendly link and the sidebar listing and
-    // have them validated before anything is written. The binding is its LAST
-    // step, so a binding that fails takes back everything before it in one
-    // rollback: the screen, a view made for it, and a sidebar listing written on
-    // a view that already existed. An error must not leave a brand new empty
-    // screen behind, the exact phantom the paragraph above says this avoids.
-    // Read BEFORE anything is written: a body that is wrong is refused with
-    // nothing created.
+    // Create a screen only when the operator presses Set up.
+    // Binding is createScreen’s last step, so a failure rolls the new screen back.
     let input: CreateScreenInput | null = null;
-    // Whichever way the claim goes: a screen being taken over has its role from
-    // its view too, so a `mode` here would be ignored, which is worse than refused.
     if (refuseMode(res, body)) return;
     if (!outputId) {
-      // A device that is already bound is not waiting, so it is not set up as a
-      // new screen: the panel offering that was opened on a device another
-      // operator has bound since, and a new screen would silently take it from
-      // the screen it shows. Moving it is the operator naming the screen
-      // (`outputId`), which stays allowed. Nothing else sends a claim without
-      // one: the Screens page lists only devices that are not bound here.
       const already = findById(await kioskDevicesStore.loadStrict(), id);
       if (already) {
         error(res, alreadyBound(already.outputId), 409);
@@ -521,9 +438,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
         error(res, read.error);
         return;
       }
-      // `name` first, then `newName` the Screens page used to send, then the
-      // device's own hostname. `||` for the hostname, as it always was: a device
-      // that reports an empty one is "New screen", not "Display N".
       const named = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
       read.name = named(body.name) ?? named(body.newName) ?? (seen?.hostname || "New screen");
       input = read;
@@ -540,9 +454,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     let displacedId: string | null = null;
     const bind = (target: string) =>
       updateDevices((current) => {
-        // Checked again inside the write, for a binding that landed while the
-        // screen was being made. Throwing here fails createScreen's last step,
-        // which takes the new screen back.
         const bound = input ? findById(current, id) : undefined;
         if (bound) throw new Error(alreadyBound(bound.outputId));
         const { devices, displaced } = claim(current, id, target, {
@@ -558,9 +469,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       });
     try {
       if (input) {
-        // The created output, not the last one in the returned state: two
-        // operators pressing this at once would otherwise both read the later
-        // id and claim the same screen.
         const made = await stageController.createScreen(input, {
           label: "bind the device",
           run: (output) => bind(output.id),
@@ -569,9 +477,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       } else {
         await bind(outputId);
       }
-      // It is bound now, so it stops being something to claim. Without this it
-      // lingers in the unclaimed list for the whole TTL, which reads as the
-      // claim not having worked.
       forgetSeen(id);
       forgetSecretMismatch(id);
       // What a displaced device reported was about the screen it no longer shows.
@@ -585,19 +490,10 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
           + (displacedId ? `, displacing ${scrub(displacedId)}` : ""),
         );
       }
-      // Tell the kiosk pages to reload: the device is sitting on the holding
-      // screen and this is what sends it to its display. "all", not the output
-      // id — the device is not showing that output yet, it is on /enroll, so
-      // targeting the output would refresh everything except the one screen
-      // that needs it.
       stageController.refreshDisplays("all");
-      // claim()'s `token` is deliberately not read: the device already holds the
-      // secret, and a response carrying it would put it in a browser and a log.
+      // The device token never appears in the reply.
       json(res, { ok: true, displaced: displacedId, outputId });
     } catch (err) {
-      // The same answer POST /api/outputs gives: a refusal made before anything
-      // was written is a 400; a failure part-way is a 500 saying what was and was
-      // not put back.
       answerScreenWriteFailure(res, err);
     }
     return;
@@ -634,7 +530,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
   // Switch one output of a Mac helper on or off. The helper hears it in the
   // answer to its next health post. Same-origin like every other write here.
   if (method === "POST" && pathname === "/api/devices/enabled") {
-    // Answered here, not by the dispatcher: a body that is not JSON, or JSON that is not an object, is a 400 with why.
     const body = await readObjectBody(req, res);
     if (!body) return;
     const id = typeof body.deviceId === "string" ? body.deviceId : "";
