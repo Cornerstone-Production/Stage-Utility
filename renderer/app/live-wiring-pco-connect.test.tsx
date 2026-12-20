@@ -70,7 +70,7 @@ function mount(serviceTypesLoaded: boolean) {
     return null;
   }
   render(React.createElement(QueryClientProvider, { client: qc }, React.createElement(Wired)));
-  return { invalidated };
+  return { invalidated, qc };
 }
 
 const push = (payload: unknown) => act(async () => FakeEventSource.last?.push("integrations:state-changed", payload));
@@ -96,6 +96,28 @@ test("a page that opened while PCO was down refetches on the first message sayin
   // page holding no service types opened without it.
   const { invalidated } = mount(false);
   await settle();
+  await push(states("connected"));
+  assert.equal(invalidated.length, 3);
+});
+
+test("a malformed frame on either channel is skipped: nothing thrown, nothing cached", async () => {
+  // fanOut (lib/api.ts) already contains a handler's throw, so what a bad frame
+  // costs is the console line and, for update:status, a null in the cache.
+  const { invalidated, qc } = mount(true);
+  await settle();
+  const errors: string[] = [];
+  const realError = console.error;
+  console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
+  try {
+    await act(async () => FakeEventSource.last?.push("update:status", null));
+    for (const bad of [null, {}, [null], "connected"]) await push(bad);
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(qc.getQueryData(QUERY_KEYS.updateStatus), undefined, "a null status was cached");
+  assert.deepEqual(errors, []);
+  // And the channel still works after them.
+  await push(states("disconnected"));
   await push(states("connected"));
   assert.equal(invalidated.length, 3);
 });
