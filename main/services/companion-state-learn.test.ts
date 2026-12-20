@@ -96,6 +96,20 @@ describe("the candidate names", () => {
     assert.deepEqual(candidateRefs(["has.a.dot"]), []);
     assert.equal(candidateRefs(["Fine-1"]).length, CANDIDATE_VARIABLES.length);
   });
+
+  test("never name the custom-variables namespace, whatever the label's case", () => {
+    // `Custom:state` is read from /api/custom-variable/state, so a connection
+    // labelled `custom` would have a custom variable bound as its state.
+    // Companion's own label check reserves the word, so only a stale export
+    // carries one.
+    assert.deepEqual(candidateRefs(["custom", "Custom", "CUSTOM"]), []);
+    assert.deepEqual(
+      candidateRefs(["custom", "Fine-1"]),
+      candidateRefs(["Fine-1"]),
+      "a custom-labelled neighbour does not change what a real connection probes",
+    );
+    assert.equal(learnableOffer([{ stateSource: null, learnConnections: ["Custom"] }]), false);
+  });
 });
 
 describe("which connections can be learned", () => {

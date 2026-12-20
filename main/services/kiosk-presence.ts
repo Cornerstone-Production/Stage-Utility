@@ -1,12 +1,8 @@
 // Which kiosk devices are shouting on the network right now.
 //
-// RUNTIME, deliberately: in memory, TTL'd, gone on restart, never written to
-// disk. That is not an optimisation — it is the behaviour. An unclaimed device
-// exists only while it is actually probing, so powering a Pi off before pairing
-// it makes it vanish from every server's list with nothing to clean up. The
-// bindings that DO survive live in kiosk-devices-store.ts.
-//
-// Modelled on display-presence.ts, which does the same job for kiosk pages.
+// RUNTIME, deliberately: in memory, TTL'd, never written to disk, so a Pi powered
+// off before pairing vanishes from every list. Bindings live in
+// kiosk-devices-store.ts. Modelled on display-presence.ts.
 
 import { broadcast } from "./broadcaster.js";
 import { sameOutput } from "./kiosk-discovery.js";
@@ -39,31 +35,18 @@ export const SCAN_WINDOW_MS = 60_000;
 const seen = new Map<string, SeenDevice>();
 
 /**
- * Device secrets, kept OUT of the device record on purpose.
- *
- * A secret used to be a field on SeenDevice, and SeenDevice is what
- * `kiosk:devices` broadcasts — so every device secret went out over an SSE that
- * anything on the LAN can open, which is the one thing separating a claimed
- * display from any other machine. `/api/devices` stripped it and the broadcast
- * did not; a field that must be removed on the way out is a field in the wrong
- * place. Here it cannot be shipped by forgetting to strip it.
- *
- * A secret arriving for an unknown device also must not conjure a row on the
- * Screens page — /enroll is a GET, reachable by anything on the network — so it
- * is remembered without recording a sighting.
+ * Device secrets, kept OFF SeenDevice because that is what `kiosk:devices`
+ * broadcasts. A secret for an unknown id is remembered without a sighting, so
+ * /enroll (an open GET) cannot conjure a row on Screens.
  */
 const secrets = new Map<string, string>();
 /** Whether the full-secrets warning has been said since the Map last had room. */
 let secretsFullWarned = false;
 
 /**
- * Bound helper outputs that showed /enroll a secret other than the one pinned, so
- * the line saying so is written once, not on every reload of the holding screen.
- * Cleared by the routes only (a match, a release, a claim), never by forgetSeen:
- * the responder calls that on every probe from a bound device.
- * An output whose token was replaced on its Mac (`--new-token`) lands here until it
- * is released and set up again. Only ids this server holds a binding for are added
- * (the route checks), so it is no bigger than the bindings.
+ * Bound helper outputs that showed /enroll a secret other than the pinned one, so
+ * the log line is written once. Cleared by the routes only, never by forgetSeen
+ * (the responder calls that on every probe). Bounded by the bindings.
  */
 const mismatched = new Set<string>();
 
@@ -73,12 +56,7 @@ const mismatched = new Set<string>();
  *  call. Bounded at the seen list's size, oldest dropped. */
 const toldReleased = new Set<string>();
 
-/**
- * The last health each output helper device reported. RUNTIME, like everything
- * here: a reading of how an output is doing now, gone on restart and aged out
- * when the reports stop. Keyed by device id, which has been through authorise()
- * before it gets here, so it can only be the id of a binding this server holds.
- */
+/** The last health each output helper device reported. RUNTIME. Keyed by an authorised device id, so only bindings this server holds. */
 const health = new Map<string, { latest: OutputHealth; trend: HealthTrend }>();
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
 let lastSig = "";
@@ -87,12 +65,7 @@ let lastSig = "";
  *  opens one that expires. Scanning is "any of these is still live". */
 const scans = new Map<string, number>();
 
-/** Is a scan open right now?
- *
- *  A pure read — it does NOT prune expired holders. It used to, and that made a
- *  predicate mutate: any caller passing a timestamp other than the wall clock
- *  (a test, or a sweep reasoning about a moment) silently deleted live scans.
- *  Pruning belongs to the sweep. */
+/** Is a scan open right now? A pure read: it does NOT prune expired holders (a caller passing a non-wall-clock `now` would delete live scans); the sweep prunes. */
 export function scanning(now = Date.now()): boolean {
   for (const until of scans.values()) if (until > now) return true;
   return false;
@@ -111,20 +84,13 @@ export function stopScan(holder = "manual"): void {
   if (scans.delete(holder)) announce();
 }
 
-/**
- * Record a device we just heard from that is not bound here. A bound one is never
- * recorded (see the responder), so it does not list, announce or log "output seen"
- * for as long as it runs; an unbound one is listed the moment it is heard, and a
- * released output is back on the list at its next probe.
- */
+/** Record a device heard that is not bound here. A bound one is never recorded (see the responder); a released output is back at its next probe. */
 export function recordSeen(
   d: Omit<SeenDevice, "firstSeen" | "lastSeen">,
   now = Date.now(),
 ): void {
   let existing = seen.get(d.id);
-  // Heard again after it had aged out: a new sighting, not a refresh. Treated as
-  // a refresh it would come back into the list with no announcement, because
-  // nothing a person reads would differ from the record kept for it.
+  // Heard again after aging out is a new sighting, not a refresh, or it would return unannounced.
   if (existing && existing.lastSeen < now - TTL_MS) {
     seen.delete(d.id);
     existing = undefined;
@@ -142,11 +108,7 @@ export function recordSeen(
     }
     fullWarned = false;
     seen.set(d.id, { ...d, firstSeen: now, lastSeen: now });
-    // One line per device appearing, not per probe: this branch runs once per
-    // sighting, which is the operator's evidence that the screen was heard. A
-    // helper with six outputs is six lines saying what the Mac offered.
-    // Devices are listed with no scan open, so this line is also the only record
-    // of one that was heard and never set up.
+    // One line per device appearing, not per probe; also the only record of a device heard and never set up.
     if (d.output) {
       console.log(
         `[output-helper] output seen: ${scrub(d.id)} (${scrub(d.output.kind)} "${scrub(d.output.name)}") on ${scrub(d.hostname ?? d.ip)}`,
@@ -160,11 +122,7 @@ export function recordSeen(
     announce(now);
     return;
   }
-  // Known device: refresh cheaply. Only announce when something a person would
-  // notice changed — a probe every two seconds must not become an SSE every two
-  // seconds, per the house rule about change-driven broadcasts.
-  // Merge the screen rather than replace it — the probe only ever carries the
-  // DRM mode and the holding screen only ever reports CSS pixels.
+  // Known device: refresh cheaply, announcing only a change a person would notice (probes come every two seconds). Merge the screen: the probe carries the DRM mode, the holding screen CSS pixels.
   const screen = mergeScreen(existing.screen, d.screen);
   const changed =
     existing.ip !== d.ip ||
@@ -179,13 +137,7 @@ export function recordSeen(
   if (changed) announce(now);
 }
 
-/**
- * Take in one authorised health report.
- *
- * Announces only when what a person reads changed (see displaySignature), so a
- * healthy output reporting every ten seconds is not an SSE every ten seconds.
- * Logs the verdict changing, never the reports themselves.
- */
+/** Take in one authorised health report. Announces only when what a person reads changed (displaySignature); logs the verdict changing, never the reports. */
 export function recordHealth(
   deviceId: string,
   report: OutputHealthReport,
@@ -295,11 +247,7 @@ export function seenDevices(now = Date.now()): SeenDevice[] {
 /** Record the secret a device presented over HTTP. Never comes from a probe —
  *  a broadcast secret is not a secret. */
 export function rememberSecret(id: string, secret: string): void {
-  // /enroll is an open GET, so the ids arriving here are whatever a LAN client
-  // makes up: bounded like the seen list, oldest out. A real device whose secret
-  // is pushed out still claims, and its next enrolment pins the secret then.
-  // Deleted first so a re-enrolment counts as the newest; one already held
-  // neither makes room nor takes it.
+  // /enroll is an open GET, so ids are LAN-made-up: bounded like the seen list, oldest out. Deleted first so a re-enrolment counts as newest.
   const held = secrets.delete(id);
   if (!held && secrets.size >= MAX_SEEN) {
     secrets.delete(secrets.keys().next().value!);
@@ -337,11 +285,7 @@ export function forgetSecretMismatch(id: string): void {
   mismatched.delete(id);
 }
 
-/** Record the size a device reported over HTTP from its holding screen. Merged
- *  rather than replaced, so it does not wipe the physical mode the probe carried.
- *  A device that has not been heard from over UDP yet is not invented here — an
- *  unsolicited size for an unknown id would put a row on the page that no probe
- *  ever backed. */
+/** Record the size a device reported from its holding screen. Merged, so the probe's physical mode survives; never invents a row for an id no probe backed. */
 export function rememberScreen(id: string, size: { w: number; h: number; dpr?: number }): void {
   const d = seen.get(id);
   if (!d) return;
@@ -351,9 +295,7 @@ export function rememberScreen(id: string, size: { w: number; h: number; dpr?: n
   announce();
 }
 
-/** Forget a device immediately — it was just claimed, so it stops being a
- *  candidate the moment the binding exists rather than a minute and a half later.
- *  A later release is then announced again (noteReleased). */
+/** Forget a device at once: it was just claimed. A later release is announced again (noteReleased). */
 export function forgetSeen(id: string): void {
   secrets.delete(id);
   toldReleased.delete(id);
@@ -371,31 +313,12 @@ export function noteReleased(id: string): void {
   console.log(`[kiosk-responder] ${scrub(id)} still names this server but is not set up here; told it so`);
 }
 
-/**
- * What a subscriber is shown — and, being the same value, what "did anything
- * change" is decided on.
- *
- * The signature used to be a hand-written list of fields, and it had fallen
- * behind the payload: a device's ip, hostname and screen size all set the
- * change flag and were then swallowed here, so a size reported while somebody
- * had Screens open never reached the page. A dedupe key derived from anything
- * other than the payload drifts from it; this one cannot.
- *
- * `lastSeen` is excluded deliberately — it changes on every probe, and including
- * it would turn a two-second heartbeat into a two-second broadcast.
- */
+/** What a subscriber is shown, and the value "did anything change" is decided on, so the dedupe key cannot drift from the payload. */
 function payload(now: number): { scanning: boolean; seen: SeenDevice[]; health: OutputHealth[] } {
   return { scanning: scanning(now), seen: seenDevices(now), health: healthList(now) };
 }
 
-/**
- * Force a `kiosk:devices` frame regardless of the dedupe.
- *
- * For changes this module cannot see — a claim, a release, a bound device's size
- * — which live in the persisted store. Screens refetches the whole listing on
- * this channel, so one channel serves both halves of the page rather than the
- * renderer having to subscribe to two.
- */
+/** Force a `kiosk:devices` frame regardless of the dedupe, for changes in the persisted store this module cannot see (a claim, a release). Screens refetches the whole listing on this channel. */
 export function announceDevices(): void {
   lastSig = "";
   announce();
@@ -406,7 +329,7 @@ function announce(now = Date.now()): void {
   const sig = JSON.stringify({
     scanning: next.scanning,
     seen: next.seen.map(({ lastSeen: _l, firstSeen: _f, ...rest }) => rest),
-    // What a person reads of it, not the raw figures: see displaySignature.
+    // lastSeen/firstSeen excluded: they change every probe. Health is what a person reads (displaySignature).
     health: next.health.map((h) => [h.deviceId, displaySignature(h)]),
   });
   if (sig === lastSig) return;

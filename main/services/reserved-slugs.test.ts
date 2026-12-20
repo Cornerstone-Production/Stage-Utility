@@ -66,7 +66,6 @@ describe("validateSlug", () => {
 
   test("clearing the slug is always allowed", () => {
     assert.deepEqual(validateSlug("", ["left-mic"]), { ok: true });
-    assert.deepEqual(validateSlug("   ", ["left-mic"]), { ok: true });
   });
 
   test("rejects every reserved page", () => {
@@ -87,9 +86,16 @@ describe("validateSlug", () => {
     assert.equal(validateSlug("stage-left", ["stage-left"]).ok, false);
   });
 
-  test("matching is case-insensitive in both directions", () => {
-    assert.equal(validateSlug("HISTORY", []).ok, false);
-    assert.equal(validateSlug("Left-Mic", ["left-mic"]).ok, false);
+  test("matching is case-insensitive against what is taken", () => {
+    assert.equal(validateSlug("left-mic", ["Left-Mic"]).ok, false);
+  });
+
+  // Callers trim and lowercase before asking (stage-controller, settings-restore-check);
+  // text that was not normalised is refused rather than quietly matched.
+  test("a slug that was not trimmed and lowercased is refused", () => {
+    for (const raw of ["   ", " left-mic", "Left-Mic", "HISTORY"]) {
+      assert.equal(validateSlug(raw, []).ok, false, `"${raw}" must be refused`);
+    }
   });
 
   test("rejects characters that would change the path shape", () => {

@@ -14,6 +14,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Slot, TeamMemberDTO } from "../types/pco.js";
+import type { StageState } from "../types/state.js";
+import type { View } from "../types/views.js";
 
 tempDataDir("stage-grid-crop-", { home: true });
 

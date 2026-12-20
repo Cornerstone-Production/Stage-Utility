@@ -29,9 +29,6 @@ function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string):
   return true;
 }
 
-/** The body of a response to something that restarts the server. Shape is the
- *  one clients already read (`ok`, `applied`, `restarting`); `relaunchFailure`
- *  appears only when the server could not arrange to come back. */
 export function restartResponse(
   applied: unknown,
   relaunch: RelaunchPrep,
@@ -49,7 +46,6 @@ export const MAX_SNAPSHOT_NAME_LENGTH = 100;
 
 export async function systemRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
-    // ── In-app self-update ────────────────────────────────────────────────
     if (method === "GET" && pathname === "/api/update/status") {
       json(res, updater.getStatus());
       return;
@@ -197,7 +193,6 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // ── Config snapshot (backup / restore) ──────────────────────────────────
     if (method === "GET" && pathname === "/api/config/export") {
       const bundle = await configSnapshot.build();
       res.writeHead(200, {
@@ -271,7 +266,6 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     const snapRecallMatch = pathname.match(/^\/api\/config\/snapshots\/([^/]+)\/recall$/);
     if (method === "POST" && snapRecallMatch) {
       if (refuseUnansweredHost(req, res)) return;
-      // No body, as before this option existed, is not a replacement.
       const body = await readBodyOrEmpty(req);
       if (!lockAllows(c, body, "Recalling a saved snapshot")) return;
       try {

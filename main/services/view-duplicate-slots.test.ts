@@ -17,6 +17,8 @@ tempDataDir("stage-view-duplicate-slots-", { home: true });
 const { stageController } = await import("./stage-controller.js");
 const { slotsStore } = await import("./slots-store.js");
 import type { SlotBoardMeta } from "../types/stage.js";
+import type { Slot } from "../types/pco.js";
+import type { View } from "../types/views.js";
 
 type Held = {
   state: { views: View[]; serviceTypeId: string | null; [k: string]: unknown };

@@ -57,7 +57,9 @@ import { SERVICECUE_LISTS_CHANNEL } from "../types/servicecue-lists.js";
 import { serviceCueListsState } from "./servicecue-lists-changed.js";
 import { calendarBroadcaster, CALENDAR_CHANNEL } from "./calendar-broadcaster.js";
 import { SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from "../types/sse.js";
-import { clearedInterval } from "./timers.js";
+import { plural } from "./plural.js";
+import { RepeatLog } from "./repeat-log.js";
+import { armTimeout, cleared, clearedInterval } from "./timers.js";
 
 /**
  * `POST /api/displays/presence`'s own heartbeat body — extracted so its
@@ -100,6 +102,46 @@ setKnownOutputIds(() => new Set((stageController.getState().outputs ?? []).map((
 
 // SSE client set — each entry is the ServerResponse for an open /api/events stream.
 const sseClients = new Set<http.ServerResponse>();
+
+/**
+ * The most event streams this process holds; the next is refused 503.
+ *
+ * A large install is around a hundred clients: dozens of screens, a stream per
+ * operator browser (its tabs share one), Companion modules and Home Assistant.
+ * A screen whose network blips holds a second stream until the heartbeat reaps
+ * the first, so twice that, and some, is the headroom. The other bound is memory:
+ * a stream that stops reading holds up to SSE_MAX_BUFFER_BYTES (2 MB) before it
+ * is dropped, so 256 is at most 512 MB held on a Pi, where nothing bounded it.
+ */
+export const MAX_EVENT_STREAMS = 256;
+/**
+ * The most poll clients this process holds; a new cid past it is refused 503,
+ * one already held keeps polling. The poll transport is for the few panels whose
+ * browser cannot hold a stream, and a page load mints a new cid that is held for
+ * 30 s, so 64 is a dozen panels each reloading several times inside that.
+ */
+export const MAX_POLL_CLIENTS = 64;
+
+// A refusal is always news, once: the first of a run at once, then a reminder
+// with the count every five minutes while refusals go on, and a line when
+// clients have been taken again for two minutes. A kiosk refused in a loop all
+// night is a few hundred lines, not one per attempt.
+const REFUSAL_REMIND_MS = 5 * 60_000;
+const streamRefusals = new RepeatLog("[events] event streams:", undefined, REFUSAL_REMIND_MS);
+const pollRefusals = new RepeatLog("[events] poll clients:", undefined, REFUSAL_REMIND_MS);
+
+/** Refuse a client past a cap: 503 with the reason, and the line, if this one is news. */
+function refuse(res: http.ServerResponse, refusals: RepeatLog, what: string, reason: string): void {
+  const { line } = refusals.fail(what, Date.now());
+  if (line) console.warn(scrub(line));
+  error(res, reason, 503);
+}
+
+/** A client was taken: ends a run of refusals once it has held. */
+function taken(refusals: RepeatLog): void {
+  const { line } = refusals.ok(Date.now());
+  if (line) console.log(scrub(line));
+}
 /** The Host each stream was opened by, so turning host-name refusal on can close
  *  one a page opened by a name that is now refused. */
 const sseHost = new WeakMap<http.ServerResponse, string | undefined>();
@@ -107,38 +149,28 @@ hostNames.onRefusalOn(() => {
   let closed = 0;
   for (const client of sseClients) {
     if (hostNames.answersTo(sseHost.get(client))) continue;
-    // Destroyed, as a stalled stream is: its close handler releases the rest.
-    client.destroy();
+    dropStream(client);
     closed += 1;
   }
   if (closed > 0) console.warn(`[security] closed ${scrub(closed)} event stream(s) opened by a name now refused`);
 });
-// Keep the SSE pipe warm and surface dead clients: the write fails (or backs up) on
-// a half-open socket so we can reap it. Without this, a slept/dropped kiosk lingers
-// forever holding memory and one of the browser's ~6 HTTP/1.1 connection slots. A
-// named event, so a page can tell a quiet stream from a dead one: see
-// main/types/sse.ts.
 /**
- * One heartbeat to every open event stream. It exercises the write, so a half-open
- * or stalled client surfaces and gets reaped, and it tells a page its stream is
- * still delivering (main/types/sse.ts). Exported for its test; startEventStream()
- * runs it on a timer.
+ * One heartbeat to every open event stream. It keeps the pipe warm, tells a page
+ * its stream is still delivering (main/types/sse.ts), and exercises the write, so
+ * a half-open or stalled client is dropped rather than held for good. Exported
+ * for its test; startEventStream() runs it on a timer.
  */
 export function writeSseHeartbeats(): void {
   for (const client of sseClients) {
-    let ok = !client.writableEnded && !client.destroyed && client.writableLength <= SSE_MAX_BUFFER_BYTES;
-    if (ok) {
-      try {
-        client.write(SSE_HEARTBEAT_FRAME);
-      } catch {
-        ok = false;
-      }
-    }
-    if (!ok) {
-      sseClients.delete(client);
-      client.destroy();
-    }
+    if (!sseWriteFrame(client, SSE_HEARTBEAT_FRAME)) dropStream(client);
   }
+}
+
+/** Stop sending to a stream and close it. Its close handler releases the rest:
+ *  the cid's channel report, the Companion count, the subscriber recount. */
+function dropStream(client: http.ServerResponse): void {
+  sseClients.delete(client);
+  client.destroy();
 }
 // If a client's un-flushed write buffer grows past this, it's stalled (asleep, wifi
 // gone). Drop it rather than let its backlog grow server memory without bound — the
@@ -162,7 +194,10 @@ const POLL_CLAIM = "poll";
 // share the cid namespace with the streams above, so POST /api/events/subscribe
 // filters both without knowing which transport a client is on.
 const eventPoll = new EventPollHub({
-  subscriptionsChanged,
+  subscriptionsChanged: () => {
+    noteClientCounts();
+    subscriptionsChanged();
+  },
   // A cid's reported channel filter outlives its stream, so drop it with the
   // client the way the stream's close handler does — otherwise every panel that
   // ever polled leaves an entry behind for the life of the process.
@@ -176,16 +211,50 @@ const eventPoll = new EventPollHub({
 // Pushed into the integration manager so the "companion" panel shows "N connected".
 const companionClients = new Set<http.ServerResponse>();
 
-/** Write one SSE event. Returns false when the client is gone or so far behind
- *  (buffered bytes over the cap) that it should be dropped — callers remove + destroy
- *  it. This is the only backpressure guard on the fan-out, so a slow/dead client
- *  can't buffer unboundedly in server memory. */
-function sseHealthy(res: http.ServerResponse): boolean {
-  return !res.writableEnded && !res.destroyed && res.writableLength <= SSE_MAX_BUFFER_BYTES;
+// How many clients are attached, on a tagged line: the only other evidence that a
+// display dropped its stream is the display going stale. At most one line per
+// COUNT_LOG_MS, and always the count it settled on. A line per connect and per
+// close let a kiosk reconnecting in a loop, or a building of screens coming back
+// after a restart, evict the whole 10,000-line /log ring.
+const COUNT_LOG_MS = 10_000;
+interface ClientCounts {
+  streams: number;
+  polls: number;
 }
-/** Write a pre-built SSE frame; returns false if the client is gone or backed up. */
+let loggedCounts: ClientCounts = { streams: 0, polls: 0 };
+let countsLoggedAt = -Infinity;
+let countLogTimer: ReturnType<typeof setTimeout> | null = null;
+
+const describeCounts = (c: ClientCounts): string => `${plural(c.streams, "stream")}, ${plural(c.polls, "poll client")}`;
+
+/** A client came or went: say the counts now, or once the window since the last line is up. */
+function noteClientCounts(): void {
+  if (countLogTimer) return;
+  const wait = countsLoggedAt + COUNT_LOG_MS - Date.now();
+  if (wait <= 0) {
+    logClientCounts();
+    return;
+  }
+  countLogTimer = armTimeout(() => {
+    countLogTimer = null;
+    logClientCounts();
+  }, wait);
+  countLogTimer.unref?.();
+}
+
+function logClientCounts(): void {
+  const now: ClientCounts = { streams: sseClients.size, polls: eventPoll.clientCount() };
+  if (now.streams === loggedCounts.streams && now.polls === loggedCounts.polls) return;
+  console.log(`[events] ${scrub(describeCounts(now))} (was ${scrub(describeCounts(loggedCounts))})`);
+  loggedCounts = now;
+  countsLoggedAt = Date.now();
+}
+
+/** Write a pre-built SSE frame. False when the client is gone or so far behind
+ *  (buffered bytes over the cap) that it should be dropped: the only backpressure
+ *  on the fan-out, so a slow or dead client cannot buffer without bound. */
 function sseWriteFrame(res: http.ServerResponse, frame: string): boolean {
-  if (!sseHealthy(res)) return false;
+  if (res.writableEnded || res.destroyed || res.writableLength > SSE_MAX_BUFFER_BYTES) return false;
   try {
     res.write(frame);
     return true;
@@ -224,9 +293,25 @@ export function hasNamedSubscriber(channel: string): boolean {
   }
   return false;
 }
-// At load, not in start(): nothing about it needs a listening socket, and a
-// test of the wiring can then drive handleRequest() without binding a port.
+// At load, not in startEventStream(): neither needs a listening socket, a test of
+// the wiring can drive handleRequest() without binding a port, and a server started
+// again after a stop does not register a second broadcast listener, which sent
+// every frame twice.
 setNamedSubscriberCheck(hasNamedSubscriber);
+addBroadcastListener((channel, payload, serialized) => {
+  // Poll clients collect from a replay buffer rather than a held stream.
+  // A no-op when none are attached, so an appliance with only SSE clients
+  // pays nothing for this.
+  eventPoll.record(channel, payload, serialized);
+  let frame: string | null = null; // serialize at most once, only if a client wants it
+  for (const client of sseClients) {
+    const cid = resCid.get(client);
+    const chans = cid ? channelReports.get(cid) : undefined;
+    if (chans && !chans.has(channel)) continue; // client filtered this channel out
+    if (frame === null) frame = `event: ${channel}\ndata: ${serialized ?? JSON.stringify(payload)}\n\n`;
+    if (!sseWriteFrame(client, frame)) dropStream(client);
+  }
+});
 
 /**
  * Where a hello-burst frame goes.
@@ -383,9 +468,14 @@ function helloSnapshot(): PollFrame[] {
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
 /**
- * Register the transport with the broadcaster and start the heartbeat. Called by
- * RemoteServer.start(); a test of the wiring that only needs the burst or the
- * counts at load does not need it.
+ * Install the subscriber checks and start the heartbeat. Called by
+ * RemoteServer.start().
+ *
+ * The checks wait for start(), unlike the listener above: until they are set the
+ * broadcaster answers "watched", and the integrations initialised before the
+ * server starts schedule their next poll on that answer. Set at load, a producer
+ * whose idle cadence is minutes (YouTube's five) would wait that long after a
+ * restart before its first live poll. Setting them twice is harmless.
  */
 export function startEventStream(): void {
   // Let producers idle when nothing is watching their channel: true if any client
@@ -394,26 +484,6 @@ export function startEventStream(): void {
   // The same walk, counted. A producer that names its subscriber count in the
   // log needs the number; everything else asks the boolean above.
   setSubscriberCount(countSubscribers);
-
-  addBroadcastListener((channel, payload, serialized) => {
-    // Poll clients collect from a replay buffer rather than a held stream.
-    // A no-op when none are attached, so an appliance with only SSE clients
-    // pays nothing for this.
-    eventPoll.record(channel, payload, serialized);
-    let frame: string | null = null; // serialize at most once, only if a client wants it
-    for (const client of sseClients) {
-      const cid = resCid.get(client);
-      const chans = cid ? channelReports.get(cid) : undefined;
-      if (chans && !chans.has(channel)) continue; // client filtered this channel out
-      if (frame === null) frame = `event: ${channel}\ndata: ${serialized ?? JSON.stringify(payload)}\n\n`;
-      if (!sseWriteFrame(client, frame)) {
-        sseClients.delete(client);
-        if (cid) channelReports.release(cid, client);
-        client.destroy();
-      }
-    }
-  });
-
   // Heartbeat: ping every open stream so idle intermediaries don't drop it and so
   // half-open/stalled clients get reaped (write fails or backs up → dropped).
   heartbeatTimer = setInterval(writeSseHeartbeats, SSE_HEARTBEAT_MS);
@@ -423,12 +493,18 @@ export function startEventStream(): void {
 /** Stop the heartbeat and forget every poll client and reported filter. */
 export function stopEventStream(): void {
   heartbeatTimer = clearedInterval(heartbeatTimer);
+  countLogTimer = cleared(countLogTimer);
   eventPoll.reset();
   channelReports.reset();
 }
 
 /** `GET /api/events`: open a stream, send it the hello burst and hold it. */
 export function openEventStream(req: http.IncomingMessage, res: http.ServerResponse, url: URL): void {
+  if (sseClients.size >= MAX_EVENT_STREAMS) {
+    refuse(res, streamRefusals, `refused one, ${sseClients.size} are open, the most this server holds`, "too many event streams are open on this server");
+    return;
+  }
+  taken(streamRefusals);
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
@@ -438,9 +514,7 @@ export function openEventStream(req: http.IncomingMessage, res: http.ServerRespo
   writeHelloBurst(res);
   sseClients.add(res);
   sseHost.set(res, req.headers.host);
-  // Who is actually attached, on a tagged line. The only prior evidence that
-  // a display had dropped its stream was the display itself going stale.
-  console.log(`[events] stream client connected (${scrub(sseClients.size)} streams)`);
+  noteClientCounts();
   // Correlate this stream to its client id so POST /api/events/subscribe can set
   // its channel filter. No cid (or no report yet) → the fan-out sends everything.
   // A cid no client mints (an empty or oversized one) is treated as none: the
@@ -464,7 +538,7 @@ export function openEventStream(req: http.IncomingMessage, res: http.ServerRespo
   }
   req.on("close", () => {
     sseClients.delete(res);
-    console.log(`[events] stream client closed (${scrub(sseClients.size)} streams)`);
+    noteClientCounts();
     if (cid) channelReports.release(cid, res);
     if (isCompanion) {
       companionClients.delete(res);
@@ -486,6 +560,11 @@ export function pollEvents(res: http.ServerResponse, url: URL): void {
     error(res, `cid is required, at most ${MAX_CID_LENGTH} characters`, 400);
     return;
   }
+  if (!eventPoll.holds(cid) && eventPoll.clientCount() >= MAX_POLL_CLIENTS) {
+    refuse(res, pollRefusals, `refused one, ${eventPoll.clientCount()} are polling, the most this server holds`, "too many poll clients on this server");
+    return;
+  }
+  taken(pollRefusals);
   const since = queryNumber(url, "since");
   // Held while this client keeps polling; the hub's expiry releases it.
   channelReports.claim(cid, POLL_CLAIM);

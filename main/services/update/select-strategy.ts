@@ -1,9 +1,4 @@
-// select-strategy.ts — install kind in, strategy out.
-//
-// Deliberately the only place that maps a kind to an implementation, so adding a
-// fourth install method touches one function. `null` for "unknown" rather than a
-// throw: the caller owns the error message, and it is the caller that knows what
-// was detected and can say so.
+// The only install kind to strategy map. Return null for unknown so the caller can name what it detected.
 
 import * as fs from "node:fs";
 

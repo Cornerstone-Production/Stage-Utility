@@ -1,7 +1,4 @@
-// shure-base.ts â Abstract base class for Shure ASCII-over-TCP wireless providers.
-// Protocol: messages are framed as `< PAYLOAD >` over a persistent TCP connection.
-// Framing: accumulate in a string buffer; split on `>`; for each segment strip
-// leading `<` / whitespace and trim; tokenise by spaces. Ignore partial/empty.
+// Shure ASCII-over-TCP receiver, IEM and charger drivers share this base.
 
 import * as net from "net";
 import type { DeviceChannel, DeviceProvider } from "../../types/devices.js";
@@ -20,20 +17,11 @@ export interface ShureConfig {
 // Reconnect back-off: start at 3s and double; the service-window scheduler applies the real ceiling
 // (≤2 min in/near a service, stretched toward the idle ceiling otherwise).
 const RECONNECT_BASE_MS = 3_000;
-// Connect-phase inactivity timeout (ms) â fail fast on a wrong/unreachable IP.
+// Fail fast if the configured address is unreachable.
 const CONNECT_TIMEOUT_MS = 10_000;
-// Heartbeat interval in ms. 60s (was 30s) â TCP keep-alive is already enabled at
-// the socket level (setKeepAlive), so this app-level probe only needs to be a
-// slow backstop; halving it trims idle command chatter to each receiver.
+// TCP keepalive handles link liveness. The read-only heartbeat is less frequent.
 const HEARTBEAT_INTERVAL_MS = 60_000;
-/**
- * Most characters held while waiting for a frame's closing `>`.
- *
- * A real frame is under a few hundred characters; a `GET 0 ALL` dump arrives as
- * many frames, not one. Without a cap, a peer on 2202 streaming bytes with no `>`
- * grew the buffer for as long as the socket stayed up and re-split all of it on
- * every chunk. sse-reader.ts caps every SSE consumer the same way.
- */
+/** Most characters held while waiting for a frame's closing `>`; a real frame is a few hundred, so a peer streaming without one cannot grow the buffer. */
 export const SHURE_MAX_RECEIVE_BUFFER = 64 * 1024;
 
 export abstract class ShureBaseProvider extends DeviceProviderBase implements DeviceProvider {
@@ -56,7 +44,6 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
   private enabled = false;
   private cfg: ShureConfig = { host: "", port: 2202, channels: 1, meterRateMs: 1000 };
 
-  /** Metering interval (ms) for this connection â set from config on connect. */
   protected get meterRateMs(): number {
     return this.cfg.meterRateMs;
   }
@@ -64,7 +51,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
   // Per-channel state, keyed by channel number (1-based).
   protected channelStates = new Map<number, ChannelState>();
 
-  // ââ DeviceProvider interface ââââââââââââââââââââââââââââââââââââââââââââââ
+  // DeviceProvider interface
 
   async connect(cfg: Record<string, unknown>): Promise<void> {
     this.enabled = true;
@@ -100,7 +87,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     return result;
   }
 
-  // ââ Subclass hooks ââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+  // Subclass hooks
 
   /** Called once the socket is connected. Subclasses send init/metering commands here. */
   protected abstract onConnected(): void;
@@ -118,23 +105,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
    */
   protected abstract handleSample(channel: number, tokens: string[]): void;
 
-  /**
-   * The report tokens every Shure receiver family answers identically.
-   *
-   * BATT_CHARGE, the runtime pair and FREQUENCY were written out per driver, and
-   * the runtime pair was added to BOTH in the same release -- the shape this repo
-   * gets bitten by, caught the second time rather than the fifth. Call this from
-   * a driver's `default:` before it logs an unrecognised field; anything family
-   * -specific (BATT_BARS thresholds, CHAN_NAME lengths, what a TX_MODEL implies)
-   * stays in the driver, where the difference is visible.
-   *
-   * Both spellings of the runtime token are accepted here rather than in each
-   * driver: TX_BATT_MINS is what an AD4Q sends, BATT_RUN_TIME is the name in
-   * Shure's docs and what ULX-D uses, and a mixed rack is not the place to
-   * discover which spelling a given receiver picked.
-   *
-   * @returns whether the token was handled.
-   */
+  /** Shared receiver tokens. Unhandled tokens fall through to the family driver. */
   protected handleCommonReport(
     channel: number,
     token: string,
@@ -163,18 +134,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
         return true;
       }
 
-      // ── Mute ────────────────────────────────────────────────────────────────
-      // Here rather than per driver because both families send it and NEITHER
-      // driver was reading a token its gear sends. The Axient driver handled
-      // `MUTE_MODE_STATUS` and an AD4 sends `TX_MUTE_MODE_STATUS`; the ULX-D
-      // driver handled `MUTE_STATUS` and a ULX-D sends `AUDIO_MUTE` /
-      // `TX_MUTE_STATUS`. Both logged the value and stored nothing anyway, so a
-      // muted pack drew five bars and a full battery and looked perfect.
-      //
-      // Polarity is PER TOKEN and cannot be a shared word list: `AUDIO_MUTE ON`
-      // means muted, and `TX_MUTE_MODE_STATUS ON` means the audio is OPEN (that
-      // one says MUTE when it is muted). Getting this backwards is worse than not
-      // shipping it — every unmuted pack on the wall would read MUTED.
+      // Mute polarity depends on the report token.
       case "AUDIO_MUTE":
       case "TX_MUTE_STATUS":
       case "MUTE_STATUS": {
@@ -188,22 +148,13 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
         return true;
       }
 
-      // The physical button and the talk switch are NOT the mute state, and are
-      // deliberately not mapped to it. TX_MUTE_BUTTON_STATUS is PRESSED/RELEASED
-      // and on a ULXD6/8 the button can be momentary or latching, so PRESSED does
-      // not mean muted — TX_MUTE_STATUS is the real state on the same models.
-      // TX_TALK_SWITCH is a push-to-talk whose resting state is OFF; reading that
-      // as muted would mark every pack that has one muted for the whole service.
+      // Button and talk switch positions do not describe the audio path.
       case "TX_MUTE_BUTTON_STATUS":
       case "TX_TALK_SWITCH": {
         console.debug(`[shure:${this.id}] ch${channel} ${token}: ${value} (not a mute state)`);
         return true;
       }
 
-      // ── Interference ────────────────────────────────────────────────────────
-      // INTERFERENCE_STATUS (NONE/DETECTED) is the AD spelling and RF_INT_DET
-      // (NONE/CRITICAL) the ULX-D one. Both were handled by a console.log in the
-      // Axient driver and by nothing at all in ULX-D.
       case "INTERFERENCE_STATUS":
       case "INTERFERENCE_STATUS2":
       case "RF_INT_DET": {
@@ -230,13 +181,8 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
   }
 
   /**
-   * Mute sources, per channel.
-   *
-   * A receiver-side mute (`AUDIO_MUTE`) and a transmitter-side mute
-   * (`TX_MUTE_*`) are different fields that silence the same channel, and each
-   * arrives on its own cadence. Writing one field from whichever landed last
-   * would have a pack muted at the transmitter un-mute itself the next time
-   * `AUDIO_MUTE OFF` came round, so both are remembered and `muted` is their OR.
+   * Mute sources, per channel: receiver-side `AUDIO_MUTE` and transmitter-side
+   * `TX_MUTE_*` arrive separately, so both are kept and `muted` is their OR.
    */
   private muteSources = new Map<number, { rx: boolean | null; tx: boolean | null }>();
 
@@ -262,7 +208,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
   }
 
 
-  // ââ Protected helpers âââââââââââââââââââââââââââââââââââââââââââââââââââââ
+  // Protected helpers
 
   /** Send a command over the TCP socket. cmd must NOT include the `< >` framing. */
   protected send(cmd: string): void {
@@ -275,16 +221,12 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     }
   }
 
-  /** When true, REP/SAMPLE frames for a channel beyond the configured count
-   *  auto-create that channel (capped at maxDynamicChannels). Chargers enable
-   *  this: `GET 0 ALL` dumps every populated bay, so the bay count self-discovers
-   *  regardless of the connection's "Number of Bays" setting. */
+  /** Frames for a channel beyond the configured count auto-create it (capped at
+   *  maxDynamicChannels). Chargers enable this: `GET 0 ALL` dumps every populated bay. */
   protected allowDynamicChannels = false;
   protected readonly maxDynamicChannels = 64;
 
-  /** The state a channel starts in. Overridable because `ensureChannel` also
-   *  builds channels — a driver that only customised `initChannelStates` left
-   *  every dynamically discovered channel with the plain defaults. */
+  /** The state a channel starts in. Overridable because `ensureChannel` also builds channels. */
   protected buildDefaultChannelState(n: number): ChannelState {
     return blankChannel(String(n), { deviceType: this.defaultDeviceType });
   }
@@ -318,7 +260,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     this.offlineAll(this.channelStates.values());
   }
 
-  // ââ Private networking ââââââââââââââââââââââââââââââââââââââââââââââââââââ
+  // Networking
 
   private parseCfg(raw: Record<string, unknown>): ShureConfig {
     const host = typeof raw.host === "string" ? raw.host.trim() : "";
@@ -409,9 +351,8 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     // Keep the final incomplete segment in the buffer.
     this.receiveBuffer = segments.pop() ?? "";
 
-    // The first `>` after an overflow closes the run that was dropped, so what
-    // precedes it is that run's tail, not a frame. Parsed, it could read as a
-    // real report.
+    // The first `>` after an overflow closes the dropped run: what precedes it is that
+    // run's tail, not a frame.
     if (this.resyncing && segments.length > 0) {
       segments.shift();
       this.resyncing = false;
@@ -434,10 +375,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
       // Strip leading `<` and any surrounding whitespace.
       const cleaned = segment.replace(/^[\s<]+/, "").trim();
       if (!cleaned) continue;
-      // Diagnostic: with SHURE_DEBUG set, log every raw frame exactly as the
-      // device sent it. This is the ground truth for aligning the parser to a
-      // specific transmitter (e.g. an Axient handheld) when stats don't appear.
-      // Enable with `SHURE_DEBUG=1` in the service environment.
+      // SHURE_DEBUG=1 logs every raw frame exactly as the device sent it.
       if (process.env.SHURE_DEBUG) {
         console.log(`[shure:${this.id}] RAW < ${cleaned} >`);
       }
@@ -455,7 +393,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
       // Format: SAMPLE {ch} ...
       const ch = parseInt(tokens[1] ?? "", 10);
       if (Number.isNaN(ch) || ch < 1) {
-        console.debug(`[shure:${this.id}] SAMPLE â unrecognized channel token: ${tokens[1]}`);
+        console.debug(`[shure:${this.id}] SAMPLE — unrecognized channel token: ${tokens[1]}`);
         return;
       }
       if (!this.ensureChannel(ch)) {
@@ -469,11 +407,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     if (type === "REP" || type === "REPORT") {
       // Format: REP {ch} {FIELD} {value...}  OR  REP {FIELD} {value...} (device-level)
       if (tokens.length < 3) {
-        // `< REP ERR >` is the device REFUSING a command, not a truncated frame.
-        // It fell into the same debug line as a torn packet, so a heartbeat a
-        // charger has never supported was rejected once a minute for the life of
-        // the connection with nothing an operator could read. Once per
-        // connection: the command repeats for ever and the first refusal says it.
+        // `< REP ERR >` is the device refusing a command, not a torn frame. Reported once per connection.
         if ((tokens[1] ?? "").toUpperCase() === "ERR") {
           if (!this.rejectionLogged) {
             this.rejectionLogged = true;
@@ -522,13 +456,8 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
   }
 
   /**
-   * A read-only command this device is known to answer, sent every 60s purely to
-   * prove the socket is still alive.
-   *
-   * Overridable because it is not the same command on every Shure box. A charger
-   * has no METER_RATE and answers `< REP ERR >`, which the parser could not read
-   * and only logged at debug — so the heartbeat was a command the device refused,
-   * once a minute, invisibly, for the life of the connection.
+   * A read-only command the device answers, sent every 60s to prove the socket
+   * is alive. Overridable: a charger has no METER_RATE and answers `< REP ERR >`.
    */
   protected heartbeatCommand(): string {
     return "GET 1 METER_RATE";
@@ -540,16 +469,8 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
 
   private destroySocket(): void {
     if (this.socket) {
-      // BY NAME — these five are the ones openSocket() attaches, and 'close' is
-      // the one that matters: it calls scheduleReconnect(), so a deliberate
-      // disconnect() would otherwise re-dial the device it was just told to let
-      // go of.
-      //
-      // A bare removeAllListeners() also takes Node's own. A fresh net.Socket
-      // ships with exactly one listener of its own — 'end', which is what half-
-      // closes the writable side when the peer sends FIN — and stripping it
-      // leaks the socket on any path where the peer hangs up first. It got away
-      // with it only because the destroy() below follows immediately.
+      // Remove only the handlers installed here so Node keeps its own listeners.
+      // Leave an error sink until destroy settles so a late error cannot reconnect or go unhandled.
       for (const event of ["connect", "data", "timeout", "error", "close"] as const) {
         this.socket.removeAllListeners(event);
       }
@@ -561,7 +482,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
   }
 }
 
-// ââ Utility helpers (exported for subclasses) âââââââââââââââââââââââââââââ
+// Utilities for subclasses
 
 /** Parse an integer; returns NaN on failure. */
 export function safeInt(s: string | undefined): number {
@@ -570,42 +491,17 @@ export function safeInt(s: string | undefined): number {
   return n;
 }
 
-/**
- * The top of a Shure numeric field is reserved for "this is not a value".
- *
- * Shure has no valid/invalid flag: a field that cannot answer sends a code at the
- * top of its own range instead. The documented ones for a 16-bit field are 65535
- * unknown, 65534 calculating and 65533 error — but they are not the whole block.
- * A live SBC220 (FW 1.4.53) answers BATT_TIME_TO_FULL with **65529** on a bay that
- * is already full, four below the lowest documented sentinel, and answers every
- * byte-wide field on a faulted bay with **254** rather than the documented 255.
- *
- * So the rule here is the field's WIDTH, not a list of codes: the top eight codes
- * of the range are markers. 0xFFF8..0xFFFF (65528..65535) for a 16-bit field,
- * 0xF8..0xFF (248..255) for a byte. Eight is the smallest power-of-two block that
- * covers every marker seen on the wire, and it costs nothing real — no field this
- * reads has a legitimate value within eight counts of the top of its range. 65528
- * minutes is forty-five days; 65528 charge cycles is sixty times a Shure pack's
- * rated life; 248 °F is a fire, and the percent and bar fields top out at 100 and
- * 5. Guess low on the boundary and a faulted bay renders "65534 cyc" and "123°C",
- * which is what it did.
- */
+/** Field width sets where the reserved sentinel block starts. */
 const SENTINEL_BLOCK = 8;
 const FIELD_TOP: Record<ShureFieldWidth, number> = { 8: 0xff, 16: 0xffff };
 
-/** How many bits wide the device's field is — which is what decides where its
- *  not-a-value markers start. */
+/** The width determines the start of the sentinel range. */
 export type ShureFieldWidth = 8 | 16;
 
 /**
  * Read one numeric Shure field, or null if the device is not answering.
- *
- * ONE implementation on purpose. Each driver had hand-rolled its own comparison
- * against a remembered sentinel — `=== 255` here, `>= 65535` there — and the two
- * that guessed the boundary shipped a charger bay reading "65534 cyc" and "123°C"
- * on a stage display. `min`/`max` are the field's own plausible range, applied
- * after the marker check so an out-of-range reading is a dash rather than a
- * clamp: inventing 100% for a bay that reported 254 is worse than saying nothing.
+ * `min`/`max` are the field's plausible range, applied after the marker check:
+ * out of range is a dash, never a clamp.
  */
 export function shureNumber(
   value: string | undefined,
@@ -620,35 +516,25 @@ export function shureNumber(
 }
 
 /**
- * Battery runtime remaining, in whole minutes, from a Shure runtime field.
- *
- * Axient calls the field TX_BATT_MINS, ULX-D calls it BATT_RUN_TIME and an SBC
- * charger calls its counterpart BATT_TIME_TO_FULL, but the encoding is identical:
- * whole minutes in a 16-bit field whose top is markers. Named separately from
- * `shureNumber` because "minutes" is the unit three drivers and the charger all
- * read, and one name for it is one place to be wrong.
+ * Battery runtime remaining in whole minutes from a Shure runtime field
+ * (TX_BATT_MINS, BATT_RUN_TIME, BATT_TIME_TO_FULL share one 16-bit encoding
+ * whose top is markers).
  */
 export function batteryMinutesFrom(value: string | undefined): number | null {
   return shureNumber(value, { width: 16, min: 0 });
 }
 
-// Re-exported, not redefined. There were three copies of clamp in this repo —
-// here, in the renderer's layout-geometry, and written out longhand in thirty
-// other places. The name stays exported here so the four Shure drivers that
-// import it from their base do not have to change.
+// Re-exported so the Shure drivers can keep importing clamp from their base.
 import { clamp } from "../../services/clamp.js";
 export { clamp };
 
-/**
- * Normalise a dB value within [minDb, maxDb] to a 0..1 float.
- * Values below minDb â 0; values at or above maxDb â 1.
- */
+/** Map minDb to 0 and maxDb to 1, clamping each endpoint. */
 export function normalisedDb(db: number, minDb: number, maxDb: number): number {
   if (maxDb <= minDb) return 0;
   return clamp((db - minDb) / (maxDb - minDb), 0, 1);
 }
 
-/** Convert RF level in dBm to a 0â5 bar count. */
+/** Convert RF level in dBm to a 0-5 bar count. */
 export function rfBarsFromDbm(dbm: number): number {
   if (dbm >= -25) return 5;
   if (dbm >= -70) return 4;
@@ -658,14 +544,9 @@ export function rfBarsFromDbm(dbm: number): number {
   return 0;
 }
 
-/** Strip Shure name braces: `{Name}` â `Name`. */
 /**
  * `AUDIO_MUTE` / `TX_MUTE_STATUS`: ON = muted, OFF = open, UNKN = no answer.
- *
- * Deliberately NOT merged with muteModeMute below into one word list: the same
- * word means the opposite thing on the other token, and one shared list is how
- * that gets missed. Verified against Shure's own command-string references for
- * AD4 and ULX-D.
+ * Not merged with muteModeMute below: the same word means the opposite there.
  */
 export function onOffMute(value: string): boolean | null {
   const v = value.trim().toUpperCase();

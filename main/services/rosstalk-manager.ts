@@ -1,9 +1,3 @@
-// rosstalk-manager.ts — owns RossTalk targets and their TCP connections.
-//
-// One persistent socket per enabled target (port 7788). The protocol is SEND-ONLY:
-// nothing is parsed on read, incoming bytes are drained so the socket buffer cannot
-// grow. Unlike OSC (UDP), a successful TCP connect genuinely proves reachability, so
-// the badge here is honest.
 
 import { randomUUID } from "node:crypto";
 import * as net from "node:net";
@@ -57,12 +51,7 @@ export class RossTalkConnection extends ConnectionLifecycle {
 
   protected async connect(): Promise<void> {
     if (!this.running || !this.host) return;
-    // `close` asks whether its socket's run is still current: a restart destroys
-    // this socket, and its `close` lands after start() has set `running` back to
-    // true, so a `running` check queued a reconnect that opened a second socket
-    // over the live one. `connect` and `error` need no check: a destroyed socket
-    // emits neither, and a replaced run's socket has always been destroyed
-    // (teardown).
+    // close checks its captured run because a restart can begin before the old socket closes.
     const run = this.run;
     const sock = net.connect({ host: this.host, port: this.port });
     sock.unref(); // an idle output socket must not hold the process open
@@ -71,7 +60,7 @@ export class RossTalkConnection extends ConnectionLifecycle {
       this.resetBackoff();
       this.report("connected", `Connected to ${this.host}:${this.port}`);
     });
-    // Send-only protocol: drain anything the device sends so the buffer can't grow.
+    // RossTalk is send-only. Drain any incoming bytes.
     sock.on("data", () => {});
     sock.on("error", (err) => {
       this.noteOutage(`${this.host}:${this.port} unreachable (${err.message})`);
@@ -83,19 +72,11 @@ export class RossTalkConnection extends ConnectionLifecycle {
     });
   }
 
-  /**
-   * A fixed 30s ceiling rather than the shared window-aware cap. Nothing
-   * subscribes to an output, so the shared cap reads it as dormant and stretches
-   * retries toward 30 minutes — a switcher powered on mid-week would sit
-   * unreachable that long. Same reasoning as tsl-service.
-   */
+  /** Use a fixed 30-second ceiling because an output has no subscribers and the shared cap treats it as dormant. */
   protected override get reconnectCeilingMs(): number {
     return OUTPUT_RECONNECT_CEILING_MS;
   }
 
-  /** A waiting reconnect must not keep the process alive — otherwise a shutdown
-   *  (or a test run) hangs until the timer fires. The socket is unref'd for the
-   *  same reason in connect(). */
   protected override get unrefReconnect(): boolean {
     return true;
   }
@@ -109,10 +90,8 @@ export class RossTalkConnection extends ConnectionLifecycle {
 class RossTalkManager {
   private targets: RossTalkTarget[] = [];
   private conns = new Map<string, RossTalkConnection>();
-  /** The host:port each live socket was last configured with. */
   private applied = new Map<string, string>();
   private simulate = true;
-  /** Every change to `targets` after init goes through here: see saved-list.ts. */
   private readonly saved = new SavedList<RossTalkTarget>({
     tag: "rosstalk",
     noun: "RossTalk target",
@@ -131,7 +110,6 @@ class RossTalkManager {
     this.reapply();
   }
 
-  /** Add the targets a view import carries that are not here: see SavedList.addMissing. */
   async importTargets(incoming: readonly RossTalkTargetConfig[]): Promise<{ added: RossTalkTarget[]; kept: RossTalkTarget[] }> {
     const result = await this.saved.addMissing(incoming.map(idleTarget));
     if (result.added.length > 0) this.reapply();
@@ -149,14 +127,8 @@ class RossTalkManager {
   /** The latest setSimulate call, so a save still out cannot undo a newer choice. */
   private simulateCall = 0;
 
-  /**
-   * Simulate ON is the safe state (cues are logged, never sent to the switcher), so
-   * turning it on applies at once and stays on even if its save fails: the failure is
-   * logged and rethrown. Turning it OFF lets cues command the switcher, so it waits
-   * for the save and stays on if the save fails. The two failures are not alike: a
-   * lost ON would still be safe, a lost OFF would be a switcher that cues reach while
-   * the disk says otherwise.
-   */
+  // Apply simulate ON immediately to prevent sends.
+  // Wait for a successful save before applying OFF so a failed write cannot enable sends.
   async setSimulate(on: boolean): Promise<{ simulate: boolean }> {
     const call = ++this.simulateCall;
     if (on) this.simulate = true;
@@ -191,11 +163,7 @@ class RossTalkManager {
     return this.listTargets();
   }
 
-  /**
-   * Switching a target off is taking it out of service, so it applies at once and
-   * stays off if its save fails (see saved-list.ts). Every other change, switching
-   * one on included, waits for its save.
-   */
+  /** Switching off takes effect immediately. */
   async updateTarget(params: {
     id: string;
     patch: Partial<Pick<RossTalkTargetConfig, "name" | "enabled" | "config">>;
@@ -220,7 +188,6 @@ class RossTalkManager {
     return this.listTargets();
   }
 
-  /** Out of service at once, like switching it off: see updateTarget. */
   async removeTarget(params: { id: string }): Promise<RossTalkTarget[]> {
     requireTarget(this.targets, params.id, "RossTalk");
     const saving = this.saved.withdraw(params.id, "remove");
@@ -250,12 +217,6 @@ class RossTalkManager {
     });
   }
 
-  /**
-   * The refusals of a send, before any socket: the target, the command, its
-   * family, its parameters. Returns the line it would write, or throws. A
-   * simulated rule run calls this too, so Simulate fails where the live run
-   * would.
-   */
   prepare(
     targetId: string,
     req: { commandId?: string; params?: Record<string, string | number>; raw?: string },
@@ -281,11 +242,6 @@ class RossTalkManager {
     return { name: t.name, line };
   }
 
-  /**
-   * Validate, format, then either log (simulate) or write. Validation always runs
-   * BEFORE the socket is touched: the protocol never replies, so a malformed command
-   * would otherwise be a silent no-op on a live switcher.
-   */
   async send(
     targetId: string,
     req: { commandId?: string; params?: Record<string, string | number>; raw?: string },
@@ -304,8 +260,7 @@ class RossTalkManager {
     return { ok: true, line, simulated: false };
   }
 
-  /** Stop every connection. Used on shutdown and by tests so the event loop can
-   *  drain — without it a persistent socket keeps the process alive. */
+  /** Stop every connection (shutdown and tests, so a persistent socket does not keep the process alive). */
   stopAll(): void {
     for (const conn of this.conns.values()) conn.stop();
     this.conns.clear();
@@ -316,10 +271,9 @@ class RossTalkManager {
 
   /**
    * Bring the sockets in line with the list, restarting only a target whose
-   * connection settings changed: a restart drops a healthy switcher for a moment,
-   * and a cue fired then fails. A target that is off reads disconnected. Ends with
-   * a broadcast so add and rename reach the page too (the shape osc-manager uses).
-   * `retryId` names the target just saved: if it is in error it is restarted too.
+   * connection settings changed (a restart drops a healthy switcher). A target
+   * that is off reads disconnected; ends with a broadcast so add and rename reach
+   * the page. `retryId` names the target just saved: if in error it restarts too.
    */
   private reapply(retryId?: string): void {
     for (const t of this.targets) {
@@ -335,8 +289,7 @@ class RossTalkManager {
       const host = t.config.host ?? null;
       const port = Number(t.config.port) || DEFAULT_PORT;
       const key = `${host?.trim() ?? ""}:${port}`;
-      // A target in error that the operator just saved retries now, not at the
-      // end of its backoff.
+      // A target in error that the operator just saved retries now, not at the end of its backoff.
       const retry = t.id === retryId && t.connection === "error";
       if (existing && this.applied.get(t.id) === key && !retry) continue;
       const conn =

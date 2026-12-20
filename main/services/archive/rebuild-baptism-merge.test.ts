@@ -46,6 +46,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { dropSessions } from "../baptism-save-harness.js";
+import type { BaptismSession } from "../../types/baptism.js";
 
 const TMP = tempDataDir("stage-baptism-merge-", { home: true });
 

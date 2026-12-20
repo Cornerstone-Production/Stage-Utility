@@ -3,7 +3,7 @@
 // Its own module, and a pure one, so the guard over it does not have to import a
 // React component into a main/services test.
 
-import type { IntegrationDescriptor } from "../../main/types/integrations.js";
+import type { IntegrationDescriptor } from "../types/integrations.js";
 
 /** Only a ref, never anything that could reshape the path. */
 const SAFE_REF = /^[A-Za-z0-9._/-]+$/;

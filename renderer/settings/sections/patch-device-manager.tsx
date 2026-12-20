@@ -5,7 +5,7 @@ import { PATCH_COLORS, PATCH_KIND_LABELS } from "@main/types/patch";
 
 import { Button, NumberInput, Input } from "../../components/ui";
 import { cn } from "../../lib/cn";
-import { uid } from "../../lib/uid";
+import { uid } from "@main/services/uid";
 import { DeviceDot } from "./patch-dot";
 import { generateLabels } from "../../lib/patch-ripple";
 import { firstFreeNumbered } from "@main/services/first-free";

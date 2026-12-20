@@ -6,23 +6,7 @@
 // forgotten config store is simply missing after a restore, and a history store
 // wrongly included fabricates services a box never ran.
 //
-// It used to be two hand-maintained arrays in config-snapshot.ts, guarded by a
-// test that scanned the source for `new DataStore<…>(`. That guard had holes it
-// could not see past:
-//
-//   - the regex could not cross a `>`, so a store with a NESTED generic was
-//     invisible. signal-store.ts declares `new DataStore<Record<string,
-//     SignalState>>("signals.json", …)` and was missed — the scan found 22 of 23
-//     stores, and CI was green only because someone had independently remembered
-//     to classify that one.
-//   - the directory read was not recursive, so anything under archive/, routes/
-//     or update/ would never be seen at all.
-//   - a store written without a type argument would not match either.
-//
-// Classification is now a constructor argument. A store cannot be created
-// without stating which it is, the type checker enforces it, and the list is
-// derived from what actually exists rather than from what someone remembered to
-// add. See stores.ts for why registration is not lazy.
+// Classification is a constructor argument, so the type checker enforces it.
 
 import type { RestoreCheck } from "./restore-check.js";
 
@@ -50,15 +34,7 @@ export interface RegisteredStore {
    * once, here, so those two cannot disagree about which names moved.
    */
   renamedFrom?: RenamedFrom;
-  /**
-   * Whether the store is one file or a DIRECTORY of per-service files.
-   *
-   * A keyed store registers its LEGACY single-document filename, so reading it
-   * with readFile succeeds — it just returns the stale pre-split document and
-   * omits every per-service file written since. Backing one up would look like
-   * it worked. configSnapshot.build refuses a config store of this kind rather
-   * than producing a backup that is quietly missing most of its content.
-   */
+  /** A directory store registers its legacy filename, so snapshots refuse it to avoid backing up stale data. */
   kind: "file" | "directory";
   /**
    * What a restore of this file must pass: the rules the store's own save path

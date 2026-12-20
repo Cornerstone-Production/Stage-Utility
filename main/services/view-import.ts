@@ -531,7 +531,12 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     }
     // Through the store's own rules for a name and an address, which rename rather than
     // refuse: a throw here would come after the views were written.
-    const renamed = add.length ? await serviceCueLayoutsStore.importLayouts(add) : [];
+    const { renamed, cut } = add.length ? await serviceCueLayoutsStore.importLayouts(add) : { renamed: [], cut: [] };
+    // Past a limit a save is held to: cut to fit, or left out, and then not here for a view to point at.
+    for (const c of cut) {
+      if (c.dropped) svHave.delete(c.id);
+      skipped.push(`ServiceCue layout "${c.name}" — ${c.dropped ? `left out: ${c.what}` : c.what}`);
+    }
     for (const r of renamed) {
       const why = r.from.trim() ? "that name was taken here" : "it had no name";
       skipped.push(`ServiceCue layout "${r.from}" — imported as "${r.to}", ${why}`);

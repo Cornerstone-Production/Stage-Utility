@@ -119,6 +119,7 @@ import {
 } from "./inspector-rows";
 export { dashboardTemplate, confidenceMonitorTemplate, ultritouchTemplate, ultritouchCanvas, type UltritouchModel };
 import { readHideUnconfigured, writeHideUnconfigured } from "./hide-unconfigured";
+import { observeResize } from "../lib/use-element-size";
 
 // ── object metadata ──────────────────────────────────────────────────────────
 
@@ -605,13 +606,12 @@ export function EditorCanvas({
     m();
     const raf = requestAnimationFrame(m);
     const t = setTimeout(m, 80);
-    const ro = new ResizeObserver(m);
-    ro.observe(wrap);
+    const stop = observeResize(wrap, m);
     window.addEventListener("resize", m);
     return () => {
       cancelAnimationFrame(raf);
       clearTimeout(t);
-      ro.disconnect();
+      stop();
       window.removeEventListener("resize", m);
     };
   }, [wrap]);
@@ -1514,9 +1514,8 @@ export function LayoutEditor({
     measure();
     window.addEventListener("resize", measure);
     // Observe the row (parent) for width changes; not `el` itself (we set its height).
-    const ro = new ResizeObserver(measure);
-    if (el.parentElement) ro.observe(el.parentElement);
-    return () => { window.removeEventListener("resize", measure); ro.disconnect(); };
+    const stop = el.parentElement ? observeResize(el.parentElement, measure) : undefined;
+    return () => { window.removeEventListener("resize", measure); stop?.(); };
   }, [isEditing, canvas.width, canvas.height, canvas.fit]);
 
   const currentLayout = (): LayoutDTO => ({ version: 1, canvas, objects });

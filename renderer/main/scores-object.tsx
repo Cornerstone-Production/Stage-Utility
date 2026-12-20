@@ -16,6 +16,7 @@ import { leagueById } from "@main/types/scores";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
 import { ScoreStrip } from "./score-strip";
 import { liveIndex } from "../app/score-activity";
+import { observeResize } from "../lib/use-element-size";
 
 /**
  * What a pinned team is stored as: `league:teamId`, e.g. "mlb:16".
@@ -320,10 +321,9 @@ function useBoxEffect(
     };
     runRef.current = run;
     run();
-    const ro = new ResizeObserver(run);
-    ro.observe(el);
+    const stop = observeResize(el, run);
     return () => {
-      ro.disconnect();
+      stop();
       runRef.current = () => {};
     };
   }, [applyRef]);

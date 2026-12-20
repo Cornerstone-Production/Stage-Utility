@@ -43,6 +43,7 @@
 // one shape you can learn, rather than eight items each deciding for themselves.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { observeResize } from "../lib/use-element-size";
 
 /** The lowest rung. Levels are 0..BAR_FIT_FLOOR. */
 export const BAR_FIT_FLOOR = 3;
@@ -147,10 +148,8 @@ export function useBarFit<T extends HTMLElement>(): {
 
   useEffect(() => {
     const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(refit);
-    ro.observe(el);
-    return () => ro.disconnect();
+    if (!el) return;
+    return observeResize(el, refit);
   }, [refit]);
 
   return { ref, over };

@@ -28,6 +28,7 @@ const { viewSurface, screenIsControlSurface } = await import("../types/views.js"
 const { VIEW_KIND_IDS } = await import("../types/views.js");
 
 import type { LayoutDTO } from "../types/stage.js";
+import type { Output, View } from "../types/views.js";
 
 type Mutable = {
   state: { views: View[]; outputs: Output[]; [k: string]: unknown };
