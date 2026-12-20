@@ -1094,13 +1094,15 @@ describe("a table with two rows holding the same key", () => {
 // send a save the server would refuse whole.
 describe("a time window the server would refuse", () => {
   beforeEach(() => {
-    RULES = [planRule({ conditions: [{ id: "time.between", params: { from: "9am", to: "17:00" } }] })];
+    RULES = [planRule({ conditions: [{ id: "time.between", params: { from: "08:00", to: "17:00" } }] })];
   });
 
   test("is named on its field, and Save waits until it is fixed", async () => {
     await mount();
     await openRow("Lights at item 3");
     await typeIn(field("Name"), "Lights at nine", "Name");
+    // An edited condition puts every condition in the patch, which the route checks.
+    await typeIn(field("From"), "9am", "From");
     await press(button("Save"), "Save");
 
     assert.deepEqual(writes(), [], "Save sent a write the server refuses whole");
@@ -1113,6 +1115,18 @@ describe("a time window the server would refuse", () => {
     const body = JSON.parse(writes()[0]?.body ?? "{}") as Partial<Rule>;
     assert.equal(body.name, "Lights at nine");
     assert.deepEqual(body.conditions, [{ id: "time.between", params: { from: "09:00", to: "17:00" } }]);
+  });
+
+  test("a window added and left blank is refused too, not saved turned off", async () => {
+    // Blank From and To are Required to the editor and malformed to the route,
+    // which refuses the whole write: the commonest way to meet the 400.
+    RULES = [planRule()];
+    await mount();
+    await openRow("Lights at item 3");
+    await pickFrom("Add condition", "time.between");
+    await press(button("Save"), "Save");
+    assert.deepEqual(writes(), [], "Save sent a blank time window the server refuses whole");
+    assert.match(document.body.textContent ?? "", /2 fields need attention\. Fix them to save\./);
   });
 });
 

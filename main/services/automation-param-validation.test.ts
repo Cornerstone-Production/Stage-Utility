@@ -516,11 +516,11 @@ describe("ruleIssues with conditionValues", () => {
     assert.deepEqual(ruleIssues(withWindow("9am", "17:00"), lookup), [], "the server's own judgement changed");
   });
 
-  test("each bad field is named, and a blank one stays Required rather than doubling up", () => {
+  test("each bad field is named once; a blank one stays Required, and is refused too", () => {
     const issues = ruleIssues(withWindow("", "5pm"), lookup, { conditionValues: true });
     assert.deepEqual(
-      issues.map((i) => [i.key, i.refused === true]),
-      [["from", false], ["to", true]],
+      issues.map((i) => [i.key, i.message.slice(0, 8), i.refused === true]),
+      [["from", "Required", true], ["to", "To must ", true]],
     );
   });
 

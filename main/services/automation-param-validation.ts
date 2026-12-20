@@ -314,8 +314,8 @@ export function ruleIssues(
      *  STORED rule this way, since such a rule can never run (a hand-edited file,
      *  an id a later release removed); a draft in the browser is still choosing. */
     unknownSteps?: boolean;
-    /** Add each condition value the server refuses outright (conditionValueProblem),
-     *  marked `refused`, where the field has no other issue. The editor asks, so the
+    /** Mark each condition value the server refuses outright (conditionValueProblem)
+     *  `refused`, adding an issue where the field has no other. The editor asks, so the
      *  field says so before Save; the server's own judgement does not include them,
      *  since it answers them with a 400 before it judges anything. */
     conditionValues?: boolean;
@@ -333,13 +333,15 @@ export function ruleIssues(
       if (unknownSteps) out.push({ ...unknownStep("condition", c.id), index });
       return;
     }
-    const own = validateParams(condition.params, c.params);
-    const refused = opts.conditionValues
-      ? conditionValueIssues(c.id, c.params)
-          .filter((r) => !own.some((i) => i.key === r.key))
-          .map((r) => ({ ...r, refused: true as const }))
-      : [];
-    for (const issue of [...own, ...refused]) {
+    // A field the server refuses keeps one message (its own, when it has one: a
+    // blank From stays "Required") and is marked refused either way.
+    const own: (ParamIssue & { refused?: true })[] = validateParams(condition.params, c.params);
+    for (const r of opts.conditionValues ? conditionValueIssues(c.id, c.params) : []) {
+      const i = own.findIndex((o) => o.key === r.key);
+      if (i === -1) own.push({ ...r, refused: true });
+      else own[i] = { ...own[i], refused: true };
+    }
+    for (const issue of own) {
       const field = fieldLabel(condition.params, issue.key);
       out.push({
         ...issue,
