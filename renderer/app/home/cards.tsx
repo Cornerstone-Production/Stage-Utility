@@ -92,7 +92,7 @@ const HOME_CARD_TYPES: Record<HomeCardType, true> = {
 export function isHomeCard(
   c: LayoutObjectConfig,
 ): c is Extract<LayoutObjectConfig, { type: HomeCardType }> {
-  return c.type in HOME_CARD_TYPES;
+  return Object.hasOwn(HOME_CARD_TYPES, c.type);
 }
 
 /* ── Shared bits ──────────────────────────────────────────────────────────── */
