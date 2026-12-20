@@ -531,3 +531,36 @@ test("an edit made while a save is out stays on screen and unsaved, and the next
     f.restore();
   }
 });
+
+// ---- empty endpoints ----------------------------------------------------------
+
+test("a channel typed then cleared, and one already empty in the file, are not saved as empty records", async () => {
+  const rack = { id: "rack", name: "Rack", kind: "rack", inputs: 2, outputs: 0 } as PatchDevice;
+  const file: PatchFile = {
+    ...FILE,
+    sheets: [{ ...FILE.sheets[0]!, devices: [rack], endpoints: [
+      { rackId: "rack", dir: "in", index: 2, label: "Kick" },
+      { rackId: "rack", dir: "in", index: 9, label: "", path: [], phantom: false },
+    ] }],
+  };
+  const f = stubEditable(file, { status: 200, json: file });
+  try {
+    await mountEditable();
+    const source = () => screen.getAllByLabelText("Source")[0]!;
+    await act(async () => {
+      fireEvent.change(source(), { target: { value: "Snare" } });
+    });
+    await act(async () => {
+      fireEvent.change(source(), { target: { value: "" } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getAllByLabelText("48V")[1]!);
+    });
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(f.posts.length, 1));
+    const saved = f.posts[0]!.file.sheets[0]!.endpoints.map((e) => `${e.index}:${e.label ?? ""}:${e.phantom ?? false}`);
+    assert.deepEqual(saved, ["2:Kick:true"], "an endpoint with every field empty was saved");
+  } finally {
+    f.restore();
+  }
+});

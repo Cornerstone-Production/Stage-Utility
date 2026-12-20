@@ -7,7 +7,7 @@ import { invoke, onNotification, type ApiError } from "../../lib/api";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { LeaveGuard } from "../../components/leave-guard";
 import { Button, ErrorNote, Input, SkeletonRows, toast, confirm , UnsavedBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
-import { mergeOverrides, diffEndpoints } from "../../lib/patch-resolve";
+import { mergeOverrides, diffEndpoints, endpointsEqual } from "../../lib/patch-resolve";
 import { uid } from "@main/services/uid";
 import { PatchDeviceManager, EYEBROW } from "./patch-device-manager";
 import { PatchImport } from "./patch-import";
@@ -23,6 +23,13 @@ import { logFailure } from "../../lib/report-failure";
 const WEEK = "__week";
 
 const emptyAssignments = (): PatchAssignments => ({ byServiceType: {}, byPlan: {} });
+
+/** The file as it is saved: each sheet's endpoints without ones whose every field is empty (a cell typed and
+ *  cleared leaves one). Variants and tweaks are diffs against them, where an emptied field is a change, so they are kept. */
+function withoutBlankEndpoints(f: PatchFile): PatchFile {
+  const blank = (e: PatchEndpoint) => endpointsEqual(e, { rackId: e.rackId, dir: e.dir, index: e.index });
+  return { ...f, sheets: f.sheets.map((s) => ({ ...s, endpoints: s.endpoints.filter((e) => !blank(e)) })) };
+}
 
 type LoadedPlan = { serviceTypeId: string | null; planId: string | null; planTitle: string | null };
 
@@ -127,7 +134,7 @@ export function PatchSection() {
     setSaving(true);
     try {
       // The draft's updatedAt is the file it was edited from: the server refuses it if another window saved since.
-      adopt(await invoke<PatchFile>("patch:save", { file: sent, base: sent.updatedAt }), sent);
+      adopt(await invoke<PatchFile>("patch:save", { file: withoutBlankEndpoints(sent), base: sent.updatedAt }), sent);
       toast.success("Patch saved");
     } catch (e) {
       if ((e as ApiError).code === "stale") {
