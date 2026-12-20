@@ -20,7 +20,6 @@ import { CALENDAR_API_VERSION, CALENDAR_API_VERSIONS } from "./pco-calendar-serv
 import { PCO_API_VERSION, pcoHttp, PEOPLE_API_VERSION, PEOPLE_API_VERSIONS, resolvePcoApiVersion, SERVICES_API_VERSIONS } from "./pco-http.js";
 import { pcoLive } from "./pco-live.js";
 import { pcoServicesApi } from "./pco-services-api.js";
-import { withoutComments } from "../../renderer/source-comments.js";
 
 setPcoAccount(pcoHttp, "app-id", "secret");
 
@@ -243,9 +242,15 @@ describe("pco-http has exactly one fetch call site", () => {
     const url = new URL("./pco-http.ts", import.meta.url);
     const src = await fs.readFile(url, "utf8");
 
-    // The count below is asserted exactly rather than as a maximum, so a
+    // Strip block comments, then line comments. Deliberately crude and
+    // deliberately CONSERVATIVE: over-stripping would hide a real call site, so
+    // the count below is asserted exactly rather than as a maximum, and any
     // stripping bug shows up as a failure rather than as silence.
-    const code = withoutComments(src);
+    const code = src
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .split("\n")
+      .map((line) => line.replace(/\/\/.*$/, ""))
+      .join("\n");
 
     const sites = code.match(/\bfetch\s*\(/g) ?? [];
     assert.equal(
