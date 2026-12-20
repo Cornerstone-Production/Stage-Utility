@@ -1,9 +1,9 @@
 // The display-bundle check (check-display-bundle.ts), over small builds written here.
 //
 // CI runs the script itself over the real build after the Build step; the test shards have no
-// build. These pin what that run depends on: it follows every way a display chunk loads another,
-// it tells a lookbehind from a named group, it leaves the operator app's chunks alone, and it
-// fails rather than passes when it finds nothing to read.
+// build. These pin what that run depends on: it reads both pages a panel can load, follows every
+// way a chunk loads another, tells a lookbehind from a named group, leaves a chunk no page loads
+// alone, and fails rather than passes when it finds nothing to read.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -33,6 +33,7 @@ const PAGE = `<!doctype html><html><head>
 <script>document.documentElement.classList.add("kiosk");</script>
 <script type="module" crossorigin src="/assets/main-A.js"></script>
 <link rel="modulepreload" crossorigin href="/assets/styles-B.js">
+<link rel="modulepreload" crossorigin href="/assets/preload-P.js">
 <link rel="stylesheet" href="/assets/styles-C.css">
 </head><body></body></html>`;
 
@@ -40,6 +41,7 @@ const PAGE = `<!doctype html><html><head>
 function displayBuild(chunk: string, extra: string): string {
   const files: Record<string, string> = {
     "index.html": PAGE,
+    "app.html": `<script type="module" src="/assets/app-G.js"></script>`,
     "assets/main-A.js": `import{a}from"./styles-B.js";a();`,
     "assets/styles-B.js": [
       "export const a=()=>0;",
@@ -50,20 +52,24 @@ function displayBuild(chunk: string, extra: string): string {
     "assets/sse-E.js": `self.onconnect=()=>{};`,
     "assets/vendor-F.js": `export{};`,
     "assets/styles-C.css": `.x{}`,
-    "assets/app-G.js": "const s=t.split(/(?<=[.!?])\\s+/);",
+    "assets/preload-P.js": `export{};`,
+    "assets/app-G.js": `import{a}from"./styles-B.js";a();`,
+    "assets/orphan-H.js": "const s=t.split(/(?<=[.!?])\\s+/);",
   };
   files[chunk] += extra;
   return build(files);
 }
 
 describe("check-display-bundle", () => {
-  it("reaches every chunk a display loads, and not the operator app's", () => {
+  it("reaches every chunk either page loads, and not one no page loads", () => {
     const scan = scanDisplayBundle(displayBuild("assets/vendor-F.js", ""));
     assert.deepEqual(scan.errors, []);
     assert.deepEqual(scan.findings, []);
     assert.deepEqual(scan.chunks, [
+      "assets/app-G.js",
       "assets/hls-D.js",
       "assets/main-A.js",
+      "assets/preload-P.js",
       "assets/sse-E.js",
       "assets/styles-B.js",
       "assets/vendor-F.js",
@@ -71,8 +77,10 @@ describe("check-display-bundle", () => {
   });
 
   for (const [what, chunk] of [
-    ["the entry", "assets/main-A.js"],
-    ["a modulepreload", "assets/styles-B.js"],
+    ["the display entry", "assets/main-A.js"],
+    ["the operator app's entry (/servicecue)", "assets/app-G.js"],
+    ["a chunk only a modulepreload names", "assets/preload-P.js"],
+    ["a chunk both a modulepreload and an import name", "assets/styles-B.js"],
     ["a dynamically imported chunk", "assets/hls-D.js"],
     ["a chunk imported from a dynamic one", "assets/vendor-F.js"],
     ["the SharedWorker", "assets/sse-E.js"],
@@ -105,15 +113,17 @@ describe("check-display-bundle", () => {
     assert.deepEqual(scan.findings, []);
   });
 
-  it("fails when there is no build", () => {
-    const scan = scanDisplayBundle(build({}));
-    assert.deepEqual(scan.errors.length, 1);
-    assert.match(scan.errors[0]!, /index\.html is not in/);
+  it("fails when there is no build, or one of the pages is missing", () => {
+    assert.equal(scanDisplayBundle(build({})).errors.length, 2);
+    const dir = displayBuild("assets/main-A.js", "");
+    fs.rmSync(path.join(dir, "app.html"));
+    assert.deepEqual(scanDisplayBundle(dir).errors.map((e) => e.split(" is not in")[0]), ["app.html"]);
   });
 
   it("fails when the page loads no script, rather than passing on nothing", () => {
-    const scan = scanDisplayBundle(build({ "index.html": "<html><script>1</script></html>" }));
-    assert.deepEqual(scan.errors, ["index.html loads no script, so there is nothing to check"]);
+    const dir = displayBuild("assets/main-A.js", "");
+    fs.writeFileSync(path.join(dir, "index.html"), "<html><script>1</script></html>");
+    assert.deepEqual(scanDisplayBundle(dir).errors, ["index.html loads no script, so there is nothing to check"]);
   });
 
   it("fails when a chunk imports one that is not there", () => {

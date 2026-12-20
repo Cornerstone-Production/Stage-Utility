@@ -1,12 +1,12 @@
-// check-display-bundle.ts — the stage display's built bundle uses no regex lookbehind.
+// check-display-bundle.ts — what a stage panel loads uses no regex lookbehind.
 //
 //   node scripts/check-display-bundle.ts [build/renderer]
 //
 // Displays include Ross Ultritouch panels, which run DashBoard's fallback browser: an old
 // WebKit with no lookbehind. There, `/(?<=a)b/` is a SyntaxError when the chunk is parsed and
 // `new RegExp("(?<!a)b")` throws when the line runs; at module level either one stops the chunk
-// and every display goes blank. The operator app (app.html) is not held to this: it runs in an
-// operator's own browser.
+// and every display goes blank. app.html is held to it too: it serves /servicecue, which a panel
+// opens as a stage rundown (docs/display-urls.md).
 //
 // Reads the BUILT output, not the source: what matters is what the page loads, after the bundler
 // has decided which modules reach which chunk. From each page in DISPLAY_PAGES it follows the
@@ -26,8 +26,9 @@ import { fileURLToPath } from "node:url";
 
 import { isMain } from "./is-main.ts";
 
-/** The documents a stage display loads: every display, screen and settings preview is index.html. */
-export const DISPLAY_PAGES = ["index.html"] as const;
+/** The documents a panel can load: index.html for every display, screen and preview; app.html for
+ *  /servicecue. control.html is not here: it is the phone fallback for an install with no build. */
+export const DISPLAY_PAGES = ["app.html", "index.html"] as const;
 
 /** `(?<=` or `(?<!`, with the `<` as written or escaped in a string. */
 const LOOKBEHIND = /\(\?(?:<|\\x3c|\\u003c|\\u\{3c\})[=!]/gi;
