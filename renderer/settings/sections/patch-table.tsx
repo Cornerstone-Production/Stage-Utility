@@ -86,7 +86,7 @@ function Row({ rackId, idx, rackLabel, dir, endpoint: e, stageDevices, showOwner
         <Cell label="Feed" placeholder="IEM / wedge…" value={e?.feedType ?? ""} onChange={(v) => edit(rackId, idx, "feedType", v)} />
       )}
       <td className={TD_PLAIN}>
-        <PathCell path={e?.path} stageDevices={stageDevices} editing={editing} onEditingChange={onEditing} onChange={(hops) => edit(rackId, idx, "path", hops)} />
+        <PathCell dir={dir} path={e?.path} stageDevices={stageDevices} editing={editing} onEditingChange={onEditing} onChange={(hops) => edit(rackId, idx, "path", hops)} />
       </td>
       {showOwner && <Cell label="Owner" placeholder="Owner" value={e?.owner ?? ""} onChange={(v) => edit(rackId, idx, "owner", v)} />}
     </tr>

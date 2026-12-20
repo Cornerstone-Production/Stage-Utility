@@ -31,14 +31,14 @@ const SNAKE: PatchDevice = { id: "snake", name: "Snake", kind: "snake", inputs: 
 
 describe("PathCell", () => {
   test("a hop naming a deleted device keeps its id on the chip, not blank", () => {
-    render(<PathCell path={[{ deviceId: "dev-deleted", connector: "3" }]} stageDevices={[RACK1]} onChange={() => {}} />);
+    render(<PathCell dir="in" path={[{ deviceId: "dev-deleted", connector: "3" }]} stageDevices={[RACK1]} onChange={() => {}} />);
     const chip = screen.getByRole("button", { name: /dev-deleted · 3/ });
     assert.ok(chip.title.includes("no longer"), `the chip must say the device is gone, got ${JSON.stringify(chip.title)}`);
     cleanup();
   });
 
   test("opening a deleted device's hop shows that id in the select, labelled as not found", () => {
-    const { container } = render(<PathCell path={[{ deviceId: "dev-deleted", connector: "3" }]} stageDevices={[RACK1]} onChange={() => {}} />);
+    const { container } = render(<PathCell dir="in" path={[{ deviceId: "dev-deleted", connector: "3" }]} stageDevices={[RACK1]} onChange={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: /dev-deleted · 3/ }));
     const select = container.querySelector("select");
     assert.ok(select, "no device select rendered for the hop");
@@ -50,7 +50,7 @@ describe("PathCell", () => {
   });
 
   test("a hop naming a device still in the list shows its name, and offers no stale-value option", () => {
-    const { container } = render(<PathCell path={[{ deviceId: "rack-1", connector: "3" }]} stageDevices={[RACK1]} onChange={() => {}} />);
+    const { container } = render(<PathCell dir="in" path={[{ deviceId: "rack-1", connector: "3" }]} stageDevices={[RACK1]} onChange={() => {}} />);
     assert.ok(screen.getByRole("button", { name: /Rack 1 · 3/ }));
     fireEvent.click(screen.getByRole("button", { name: /Rack 1 · 3/ }));
     const select = container.querySelector("select");
@@ -60,7 +60,7 @@ describe("PathCell", () => {
   });
 
   test("a hop's chip carries the device's color on its dot", () => {
-    const { container } = render(<PathCell path={[{ deviceId: "snake", connector: "1" }]} stageDevices={[SNAKE]} onChange={() => {}} />);
+    const { container } = render(<PathCell dir="in" path={[{ deviceId: "snake", connector: "1" }]} stageDevices={[SNAKE]} onChange={() => {}} />);
     const dot = container.querySelector("button i") as HTMLElement | null;
     assert.equal(dot?.style.getPropertyValue("--dot"), "#0091ff");
     cleanup();
@@ -68,9 +68,28 @@ describe("PathCell", () => {
 
   test("adding a hop hands the new hop to the caller, starting on the first device", () => {
     const calls: PatchHop[][] = [];
-    render(<PathCell path={[]} stageDevices={[SNAKE]} onChange={(h) => calls.push(h)} />);
+    render(<PathCell dir="in" path={[]} stageDevices={[SNAKE]} onChange={(h) => calls.push(h)} />);
     fireEvent.click(screen.getByRole("button", { name: /direct · add hop/ }));
     assert.deepEqual(calls, [[{ deviceId: "snake", connector: "" }]]);
+    cleanup();
+  });
+});
+
+describe("PathCell connector suggestions", () => {
+  const BOX: PatchDevice = { id: "box", name: "Box", kind: "snake", inputs: 2, outputs: 2, inLabels: ["IN-1", "IN-2"], outLabels: ["OUT-1", "OUT-2"] };
+  const suggestions = (container: HTMLElement) => [...container.querySelectorAll("datalist option")].map((o) => o.getAttribute("value"));
+
+  test("an output's To path suggests the device's output labels, not its inputs", () => {
+    const { container } = render(<PathCell dir="out" path={[{ deviceId: "box", connector: "" }]} stageDevices={[BOX]} onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /Box/ }));
+    assert.deepEqual(suggestions(container), ["OUT-1", "OUT-2"]);
+    cleanup();
+  });
+
+  test("an input's From path suggests the device's input labels", () => {
+    const { container } = render(<PathCell dir="in" path={[{ deviceId: "box", connector: "" }]} stageDevices={[BOX]} onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /Box/ }));
+    assert.deepEqual(suggestions(container), ["IN-1", "IN-2"]);
     cleanup();
   });
 });
