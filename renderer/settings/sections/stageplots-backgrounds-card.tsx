@@ -20,6 +20,7 @@ import { confirm } from "../../components/ui/confirm-dialog";
 import { Dialog } from "../../components/ui/dialog";
 import { Switch } from "../../components/ui/switch";
 import { loadPdf, type OpenPdf } from "../../lib/pdf-raster";
+import { useLatestRef } from "../../lib/use-latest-ref";
 import { formatBytes, plotsUsing } from "../../main/stageplots/doc-helpers";
 import { Mono } from "../../main/stageplots/mono";
 import { stageplotsApi } from "../../main/stageplots/stageplots-api";
@@ -49,6 +50,12 @@ interface Picking {
   pdf: OpenPdf;
   page: number;
   thumbs: (string | null)[];
+}
+
+/** Free what a pick holds: its thumbnail URLs and the open PDF. */
+function release(p: Picking | null): void {
+  for (const url of p?.thumbs ?? []) if (url) URL.revokeObjectURL(url);
+  p?.pdf.destroy();
 }
 
 function PagePicker({
@@ -233,10 +240,19 @@ export function BackgroundsCard({
   const selected = doc.backgrounds.find((b) => b.id === selectedId) ?? doc.backgrounds[0] ?? null;
 
   const closePicker = (p: Picking | null) => {
-    for (const url of p?.thumbs ?? []) if (url) URL.revokeObjectURL(url);
-    p?.pdf.destroy();
+    release(p);
     setPicking(null);
   };
+
+  // Leaving the page with the picker open must still release the PDF and its thumbnails.
+  // An upload in flight owns its own pick (uploadingPick), which it releases when it ends.
+  const pickingNow = useLatestRef(picking);
+  useEffect(
+    () => () => {
+      release(pickingNow.current);
+    },
+    [pickingNow],
+  );
 
   const uploadPage = async (file: File, pdf: OpenPdf, page: number) => {
     const name = file.name.slice(0, STAGEPLOT_LIMITS.nameChars);
@@ -290,8 +306,11 @@ export function BackgroundsCard({
     }
     setBusy(null);
     if (pdf.pages === 1) {
-      await uploadPage(file, pdf, 1);
-      pdf.destroy();
+      try {
+        await uploadPage(file, pdf, 1);
+      } finally {
+        pdf.destroy();
+      }
     } else {
       setPicking({ file, pdf, page: 1, thumbs: Array.from({ length: pdf.pages }, () => null) });
     }
