@@ -300,7 +300,6 @@ function KeyValueField({
   const lastWritten = useRef<string | null>(null);
   const reportHeld = useContext(HeldRowsContext);
   const field = useId();
-  useEffect(() => () => reportHeld?.(field, false), [reportHeld, field]);
 
   useEffect(() => {
     const incoming = String(value ?? "");
@@ -312,9 +311,7 @@ function KeyValueField({
     setRows(next);
     // Two rows with one key are one entry in an object: nothing is written until
     // they differ, so what is saved is never fewer rows than the screen shows.
-    const held = repeatedKeys(next).size > 0;
-    reportHeld?.(field, held);
-    if (held) return;
+    if (repeatedKeys(next).size > 0) return;
     // Blank keys are dropped on the way out only — they stay visible while typing.
     const json = JSON.stringify(Object.fromEntries(next.filter(([k]) => k.trim() !== "")));
     lastWritten.current = json;
@@ -327,8 +324,15 @@ function KeyValueField({
   // while it stands, and the operator needs to know why.
   const blankKeyRow = attempted && rows.length > 0 && rows.some(([k]) => k.trim() === "");
   const repeated = repeatedKeys(rows);
+  // From the rows, not from write(): a stored table can already collide once
+  // trimmed ("01 Vox" and "01 Vox ").
+  const held = repeated.size > 0;
+  useEffect(() => {
+    reportHeld?.(field, held);
+    return () => reportHeld?.(field, false);
+  }, [reportHeld, field, held]);
   const keyLabel = (spec.keyLabel ?? "key").toLowerCase();
-  const rowIssue = repeated.size > 0
+  const rowIssue = held
     ? `Each row needs a different ${keyLabel}`
     : blankKeyRow ? `Every row needs a ${keyLabel} name` : attempted ? (issue ?? null) : null;
 
@@ -1786,7 +1790,8 @@ export function RuleEditorDialog({
   const selected = editingOff ? offDraft! : onDraft;
   // Test runs the rule the server holds, so while the selected half differs from
   // it, Test would fire the old version at real equipment. It waits for a save.
-  const unsavedTest = !sameJson(selected, editingOff ? seed.off : seed.on);
+  // A held table (see KeyValueField) is an unsaved edit the draft cannot carry.
+  const unsavedTest = held > 0 || !sameJson(selected, editingOff ? seed.off : seed.on);
   const setSelected = (next: Rule) => (editingOff ? setOffDraft(next) : setOnDraft(next));
 
   // ── The pair's own settings, read as the server reads them ──────────────────

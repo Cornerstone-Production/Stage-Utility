@@ -1089,6 +1089,22 @@ describe("a table with two rows holding the same key", () => {
   });
 });
 
+describe("a stored table whose keys collide once trimmed", () => {
+  beforeEach(() => {
+    // Two keys an object holds apart and the server, which trims, reads as one.
+    RULES = [planRule({ action: { id: "signal.per-slot", params: { rows: JSON.stringify({ "01 Vox": "a", "01 Vox ": "b" }) } } })];
+  });
+
+  test("is flagged at open, holds Save, and holds Test", async () => {
+    await mount();
+    await openRow("Lights at item 3");
+    assert.match(document.body.textContent ?? "", /Each row needs a different slot/, "the stored collision was not flagged");
+    assert.equal(button("Test")?.disabled, true, "Test was open over a table that cannot be saved as shown");
+    await press(button("Save"), "Save");
+    assert.deepEqual(writes(), [], "Save wrote a table the server reads as one row fewer than shown");
+  });
+});
+
 // The server refuses a time window that is not HH:MM with a 400 for the whole
 // write, unrelated edits included. The editor says so on the field and does not
 // send a save the server would refuse whole.
