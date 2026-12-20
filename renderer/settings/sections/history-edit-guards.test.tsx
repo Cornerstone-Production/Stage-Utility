@@ -244,6 +244,32 @@ describe("History: an edit belongs to the service it was opened for", () => {
     );
   });
 
+  test("a merge confirmed after the page moved off its service is refused, not sent", async () => {
+    const server: Server = { sent: [] };
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Merge…", "no Merge button"));
+    await settle();
+    fireEvent.change(view.container.querySelector("select")!, { target: { value: B } });
+    await settle();
+    fireEvent.click(await buttonLater(view.container, "Merge + delete this", "no Merge + delete this"));
+    await settle();
+    const go = await buttonLater(document.querySelector('[role="alertdialog"]')!, "Merge + delete this", "the merge was never confirmed");
+
+    // While the confirm is up, the source is removed elsewhere and the page
+    // leaves it.
+    act(() => FakeEventSource.last!.push("service-timeline:removed", { serviceKey: A }));
+    await settle();
+
+    const before = toasts().length;
+    fireEvent.click(go);
+    await settle();
+    assert.deepEqual(posted(server, "/api/history/merge"), [], "the merge was sent for a service the page had already left");
+    await eventually(() =>
+      assert.match(toasts().slice(before).join(" | "), /not sent/i, "the refused merge said nothing"),
+    );
+  });
+
   test("a trim confirmed after the page moved off its service is refused, not sent", async () => {
     const server: Server = {
       sent: [],
@@ -377,8 +403,8 @@ describe("History: an edit belongs to the service it was opened for", () => {
     await settle();
   });
 
-  for (const close of ["Save", "Cancel"] as const) {
-    test(`the form's ${close} asks before it drops a row's unsaved times`, async () => {
+  for (const close of ["Save", "Cancel", "Merge…", "Edit times"] as const) {
+    test(`${close} asks before it drops a row's unsaved times`, async () => {
       const server: Server = { sent: [] };
       const view = await mount(server);
       await open(view, "First Service");
@@ -388,7 +414,8 @@ describe("History: an edit belongs to the service it was opened for", () => {
       fireEvent.change(view.container.querySelector<HTMLInputElement>(started)!, { target: { value: "09:20:00" } });
       await settle();
 
-      // The form's own button, not a row's (those carry an aria-label).
+      // The form's or the header's own button, not a row's (those carry an
+      // aria-label).
       fireEvent.click([...view.container.querySelectorAll("button")].find((b) => text(b) === close && !b.getAttribute("aria-label"))!);
       await settle();
       const dialog = document.querySelector('[role="alertdialog"]');
