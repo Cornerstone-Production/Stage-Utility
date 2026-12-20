@@ -215,7 +215,7 @@ interface SplSeriesResponse {
 type SeriesState =
   | { kind: "asking" }
   /** The route answered; `data.buckets` may still be empty. */
-  | { kind: "series"; data: SplSeriesResponse }
+  | { kind: "series"; data: SplSeriesResponse; stale?: true }
   /** 404 — this service has no raw rows at all. The per-item step draws. */
   | { kind: "none" }
   /** Anything else. NOT the per-item step: that would present a partial answer
@@ -370,6 +370,8 @@ export function SplDetail({
 
     let cancelled = false;
     let lastLoadAt = 0;
+    // A failed re-read keeps the chart already drawn, marked stale; with none drawn it is unavailable.
+    const failed = (s: SeriesState): SeriesState => (s.kind === "series" ? { ...s, stale: true } : { kind: "unavailable" });
     const load = () => {
       lastLoadAt = Date.now();
       invoke<SplSeriesResponse>("spl:series", {
@@ -384,7 +386,7 @@ export function SplDetail({
           // promises — a proxy's error page, an older server, a 200 from the
           // wrong route — and a section that throws on `undefined.length` takes
           // the whole History tab down with it.
-          setState(Array.isArray(r?.buckets) ? { kind: "series", data: r } : { kind: "unavailable" });
+          setState((s) => (Array.isArray(r?.buckets) ? { kind: "series", data: r } : failed(s)));
         })
         .catch((err) => {
           if (cancelled) return;
@@ -395,7 +397,7 @@ export function SplDetail({
           // though it were the whole answer. The server logs the reason on a
           // [spl-series] line; the operator gets told the samples are missing,
           // not a quietly different chart.
-          setState(isNotFound(err) ? { kind: "none" } : { kind: "unavailable" });
+          setState((s) => (isNotFound(err) ? { kind: "none" } : failed(s)));
         });
     };
     load();
@@ -528,6 +530,13 @@ export function SplDetail({
   }
   return (
     <div className="flex flex-col gap-4">
+      {state.kind === "series" && state.stale && (
+        // The latest read failed, so this is the last one that worked. Said, not hidden:
+        // a chart that stopped advancing reads as a quiet room.
+        <p data-series-stale role="status" className="-mb-2 text-caption2 text-fg-subtle">
+          The latest read of the sound samples failed, so this chart may be behind. The server log says why, on a [spl-series] line.
+        </p>
+      )}
       {plotted?.wanted && (
         // The record lacks what was asked for. Said, not hidden: a chart quietly
         // plotting another metric is a wrong number under the right heading.

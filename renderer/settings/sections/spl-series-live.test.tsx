@@ -90,6 +90,8 @@ interface Routed {
   /** Resolve the next series request by hand. */
   hold: boolean;
   release: () => void;
+  /** Resolve only the newest held request, so an older one can land after it. */
+  releaseNewest: () => void;
 }
 
 /**
@@ -108,6 +110,7 @@ function routed(series: (key: string) => { status: number; body?: unknown }): Ro
       pending = [];
       for (const f of queued) f();
     },
+    releaseNewest: () => pending.pop()?.(),
     fetch: (async (input: string) => {
       const url = String(input);
       if (!url.includes("/series")) return { ok: true, status: 200, json: async () => ({ metrics: [] }) };
@@ -393,6 +396,40 @@ describe("the live refetch", () => {
       });
       await settle();
       assert.equal(r.asksFor(KEY), 1, `unmounted: asks=${JSON.stringify(r.asks)}`);
+    } finally {
+      globalThis.fetch = realFetch;
+      cleanup();
+    }
+  });
+});
+
+describe("a live re-read that goes wrong", () => {
+  const live = (items: ReturnType<typeof item>[]) => record(KEY, { live: true, items });
+  const detailProps = (items: ReturnType<typeof item>[]) => ({ detail: live(items) });
+  const Page = SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>;
+
+  test("a failed re-read keeps the chart that was drawn and says it may be behind", async () => {
+    // One dropped request used to replace a working chart with "Sound samples unavailable"
+    // for as long as it took the next read to work.
+    let n = 0;
+    const r = routed(() => (++n === 1 ? { status: 200, body: seriesBody(true) } : { status: 500 }));
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = r.fetch;
+    try {
+      render(React.createElement(Page, detailProps([item("a", "MESSAGE", 0)])));
+      await settle();
+      await eventually(() => assert.notEqual(peakPath(), "", "the first read drew no line"));
+      const drawn = peakPath();
+      assert.equal(document.querySelectorAll("[data-series-stale]").length, 0, "stale before any failure");
+
+      await act(async () => {
+        FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "What a God", 1)]));
+      });
+      await settle();
+      await eventually(() => assert.equal(r.asksFor(KEY), 2, "the item change did not re-read"));
+      await eventually(() => assert.equal(document.querySelectorAll("[data-series-stale]").length, 1, "a failed re-read was not said"));
+      assert.equal(peakPath(), drawn, "the chart that was drawn is gone");
+      assert.equal(screen.queryAllByText(/Sound samples unavailable/).length, 0);
     } finally {
       globalThis.fetch = realFetch;
       cleanup();
