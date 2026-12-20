@@ -60,15 +60,14 @@ function parseHops(raw: string, devices: PatchDevice[]): { hops: PatchHop[]; lef
  */
 export function PatchImport({
   devices,
-  endpoints,
   dir,
   onChange,
   onClose,
 }: {
   devices: PatchDevice[];
-  endpoints: PatchEndpoint[];
   dir: "in" | "out";
-  onChange: (next: PatchEndpoint[]) => void;
+  /** An updater, run on the endpoints as they are when it applies. */
+  onChange: (change: (prev: PatchEndpoint[]) => PatchEndpoint[]) => void;
   onClose: () => void;
 }) {
   const racks = devices.filter((d) => d.kind === "rack");
@@ -123,27 +122,13 @@ export function PatchImport({
   function apply() {
     if (!parsed || !rackId || map.index < 0) return;
     const key = (i: number) => `${rackId}:${dir}:${i}`;
-    const next = new Map<string, PatchEndpoint>(endpoints.map((e) => [`${e.rackId}:${e.dir}:${e.index}`, e]));
-    let added = 0;
+    const rows: { idx: number; cell: (k: FieldKey) => string }[] = [];
     for (const r of parsed.rows) {
       const idx = parseInt((r[map.index] ?? "").replace(/[^\d]/g, ""), 10);
       if (!Number.isFinite(idx) || idx <= 0) continue;
-      const cur = next.get(key(idx)) ?? { rackId, dir, index: idx };
-      const cell = (k: FieldKey) => (map[k] >= 0 ? (r[map[k]] ?? "").trim() : "");
-      const fromRaw = cell("from");
-      const { hops, leftover } = fromRaw ? parseHops(fromRaw, devices) : { hops: [], leftover: "" };
-      next.set(key(idx), {
-        ...cur,
-        label: cell("label") || cur.label,
-        mic: dir === "in" ? cell("mic") || cur.mic : cur.mic,
-        phantom: dir === "in" && map.phantom >= 0 ? truthy(cell("phantom")) : cur.phantom,
-        consoleChannel: cell("console") || cur.consoleChannel,
-        // Parse the routing column into path hops; unmatched text stays as a note.
-        path: hops.length ? hops : cur.path,
-        notes: fromRaw ? (hops.length ? leftover || cur.notes : fromRaw) : cur.notes,
-      });
-      added++;
+      rows.push({ idx, cell: (k: FieldKey) => (map[k] >= 0 ? (r[map[k]] ?? "").trim() : "") });
     }
+    const added = rows.length;
 
     // Say what happened. `added` was counted and thrown away, so an import that
     // matched nothing was indistinguishable from one that worked: the panel just
@@ -158,7 +143,25 @@ export function PatchImport({
       return; // stay open, on the mapping the operator needs to correct
     }
 
-    onChange(Array.from(next.values()));
+    onChange((endpoints) => {
+      const next = new Map<string, PatchEndpoint>(endpoints.map((e) => [`${e.rackId}:${e.dir}:${e.index}`, e]));
+      for (const { idx, cell } of rows) {
+        const cur = next.get(key(idx)) ?? { rackId, dir, index: idx };
+        const fromRaw = cell("from");
+        const { hops, leftover } = fromRaw ? parseHops(fromRaw, devices) : { hops: [], leftover: "" };
+        next.set(key(idx), {
+          ...cur,
+          label: cell("label") || cur.label,
+          mic: dir === "in" ? cell("mic") || cur.mic : cur.mic,
+          phantom: dir === "in" && map.phantom >= 0 ? truthy(cell("phantom")) : cur.phantom,
+          consoleChannel: cell("console") || cur.consoleChannel,
+          // Parse the routing column into path hops; unmatched text stays as a note.
+          path: hops.length ? hops : cur.path,
+          notes: fromRaw ? (hops.length ? leftover || cur.notes : fromRaw) : cur.notes,
+        });
+      }
+      return Array.from(next.values());
+    });
     toast.success(`Imported ${plural(added, "channel")}`);
     onClose();
   }
