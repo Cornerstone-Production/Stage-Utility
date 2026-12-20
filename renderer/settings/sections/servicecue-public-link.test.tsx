@@ -117,6 +117,8 @@ interface Server {
   /** How many reads of the settings have been made, and how long each takes to answer. */
   reads: number;
   slowRead: number;
+  /** How long a settings write takes to land: the server changes what it holds only when it does. */
+  slowSave: number;
   /** When set, a settings write is refused with this message, as the route refuses a bad token or address. */
   refuseSave: string | null;
   /** When set, a Cloudflare credentials write is refused with this message. */
@@ -143,6 +145,7 @@ beforeEach(() => {
     failRead: false,
     reads: 0,
     slowRead: 0,
+    slowSave: 0,
     refuseSave: null,
     refuseCredentials: null,
     generateRefusal: null,
@@ -169,6 +172,12 @@ beforeEach(() => {
       if (url === "/api/servicecue/publish") {
         server.posts.push(["save", body]);
         if (server.refuseSave) return reply(400, { error: server.refuseSave });
+        if (server.slowSave > 0) {
+          return new Promise((resolve) => setTimeout(() => {
+            server.dto = server.save(body);
+            resolve(ok(server.dto));
+          }, server.slowSave));
+        }
         server.dto = server.save(body);
         return ok(server.dto);
       }
@@ -813,6 +822,26 @@ describe("Publishing", () => {
       seen.push(stateOf() ?? "");
     }
     assert.equal(seen.includes("publishing"), false, `the card went back to Publishing: ${seen.join(",")}`);
+  });
+
+  test("drops a read that began during a write and lands after it, instead of putting the old copy back", async () => {
+    // The poll starts inside the write's own window (after the write cancelled what was running), carries the
+    // copy from before the save, and lands after the answer was adopted.
+    await mount({ pollMs: 20 });
+    server.slowRead = 150;
+    server.slowSave = 60;
+    await fire.click(sw());
+    const seen: string[] = [];
+    const deadline = Date.now() + 500;
+    while (Date.now() < deadline) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      seen.push(stateOf() ?? "");
+    }
+    const saved = seen.findIndex((x) => x !== "publishing");
+    assert.ok(saved >= 0, `the save never showed: ${seen.join(",")}`);
+    assert.equal(seen.slice(saved).includes("publishing"), false, `the saved switch looked undone: ${seen.join(",")}`);
   });
 
   test("follows the server while the page is open", async () => {

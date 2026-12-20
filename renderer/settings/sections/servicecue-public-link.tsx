@@ -395,8 +395,13 @@ export function PublicLinkCard({
   if (deployNeedsYou && !deployShown) setDeployShown(true);
   const connShown = connOpen ?? ((view === "problem" && !!status?.lastError && FIXED_BELOW.has(status.lastError.kind)) || deployShown);
 
-  /** An answer from a write: newer than any read, so it replaces what was read, and the drafts it settled are dropped. */
-  function adopt(next: PublishSettingsDTO) {
+  /**
+   * An answer from a write: newer than any read, so it replaces what was read, and the drafts it settled are dropped.
+   * A poll that began during the write carries the copy from before it, so it is cancelled first, and awaited:
+   * a cancel that comes after the set puts the old copy back.
+   */
+  async function adopt(next: PublishSettingsDTO) {
+    await queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY });
     queryClient.setQueryData(PUBLISH_QUERY_KEY, next);
     setAddrDraft(null);
     setTokDraft(null);
@@ -454,7 +459,7 @@ export function PublicLinkCard({
         setNotice(<ProblemText problem={problemOfTest(test)} />);
         return;
       }
-      adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { ...credentials, enabled: true }));
+      await adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { ...credentials, enabled: true }));
     });
   }
 
@@ -484,7 +489,7 @@ export function PublicLinkCard({
     }
     if (changed && !(await movingIsOk(addr))) return;
     await write(async () =>
-      adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { ...(changed ? { url: addr.trim() } : {}), ...(typedToken !== null && !cleared ? { token: typedToken } : {}) })),
+      await adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { ...(changed ? { url: addr.trim() } : {}), ...(typedToken !== null && !cleared ? { token: typedToken } : {}) })),
     );
   }
 
@@ -496,8 +501,8 @@ export function PublicLinkCard({
     // A new address leaves the old one's token and Cloudflare connection behind: asked as any change of address is.
     if (!sameAddress && !(await movingIsOk(addr.trim()))) return;
     void generation.run(async () => {
-      adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { url: addr.trim() }));
-      if (credentials) adopt(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", credentials));
+      await adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { url: addr.trim() }));
+      if (credentials) await adopt(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", credentials));
     });
   }
 
@@ -746,8 +751,14 @@ export function PublicLinkCard({
               guideHref={`${docsPageUrl("ops/servicecue-on-the-web", branch)}#keeping-it-up-to-date`}
               cache={{
                 quiet: () => queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY }),
-                setSettings: (next) => queryClient.setQueryData(PUBLISH_QUERY_KEY, next),
-                setDeploy: (deploy) => queryClient.setQueryData<PublishSettingsDTO>(PUBLISH_QUERY_KEY, (old) => (old ? { ...old, deploy } : old)),
+                setSettings: async (next) => {
+                  await queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY });
+                  queryClient.setQueryData(PUBLISH_QUERY_KEY, next);
+                },
+                setDeploy: async (deploy) => {
+                  await queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY });
+                  queryClient.setQueryData<PublishSettingsDTO>(PUBLISH_QUERY_KEY, (old) => (old ? { ...old, deploy } : old));
+                },
               }}
             />
           )}
