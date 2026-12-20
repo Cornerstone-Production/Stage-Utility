@@ -86,6 +86,14 @@ describe("PathCell connector suggestions", () => {
     cleanup();
   });
 
+  test("a device labelled on one side only still suggests those labels on either path", () => {
+    const ONE: PatchDevice = { ...BOX, id: "one", name: "One", outLabels: undefined };
+    const { container } = render(<PathCell dir="out" path={[{ deviceId: "one", connector: "" }]} stageDevices={[ONE]} onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /One/ }));
+    assert.deepEqual(suggestions(container), ["IN-1", "IN-2"]);
+    cleanup();
+  });
+
   test("an input's From path suggests the device's input labels", () => {
     const { container } = render(<PathCell dir="in" path={[{ deviceId: "box", connector: "" }]} stageDevices={[BOX]} onChange={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: /Box/ }));

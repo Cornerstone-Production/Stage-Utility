@@ -157,9 +157,10 @@ function HopEditor({
     // Once, on open. Later renders (every keystroke) must not pull focus back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // Suggest the device's connector labels (from "Generate labels") on the side this path uses.
+  // Suggest the device's connector labels (from "Generate labels") on the side this path uses, or the other side's
+  // when only that one is labelled.
   const device = devices.find((d) => d.id === hop.deviceId);
-  const labels = (dir === "in" ? device?.inLabels : device?.outLabels) ?? [];
+  const labels = (dir === "in" ? (device?.inLabels ?? device?.outLabels) : (device?.outLabels ?? device?.inLabels)) ?? [];
   const listId = labels.length ? `hoplabels-${dir}-${hop.deviceId}` : undefined;
   return (
     <span
