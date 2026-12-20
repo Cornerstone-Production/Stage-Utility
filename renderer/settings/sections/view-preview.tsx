@@ -5,6 +5,7 @@ import { FRAME_SCALE_EVENT } from "@renderer/lib/visual-scale";
 import { previewSrc } from "@renderer/main/preview-url";
 import { PREVIEW_MSG, readPreviewMessage, sendPreviewMessage } from "@renderer/main/preview-messages";
 import { useLivenessProbe, type LivenessProbe } from "./use-liveness-probe";
+import { observeResize } from "../../lib/use-element-size";
 
 const DESIGN_W = 1280;
 
@@ -78,12 +79,10 @@ export function ViewPreview({
   useEffect(() => {
     const box = boxRef.current;
     if (!box) return;
-    const ro = new ResizeObserver(() => {
+    return observeResize(box, () => {
       const w = box.clientWidth;
       if (w > 0) setScale(w / DESIGN_W);
     });
-    ro.observe(box);
-    return () => ro.disconnect();
   }, []);
 
   // The page in the frame measures what it draws from its own side, and a

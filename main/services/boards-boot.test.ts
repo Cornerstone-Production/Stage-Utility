@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Slot } from "../types/pco.js";
 
 const TMP = tempDataDir("stage-boards-boot-", { home: true });
 

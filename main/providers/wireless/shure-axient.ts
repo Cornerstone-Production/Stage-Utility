@@ -1,12 +1,4 @@
-// shure-axient.ts — DeviceProvider for Shure Axient Digital (AD) wireless receivers.
-// Protocol: ASCII-over-TCP on port 2202 (Shure control protocol, AD family).
-// Init: GET 0 ALL, then SET 0 METER_RATE 1000 (1 s metering intervals).
-// Verified against a physical AD4Q-A (4-ch receiver, FW 1.4.9): the linked
-// transmitter's telemetry arrives as channel-level REP fields prefixed `TX_`
-// (e.g. TX_BATT_CHARGE_PERCENT, TX_BATT_BARS, TX_AVAILABLE), the frequency is a
-// kHz integer that may be 7 digits (e.g. "0543125" = 543.125 MHz), and RF/audio
-// come from the per-channel SAMPLE. The `SLOT_`-prefixed fields are the docked
-// charging-bay batteries and are intentionally ignored.
+// Linked transmitters report TX_ fields. Ignore SLOT_ fields for docked charger batteries.
 
 import {
   ShureBaseProvider,
@@ -41,10 +33,7 @@ export class ShureAxient extends ShureBaseProvider {
       return;
     }
 
-    // SLOT-level report: `REP {ch} SLOT {n} {field} {value}`. The base parser
-    // reaches here with token = "SLOT" and rest = [n, field, value...]. A
-    // transmitter (handheld/bodypack) reports its telemetry this way, so unwrap
-    // the real field/value and apply it to channel {ch} via the same switch.
+    // Unwrap SLOT reports because AD4Q places transmitter fields inside the slot envelope.
     if (token === "SLOT") {
       const slotNum = rest[0];
       const slotField = (rest[1] ?? "").toUpperCase();
@@ -64,11 +53,7 @@ export class ShureAxient extends ShureBaseProvider {
 
     switch (token) {
       case "CHAN_NAME": {
-        // AD CHAN_NAME max 31 chars — strip braces, same protocol.
         const name = stripBraces(value).slice(0, 31) || null;
-        // CHAN_NAME is in every `GET 0 ALL` dump, so an unconditional line here
-        // is one per channel per poll, for ever. Same gate as mute and
-        // interference: log the change, not the reading.
         if (name === state.name) break;
         state.name = name;
         console.log(`[shure:${this.id}] ch${channel} name: ${state.name ?? "(none)"}`);
@@ -82,7 +67,6 @@ export class ShureAxient extends ShureBaseProvider {
           state.battery = null;
           state.online = false;
         } else {
-          // Only use bars as battery fallback if no BATT_CHARGE has arrived yet.
           if (state.battery === null) state.battery = bars * 20;
           state.online = true;
         }
@@ -96,17 +80,11 @@ export class ShureAxient extends ShureBaseProvider {
           state.online = false;
           console.log(`[shure:${this.id}] ch${channel} TX absent (${token}=${value})`);
         } else {
-          // A real transmitter model means a TX is linked on this channel.
           state.online = true;
         }
         break;
       }
 
-      // ── AD4Q transmitter telemetry ────────────────────────────────────────
-      // The AD4Q reports the LINKED transmitter's status with a `TX_` prefix
-      // (and the docked/charging-bay battery with a `SLOT_` prefix, which we
-      // ignore). These arrive whenever a handheld/bodypack links or its state
-      // changes, so they're also our presence signal.
       case "TX_AVAILABLE": {
         // STANDARD/ENHANCED/HIGH/etc = a TX is linked; UNKNOWN/NONE = none.
         const v = value.toUpperCase();
@@ -124,13 +102,11 @@ export class ShureAxient extends ShureBaseProvider {
       }
 
       case "TX_BATT_BARS": {
-        // 0–5 bars in a byte field; the top of the byte is "no transmitter linked".
         const bars = shureNumber(value, { width: 8, min: 0, max: 5 });
         if (bars === null) {
           state.battery = null;
           state.online = false;
         } else {
-          // Only a fallback if a precise percent hasn't arrived.
           if (state.battery === null) state.battery = bars * 20;
           state.online = true;
         }
@@ -138,13 +114,9 @@ export class ShureAxient extends ShureBaseProvider {
         break;
       }
 
-      // Mute, interference and channel quality are on the base: an AD4 and a
-      // ULX-D spell all three differently, and each driver had its own spelling
-      // that its own gear does not send. See handleCommonReport.
 
       default:
-        // The tokens every family answers the same way live on the base. Only
-        // what neither the switch above nor that handler claims is unrecognised.
+        // Tokens every family answers the same way live on the base.
         if (!this.handleCommonReport(channel, token, value, state)) {
           console.debug(`[shure:${this.id}] ch${channel} unrecognized field: ${token}`);
         }
@@ -154,16 +126,10 @@ export class ShureAxient extends ShureBaseProvider {
     this.emitChannel(channel);
   }
 
-  // ── SAMPLE messages ───────────────────────────────────────────────────────
-  // AD SAMPLE format, per Shure's AD4 command-string reference:
-  // < SAMPLE {ch} ALL qual audBitmap audPeak audRms rfAntStats rfBitmapA rfRssiA rfBitmapB rfRssiB >
-  // Indices:      0      1    2   3      4        5       6        7          8        9        10      11
-  //
-  // quality  = tokens[3]  (CHAN_QUALITY, 0-5; metered, so it only arrives here)
-  // rfLevelA = tokens[9]  - 120
-  // rfLevelB = tokens[11] - 120
-  // rfBars   = max(tokens[8], tokens[10]) clamped 0..5 (these are bar values direct from device)
-  // audioLvl = (tokens[6] - 120) normalised dB to 0..1
+  // SAMPLE[3] is CHAN_QUALITY, delivered only as metering.
+  // SAMPLE[8] and [10] are RF bar values.
+  // SAMPLE[9] and [11] are RSSI with a 120 dB offset.
+  // SAMPLE[6] is audio with a 120 dB offset.
 
   protected handleSample(channel: number, tokens: string[]): void {
     const state = this.channelStates.get(channel);
@@ -173,11 +139,6 @@ export class ShureAxient extends ShureBaseProvider {
     // onward shifts right by two tokens vs. the channel-level `SAMPLE {ch} ALL ...`.
     const off = (tokens[2] ?? "").toUpperCase() === "SLOT" ? 2 : 0;
 
-    // Channel quality: named in this file's own comment for the whole of its life
-    // and read by nothing. It is NOT signal strength — it accounts for
-    // interference, so a pack can sit at five bars with a quality of two, and it
-    // is the figure Wireless Workbench leads with. CHAN_QUALITY is a metered
-    // property: the device sends no REP when it changes, only this.
     state.quality = shureNumber(tokens[3 + off], { width: 8, min: 0, max: 5 });
 
     const bmA = safeInt(tokens[8 + off]);

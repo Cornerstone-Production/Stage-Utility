@@ -1,19 +1,4 @@
-// obs-record-clock.ts — how far into a recording OBS is, computed from an anchor.
-//
-// The server does NOT push a frame per second. OBS's record timecode used to be
-// polled at 1 Hz purely to refresh a "HH:MM:SS" string, and the service emitted
-// whenever that string changed — one SSE frame to every connected browser, every
-// second, for the whole length of a recording. Instead the DTO carries an ANCHOR
-// (`recordAnchorMs` at `recordSampledAt`) and this file interpolates from it —
-// exactly the trade pvp-progress.ts makes for a clip's progress bar, and
-// pco-timer.ts for the countdown, and for the same reason.
-//
-// SHARED BY BOTH SIDES, which is the point of its own module rather than a pair
-// of copies: the service folds a RecordStateChanged by re-anchoring to this
-// instant, and every display reads the same formula forward. A second copy of
-// "where is the recording now" is a second place for the two to disagree.
-//
-// PURE, and takes `now` rather than reading a clock, so every case is testable.
+// Interpolate from a server anchor to avoid a 1 Hz push.
 
 import type { ObsStatusDTO } from "../types/live.js";
 import { formatHms } from "./duration-format.js";
@@ -24,23 +9,7 @@ export type RecordAnchor = Pick<
   "recording" | "recordPaused" | "recordAnchorMs" | "recordSampledAt"
 >;
 
-/**
- * Milliseconds recorded as of `at`, or null when there is nothing to time.
- *
- * Null rather than 0 for a recording with no anchor yet: 0 would draw 00:00:00
- * over a recording that has been rolling for an hour, which is the same lie the
- * Resi clock was fixed for. A widget showing no number is the honest answer for
- * the fraction of a second between the RecordStateChanged event and the
- * GetRecordStatus that answers it.
- *
- * A paused recording holds at the anchor. OBS stops advancing `outputDuration`
- * while paused, so counting wall-clock through a pause would report time that
- * was never recorded — `recordPaused` is this clock's `playbackRate`.
- *
- * No upper clamp, unlike a clip's progress: a recording has no duration to run
- * past. The lower clamp catches a `recordSampledAt` in the future, which is a
- * clock disagreement rather than a negative recording.
- */
+/** Return null without an anchor and hold at the anchor while paused. */
 export function recordElapsedMs(s: RecordAnchor, at: number): number | null {
   if (!s.recording || s.recordAnchorMs == null) return null;
   if (s.recordPaused) return Math.max(0, s.recordAnchorMs);
@@ -55,14 +24,7 @@ export function formatRecordTimecode(ms: number): string {
   return formatHms(ms / 1000, { round: "floor", hours: "always", padHours: true });
 }
 
-/**
- * The record timecode a display shows right now, or null when there is none.
- *
- * `serverNow` is the SERVER's clock, which is what every caller of this holds —
- * `recordSampledAt` is stamped by the server, so a kiosk reading its own clock
- * would draw a minute of recording that never happened. See
- * renderer/lib/server-clock.ts.
- */
+/** Use serverNow for interpolation so the kiosk clock cannot skew the display. */
 export function obsRecordTimecode(s: RecordAnchor | null, serverNow: number): string | null {
   if (!s) return null;
   const ms = recordElapsedMs(s, serverNow);

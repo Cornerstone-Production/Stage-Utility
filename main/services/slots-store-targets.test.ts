@@ -14,6 +14,7 @@ import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Slot } from "../types/pco.js";
 
 const TMP = tempDataDir("stage-slots-targets-", { home: true });
 

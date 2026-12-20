@@ -27,6 +27,7 @@ const { boardsChangedState } = await import("../boards-changed.js");
 const { BOARDS_CHANGED_CHANNEL } = await import("../../types/boards-changed.js");
 import type { BoardsChanged } from "../../types/boards-changed.js";
 import type { SlotBoardMeta, StageState, View } from "../../types/stage.js";
+import type { Slot } from "../../types/pco.js";
 
 const TYPE = "1401";
 const PLAN = "2401";

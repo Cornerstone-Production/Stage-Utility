@@ -4,8 +4,10 @@
 // is the fallback, and a timestamp+random id the last resort. (See the
 // prod-insecure-context gotcha.)
 //
-// The one place in the renderer that may touch crypto.randomUUID: uid.test.ts
-// walks every renderer source and fails on any other.
+// The one place that may touch crypto.randomUUID in code the browser runs:
+// renderer/lib/uid.test.ts walks every renderer source and fails on any other.
+// Under main/services because the server's tests build ids the same way and main
+// may not import the renderer; the renderer imports it as @main/services/uid.
 export function uid(prefix = "id"): string {
   const c = typeof crypto === "undefined" ? undefined : crypto;
   if (typeof c?.randomUUID === "function") return `${prefix}-${c.randomUUID()}`;

@@ -11,7 +11,7 @@ import { Callout } from "../../components/ui/callout";
 import { cn } from "../../lib/cn";
 import { errorMessage } from "@main/services/errors";
 import { METER_BARS, attachMeter, useMeterContext } from "./listen-meter";
-import { readVolume, setSound, startFromTap, writeVolume, type ListenView } from "./listen";
+import { logListenFailure, readVolume, setSound, startFromTap, writeVolume, type ListenView } from "./listen";
 
 const BAR_REST_PX = 4;
 const BAR_SPAN_PX = 18;
@@ -80,7 +80,11 @@ export function ListenControl({
         setBlocked(null);
         startFromTap(videoEl, volume).catch((err: unknown) => {
           // The source swapping under a pending play() is the claim doing its job, not a refusal.
-          if ((err as { name?: string } | null)?.name !== "AbortError") setBlocked(errorMessage(err));
+          const errName = (err as { name?: string } | null)?.name ?? "";
+          if (errName === "AbortError") return;
+          setBlocked(errorMessage(err));
+          const why = errName && errName !== "Error" ? `${errName}: ${errorMessage(err)}` : errorMessage(err);
+          logListenFailure(`play:${errName}`, `the browser would not play sound for "${name}" (${why})`);
         });
       }
     }

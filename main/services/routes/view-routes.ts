@@ -1,10 +1,4 @@
 // view-routes.ts — Displays, views, layouts, outputs
-//
-// The content model: displays (legacy), Views, reusable layout templates and
-// groups, and the Outputs that route a View to a screen.
-//
-// Extracted verbatim from remote-server.ts's route chain; a bare `return` still
-// means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { buildViewBundle } from "../view-export.js";
 import { applyViewBundle, type ImportOptions } from "../view-import.js";
@@ -40,17 +34,7 @@ export function exportFilename(name: string, now: Date): string {
   return datedExportFilename("stage-utility-view", name, now);
 }
 
-/**
- * Answer a slots failure the controller RAISED DELIBERATELY, and rethrow
- * anything else.
- *
- * Every slots route here used to wrap its whole call in `catch → 404`, so a
- * store write that failed for any other reason — a full disk, a TypeError from
- * an unsafe key — reached the operator as "there was nothing to revert" and left
- * no 500 in the log to find later. `SlotsNotFoundError` carries the status it
- * deserves (404 for a thing that is not there, 400 for a target that cannot be
- * true); everything else goes up to the dispatcher, which answers 500 and logs.
- */
+/** Answer SlotsNotFoundError here and leave other failures to the dispatcher. */
 function slotsFailure(res: RouteCtx["res"], err: unknown): void {
   if (!(err instanceof SlotsNotFoundError)) throw err;
   error(res, err.message, err.status);
@@ -78,10 +62,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // The legacy write API (POST /api/displays, PATCH|DELETE /api/displays/:id)
-    // is gone — Views and Outputs replaced it and nothing called it. GET
-    // /api/displays and /api/displays/refresh stay: the first is the DisplayInfo
-    // compat shim, the second is what the Companion module uses to reload kiosks.
 
     // ── Views (content definitions) ───────────────────────────────────────
     if (method === "GET" && pathname === "/api/views") {
@@ -136,12 +116,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // POST /api/views/resolve-slots — { slots, target? } → { slots, roster, reason? }.
-    // Powers the slots editor's preview: resolves rows against a plan's roster and
-    // this rig's device state without saving anything. `target` names the board
-    // being previewed, for an editor the plan switcher has pointed at another
-    // week; absent, it is the plan the screens are following. Must precede the
-    // /api/views/:id/slots matcher.
+    // Resolve the preview before matching /api/views/:id/slots.
     if (method === "POST" && pathname === "/api/views/resolve-slots") {
       const body = await readJsonObject(req);
       const slotsProblem = slotsBodyProblem(body.slots);
@@ -149,9 +124,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, slotsProblem);
         return;
       }
-      // Validated rather than coerced. A half-understood target would resolve
-      // against the WRONG WEEK's people under an ordinary 200, which is worse
-      // than a refusal: the operator has no way to tell whose names those are.
+      // Reject a malformed target so the preview cannot use the wrong week.
       let target: SlotsPreviewTarget | undefined;
       if (body.target !== undefined && body.target !== null) {
         if (typeof body.target !== "object" || Array.isArray(body.target)) {
@@ -163,9 +136,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
           error(res, "body.target.serviceTypeId must be a non-empty string");
           return;
         }
-        // Null is the type's DEFAULT board and is meaningful. An empty string is
-        // not a plan id, and coercing it to null would silently preview the
-        // default for a caller that meant to name a week.
+        // Only null selects the default board. An empty string is invalid.
         if (t.planId !== null && (typeof t.planId !== "string" || t.planId === "")) {
           error(res, "body.target.planId must be a non-empty string or null");
           return;
@@ -176,18 +147,9 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // GET /api/views/:id/slot-targets and /api/layout-objects/:id/slot-targets —
-    // the type's default board and the current plan's override, in one read. Must
-    // precede the /slots matchers only in the sense that these paths differ; kept
-    // together with them because they are the same pair of surfaces.
     const targetsMatch = pathname.match(/^\/api\/(views|layout-objects)\/([^/]+)\/slot-targets$/);
     if (method === "GET" && targetsMatch) {
       const scope: SlotsScope = targetsMatch[1] === "views" ? "view" : "object";
-      // ?serviceTypeId=&planId= names WHICH board pair to read, for an editor
-      // the plan switcher has pointed at another week. Absent, it is the
-      // machine's own type and plan, which is what every caller before the
-      // switcher asked for. A serviceTypeId with no planId is that type's
-      // default and nothing else — see getSlotTargets.
       const wantType = url.searchParams.get("serviceTypeId");
       const want = wantType
         ? { serviceTypeId: wantType, planId: url.searchParams.get("planId") }
@@ -286,17 +248,9 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // POST /api/views/import — merge a bundle in and report what happened.
     if (method === "POST" && pathname === "/api/views/import") {
       try {
-        // A bundle carries base64 images, so the ordinary JSON ceiling would
-        // refuse a file this app exported — the same reason /api/config/import
-        // uses this limit.
-        // Two body shapes. The bundle posted verbatim is what every published
-        // version of this app sends, so it stays the default; a plan import
-        // wraps it to carry the chosen service type and the clash choice.
-        // Detected by the ABSENCE of `kind`, which every bundle has and no
-        // wrapper does.
+        // An import wrapper is detected by its lack of `kind`.
         const body = await readJsonObject(req, MAX_CONFIG_BODY_BYTES);
         const wrapped = body?.kind === undefined && !!body?.bundle;
         const opts: ImportOptions = wrapped
@@ -307,27 +261,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
           : {};
         const report = await applyViewBundle(wrapped ? body.bundle : body, opts);
 
-        // BEFORE the reply, not in a finally after it. The import writes to stores
-        // the controller also holds in memory (views, slot boards, notes), so the
-        // controller is behind the files — and a stale list is not merely wrong on
-        // screen, it is what the next rename or delete writes back, erasing whatever
-        // did land.
-        //
-        // It used to be `finally { await reloadViews() }`, which ran after the
-        // response was already written. A rejection there escaped to the catch
-        // below, which called error() → json() → writeHead() on a finished
-        // response: ERR_HTTP_HEADERS_SENT thrown from inside an async catch, an
-        // unhandled rejection, and the process gone. Doing it here means a
-        // failure is something the operator READS, in the import's own
-        // skipped list.
+        // Reload before replying so the next edit cannot write back a stale list.
         await stageController.reloadViews().catch((reloadErr: unknown) => {
           report.skipped.push(reloadFailureNotice(reloadErr));
         });
         json(res, report);
       } catch (err) {
-        // Still always, even on the failure path, and still unable to take the
-        // process down: the reply has not been sent yet here. A part-written
-        // import is what most needs the reload, so its failure is in the reply too.
         const reloadFailure = await stageController.reloadViews().then(() => null, reloadFailureNotice);
         // Too large to read is a 413 from the server, not a bad bundle.
         if (err instanceof BodyTooLargeError) throw err;
@@ -349,8 +288,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         });
         res.end(JSON.stringify(bundle, null, 2));
       } catch (err) {
-        // 404 only for an unknown view. A read error is not "not found", and
-        // answering 404 for it sends somebody looking for a missing view.
         const msg = errorMessage(err);
         error(res, msg, /unknown view/.test(msg) ? 404 : 500);
       }
@@ -363,8 +300,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       const name = optionalName(res, body.name);
       if (name === null) return;
-      // By default the copy gets boards of its own; `copyBoards: false` shows
-      // the same boards as the original.
       const { state, view } = await stageController.duplicateView(viewDuplicateMatch[1], name, { copyBoards: body.copyBoards !== false });
       // The copy this call made, beside the state, as POST /api/outputs answers.
       json(res, { ...state, viewId: view.id }, 201);
@@ -390,12 +325,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     }
 
     // POST /api/views/:id/copy-slots — { fromViewId, target? }
-    //
-    // `target` is the SAME optional field a slot save takes, read through the
-    // same validator, and it names one board on both sides of the copy. Without
-    // it this wrote the source's default over the destination's default whichever
-    // side the editor was on, and deleted the destination's board for the current
-    // plan on the way past.
     const viewCopySlotsMatch = pathname.match(/^\/api\/views\/([^/]+)\/copy-slots$/);
     if (method === "POST" && viewCopySlotsMatch) {
       const body = await readJsonObject(req);
@@ -416,14 +345,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // POST /api/views/:id/surface — { surface: "display" | "console", screens?:
-    // string[] }. Change what a view is for AND every screen showing it,
-    // together, as one call that is undone if it fails part-way: see
-    // stageController.setViewRole. `screens` is the screen ids the operator was
-    // shown; when they are no longer the screens it would change, a 409 carries
-    // the list as it is now, the way a stale layoutRev does. PATCH
-    // /api/views/:id with { surface } is the other call and still REFUSES a view
-    // that screens are showing, naming them. The checks here are the body's shape.
     const viewSurfaceMatch = pathname.match(/^\/api\/views\/([^/]+)\/surface$/);
     if (method === "POST" && viewSurfaceMatch) {
       const body = await readJsonObject(req);
@@ -448,7 +369,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // PATCH /api/views/:id — { name? } and/or { kind? } and/or { ndiSource? } and/or { layout? }
     const viewPatchMatch = pathname.match(/^\/api\/views\/([^/]+)$/);
     if (method === "PATCH" && viewPatchMatch) {
       const id = viewPatchMatch[1];
@@ -463,37 +383,24 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const hasNdiSource = "ndiSource" in body
         && (typeof body.ndiSource === "string" || body.ndiSource === null);
       const hasLayout = "layout" in body && isLayoutBody(body.layout);
-      // Present but malformed is a client error, not "no layout given" — falling
-      // through would report the generic "one of these fields is required".
       if ("layout" in body && !hasLayout) {
         error(res, LAYOUT_BODY_ERROR);
         return;
       }
       const hasSlotsLayout = "slotsLayout" in body && isSlotsLayoutBody(body.slotsLayout);
-      // Present but malformed is refused before anything is written, as layout
-      // and showInSidebar are: beside a good field it would otherwise be dropped
-      // without a word while the rest saved.
       if ("slotsLayout" in body && !hasSlotsLayout) {
         error(res, "body.slotsLayout must be null, or an object whose displayWidthIn is a positive number (and columnWidthIn, if sent, too)");
         return;
       }
-      // `scriptViewLayoutId` is what this field was called before ServiceCue was
-      // renamed, and what the API reference told a script to send; it is still
-      // read, with the current name winning when both are present.
+      // Keep accepting scriptViewLayoutId from older scripts, with serviceCueLayoutId taking precedence.
       const serviceCueLayoutId = "serviceCueLayoutId" in body ? body.serviceCueLayoutId : body.scriptViewLayoutId;
       const hasServiceCueLayout = serviceCueLayoutId === null || typeof serviceCueLayoutId === "string";
       const hasHideChrome = typeof body.hideChrome === "boolean";
       const hasShowInSidebar = typeof body.showInSidebar === "boolean";
-      // Present but not a boolean is a client error, not "nothing to change": a
-      // request that also names something valid would otherwise save the rest and
-      // quietly drop this, and the console stays listed with no word said.
       if ("showInSidebar" in body && !hasShowInSidebar) {
         error(res, "body.showInSidebar must be a boolean");
         return;
       }
-      // Both calendar lists move together — a picker change sends the pair, so a
-      // request carrying one and not the other is a client that has lost half its
-      // state, not a partial update to honour.
       const calendarFilters =
         isSelectionList(body.calendarSources) && isSelectionList(body.calendarTags)
           ? { sources: body.calendarSources, tags: body.calendarTags }
@@ -502,18 +409,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.calendarSources and body.calendarTags must BOTH be arrays of { id, name } strings");
         return;
       }
-      // Narrowed to a literal rather than cast: `as` asserts a type without
-      // proving it, so the value handed on is still the caller's string as far
-      // as anything reading the code — or analysing it — can tell.
       const surface = body.surface === "console" ? "console" : body.surface === "display" ? "display" : null;
       const hasSurface = surface !== null;
       if (!hasName && !hasKind && !hasNdiSource && !hasLayout && !hasSlotsLayout && !hasServiceCueLayout && !hasSurface && !hasHideChrome && !hasShowInSidebar && !calendarFilters) {
         error(res, "body.name (string), body.kind, body.ndiSource (string|null), body.layout (object), body.slotsLayout (object|null), body.surface (\"display\"|\"console\"), body.serviceCueLayoutId (string|null), body.hideChrome (boolean), body.showInSidebar (boolean), or body.calendarSources + body.calendarTags (arrays) required");
         return;
       }
-      // Every refusal the kind and the surface can raise is decided here, before
-      // the first write, so a rename beside a refused body does not land alone. The
-      // view is judged as it will be once the whole body is applied.
       const refused = stageController.viewPatchRefusal(id, {
         ...(hasKind ? { kind: body.kind as ViewKind } : {}),
         ...(hasSurface ? { surface } : {}),
@@ -528,19 +429,13 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       let state = stageController.getState();
-      // The layout goes first: its revision check is the one refusal that can only
-      // be decided at the write, so a stale layoutRev must answer 409 before any
-      // other field in the body has landed.
+      // Write the layout first so its revision check can return 409 before any other field lands.
       if (hasLayout) {
-        // layoutRev is the revision the editor opened. Present = "only save if
-        // nobody else has since"; absent = an explicit overwrite.
         const expectedRev = typeof body.layoutRev === "number" ? body.layoutRev : undefined;
         try {
           state = await stageController.setViewLayout(id, body.layout as LayoutDTO, expectedRev);
         } catch (err) {
           if (err instanceof LayoutConflictError) {
-            // 409, not 500 — the request was well-formed and the caller has a
-            // real choice to make. currentRev lets them retry as an overwrite.
             json(res, { error: err.message, code: err.code, currentRev: err.currentRev }, 409);
             return;
           }
@@ -553,9 +448,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         }
       }
       if (hasName) state = await stageController.renameView(id, body.name as string);
-      // In the order that keeps the view valid at each step: a body making it a
-      // console takes the kind first (a console may only be a kind that can be
-      // one), and a body making it a wall view takes the surface first.
+      // Set kind first for a console and surface first for a wall view to keep the view valid.
       if (surface === "console" && hasKind) state = await stageController.setViewKind(id, body.kind as ViewKind);
       if (hasSurface) state = await stageController.setViewSurface(id, surface);
       if (surface !== "console" && hasKind) state = await stageController.setViewKind(id, body.kind as ViewKind);
@@ -566,10 +459,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       if (hasShowInSidebar) state = await stageController.setViewShowInSidebar(id, body.showInSidebar as boolean);
       if (calendarFilters) {
         state = await stageController.setViewCalendarFilters(id, calendarFilters.sources, calendarFilters.tags);
-        // Forced past the subscriber gate and NOT awaited. The operator who just
-        // changed a filter is looking at the screen, so the grid must reapply now
-        // rather than up to three minutes later — but a PCO read must not hold
-        // the settings save open, and the save has already succeeded either way.
+        // Force a refresh past the subscriber gate without making the save wait on Planning Center.
         calendarBroadcaster.refreshInBackground("filter change", true);
       }
       json(res, state);
@@ -579,8 +469,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // DELETE /api/views/:id
     const viewDeleteMatch = pathname.match(/^\/api\/views\/([^/]+)$/);
     if (method === "DELETE" && viewDeleteMatch) {
-      // ?ifUnshown=1: only a view no screen shows. Removing a screen together with its
-      // view sends it, so a screen pointed at the view meanwhile is not left blank.
       const ifUnshown = url.searchParams.get("ifUnshown") === "1";
       try {
         json(res, await stageController.deleteView(viewDeleteMatch[1], { ifUnshown }));
@@ -607,8 +495,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, badName ?? LAYOUT_BODY_ERROR);
         return;
       }
-      // A template is instantiated into a view later, so a malformed one crashes
-      // a display just as surely — validated at the same door.
       const list = await saveLayoutTemplate(body.name as string, body.layout);
       json(res, list, 201);
       return;
@@ -680,12 +566,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // POST /api/outputs — { name?, viewId?, newView?, viewKind?, layout?, slug?,
-    // showInSidebar? }. newView ("wall"|"control") makes a view for the screen
-    // instead of viewId. viewKind is a wall view's kind (custom when absent; custom
-    // only for a control surface) and layout a custom view's starting layout. All of
-    // it goes through stageController.createScreen, which validates before it
-    // writes. A `mode` is refused: the view decides.
     if (method === "POST" && pathname === "/api/outputs") {
       const body = await readJsonObject(req);
       if (refuseMode(res, body)) return;
@@ -696,8 +576,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       }
       try {
         const { state, output } = await stageController.createScreen(input);
-        // The id of the screen THIS call made, as a claim answers: a client that
-        // looked for "the new screen" in the state would find another operator's.
         json(res, { ...state, outputId: output.id }, 201);
       } catch (err) {
         answerScreenWriteFailure(res, err);
@@ -717,15 +595,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // PATCH /api/outputs/:id — { name? }, { viewId? } (string|null = routing),
-    // { blackout? } (boolean = full black screen), { locked? }, { hideTopBar? }
-    // (boolean = draw no kiosk top bar), { allowHls? } (boolean = whether a Video
-    // widget here may play over HLS), { groups? } (string[] = the message groups this
-    // screen belongs to), { textSize? } (number 50-300 = the ServiceCue
-    // text size this display shows), { rotation? } (0, 90, 180 or 270 = how far
-    // the Mac output helper turns the picture), { videoMode? } (a name from
-    // VIDEO_MODES = what a DeckLink port sends), and/or { slug? } (string; ""
-    // clears the friendly URL alias)
     const outputPatchMatch = pathname.match(/^\/api\/outputs\/([^/]+)$/);
     if (method === "PATCH" && outputPatchMatch) {
       const id = outputPatchMatch[1];
@@ -742,22 +611,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const hasLocked = typeof body.locked === "boolean";
       const hasHideTopBar = typeof body.hideTopBar === "boolean";
       const hasAllowHls = typeof body.allowHls === "boolean";
-      // Present at all counts, for the same reason as textSize below:
-      // setOutputGroups says what is wrong with a value that is not a list of
-      // group ids, where an ignored field would answer 200 having done nothing.
       const hasGroups = "groups" in body;
-      // Present at all counts: setOutputTextSize refuses a value that is not a
-      // number from 50 to 300, so junk is a 400 with the reason rather than an
-      // ignored field.
       const hasTextSize = "textSize" in body;
-      // Present at all counts, as with textSize: a rotation or a mode the server
-      // does not accept is a 400 naming what is accepted.
       const hasRotation = "rotation" in body;
       const hasVideoMode = "videoMode" in body;
       const hasSlug = typeof body.slug === "string";
       if (refuseMode(res, body)) return;
-      // Checked against the view in `viewId`, so it means nothing without one: an
-      // ignored field is a caller believing the check ran.
       const expectSurface = body.expectSurface;
       if ("expectSurface" in body) {
         if (expectSurface !== "display" && expectSurface !== "console") {
@@ -774,15 +633,8 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       let state = stageController.getState();
-      // One try for every field: each setter refuses by throwing (an id that names
-      // no output, a view that does not exist, a slug that is reserved), and
-      // the answer is a 400 with the reason, not a 500 an operator would read as
-      // the server itself being broken. Fields applied before the refusal stay
-      // applied, as they always did.
       try {
-        // The view first: it is the one write that can be refused for something other
-        // than the field's own value (a view that is not the kind the caller was
-        // told, with 409), so a refusal there writes nothing, the name included.
+        // Route the view first so a kind mismatch can return 409 before any other field lands.
         if (hasViewId) state = await stageController.setOutputView(id, body.viewId as string | null, { expectSurface: expectSurface as ViewSurface | undefined });
         if (hasName) state = await stageController.renameOutput(id, body.name as string);
         if (hasBlackout) state = await stageController.setOutputBlackout(id, body.blackout as boolean);
@@ -816,8 +668,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // How the editor's plan switcher steps. Beside the allowlist because they are
-    // edited together on the Plan page and neither changes what the screens show.
     if (method === "POST" && pathname === "/api/plan-switcher-mode") {
       const body = await readJsonObject(req);
       if (body.mode !== "within-type" && body.mode !== "upcoming") {

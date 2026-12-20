@@ -9,7 +9,9 @@ Nothing here knows who deploys it: no account id, no address, no church.
 - **Set it up, what it costs, who can see it:** [ServiceCue on the web](../../docs/ops/servicecue-on-the-web.md).
 - **The protocol:** [ServiceCue publishing protocol](../../docs/reference/servicecue-publishing.md),
   defined in [`main/types/servicecue-publish.ts`](../../main/types/servicecue-publish.ts),
-  which the Worker, the page and the publisher all import.
+  which the Worker, the page and the publisher all import. It is the one file the
+  Worker imports from `main/`; what it imports in turn is pinned with it in
+  `scripts/servicecue-worker-imports.test.ts`.
 
 ## What is where
 

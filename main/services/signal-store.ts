@@ -1,17 +1,6 @@
-// signal-store.ts — named values the Companion module reads as variables.
-//
-// The app never presses a Companion button. It publishes state here; the module
-// exposes each entry as `$(stage:signal_<name>)` and a Companion Trigger decides
-// what to do about it. That keeps the Dante action entirely inside Companion,
-// which is the boundary we want for a network that punishes mistakes.
-//
-// THE RULE THIS FILE EXISTS TO ENFORCE: a failure never clears a value. An
-// unrelated scheduling mistake must not take a live audio route away, so `fail`
-// records why beside the value and leaves the value standing. The only thing that
-// changes a value is a successful evaluation.
-//
-// Persisted because the routing has to survive a restart, and broadcast on every
-// change so a module already connected updates without polling.
+// Companion reads signals as variables and decides what action to take.
+// A failed evaluation leaves the value in place.
+// Persisted so routing survives a restart.
 
 import type { SignalState } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";

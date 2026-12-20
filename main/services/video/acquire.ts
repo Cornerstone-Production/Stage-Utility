@@ -225,13 +225,8 @@ async function pruneOldRelayFiles(assets: ReadonlyMap<string, MediaMtxAsset>, re
 export interface EnsureBinaryOptions {
   fetchImpl?: typeof fetch;
   onProgress?: (received: number, total: number) => void;
-  /** Fired the moment a real network download is about to start (after the
-   *  already-extracted, and hand-placed-archive, checks both come up empty)
-   *  — never on a retry that reused a cached binary or a verified hand-placed
-   *  archive. The caller (relay-lifecycle.ts) decides whether THIS call is
-   *  worth a log line; this module has no notion of "retry" to gate it on
-   *  itself, and used to log unconditionally, once per attempt rather than
-   *  once per download streak. */
+  /** Fired when a real network download is about to start, never on a retry that reused a cached binary or
+   *  hand-placed archive. The caller decides whether this call is worth a log line. */
   onDownloadStart?: () => void;
   /** Test seam: a fake pin table so a test can inject its own SHA-256 and
    *  asset name without touching the real pin. Defaults to ASSETS. */
@@ -370,11 +365,7 @@ async function ensureAsset(asset: MediaMtxAsset, downloadsDir: string, opts: Ens
   if (await fileExists(archivePath)) {
     const got = await sha256OfFile(archivePath);
     if (got !== asset.sha256) {
-      // No logging here — this can be reached on every retry (relay-lifecycle.ts
-      // calls ensureBinary again on its own backoff), and the caller already
-      // owns "once per outage" logging through its own OutageLog, keyed on
-      // this exact `reason` string. A second log line here duplicated it on
-      // every single attempt instead of once.
+      // No log here; the caller logs once per outage from `reason`.
       return {
         ok: false,
         reason: `hand-placed archive at ${archivePath} does not match the pinned checksum (expected ${asset.sha256}, got ${got})`,
@@ -402,9 +393,7 @@ async function ensureAsset(asset: MediaMtxAsset, downloadsDir: string, opts: Ens
   const got = await sha256OfFile(partPath);
   if (got !== asset.sha256) {
     await fsp.unlink(partPath).catch(() => {});
-    // Same reasoning as the hand-placed check above — no logging here; the
-    // caller logs once per outage from the returned `reason`, not once per
-    // retry from this call.
+    // No log here; the caller logs once per outage from `reason`.
     return {
       ok: false,
       reason: `checksum mismatch for ${asset.name}: expected ${asset.sha256}, got ${got}`,

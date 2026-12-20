@@ -143,6 +143,28 @@ const RULES = [
     cooldownSec: 0,
     oncePerService: false,
   },
+  // A switch, cooldown or once-per-service a hand edit left as text. `"false"`
+  // is truthy, so a rule switched off this way still ran: off, and named.
+  {
+    id: "rule-text-switch",
+    name: "switch as text",
+    enabled: "false",
+    trigger: { id: "pco.service-started", params: {} },
+    conditions: [],
+    action: { id: "log.message", params: { message: "must not run" } },
+    cooldownSec: 0,
+    oncePerService: false,
+  },
+  {
+    id: "rule-text-flags",
+    name: "cooldown and once as text",
+    enabled: true,
+    trigger: { id: "pco.service-started", params: {} },
+    conditions: [],
+    action: { id: "log.message", params: { message: "must not run" } },
+    cooldownSec: "600",
+    oncePerService: "false",
+  },
   // LAST, so everything above it on pco:live gets its chance to stop it.
   {
     id: "rule-good",
@@ -225,6 +247,8 @@ describe("a restored rules file naming prototype members", () => {
       "rule-no-action",
       "rule-no-trigger",
       "rule-null-condition",
+      "rule-text-flags",
+      "rule-text-switch",
       "rule-throws",
     ]);
   });
@@ -235,6 +259,20 @@ describe("a restored rules file naming prototype members", () => {
     assert.equal(said.length, 1, `init said:\n${warned.join("\n")}`);
     const noAction = automationEngine.listRules().find((r) => r.id === "rule-no-action");
     assert.deepEqual(noAction?.action, { id: "", params: {} }, "kept, with a step nothing runs");
+  });
+
+  test("a switch, cooldown or once-per-service stored as text is off, kept as saved, and named once", async () => {
+    const said = (name: string, what: string) => warned.filter((l) => l.includes(`rule "${name}" has no usable ${what}`)).length;
+    assert.equal(said("switch as text", "switch"), 1, `init said:\n${warned.join("\n")}`);
+    assert.equal(said("cooldown and once as text", "cooldown, once per service"), 1, `init said:\n${warned.join("\n")}`);
+    const byId = new Map(automationEngine.listRules().map((r) => [r.id, r]));
+    assert.equal(byId.get("rule-text-switch")?.enabled, false);
+    assert.deepEqual(
+      [byId.get("rule-text-flags")?.enabled, byId.get("rule-text-flags")?.cooldownSec, byId.get("rule-text-flags")?.oncePerService],
+      [false, 0, false],
+    );
+    const onDisk = JSON.parse(await fs.readFile(path.join(TMP, "automation-rules.json"), "utf-8")) as { id: string; enabled: unknown }[];
+    assert.equal(onDisk.find((r) => r.id === "rule-text-switch")?.enabled, "false", "the file was rewritten at load");
   });
 
   test("a broadcast over it does not take the process down", async () => {

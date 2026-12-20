@@ -31,7 +31,7 @@ import type { BackgroundView, PlotItem } from "@main/types/stageplots";
 import { ContextMenu, type ContextMenuItem } from "../../components/ui/context-menu";
 import { useContextMenuState, useContextMenuTrigger } from "../../components/ui/context-menu-trigger";
 import { useLatestRef } from "../../lib/use-latest-ref";
-import { uid } from "../../lib/uid";
+import { uid } from "@main/services/uid";
 import { canPaste, copyItems, takePaste } from "../../main/stageplots/clipboard";
 import { HANDLE_PAD } from "../../main/stageplots/plot-items";
 import { PlotSvg } from "../../main/stageplots/plot-svg";
@@ -264,7 +264,7 @@ export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz
       fade={fade}
       view={pz.view}
       selectedId={selectedId}
-      gestures={{ onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp }}
+      gestures={{ onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp, onLostPointerCapture: onPointerUp }}
       className="w-full touch-none rounded-[0.875rem] outline-none focus-visible:ring-2 focus-visible:ring-focus [&_[data-id]]:cursor-move"
       svgProps={{ tabIndex: 0, role: "application", "aria-label": "Plot canvas", "data-testid": "canvas", onKeyDown } as SVGProps<SVGSVGElement>}
     />

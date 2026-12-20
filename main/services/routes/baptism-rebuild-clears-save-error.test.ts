@@ -13,6 +13,7 @@ import { describe, it } from "node:test";
 
 import { interceptAddSession, sleep, type AddSession } from "../baptism-save-harness.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import type { BaptismState } from "../../types/baptism.js";
 
 tempDataDir("stage-baptism-rebuild-clears-", { home: true });
 
