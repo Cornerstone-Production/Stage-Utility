@@ -98,6 +98,7 @@ const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { RuleEditorDialog } = await import("./rule-editor-dialog.js");
+const { tooltipTextOf } = await import("./baptisms/rebuild-button-test-helpers.js");
 
 async function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -390,5 +391,43 @@ describe("a save that stays open, then a field edited back to its first value", 
     await save();
     const message = (RULES.on1.action.params as Record<string, unknown>).message;
     assert.equal(message, "hi", `the ON half kept the message the box no longer shows: ${JSON.stringify(patchesFor("on1").at(-1))}`);
+  });
+});
+
+// Test runs the rule the SERVER holds. While the draft differs from it, Test
+// would fire the old version at real equipment under a toast that reads as if
+// it fired what is on screen, so it waits for a save, and says so.
+describe("Test while the draft has unsaved changes", () => {
+  const testButton = () => button("Test") ?? button("Test turn on");
+  const messageInput = () =>
+    [...document.querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith("Message"))!.querySelector("input")!;
+  async function type(el: HTMLInputElement, value: string) {
+    await act(async () => {
+      fireEvent.change(el, { target: { value } });
+    });
+    await settle();
+  }
+
+  test("an edit disables Test with its reason; a save that stays open enables it again", async () => {
+    RULES = { r1: base(true) };
+    await mount();
+    assert.equal(testButton().disabled, false, "Test was disabled before anything was edited");
+
+    await type(messageInput(), "bye");
+    assert.equal(testButton().disabled, true, "Test stayed enabled over an unsaved edit");
+    assert.equal(await tooltipTextOf(testButton()), "Save to test the changes");
+
+    await type(messageInput(), "hi");
+    assert.equal(testButton().disabled, false, "an edit put back by hand still reads as unsaved");
+
+    await type(messageInput(), "bye");
+    await save(); // the missing title keeps the dialog open
+    assert.equal(testButton().disabled, false, "Test stayed disabled after the change was saved");
+  });
+
+  test("a pair opens with Test enabled", async () => {
+    RULES = { on1: pairHalf("on1", "Doors"), off1: pairHalf("off1", "Doors") };
+    await mountPair();
+    assert.equal(testButton().disabled, false, "a pair nobody has edited opened with Test disabled");
   });
 });

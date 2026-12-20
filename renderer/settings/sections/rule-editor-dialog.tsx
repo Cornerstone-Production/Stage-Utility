@@ -1724,6 +1724,9 @@ export function RuleEditorDialog({
   const onParams = onDraft.trigger.params;
   const editingOff = half === "off" && offDraft !== null;
   const selected = editingOff ? offDraft! : onDraft;
+  // Test runs the rule the server holds, so while the selected half differs from
+  // it, Test would fire the old version at real equipment. It waits for a save.
+  const unsavedTest = !sameJson(selected, editingOff ? seed.off : seed.on);
   const setSelected = (next: Rule) => (editingOff ? setOffDraft(next) : setOnDraft(next));
 
   // ── The pair's own settings, read as the server reads them ──────────────────
@@ -2182,7 +2185,14 @@ export function RuleEditorDialog({
 
         <DialogFooter className="justify-between">
           <span className="flex shrink-0 items-center gap-2">
-            <Button variant="transparent" size="small" onClick={() => void testFire()} aria-label="Test fire">
+            <Button
+              variant="transparent"
+              size="small"
+              onClick={() => void testFire()}
+              aria-label="Test fire"
+              disabled={unsavedTest}
+              tooltip={unsavedTest ? "Save to test the changes" : undefined}
+            >
               <PlayIcon className="size-3.5" /> {isPair ? `Test ${halfLabel}` : "Test"}
             </Button>
             <Button variant="transparent" size="small" aria-label="Delete rule" onClick={() => void remove()} disabled={busy}>

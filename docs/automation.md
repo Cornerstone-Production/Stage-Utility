@@ -963,7 +963,9 @@ suppressed. It does not use up **once per service**.
 
 **Test** in the editor's footer is the same run, by the same route, for the saved
 rule: it respects simulate and disarm, and asks first when the rule is set to
-**Ask twice**.
+**Ask twice**. While the half on screen has unsaved changes it is disabled,
+and its tooltip says to save first: it would fire the saved version, not the one
+being edited.
 
 A pair's row has one Run button per half, **Run on** and **Run off**, stacked on
 a narrow screen. Each runs its own rule exactly as above: it asks first when that
