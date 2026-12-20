@@ -1279,7 +1279,23 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       }
       await copyReport(buildReport(det, attendance, spl, linkedBap), "history");
     }
-    function startEditTimes() {
+    /**
+     * Whether the rows' typed times may be dropped. Each row saves with its own
+     * Save; closing or reopening the form drops what was typed and not saved,
+     * so that asks first.
+     */
+    async function mayDropRows(): Promise<boolean> {
+      const unsaved = det.items.filter(itemTimesDirty).length;
+      if (!editingTimes || unsaved === 0) return true;
+      return confirm({
+        title: "Discard unsaved item times?",
+        message: `${unsaved === 1 ? "One item has" : `${unsaved} items have`} times typed but not saved. Each item saves with the Save beside it.`,
+        confirmLabel: "Discard",
+        destructive: true,
+      });
+    }
+    async function startEditTimes() {
+      if (!(await mayDropRows())) return;
       // In the APP's zone, the one the server dates the service in. This
       // browser's own zone put an evening service a day out whenever its
       // calendar had rolled past the app's, and the stamps it sent back moved
@@ -1303,6 +1319,17 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * first reading of its time after the start, so a service that ran past
      * midnight ends on the next day.
      */
+    async function toggleMerge() {
+      if (!(await mayDropRows())) return;
+      setMergingFor(merging ? null : det.serviceKey);
+      setEditingFor(null);
+    }
+    async function saveTimes() {
+      if (await mayDropRows()) await sendTimes(false);
+    }
+    async function cancelEditTimes() {
+      if (await mayDropRows()) setEditingFor(closeFor(det.serviceKey));
+    }
     async function sendTimes(trim: boolean) {
       const key = det.serviceKey;
       if (!stillOn(key, trim ? "Trim" : "Times")) return;
@@ -1580,9 +1607,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           meta={metaLine}
           sections={sections}
           onBack={() => setSelectedKey(null)}
-          onEditTimes={startEditTimes}
+          onEditTimes={() => void startEditTimes()}
           onCopyReport={copyServiceReport}
-          onMerge={mergeCandidates.length > 0 ? () => { setMergingFor(merging ? null : det.serviceKey); setEditingFor(null); } : undefined}
+          onMerge={mergeCandidates.length > 0 ? () => void toggleMerge() : undefined}
           onRebuild={() => void oneAtATime(rebuildFromRaw)}
           onDelete={() => void deleteService(det.serviceKey, det.planTitle ?? det.serviceKey)}
           onResetPacing={() => void oneAtATime(doResetPacing)}
@@ -1623,8 +1650,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               End
               <input type="time" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
             </label>
-            <Button variant="accent" size="small" disabled={busy} onClick={() => void oneAtATime(() => sendTimes(false))}>Save</Button>
-            <Button variant="transparent" size="small" onClick={() => setEditingFor(null)}>Cancel</Button>
+            <Button variant="accent" size="small" disabled={busy} onClick={() => void oneAtATime(saveTimes)}>Save</Button>
+            <Button variant="transparent" size="small" onClick={() => void cancelEditTimes()}>Cancel</Button>
             <Button variant="transparent" size="small" disabled={busy} onClick={() => void oneAtATime(recalc)} tooltip="Re-derive peak/min from samples without changing the window">Recalculate</Button>
             <span className="text-caption2 text-fg-muted flex-1 min-w-[14rem]">
               {/* The zone, said only when it differs from this browser's: the

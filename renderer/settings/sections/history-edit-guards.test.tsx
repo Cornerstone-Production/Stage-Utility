@@ -87,6 +87,7 @@ function installFetch(server: Server) {
     if (url === "/api/spl/summary") return ok([]);
     if (url === "/api/baptism/sessions") return ok([]);
     if (url === "/api/state" || url === "/api/history/trends-prefs") return ok({});
+    if (url === "/api/history/milestones") return ok([]);
     const one = /^\/api\/service-timeline\/([^/]+)$/.exec(url);
     if (one) return ok(RECORDS.get(decodeURIComponent(one[1]!)) ?? null);
     if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(null);
@@ -371,4 +372,30 @@ describe("History: an edit belongs to the service it was opened for", () => {
     release();
     await settle();
   });
+
+  for (const close of ["Save", "Cancel"] as const) {
+    test(`the form's ${close} asks before it drops a row's unsaved times`, async () => {
+      const server: Server = { sent: [] };
+      const view = await mount(server);
+      await open(view, "First Service");
+      fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+      await settle();
+      const started = 'input[aria-label="Started — First Service sermon"]';
+      fireEvent.change(view.container.querySelector<HTMLInputElement>(started)!, { target: { value: "09:20:00" } });
+      await settle();
+
+      // The form's own button, not a row's (those carry an aria-label).
+      fireEvent.click([...view.container.querySelectorAll("button")].find((b) => text(b) === close && !b.getAttribute("aria-label"))!);
+      await settle();
+      const dialog = document.querySelector('[role="alertdialog"]');
+      assert.ok(dialog, `${close} dropped the typed row times without asking`);
+      assert.match(text(dialog), /unsaved/i);
+      assert.deepEqual(server.sent.filter((s) => s.url.startsWith("/api/history/")), [], "something was sent before the operator answered");
+
+      // Keep them: the form and the typing stay.
+      fireEvent.click(await buttonLater(dialog, "Cancel", "the confirm offers no way back"));
+      await settle();
+      assert.equal(view.container.querySelector<HTMLInputElement>(started)?.value, "09:20:00", "the typed time was lost anyway");
+    });
+  }
 });
