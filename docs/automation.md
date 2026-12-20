@@ -481,7 +481,9 @@ whenever any view is added, removed, renamed or saved, from this page or anywher
 else, after a short pause, so the chips follow a Button as it is added or deleted.
 
 Adds, edits and deletes are each logged on `/log` under `[automation]`, with the
-rule's name and id, so a bulk delete leaves a record of exactly which rules went.
+rule's name and id, so a bulk delete leaves a record of exactly which rules went. A
+save, delete or **Test** the editor could not complete is logged there too, as
+`could not save a rule (<id>): <reason>`, with the id of the half that failed.
 A command's name is on its add line, and a line of its own says when a command's name
 changes or a rule stops being a command, which is where to look when a console button
 reads **Unbound**.

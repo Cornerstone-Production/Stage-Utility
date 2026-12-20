@@ -1908,7 +1908,7 @@ export function RuleEditorDialog({
     // Which half is being written, so a refusal says which — the server's
     // message is about a cue name and does not say which of the two it came
     // from, and "that name is already taken" on a pair is half an answer.
-    let writing = isPair ? "Turn on" : "";
+    let writing = { id: onDraft.id, half: isPair ? "Turn on" : "" };
     try {
       // ON FIRST. It is where the pair's settings live, so a failure on the off
       // half leaves the pair's own settings saved rather than a rules file
@@ -1972,7 +1972,7 @@ export function RuleEditorDialog({
         }
       }
       if (offDraft && seed.off) {
-        writing = "Turn off";
+        writing = { id: offDraft.id, half: "Turn off" };
         const liveOff = isPair ? target.pair.off : seed.off;
         const offPatch = changesOnly(seed.off, offHalfPatch(offDraft), liveOff);
         if (forcedOff && offIssues.length === 0 && offDraft.enabled) offPatch.enabled = true;
@@ -2002,7 +2002,8 @@ export function RuleEditorDialog({
       // rule that still has issues with a 409 — both read the same way, the
       // dialog stays open with both drafts intact rather than closing on
       // something that did not save.
-      toast.error(writing ? `${writing}: ${errorMessage(e)}` : errorMessage(e));
+      toast.error(writing.half ? `${writing.half}: ${errorMessage(e)}` : errorMessage(e));
+      logFailure("automation", "save a rule", e, writing.id);
     } finally {
       setBusy(false);
       // Whatever happened. A pair whose ON half saved and whose OFF half was
@@ -2041,7 +2042,7 @@ export function RuleEditorDialog({
       else toast.success(`Test fire: ${r.detail}`);
     } catch (e) {
       toast.error(errorMessage(e));
-      logFailure("automation", "test fire a rule", e, onDraft.id);
+      logFailure("automation", "test fire a rule", e, selected.id);
     }
   }
 

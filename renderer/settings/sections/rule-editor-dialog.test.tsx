@@ -148,6 +148,8 @@ let REFUSE: { id: string; error: string } | null = null;
 let RUN_NEEDS_CONFIRM = false;
 /** A rule id the server fails to delete, once: the next DELETE of it succeeds. */
 let FAIL_DELETE: string | null = null;
+/** Answer POST .../run with a 503, as a server whose engine has not started does. */
+let FAIL_RUN = false;
 
 (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
   const url = String(input);
@@ -176,6 +178,16 @@ let FAIL_DELETE: string | null = null;
       const rule = RULES.find((r) => r.id === id);
       const answered = { ...rule, issues: [] };
       return { ok: true, status: 200, json: async () => answered, text: async () => JSON.stringify(answered) };
+    }
+    if (method === "POST" && url.endsWith("/run") && FAIL_RUN) {
+      const failure = { error: "engine is not ready" };
+      return {
+        ok: false,
+        status: 503,
+        statusText: "Service Unavailable",
+        json: async () => failure,
+        text: async () => JSON.stringify(failure),
+      };
     }
     if (method === "POST" && url.endsWith("/run")) {
       const confirmed = (JSON.parse(String(init?.body ?? "{}")) as { confirmed?: boolean }).confirmed === true;
@@ -353,6 +365,7 @@ beforeEach(() => {
   REFUSE = null;
   RUN_NEEDS_CONFIRM = false;
   FAIL_DELETE = null;
+  FAIL_RUN = false;
   requests = [];
 });
 afterEach(async () => {
@@ -1100,5 +1113,39 @@ describe("a time window the server would refuse", () => {
     const body = JSON.parse(writes()[0]?.body ?? "{}") as Partial<Rule>;
     assert.equal(body.name, "Lights at nine");
     assert.deepEqual(body.conditions, [{ id: "time.between", params: { from: "09:00", to: "17:00" } }]);
+  });
+});
+
+// A failed save, a failed delete and a failed Test each reach /log, under
+// [automation] with the id of the rule that failed: a toast is gone in seconds.
+describe("a failure reaches /log", () => {
+  const logged = () =>
+    requests
+      .filter((r) => r.url.endsWith("/api/log/client"))
+      .map((r) => JSON.parse(r.body ?? "{}") as { tag: string; message: string });
+
+  beforeEach(() => {
+    RULES = [cue("projectors_on", { says: "the projectors on" }), cue("projectors_off")];
+  });
+
+  test("a refused save, naming the half that was refused", async () => {
+    REFUSE = { id: "rule-projectors_off", error: "cue name already in use" };
+    await mount();
+    await openPair("the projectors");
+    await press(tab("Turn off"), "the Turn off tab");
+    await typeIn(field("Spoken as"), "beamers off", "Spoken as");
+    await press(button("Save"), "Save");
+    assert.deepEqual(logged(), [
+      { tag: "automation", message: "could not save a rule (rule-projectors_off): cue name already in use" },
+    ]);
+  });
+
+  test("a failed Test, naming the half that was fired", async () => {
+    FAIL_RUN = true;
+    await mount();
+    await openPair("the projectors");
+    await press(tab("Turn off"), "the Turn off tab");
+    await press(button("Test turn off"), "Test turn off");
+    assert.deepEqual(logged().map((l) => l.message), ["could not test fire a rule (rule-projectors_off): engine is not ready"]);
   });
 });
