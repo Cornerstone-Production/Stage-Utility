@@ -14,7 +14,7 @@ import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider } = await import("./ui/index.js");
@@ -62,8 +62,12 @@ async function mount(): Promise<void> {
 function increase(label: string): void {
   const plus = screen.getByLabelText(label).parentElement?.querySelector('button[aria-label="Increase"]');
   assert.ok(plus, `no Increase stepper beside ${label}`);
-  fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true, button: 0 });
-  fireEvent.pointerUp(plus, { pointerId: 1 });
+  // One act: no render between press and release, which is the state a handler
+  // reading its own state sees inside one event.
+  act(() => {
+    fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true, button: 0 });
+    fireEvent.pointerUp(plus, { pointerId: 1 });
+  });
 }
 
 describe("an OSC number field stepped once", () => {

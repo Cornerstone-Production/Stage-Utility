@@ -159,7 +159,7 @@ describe("NumberInput", () => {
 
   test("the steppers move by one step and commit", () => {
     // Two callbacks by design: onChange for dirty-tracking, onCommit for
-    // commit-on-blur callers. A stepper click is a settled value, so both fire.
+    // commit-on-blur callers. A released stepper click is a settled value, so both fire.
     const { calls, commits } = setup({ value: 5, step: 1 });
     const [minus, plus] = screen.getAllByRole("button");
     tap(plus);
@@ -219,7 +219,7 @@ describe("NumberInput", () => {
   });
 
   test("held past the repeat delay steps more than once", async () => {
-    const { commits } = setup({ value: 0, step: 1 });
+    const { calls: commits } = setup({ value: 0, step: 1 });
     const [, plus] = screen.getAllByRole("button");
 
     mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
@@ -268,7 +268,7 @@ describe("NumberInput", () => {
   });
 
   test("a held stepper still clamps at max and stops advancing", async () => {
-    const { commits } = setup({ value: 8, step: 1, max: 10 });
+    const { calls: commits } = setup({ value: 8, step: 1, max: 10 });
     const [, plus] = screen.getAllByRole("button");
 
     mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
@@ -282,6 +282,52 @@ describe("NumberInput", () => {
         `a held stepper stepped past max: ${commits}`,
       );
       assert.equal(commits.at(-1), 10);
+    } finally {
+      mock.timers.reset();
+      await flushReact();
+    }
+    cleanup();
+  });
+
+  test("a held stepper commits once, on release, where it landed", async () => {
+    // It committed on every 80 ms repeat: a config write per tick for every
+    // commit-on-blur caller, about twelve a second for as long as it was held.
+    const { calls, commits } = setup({ value: 0, step: 1 });
+    const [, plus] = screen.getAllByRole("button");
+
+    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    try {
+      fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true });
+      tickInSteps(1000);
+      assert.deepEqual(commits, [], `a held stepper committed while still held: ${commits}`);
+      fireEvent.pointerUp(plus, { pointerId: 1 });
+      // A finger lifting also leaves the button: that is the same release.
+      fireEvent.pointerLeave(plus, { pointerId: 1 });
+      assert.deepEqual(commits, [calls.at(-1)], `the hold committed ${commits} for steps ${calls}`);
+    } finally {
+      mock.timers.reset();
+      await flushReact();
+    }
+    cleanup();
+  });
+
+  test("a held stepper reports to the handlers of the latest render", async () => {
+    // The repeat is a closure taken at press-start, and called that render's
+    // handlers for the whole hold.
+    const seen: string[] = [];
+    const field = (tag: string) => (
+      <NumberInput value={0} onChange={(v) => seen.push(`${tag} change ${v}`)} onCommit={(v) => seen.push(`${tag} commit ${v}`)} aria-label="test field" />
+    );
+    const { rerender } = render(field("first"));
+    const [, plus] = screen.getAllByRole("button");
+
+    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    try {
+      fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true });
+      rerender(field("second"));
+      tickInSteps(STEPPER_REPEAT_DELAY_MS + STEPPER_REPEAT_INTERVAL_MS + 10);
+      fireEvent.pointerUp(plus, { pointerId: 1 });
+      assert.deepEqual(seen, ["first change 1", "second change 2", "second commit 2"]);
     } finally {
       mock.timers.reset();
       await flushReact();

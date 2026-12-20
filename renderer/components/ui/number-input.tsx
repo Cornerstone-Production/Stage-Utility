@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
+import { useLatestRef } from "@renderer/lib/use-latest-ref";
 import { MinusIcon, PlusIcon } from "lucide-react";
 import { cn } from "../../lib/cn";
 
@@ -13,8 +14,9 @@ export interface NumberInputProps {
    *  what every caller passing a plain number has always seen. */
   value: number | null;
   onChange: (value: number) => void;
-  /** Fired on a "settled" value — blur or a stepper click — for commit-on-blur
-   *  callers (onChange still fires live for dirty-tracking). */
+  /** Fired on a "settled" value — blur, or a stepper's release (once per press,
+   *  however long it was held) — for commit-on-blur callers (onChange still
+   *  fires live for dirty-tracking, every step of a held stepper included). */
   onCommit?: (value: number) => void;
   /**
    * Let this field be EMPTY, and hear about it when it is.
@@ -59,10 +61,11 @@ export const STEPPER_REPEAT_DELAY_MS = 400;
 export const STEPPER_REPEAT_INTERVAL_MS = 80;
 
 /**
- * Themed number field used across settings. Commits live on every change and on
- * each stepper click (so dirty-tracking fires), selects-all on focus, can be
- * cleared while typing, and replaces the browser's native up/down spinners with
- * styled chevron steppers that match the app.
+ * Themed number field used across settings. Reports live on every change and on
+ * each stepper step (so dirty-tracking fires), commits once a stepper press is
+ * released, selects-all on focus, can be cleared while typing, and replaces the
+ * browser's native up/down spinners with styled chevron steppers that match the
+ * app.
  *
  * Pass {@link NumberInputProps.onUnset} for a field where BLANK is a real
  * setting rather than a missing one; without it the field behaves exactly as it
@@ -119,8 +122,8 @@ export function NumberInput({
    *  in.
    *
    *  A stepper press deliberately does NOT set it: `bumpOnce` has already called
-   *  `onChange` and `onCommit` with the stepped value, and a blur that committed
-   *  it again would be writing the same number twice. */
+   *  `onChange`, and the press's release `onCommit`, with the stepped value, and a
+   *  blur that committed it again would be writing the same number twice. */
   const edited = React.useRef(false);
 
   useResyncOn([value, editing], () => {
@@ -165,6 +168,11 @@ export function NumberInput({
   // press always steps from wherever the field actually is, including a value
   // that changed out from under it between presses.
   const heldValue = React.useRef<number | null>(value);
+  /** Whether the press in progress has stepped and not yet committed. */
+  const pending = React.useRef(false);
+  // The handlers of the latest render: a held press's interval is a closure
+  // taken at press-start, and would otherwise call that render's handlers.
+  const latest = useLatestRef({ onChange, onCommit });
 
   function bumpOnce(dir: 1 | -1) {
     const base = heldValue.current;
@@ -208,8 +216,8 @@ export function NumberInput({
         ? clamp(Number((base + dir * step).toFixed(6)))
         : clamp(onUnset ? 0 : Number((dir * step).toFixed(6)));
     heldValue.current = next;
-    onChange(next);
-    onCommit?.(next);
+    pending.current = true;
+    latest.current.onChange(next);
     setText(String(next));
   }
 
@@ -230,6 +238,15 @@ export function NumberInput({
     repeat.current.interval = null;
   }
 
+  /** The press is over (up, cancel, or the pointer left): commit where it landed,
+   *  once, however many steps it took. Up then leave commits once, not twice. */
+  function release() {
+    stopRepeat();
+    if (!pending.current || typeof heldValue.current !== "number") return;
+    pending.current = false;
+    latest.current.onCommit?.(heldValue.current);
+  }
+
   function startRepeat(dir: 1 | -1) {
     heldValue.current = value;
     bumpOnce(dir);
@@ -240,7 +257,8 @@ export function NumberInput({
 
   // A press abandoned by unmount (the setting it steps disappears mid-hold —
   // a service ends, a panel closes) must not go on calling a now-stale
-  // `onChange` into the void.
+  // `onChange` into the void, and commits nothing: the setting it was
+  // stepping has gone.
   React.useEffect(() => stopRepeat, []);
 
   return (
@@ -360,9 +378,9 @@ export function NumberInput({
             if (e.button !== 0 || !e.isPrimary || disabled) return;
             startRepeat(-1);
           }}
-          onPointerUp={stopRepeat}
-          onPointerCancel={stopRepeat}
-          onPointerLeave={stopRepeat}
+          onPointerUp={release}
+          onPointerCancel={release}
+          onPointerLeave={release}
           className="touch-target-y flex w-6 items-center justify-center text-fg-subtle transition-colors hover:bg-fill-hover hover:text-fg active:text-accent disabled:opacity-50"
         >
           <MinusIcon className="size-3.5" />
@@ -377,9 +395,9 @@ export function NumberInput({
             if (e.button !== 0 || !e.isPrimary || disabled) return;
             startRepeat(1);
           }}
-          onPointerUp={stopRepeat}
-          onPointerCancel={stopRepeat}
-          onPointerLeave={stopRepeat}
+          onPointerUp={release}
+          onPointerCancel={release}
+          onPointerLeave={release}
           // `rounded-r-md` — see the wrapper's own comment on why it lost
           // `overflow-hidden`: this button now owns the row's top-right and
           // bottom-right corners for real, rather than being clipped into

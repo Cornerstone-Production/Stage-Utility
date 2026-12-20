@@ -32,7 +32,7 @@ const bridge = installRealRoutesFetch(
   callRoute,
 );
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider, Toaster } = await import("./ui/index.js");
@@ -262,8 +262,11 @@ describe("a wireless number field stepped once", () => {
   function increase(input: HTMLElement): void {
     const plus = input.parentElement?.querySelector('button[aria-label="Increase"]');
     assert.ok(plus, "no Increase stepper");
-    fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true, button: 0 });
-    fireEvent.pointerUp(plus, { pointerId: 1 });
+    // One act: no render between press and release (see osc-targets-panel.test.tsx).
+    act(() => {
+      fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true, button: 0 });
+      fireEvent.pointerUp(plus, { pointerId: 1 });
+    });
   }
 
   test("saves the stepped polling interval", async () => {
