@@ -503,4 +503,33 @@ describe("History: an edit belongs to the service it was opened for", () => {
     release();
     await settle();
   });
+
+  test("a row save's late reply for one service is not drawn on the next", async () => {
+    const h = held();
+    const edited = { ...RECORDS.get(A)!, planTitle: "First Service (as saved)" };
+    const server: Server = {
+      sent: [],
+      answer: async (s) => (s.url === "/api/history/item-times" ? (await h.gate, ok(edited)) : undefined),
+    };
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+    await settle();
+    const row = "First Service sermon";
+    fireEvent.change(view.container.querySelector<HTMLInputElement>(`input[aria-label="Started — ${row}"]`)!, {
+      target: { value: "09:20:00" },
+    });
+    await settle();
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>(`button[aria-label="Save times — ${row}"]`)!);
+    await settle();
+    assert.equal(posted(server, "/api/history/item-times").length, 1, "the row's save was never sent");
+
+    await back(view);
+    await open(view, "Second Service");
+    h.release();
+    await settle();
+    await settle();
+    assert.equal(title(view.container), "Second Service", "the first service's reply was drawn on the second's page");
+    assert.ok(!text(view.container).includes("First Service sermon"), "the first service's rundown is on the second's page");
+  });
 });

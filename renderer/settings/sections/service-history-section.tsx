@@ -1495,14 +1495,16 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * overlay applied, so the push is as good as the answer and a newer one is
      * better. The answer is shown only when no push reached this tab while the
      * request was out: a client whose stream had dropped, or a round trip longer
-     * than the push, still sees its row change.
+     * than the push, still sees its row change. An answer for a service the
+     * page has since left is dropped: that page's own read shows the truth.
      */
     function setItemTimes(run: { itemId: string; sequence: number; startedAt: string | null; endedAt: string | null }) {
+      const key = det.serviceKey;
       return applyReplyUnlessPushed(
         "service-timeline:history",
-        () => invoke<ServiceTimeline>("history:setItemTimes", { serviceKey: det.serviceKey, ...run }),
+        () => invoke<ServiceTimeline>("history:setItemTimes", { serviceKey: key, ...run }),
         (saved) => {
-          if (saved && typeof saved === "object" && Array.isArray(saved.items)) setDetail(saved);
+          if (saved?.serviceKey === key && Array.isArray(saved.items) && selectedKeyRef.current === key) setDetail(saved);
         },
       );
     }
