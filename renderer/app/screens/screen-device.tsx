@@ -89,10 +89,11 @@ export function ScreenDevice({ outputId, name, videoMode }: { outputId: string; 
   const sw = output ? outputSwitchState(device, data.health.find((h) => h.deviceId === device.id)) : null;
 
   const deviceId = device.id;
+  const deviceName = device.hostname || device.label || "this device";
   async function release() {
     setBusy(true);
     try {
-      await releaseDevice(deviceId, name, device.hostname || device.label || "this device");
+      await releaseDevice(deviceId, name, deviceName);
     } finally {
       setBusy(false);
     }
