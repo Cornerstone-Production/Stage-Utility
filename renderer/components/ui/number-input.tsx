@@ -55,6 +55,13 @@ export interface NumberInputProps {
   disabled?: boolean;
 }
 
+/** The whole text as a number, or NaN. "12abc" is not 12, and "1,5" is not 1:
+ *  a comma is refused rather than read as a decimal point, because in a port or
+ *  a millisecond field "1,000" is a thousands separator. */
+function parseTyped(raw: string): number {
+  return /^\s*[-+]?(\d+\.?\d*|\.\d+)\s*$/.test(raw) ? Number(raw) : Number.NaN;
+}
+
 /** How long a stepper must be held before it starts repeating. */
 export const STEPPER_REPEAT_DELAY_MS = 400;
 /** How often it repeats once it does. */
@@ -153,7 +160,7 @@ export function NumberInput({
       onUnset?.();
       return;
     }
-    const n = Number.parseFloat(raw);
+    const n = parseTyped(raw);
     if (!Number.isFinite(n)) return;
     onChange(clamp(n));
   }
@@ -321,7 +328,7 @@ export function NumberInput({
             return;
           }
           const typed = text.trim();
-          const n = Number.parseFloat(typed);
+          const n = parseTyped(typed);
           if (typed !== "" && Number.isFinite(n)) {
             const clamped = clamp(n);
             setText(String(clamped));

@@ -148,6 +148,28 @@ describe("NumberInput", () => {
     cleanup();
   });
 
+  test("text that is only partly a number is not read as one", () => {
+    // parseFloat read "12abc" as 12 and "1,5" as 1, and reported them live.
+    for (const typed of ["12abc", "1,5", "1,000", "0x10", "1e3"]) {
+      const { field, calls, commits } = setup({ value: 5 });
+      fireEvent.focus(field);
+      fireEvent.change(field, { target: { value: typed } });
+      assert.deepEqual(calls, [], `"${typed}" was reported as ${calls}`);
+      fireEvent.blur(field);
+      assert.deepEqual({ shown: field.value, commits }, { shown: "5", commits: [5] }, `"${typed}" on blur`);
+      cleanup();
+    }
+  });
+
+  test("a whole number, a decimal and a sign are still read", () => {
+    for (const [typed, n] of [["12", 12], [" 7 ", 7], ["2.5", 2.5], [".5", 0.5], ["-3", -3], ["4.", 4]] as const) {
+      const { field, last } = setup({ value: 5 });
+      fireEvent.change(field, { target: { value: typed } });
+      assert.equal(last(), n, `"${typed}"`);
+      cleanup();
+    }
+  });
+
   test("a typed value is clamped to min and max", () => {
     const { field, last } = setup({ value: 5, min: 1, max: 10 });
     fireEvent.change(field, { target: { value: "99" } });
