@@ -101,7 +101,7 @@ export const CONFIRM_CONTENT = cn(
 );
 
 export function ConfirmHost() {
-  const [state, setState] = React.useState<ConfirmState | null>(_state);
+  const [state, setState] = React.useState<ConfirmState | null>(null);
   // Per dialog, not per host: every dialog starts unticked.
   const [checked, setChecked] = React.useState(false);
   useResyncOn([state?.id], () => setChecked(false));

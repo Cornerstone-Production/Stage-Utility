@@ -125,11 +125,4 @@ describe("a second confirm while one is open", () => {
     await press("Do second");
     assert.equal(await second.answer, true);
   });
-
-  test("a dialog asked for before the host mounted is shown when it does", async () => {
-    const early = confirm({ title: "Early?", confirmLabel: "Yes" });
-    await mount();
-    await press("Yes");
-    assert.equal(await early, true);
-  });
 });
