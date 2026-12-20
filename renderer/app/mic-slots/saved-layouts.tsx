@@ -282,10 +282,17 @@ export function SavedLayouts({
     const reordered = arrayMove(ids, from, to);
     const byId = new Map(presets.map((p) => [p.id, p]));
     // Optimistic. A refusal reads the bank back rather than putting back the list
-    // from before the drag: a write that landed since would be undone on screen only.
+    // from before the drag, which can hold an earlier drag the server never took.
+    // The read is in this write's turn: sent beside the next write, it could
+    // answer with the bank from before that write and land after it.
     qc.setQueryData(QUERY_KEYS.slotPresets, reordered.map((id) => byId.get(id)!));
-    void bank("reorder the layouts", () => ipc<SlotPreset[]>("presets:reorder", { ids: reordered })).then((ok) => {
-      if (!ok) void qc.invalidateQueries({ queryKey: QUERY_KEYS.slotPresets });
+    void bank("reorder the layouts", async () => {
+      try {
+        return await ipc<SlotPreset[]>("presets:reorder", { ids: reordered });
+      } catch (err) {
+        await qc.refetchQueries({ queryKey: QUERY_KEYS.slotPresets });
+        throw err;
+      }
     });
   }
 

@@ -121,8 +121,10 @@ let holdSave: Promise<void> | null = null;
 let holdAfterWrite: Promise<void> | null = null;
 /** While set, a board PATCH answers (with the list as it was when the write arrived) only once it resolves. */
 let holdBoardWrite: Promise<void> | null = null;
-/** How the next saved-layout reorders answer, in order: refused, or written and answered, once `until` resolves. */
-let nextReorder: { refuse: boolean; until: Promise<void> }[] = [];
+/** While set, the next read of the saved layouts answers (with the bank as it was when it arrived) only once it resolves. */
+let holdPresetsRead: Promise<void> | null = null;
+/** How the next saved-layout reorders go, in order, once `until` resolves: refused, written then, or written at once and answered then. */
+let nextReorder: { late: "refused" | "written" | "answered"; until: Promise<void> }[] = [];
 /** While set, a copy, revert or promote answers only once it resolves. */
 let holdBoardAction: Promise<void> | null = null;
 /** A custom view with two slots widgets on Left wall, and its layout revision. */
@@ -189,22 +191,29 @@ const STATE = () =>
       overrideRev: revOf(targets[1]!, "plan"),
     };
   } else if (path === "/api/plans/upcoming") out = { plans: upcomingPlans, cacheAgeMs: 0 };
-  else if (path === "/api/presets" && method === "GET") out = presets;
+  else if (path === "/api/presets" && method === "GET") {
+    const held = holdPresetsRead;
+    holdPresetsRead = null;
+    const snapshot = presets; // what the server held when the read arrived
+    if (held) await held;
+    out = snapshot;
+  }
   else if (path === "/api/presets/import" && method === "POST") {
     const sent = JSON.parse(body ?? "{}") as { name: string; slots: Slot[]; boardId?: string };
     presets = [...presets, { id: `p-${presets.length + 1}`, name: sent.name, slots: sent.slots, createdAt: "2026-09-20T00:00:00Z", ...(sent.boardId ? { boardId: sent.boardId } : {}) }];
     out = presets;
   } else if (path === "/api/presets/reorder" && method === "POST") {
     const held = nextReorder.shift();
-    if (held?.refuse) {
+    if (held?.late === "refused") {
       await held.until;
       status = 500;
       out = { error: "the stub refused this reorder" };
     } else {
+      if (held?.late === "written") await held.until;
       const ids = (JSON.parse(body ?? "{}") as { ids: string[] }).ids;
       presets = ids.map((id) => presets.find((x) => x.id === id)!).filter(Boolean);
       out = presets;
-      if (held) await held.until; // written, answered late
+      if (held?.late === "answered") await held.until;
     }
   } else if (/^\/api\/presets\/[^/]+$/.test(path) && method === "PATCH") {
     const id = path.split("/")[3];
@@ -317,6 +326,7 @@ beforeEach(async () => {
   holdBoardWrite = null;
   holdBoardAction = null;
   nextReorder = [];
+  holdPresetsRead = null;
   wirelessStatuses = [];
   chargerBays = [];
   withWidgets = false;
@@ -2097,16 +2107,16 @@ describe("saved layouts written one at a time", () => {
   }
 
   /** A reorder answer held until the returned function is called. */
-  function hold(refuse: boolean): () => void {
+  function hold(late: "refused" | "written" | "answered"): () => void {
     let release!: () => void;
-    nextReorder.push({ refuse, until: new Promise<void>((r) => (release = r)) });
+    nextReorder.push({ late, until: new Promise<void>((r) => (release = r)) });
     return release;
   }
 
   test("two refused reorders leave the list as the server holds it, not as the first drag drew it", async () => {
     presets = three();
-    const first = hold(true);
-    const second = hold(true);
+    const first = hold("refused");
+    const second = hold("refused");
     await mount();
     await click(screen.getByRole("button", { name: "Saved layouts" }));
     await dragRow("p3", "p1");
@@ -2119,9 +2129,29 @@ describe("saved layouts written one at a time", () => {
     assert.equal(shown(), "p1,p2,p3", "a refusal put back a list the server never held");
   });
 
+  test("the read-back after a refused reorder lands before the next write's answer", async () => {
+    presets = three();
+    const first = hold("refused");
+    const second = hold("written"); // reaches the server after the read-back does
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    let releaseRead!: () => void;
+    holdPresetsRead = new Promise<void>((r) => (releaseRead = r));
+    await dragRow("p3", "p1");
+    await dragRow("p2", "p3");
+    await act(async () => first());
+    await settle();
+    await act(async () => second());
+    await settle();
+    await act(async () => releaseRead()); // the bank as it was before the second reorder
+    await settle();
+    await settle();
+    assert.equal(shown(), presets.map((p) => p.id).join(","), "a read-back from before the next write landed after it");
+  });
+
   test("answers are installed in the order the writes were sent", async () => {
     presets = three();
-    const first = hold(false); // written at once, answered late
+    const first = hold("answered");
     await mount();
     await click(screen.getByRole("button", { name: "Saved layouts" }));
     await dragRow("p3", "p1");
