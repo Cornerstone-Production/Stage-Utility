@@ -50,11 +50,18 @@ test("two saves from the same base sent at once: exactly one lands", async () =>
   assert.equal((await patchStore.load()).sheets[0]!.name, landed);
 });
 
-test("a save from the current base, and one from a never-saved install's empty stamp, both save", async () => {
+test("a save from the current base saves", async () => {
   const loaded = await patchStore.save(file("Loaded"));
   const r = await post({ file: file("Next", loaded.updatedAt), base: loaded.updatedAt });
   assert.equal(r.status, 200);
   assert.equal((await patchStore.load()).sheets[0]!.name, "Next");
+});
+
+test("an empty base, a page loaded before the patch was ever saved, is refused once a save has stamped it", async () => {
+  await patchStore.save(file("Saved since"));
+  const r = await post({ file: file("From the seed"), base: "" });
+  assert.equal(r.status, 409, "an empty base was waved through as a page without one");
+  assert.equal((await patchStore.load()).sheets[0]!.name, "Saved since");
 });
 
 test("a save with no base saves, for a page from before the field, and is said once", async () => {
