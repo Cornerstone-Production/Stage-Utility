@@ -180,6 +180,8 @@ const pill = {
   source: { word: "Can't read Planning Center", tone: "bg-warn-9/12 text-warn-11" },
 } as const;
 
+const DIFFERENT_ADDRESS_NEEDS_TOKEN = "A different address needs its token: paste it again.";
+
 type View = keyof typeof pill;
 
 function viewOf(dto: PublishSettingsDTO | undefined): View {
@@ -386,7 +388,11 @@ export function PublicLinkCard({
   // A token typed here is checked as it is typed, by the rule the server holds it to, so the switch
   // never turns on for one the server refuses; a stored token (the mask) was checked when it was saved.
   const reason = typedToken !== null ? tokenReason(typedToken) : null;
-  const canEnable = addr.trim() !== "" && ((typedToken !== null && reason === null) || (tokDraft === null && tokenStored));
+  /** The address typed is the one saved: what is stored for it (token, Cloudflare connection) is its own. */
+  const sameAddress = originOf(addr) === originOf(dto?.url ?? "");
+  // The server keeps a saved token for the address it was saved for only, so a stored one counts when the address is unchanged.
+  const canEnable = addr.trim() !== "" && ((typedToken !== null && reason === null) || (tokDraft === null && tokenStored && sameAddress));
+  const needsTokenAgain = tokDraft === null && tokenStored && !sameAddress && addr.trim() !== "";
   const link = dto?.url ? `${dto.url}/servicecue` : "";
   // `now` and `lastSentAt` are the server's; what has passed since the answer came is the browser's own.
   const ageMs = status?.lastSentAt != null ? status.now - status.lastSentAt + Math.max(0, clock - dataUpdatedAt) : null;
@@ -478,7 +484,7 @@ export function PublicLinkCard({
     const cleared = changed && empty;
     if (changed && typedToken === null && !cleared) {
       // The server would refuse it, and says so; this says it before anything is sent.
-      setHint("A different address needs its token: paste it again.");
+      setHint(DIFFERENT_ADDRESS_NEEDS_TOKEN);
       return;
     }
     if (empty && !changed) {
@@ -506,8 +512,6 @@ export function PublicLinkCard({
     });
   }
 
-  /** The address typed is the one saved: what is stored for it (token, Cloudflare connection) is its own. */
-  const sameAddress = originOf(addr) === originOf(dto?.url ?? "");
   const madeHere = view === "off" && generation.state.phase === "done";
   /** Setup's "Make the token from this server": opened, or kept after the token it made. */
   const makeShown = makeOpen || madeHere;
@@ -521,6 +525,10 @@ export function PublicLinkCard({
         {madeHere ? (
           <span id={TOKEN_LINE_ID} className="text-caption1 text-ok-11">
             Saved. The page takes it.
+          </span>
+        ) : needsTokenAgain ? (
+          <span id={TOKEN_LINE_ID} className="text-caption1 text-warn-11">
+            {DIFFERENT_ADDRESS_NEEDS_TOKEN}
           </span>
         ) : addr.trim() !== "" && typedToken !== null ? (
           <span id={TOKEN_LINE_ID} className={cn("text-caption1", reason ? "text-warn-11" : "text-ok-11")}>

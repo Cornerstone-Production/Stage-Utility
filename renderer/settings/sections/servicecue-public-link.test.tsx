@@ -309,6 +309,17 @@ describe("Not set up", () => {
     assert.deepEqual(server.posts, []);
   });
 
+  test("a stored token does not turn the switch on for an address it was not saved for, and says why", async () => {
+    server.dto = { ...off(), url: ORIGIN, token: MASK };
+    await mount();
+    assert.equal(sw().disabled, false);
+    await fire.change(input("Page address"), { target: { value: "https://another.example-account.example" } });
+    assert.equal(sw().disabled, true, "the server refuses a saved token for another address");
+    assert.match(text(), /A different address needs its token: paste it again\./);
+    await fire.change(input("Page address"), { target: { value: ORIGIN } });
+    assert.equal(sw().disabled, false, "the saved address has its token back");
+  });
+
   test("turns on once both fields are filled, and not before", async () => {
     await mount();
     await fire.change(input("Page address"), { target: { value: ORIGIN } });
