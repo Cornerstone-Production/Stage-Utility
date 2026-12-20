@@ -193,7 +193,7 @@ export function PatchSection() {
   // Each takes an updater, run on the sheet as it is when it applies: two edits before a re-render both land.
   const changeDevices = (change: (prev: PatchDevice[]) => PatchDevice[]) => patchSheet((s) => ({ ...s, devices: change(s.devices) }));
   const changeEndpoints = (change: (prev: PatchEndpoint[]) => PatchEndpoint[]) => patchSheet((s) => ({ ...s, endpoints: change(s.endpoints) }));
-  const setAssignments = (assignments: PatchAssignments) => patchSheet((s) => ({ ...s, assignments }));
+  const changeAssignments = (change: (prev: PatchAssignments) => PatchAssignments) => patchSheet((s) => ({ ...s, assignments: change(s.assignments) }));
   const changeVariants = (change: (prev: PatchVariant[]) => PatchVariant[]) => patchSheet((s) => ({ ...s, variants: change(s.variants) }));
 
   // Sheet management (tabs).
@@ -382,7 +382,7 @@ export function PatchSection() {
       <div className="grid items-start gap-3.5 lg:grid-cols-[250px_minmax(0,1fr)]">
         <aside className="patch-print-hide flex flex-col gap-3">
           <PatchDeviceManager devices={sheet.devices} onChange={changeDevices} />
-          <PatchWeekly variants={sheet.variants} assignments={sheet.assignments} plan={plan} onChange={setAssignments} />
+          <PatchWeekly variants={sheet.variants} assignments={sheet.assignments} plan={plan} onChange={changeAssignments} />
         </aside>
         {/* The only thing that belongs on paper. Everything else here is editing
             chrome and is hidden by the print stylesheet. */}

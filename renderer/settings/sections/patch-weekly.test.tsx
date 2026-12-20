@@ -23,7 +23,7 @@ import { alerts, ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-l
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
 const { PatchWeekly } = await import("./patch-weekly.js");
 
@@ -156,6 +156,40 @@ test("control: a filter that loads narrows the list, with no alert", async () =>
     assert.equal(!!screen.queryByText("Weekend"), true);
     assert.equal(!!screen.queryByText("Youth"), false, "the Plan tab enables only Weekend");
     assert.equal(alerts(), "");
+  } finally {
+    f.restore();
+  }
+});
+
+// Two assignments changed before the editor re-renders both land: each change used
+// to spread the render's `assignments` prop and replace the whole object, so the
+// second erased the first. Rendered with an onChange that never feeds back, each
+// call applied to the assignments the way the editor applies it.
+test("two assignments changed before a re-render both land", async () => {
+  const f = stubFetch();
+  type Change = PatchAssignments | ((prev: PatchAssignments) => PatchAssignments);
+  const calls: Change[] = [];
+  const start: PatchAssignments = { byServiceType: {}, byPlan: {} };
+  try {
+    const { container } = render(
+      React.createElement(PatchWeekly, {
+        variants: [{ id: "v1", name: "Acoustic", overrides: {} }],
+        assignments: start,
+        plan: null,
+        onChange: ((c: Change) => void calls.push(c)) as never,
+      }),
+    );
+    await settle();
+    await settle();
+    await settle();
+    const selects = [...container.querySelectorAll("select")];
+    assert.equal(selects.length, 2, "one select per service type");
+    await act(async () => {
+      fireEvent.change(selects[0]!, { target: { value: "v1" } });
+      fireEvent.change(selects[1]!, { target: { value: "v1" } });
+    });
+    const after = calls.reduce<PatchAssignments>((acc, c) => (typeof c === "function" ? c(acc) : c), start);
+    assert.deepEqual(after.byServiceType, { st1: "v1", st2: "v1" }, "the second assignment erased the first");
   } finally {
     f.restore();
   }
