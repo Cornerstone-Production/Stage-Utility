@@ -458,7 +458,9 @@ export function RecentServicesCard({
   if (empty && !failed.has("timeline") && !failed.has("attendance")) {
     // The tile draws nothing until something has been recorded. An opened panel
     // is blank for the same reason, which reads as broken, so it says so.
-    return inPanel ? <p className="px-5 py-6 text-callout text-fg-subtle">No services recorded yet.</p> : null;
+    // `list` is null until History's first read answers: that is loading, not empty.
+    if (!inPanel) return null;
+    return <p className="px-5 py-6 text-callout text-fg-subtle">{list === null ? "Loading recent services." : "No services recorded yet."}</p>;
   }
   const unread = [
     failed.has("timeline") && "service timings",
