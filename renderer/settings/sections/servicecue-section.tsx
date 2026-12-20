@@ -21,7 +21,6 @@ import {
   byOrder,
   columnPatch,
   placeDrawn,
-  copyName,
   deleteLayoutBody,
   deleteRoleBody,
   duplicateLayout,
@@ -318,12 +317,18 @@ export function ServiceCueSection() {
     if (saved) announce(`Added ${name}. It starts with Clock, Time and Item; every role is in Not in this layout.`);
   }
 
-  function duplicate(l: ServiceCueLayout) {
+  async function duplicate(l: ServiceCueLayout) {
     const id = uid("svl");
     setExpandedId(id);
     setNameLayoutId(id);
-    void persist((list) => duplicateLayout(list, l.id, id));
-    announce(`Duplicated as ${copyName(l.name, layouts)}.`);
+    // Named from the list as it is when it saves, so `name` ends as the one that was saved.
+    let name = "";
+    const saved = await persist((list) => {
+      const next = duplicateLayout(list, l.id, id);
+      name = next.find((x) => x.id === id)?.name ?? "";
+      return next;
+    });
+    if (saved && name) announce(`Duplicated as ${name}.`);
   }
 
   async function removeLayout(l: ServiceCueLayout) {
@@ -661,7 +666,7 @@ export function ServiceCueSection() {
                   onToggle={() => setExpandedId(openId === l.id ? null : l.id)}
                   onRename={(name) => void rename(l.id, name)}
                   nameError={nameError?.id === l.id ? nameError.message : null}
-                  onDuplicate={() => duplicate(l)}
+                  onDuplicate={() => void duplicate(l)}
                   onDelete={() => void removeLayout(l)}
                   onUpdate={(patch) => void update(l.id, patch)}
                   onColumns={(change, focus) => {

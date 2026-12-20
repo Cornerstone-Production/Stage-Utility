@@ -265,3 +265,25 @@ test("New layout announces the name that was saved, not the one drawn when it wa
     server.restore();
   }
 });
+
+test("Duplicate announces the name that was saved, not the one drawn when it was clicked", async () => {
+  // The first copy is refused, so the second is saved as "Layout 1 copy" although the
+  // page drew it as "Layout 1 copy 2" when it was clicked.
+  const server = fakeServer([{ id: "svl1", name: "Layout 1", order: 0, columnRoles: [] }], { refuse: (n) => n === 1 });
+  const said = () => document.querySelector("[data-announcer]")?.textContent ?? "";
+  try {
+    await mount();
+    await openCard("Layout 1");
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate Layout 1" }));
+    await eventually(() => assert.equal(server.posts.length, 1));
+    await openCard("Layout 1");
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate Layout 1" }));
+    await server.release(); // refused
+    await eventually(() => assert.equal(server.posts.length, 2));
+    await server.release(); // saved
+    await eventually(() => assert.deepEqual(serverNames(server.stored()), ["Layout 1", "Layout 1 copy"]));
+    await eventually(() => assert.match(said(), /Duplicated as Layout 1 copy\./), 2000);
+  } finally {
+    server.restore();
+  }
+});
