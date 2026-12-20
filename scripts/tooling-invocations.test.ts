@@ -109,6 +109,7 @@ describe("how the scripts are started", () => {
     assert.deepEqual(collect(), [
       ".github/workflows/ci.yml: node --import tsx --test scripts/servicecue-bundle-wrangler.test.ts",
       ".github/workflows/ci.yml: node --import tsx --test scripts/update-scripts.test.ts",
+      ".github/workflows/ci.yml: node scripts/check-display-bundle.ts",
       ".github/workflows/ci.yml: node scripts/ci-scope.ts",
       ".github/workflows/ci.yml: node scripts/ci-scope.ts",
       ".github/workflows/ci.yml: node scripts/run-tests.ts",
