@@ -1047,6 +1047,27 @@ describe("the plot editor", () => {
     assert.equal(DOC.plots[0].version, 1);
   });
 
+  // The server takes a rotation in (-180, 180] and refuses -180 itself. The Rotation field has no min or max on
+  // purpose: every edit goes through fitItem, which wraps the angle into that range, so a turn typed past a
+  // half-circle lands as the same turn the other way round and Save never sends a refused value.
+  for (const [typed, saved] of [["-180", 180], ["200", -160], ["270", -90]] as const) {
+    test(`typing ${typed} into Rotation saves ${saved}, a value the server accepts`, async () => {
+      await mount();
+      await addFromPalette("box");
+      const field = screen.getByRole("textbox", { name: "Rotation" }) as HTMLInputElement;
+      await act(async () => {
+        fireEvent.change(field, { target: { value: typed } });
+        fireEvent.blur(field);
+      });
+      await click(screen.getByRole("button", { name: "Save" }));
+      const put = sent.find((w) => w.what === "PUT /api/stageplots/plots/p-1/items")!;
+      assert.ok(put, `no save: ${writes().join(", ")}`);
+      const rotation = (put.body as { items: { rotation: number }[] }).items[0].rotation;
+      assert.equal(rotation, saved, "the saved rotation is not one the server accepts");
+      assert.equal(Number(field.value.replace("°", "").replace("−", "-").trim()), saved, "the field still shows the typed value");
+    });
+  }
+
   test("a 409 shows Reload and keeps the draft", async () => {
     await mount();
     const mine = await addFromPalette("drumkit");
