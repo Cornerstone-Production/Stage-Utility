@@ -1854,3 +1854,37 @@ describe("duplicating a board with unsaved changes", () => {
     assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/duplicate")).length, 0);
   });
 });
+
+describe("a board deleted elsewhere while a save waits on a question", () => {
+  test("Save over it still saves the boards that are left", async () => {
+    await mount();
+    await click(leftSlot());
+    await click(rightSlot());
+    revs = { "b-left|default": 1, "b-right|default": 1 }; // both saved elsewhere
+    await click(screen.getByRole("button", { name: "Save all" }));
+    // While the question is up, Right wall is deleted from another tab: its edits go.
+    goneBoards = new Set(["b-right"]);
+    await act(async () => {
+      await client!.invalidateQueries({ queryKey: ["boards:list"] });
+    });
+    await settle();
+    await click(within(alertDialog()).getByRole("button", { name: "Save over it" }));
+    await settle();
+    assert.equal(posts("/api/boards/slots").length, 2, "the answer to the question was never sent");
+    assert.deepEqual(sentBoards(1).map((b) => b.boardId), ["b-left"]);
+    assert.ok(!unsaved(), "Left wall's work was stranded by the board that went");
+  });
+
+  test("Set as default promotes nothing when the save it waits on saved nothing", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    await mount();
+    await click(leftSlot());
+    goneBoards = new Set(["b-left"]); // deleted elsewhere: the save is a 404, then nothing is left to send
+    await openMenu(screen.getByRole("button", { name: "Plan board actions" }));
+    await choose(screen.getByRole("menuitem", { name: /^Set .* as/ }));
+    await click(within(alertDialog()).getByRole("button", { name: "Save, then set as default" }));
+    await settle();
+    assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/promote")).length, 0, "promoted a layout that was never saved");
+  });
+});

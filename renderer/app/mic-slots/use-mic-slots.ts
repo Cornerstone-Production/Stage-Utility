@@ -29,6 +29,7 @@ import { confirm, toast } from "../../components/ui";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification, type IpcChannel } from "../../lib/api";
 import { installReply } from "../../lib/optimistic";
 import { joinWithAnd } from "../../lib/join-with-and";
+import { logFailure } from "../../lib/report-failure";
 import { BOARDS_CHANGED_CHANNEL, type BoardsChanged } from "@main/types/boards-changed";
 import { useStageState } from "../../main/use-stage-state";
 import { useWirelessTelemetryStatus } from "../../main/use-wireless-telemetry";
@@ -433,7 +434,7 @@ export function useMicSlots() {
   const [saveError, setSaveError] = useState<{ message: string; boardIds: string[] } | null>(null);
 
   async function saveAll(): Promise<boolean> {
-    return submitSave(dirtyIds, false);
+    return (await submitSave(dirtyIds, false)).length > 0;
   }
 
   /**
@@ -443,13 +444,18 @@ export function useMicSlots() {
    * nothing). The page then re-reads the boards, drops what vanished, says whose
    * edits went, and saves the rest once, so one dead board does not strand the
    * others' work.
+   *
+   * Resolves to the boards it saved. A board whose edits were dropped while a
+   * dialog was up (deleted elsewhere) has nothing to send and is left out, so it
+   * cannot take the others down with it.
    */
-  async function submitSave(ids: string[], retried: boolean): Promise<boolean> {
-    if (ids.length === 0) return true;
-    return whileWriting(ids, () => submitSaveNow(ids, retried));
+  async function submitSave(ids: string[], retried: boolean): Promise<string[]> {
+    const live = ids.filter((id) => id in editsRef.current);
+    if (live.length === 0) return [];
+    return whileWriting(live, () => submitSaveNow(live, retried));
   }
 
-  async function submitSaveNow(ids: string[], retried: boolean): Promise<boolean> {
+  async function submitSaveNow(ids: string[], retried: boolean): Promise<string[]> {
     setSaving(true);
     setSaveError(null);
     // What is sent, by board: an edit made while this is in flight is a different
@@ -477,7 +483,7 @@ export function useMicSlots() {
       // just saved: its revision is the new one.
       for (const id of ids) if (id in editsRef.current) bases.current.set(id, savedRev(id));
       pageTarget.announceSaved(plural(ids.length, "board"));
-      return true;
+      return ids;
     } catch (err) {
       const message = errorMessage(err);
       if ((err as { status?: number }).status === 409 && !retried) return resolveConflict(ids, message, staleNamed(err));
@@ -496,7 +502,8 @@ export function useMicSlots() {
       const named = staleNamed(err) ?? boards.filter((b) => message.startsWith(`Board "${b.name}"`)).map((b) => b.id);
       setSaveError({ message, boardIds: named });
       toast.error(`Nothing was saved. ${message}`);
-      return false;
+      logFailure("mic-slots", "save all", err, plural(ids.length, "board"));
+      return [];
     } finally {
       setSaving(false);
     }
@@ -509,7 +516,7 @@ export function useMicSlots() {
    * let the operator choose: save over them, or keep the edits unsaved (Discard
    * then shows theirs).
    */
-  async function resolveConflict(ids: string[], message: string, staleIds: string[] | null): Promise<boolean> {
+  async function resolveConflict(ids: string[], message: string, staleIds: string[] | null): Promise<string[]> {
     const named = staleIds ?? boards.filter((b) => message.startsWith(`Board "${b.name}"`)).map((b) => b.id);
     console.warn(`[mic-slots] save-all refused, ${plural(named.length, "board")} changed elsewhere: ${message}`);
     await refresh();
@@ -524,10 +531,10 @@ export function useMicSlots() {
     if (!ok) {
       setSaveError({ message, boardIds: named });
       toast.error(`Nothing was saved. ${message}`);
-      return false;
+      return [];
     }
-    // Over what is saved NOW, for every board in the save: the read above has it.
-    for (const id of ids) bases.current.set(id, savedRev(id));
+    // Over what is saved NOW, for every board in the save still edited: the read above has it.
+    for (const id of ids) if (id in editsRef.current) bases.current.set(id, savedRev(id));
     return submitSave(ids, true);
   }
 
@@ -946,7 +953,12 @@ export function useMicSlots() {
       destructive: true,
     });
     if (!ok) return false;
-    if (unsaved.length > 0 && !(await submitSave(unsaved, false))) return false;
+    // Promoted only over a real save of every one of them: a board left out of it
+    // (refused, or deleted elsewhere meanwhile) would promote its old layout.
+    if (unsaved.length > 0) {
+      const saved = await submitSave(unsaved, false);
+      if (unsaved.some((id) => !saved.includes(id))) return false;
+    }
     const r = await eachBoard(targets, (id) => sendState("boards:promote", { id, planId }));
     reportPartial("Set as default", { done: r.landed.length, failed: r.failed });
     if (r.landed.length > 0 && Object.keys(editsRef.current).length === 0) setOwnSide("default");
