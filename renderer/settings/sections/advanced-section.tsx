@@ -1137,9 +1137,11 @@ function TimezoneField({
     // zones we can name rather than rendering an empty picker.
     const f = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf;
     const all = typeof f === "function" ? f("timeZone") : [];
-    if (all.length) return all;
     const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return Array.from(new Set([hostTimezone, browser, "UTC"].filter(Boolean)));
+    // The stored zone is always offered: the server took it, and a browser's
+    // list can lack one (most omit "UTC"), which drew it as "not found".
+    const listed = all.length ? all : [hostTimezone, browser, "UTC"];
+    return Array.from(new Set([...listed, timezone].filter((z): z is string => Boolean(z))));
   })();
 
   const effective = timezone ?? hostTimezone;
