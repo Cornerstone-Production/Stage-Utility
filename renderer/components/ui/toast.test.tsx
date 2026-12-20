@@ -144,3 +144,20 @@ describe("the same message again", () => {
     assert.ok(present("Undo it"), "the Undo button is gone");
   });
 });
+
+describe("the Toaster", () => {
+  test("shows a toast fired before it mounted", () => {
+    // It started empty and heard only of later toasts, so a boot-time failure
+    // was silent until the next toast brought every held one up at once.
+    toast.error("Fired before mount");
+    render(React.createElement(Toaster));
+    assert.ok(present("Fired before mount"), "a toast fired before the Toaster mounted was not shown");
+  });
+
+  test("names its close button", () => {
+    render(React.createElement(Toaster));
+    act(() => toast.info("Named close"));
+    const close = [...document.querySelectorAll("li button")].map((b) => b.getAttribute("aria-label"));
+    assert.ok(close.includes("Dismiss"), `close buttons are named ${JSON.stringify(close)}`);
+  });
+});

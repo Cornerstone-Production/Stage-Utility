@@ -26,9 +26,13 @@ const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { AdvancedSection } = await import("./advanced-section.js");
 const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
+const { __resetToastsForTests } = await import("../../components/ui/toast.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  __resetToastsForTests();
+});
 
 const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 /** The newest toast only, scoped to the Toast viewport (`.fixed.bottom-4.right-4`
