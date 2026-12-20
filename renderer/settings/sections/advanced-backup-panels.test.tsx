@@ -9,6 +9,8 @@
 //   so the operator could not tell backups were unset.
 // - A snapshot list that could not be read said "No saved snapshots yet.", which
 //   an operator reads as no restore points existing.
+// - The destination box was seeded blank when the schedule was already cached (a
+//   return to the page), and a blur then saved the blank over the real path.
 //
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND: node:assert inspects
 // `actual` to build its message, and inspecting a live jsdom element does not
@@ -45,8 +47,9 @@ function inert(url: string, init?: RequestInit) {
   return ok({});
 }
 
-function mount() {
+function mount(cachedSchedule?: typeof SCHEDULE) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
+  if (cachedSchedule) queryClient.setQueryData(["backup:schedule"], cachedSchedule);
   return render(
     React.createElement(
       QueryClientProvider,
@@ -149,6 +152,21 @@ test("control: an empty snapshot list still says there are none", async () => {
   try {
     mount();
     await eventually(() => assert.ok(screen.queryByText(/No saved snapshots yet/), "an empty list no longer says so"));
+  } finally {
+    f.restore();
+  }
+});
+
+test("the destination box shows the stored path when the schedule is already cached", async () => {
+  const stored = { ...SCHEDULE, destination: "/mnt/nas/stage-backups" };
+  const f = stubFetchWithLog((url, init) => {
+    if (url.includes("/api/backup/schedule")) return ok(stored);
+    return inert(url, init);
+  });
+  try {
+    mount(stored);
+    const box = await eventually(() => screen.getByRole("textbox", { name: "Backup destination directory" }) as HTMLInputElement);
+    assert.equal(box.value, stored.destination, `the stored destination is drawn as "${box.value}"`);
   } finally {
     f.restore();
   }
