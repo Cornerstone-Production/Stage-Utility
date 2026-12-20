@@ -19,6 +19,7 @@ import { Button } from "../../components/ui/button";
 import { confirm } from "../../components/ui/confirm-dialog";
 import { Dialog } from "../../components/ui/dialog";
 import { Switch } from "../../components/ui/switch";
+import { logToServer } from "../../lib/client-log";
 import { loadPdf, type OpenPdf } from "../../lib/pdf-raster";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { formatBytes, plotsUsing } from "../../main/stageplots/doc-helpers";
@@ -254,6 +255,12 @@ export function BackgroundsCard({
     [pickingNow],
   );
 
+  /** The PDF is on the server by now, with no background using it: say so, and that the tidy removes it. */
+  const keptWithoutPage = (file: File, problem: string) => {
+    logToServer("stageplots", `${problem}; the PDF "${file.name.slice(0, STAGEPLOT_LIMITS.nameChars)}" stays on the server until the tidy removes it`);
+    return `${problem}. The PDF stays on the server until the hourly tidy removes it; choose it again to retry.`;
+  };
+
   const uploadPage = async (file: File, pdf: OpenPdf, page: number) => {
     const name = file.name.slice(0, STAGEPLOT_LIMITS.nameChars);
     setBusy("Uploading the PDF…");
@@ -269,13 +276,13 @@ export function BackgroundsCard({
       raster = await pdf.renderPage(page, PAGE_LONG_EDGE);
     } catch (err) {
       setBusy(null);
-      setError(`Couldn't render page ${page} of ${file.name}: ${errorMessage(err)}`);
+      setError(keptWithoutPage(file, `Couldn't render page ${page} of ${file.name}: ${errorMessage(err)}`));
       return;
     }
     setBusy("Converting…");
     const made = await save(() => stageplotsApi.uploadImage(name, raster, { original: kept.value.originalHash, page, pages: pdf.pages }));
     setBusy(null);
-    setError(made.ok ? null : made.error);
+    setError(made.ok ? null : keptWithoutPage(file, made.error));
     if (made.ok) onSelect(made.value.id);
   };
 

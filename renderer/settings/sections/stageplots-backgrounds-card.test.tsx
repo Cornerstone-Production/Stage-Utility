@@ -18,7 +18,7 @@ import { errorMessage } from "@main/services/errors";
 import type { StagePlotsView } from "@main/types/stageplots";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct } from "../../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { alerts, ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
@@ -126,6 +126,39 @@ test("leaving the page with the page picker open releases the PDF and every thum
     assert.deepEqual([...urls.revoked].sort(), [...urls.made].sort(), "thumbnail URLs were left behind");
   } finally {
     urls.restore();
+    f.restore();
+  }
+});
+
+test("a page that will not render says the PDF stays on the server, and logs it", async () => {
+  const f = server({ status: 200 });
+  const open = fakePdf(1, { renderFails: true });
+  try {
+    await mount(open);
+    await choose();
+    await eventually(() => assert.match(alerts(), /Couldn't render page 1 of Plan set\.pdf: the page would not draw/));
+    assert.match(alerts(), /PDF stays on the server until the hourly tidy removes it/);
+    assert.equal(open.state.destroyed, 1, "a failed one-page upload left the PDF open");
+    assert.ok(
+      f.logs.some((l) => l.tag === "stageplots" && /Plan set\.pdf.*stays on the server/.test(l.message)),
+      `no [stageplots] line: ${JSON.stringify(f.logs)}`,
+    );
+  } finally {
+    f.restore();
+  }
+});
+
+test("a conversion the server refuses says the PDF stays on the server, and logs it", async () => {
+  const f = server({ status: 500 });
+  const open = fakePdf(1);
+  try {
+    await mount(open);
+    await choose();
+    await eventually(() => assert.match(alerts(), /the converter is down/));
+    assert.match(alerts(), /PDF stays on the server until the hourly tidy removes it/);
+    assert.ok(f.logs.some((l) => l.tag === "stageplots" && /stays on the server/.test(l.message)), `no [stageplots] line: ${JSON.stringify(f.logs)}`);
+    assert.equal(open.state.destroyed, 1);
+  } finally {
     f.restore();
   }
 });
