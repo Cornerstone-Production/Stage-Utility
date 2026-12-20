@@ -784,13 +784,21 @@ function AutoBackupPanel() {
     setDest(stored);
   }
 
-  async function patch(partial: Partial<BackupSchedule>) {
-    try {
-      const next = await invoke<BackupSchedule>("backup:setSchedule", partial);
-      queryClient.setQueryData(["backup:schedule"], next);
-    } catch (e) {
-      toast.error(`Couldn't save: ${errorMessage(e)}`);
-    }
+  // The numeric fields save on every keystroke, and this schedule has no push to
+  // put right a save that reached the server out of order: typing "30" sent 3 and
+  // 30, and a 3 that landed last stayed. Saves go out one at a time, in the order
+  // made, so the server and the last answer painted both end on the newest.
+  const saves = useRef(Promise.resolve());
+  function patch(partial: Partial<BackupSchedule>): Promise<void> {
+    saves.current = saves.current.then(async () => {
+      try {
+        const next = await invoke<BackupSchedule>("backup:setSchedule", partial);
+        queryClient.setQueryData(["backup:schedule"], next);
+      } catch (e) {
+        toast.error(`Couldn't save: ${errorMessage(e)}`);
+      }
+    });
+    return saves.current;
   }
 
   async function runNow() {
