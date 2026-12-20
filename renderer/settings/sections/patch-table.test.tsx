@@ -8,6 +8,10 @@
 //
 // Rendered with an onChange that never feeds back, as a parent that has not
 // re-rendered yet: each call is applied to the list the way the editor applies it.
+// The editor's own variant and This week branches (patch-section.tsx onTableChange)
+// are not tested this way: through the real page, React renders between two
+// change events even inside one act(), so a two-edit test there passed on the
+// unfixed code. They take the same updater, which the type holds them to.
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
