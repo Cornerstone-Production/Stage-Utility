@@ -1,0 +1,259 @@
+// History's per-service editing: the window form, the merge panel and the row
+// drafts belong to the service they were opened for, and no action runs twice.
+//
+// Two recordings on one date with DIFFERENT times, so a form carried from one
+// to the other is a real change on the second and would be sent: with equal
+// times the stale form would read as untouched and the test would pass on the
+// bug. Driven through the real renderer/lib/api.ts (fetch routed by URL, SSE
+// through a fake EventSource, the real confirm dialog), and every assertion is
+// on what was sent or what the operator reads.
+
+import { strict as assert } from "node:assert";
+import { after, before, beforeEach, describe, test } from "node:test";
+
+import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
+import { ok, reply } from "../../test-fixtures/fetch-log.js";
+
+const teardown = installDom();
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
+
+const DATE = "2026-09-17";
+/** Local stamps, so the HH:MM the fields show is predictable under any TZ. */
+const at = (hhmm: string) => new Date(`${DATE}T${hhmm}:00`).toISOString();
+
+const A = "st1:plan-a:t-a";
+const B = "st1:plan-b:t-b";
+
+function service(key: string, title: string, start: string, mid: string, end: string) {
+  return {
+    serviceKey: key,
+    serviceTypeId: "st1",
+    serviceTypeName: "Weekend",
+    planId: key,
+    planTitle: title,
+    seriesTitle: null,
+    serviceDate: DATE,
+    serviceTimeId: key,
+    serviceTimeStartsAt: at(start),
+    startedAt: at(start),
+    endedAt: at(end),
+    items: [
+      { itemId: `${key}:welcome`, title: `${title} welcome`, sequence: 0, plannedLengthSec: 300, startedAt: at(start), endedAt: at(mid), actualDurationSec: 900 },
+      { itemId: `${key}:sermon`, title: `${title} sermon`, sequence: 1, plannedLengthSec: 1800, startedAt: at(mid), endedAt: at(end), actualDurationSec: 3600 },
+    ],
+  };
+}
+
+const RECORDS = new Map([
+  [A, service(A, "First Service", "09:00", "09:15", "10:15")],
+  [B, service(B, "Second Service", "11:00", "11:15", "12:15")],
+]);
+
+interface Sent {
+  method: string;
+  url: string;
+  body: Record<string, unknown>;
+}
+
+/** What the fake server was sent, and hooks to hold or refuse a write. */
+interface Server {
+  sent: Sent[];
+  /** Answer a write. Undefined falls through to `{ ok: true }`. */
+  answer?: (s: Sent) => unknown;
+}
+
+function installFetch(server: Server) {
+  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: string }) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (method !== "GET") {
+      const s = { method, url, body: JSON.parse(init?.body ?? "{}") as Record<string, unknown> };
+      server.sent.push(s);
+      return (await server.answer?.(s)) ?? ok({ ok: true });
+    }
+    if (url === "/api/service-timeline") return ok([...RECORDS.values()]);
+    if (url === "/api/attendance/history?summary=1") return ok([]);
+    if (url === "/api/spl/summary") return ok([]);
+    if (url === "/api/baptism/sessions") return ok([]);
+    const one = /^\/api\/service-timeline\/([^/]+)$/.exec(url);
+    if (one) return ok(RECORDS.get(decodeURIComponent(one[1]!)) ?? null);
+    if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(null);
+    if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(null);
+    throw new Error(`unexpected fetch: ${method} ${url}`);
+  };
+}
+
+const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
+const React = (await import("react")).default;
+const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+
+after(() => unmountAndTeardown(cleanup, teardown));
+
+const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
+
+const buttonLater = (root: Element, label: string, why: string) =>
+  eventually(() => {
+    const found = [...root.querySelectorAll("button")].find((b) => text(b) === label || text(b).includes(label));
+    assert.ok(found, why);
+    return found as HTMLButtonElement;
+  });
+
+/** The NEWEST toast: toasts linger across tests in one jsdom document. */
+const toasts = () => [...document.querySelectorAll(".text-footnote")].map(text);
+
+const title = (root: Element) => text(root.querySelector('[data-testid="history-service-header"] .text-title3') ?? root);
+
+const posted = (server: Server, path: string) => server.sent.filter((s) => s.url === path);
+
+describe("History: an edit belongs to the service it was opened for", () => {
+  let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
+
+  before(async () => {
+    ({ ServiceHistorySection } = await import("./service-history-section.js"));
+  });
+
+  beforeEach(async () => {
+    cleanup();
+    await resetClientCaches();
+  });
+
+  async function mount(server: Server) {
+    installFetch(server);
+    const view = render(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(ServiceHistorySection),
+        React.createElement(ConfirmHost),
+        React.createElement(Toaster),
+      ),
+    );
+    await settle();
+    await settle();
+    return view;
+  }
+
+  async function open(view: { container: HTMLElement }, name: string) {
+    fireEvent.click(await buttonLater(view.container, name, `the row for ${name} never rendered`));
+    await settle();
+    await eventually(() => assert.equal(title(view.container), name, `${name}'s page never opened`));
+  }
+
+  async function back(view: { container: HTMLElement }) {
+    fireEvent.click(await buttonLater(view.container, "← All services", "no way back to the list"));
+    await settle();
+  }
+
+  test("a window form opened on one service is not open, or saved, on the next", async () => {
+    const server: Server = { sent: [] };
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+    await settle();
+    assert.ok(view.container.querySelector('input[type="time"]'), "Edit times opened no form on the first service");
+
+    await back(view);
+    await open(view, "Second Service");
+
+    // If the form followed the operator here, its Save is the wrong-service
+    // write: press it, so the assertion below is about what reached the server.
+    const save = [...view.container.querySelectorAll("button")].find((b) => text(b) === "Save");
+    if (save) {
+      fireEvent.click(save);
+      await settle();
+    }
+    assert.deepEqual(
+      posted(server, "/api/history/window").map((s) => s.body),
+      [],
+      "the first service's times were sent as an edit to the second",
+    );
+    assert.equal(view.container.querySelectorAll('input[type="time"]').length, 0, "the edit form is still open on the next service");
+  });
+
+  test("a merge panel opened on one service is not open on the next", async () => {
+    const server: Server = { sent: [] };
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Merge…", "no Merge button"));
+    await settle();
+    const picker = await eventually(() => {
+      const found = view.container.querySelector("select");
+      assert.ok(found, "the merge panel never opened");
+      return found;
+    });
+    fireEvent.change(picker, { target: { value: B } });
+    await settle();
+
+    await back(view);
+    await open(view, "Second Service");
+    assert.equal(
+      [...view.container.querySelectorAll("button")].filter((b) => text(b) === "Merge + delete this").length,
+      0,
+      "the merge panel opened on the first service is still open on the second",
+    );
+  });
+
+  test("a merge whose chosen service has gone is refused out loud, not silently dropped", async () => {
+    const server: Server = { sent: [] };
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Merge…", "no Merge button"));
+    await settle();
+    const picker = await eventually(() => {
+      const found = view.container.querySelector("select");
+      assert.ok(found, "the merge panel never opened");
+      return found;
+    });
+    fireEvent.change(picker, { target: { value: B } });
+    await settle();
+
+    // The chosen target is deleted elsewhere while the panel is open.
+    act(() => FakeEventSource.last!.push("service-timeline:removed", { serviceKey: B }));
+    await settle();
+
+    const before = toasts().length;
+    fireEvent.click(await buttonLater(view.container, "Merge + delete this", "the merge panel closed"));
+    await settle();
+    assert.deepEqual(posted(server, "/api/history/merge"), [], "a merge was sent into a service that is gone");
+    await eventually(() =>
+      assert.match(toasts().slice(before).join(" | "), /merge/i, "pressing Merge did nothing and said nothing"),
+    );
+  });
+
+  test("a trim confirmed after the page moved off its service is refused, not sent", async () => {
+    const server: Server = {
+      sent: [],
+      answer: (s) =>
+        s.url === "/api/history/window" && !s.body.trim
+          ? reply(409, { error: "That window would delete 1 timeline item recorded outside it. Nothing was changed.", code: "trims-data" })
+          : undefined,
+    };
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+    await settle();
+    const start = view.container.querySelector<HTMLInputElement>('input[type="time"]')!;
+    fireEvent.change(start, { target: { value: "09:05" } });
+    fireEvent.click(await buttonLater(view.container, "Save", "no Save button"));
+    await settle();
+    const trim = await buttonLater(document.body, "Trim", "the trim was never confirmed");
+
+    // While the confirm is up, the service is removed elsewhere and the page
+    // leaves it.
+    act(() => FakeEventSource.last!.push("service-timeline:removed", { serviceKey: A }));
+    await settle();
+
+    const before = toasts().length;
+    fireEvent.click(trim);
+    await settle();
+    assert.deepEqual(
+      posted(server, "/api/history/window").map((s) => s.body.trim ?? false),
+      [false],
+      "the trim was sent for a service the page had already left",
+    );
+    await eventually(() =>
+      assert.match(toasts().slice(before).join(" | "), /not (sent|saved)/i, "the refused trim said nothing"),
+    );
+  });
+});

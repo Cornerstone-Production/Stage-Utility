@@ -592,8 +592,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   }, [selectedKey]);
 
   const [day, setDay] = useState<string | null>(null);
-  // Editing the service window (times) in the detail view.
-  const [editingTimes, setEditingTimes] = useState(false);
+  // The service the window form and the merge panel were opened for. Keyed,
+  // not a flag: a form is open only on its own service, and every write sends
+  // that service's key.
+  const [editingFor, setEditingFor] = useState<string | null>(null);
   const [editStart, setEditStart] = useState("");
   const [editEnd, setEditEnd] = useState("");
   /** The zone the open form was filled in, and so the zone it is read back in.
@@ -608,7 +610,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   const [itemTimeDraft, setItemTimeDraft] = useState<Record<string, { start: string; end: string }>>({});
   /** Rows with a save in flight, so a double-click cannot send two. */
   const [itemTimeSaving, setItemTimeSaving] = useState<Set<string>>(new Set());
-  const [merging, setMerging] = useState(false);
+  const [mergingFor, setMergingFor] = useState<string | null>(null);
   const [mergeTarget, setMergeTarget] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   // Export builder: date range + which sheets. None checked by default — the user
@@ -944,6 +946,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     setAttendance(null);
     setSpl(null);
     setReadFor(NO_READS_ANSWERED);
+    setEditingFor(null);
+    setMergingFor(null);
+    setMergeTarget("");
+    setItemTimeDraft({});
   });
 
   useEffect(() => {
@@ -1228,6 +1234,17 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     // them. Leaving the tiles in place beside the header put Started, Planned,
     // Actual and Avg overrun on screen twice.
     const det = detail; // narrow for the async handler
+    const editingTimes = editingFor === det.serviceKey;
+    const merging = mergingFor === det.serviceKey;
+    /** Whether the page is still on `key` after an await. A write for a service
+     *  the operator has left is refused, and says so. */
+    function stillOn(key: string, what: string): boolean {
+      if (selectedKeyRef.current === key) return true;
+      toast.error(`${what} not sent: the page has moved off the service it was for`);
+      return false;
+    }
+    /** Close a form only if it is still the one for `key`. */
+    const closeFor = (key: string) => (cur: string | null) => (cur === key ? null : cur);
     const linkedBap = linkBaptisms(baptisms ?? [], detail);
     // The Baptisms entry rides alongside SERVICE_SECTIONS's own three, in the
     // same order the cards actually sit in the page — the header takes this
@@ -1257,7 +1274,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       setEditStart(toZonedTimeInput(det.startedAt, zone));
       setEditEnd(toZonedTimeInput(det.endedAt, zone));
       setItemTimeDraft({}); // rows render from the record until they are typed in
-      setEditingTimes(true);
+      setMergingFor(null);
+      setEditingFor(det.serviceKey);
     }
     /**
      * Send only the fields the operator changed.
@@ -1272,6 +1290,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * midnight ends on the next day.
      */
     async function saveTimes(trim = false) {
+      const key = det.serviceKey;
+      if (!stillOn(key, trim ? "Trim" : "Times")) return;
       const z = editZone;
       const recordedStart = Date.parse(det.startedAt);
       const startedAt = editStart !== toZonedTimeInput(det.startedAt, z)
@@ -1282,12 +1302,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         ? fromZonedTimeInput(editEnd, Number.isFinite(startMs) ? startMs + HALF_DAY_MS : Date.parse(det.endedAt ?? ""), z)
         : undefined;
       if (!startedAt && !endedAt) {
-        setEditingTimes(false);
+        setEditingFor(closeFor(key));
         return;
       }
       try {
-        await invoke("history:editWindow", { serviceKey: det.serviceKey, startedAt, endedAt, ...(trim ? { trim } : {}) });
-        setEditingTimes(false);
+        await invoke("history:editWindow", { serviceKey: key, startedAt, endedAt, ...(trim ? { trim } : {}) });
+        setEditingFor(closeFor(key));
         setReloadKey((k) => k + 1);
         toast.success("Service times updated");
       } catch (e) {
@@ -1357,19 +1377,25 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     // Other same-day recordings this one could merge into (fix a mis-split service).
     const mergeCandidates = (list ?? []).filter((s) => s.serviceKey !== det.serviceKey && s.serviceDate === det.serviceDate);
     async function doMerge() {
+      const source = det.serviceKey;
       const tgt = mergeCandidates.find((s) => s.serviceKey === mergeTarget);
-      if (!tgt) return;
+      if (!tgt) {
+        setMergeTarget("");
+        toast.error("Merge not sent: the service it was going into is no longer listed. Pick it again.");
+        return;
+      }
       if (!(await confirm({
         title: `Merge into "${tgt.planTitle ?? "the selected service"}"?`,
         message: "This recording's items + attendance samples move into the selected service (matching items aren't duplicated), then THIS record is deleted. Use to reunite a service that was split across two records.",
         confirmLabel: "Merge + delete this",
         destructive: true,
       }))) return;
+      if (!stillOn(source, "Merge")) return;
       try {
-        await invoke("history:merge", { sourceKey: det.serviceKey, targetKey: mergeTarget });
-        setMerging(false);
+        await invoke("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
+        setMergingFor(closeFor(source));
         setMergeTarget("");
-        setSelectedKey(mergeTarget); // jump to the record we merged into
+        setSelectedKey(tgt.serviceKey); // jump to the record we merged into
         reload(); // drop the now-deleted source from the list (avoid a dead row)
         // mergeServiceRecords deletes the source's attendance record too (same
         // serviceKey the timeline's own reload() above just dropped). Its
@@ -1378,7 +1404,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // draw an attendance-only "no items recorded" row and an extra Trends
         // point (rows/Trends both derive from list + attList). Same as
         // deleteService's optimistic removal just above.
-        setAttList((prev) => prev.filter((a) => a.serviceKey !== det.serviceKey));
+        setAttList((prev) => prev.filter((a) => a.serviceKey !== source));
         setReloadKey((k) => k + 1);
         toast.success("Merged");
       } catch (e) {
@@ -1554,7 +1580,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           onBack={() => setSelectedKey(null)}
           onEditTimes={startEditTimes}
           onCopyReport={copyServiceReport}
-          onMerge={mergeCandidates.length > 0 ? () => { setMerging((v) => !v); setEditingTimes(false); } : undefined}
+          onMerge={mergeCandidates.length > 0 ? () => { setMergingFor(merging ? null : det.serviceKey); setEditingFor(null); } : undefined}
           onRebuild={rebuildFromRaw}
           onDelete={() => void deleteService(det.serviceKey, det.planTitle ?? det.serviceKey)}
           onResetPacing={doResetPacing}
@@ -1578,7 +1604,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               </Select>
             </label>
             <Button variant="accent" size="small" disabled={!mergeTarget} onClick={doMerge}>Merge + delete this</Button>
-            <Button variant="transparent" size="small" onClick={() => setMerging(false)}>Cancel</Button>
+            <Button variant="transparent" size="small" onClick={() => setMergingFor(null)}>Cancel</Button>
             <span className="text-caption2 text-fg-muted flex-1 min-w-[14rem]">
               Moves this recording's items + attendance samples into the chosen service (matching items aren't duplicated), then deletes this record. For reuniting a service split across two records (e.g. one that overran into the next occurrence).
             </span>
@@ -1595,7 +1621,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               <input type="time" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
             </label>
             <Button variant="accent" size="small" onClick={() => void saveTimes()}>Save</Button>
-            <Button variant="transparent" size="small" onClick={() => setEditingTimes(false)}>Cancel</Button>
+            <Button variant="transparent" size="small" onClick={() => setEditingFor(null)}>Cancel</Button>
             <Button variant="transparent" size="small" onClick={recalc} tooltip="Re-derive peak/min from samples without changing the window">Recalculate</Button>
             <span className="text-caption2 text-fg-muted flex-1 min-w-[14rem]">
               {/* The zone, said only when it differs from this browser's: the
