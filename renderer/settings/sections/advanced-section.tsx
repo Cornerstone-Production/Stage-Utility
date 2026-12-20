@@ -36,6 +36,7 @@ import { DataArchivePanel } from "./data-archive-panel";
 import { SERVER_ID_FLASH, ServerIdStatus } from "./server-id-field";
 import { HostNamesCard } from "./host-names-card";
 import { listLoadState, useLogLoadFailure } from "../../components/integration-row-list";
+import { useSavedState } from "../../lib/use-resync-on";
 import { HistoryMilestonesPanel } from "./history-milestones-panel";
 import { WhatsNewButton } from "./whats-new";
 import { GuardedButton } from "./guarded-button";
@@ -779,13 +780,8 @@ function AutoBackupPanel() {
   const sched = schedule.data;
   useLogLoadFailure("backup", "the backup schedule", schedule.error);
   const [busy, setBusy] = useState(false);
-  const [dest, setDest] = useState("");
   const stored = sched?.destination ?? "";
-  const [lastDest, setLastDest] = useState(stored);
-  if (stored !== lastDest) {
-    setLastDest(stored);
-    setDest(stored);
-  }
+  const [dest, setDest] = useSavedState(stored);
 
   // The numeric fields save on every keystroke, and this schedule has no push to
   // put right a save that reached the server out of order: typing "30" sent 3 and
@@ -1361,8 +1357,9 @@ export function AdvancedSection({
   /** Called when the operator picks a tab, which the URL then hands back as `tab`. Without it the page keeps its own tab, starting at `tab`. */
   onTabChange?: (tab: AdvancedPageTab) => void;
 }) {
-  // Local field state so typing doesn't fight the live store; commit on blur.
-  const [publicUrl, setPublicUrl] = useState(stageState.publicUrl ?? "");
+  // A draft committed on blur, that follows the stored address whenever it changes
+  // (the server's normalized form after a save, a restore, another operator's save).
+  const [publicUrl, setPublicUrl] = useSavedState(stageState.publicUrl ?? "");
   const customize = useCustomize();
   // Bulky and rarely needed — collapsed by default, expanded with a plain
   // inline text button rather than a Collapsible.
