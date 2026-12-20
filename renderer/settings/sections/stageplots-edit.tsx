@@ -41,7 +41,7 @@ import { UnsavedBanner } from "../../components/ui/unsaved-banner";
 import type { ApiError } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import type { OpenPdf } from "../../lib/pdf-raster";
-import { uid } from "../../lib/uid";
+import { uid } from "@main/services/uid";
 import { useElementSize } from "../../lib/use-element-size";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { useResyncOn } from "../../lib/use-resync-on";

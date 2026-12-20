@@ -324,6 +324,15 @@ git diff --numstat origin/beta...HEAD -- main renderer publish scripts ':(exclud
 git diff --numstat origin/beta...HEAD -- '*.test.*' '**/test/**' | awk '{a+=$1; d+=$2} END {printf "tests +%d -%d\n", a, d}'
 ```
 
+`npm run type-check` compiles the whole app, then `main/` on its own
+(`main/tsconfig.json`), then the tooling scripts. The second pass is why a server
+file must import every type it names: the renderer declares `View`, `Output`, `Slot`
+and about a hundred more as globals, and the whole-app pass lets a server file use
+one it never imported. `main/` may not import `renderer/`; shared code lives under
+`main/` and the renderer imports it as `@main/...`. A test that must drive renderer
+code against the server is named in that config's `exclude`, which
+`main/main-program.test.ts` holds to an exact list.
+
 CI runs the same four, plus `npm audit --audit-level=high`. Lint is clean; a new
 warning is yours to fix. Two cheap checks run on every pull request and are worth
 running first: `node scripts/check-public-hygiene.ts` (see
@@ -409,7 +418,9 @@ true: it watches the files each test file's process reads or imports through Nod
 `fs` (not a directory listing, a `git` query or a process started without the
 test's flags) and fails,
 naming the test and the file, when a test reads documentation the script would skip
-it for, or a root test outside `WORKER_TESTS` reads the Worker. Anything else (tests
+it for, or a root test outside `WORKER_TESTS` reads the Worker. It also fails, naming the test, when a
+test dials `planningcenteronline.com`: answer the transport with `stubPcoRequest`
+(`main/services/fixtures/pco-request.ts`) instead. Anything else (tests
 and the Worker together, support code a test imports, a listing that cannot be read,
 comes back empty or may be cut off, a manual run) runs everything. The secret scan,
 commit-lint and public-hygiene workflows are separate and run on every PR, whatever
@@ -709,6 +720,7 @@ code: the module exists and exports every name in its Call column.
 | Module | Answers | Call |
 |---|---|---|
 | `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
+| `main/services/app-version.ts` | What version is running? (`package.json` in a checkout, the `VERSION` file in a packaged install; a bundle's `appVersion` stamp is this) | `pkgVersion` |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
 | `main/services/cached-read.ts` | One read shared while it is out and kept for a while, that an invalidate stops any read already out from filling | `CachedRead` |
@@ -748,6 +760,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
+| `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
 | `main/types/css-color.ts` | Is this text a color the app stores, and what is it as numbers? (the picker and the server read one grammar) | `parseColor`, `isColorText` |
 | `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
@@ -761,9 +774,8 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
 | `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
-| `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry | `nextRetryDelay` |
+| `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry; spreading out clients that failed together | `nextRetryDelay`, `withJitter` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
-| `renderer/lib/uid.ts` | A new id in the browser | `uid` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
 | `renderer/lib/use-element-size.ts` | An element's measured size | `useElementSize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |

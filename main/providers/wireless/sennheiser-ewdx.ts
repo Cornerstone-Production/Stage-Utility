@@ -1,15 +1,3 @@
-// SennheiserEwDx — Sennheiser EW-DX digital wireless (EM2 / EM4 receivers and the
-// CHG 70N charger) via Sennheiser Sound Control (SSCv2): JSON over UDP, port 45.
-//
-// Property paths are taken from the Bitfocus Companion EW-DX module (real, working
-// code): RX config at `/rx{n}/{name,frequency,mute,warnings}`, RF quality at
-// `m.rx{n}.rsqi` (0 = no signal), transmitter battery at `mates.tx{n}.battery.gauge`
-// (0–100 %); charger bays at `bays.{bat_gauge,state,bat_health,bat_cycles,device_type}[i]`.
-// EW-DX exposes `gain` (a setting) but no live audio VU over SSC → audioLevel stays null.
-//
-// SSCv2 subscription form: {"osc":{"state":{"subscribe":[{"#":{"lifetime":L}, <paths:null>}]}}}.
-// We (re)subscribe on connect and every poll tick (renew before the lifetime lapses);
-// the base's device/name ping + watchdog handle liveness. SENNHEISER_DEBUG=1 logs frames.
 
 import { SennheiserSscBase, buildQuery, clampBars, formatSscFrequency, numOrNull, readPath } from "./sennheiser-ssc.js";
 
@@ -73,15 +61,7 @@ export class SennheiserEwDx extends SennheiserSscBase {
         buildQuery(["mates", `tx${ch}`, "name"], null, mate);
         subs.push(mate);
 
-        // Runtime remaining, in its OWN subscription rather than beside the
-        // gauge. `battery/lifetime` is documented for EW-DX but has not been
-        // read off a device here, and SSC rejects a subscription containing an
-        // unknown address — bundled with the gauge, one wrong path would cost
-        // the battery percentage that already works.
-        //
-        // (The inner "lifetime" is Sennheiser's name for runtime minutes. The
-        // "#" lifetime above is how long the SUBSCRIPTION lives. Same word,
-        // unrelated meanings, and they sit four lines apart.)
+        // Subscribe to runtime separately because SSC rejects a whole subscription if any path is unknown.
         const runtime: Record<string, unknown> = { "#": { lifetime: SUBSCRIBE_LIFETIME_S } };
         buildQuery(["mates", `tx${ch}`, "battery", "lifetime"], null, runtime);
         subs.push(runtime);
@@ -122,15 +102,12 @@ export class SennheiserEwDx extends SennheiserSscBase {
         st.battery = gauge;
         touched = true;
       }
-      // Runtime remaining, in minutes. Read only if the device sends it; a rack
-      // that answers nothing here keeps reporting null, which the widgets draw
-      // as a dash rather than a zero.
+      // Battery lifetime is runtime. The separate # lifetime sets the subscription lifetime.
       const runtime = numOrNull(readPath(frame, ["mates", `tx${ch}`, "battery", "lifetime"]));
       if (runtime != null && runtime >= 0) {
         st.batteryMinutes = Math.round(runtime);
         touched = true;
       }
-      // Fall back to the transmitter's own name when the RX channel is unnamed.
       const txName = readPath(frame, ["mates", `tx${ch}`, "name"]);
       if (!st.name && typeof txName === "string" && txName.trim()) {
         st.name = txName;

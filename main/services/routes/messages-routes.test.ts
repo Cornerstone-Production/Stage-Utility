@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import type { Output, View } from "../../types/views.js";
 
 tempDataDir("stage-messages-route-", { home: true });
 

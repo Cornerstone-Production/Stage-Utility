@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
 import { outputRouteHarness } from "../fixtures/output-routes.js";
+import type { Output } from "../../types/views.js";
 
 const { viewRoutes, callRoute, stageController } = await outputRouteHarness("stage-groups-route-");
 // After the harness: it points the data directory first.

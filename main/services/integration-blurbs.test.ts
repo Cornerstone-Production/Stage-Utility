@@ -18,7 +18,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { INTEGRATION_DESCRIPTORS } from "./integration-manager.js";
 import type { IntegrationDescriptor } from "../types/integrations.js";
-import { docsUrl } from "../../renderer/lib/docs-url.js";
+import { docsUrl } from "./docs-url.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DOCS = path.join(HERE, "..", "..", "docs", "integrations");

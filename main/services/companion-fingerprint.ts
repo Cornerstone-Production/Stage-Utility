@@ -146,8 +146,9 @@ export function sameFingerprint(a: ButtonFingerprint, b: ButtonFingerprint): boo
     a.label === b.label &&
     a.status === b.status &&
     a.actionIds.join(",") === b.actionIds.join(",") &&
-    encodeLocation(a.movedFrom ?? { page: -1, row: -1, col: -1 }) ===
-      encodeLocation(b.movedFrom ?? { page: -1, row: -1, col: -1 })
+    (a.movedFrom && b.movedFrom
+      ? encodeLocation(a.movedFrom) === encodeLocation(b.movedFrom)
+      : a.movedFrom === b.movedFrom)
   );
 }
 

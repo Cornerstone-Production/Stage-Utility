@@ -17,7 +17,7 @@
 
 import { useState } from "react";
 import { screenName, type CreateScreenInput, type ViewSurface } from "@main/types/views";
-import type { Rotation } from "@main/types/output-format";
+import type { Rotation, VideoMode } from "@main/types/output-format";
 import { useQueryClient } from "@tanstack/react-query";
 import { invoke as ipc, lockedReasons, type ApiError, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
@@ -595,7 +595,7 @@ export function useStageSettings(pinnedViewId?: string) {
   }
 
   /** Choose the video mode a DeckLink port sends one screen in. */
-  async function handleSetOutputVideoMode(id: string, videoMode: string) {
+  async function handleSetOutputVideoMode(id: string, videoMode: VideoMode) {
     await setOutputField("outputs:setVideoMode", id, { videoMode }, "Failed to change the screen's video mode");
   }
 

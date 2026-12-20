@@ -140,6 +140,11 @@ export function PlotFrame({
       press.current = null;
       pz.handlers.onPointerCancel(e);
     },
+    // A lost capture may be the last word on a pointer: it ends the press like a cancel.
+    onLostPointerCapture: (e: PointerEvent<SVGSVGElement>) => {
+      press.current = null;
+      pz.handlers.onLostPointerCapture(e);
+    },
     onPointerUp: (e: PointerEvent<SVGSVGElement>) => {
       const p = press.current;
       press.current = null;

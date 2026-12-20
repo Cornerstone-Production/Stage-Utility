@@ -83,3 +83,26 @@ describe("cleanRoles, which a restore runs", () => {
     assert.deepEqual(cleanRoles([{ id: "r", name: "R", members: ["a", { x: 1 }, 7, null] }]), [{ id: "r", name: "R", members: ["a"] }]);
   });
 });
+
+describe("role ids, which layouts name roles by", () => {
+  it("refuses two roles with one id, or an empty id, with a 400, and stores nothing", async () => {
+    await serviceCueRolesStore.save([]);
+    for (const roles of [
+      [{ id: "r1", name: "A", members: [] }, { id: "r1", name: "B", members: [] }],
+      [{ id: "", name: "A", members: [] }],
+    ]) {
+      const r = await post(roles);
+      assert.equal(r.status, 400, JSON.stringify(roles));
+    }
+    assert.deepEqual(await serviceCueRolesStore.load(), []);
+  });
+
+  it("saves back a repeat already stored, and refuses one the save adds", async () => {
+    const twins = [{ id: "r1", name: "A", members: [] }, { id: "r1", name: "B", members: [] }];
+    await serviceCueRolesStore.save(twins);
+    assert.equal((await post(twins)).status, 200);
+    const more = await post([...twins, { id: "r1", name: "C", members: [] }]);
+    assert.equal(more.status, 400, more.body);
+    assert.match(String((more.json as { error?: string }).error), /"r1"/);
+  });
+});

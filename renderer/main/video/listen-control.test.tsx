@@ -95,7 +95,7 @@ const everyoneOnScreen = (on = true) => act(() => StubObserver.instances.forEach
 
 /** What the relay is asked: every call, in order. `refuse` answers a WHEP POST to a matching path with that status. */
 function stubGlobals(state: VideoState, refuse?: { path: string; status: number }) {
-  const calls: { method: string; url: string }[] = [];
+  const calls: { method: string; url: string; body?: string }[] = [];
   const realFetch = globalThis.fetch;
   const realIo = (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver;
   const realAbortController = globalThis.AbortController;
@@ -103,7 +103,7 @@ function stubGlobals(state: VideoState, refuse?: { path: string; status: number 
   globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const url = String(input);
-    calls.push({ method, url });
+    calls.push({ method, url, body: typeof init?.body === "string" ? init.body : undefined });
     if (url.endsWith("/api/video/state")) return { ok: true, status: 200, json: async () => state, text: async () => "" } as unknown as Response;
     if (method === "POST" && url.includes("/whep")) {
       if (refuse && url.includes(refuse.path)) return { ok: false, status: refuse.status, headers: { get: () => null }, text: async () => "" } as unknown as Response;
@@ -122,6 +122,13 @@ function stubGlobals(state: VideoState, refuse?: { path: string; status: number 
     calls,
     posts: () => calls.filter((c) => c.method === "POST" && c.url.includes("/video/")).map((c) => new URL(c.url, "http://x").pathname),
     deletes: () => calls.filter((c) => c.method === "DELETE").map((c) => new URL(c.url, "http://x").pathname),
+    /** What reached /log: each `[video]` line's message, in order. */
+    logLines: () =>
+      calls
+        .filter((c) => c.url.endsWith("/api/log/client"))
+        .map((c) => JSON.parse(c.body ?? "{}") as { tag: string; message: string })
+        .filter((l) => l.tag === "video")
+        .map((l) => l.message),
     restore() {
       globalThis.fetch = realFetch;
       restorePc();
@@ -615,6 +622,7 @@ async function listeningWith(audioContext: unknown) {
   act(() => frames.fire());
   await settle();
   return {
+    logLines: g.logLines,
     done() {
       g0.AudioContext = real;
       frames.restore();
@@ -731,6 +739,85 @@ test("a browser with no audio context, or one that will not start, gets no meter
   } finally {
     FakeAudioContext.resume = () => Promise.resolve();
     refusing.done();
+  }
+});
+
+const meterLines = (lines: string[]) => lines.filter((l) => /Listen meter|Web Audio/.test(l));
+
+test("a meter the browser will not give reaches /log once per cause, and the sound plays on", async () => {
+  const none = await listeningWith(undefined);
+  try {
+    assert.deepEqual(meterLines(none.logLines()), ["this browser has no Web Audio; the sound plays without the Listen meter"]);
+  } finally {
+    none.done();
+  }
+  cleanup();
+  __resetListenForTests();
+  class Throwing extends FakeAudioContext {
+    constructor() {
+      super();
+      throw new Error("too many AudioContexts");
+    }
+  }
+  const throwing = await listeningWith(Throwing);
+  try {
+    assert.deepEqual(meterLines(throwing.logLines()), ["no audio context for the Listen meter (too many AudioContexts); the sound plays without it"]);
+  } finally {
+    throwing.done();
+  }
+  cleanup();
+  __resetListenForTests();
+  FakeAudioContext.resume = () => Promise.reject(new Error("the user has not interacted"));
+  const refusing = await listeningWith(FakeAudioContext);
+  try {
+    await press(buttonFor("Alpha", true));
+    await press(buttonFor("Alpha"));
+    assert.deepEqual(
+      meterLines(refusing.logLines()),
+      ["the Listen meter's audio context would not start (the user has not interacted); the sound plays without it"],
+      "a second tap with the same refusal is not a second line",
+    );
+  } finally {
+    FakeAudioContext.resume = () => Promise.resolve();
+    refusing.done();
+  }
+  cleanup();
+  __resetListenForTests();
+  class Unclosable extends FakeAudioContext {
+    close() {
+      this.closes++;
+      return Promise.reject(new Error("already closing"));
+    }
+  }
+  const unclosable = await listeningWith(Unclosable);
+  try {
+    await press(buttonFor("Alpha", true));
+    assert.deepEqual(meterLines(unclosable.logLines()), ["the Listen meter's audio context would not close (already closing)"]);
+  } finally {
+    unclosable.done();
+  }
+});
+
+test("a browser refusing sound reaches /log once however often it is tapped, and an interrupted play() never does", async () => {
+  const frames = captureFrames();
+  const { g } = await renderFeeds([makeFeed("a", "Alpha", CONVERTED("a"))]);
+  const soundLines = () => g.logLines().filter((l) => /would not play sound/.test(l));
+  try {
+    mediaProto.play = () => Promise.reject(Object.assign(new Error("interrupted by a new load request"), { name: "AbortError" }));
+    await press(buttonFor("Alpha"));
+    act(() => frames.fire());
+    await settle();
+    assert.deepEqual(soundLines(), [], "an interruption by the claim is not a refusal");
+    await press(buttonFor("Alpha", true));
+
+    mediaProto.play = () => Promise.reject(Object.assign(new Error("play() failed because the user didn't interact"), { name: "NotAllowedError" }));
+    await press(buttonFor("Alpha"));
+    await press(buttonFor("Alpha", true));
+    await press(buttonFor("Alpha"));
+    assert.deepEqual(soundLines(), [`the browser would not play sound for "Alpha" (NotAllowedError: play() failed because the user didn't interact)`]);
+  } finally {
+    frames.restore();
+    g.restore();
   }
 });
 

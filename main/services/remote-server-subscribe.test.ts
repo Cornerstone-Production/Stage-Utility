@@ -18,8 +18,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-subscribe-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
+const { startEventStream, stopEventStream } = await import("./event-stream.js");
 const { channelReports } = await import("./event-stream.js");
-const { channelNamedByClient } = await import("./broadcaster.js");
+const { channelNamedByClient, channelSubscriberCount } = await import("./broadcaster.js");
 const { MAX_CHANNELS, MAX_CID_LENGTH, MAX_SUBSCRIBE_BODY_BYTES, MAX_UNCLAIMED, UNCLAIMED_TTL_MS } = await import("./channel-reports.js");
 
 let server: SocketServer;
@@ -47,9 +48,12 @@ function openStream(query: string): Promise<{ close(): Promise<void> }> {
 
 before(async () => {
   server = await serveOnSocket(new RemoteServer().handle);
+  // The subscriber counts the reconnect test waits on; RemoteServer.start() installs them.
+  startEventStream();
 });
 
 after(async () => {
+  stopEventStream();
   await server.close();
 });
 
@@ -107,19 +111,11 @@ test("a reconnect whose new stream opens before the old one's close keeps its re
   const first = await openStream("?cid=reconnecting");
   const second = await openStream("?cid=reconnecting");
   // The server's own word that it has handled the first stream's close: the
-  // assertions below mean nothing until it has.
-  const realLog = console.log;
-  let closed = 0;
-  console.log = (...args: unknown[]) => {
-    if (String(args[0]).startsWith("[events] stream client closed")) closed++;
-    realLog(...args);
-  };
-  try {
-    await first.close();
-    await until(() => closed === 1, "the server never saw the first stream close");
-  } finally {
-    console.log = realLog;
-  }
+  // assertions below mean nothing until it has. Both streams hold the cid whose
+  // report names video:probe, so its count drops by one when the close lands.
+  assert.equal(channelSubscriberCount("video:probe"), 2, "premise: both streams are counted");
+  await first.close();
+  await until(() => channelSubscriberCount("video:probe") === 1, "the server never saw the first stream close");
   try {
     assert.ok(channelReports.get("reconnecting"), "the old stream's close took the new stream's report");
     assert.equal(channelNamedByClient("video:probe"), true);

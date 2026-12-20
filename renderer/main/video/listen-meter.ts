@@ -4,6 +4,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { errorMessage } from "@main/services/errors";
+import { logListenFailure } from "./listen";
+
 /** Bars the control draws. */
 export const METER_BARS = 8;
 
@@ -25,8 +28,9 @@ export function attachMeter(
   try {
     source = ctx.createMediaStreamSource(stream);
     analyser = ctx.createAnalyser();
-  } catch {
-    // A context already closed, or a track that ended between the check and here.
+  } catch (err) {
+    // A context already closed, or a track that ended between the check and here; or a browser that cannot meter this stream.
+    logListenFailure("attach", `the Listen meter could not read the sound (${errorMessage(err)}); the sound plays without it`);
     return null;
   }
   analyser.fftSize = 256;
@@ -72,7 +76,7 @@ export function useMeterContext(held: boolean): { open: () => void; current: () 
   const drop = useCallback(() => {
     const ctx = ref.current;
     ref.current = null;
-    if (ctx && ctx.state !== "closed") ctx.close().catch((err: unknown) => console.debug("[video] the meter's audio context would not close", err));
+    if (ctx && ctx.state !== "closed") ctx.close().catch((err: unknown) => logListenFailure("close", `the Listen meter's audio context would not close (${errorMessage(err)})`));
   }, []);
   useEffect(() => (held ? drop : undefined), [held, drop]);
   const open = useCallback(() => {
@@ -80,6 +84,7 @@ export function useMeterContext(held: boolean): { open: () => void; current: () 
     setRefused(false);
     const Ctor = audioContextCtor();
     if (!Ctor) {
+      logListenFailure("no-web-audio", "this browser has no Web Audio; the sound plays without the Listen meter");
       setRefused(true);
       return;
     }
@@ -87,12 +92,12 @@ export function useMeterContext(held: boolean): { open: () => void; current: () 
       const ctx = new Ctor();
       ref.current = ctx;
       ctx.resume().catch((err: unknown) => {
-        console.debug("[video] the meter's audio context would not start", err);
+        logListenFailure("start", `the Listen meter's audio context would not start (${errorMessage(err)}); the sound plays without it`);
         if (ref.current === ctx) drop();
         setRefused(true);
       });
     } catch (err) {
-      console.debug("[video] no audio context for the meter", err);
+      logListenFailure("open", `no audio context for the Listen meter (${errorMessage(err)}); the sound plays without it`);
       ref.current = null;
       setRefused(true);
     }

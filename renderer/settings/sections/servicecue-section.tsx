@@ -16,7 +16,7 @@ import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useListSaves, type ListEdit, type ListIo, type ListSaveResult } from "../../lib/use-list-saves";
 import { CategoryRoles, type RoleActions } from "./servicecue-roles-section";
 import { PublicLinkStatusRow } from "./servicecue-public-link";
-import { uid } from "@renderer/lib/uid";
+import { uid } from "@main/services/uid";
 import { LayoutCard, type LayoutPatch, type PreviewSource } from "./servicecue-layout-card";
 import {
   byOrder,

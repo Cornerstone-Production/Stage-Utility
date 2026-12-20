@@ -27,7 +27,6 @@ export interface RossTalkCommand {
   /** Stable id, unique across families, e.g. "cc", "xpt-ultrix". */
   id: string;
   label: string;
-  /** Exactly one family — see the XPT/GPI divergence in the spec. */
   family: RossTalkFamily;
   params: RossTalkParam[];
   /** Build the wire line WITHOUT the CR/LF terminator. */

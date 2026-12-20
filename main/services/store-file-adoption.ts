@@ -1,34 +1,9 @@
-// store-file-adoption.ts — a store whose file was renamed picks up the old one.
+// Adopt a store's legacy file when the new name is absent.
+// If both names exist, the new file wins and the old one stays available for recovery.
 //
-// A store's filename is part of what an operator has saved. When a release
-// renames one (scriptview-layouts.json became servicecue-layouts.json), an
-// install that upgrades has the OLD name on disk and a store that now reads the
-// new one: without this it starts empty, and the operator's work looks gone.
-//
-// A store declares the name it replaced (DataStore's `renamedFrom`), and this
-// moves the old file into place:
-//
-//   old only          -> renamed to the new name (fs.rename, atomic in one
-//                        directory), one line says so
-//   both exist        -> the NEW one wins and the old one is left exactly as it
-//                        was, one line says so. Never deleted: it may be the only
-//                        copy of something, and which is right is the operator's
-//                        call, not ours.
-//   neither / new only -> nothing to do
-//
-// Two entry points, because two moments matter:
-//
-//   adoptLegacyStoreFiles runs once at boot, before anything reads a store. It
-//   has to run then and not lazily: a config snapshot reads the data directory
-//   by the NEW names, so a store nobody had touched yet would be missing from a
-//   backup taken straight after the upgrade.
-//
-//   DataStore itself calls adoptLegacyStoreFile before its first read or write,
-//   so a store used outside server.ts (a script, a test) is covered too.
-//
-// A failure to move is returned to the caller (boot) or thrown (the store), never
-// swallowed: the old file is still there and still the operator's, and a store
-// that quietly started empty beside it is how a rename becomes data loss.
+// Boot adopts eagerly because snapshots read by the new names, even for untouched stores.
+// DataStore also adopts before first use so scripts and tests can use a store directly.
+// Boot returns per-file failures. Direct adoption throws.
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";

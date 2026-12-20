@@ -12,45 +12,30 @@ import type { CalendarSelection } from "./calendar.js";
 import { externKeyed } from "./extern-keyed.js";
 import { isOneLine, isRecord, storedOr } from "./is-record.js";
 import { isWalkable } from "./layout-object.js";
-import type { Rotation } from "./output-format.js";
-
-export type ViewKind =
-  | "slots"
-  | "dashboard"
-  | "stage"
-  | "transcription"
-  | "custom"
-  | "script"
-  | "spl-rundown"
-  | "calendar";
+import type { Rotation, VideoMode } from "./output-format.js";
+import type { OscArg, OscFeedbackBind } from "./osc.js";
 
 /**
- * Every ViewKind, as a record so the TYPE CHECKER refuses a missing one.
- *
- * This was a chain of `v === "..."` comparisons, which compiles perfectly well
- * with a kind left out — and a kind left out here is a kind the API silently
- * refuses to create, rejecting the request as malformed. A Record<ViewKind, true>
- * is the same check the compiler already does for the new-view dialog's labels.
+ * Every view kind, once. The union below is read off this list, so a kind has one
+ * spelling; the tables keyed by ViewKind (KIND_DRAWS_TOP_BAR, KIND_CAN_BE_CONSOLE)
+ * are what make the compiler refuse a kind they leave out.
  */
-const VIEW_KINDS: Record<ViewKind, true> = {
-  slots: true,
-  dashboard: true,
-  stage: true,
-  transcription: true,
-  custom: true,
-  script: true,
-  "spl-rundown": true,
-  calendar: true,
-};
+export const VIEW_KIND_IDS = [
+  "slots",
+  "dashboard",
+  "stage",
+  "transcription",
+  "custom",
+  "script",
+  "spl-rundown",
+  "calendar",
+] as const;
 
-/** Every ViewKind id, derived from the table the type checker keeps complete. */
-export const VIEW_KIND_IDS = Object.keys(VIEW_KINDS) as ViewKind[];
+export type ViewKind = (typeof VIEW_KIND_IDS)[number];
 
 /** Narrow an untrusted body value to a ViewKind. */
 export function isDisplayKind(v: unknown): v is ViewKind {
-  // hasOwn rather than `in`: the value is untrusted, and "toString" is `in`
-  // every object.
-  return typeof v === "string" && Object.hasOwn(VIEW_KINDS, v);
+  return (VIEW_KIND_IDS as readonly unknown[]).includes(v);
 }
 
 /** Empty only when `T` names every ViewKind; otherwise `never`, which nothing
@@ -1404,6 +1389,17 @@ export function screensShowing<T extends Pick<Output, "viewId">>(viewId: string,
   return outputs.filter((o) => o.viewId === viewId);
 }
 
+export const KIND_CAN_BE_CONSOLE: Record<ViewKind, boolean> = externKeyed({
+  custom: true,
+  calendar: true,
+  slots: false,
+  dashboard: false,
+  stage: false,
+  transcription: false,
+  script: false,
+  "spl-rundown": false,
+});
+
 /**
  * Can this view be a control surface: does what it draws have anything for
  * someone at the screen to operate?
@@ -1415,28 +1411,12 @@ export function screensShowing<T extends Pick<Output, "viewId">>(viewId: string,
  * screen and as a control surface and fails when this list and the renderer
  * disagree. Any view can be a wall view.
  *
- * A switch over every kind, not a list of the true ones: the build refuses a new
+ * A table over every kind, not a list of the true ones: the build refuses a new
  * kind until someone has decided which it is.
  */
 export function viewCanBeControlSurface(view: Pick<View, "kind">): boolean {
-  switch (view.kind) {
-    case "custom":
-    case "calendar":
-      return true;
-    case "slots":
-    case "dashboard":
-    case "stage":
-    case "transcription":
-    case "script":
-    case "spl-rundown":
-      return false;
-    default: {
-      // A kind read from disk that this build does not know: nothing to operate.
-      const _never: never = view.kind;
-      void _never;
-      return false;
-    }
-  }
+  // A kind read from disk that this build does not know is undefined here: nothing to operate.
+  return KIND_CAN_BE_CONSOLE[view.kind] === true;
 }
 
 /** A physical screen at a URL slug, routed to exactly one View (or none). */
@@ -1490,7 +1470,7 @@ export interface Output {
    *  output-format.ts. Absent means DEFAULT_VIDEO_MODE. Meaningful only for a
    *  screen bound to a DeckLink output of the Mac output helper, which reads it
    *  from `GET /api/outputs`. */
-  videoMode?: string;
+  videoMode?: VideoMode;
 }
 
 /** Per-output render descriptor so the kiosk needs no client-side joins. */

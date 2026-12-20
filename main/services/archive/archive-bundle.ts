@@ -13,12 +13,11 @@ import { errorMessage, isNotFound } from "../errors.js";
 import { replyText } from "../reply-error.js";
 import { canonicalJson } from "../canonical-json.js";
 import { scrub, scrubCause, scrubError } from "../scrub.js";
-import { readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { APP_ROOT } from "../app-root.js";
+import { pkgVersion } from "../app-version.js";
 
 import { strToU8, zipSync } from "fflate";
 
@@ -51,8 +50,6 @@ import {
   mergeSplRecord,
   mergeTimelineRecord,
 } from "./merge-records.js";
-
-const REPO_ROOT = APP_ROOT;
 
 export const ARCHIVE_KIND = "stage-utility-archive";
 export const ARCHIVE_VERSION = 1;
@@ -128,14 +125,6 @@ export interface ImportResult {
    */
   gapsRepaired: string[];
   gapRepairFailed: string | null;
-}
-
-function pkgVersion(): string {
-  try {
-    return JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
 }
 
 /** serviceKey → date + a human label, for everything this box knows about. The three
@@ -452,30 +441,24 @@ export async function inspectArchive(zip: Uint8Array): Promise<ImportPlan> {
  */
 export async function importArchive(
   zip: Uint8Array,
-  opts: { mode?: ServiceDisposition; replace?: string[]; merge?: string[] } = {},
+  opts: { mode?: ServiceDisposition } = {},
 ): Promise<ImportResult> {
   const bundle = open(zip);
   const { files, manifest, spl, attendance, timeline } = bundle;
   const local = await localServices();
 
-  // `mode` covers the whole import; the key lists are a per-service override. The
-  // UI sends only the mode: a list of every key would pass the HTTP header limit.
+  // `mode` is the choice for the whole import. The UI sends only the mode: a list
+  // of every key would pass the HTTP header limit.
   //
   // Mode applies only to services whose content DIFFERS, so the result matches
   // the readout the operator agreed to ("50 differ" must not come back as
   // "merged 56").
   const mode = opts.mode ?? "skip";
-  const explicitReplace = new Set(opts.replace ?? []);
-  const explicitMerge = new Set(opts.merge ?? []);
   const mineByKey = await localRecordsByKey();
   const theirsByKey = archiveRecordsByKey(bundle);
   const contentDiffers = (key: string) =>
     canonicalJson(mineByKey.get(key) ?? {}) !== canonicalJson(theirsByKey.get(key) ?? {});
-  const dispositionOf = (key: string): ServiceDisposition => {
-    if (explicitReplace.has(key)) return "replace"; // replace wins over merge
-    if (explicitMerge.has(key)) return "merge";
-    return contentDiffers(key) ? mode : "skip";
-  };
+  const dispositionOf = (key: string): ServiceDisposition => (contentDiffers(key) ? mode : "skip");
   const replace = { has: (k: string) => dispositionOf(k) === "replace" };
   const merge = { has: (k: string) => dispositionOf(k) === "merge" };
 
