@@ -28,6 +28,7 @@ import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { scrub, scrubError } from "./scrub.js";
 import { cleared } from "./timers.js";
+import type { PcoLiveDTO } from "../types/live.js";
 
 function idleState(mode: BaptismMode): BaptismState {
   return {

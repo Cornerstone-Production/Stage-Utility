@@ -18,7 +18,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import ts from "typescript";
 
-import { uid } from "./uid.js";
+import { uid } from "@main/services/uid";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 
@@ -47,12 +47,12 @@ function touchesRandomUUID(file: string): boolean {
 }
 
 describe("crypto.randomUUID in the renderer", () => {
-  test("only lib/uid.ts touches it", () => {
-    const found = sources(path.join(ROOT, "renderer"))
+  test("only main/services/uid.ts touches it", () => {
+    const found = [...sources(path.join(ROOT, "renderer")), path.join(ROOT, "main/services/uid.ts")]
       .filter(touchesRandomUUID)
       .map((f) => path.relative(ROOT, f).split(path.sep).join("/"))
       .sort();
-    assert.deepEqual(found, ["renderer/lib/uid.ts"]);
+    assert.deepEqual(found, ["main/services/uid.ts"]);
   });
 });
 

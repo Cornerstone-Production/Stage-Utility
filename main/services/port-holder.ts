@@ -1,9 +1,16 @@
 // port-holder.ts — identifying what is on the other end of a bound port, and
 // whether this process is running from the wrong data directory.
-// Both checks say on the log line that a port clash is another Stage Utility, and its data dir.
+//
+// Grew out of a production incident: a stale systemd unit from an old install
+// started a second copy of this server with no STAGE_UTILITY_DATA set, so it
+// ran from an empty home-directory data folder and won the race for the main
+// port. The real service sat retrying for a minute, logging only a pid and a
+// user — nothing said the holder was ANOTHER STAGE UTILITY running from the
+// wrong place, and working that out cost an hour of remote diagnosis. Both
+// checks below exist to say that on the log line, not make an operator infer it.
 
 import { execFileSync } from "node:child_process";
-import * as http from "node:http";
+import { readCapped } from "./capped-download.js";
 
 /**
  * True only for loopback addresses — the shapes Node reports on
@@ -138,11 +145,12 @@ function holderLine(port: number, proto: "tcp" | "udp"): string | null {
 
 /** Best-effort "who is holding this port", for the log only: the raw
  *  listing line. */
-export function rawPortHolder(port: number, proto: "tcp" | "udp" = "tcp"): string {
-  return holderLine(port, proto) ?? "could not determine which process holds it";
+export function rawPortHolder(port: number): string {
+  return holderLine(port, "tcp") ?? "could not determine which process holds it";
 }
 
 const PROBE_TIMEOUT_MS = 1500;
+const PROBE_MAX_BYTES = 64 * 1024;
 
 interface ProbedVersion {
   version?: unknown;
@@ -150,35 +158,21 @@ interface ProbedVersion {
   dataDir?: unknown;
 }
 
-function probeVersion(port: number): Promise<ProbedVersion | null> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value: ProbedVersion | null) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    const req = http.get(
-      { host: "127.0.0.1", port, path: "/api/version", timeout: PROBE_TIMEOUT_MS },
-      (res) => {
-        let data = "";
-        res.on("data", (chunk) => (data += chunk));
-        res.on("end", () => {
-          if (res.statusCode !== 200) return finish(null);
-          try {
-            finish(JSON.parse(data));
-          } catch {
-            finish(null);
-          }
-        });
-      },
-    );
-    req.on("timeout", () => {
-      req.destroy();
-      finish(null);
+/** `GET /api/version` on loopback, under one total deadline and a body cap, so a
+ *  holder that trickles bytes or never stops sending cannot stall startup or grow
+ *  the buffer. Null when it does not answer as JSON with a 200. */
+async function probeVersion(port: number): Promise<ProbedVersion | null> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/version`, {
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      redirect: "manual",
     });
-    req.on("error", () => finish(null));
-  });
+    if (res.status !== 200) return null;
+    const body = await readCapped(res, PROBE_MAX_BYTES);
+    return body ? JSON.parse(body.toString()) : null;
+  } catch {
+    return null;
+  }
 }
 
 type StageUtilityHolder = Extract<PortHolder, { kind: "stage-utility" }>;
@@ -216,11 +210,11 @@ export async function portHolder(port: number, proto: "tcp" | "udp"): Promise<Po
  * The main port's holder as one log sentence (remote-server.ts): another
  * Stage Utility if it answers `/api/version` over loopback — version, and
  * pid/data directory when the holder included them (only a loopback caller
- * gets those, see `buildVersionPayload`) — else the raw lsof/ss text. No
- * version probe for a UDP port: there is no HTTP to ask over it.
+ * gets those, see `buildVersionPayload`) — else the raw lsof/ss text. TCP
+ * only; a UDP holder goes through `portHolder`.
  */
-export async function describePortHolder(port: number, proto: "tcp" | "udp" = "tcp"): Promise<string> {
-  const stageUtility = asStageUtility(proto === "tcp" ? await probeVersion(port) : null);
+export async function describePortHolder(port: number): Promise<string> {
+  const stageUtility = asStageUtility(await probeVersion(port));
   if (stageUtility) {
     return (
       `another Stage Utility is already serving :${port} — ${stageUtilityFacts(stageUtility)}. ` +
@@ -228,19 +222,29 @@ export async function describePortHolder(port: number, proto: "tcp" | "udp" = "t
       `systemctl list-unit-files --state=enabled (Linux) or launchctl list (macOS).`
     );
   }
-  return rawPortHolder(port, proto);
+  return rawPortHolder(port);
 }
 
-/** Where the one-line installer puts the data directory, by platform (install.sh `DATA=`). */
+/**
+ * Where the one-line installer puts the data directory, by platform — see
+ * `install.sh`'s `DATA=` assignment. Used only to catch a second copy running
+ * from the home-directory default while an installed service also has one.
+ */
 export const SYSTEM_DATA_DIRS: Readonly<Partial<Record<NodeJS.Platform, string>>> = {
   linux: "/var/lib/stage-utility",
   darwin: "/usr/local/var/stage-utility",
 };
 
 /**
- * A one-line warning when this process fell back to the home-directory data dir
- * while the installed service's dir also holds a configuration: a second copy
- * racing the real service.
+ * A one-line warning when this process resolved the home-directory default
+ * data dir while the platform's installed-service data dir also holds a
+ * configuration — the shape of the incident this file exists for: a second
+ * copy started by hand (or a leftover unit) racing the real service.
+ *
+ * Never warns when `STAGE_UTILITY_DATA` was set explicitly (the operator
+ * chose this path on purpose), when the resolved dir already IS the system
+ * dir, or when the system dir has no `settings.json` (nothing to collide
+ * with).
  */
 export function wrongDataDirWarning(
   resolved: string,

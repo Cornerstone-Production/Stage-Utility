@@ -4,7 +4,9 @@
 
 import { useSyncExternalStore } from "react";
 
+import { logToServer } from "../../lib/client-log";
 import { readStored, writeStored, type StorageLike } from "../../lib/safe-storage";
+import { OutageLog } from "@main/services/repeat-log";
 import type { FeedAudioStatus } from "@main/types/video";
 import type { ListenOutcome, SessionPhase } from "./use-video-session";
 
@@ -35,9 +37,19 @@ export function releaseListen(id: string): void {
   if (owner === id) setOwner(null);
 }
 
-/** Forgets every claim (a test's). */
+// What the browser refused, for /log: once per cause, with OutageLog's reminder
+// floor if it goes on, since a refusal comes back on every tap.
+let refusals = new OutageLog();
+
+/** Puts a Listen failure on /log under [video], once per `cause`. What the control shows is the caller's. */
+export function logListenFailure(cause: string, message: string): void {
+  if (refusals.fail("listen", cause, Date.now()).log) logToServer("video", message);
+}
+
+/** Forgets every claim and every logged refusal (a test's). */
 export function __resetListenForTests(): void {
   setOwner(null);
+  refusals = new OutageLog();
 }
 
 /** Who holds the sound, read outside any React tree (a test's). */

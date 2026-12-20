@@ -130,10 +130,15 @@ export function toUpcoming(
     }));
 }
 
-/** The service types the switcher covers. An empty allowlist means all of them,
+/** Whether the allowlist covers a service type. An empty allowlist means all of them,
  *  the same rule every other reader of `allowedServiceTypeIds` follows. */
+export function admitsType(allowed: string[], serviceTypeId: string): boolean {
+  return allowed.length === 0 || allowed.includes(serviceTypeId);
+}
+
+/** The service types the switcher covers. */
 export function switcherTypes(types: ServiceTypeDTO[], allowed: string[]): ServiceTypeDTO[] {
-  return allowed.length === 0 ? types : types.filter((t) => allowed.includes(t.id));
+  return types.filter((t) => admitsType(allowed, t.id));
 }
 
 /**

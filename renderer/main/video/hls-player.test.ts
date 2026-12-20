@@ -193,3 +193,21 @@ test("native HLS never jumps: it does not say where it means to sit", async () =
   assert.equal(session.catchUp(), null);
   assert.equal(video.currentTime, 40);
 });
+
+test("an attempt that ends while hls.js is still loading builds nothing on the element", async () => {
+  let loaded!: () => void;
+  const gate = new Promise<void>((resolve) => (loaded = resolve));
+  undo = installFakeHls(async () => {
+    await gate;
+    return { default: FakeHls };
+  });
+  const abort = new AbortController();
+  const video = nativeCapableVideo();
+
+  const started = startHls("/video/p/index.m3u8", video, { signal: abort.signal });
+  abort.abort();
+  loaded();
+
+  await assert.rejects(started, { name: "AbortError" });
+  assert.equal(FakeHls.instances.length, 0, "a newer attempt may own this element: nothing may load into or attach to it");
+});

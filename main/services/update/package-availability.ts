@@ -1,19 +1,5 @@
-// package-availability.ts — "released" is not the same as "installable".
-//
-// A git checkout already distinguishes these: work can be merged but not yet
-// released, and the UI says so rather than claiming the box is up to date. A
-// packaged install has the same gap one step further along — the release exists
-// on GitHub, but the thing that installs it does not exist yet:
-//
-//   tarball   the release is published before its per-platform archives finish
-//             uploading; the installer would 404 on the one it needs.
-//   homebrew  the release is published before the tap formula is regenerated,
-//             so `brew upgrade` is a no-op that restarts nothing.
-//
-// Without this the box says "up to date" through that window (it cannot install
-// the newer thing, so nothing is behind), which is indistinguishable from a
-// release build that FAILED and is never coming. Naming the gap turns a silent
-// wait into a visible one.
+// A release can be published before it is installable.
+// Its tarball assets and Homebrew tap formula can both lag the release.
 
 import type { ReleaseInfo } from "./release-check.js";
 import { compareTags, parseTag, releaseTagOf } from "../release-tags.js";

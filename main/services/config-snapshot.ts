@@ -13,11 +13,10 @@
 
 import { randomUUID } from "node:crypto";
 import { formatBytes } from "./bytes-format.js";
-import { readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { APP_ROOT } from "./app-root.js";
+import { pkgVersion } from "./app-version.js";
 
 import { getUserDataPath } from "./app-paths.js";
 import { BRANDING_IMAGE_DIR } from "./branding-image-store.js";
@@ -46,9 +45,6 @@ import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { parseJson } from "./parse-json.js";
-
-// main/services/config-snapshot.ts → repo root is two levels up.
-const REPO_ROOT = APP_ROOT;
 
 /**
  * Config stores a snapshot carries — derived from the store registry, not
@@ -297,17 +293,6 @@ export interface SnapshotMeta {
    *  (kiosk-devices.json): what decides whether a recall releases this server's. */
   carriesScreens: boolean;
   carriesBindings: boolean;
-}
-
-/** This build's version, for stamping a bundle. Exported so a view export
- *  carries the same value a config snapshot does rather than reading
- *  package.json a second way. */
-export function appVersion(): string {
-  try {
-    return JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
 }
 
 /** A settings blob, read far enough to reach its id floors and no further. */
@@ -736,7 +721,7 @@ class ConfigSnapshotService {
       ...(Object.keys(originals).length ? { originals } : {}),
       kind: SNAPSHOT_KIND,
       version: SNAPSHOT_VERSION,
-      appVersion: appVersion(),
+      appVersion: pkgVersion(),
       createdAt: new Date().toISOString(),
       ...(name ? { name } : {}),
       files,

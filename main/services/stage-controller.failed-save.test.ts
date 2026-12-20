@@ -28,6 +28,13 @@ const { appTimeZone } = await import("./app-timezone.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 
+// Nothing in this file reads Planning Center; a background plan re-selection this
+// file sets off gets an empty answer from the transport, never the network.
+const { pcoHttp } = await import("./pco-http.js");
+const { jsonApi, restorePcoRequest, stubPcoRequest } = await import("./fixtures/pco-request.js");
+stubPcoRequest(pcoHttp, () => jsonApi([]));
+after(() => restorePcoRequest(pcoHttp));
+
 type State = ReturnType<typeof stageController.getState>;
 const ctl = stageController as unknown as { broadcast: () => void; updateOwed: string | null };
 const realBroadcast = ctl.broadcast;

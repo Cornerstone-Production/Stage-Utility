@@ -948,6 +948,69 @@ describe("credentials that change under an attempt", () => {
   });
 });
 
+describe("a deploy that lands after the credentials changed", () => {
+  it("records nothing against the new credentials: no current, no memo of the deploy, no listener told", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    fake.respond = async (r) => {
+      if (r.method === "PUT" && r.path.startsWith(`/accounts/${ACCOUNT_ID}/workers/scripts/`)) await gate;
+      return undefined;
+    };
+    const d = makeDeployer();
+    let told = 0;
+    d.onDeployed(() => (told += 1));
+    d.consider(BUILD_A);
+    await until(() => fake.requests.some((r) => r.method === "PUT"), "the script PUT under the old credentials");
+    world.creds = null; // the token is cleared while the deploy is on the wire
+    await d.credentialsChanged();
+    release();
+    await d.settled();
+    await d.settled();
+    assert.equal(puts(), 1, "the old credentials' deploy did not land; the test is not testing a late success");
+    assert.equal(told, 0, "the late success told the publisher the page was deployed under the new credentials");
+    const s = d.status();
+    assert.notEqual(s.state, "current");
+    assert.notEqual(s.page?.build, BUILD_B, "the late success recorded the page against the new credentials");
+    assert.ok(lines.some((l) => /with credentials since replaced, so it is ignored/.test(l)), lines.join("\n"));
+  });
+});
+
+describe("a read of what is deployed that lands after the credentials changed", () => {
+  /** Holds the read of the Worker's deployments under the old credentials, clears them, then lets it answer. */
+  async function clearedDuringRead(t: Parameters<typeof captureConsole>[0], pageBuild: string) {
+    const lines = captureConsole(t, "log", "warn");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const isRead = (r: { method: string; path: string }) => r.method === "GET" && r.path.endsWith("/deployments");
+    fake.respond = async (r) => {
+      if (isRead(r)) await gate;
+      return undefined;
+    };
+    const d = makeDeployer();
+    d.consider(pageBuild);
+    await until(() => fake.requests.some(isRead), "the read under the old credentials");
+    world.creds = null;
+    await d.credentialsChanged();
+    release();
+    await d.settled();
+    await d.settled();
+    return { d, lines };
+  }
+
+  it("deploys nothing under the credentials it began with", async (t) => {
+    const { lines } = await clearedDuringRead(t, BUILD_A);
+    assert.equal(puts(), 0, "a deploy went out under credentials the operator had cleared");
+    assert.ok(lines.some((l) => /reading what is deployed; that was with credentials since replaced/.test(l)), lines.join("\n"));
+  });
+
+  it("does not show the page current against the new credentials", async (t) => {
+    const { d } = await clearedDuringRead(t, BUILD_B);
+    assert.notEqual(d.status().state, "current");
+    assert.equal(d.status().page, null, "the stale read was recorded on the card");
+  });
+});
+
 describe("a deploy that does not change the page", () => {
   /** Deployed by this deployer, and the grace is past: the next reads of the page are the ones that count. */
   async function deployedAndGraceOver(t: Parameters<typeof captureConsole>[0]) {

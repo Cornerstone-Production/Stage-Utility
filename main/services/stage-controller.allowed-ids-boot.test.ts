@@ -22,6 +22,13 @@ await fs.writeFile(path.join(TMP, "views.json"), "[]");
 
 const { configSnapshot } = await import("./config-snapshot.js");
 const { stageController } = await import("./stage-controller.js");
+
+// Nothing in this file reads Planning Center; a background plan re-selection this
+// file sets off gets an empty answer from the transport, never the network.
+const { pcoHttp } = await import("./pco-http.js");
+const { jsonApi, restorePcoRequest, stubPcoRequest } = await import("./fixtures/pco-request.js");
+stubPcoRequest(pcoHttp, () => jsonApi([]));
+after(() => restorePcoRequest(pcoHttp));
 const ctl = stageController as unknown as { broadcast: () => void; recomputeResolved: () => void; startUpdateChecks: () => void };
 ctl.broadcast = () => {};
 ctl.recomputeResolved = () => {};

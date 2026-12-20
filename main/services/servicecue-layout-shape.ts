@@ -6,22 +6,22 @@
 //   - its SHAPE (the type of each field): the save route refuses a layout that breaks it,
 //     and the store's reader skips a stored one that does, so one bad entry can never stop
 //     every read and save of the list;
-//   - its SIZE (how long a text or list may be): checked only on a save, and only on a value
-//     the save changes. A layout stored by an older build over a size still reads, publishes
-//     and saves back as it is.
+//   - its SIZE (how long a text or list may be): checked on a save, only on a value the save
+//     changes, and fitted on an import (fitLayoutsImport). A layout stored by an older build
+//     over a size still reads, publishes and saves back as it is.
 //
 // A field the table does not name is dropped by every save, and said (withKnownFields).
 
 import type { ServiceCueLayout } from "../types/stage.js";
 import { isRecord } from "../types/is-record.js";
 import { sameJson } from "./canonical-json.js";
-import type { Reserved } from "./servicecue-slug.js";
+import { MAX_LAYOUT_TEXT, type Reserved } from "./servicecue-slug.js";
 import { scrub } from "./scrub.js";
 
 /** At most this many layouts in a save that adds to the list. */
 export const MAX_LAYOUTS = 200;
-/** At most this many characters in a layout's id, name or slug. */
-export const MAX_LAYOUT_TEXT = 200;
+/** At most this many characters in a layout's id, name or slug (kept beside the slugs, in the public bundle). */
+export { MAX_LAYOUT_TEXT };
 /** At most this many characters in a role id or category name a layout names. Past any
  *  Planning Center category name, since those are matched whole and never cut. */
 export const MAX_LAYOUT_COLUMN_TEXT = 500;
@@ -126,6 +126,60 @@ export function layoutsSizeRefusal(incoming: readonly ServiceCueLayout[], stored
     }
   }
   return null;
+}
+
+/** What an import changed of one layout to fit the limits, or why it left it out. */
+export interface ImportCut {
+  id: string;
+  name: string;
+  /** Left out, rather than cut to fit. */
+  dropped: boolean;
+  what: string;
+}
+
+/**
+ * An import's layouts held to the limits a save is held to (layoutsSizeRefusal), for a file
+ * that is never refused whole. Left out: a layout past `room` (what the list has left of
+ * MAX_LAYOUTS), or whose id is past its limit (views name it by that, so it is not cut). Cut
+ * to fit: a name past its limit is shortened; any other text past its limit goes (a slug is
+ * given again from the name, an accent is none); a column past its limit goes, and the list
+ * is cut to MAX_LAYOUT_COLUMNS. A role id or category is matched whole, so is never shortened.
+ * Every change is in `cut`, for the import's report and its log line.
+ */
+export function fitLayoutsImport(incoming: readonly ServiceCueLayout[], room: number): { layouts: ServiceCueLayout[]; cut: ImportCut[] } {
+  const layouts: ServiceCueLayout[] = [];
+  const cut: ImportCut[] = [];
+  for (const l of incoming) {
+    const which = { id: l.id, name: l.name.slice(0, 60) };
+    if (!SIZE_CHECKS.id?.(l.id)) {
+      cut.push({ ...which, dropped: true, what: `its id is longer than ${MAX_LAYOUT_TEXT} characters` });
+      continue;
+    }
+    if (layouts.length >= room) {
+      cut.push({ ...which, dropped: true, what: `the list holds at most ${MAX_LAYOUTS} layouts` });
+      continue;
+    }
+    const out = { ...l } as unknown as Record<string, unknown>;
+    const fitted: string[] = [];
+    for (const [key, fits] of Object.entries(SIZE_CHECKS)) {
+      const value = out[key];
+      if (value === undefined || fits(value)) continue;
+      if (key === "name") out.name = (value as string).slice(0, MAX_LAYOUT_TEXT).replace(/[\uD800-\uDBFF]$/, "");
+      else delete out[key];
+      fitted.push(key);
+    }
+    for (const key of LIST_FIELDS) {
+      const value = l[key];
+      if (!Array.isArray(value)) continue;
+      const kept = value.filter((c) => c.length <= MAX_LAYOUT_COLUMN_TEXT).slice(0, MAX_LAYOUT_COLUMNS);
+      if (kept.length === value.length) continue;
+      out[key] = kept;
+      fitted.push(key);
+    }
+    if (fitted.length) cut.push({ ...which, dropped: false, what: `${fitted.join(", ")} cut to fit` });
+    layouts.push(out as unknown as ServiceCueLayout);
+  }
+  return { layouts, cut };
 }
 
 /** The fields of a readable layout that the type names, in the order it has them, `rowColour` carried as `rowColor`; anything else is dropped. */

@@ -82,6 +82,20 @@ describe("drawing items", () => {
     for (const g of drawn) assert.ok(g.children.length >= 2, `${g.getAttribute("data-symbol")} draws nothing`);
   });
 
+  test("a symbol kind this bundle does not know draws a placeholder instead of blanking the page", async () => {
+    const { itemTypeName, itemKindName, iconDrawing } = await import("./symbols.js");
+    for (const unknown of ["tuba", "constructor", "__proto__", "toString"]) {
+      const it = item({ id: "u", type: "symbol", symbol: unknown as never, label: "Brass" });
+      const svg = draw([it]);
+      assert.ok(svg.querySelector(`[data-id="u"]`), `${unknown}: the item is not drawn`);
+      const { container } = render(React.createElement(PlotLegend, { items: [it] }));
+      assert.ok(container.querySelector("[data-symbol]"), `${unknown}: the legend row is not drawn`);
+      assert.equal(itemKindName(it), "Unknown symbol");
+      assert.equal(itemTypeName(it), "Symbol · Unknown symbol");
+      assert.ok(iconDrawing(`sym:${unknown}` as never).parts.length > 0);
+    }
+  });
+
   test("a symbol keeps its proportions, centred in its box, on the plot and in the legend", () => {
     // The console's drawing is 38 x 24; a 150 x 58 box fits it 58 tall and about 92 wide.
     const desk = item({ id: "c", type: "symbol", symbol: "console", label: "Console", w: 150, h: 58 });

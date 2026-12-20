@@ -8,7 +8,7 @@ import { useFailedReads } from "../../lib/use-failed-reads";
 import { LeaveGuard } from "../../components/leave-guard";
 import { Button, ErrorNote, Input, SkeletonRows, toast, confirm , UnsavedBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import { mergeOverrides, diffEndpoints } from "../../lib/patch-resolve";
-import { uid } from "../../lib/uid";
+import { uid } from "@main/services/uid";
 import { PatchDeviceManager, EYEBROW } from "./patch-device-manager";
 import { PatchImport } from "./patch-import";
 import { PatchWeekly } from "./patch-weekly";

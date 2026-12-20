@@ -179,7 +179,8 @@ export function LazyPreview({
       return;
     }
     const obs = new IntersectionObserver(
-      ([entry]) => setVisible(entry.isIntersecting),
+      // A batch is oldest first: the last entry is where the card is now.
+      (entries) => setVisible(entries[entries.length - 1]?.isIntersecting ?? false),
       { root: scrollParent(el), rootMargin: "200px" },
     );
     obs.observe(el);
