@@ -104,6 +104,14 @@ const REGISTRY = {
     },
     { id: "log.message", label: "Write a log message", params: [] },
     {
+      // The real shape of the one key-value action (automation-actions.ts).
+      id: "signal.per-slot",
+      label: "Send a signal per slot",
+      params: [
+        { key: "rows", label: "Send for each slot", type: "key-value", keyLabel: "Slot", valueLabel: "Send exactly" },
+      ],
+    },
+    {
       id: "osc.send",
       label: "Send an OSC message",
       params: [{ key: "argument", label: "Argument", type: "number", min: 0, max: 7 }],
@@ -1020,5 +1028,40 @@ describe("companion.press has its own picker, and is never number-seeded", () =>
       {},
       `companion.press must never be number-seeded, got ${JSON.stringify(patch.action?.params)}`,
     );
+  });
+});
+
+// A key-value param is a JSON OBJECT, so two rows with the same key collapse to
+// one when written: the screen shows both, the server stores the last. The rows
+// that collide are flagged, nothing collapsed is written, and Save waits.
+describe("a table with two rows holding the same key", () => {
+  beforeEach(() => {
+    RULES = [planRule({ action: { id: "signal.per-slot", params: { rows: JSON.stringify({ "01 Vox": "a" }) } } })];
+  });
+
+  const slots = () => [...document.querySelectorAll('input[aria-label="Slot"]')] as HTMLInputElement[];
+
+  test("is flagged on the row, and Save writes nothing until it is resolved", async () => {
+    await mount();
+    await openRow("Lights at item 3");
+    await press(button("row"), "+ row");
+    await typeIn(slots()[1] ?? null, "01 Vox ", "the new row's Slot");
+    await typeIn(
+      ([...document.querySelectorAll('input[aria-label="Send exactly"]')] as HTMLInputElement[])[1] ?? null,
+      "b",
+      "the new row's value",
+    );
+
+    assert.match(document.body.textContent ?? "", /Each row needs a different slot/, "the duplicate was not flagged");
+    assert.equal(slots()[1]?.getAttribute("aria-invalid"), "true", "the colliding row was not marked");
+    await press(button("Save"), "Save");
+    assert.deepEqual(writes(), [], "Save wrote a table with two rows collapsed into one");
+    assert.equal(editors(), 1, "Save closed the editor over rows it could not save");
+    assert.match(document.body.textContent ?? "", /1 field needs attention\. Fix it to save\./, "the footer did not say why nothing saved");
+
+    await typeIn(slots()[1] ?? null, "02 Keys", "the new row's Slot");
+    await press(button("Save"), "Save");
+    const body = JSON.parse(writes()[0]?.body ?? "{}") as { action?: { params?: { rows?: string } } };
+    assert.deepEqual(JSON.parse(body.action?.params?.rows ?? "{}"), { "01 Vox": "a", "02 Keys": "b" });
   });
 });

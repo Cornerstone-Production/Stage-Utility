@@ -64,7 +64,7 @@ import {
   parseLearning,
 } from "@main/services/companion-state-learn";
 import { hasServiceGuard, SERVICE_GUARD_CONDITION_ID, withServiceGuard } from "@main/services/service-guard";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { HandIcon, PlayIcon, PlusIcon, Trash2Icon } from "lucide-react";
 
@@ -209,14 +209,6 @@ function parseRows(value: string | number | undefined): [string, string][] {
   }
 }
 
-/**
- * A two-column table stored as a JSON object string.
- *
- * Exists for values that must be typed EXACTLY as some other system spells them —
- * a Dante channel name may carry a numeric prefix or be renamed at will, so nothing
- * can generate it and nothing here validates it. The operator reads it off the
- * other system and types it; the point is that they can see what they typed.
- */
 /** The message under a field that needs setup — a shared shape so every
  *  ParamField variant renders it identically. */
 function FieldIssue({ message }: { message: string }) {
@@ -233,6 +225,49 @@ function invalidClass(base: string, invalid: boolean | undefined): string {
   return invalid ? `${base} border-danger-9` : base;
 }
 
+/** Where a KeyValueField says it is holding rows back (two with the same key), so
+ *  the dialog around it can refuse to save. A host without one still gets the
+ *  flag on the row, and keeps the last value that could be saved. */
+export const HeldRowsContext = createContext<((field: string, held: boolean) => void) | null>(null);
+
+/** How many fields under a host are holding rows back, and the `report` its
+ *  HeldRowsContext provider hands them. */
+export function useHeldRows(): { held: number; report: (field: string, held: boolean) => void } {
+  const [fields, setFields] = useState<ReadonlySet<string>>(() => new Set());
+  const report = useCallback((field: string, held: boolean) => {
+    setFields((prev) => {
+      if (prev.has(field) === held) return prev;
+      const next = new Set(prev);
+      if (held) next.add(field);
+      else next.delete(field);
+      return next;
+    });
+  }, []);
+  return { held: fields.size, report };
+}
+
+/** The trimmed keys that more than one row holds: what the server, which trims
+ *  keys, would read as one row. */
+function repeatedKeys(rows: [string, string][]): Set<string> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const [k] of rows) {
+    const key = k.trim();
+    if (key === "") continue;
+    if (seen.has(key)) repeated.add(key);
+    seen.add(key);
+  }
+  return repeated;
+}
+
+/**
+ * A two-column table stored as a JSON object string.
+ *
+ * Exists for values that must be typed EXACTLY as some other system spells them —
+ * a Dante channel name may carry a numeric prefix or be renamed at will, so nothing
+ * can generate it and nothing here validates it. The operator reads it off the
+ * other system and types it; the point is that they can see what they typed.
+ */
 function KeyValueField({
   spec,
   value,
@@ -263,6 +298,9 @@ function KeyValueField({
   // What we last sent up, so an echo of our own write does not clobber a blank row
   // the operator is still filling in.
   const lastWritten = useRef<string | null>(null);
+  const reportHeld = useContext(HeldRowsContext);
+  const field = useId();
+  useEffect(() => () => reportHeld?.(field, false), [reportHeld, field]);
 
   useEffect(() => {
     const incoming = String(value ?? "");
@@ -272,6 +310,11 @@ function KeyValueField({
 
   const write = (next: [string, string][]) => {
     setRows(next);
+    // Two rows with one key are one entry in an object: nothing is written until
+    // they differ, so what is saved is never fewer rows than the screen shows.
+    const held = repeatedKeys(next).size > 0;
+    reportHeld?.(field, held);
+    if (held) return;
     // Blank keys are dropped on the way out only — they stay visible while typing.
     const json = JSON.stringify(Object.fromEntries(next.filter(([k]) => k.trim() !== "")));
     lastWritten.current = json;
@@ -280,8 +323,14 @@ function KeyValueField({
 
   // LIVE, against the rows still being typed — not against `value`, which
   // never carries a blank key at all (see the doc comment on `issue` above).
+  // A repeated key is shown at once, not after Save: nothing is being written
+  // while it stands, and the operator needs to know why.
   const blankKeyRow = attempted && rows.length > 0 && rows.some(([k]) => k.trim() === "");
-  const rowIssue = blankKeyRow ? `Every row needs a ${(spec.keyLabel ?? "key").toLowerCase()} name` : attempted ? (issue ?? null) : null;
+  const repeated = repeatedKeys(rows);
+  const keyLabel = (spec.keyLabel ?? "key").toLowerCase();
+  const rowIssue = repeated.size > 0
+    ? `Each row needs a different ${keyLabel}`
+    : blankKeyRow ? `Every row needs a ${keyLabel} name` : attempted ? (issue ?? null) : null;
 
   return (
     <div className="flex flex-col gap-1.5 py-1">
@@ -291,7 +340,7 @@ function KeyValueField({
       </span>
       <div className="flex flex-col gap-1">
         {rows.map(([k, v], i) => {
-          const keyBad = blankKeyRow && k.trim() === "";
+          const keyBad = (blankKeyRow && k.trim() === "") || repeated.has(k.trim());
           return (
             <div key={i} className="flex items-center gap-1.5">
               <Input
@@ -1701,6 +1750,9 @@ export function RuleEditorDialog({
   const onIssues = useMemo(() => ruleIssues(onDraft, lookup), [onDraft, lookup]);
   const offIssues = useMemo(() => (offDraft ? ruleIssues(offDraft, lookup) : []), [offDraft, lookup]);
   const totalIssues = onIssues.length + offIssues.length;
+  // Fields Save cannot send as they stand, which it refuses rather than saving
+  // the rule turned off: a table with two rows under one key.
+  const { held: refused, report: reportHeld } = useHeldRows();
   // Matches the save() gate exactly: a save only turns a half back on when
   // its OWN switch reads on. "All set. Save to turn it back on." is a lie for
   // a half whose switch is off — nothing is about to turn back on for it — so
@@ -1714,6 +1766,8 @@ export function RuleEditorDialog({
     ? { text: "Pick a trigger to finish making this automatic.", danger: false }
     : !attempted
     ? null
+    : refused > 0
+      ? { text: `${fieldsNeedAttention(refused)}. Fix ${refused === 1 ? "it" : "them"} to save.`, danger: true }
     : totalIssues > 0
       ? { text: `${fieldsNeedAttention(totalIssues)}. Saved turned off: it runs once these are fixed.`, danger: true }
       : onWillReenable || offWillReenable
@@ -1833,6 +1887,7 @@ export function RuleEditorDialog({
 
   async function save() {
     setAttempted(true);
+    if (refused > 0) return;
     // What this save does to a cue's callers, asked BEFORE anything is written: a
     // cue that stops being one takes its URL, its console buttons and any Home
     // Assistant entity with it, and a rule that becomes a shown cue gives Home
@@ -2143,33 +2198,35 @@ export function RuleEditorDialog({
             </div>
           )}
 
-          <RuleEditorBody
-            // One body per half. Keyed by the rule id so switching halves
-            // remounts it — a field that kept the other half's uncommitted
-            // KeyValueField rows would save them onto the wrong cue.
-            key={selected.id}
-            draft={selected}
-            setDraft={(next) => setSelected(next)}
-            registry={registry}
-            optionSources={optionSources}
-            customVariables={customVariables}
-            appSources={appSources}
-            pvpLayers={pvpLayers}
-            inferredSource={inferredFor(selected)}
-            pairBase={isPair ? target.pair.base : null}
-            pairIsToggle={isPair ? target.toggle : false}
-            pairFieldsElsewhere={isPair}
-            issues={editingOff ? offIssues : onIssues}
-            attempted={attempted}
-            // A pair's halves are neither kind: its editor is unchanged.
-            onMakeAutomatic={isPair ? undefined : () => convert(makeAutomatic)}
-            onMakeManual={isPair ? undefined : () => convert((d, s, aside) => makeManual(d, s, cueNamesTaken, aside))}
-            leavingCue={
-              !isPair && seed.on.trigger.id === CALL_TRIGGER_ID && onDraft.trigger.id !== CALL_TRIGGER_ID
-                ? String(seed.on.trigger.params.name ?? "")
-                : null
-            }
-          />
+          <HeldRowsContext.Provider value={reportHeld}>
+            <RuleEditorBody
+              // One body per half. Keyed by the rule id so switching halves
+              // remounts it — a field that kept the other half's uncommitted
+              // KeyValueField rows would save them onto the wrong cue.
+              key={selected.id}
+              draft={selected}
+              setDraft={(next) => setSelected(next)}
+              registry={registry}
+              optionSources={optionSources}
+              customVariables={customVariables}
+              appSources={appSources}
+              pvpLayers={pvpLayers}
+              inferredSource={inferredFor(selected)}
+              pairBase={isPair ? target.pair.base : null}
+              pairIsToggle={isPair ? target.toggle : false}
+              pairFieldsElsewhere={isPair}
+              issues={editingOff ? offIssues : onIssues}
+              attempted={attempted}
+              // A pair's halves are neither kind: its editor is unchanged.
+              onMakeAutomatic={isPair ? undefined : () => convert(makeAutomatic)}
+              onMakeManual={isPair ? undefined : () => convert((d, s, aside) => makeManual(d, s, cueNamesTaken, aside))}
+              leavingCue={
+                !isPair && seed.on.trigger.id === CALL_TRIGGER_ID && onDraft.trigger.id !== CALL_TRIGGER_ID
+                  ? String(seed.on.trigger.params.name ?? "")
+                  : null
+              }
+            />
+          </HeldRowsContext.Provider>
         </div>
 
         {/* Outside the scrolling body, so a rename's consequences are on screen
