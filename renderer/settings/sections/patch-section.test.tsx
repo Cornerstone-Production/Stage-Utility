@@ -489,3 +489,45 @@ test("a save refused as stale, answered Reload theirs, shows theirs", async () =
     f.restore();
   }
 });
+
+// ---- an edit made while a save is out -----------------------------------------
+
+test("an edit made while a save is out stays on screen and unsaved, and the next save is not refused as stale", async () => {
+  const ours = { updatedAt: "2026-09-20T12:01:00.000Z" };
+  const posts: { file: PatchFile; base?: string }[] = [];
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const f = stubFetchWithLog(async (url, init) => {
+    if (url.endsWith("/api/patch")) {
+      if (init?.method !== "POST") return ok(FILE);
+      const body = JSON.parse(String(init.body)) as { file: PatchFile; base?: string };
+      posts.push(body);
+      if (posts.length === 1) await held;
+      return ok({ ...body.file, ...ours });
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(posts.length, 1));
+    // Typed while the save is out.
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Variant name"), { target: { value: "Acoustic" } });
+    });
+    await act(async () => answer());
+    await settle();
+    assert.equal((screen.getByLabelText("Variant name") as HTMLInputElement).value, "Acoustic", "the save's answer overwrote an edit typed while it was out");
+    assert.equal(!!screen.queryByRole("button", { name: "Save" }), true, "an edit made while the save was out reads as saved");
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(posts.length, 2));
+    assert.equal(posts[1]!.base, ours.updatedAt, "the kept edit is based on the save it followed, or the next save is refused as stale");
+    assert.deepEqual(posts[1]!.file.sheets[0]!.variants.map((v) => v.name), ["Acoustic"]);
+  } finally {
+    answer();
+    f.restore();
+  }
+});

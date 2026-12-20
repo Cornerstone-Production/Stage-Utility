@@ -76,12 +76,15 @@ export function PatchSection() {
    * file while it was out. A save is announced before it is answered, so another
    * window's save can land between the two; every save is stamped after the one
    * it replaces (patch-store.ts), so the stamp says which is newer.
+   *
+   * `sent` is the draft a save sent. The table stays editable while it is out, so a
+   * draft edited since is kept, still unsaved, and based on this save's answer.
    */
-  const adopt = useCallback((answer: PatchFile) => {
+  const adopt = useCallback((answer: PatchFile, sent?: PatchFile) => {
     const newer = announced.current;
     const shown = newer && Date.parse(newer.updatedAt) > Date.parse(answer.updatedAt) ? newer : answer;
     setSaved(shown);
-    setDraft(shown);
+    setDraft((d) => (!sent || d === sent ? shown : d && { ...d, updatedAt: answer.updatedAt }));
   }, []);
 
   useEffect(() => {
@@ -110,10 +113,11 @@ export function PatchSection() {
 
   async function save() {
     if (!draft) return;
+    const sent = draft;
     setSaving(true);
     try {
       // The draft's updatedAt is the file it was edited from: the server refuses it if another window saved since.
-      adopt(await invoke<PatchFile>("patch:save", { file: draft, base: draft.updatedAt }));
+      adopt(await invoke<PatchFile>("patch:save", { file: sent, base: sent.updatedAt }), sent);
       toast.success("Patch saved");
     } catch (e) {
       if ((e as ApiError).code === "stale") {
@@ -124,7 +128,7 @@ export function PatchSection() {
         toast.error(errorMessage(e));
         logFailure("patch", "update the stage plot points after the patch saved", e);
         try {
-          adopt(await invoke<PatchFile>("patch:get"));
+          adopt(await invoke<PatchFile>("patch:get"), sent);
         } catch (readErr) {
           fail("patch", "the patch after a save", readErr);
         }
