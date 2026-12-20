@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
+import { UNSAFE_TEXT } from "../types/is-record.js";
 import { hideAddresses, scrub, scrubCause } from "./scrub.js";
 
 // Control characters are written as escapes throughout. A test file containing
@@ -129,4 +130,73 @@ test("hideAddresses takes out what a device error names, and leaves times, paths
     cases.map(([text]) => [text, hideAddresses(text)]),
     cases,
   );
+});
+
+test("a lone high or low surrogate is escaped wherever it sits, and a whole pair never is", () => {
+  const emoji = "\u{1F600}"; // \ud83d\ude00
+  for (const [raw, want] of [
+    ["\ud83d", "\\ud83d"],
+    ["\ude00", "\\ude00"],
+    [`a\ud83d`, "a\\ud83d"],
+    [`\ude00a`, "\\ude00a"],
+    [emoji, emoji],
+    [`\ud83d${emoji}`, `\\ud83d${emoji}`],
+    [`${emoji}\ude00`, `${emoji}\\ude00`],
+    ["\ude00\ud83d", "\\ude00\\ud83d"],
+    [`\ud83d\ud83d\ude00\ude00`, `\\ud83d${emoji}\\ude00`],
+  ] as const) {
+    assert.equal(scrub(raw), want, JSON.stringify(raw));
+  }
+});
+
+test("a pair that straddles the cut is dropped whole, and one just inside it is kept", () => {
+  const emoji = "\u{1F600}";
+  assert.equal(scrub(`${"x".repeat(199)}${emoji}y`), `${"x".repeat(199)}…`);
+  assert.equal(scrub(`${"x".repeat(198)}${emoji}y`), `${"x".repeat(198)}${emoji}…`);
+  assert.equal(scrub(`${"x".repeat(198)}${emoji}`), `${"x".repeat(198)}${emoji}`);
+});
+
+// ── The same answers as the lookbehind regexes these replaced ──────────────
+//
+// scrub.ts reaches the stage display's bundle, where an old panel browser cannot
+// parse a lookbehind (scripts/check-display-bundle.ts), so both of its regexes
+// were rewritten without one. Node can run the originals, so they stay here as
+// the oracle and every generated string must get the same answer from both.
+
+const OLD_CONTROL = new RegExp(`${UNSAFE_TEXT.source}|[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]`, "g");
+const OLD_ADDRESS =
+  /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b|\[[0-9a-f:.]+\](?::\d{1,5})?|(?<![\w:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4})*::[0-9a-f:.]*(?::\d{1,5})?|\b[\w-]+(?:\.[\w-]+)*\.(?:local|lan|home\.arpa)\b(?::\d{1,5})?/gi;
+
+const OLD_NAMED: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+function oldEscape(c: string): string {
+  const code = c.charCodeAt(0);
+  return OLD_NAMED[c] ?? (code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`);
+}
+
+/** A seeded generator, so a failure names a string that fails again. */
+function strings(seed: number, pieces: readonly string[], count: number, maxPieces: number): string[] {
+  let state = seed;
+  const next = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return Array.from({ length: count }, () =>
+    Array.from({ length: Math.floor(next() * (maxPieces + 1)) }, () => pieces[Math.floor(next() * pieces.length)]).join(""),
+  );
+}
+
+test("scrub escapes exactly what the lookbehind regex escaped", () => {
+  const pieces = ["a", "\n", "\u202e", "\u0000", "\ud83d", "\udbff", "\ud800", "\ude00", "\udc00", "\udfff", "\u{1F600}"];
+  for (const text of strings(1, pieces, 20_000, 10)) {
+    assert.equal(scrub(text, 10_000), text.replace(OLD_CONTROL, oldEscape), JSON.stringify(text));
+  }
+});
+
+test("hideAddresses hides exactly what the lookbehind regex hid", () => {
+  const pieces = ["1", "0", "255", "a", "f", "g", "_", ":", "::", ".", "[", "]", "-", " ", "x", "10.0.0.5", ":8000", "local", ".local", ".lan", ".home.arpa", "fe80"];
+  for (const text of [...strings(2, pieces, 40_000, 8), "[::1]::2", "g::1.2.3.4", "x-a::1.local", " ::1", "a::1"]) {
+    assert.equal(hideAddresses(text), text.replace(OLD_ADDRESS, "<address>"), JSON.stringify(text));
+  }
 });
