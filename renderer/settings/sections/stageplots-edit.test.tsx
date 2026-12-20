@@ -769,6 +769,23 @@ describe("/stageplots/edit", () => {
     assert.deepEqual(sent.at(-1), { what: "PATCH /api/stageplots/plots/p-2", body: { name: "Christmas" } });
   });
 
+  test("Escape in the plot name leaves the name alone, even when the removed field's blur still arrives", async () => {
+    await mount();
+    await act(async () => {
+      fireEvent.doubleClick(tabs()[1]);
+    });
+    const field = screen.getByRole("textbox", { name: "Plot name" }) as HTMLInputElement;
+    // Chrome fires blur on a focused field as it is removed, in the same batch as the Escape that removed it.
+    await act(async () => {
+      fireEvent.change(field, { target: { value: "Typed then escaped" } });
+      fireEvent.keyDown(field, { key: "Escape" });
+      fireEvent.blur(field);
+    });
+    await settle();
+    assert.deepEqual(writes(), [], "Escape saved the typed name");
+    assert.notEqual(tabs()[1].textContent, "Typed then escaped");
+  });
+
   test("a failed save shows the error beside the control and keeps the saved value", async () => {
     await mount();
     refuse = { what: "PATCH /api/stageplots/venues/v-1", error: "the venue's name is longer than 60 characters" };
