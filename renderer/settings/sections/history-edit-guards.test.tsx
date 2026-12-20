@@ -71,6 +71,8 @@ interface Server {
   sent: Sent[];
   /** Answer a write. Undefined falls through to `{ ok: true }`. */
   answer?: (s: Sent) => unknown;
+  /** Answer a read first. Undefined falls through to the records. */
+  read?: (url: string) => unknown;
 }
 
 function installFetch(server: Server) {
@@ -82,6 +84,8 @@ function installFetch(server: Server) {
       server.sent.push(s);
       return (await server.answer?.(s)) ?? ok({ ok: true });
     }
+    const own = await server.read?.(url);
+    if (own !== undefined) return own;
     if (url === "/api/service-timeline") return ok([...RECORDS.values()]);
     if (url === "/api/attendance/history?summary=1") return ok([]);
     if (url === "/api/spl/summary") return ok([]);
@@ -398,4 +402,56 @@ describe("History: an edit belongs to the service it was opened for", () => {
       assert.equal(view.container.querySelector<HTMLInputElement>(started)?.value, "09:20:00", "the typed time was lost anyway");
     });
   }
+
+  test("a refused delete leaves the service listed, even when the list cannot be re-read", async () => {
+    let listDown = false;
+    const server: Server = {
+      sent: [],
+      answer: (s) => (s.method === "DELETE" ? reply(409, { error: "That service is recording right now." }) : undefined),
+      read: (url) => {
+        if (listDown && (url === "/api/service-timeline" || url === "/api/attendance/history?summary=1")) {
+          throw new TypeError("fetch failed");
+        }
+        return undefined;
+      },
+    };
+    const view = await mount(server);
+    await open(view, "First Service");
+    listDown = true;
+    fireEvent.click(await buttonLater(view.container, "Delete", "no Delete button"));
+    await settle();
+    fireEvent.click(await buttonLater(document.querySelector('[role="alertdialog"]')!, "Delete", "the delete was never confirmed"));
+    await settle();
+    await settle();
+    assert.equal(server.sent.filter((s) => s.method === "DELETE").length, 1, "the delete was never sent");
+    await eventually(() => assert.match(toasts().join(" | "), /Couldn't delete/, "the refusal was not shown"));
+    assert.ok(
+      [...view.container.querySelectorAll("button")].some((b) => text(b).includes("First Service")),
+      "the refused service is gone from the page although it is still on disk",
+    );
+  });
+
+  test("a delete that removed the record before another store refused does not put the row back", async () => {
+    const server: Server = {
+      sent: [],
+      answer: (s) => {
+        if (s.method !== "DELETE") return undefined;
+        // The timing record goes and is announced; the attendance store refuses.
+        act(() => FakeEventSource.last!.push("service-timeline:removed", { serviceKey: A }));
+        return reply(500, { error: "The attendance record could not be deleted." });
+      },
+    };
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Delete", "no Delete button"));
+    await settle();
+    fireEvent.click(await buttonLater(document.querySelector('[role="alertdialog"]')!, "Delete", "the delete was never confirmed"));
+    await settle();
+    await settle();
+    await eventually(() => assert.match(toasts().join(" | "), /attendance record could not be deleted/, "the refusal was not shown"));
+    assert.ok(
+      ![...view.container.querySelectorAll("button")].some((b) => text(b).includes("First Service")),
+      "a record the server announced deleted was put back on the page",
+    );
+  });
 });

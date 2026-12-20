@@ -531,7 +531,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     splSettled,
     failed: listsFailed,
     reload,
-    reloadAttendance,
   } = useHistoryLists({
     spl: true,
     seed: { timeline: shown?.last.timeline, attendance: shown?.last.attendance, spl: shown?.last.spl },
@@ -1181,6 +1180,16 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       confirmLabel: "Delete",
       destructive: true,
     }))) return;
+    // Kept so a refusal can put the row back, less any store the server
+    // announced gone before another refused: see the catch.
+    const tl = list?.find((s) => s.serviceKey === key);
+    const att = attList.find((a) => a.serviceKey === key);
+    const announced = new Set<string>();
+    const offs = [TIMELINE_REMOVED_CHANNEL, ATTENDANCE_REMOVED_CHANNEL].map((ch) =>
+      onNotification(ch, (p) => {
+        if ((p as HistoryRecordRemoved | null)?.serviceKey === key) announced.add(ch);
+      }),
+    );
     setList((prev) => (prev ? prev.filter((s) => s.serviceKey !== key) : prev));
     // deleteServiceRecords removes the attendance record too (same serviceKey,
     // one of the three stores it always names in the confirm dialog above) — if
@@ -1193,11 +1202,18 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     } catch (e) {
       // Say why. The row reappearing on its own — which is all this used to do —
       // reads as a glitch, and the most likely reason for a refusal is one the
-      // operator can act on: the service is still recording.
-      reload();
-      // A failed re-read keeps the optimistic removal above applied, and logs.
-      reloadAttendance();
+      // operator can act on: the service is still recording. The row goes back
+      // from what the page held, not a re-read: a failed re-read empties the
+      // list, and a service still on disk went missing from the page.
+      if (tl && !announced.has(TIMELINE_REMOVED_CHANNEL)) {
+        setList((prev) => (prev && !prev.some((s) => s.serviceKey === key) ? [...prev, tl] : prev));
+      }
+      if (att && !announced.has(ATTENDANCE_REMOVED_CHANNEL)) {
+        setAttList((prev) => (prev.some((a) => a.serviceKey === key) ? prev : [...prev, att]));
+      }
       toast.error(`Couldn't delete that recording: ${errorMessage(e)}`);
+    } finally {
+      for (const off of offs) off();
     }
   }
 
