@@ -106,6 +106,13 @@ describe("the one reader", () => {
     });
   }
 
+  test("two sheets with one name are refused by name, and still read", () => {
+    const twice = file(sheet(), sheet({ id: "s2", name: " Analog" }));
+    assert.match(patchShapeProblem(twice) ?? "", /two sheets are named "Analog"/);
+    assert.equal(normalizePatch(twice).file.sheets.length, 2, "a file already holding them must still load whole");
+    assert.equal(patchShapeProblem(file(sheet(), sheet({ id: "s2", name: "Dante" }))), null);
+  });
+
   test("an override that is a list is left out, not spread as fields 0 and 1", () => {
     const merged = mergeOverrides([endpoint(1, "Kick")], { "r1:in:1": ["x", "y"] } as never);
     assert.deepEqual(merged, [endpoint(1, "Kick")]);

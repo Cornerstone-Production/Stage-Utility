@@ -13,9 +13,9 @@ follows the live or next Planning Center plan on its own.
 
 - **Top row** — a tab per sheet, an underline marking the active one, and **+** to
   add a sheet. The active tab carries a **⋯** menu with **Rename** (edits the tab in
-  place; Enter keeps the name, Escape abandons it) and **Delete sheet…** (asks first,
-  and is unavailable on the last sheet). At the right: **Import**, **Export** and
-  **Print**.
+  place; Enter keeps the name, Escape abandons it, and a name another sheet has is
+  refused) and **Delete sheet…** (asks first, and is unavailable on the last
+  sheet). At the right: **Import**, **Export** and **Print**.
 - **Second row** — **Inputs / Outputs**; **Editing**, which picks the Default patch,
   This week or a variant; **By rack / By device**; and the **Ripple** switch, which
   is shown in By rack only. On the Default patch the row offers **New variant**. With

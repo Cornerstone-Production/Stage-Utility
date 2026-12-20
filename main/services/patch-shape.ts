@@ -105,8 +105,21 @@ export function normalizePatch(file: PatchFile): { file: PatchFile; dropped: str
   return { file: { ...file, sheets }, dropped };
 }
 
+/** Two sheets of one name cannot be told apart on /patch or in an export's file name. A save is refused for it; a file
+ *  already holding them is still read whole (normalizePatch does not look), so the editor can rename one. */
+function sameNamedSheets(sheets: unknown[]): string | null {
+  const seen = new Set<string>();
+  for (const s of sheets) {
+    const name = isRecord(s) && typeof s.name === "string" ? s.name.trim() : "";
+    if (!name) continue;
+    if (seen.has(name)) return `two sheets are named "${name}"; rename one`;
+    seen.add(name);
+  }
+  return null;
+}
+
 /** Why a patch file has a value the readers cannot take, or null: what POST /api/patch refuses. */
 export function patchShapeProblem(file: unknown): string | null {
   if (!isRecord(file) || !Array.isArray(file.sheets)) return "body.file (PatchFile) required";
-  return normalizePatch(file as unknown as PatchFile).dropped[0] ?? null;
+  return normalizePatch(file as unknown as PatchFile).dropped[0] ?? sameNamedSheets(file.sheets);
 }
