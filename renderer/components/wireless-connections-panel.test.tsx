@@ -256,3 +256,37 @@ describe("a stored password in the panel", () => {
     assert.equal(field.value, FORM_MASK, "the refused draft stayed in the field");
   });
 });
+
+describe("a wireless number field stepped once", () => {
+  /** A press and release on the field's Increase stepper. */
+  function increase(input: HTMLElement): void {
+    const plus = input.parentElement?.querySelector('button[aria-label="Increase"]');
+    assert.ok(plus, "no Increase stepper");
+    fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true, button: 0 });
+    fireEvent.pointerUp(plus, { pointerId: 1 });
+  }
+
+  test("saves the stepped polling interval", async () => {
+    await wirelessManager.setMeterRate(1000);
+    await mount();
+    const field = await eventually(() => {
+      const all = screen.getAllByLabelText("Polling interval in milliseconds") as HTMLInputElement[];
+      assert.equal(all.at(-1)!.value, "1000");
+      return all.at(-1)!;
+    });
+    increase(field);
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), 1100, "the interval saved was not the stepped one"));
+  });
+
+  test("saves the stepped port of a connection", async () => {
+    const list = await wirelessManager.addConnection({ name: "Stepped port", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443 } } });
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const port = await eventually(() => screen.getAllByRole("textbox", { name: "HTTPS Port" }).at(-1)!);
+    increase(port);
+    await eventually(() => assert.equal(wirelessManager.listConnections().find((c) => c.id === id)!.config.port, 444, "the port saved was not the stepped one"));
+  });
+});

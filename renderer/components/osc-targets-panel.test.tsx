@@ -1,0 +1,91 @@
+// The OSC panel's number fields save the number the field committed.
+//
+// Each one used to ignore the number NumberInput hands to onCommit and re-read
+// its own state, which React has not updated inside the event that stepped it:
+// the save carried the value from before the step.
+//
+// Nothing below passes a DOM node to assert: every query is coerced first.
+
+import { strict as assert } from "node:assert";
+import { after, afterEach, describe, test } from "node:test";
+
+import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+
+const teardown = installRenderDom();
+
+const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const React = await import("react");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { TooltipProvider } = await import("./ui/index.js");
+const { __resetReplayCacheForTests } = await import("../lib/api.js");
+const { OscTargetsPanel } = await import("./osc-targets-panel.js");
+
+const TARGET = {
+  id: "t1",
+  name: "Desk",
+  enabled: false,
+  config: { host: "192.168.1.50", port: 8000, subscribeAddress: "/xremote", subscribeIntervalSec: 9 },
+  connection: "disconnected",
+  message: null,
+};
+
+/** Every write the panel sent, as method, path and parsed body. */
+const writes: { method: string; path: string; body: Record<string, unknown> }[] = [];
+const stub = stubFetchWithLog((url, init) => {
+  const path = new URL(url, "http://x").pathname;
+  const method = init?.method ?? "GET";
+  if (method === "GET") return path === "/api/osc/feedback-port" ? ok({ port: 9000 }) : ok(path === "/api/osc/targets" ? [TARGET] : []);
+  const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+  writes.push({ method, path, body });
+  if (path === "/api/osc/feedback-port") return ok({ port: body.port });
+  return ok([TARGET]);
+});
+
+after(() => {
+  stub.restore();
+  unmountAndTeardown(cleanup, teardown);
+});
+afterEach(() => {
+  cleanup();
+  __resetReplayCacheForTests();
+  writes.length = 0;
+});
+
+async function mount(): Promise<void> {
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
+  render(React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, React.createElement(OscTargetsPanel))));
+  await eventually(() => screen.getByLabelText("Port"));
+}
+
+/** A press and release on the field's Increase stepper. */
+function increase(label: string): void {
+  const plus = screen.getByLabelText(label).parentElement?.querySelector('button[aria-label="Increase"]');
+  assert.ok(plus, `no Increase stepper beside ${label}`);
+  fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true, button: 0 });
+  fireEvent.pointerUp(plus, { pointerId: 1 });
+}
+
+describe("an OSC number field stepped once", () => {
+  test("saves the stepped feedback port", async () => {
+    await mount();
+    await eventually(() => assert.equal((screen.getByLabelText("OSC feedback port") as HTMLInputElement).value, "9000"));
+    increase("OSC feedback port");
+    await settle({ turns: 3 });
+    assert.deepEqual(writes.map((w) => w.body), [{ port: 9001 }], "the feedback port saved was not the stepped one");
+  });
+
+  test("saves the stepped target port", async () => {
+    await mount();
+    increase("Port");
+    await settle({ turns: 3 });
+    assert.deepEqual(writes.map((w) => w.body), [{ patch: { config: { port: 8001 } } }], "the target port saved was not the stepped one");
+  });
+
+  test("saves the stepped subscribe interval", async () => {
+    await mount();
+    increase("Subscribe interval seconds");
+    await settle({ turns: 3 });
+    assert.deepEqual(writes.map((w) => w.body), [{ patch: { config: { subscribeIntervalSec: 10 } } }], "the interval saved was not the stepped one");
+  });
+});
