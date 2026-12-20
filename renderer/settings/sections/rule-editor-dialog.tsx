@@ -1634,30 +1634,23 @@ export function RuleEditorDialog({
   const [onDraft, setOnDraft] = useState<Rule>(isPair ? target.pair.on : target.rule);
   const [offDraft, setOffDraft] = useState<Rule | null>(isPair ? target.pair.off : null);
   /**
-   * The rules the drafts were SEEDED from, frozen at open.
+   * Each half as this dialog last saw it on the server: the rule at open, then
+   * what each save wrote. The difference between a draft and this is what the
+   * operator changed — see `changesOnly` — and it is also "what does this save do
+   * to the cue", so a cue an earlier save already renamed or removed is not
+   * announced again.
    *
-   * `target` is re-resolved from the live query on every render, so it moves
-   * when the server writes; this does not. The difference between the two is
-   * what somebody else changed while this dialog was open, and the difference
-   * between a draft and this is what the operator changed — see `changesOnly`.
-   * Read while drawing too (which cue a conversion is leaving), which is why it is
-   * state and not a ref.
-   *
-   * Initialised once and never set: the dialog is keyed `${kind}:${id}` upstream,
-   * which does NOT change when the rule's contents change, and a dependency on
-   * `target` would reseed it on every server write, throwing away the edit in
-   * progress. That is what the editor this replaced did.
+   * Moved only by this dialog's own saves, never by `target`: the dialog is keyed
+   * `${kind}:${id}` upstream, which does NOT change when the rule's contents
+   * change, and following `target` would reseed it on every server write,
+   * throwing away the edit in progress. Left at open after a save that stays
+   * open, a field edited A to B, saved, then back to A would read as unchanged,
+   * and the server would keep B while the box read A.
    */
-  const [seed] = useState<{ on: Rule; off: Rule | null }>(() => ({
+  const [seed, setSeed] = useState<{ on: Rule; off: Rule | null }>(() => ({
     on: isPair ? target.pair.on : target.rule,
     off: isPair ? target.pair.off : null,
   }));
-  // The ON rule as the server holds it for the purpose of "what does this save do
-  // to the cue": the seed until a save lands with the dialog still open (a rule saved
-  // turned off over an issue), the draft that save wrote after. `seed` stays frozen
-  // for the diff; this one moves, so a cue the first save already removed is not
-  // announced as going away again, nor the banner kept saying it will.
-  const [savedOn, setSavedOn] = useState<Rule>(seed.on);
   // The trigger the last conversion took out of the draft, so converting back
   // restores it as it was, edits and all. See rule-conversion.ts.
   const leftBehind = useRef<SetAside | null>(null);
@@ -1682,11 +1675,11 @@ export function RuleEditorDialog({
   // open), so a command renamed by a save the dialog stayed open over is not
   // announced as being renamed again. A pair is not renamed from here: a Button
   // stores the pair's base, which a half's name does not change on its own.
-  const cueFrom = isPair ? "" : calledCueName(savedOn.trigger);
+  const cueFrom = isPair ? "" : calledCueName(seed.on.trigger);
   const cueTo = isPair ? "" : calledCueName(onDraft.trigger);
   // The names a Button may hold for it: its own and its former names, the same set the
   // Used on chips use, so the dialog and the row never disagree about where it is used.
-  const fromNames = isPair ? [] : namesFor({ rule: savedOn });
+  const fromNames = isPair ? [] : namesFor({ rule: seed.on });
   const places = usesOf(usage, isPair ? namesFor({ pair: target.pair }) : fromNames);
   /** The name is being changed: Save will point each of `places` at the new one. */
   const renaming = cueFrom !== "" && cueTo !== "" && cueFrom !== cueTo;
@@ -1844,7 +1837,7 @@ export function RuleEditorDialog({
     // Not asked for anything else — the editor has always saved a rename without
     // a word, and this is only the conversions' question.
     if (!isPair) {
-      const impact = homeImpact(savedOn, onHalfPatch());
+      const impact = homeImpact(seed.on, onHalfPatch());
       if (impact && !(await confirm(impactQuestion(impact)))) return;
     }
     setBusy(true);
@@ -1861,7 +1854,8 @@ export function RuleEditorDialog({
       // nothing in it: the ordering is the guarantee, and an empty patch is a
       // no-op the server already handles.
       const liveOn = isPair ? target.pair.on : target.rule;
-      const onPatch = changesOnly(seed.on, onHalfPatch(), liveOn);
+      const writtenOn = onHalfPatch();
+      const onPatch = changesOnly(seed.on, writtenOn, liveOn);
       // A PREVIOUS save turned this off over issues that are now fixed, AND
       // the switch in front of the operator still reads on: ask for it back
       // on explicitly. Without this, the patch may carry no `enabled` key at
@@ -1880,6 +1874,11 @@ export function RuleEditorDialog({
         id: onDraft.id,
         patch: onPatch,
       });
+      // A pair's seed is its draft, not the patch: the patch also moves the pair's
+      // settings off the OFF half, and a seed holding that would read as an edit.
+      // Each half moves as soon as its own write lands, so an OFF half refused
+      // below leaves the ON half's seed where the server now is.
+      setSeed((s) => ({ ...s, on: isPair ? onDraft : writtenOn }));
       let anyIssues = onResult.issues.length > 0;
       // The command is renamed. Now the Buttons that named it follow, through the
       // views API, one screen at a time. A screen that refuses is named in the
@@ -1917,6 +1916,7 @@ export function RuleEditorDialog({
           id: offDraft.id,
           patch: offPatch,
         });
+        setSeed((s) => ({ ...s, off: offDraft }));
         anyIssues = anyIssues || offResult.issues.length > 0;
       }
       // The server is authoritative on whether this saved clean — see
@@ -1927,12 +1927,8 @@ export function RuleEditorDialog({
       if (anyIssues) setForcedOff(true);
       // Open over a refusal as well as over an issue, and with the saved name as the one now held.
       if (anyIssues || refusedScreens > 0) {
-        if (!isPair) {
-          // The draft takes what was written (the old name, now a former name) so the open dialog shows it.
-          const written = onHalfPatch();
-          setSavedOn(written);
-          setOnDraft(written);
-        }
+        // The draft takes what was written (the old name, now a former name) so the open dialog shows it.
+        if (!isPair) setOnDraft(writtenOn);
       } else {
         onClose();
       }
@@ -2065,7 +2061,7 @@ export function RuleEditorDialog({
           )}
           {/* The screens whose Buttons name this command: what a rename follows
               and what Make it automatic would leave reading Not set. */}
-          {(isPair || savedOn.trigger.id === CALL_TRIGGER_ID) && <UsedOn uses={usage ? places : null} />}
+          {(isPair || seed.on.trigger.id === CALL_TRIGGER_ID) && <UsedOn uses={usage ? places : null} />}
         </DialogHeader>
 
         {/* The BODY scrolls, not the page behind it: the editor is taller than
@@ -2156,8 +2152,8 @@ export function RuleEditorDialog({
             onMakeAutomatic={isPair ? undefined : () => convert(makeAutomatic)}
             onMakeManual={isPair ? undefined : () => convert((d, s, aside) => makeManual(d, s, cueNamesTaken, aside))}
             leavingCue={
-              !isPair && savedOn.trigger.id === CALL_TRIGGER_ID && onDraft.trigger.id !== CALL_TRIGGER_ID
-                ? String(savedOn.trigger.params.name ?? "")
+              !isPair && seed.on.trigger.id === CALL_TRIGGER_ID && onDraft.trigger.id !== CALL_TRIGGER_ID
+                ? String(seed.on.trigger.params.name ?? "")
                 : null
             }
           />
@@ -2168,8 +2164,8 @@ export function RuleEditorDialog({
             still there after Save. Nothing is drawn when no Button names the command. */}
         {(renaming || leaving || repointed) && (
           <div className="flex flex-col gap-2 pb-2">
-            {renaming && <CueRenameNotice kind="rename" from={cueFrom} places={places} homeAssistant={homeEntity(savedOn) !== null} />}
-            {leaving && <CueRenameNotice kind="automatic" places={places} homeAssistant={homeEntity(savedOn) !== null} />}
+            {renaming && <CueRenameNotice kind="rename" from={cueFrom} places={places} homeAssistant={homeEntity(seed.on) !== null} />}
+            {leaving && <CueRenameNotice kind="automatic" places={places} homeAssistant={homeEntity(seed.on) !== null} />}
             {repointed && <RepointRefusals from={repointed.from} to={repointed.to} results={repointed.results} readError={repointed.readError} />}
           </div>
         )}

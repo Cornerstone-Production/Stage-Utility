@@ -340,3 +340,55 @@ describe("the fields outside the rule's steps", () => {
     assert.ok(within(document.body).getByRole("textbox", { name: "Cooldown" }));
   });
 });
+
+// A save that leaves the dialog open (it found an issue, so the rule was saved
+// turned off) must move what the next save diffs against to what it wrote.
+// Otherwise a field edited A to B, saved, then edited back to A reads as
+// unchanged against the open-time value, the patch leaves it out, and the
+// server keeps B while the box reads A. A scalar (name) and a step param (the
+// action's message) take different paths through changesOnly, so both.
+describe("a save that stays open, then a field edited back to its first value", () => {
+  const labelled = (text: string) =>
+    [...document.querySelectorAll("label")].find((l) => (l.textContent ?? "").startsWith(text))!.querySelector("input")!;
+  async function type(el: HTMLInputElement, value: string) {
+    await act(async () => {
+      fireEvent.change(el, { target: { value } });
+    });
+    await settle();
+  }
+
+  test("the second save carries the first value back to the server", async () => {
+    RULES = { r1: base(true) };
+    await mount();
+    await type(labelled("Name"), "Doors B");
+    await type(labelled("Message"), "bye");
+    await save();
+    assert.equal(RULES.r1.name, "Doors B", "the first save did not write the name");
+    assert.equal(button("Save") !== undefined, true, "the dialog closed over a save with an issue");
+
+    await type(labelled("Name"), "Doors cue");
+    await type(labelled("Message"), "hi");
+    await type(titleInput(), "Doors");
+    await save();
+
+    const last = patchesFor("r1").at(-1) ?? {};
+    assert.equal(last.name, "Doors cue", `the name edited back to its first value was left out of the patch: ${JSON.stringify(last)}`);
+    assert.equal(RULES.r1.name, "Doors cue", "the server kept the name the box no longer shows");
+    const message = (RULES.r1.action.params as Record<string, unknown>).message;
+    assert.equal(message, "hi", "the server kept the message the box no longer shows");
+  });
+
+  test("a pair's ON half: the second save carries the first value back", async () => {
+    // The OFF half's issue is what keeps the dialog open over the first save.
+    RULES = { on1: pairHalf("on1", "Doors"), off1: pairHalf("off1", "") };
+    await mountPair();
+    await type(labelled("Message"), "bye");
+    await save();
+    assert.equal((RULES.on1.action.params as Record<string, unknown>).message, "bye", "the first save did not write the ON half");
+
+    await type(labelled("Message"), "hi");
+    await save();
+    const message = (RULES.on1.action.params as Record<string, unknown>).message;
+    assert.equal(message, "hi", `the ON half kept the message the box no longer shows: ${JSON.stringify(patchesFor("on1").at(-1))}`);
+  });
+});
