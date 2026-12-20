@@ -123,7 +123,12 @@ interface DialogProps {
   /** Label on the primary action button. Defaults to "Confirm". */
   confirmLabel?: string;
   confirmDisabled?: boolean;
-  onConfirm?: () => void;
+  /**
+   * Closes the dialog, unless it returns false. One that returns a promise keeps the
+   * dialog open, Confirm off, until it settles, and closes only if it resolves to
+   * anything but false: a write that failed keeps what was typed.
+   */
+  onConfirm?: () => void | boolean | Promise<void | boolean>;
   /** Optional controlled open state. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -146,9 +151,17 @@ export function Dialog({
   const isOpen = isControlled ? open : internalOpen;
   const setOpen = isControlled ? (onOpenChange ?? (() => {})) : setInternalOpen;
 
+  const [busy, setBusy] = React.useState(false);
+
   function handleConfirm() {
-    onConfirm?.();
-    setOpen(false);
+    const outcome = onConfirm?.();
+    if (!(outcome instanceof Promise)) {
+      if (outcome !== false) setOpen(false);
+      return;
+    }
+    setBusy(true);
+    // A rejection keeps the dialog open: the caller has told the operator, as its own write does.
+    outcome.then((ok) => ok !== false && setOpen(false), () => undefined).finally(() => setBusy(false));
   }
 
   return (
@@ -186,7 +199,7 @@ export function Dialog({
             <Button
               variant="accent"
               size="small"
-              disabled={confirmDisabled}
+              disabled={confirmDisabled || busy}
               onClick={handleConfirm}
             >
               {confirmLabel}

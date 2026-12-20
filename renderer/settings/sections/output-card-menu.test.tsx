@@ -211,6 +211,20 @@ describe("Rename view", () => {
     assert.equal(nameField()?.value, "The view", "the dialog reopened holding a name typed earlier");
     assert.deepEqual(renamed, []);
   });
+
+  test("a refused rename keeps the dialog open on what was typed", async () => {
+    await card({ onRenameView: async () => false });
+    await openMenu();
+    await select(screen.getByRole("menuitem", { name: "Rename view" }));
+    await act(async () => {
+      fireEvent.change(nameField()!, { target: { value: "Taken name" } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+      await settle();
+    });
+    assert.equal(nameField()?.value, "Taken name", "a refused rename closed the dialog and dropped the typed name");
+  });
 });
 
 describe("the card keeps what an operator reaches for while working", () => {

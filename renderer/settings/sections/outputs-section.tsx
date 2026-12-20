@@ -596,7 +596,8 @@ export function OutputRow({ output, views, baseUrl, online, struggles, lags, out
             confirmDisabled={viewName.trim().length === 0}
             onConfirm={() => {
               const next = viewName.trim();
-              if (next && next !== assignedView.name) onRenameView(assignedView.id, next);
+              // A refused rename (false) keeps the dialog open on what was typed; the refusal is toasted.
+              if (next && next !== assignedView.name) return onRenameView(assignedView.id, next);
             }}
           >
             <Input value={viewName} onChange={(e) => setViewName(e.target.value)} autoFocus />
