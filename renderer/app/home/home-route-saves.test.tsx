@@ -1,5 +1,6 @@
 // Home's card list through the real HomeRoute and a stubbed server: two cards stored
-// under one id stay two cards, and edits save one at a time, in order.
+// under one id stay two cards, a new card's id is never one handed out before, and
+// edits save one at a time, in order.
 //
 // NOT unit-tested here: how the editor looks while a save is out. Driven in a browser.
 
@@ -52,9 +53,12 @@ const homeView = (objects: Obj[], layoutRev: number) => ({
 /** How the server answers the nth layout PATCH (0-based): stored, or refused. */
 type PatchAnswer = (n: number) => Promise<"store" | "refuse">;
 
-/** A server holding Home, that stores each layout PATCHed to it unless `answer` refuses it. */
-async function mountHome(objects: Obj[], answer: PatchAnswer = async () => "store") {
-  let stored = homeView(objects, 1);
+/** A server holding Home, that stores each layout PATCHed to it unless `answer` refuses it.
+ *  `unreadable` is an entry it keeps beside the objects, as the real server keeps one
+ *  (keepUnreadableObjects) whatever it is sent. */
+async function mountHome(objects: Obj[], answer: PatchAnswer = async () => "store", unreadable?: unknown) {
+  const kept = (list: Obj[]) => (unreadable === undefined ? list : [...list, unreadable as Obj]);
+  let stored = homeView(kept(objects), 1);
   const saves: Obj[][] = [];
   let out = 0;
   const state = () => ({ ...DEFAULT_STAGE_STATE, views: [stored], onboardingDismissed: true });
@@ -68,7 +72,7 @@ async function mountHome(objects: Obj[], answer: PatchAnswer = async () => "stor
         return answer(n).then((a) => {
           out--;
           if (a === "refuse") return reply(400, { error: "refused" });
-          stored = homeView(body.layout.objects, stored.layoutRev + 1);
+          stored = homeView(kept(body.layout.objects), stored.layoutRev + 1);
           return reply(200, state());
         });
       }
@@ -168,6 +172,47 @@ test("a refused save is dropped alone: the edit after it stays on the page and i
     await act(async () => second.open("store"));
     await eventually(() => assert.equal(home.out(), 0));
     assert.equal(removeButtons().length, 2);
+  } finally {
+    home.restore();
+  }
+});
+
+test("a card added after one is removed never gets the removed card's id", async () => {
+  // Counting the list handed the same id out again: Remove on one of the pair removed
+  // both, and a removed Button's command, still owned by its id, went to the new card.
+  const home = await mountHome([button("a", 1), button("b", 2)]);
+  try {
+    await editing();
+    const add = async () => {
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add widget" })));
+      await act(async () => fireEvent.click(screen.getAllByRole("button", { name: /^Add Image as Small$/ })[0]!));
+      await eventually(() => assert.equal(home.out(), 0));
+    };
+    await add();
+    const added = home.saves.at(-1)!.at(-1)!.id;
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Remove Image" })));
+    await eventually(() => assert.equal(home.saves.at(-1)!.some((o) => o.id === added), false));
+    await add();
+    const ids = home.saves.at(-1)!.map((o) => o.id);
+    assert.equal(new Set(ids).size, ids.length, `ids repeat: ${ids.join(", ")}`);
+    assert.equal(ids.includes(added), false, `the removed card's id ${added} was handed out again`);
+  } finally {
+    home.restore();
+  }
+});
+
+test("an entry the page cannot draw is not sent back: the queue builds on what the page draws", async () => {
+  const first = gate<"store" | "refuse">();
+  const home = await mountHome([button("a", 1), button("b", 2), button("c", 3)], (n) => (n === 0 ? first.p : Promise.resolve("store")), null);
+  try {
+    await editing();
+    await eventually(() => assert.equal(removeButtons().length, 3));
+    await act(async () => fireEvent.click(removeButtons()[0]!)); // a
+    await act(async () => fireEvent.click(removeButtons()[0]!)); // b
+    await act(async () => first.open("store"));
+    await eventually(() => assert.equal(home.saves.length, 2, "the second edit was not saved"));
+    assert.deepEqual(home.saves[1], home.saves[1]!.filter((o) => o !== null), "the server's unreadable entry was sent back to it");
+    assert.deepEqual(home.saves[1]!.map((o) => o.id), ["c"]);
   } finally {
     home.restore();
   }

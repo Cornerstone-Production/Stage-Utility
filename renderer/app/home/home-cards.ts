@@ -127,14 +127,6 @@ export function addCard(
   ];
 }
 
-/** An id for a new card of `type` that no card in `objects` has. Counting the
- *  list instead repeated an id once a card was removed, and Remove on one of
- *  the pair removed both. */
-export function freshCardId(objects: readonly LayoutObject[], type: string): string {
-  const taken = new Set(objects.map((o) => o.id));
-  return firstFree(`home-${type}`, (id) => taken.has(id));
-}
-
 /**
  * `objects` with each repeated id after its first given a fresh one, or the same
  * array when none repeat. A layout saved before ids were unique can hold two

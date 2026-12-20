@@ -44,12 +44,13 @@ import { reportFailure } from "../../lib/report-failure";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { useListSaves, type ListIo } from "../../lib/use-list-saves";
 import { STAGE_STATE_KEY, reloadStageState } from "../../main/use-stage-state";
+import { readableObjects } from "@main/services/layout-walk";
 import { bindGesture, type GestureHandle } from "../../lib/pointer-gesture";
 import { ContextMenu, type ContextMenuItem } from "../../components/ui/context-menu";
 import { ROW_PX, GRID_GAP_PX } from "./home-grid";
 import { COLUMNS } from "./home-cards";
 import {
-  addNewCard, boxesOf, clampCol, isPlaced, placeAt, pushAway, resetPlacement, resizeCard, type Box,
+  addNewCard, boxesOf, newCardId, clampCol, isPlaced, placeAt, pushAway, resetPlacement, resizeCard, type Box,
 } from "./home-placement";
 import { HomeGrid } from "./home-grid";
 import { AddWidgetSheet, CardChrome } from "./home-editor";
@@ -165,15 +166,42 @@ export function HomeRoute() {
   // The card drag in flight, so it lets go of the window if Home goes away under it.
   const cardGesture = useRef<GestureHandle | null>(null);
   useEffect(() => () => cardGesture.current?.cancel(), []);
+
+  // The SERVER's clock, ticking once a second — see renderer/lib/server-clock.ts.
+  // Every card below reads against a server-stamped instant, so a console whose
+  // own clock has drifted must not report the drift as the time.
+  const now = useServerClock(pcoLive?.serverNow);
+
+  // ABOVE the loading return, because the hooks below need it and a hook cannot
+  // be called conditionally. Read straight off the (possibly absent) state.
+  // ONE lookup, for presence, the placed check and the save queue.
+  const homeView = s.stageState?.views?.find((v) => v.id === HOME_VIEW_ID);
+
+  // Two cards under one id (stored before ids were unique) are drawn and saved
+  // as two: Remove on one would otherwise remove both.
+  const storedObjects = homeView?.layout?.objects;
+  const uniqueObjects = useMemo(() => storedObjects && withUniqueIds(storedObjects), [storedObjects]);
+  const reidLogged = useRef(false);
+  useEffect(() => {
+    if (!storedObjects || uniqueObjects === storedObjects || reidLogged.current) return;
+    reidLogged.current = true;
+    const repeated = uniqueObjects!.filter((o, i) => o.id !== storedObjects[i]?.id).length;
+    logToServer("home", `the stored Home layout repeats ${repeated} card id(s); each later copy has a new id, stored at the next edit`);
+  }, [storedObjects, uniqueObjects]);
+
   // Home's edits, one save out at a time (see `save`). The io reads the newest
   // handlers and layout through a ref, because useListSaves needs it stable.
   const queryClient = useQueryClient();
-  const homeIo = useLatestRef({ handlers: s.handlers, layout: s.stageState?.views?.find((v) => v.id === HOME_VIEW_ID)?.layout ?? defaultHomeLayout() });
+  const homeIo = useLatestRef({ handlers: s.handlers, layout: homeView?.layout ?? defaultHomeLayout() });
   const io = useMemo<ListIo<LayoutObject>>(() => {
     // What the server stored, which can differ from what was sent (it converts
-    // an old Button), so the next edit builds on that.
-    const stored = (sent: LayoutObject[]) =>
-      withUniqueIds(queryClient.getQueryData<StageState>(STAGE_STATE_KEY)?.views?.find((v) => v.id === HOME_VIEW_ID)?.layout?.objects ?? sent);
+    // an old Button), so the next edit builds on that. Read as the page draws it:
+    // the cache holds the raw state, and the server appends any entry that is not
+    // a layout object to what it is sent, so sending one back would double it.
+    const stored = (sent: LayoutObject[]) => {
+      const raw = queryClient.getQueryData<StageState>(STAGE_STATE_KEY)?.views?.find((v) => v.id === HOME_VIEW_ID)?.layout?.objects;
+      return raw ? withUniqueIds(readableObjects(raw)) : sent;
+    };
     return {
       save: async (list) => {
         const { handlers, layout } = homeIo.current;
@@ -194,34 +222,6 @@ export function HomeRoute() {
     };
   }, [queryClient, homeIo]);
   const { list: queued, adopt, edit, pending: saving } = useListSaves(io);
-
-  // The SERVER's clock, ticking once a second — see renderer/lib/server-clock.ts.
-  // Every card below reads against a server-stamped instant, so a console whose
-  // own clock has drifted must not report the drift as the time.
-  const now = useServerClock(pcoLive?.serverNow);
-
-  // The server has caught up — stop preferring the optimistic copy, so an edit
-  // made anywhere else (a restored snapshot, a second tab) is not masked forever.
-  // ABOVE the loading return, because a hook cannot be called conditionally --
-  // eslint caught these sitting below it. Read straight off the (possibly
-  // absent) state rather than from the derived `home` further down, which does
-  // not exist yet at this point in the render.
-  //
-  // ONE lookup: the same find ran three times, for the revision, for presence
-  // and for the placed check.
-  const homeView = s.stageState?.views?.find((v) => v.id === HOME_VIEW_ID);
-
-  // Two cards under one id (stored before ids were unique) are drawn and saved
-  // as two: Remove on one would otherwise remove both.
-  const storedObjects = homeView?.layout?.objects;
-  const uniqueObjects = useMemo(() => storedObjects && withUniqueIds(storedObjects), [storedObjects]);
-  const reidLogged = useRef(false);
-  useEffect(() => {
-    if (!storedObjects || uniqueObjects === storedObjects || reidLogged.current) return;
-    reidLogged.current = true;
-    const repeated = uniqueObjects!.filter((o, i) => o.id !== storedObjects[i]?.id).length;
-    logToServer("home", `the stored Home layout repeats ${repeated} card id(s); each later copy has a new id, stored at the next edit`);
-  }, [storedObjects, uniqueObjects]);
 
   const hasHome = homeView != null;
   // The commands, for the name beside Presses… in a Button's menu. Read only while that
@@ -366,8 +366,18 @@ export function HomeRoute() {
     // Idle, the queue starts from what the page shows. A second save in the
     // same batch adopts again, harmlessly: the first's answer replaces it.
     if (saving === 0) adopt(objects);
-    // Not a swallowed failure: io.save and io.read each tell the operator.
-    void edit(update);
+    // Not a swallowed failure: io.save and io.read each tell the operator, and an
+    // edit that throws is told here, once (the queue also runs it to redraw).
+    let told = false;
+    void edit((objs) => {
+      try {
+        return update(objs);
+      } catch (err) {
+        if (!told) reportFailure("home", "apply that change to Home", err);
+        told = true;
+        throw err;
+      }
+    });
   }
 
   /** The right-click menu for one card — see buildCardMenu. */
@@ -542,7 +552,8 @@ export function HomeRoute() {
         onClose={() => setAdding(false)}
         onAdd={(type, size) => {
           setAdding(false);
-          save((objs) => addNewCard(objs, type, size));
+          const id = newCardId(type);
+          save((objs) => addNewCard(objs, type, size, id));
         }}
       />
 
