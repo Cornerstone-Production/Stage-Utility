@@ -6,11 +6,12 @@
 
 import type { LayoutCanvas, LayoutObject, LayoutObjectConfig, LayoutStyle } from "@main/types/views";
 import type { LayoutDTO } from "@main/types/stage";
-import { CARD_PRESETS, HAIRLINE_COLOR, PILL } from "../main/layout-objects";
-import { uid } from "../lib/uid";
+import { CARD_PRESETS, HAIRLINE_COLOR } from "@main/types/card-presets";
+import { PILL } from "../main/layout-objects";
+import { uid } from "@main/services/uid";
 
 // Re-exported so the editor's existing imports keep working; the one id helper
-// (and its plain-HTTP fallback) lives in lib/uid.ts.
+// (and its plain-HTTP fallback) lives in main/services/uid.ts.
 export { uid };
 
 // Build the built-in "Dashboard" starter layout as editable nested objects: a

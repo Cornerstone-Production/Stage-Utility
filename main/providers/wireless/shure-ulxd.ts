@@ -18,7 +18,6 @@ export class ShureUlxd extends ShureBaseProvider {
   protected readonly defaultChannels = 4;
   protected readonly defaultDeviceType = "receiver" as const;
 
-  // ── Init commands ─────────────────────────────────────────────────────────
 
   protected onConnected(): void {
     console.log(`[shure:${this.id}] sending init commands`);
@@ -26,7 +25,6 @@ export class ShureUlxd extends ShureBaseProvider {
     this.send(`SET 0 METER_RATE ${this.meterRateMs}`);
   }
 
-  // ── REP / REPORT messages ─────────────────────────────────────────────────
 
   protected handleReport(channel: number, token: string, rest: string[]): void {
     if (channel === 0) {
@@ -43,9 +41,6 @@ export class ShureUlxd extends ShureBaseProvider {
     switch (token) {
       case "CHAN_NAME": {
         const name = stripBraces(value) || null;
-        // CHAN_NAME is in every `GET 0 ALL` dump, so an unconditional line here
-        // is one per channel per poll, for ever. Same gate as mute and
-        // interference: log the change, not the reading.
         if (name === state.name) break;
         state.name = name;
         console.log(`[shure:${this.id}] ch${channel} name: ${state.name ?? "(none)"}`);
@@ -53,7 +48,7 @@ export class ShureUlxd extends ShureBaseProvider {
       }
 
       case "BATT_BARS": {
-        // 000–005 bars in a byte field; the top of the byte is "no TX present".
+        // The top of the byte marks no transmitter.
         const bars = shureNumber(value, { width: 8, min: 0, max: 5 });
         if (bars === null) {
           state.battery = null;
@@ -66,10 +61,6 @@ export class ShureUlxd extends ShureBaseProvider {
         break;
       }
 
-      // A ULX-D reports mute as AUDIO_MUTE (receiver) and TX_MUTE_STATUS (ULXD6/8
-      // handheld), and interference as RF_INT_DET. All three are on the base —
-      // this driver used to carry a `MUTE_STATUS` case, which is not a token a
-      // ULX-D sends, and handle RF_INT_DET nowhere at all.
 
       case "TX_TYPE":
       case "TX_MODEL": {
@@ -81,8 +72,7 @@ export class ShureUlxd extends ShureBaseProvider {
       }
 
       default:
-        // The tokens every family answers the same way live on the base. Only
-        // what neither the switch above nor that handler claims is unrecognised.
+        // Tokens every family answers the same way live on the base.
         if (!this.handleCommonReport(channel, token, value, state)) {
           console.debug(`[shure:${this.id}] ch${channel} unrecognized field: ${token}`);
         }
@@ -92,15 +82,12 @@ export class ShureUlxd extends ShureBaseProvider {
     this.emitChannel(channel);
   }
 
-  // ── SAMPLE messages ───────────────────────────────────────────────────────
-  // Format: SAMPLE {ch} ALL {antenna} {rfRaw} {audioRaw}
-  // rfLevelDbm = rfRaw - 128; audioRaw - 50 gives audio dB (range ~-50..0).
+  // rfRaw - 128 gives RF dBm. audioRaw - 50 gives audio dB.
 
   protected handleSample(channel: number, tokens: string[]): void {
     const state = this.channelStates.get(channel);
     if (!state) return;
 
-    // tokens[0]=SAMPLE tokens[1]=ch tokens[2]=ALL tokens[3]=antenna tokens[4]=rfRaw tokens[5]=audioRaw
     const rfRaw = safeInt(tokens[4]);
     const audioRaw = safeInt(tokens[5]);
 
@@ -111,7 +98,6 @@ export class ShureUlxd extends ShureBaseProvider {
     }
 
     if (!Number.isNaN(audioRaw)) {
-      // audioRaw - 50 maps raw value to dB; range approximately -50..0 dB
       const audioDb = audioRaw - 50;
       state.audioLevel = normalisedDb(audioDb, -50, 0);
     }

@@ -1,16 +1,5 @@
-// How the sidebar is arranged: its sections, their order and names, and the
-// pages taken out of it.
-//
-// Operator config, so "config": somebody arranged this sidebar to suit how their
-// team works, and losing it to a reinstall is losing their setup. Being config is
-// also what puts it in every backup.
-//
-// GLOBAL, like the context bar: the app has no user accounts, and every browser
-// on every device reads the same sidebar.
-//
-// What is saved is the operator's arrangement and nothing more, and empty means
-// the default. sidebar-arrangement.ts explains why, and holds the rules this
-// file and the renderer share.
+// The operator's sidebar arrangement is config so backups carry it.
+// The sidebar is shared across browsers because the app has no accounts.
 
 import { DataStore } from "./data-store.js";
 import { checked, restoredAround } from "./restore-check.js";
@@ -45,20 +34,8 @@ const store = new DataStore<SidebarArrangement>(FILE, EMPTY_SIDEBAR, "config", {
 let cache: SidebarArrangement = EMPTY_SIDEBAR;
 
 export const sidebarConfigStore = {
-  /**
-   * Load the saved arrangement.
-   *
-   * A file that breaks the save rules (edited by hand, or written by a build with
-   * other rules) is kept: a copy goes beside it as
-   * `sidebar-config.json.invalid-<time>` BEFORE anything can overwrite it, the
-   * sidebar is drawn from what in it can be read, and the next save replaces
-   * sidebar-config.json. The operator's arrangement is theirs, so the original is
-   * never lost to a save it could not pass. Said on one line, so a sidebar that
-   * looks different after an update has a reason to read.
-   */
+  /** Copy an invalid file aside before any save can replace it, then draw what can be read. */
   async init(): Promise<void> {
-    // From disk, not a cache: a restore writes the file and restarts, and a test
-    // writes it by hand.
     const raw = await store.reload();
     try {
       cache = validateSidebarArrangement(raw);

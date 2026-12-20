@@ -35,7 +35,7 @@
 // widgets a stage display uses. A second store would have been a second thing to
 // back up, migrate and get wrong.
 
-import type { View, LayoutObject, LayoutObjectConfig } from "@main/types/views";
+import type { View, LayoutObject, LayoutObjectConfig } from "../types/views.js";
 
 /** The id of the Home view. Stable, because Home routes to it by name. */
 export const HOME_VIEW_ID = "home";

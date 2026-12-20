@@ -8,7 +8,7 @@
 // Nothing here writes a store or logs. VideoService owns the writes (it holds the
 // reconcile and publish machinery) and the log lines.
 
-import { appVersion } from "../config-snapshot.js";
+import { pkgVersion } from "../app-version.js";
 import { settingsStore } from "../settings-store.js";
 import {
   type FeedDifference,
@@ -132,7 +132,7 @@ export async function buildVideoBundle(
   return {
     kind: VIDEO_FEEDS_BUNDLE_KIND,
     version: 1,
-    appVersion: appVersion(),
+    appVersion: pkgVersion(),
     createdAt: new Date().toISOString(),
     source: { server: settings.appName || "Stage Utility" },
     feeds,

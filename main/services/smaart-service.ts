@@ -1,12 +1,3 @@
-// smaart-service.ts — Connects to Smaart's API (JSON-over-WebSocket, port 26000)
-// and broadcasts live SPL meter values on "spl:metrics" for the dashboards +
-// custom layouts.
-//
-// Lifecycle mirrors the other LAN integrations (propresenter-service.ts): a
-// configure/connect/reconnect loop with exponential backoff. One control
-// connection negotiates the API version + lists calibrated inputs, then we open
-// one SPL stream per input. Readings are throttled before broadcast so an 8 fps
-// meter never re-renders every display 8×/sec.
 
 import { errorMessage } from "./errors.js";
 import type { SplMetricsDTO } from "../types/stage.js";
@@ -100,8 +91,7 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
     try {
       await adapter.connect({ password: this.password });
       const inputs = await adapter.listInputs();
-      // The run, not `running`: a reconfigure restarts inside these awaits, and
-      // this adapter belongs to the host the operator moved away from.
+      // The run, not `running`: a reconfigure restarts inside these awaits.
       if (!this.current(run)) {
         adapter.close();
         return;
@@ -125,9 +115,7 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
       );
       this.publish(this.last, true);
     } catch (err) {
-      // teardown() closes the old adapter on a reconfigure, so its read rejects
-      // here. That is not the new host's failure: report, blank and reschedule
-      // nothing, or the reconnect would later replace the live adapter unclosed.
+      // teardown() closes the old adapter on a reconfigure, so its read rejects here: not the new host's failure.
       if (!this.current(run)) {
         adapter.close();
         return;
@@ -135,8 +123,7 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
       const msg = errorMessage(err);
       this.noteOutage(`${this.host}:${this.port} unreachable (${msg}) — backing off quietly`);
       this.report("error", `Can't reach ${this.host}:${this.port} — ${msg}`);
-      // Let go of the adapter before closing it, so a stream close it fires is
-      // read as superseded (onStreamClose) rather than as a second drop.
+      // Let go of the adapter before closing it so its stream close reads as superseded, not a second drop.
       if (this.adapter === adapter) this.adapter = null;
       adapter.close();
       this.goOffline();
@@ -200,7 +187,6 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
     this.throttle.schedule();
   }
 
-  /** The base's emit() means "publish now" — which is what goOffline() wants. */
   protected override emit(snapshot: SplMetricsDTO): void {
     this.publish(snapshot, true);
   }
@@ -208,17 +194,9 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
   private publish(snapshot: SplMetricsDTO, immediate: boolean): void {
     this.last = snapshot; // always kept fresh — the SPL recorder pulls getLatest()
     if (immediate) this.throttle.cancel();
-    // 4 Hz to nobody is wasted work — skip the push when nothing is consuming SPL.
-    // Recording is unaffected (it reads this.last, not the broadcast).
-    //
-    // inDemand, not hasSubscribers: the automation engine consumes this channel
-    // in-process, so the subscriber check could not see it and spl.crossed-above
-    // rules never fired unless a browser happened to be rendering a meter.
-    // Stamped with a fresh version, like the base emit() — the hydrate read
-    // answers from getLatest() and the client compares the two to drop a read
-    // that is older than a push it already applied. Bumped only when a frame
-    // really goes out, so a skipped push does not advance the counter.
+    // inDemand includes the automation engine's in-process reads.
     if (this.inDemand) {
+      // Bump only when a frame goes out.
       this.bumpRev();
       broadcast(this.channel, this.stamped(snapshot));
     }

@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import type { ServiceTimeline } from "../../types/history.js";
 
 tempDataDir("stage-milestone-routes-", { home: true });
 

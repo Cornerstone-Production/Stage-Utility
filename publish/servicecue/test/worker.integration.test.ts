@@ -514,6 +514,18 @@ describe("who may hold a socket", () => {
     await allGone();
   });
 
+  test("IPv6 addresses in one /64 share its share, and another /64 is not affected", async () => {
+    await allGone();
+    const held: Awaited<ReturnType<typeof viewer>>[] = [];
+    for (let i = 1; i <= PER_ADDRESS; i++) held.push(await viewer(`2001:db8:0:5::${i}`));
+    const refused = await open(base, { "CF-Connecting-IP": "2001:db8:0:5::ff" });
+    assert.equal(refused.status, 429, "a new address in the same /64 was let past its share");
+    const other = await viewer("2001:db8:0:6::1");
+    assert.equal(await viewers(), PER_ADDRESS + 1);
+    for (const s of [...held, other]) s.destroy();
+    await allGone();
+  });
+
   test("a full page turns away the next, until a socket that has stopped pinging can be closed for it, and one that pings is kept", async () => {
     await allGone();
     // Six sockets on two addresses fill the page. One of them pings; the rest never do.

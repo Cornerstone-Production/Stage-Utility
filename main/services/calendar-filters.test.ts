@@ -21,6 +21,7 @@ import { describe, it, before, beforeEach } from "node:test";
 
 import type { CalendarWindow } from "../types/calendar.js";
 import type { View } from "../types/stage.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-calendar-", { home: true });
@@ -47,7 +48,9 @@ before(() => {
     asked.push(opts);
     return [];
   };
-  pcoHttp.configure("test-app-id", "test-secret");
+  // An account without configure(), whose listeners make the controller read its service
+  // windows from Planning Center.
+  setPcoAccount(pcoHttp, "test-app-id", "test-secret");
 });
 
 beforeEach(() => {

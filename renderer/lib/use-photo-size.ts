@@ -12,6 +12,7 @@ import { useCallback, useLayoutEffect, useState, type SyntheticEvent } from "rea
 import { photoSizeFor } from "@main/services/avatar-geometry";
 
 import { FRAME_SCALE_EVENT, useVisualScale } from "./visual-scale";
+import { observeResize } from "./use-element-size";
 
 /** Frames above this document that a real page can nest a preview in, at most. */
 const MAX_FRAME_DEPTH = 8;
@@ -109,14 +110,13 @@ export function usePhotoSize(active: boolean): {
       grow(Math.max(w, h));
     };
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(box);
+    const stop = observeResize(box, measure);
     // An iframe scaled by its owner cannot see that owner's transform change; the
     // owner tells it (see FRAME_SCALE_EVENT).
     const win = box.ownerDocument.defaultView;
     win?.addEventListener(FRAME_SCALE_EVENT, measure);
     return () => {
-      ro.disconnect();
+      stop();
       win?.removeEventListener(FRAME_SCALE_EVENT, measure);
     };
   }, [box, active, grow, visualScale]);

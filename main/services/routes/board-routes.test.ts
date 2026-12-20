@@ -20,6 +20,7 @@ const { stageController } = await import("../stage-controller.js");
 const { slotsStore } = await import("../slots-store.js");
 const { presetsStore } = await import("../presets-store.js");
 import type { SlotBoardDTO, SlotBoardMeta, StageState, View } from "../../types/stage.js";
+import type { Slot } from "../../types/pco.js";
 
 const TYPE = "1101";
 const PLAN = "2101";
