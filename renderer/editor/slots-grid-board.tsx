@@ -18,6 +18,7 @@ import { Row, RowNumber, RowSelect } from "./inspector-rows";
 import { QUIET_LINK } from "../lib/link-classes";
 import { cn } from "../lib/cn";
 import { logFailure } from "../lib/report-failure";
+import { useLatestRef } from "../lib/use-latest-ref";
 
 type GridConfig = Extract<LayoutObjectConfig, { type: "slots-grid" }>;
 
@@ -57,8 +58,7 @@ export function SlotsGridBoard({
   const creating = useRef(false);
   // The config as of now: create() awaits, and an edit made meanwhile must not be
   // overwritten by the one captured when it started.
-  const latest = useRef(config);
-  latest.current = config;
+  const latest = useLatestRef(config);
 
   async function create() {
     const trimmed = name.trim();
