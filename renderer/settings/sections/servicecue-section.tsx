@@ -1,4 +1,3 @@
-import { errorMessage } from "@main/services/errors";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AlertCircleIcon, PlusIcon, ChevronLeftIcon, ChevronDownIcon } from "lucide-react";
 
@@ -72,6 +71,12 @@ export const ROLES: ListIo<CategoryRole> = {
   read: () => invoke<CategoryRole[]>("servicecue:listRoles"),
 };
 
+/** The service types the landing page offers, saved whole like the two lists above. */
+export const SHOWN: ListIo<string> = {
+  save: (ids) => invoke<ServiceCueConfig>("servicecue:setConfig", { serviceTypeIds: ids }).then((c) => c.serviceTypeIds),
+  read: () => invoke<ServiceCueConfig>("servicecue:getConfig").then((c) => c.serviceTypeIds ?? []),
+};
+
 /** The ServiceCue layouts page: the layouts, the category roles their columns come
  *  from, and the landing page that offers them and the way to the public link. */
 export function ServiceCueSection() {
@@ -84,7 +89,7 @@ export function ServiceCueSection() {
   const { list: roles, adopt: adoptRoles, edit: editRoles, request: requestRoles } = useListSaves(ROLES);
   const [rundown, setRundown] = useState<ServiceCueRundownDTO | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [shownIds, setShownIds] = useState<string[]>([]);
+  const { list: shownIds, adopt: adoptShown, edit: editShown } = useListSaves(SHOWN);
   // What failed, one line per source, so a save that works says nothing about another
   // that did not. Each is cleared by the next success of its own kind.
   const [failures, setFailures] = useState<Partial<Record<Failure, string>>>({});
@@ -143,7 +148,7 @@ export function ServiceCueSection() {
       .then(([l, c, r]) => {
         adoptLayouts(l);
         adoptRoles(r);
-        setShownIds(c.serviceTypeIds ?? []);
+        adoptShown(c.serviceTypeIds ?? []);
         setLandingOpen((cur) => cur ?? (window.location.hash === LANDING_HASH || (c.serviceTypeIds ?? []).length === 0));
         // Preview against the first enabled type; Planning Center's first is
         // the fallback, below.
@@ -151,7 +156,7 @@ export function ServiceCueSection() {
         setSettingsRead(true);
       })
       .catch((err: unknown) => fail("settings", "the ServiceCue layouts and settings", err));
-  }, [fail, adoptLayouts, adoptRoles]);
+  }, [fail, adoptLayouts, adoptRoles, adoptShown]);
 
   // After the settings, so the landing page's own first type stays the
   // preview's default whichever read answers first.
@@ -173,18 +178,19 @@ export function ServiceCueSection() {
     };
   }, [pcoConfigured, settingsRead, fail, clear]);
 
-  async function setShown(ids: string[]) {
-    // Store in PCO listing order regardless of the order they were checked.
-    const wanted = new Set(ids);
-    const next = types.filter((t) => wanted.has(t.id)).map((t) => t.id);
-    setShownIds(next);
-    try {
-      await invoke("servicecue:setConfig", { serviceTypeIds: next });
-      setFailure("landing", null);
-    } catch (e) {
-      setFailure("landing", `Couldn't save which service types the landing page shows: ${errorMessage(e)}`);
-    }
-  }
+  /** Ticks or unticks one landing-page type. The edit is built from the list as it is when
+   *  it saves, so two quick ticks both land, and a refused one is rolled back. Ids Planning
+   *  Center no longer lists are kept: they are the operator's saved choice, not ours to drop. */
+  const setShown = (id: string, on: boolean) =>
+    persistVia(editShown, (list) => {
+      if (list.includes(id) === on) return list;
+      const wanted = new Set(list);
+      if (on) wanted.add(id);
+      else wanted.delete(id);
+      const listed = new Set(types.map((t) => t.id));
+      // Planning Center's listing order regardless of the order they were checked.
+      return [...list.filter((x) => !listed.has(x)), ...types.filter((t) => wanted.has(t.id)).map((t) => t.id)];
+    }, (e) => setFailure("landing", e && `Couldn't save which service types the landing page shows: ${e}`));
 
   // Drop the previous type's rundown in the same render the type changes, so the
   // preview never shows the old plan while the new one is still in flight.
@@ -585,7 +591,7 @@ export function ServiceCueSection() {
               <label key={t.id} className="flex cursor-pointer items-center gap-2 text-footnote text-fg">
                 <Checkbox
                   checked={shownIds.includes(t.id)}
-                  onCheckedChange={(on) => void setShown(on === true ? [...shownIds, t.id] : shownIds.filter((id) => id !== t.id))}
+                  onCheckedChange={(on) => void setShown(t.id, on === true)}
                 />
                 {t.name}
               </label>
