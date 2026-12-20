@@ -300,15 +300,22 @@ export function ServiceCueSection() {
     (byData("data-focus-key", key) as HTMLElement | null)?.focus();
   });
 
-  function addLayout() {
+  async function addLayout() {
     if (!settingsRead) return;
     const id = uid("svl");
     setExpandedId(id);
     setNameLayoutId(id);
-    // Built from the list as it is when it saves: the first free "Layout N" then.
-    void persist((list) => [...list, newLayout(list, id)]);
-    // Said from here, not from the edit: a queued edit is replayed at every redraw.
-    announce(`Added ${newLayout(layouts, id).name}. It starts with Clock, Time and Item; every role is in Not in this layout.`);
+    // Built from the list as it is when it saves: the first free "Layout N" then. A queued
+    // edit is replayed at every redraw and once more when it saves, so `name` ends as the
+    // one that was saved.
+    let name = "";
+    const saved = await persist((list) => {
+      const l = newLayout(list, id);
+      name = l.name;
+      return [...list, l];
+    });
+    // Said once the server has it, and by the name it saved: a refused add leaves nothing to announce.
+    if (saved) announce(`Added ${name}. It starts with Clock, Time and Item; every role is in Not in this layout.`);
   }
 
   function duplicate(l: ServiceCueLayout) {
@@ -639,7 +646,7 @@ export function ServiceCueSection() {
           <p className="text-caption1 text-fg-muted">
             Until there is one, every screen and the landing page show All columns: every role, plus any category in no role.
           </p>
-          <Button variant="accent" size="medium" onClick={addLayout} data-focus-key="new-layout"><PlusIcon className="size-[15px]" aria-hidden="true" />New layout</Button>
+          <Button variant="accent" size="medium" onClick={() => void addLayout()} data-focus-key="new-layout"><PlusIcon className="size-[15px]" aria-hidden="true" />New layout</Button>
         </div>
       ) : (
         <>
@@ -670,7 +677,7 @@ export function ServiceCueSection() {
             </LiftedList>
           </div>
           <div className="mt-2.5">
-            <Button variant="filled" size="medium" onClick={addLayout} data-focus-key="new-layout"><PlusIcon className="size-[15px]" aria-hidden="true" />New layout</Button>
+            <Button variant="filled" size="medium" onClick={() => void addLayout()} data-focus-key="new-layout"><PlusIcon className="size-[15px]" aria-hidden="true" />New layout</Button>
           </div>
         </>
       )}
