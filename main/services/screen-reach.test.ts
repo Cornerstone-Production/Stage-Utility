@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 
 import { MAX_VIEWS_VISITED, viewsDrawnBy } from "./screen-reach.js";
 import { captureConsoleDuring } from "./fixtures/capture-console.js";
+import type { LayoutObject, Output, View } from "../types/views.js";
 
 const view = (id: string, ...configs: unknown[]): View =>
   ({

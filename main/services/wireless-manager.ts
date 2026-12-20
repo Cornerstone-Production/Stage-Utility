@@ -128,18 +128,7 @@ class WirelessManager {
       }),
     );
 
-    // One-time migration for a box upgrading from when passwords lived in
-    // wireless-connections.json. Without this the cleartext stays in that file —
-    // and therefore in every config snapshot — until someone happens to edit the
-    // connection. persist() moves it into the encrypted store and rewrites the
-    // file without it.
-    //
-    // Filtered on the UNION of every provider's credential keys, not this
-    // connection's provider. Only Spectera declares a password, so keying off the
-    // current provider skipped exactly the rows the provider-switch leak created:
-    // a configured Spectera switched to another provider left cleartext under a
-    // providerId with no password field. Those would have stayed in the file
-    // permanently, with the API masking them so nothing ever revealed it.
+    // Use all providers' credential keys because a provider switch can leave cleartext under a schema without a password field.
     const legacy = configs.filter((cfg) => allCredentialKeys().some((k) => cfg.config[k]));
     if (legacy.length > 0) {
       console.log(`[wireless] migrating ${scrub(legacy.length)} stored credential(s) out of wireless-connections.json`);
@@ -453,30 +442,9 @@ class WirelessManager {
     return this.saved.run(() => deviceManager.applyConnections(this.connections));
   }
 
-  /**
-   * Write `next` whole: its credentials to the encrypted store, the rest to
-   * wireless-connections.json. `current` is the list in memory it replaces, so a
-   * connection it drops has its credential cleared in the same write: otherwise
-   * the password of a connection the operator deleted would outlive it in
-   * secrets.bin.
-   *
-   * Two files, so the second can fail after the first landed. Then the
-   * credentials are put back as `current` has them, so the file and secrets.bin
-   * still describe one list: a password saved for an address the file never took
-   * would be sent to the old one on the next start.
-   */
+  /** Persist the in-memory list as-is because absence means cleared. Restore earlier secrets if the config write fails. */
   private async persist(next: readonly WirelessConnection[], current?: readonly WirelessConnection[]): Promise<void> {
-    // Credentials never reach wireless-connections.json — that file is in
-    // CONFIG_FILES, so anything left in it lands in every config snapshot the
-    // operator downloads, which the snapshot promises does not happen.
-    // Write exactly what is in memory — do NOT merge against what is stored.
-    // Merging is the patch boundary's job (updateConnection), where "absent"
-    // correctly means "unchanged". Here absent means the operator cleared it, and
-    // merging resurrected the old password from the store on every save.
-    //
-    // Collected and written ONCE. Calling setSecrets per connection re-encrypted
-    // and rewrote the entire secrets blob — which also holds every integration
-    // credential — once per connection, on the request path and on boot.
+    // Batch credentials in one setManySecrets call and keep them out of wireless-connections.json.
     await secretsStore.setManySecrets(secretSlots(next, current ?? []));
     try {
       await wirelessStore.save(

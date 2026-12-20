@@ -287,7 +287,6 @@ describe("healthReport", () => {
   const okResult = (...cs: unknown[]) => ({
     ok: true as const,
     health: summariseConnections(parseConnections(cs)),
-    cachedAt: 0,
   });
 
   // The hourly pass writes to the same /log page an operator reads on a Sunday

@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
+import { withJitter } from "@renderer/lib/retry-delay";
 import { LISTEN_START_TIMEOUT_MS, relayPlayback, type VideoFeedView, type VideoPlaybackReport } from "@main/types/video";
 import { errorMessage } from "@main/services/errors";
 import { OutageLog } from "@main/services/repeat-log";
@@ -151,6 +152,21 @@ export interface PlaybackAttempt {
 
 type ActiveSession = { kind: "webrtc"; s: WhepSession } | { kind: "hls"; s: HlsSession };
 
+/** HTMLMediaElement.HAVE_CURRENT_DATA: a frame for the current position is there to show. */
+const HAVE_CURRENT_DATA = 2;
+
+/**
+ * A number that grows while the element plays a picture, for the first-frame
+ * and stall polls: its decoded-frame count, or, in a browser with no
+ * getVideoPlaybackQuality, its playback position. `byPosition` says which.
+ */
+function playbackProgress(video: HTMLVideoElement): { read: () => number; byPosition: boolean } {
+  const v = video as HTMLVideoElement & { getVideoPlaybackQuality?: () => { totalVideoFrames: number } };
+  const quality = v.getVideoPlaybackQuality;
+  if (typeof quality === "function") return { read: () => quality.call(v).totalVideoFrames, byPosition: false };
+  return { read: () => v.currentTime, byPosition: true };
+}
+
 function stopActiveSession(session: ActiveSession | null): void {
   if (!session) return;
   if (session.kind === "webrtc") void session.s.stop();
@@ -255,17 +271,15 @@ export function startPlaybackAttempt(
    * covered, minimized or napping window gets few of those or none while the
    * element goes on decoding and the deadlines below go on running — on its
    * own it read a decoding picture as "no frame ever arrived". The decoded-
-   * frame count does not wait for rendering; it counts only once it moves,
-   * since an element keeps an earlier source's count.
+   * frame count (the playback position where there is none) does not wait
+   * for rendering; it counts only once it moves, since an element keeps an
+   * earlier source's count.
    */
   let watching = false;
   const watchForFirstFrame = () => {
     if (watching) return;
     watching = true;
-    const v = video as HTMLVideoElement & {
-      requestVideoFrameCallback?: (cb: () => void) => number;
-      getVideoPlaybackQuality?: () => { totalVideoFrames: number };
-    };
+    const v = video as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
     const markFrame = () => {
       if (ended || gotFirstFrame) return;
       gotFirstFrame = true;
@@ -289,18 +303,19 @@ export function startPlaybackAttempt(
       }
     };
     if (typeof v.requestVideoFrameCallback === "function") frameCbHandle = v.requestVideoFrameCallback(markFrame);
-    if (typeof v.getVideoPlaybackQuality === "function") {
-      let seen = v.getVideoPlaybackQuality().totalVideoFrames;
-      pollInterval = setInterval(() => {
-        const decoded = v.getVideoPlaybackQuality!().totalVideoFrames;
-        if (decoded > seen) markFrame();
-        seen = decoded;
-      }, FRAME_POLL_MS);
-    }
+    const progress = playbackProgress(video);
+    let seen = progress.read();
+    pollInterval = setInterval(() => {
+      const now = progress.read();
+      // A position moved with no frame to show (hls.js seeking to the live edge before any data) is not a frame.
+      if (now > seen && (!progress.byPosition || video.readyState >= HAVE_CURRENT_DATA)) markFrame();
+      seen = now;
+    }, FRAME_POLL_MS);
   };
 
   /**
-   * Once a picture is up, a decoded-frame count that stops moving for
+   * Once a picture is up, a decoded-frame count (or playback position, see
+   * playbackProgress) that stops moving for
    * FRAME_STALL_MS (HLS_FRAME_STALL_MS) ends the attempt as dropped, so it is
    * torn down, retried with backoff, and the widget shows its offline cover
    * instead of the last frame. Armed only once the count has been SEEN to
@@ -310,16 +325,15 @@ export function startPlaybackAttempt(
    * seconds. Elapsed time is counted in polls, not read from a clock.
    */
   const watchForStall = () => {
-    const v = video as HTMLVideoElement & { getVideoPlaybackQuality?: () => { totalVideoFrames: number } };
-    if (typeof v.getVideoPlaybackQuality !== "function") return;
+    const progress = playbackProgress(video);
     const limitMs = choice.method === "hls" ? HLS_FRAME_STALL_MS : FRAME_STALL_MS;
-    let last = v.getVideoPlaybackQuality().totalVideoFrames;
+    let last = progress.read();
     let moving = false;
     let stillMs = 0;
     stallInterval = setInterval(() => {
-      const decoded = v.getVideoPlaybackQuality!().totalVideoFrames;
-      if (decoded !== last) {
-        last = decoded;
+      const now = progress.read();
+      if (now !== last) {
+        last = now;
         moving = true;
         stillMs = 0;
         return;
@@ -493,6 +507,7 @@ export function startPlaybackAttempt(
       onFatal: (why) => {
         if (!ended) onDroppedAfterFrame(`hls.js: ${why}`);
       },
+      signal: controller.signal,
     })
       .then((hls) => {
         if (ended) {
@@ -859,7 +874,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
             schedule();
           },
         });
-      }, WEBRTC_RETRY_AFTER_MS);
+      }, withJitter(WEBRTC_RETRY_AFTER_MS));
     };
     schedule();
     return () => {
@@ -868,8 +883,8 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
     };
   }, [active, probeUrl, feedRef]);
 
-  // A probe's session handed over but never taken — the widget went off
-  // screen or away in between — is closed rather than left open on the relay.
+  // A probe's session handed over but never taken is closed on unmount; one
+  // left behind while mounted is closed by the effect after the attempt effect.
   useEffect(
     () => () => {
       void adoptedRef.current?.session.stop();
@@ -1004,7 +1019,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
             silentDropsRef.current = 0;
           }
           setPhased({ epoch, phase: "offline" });
-          const delay = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** count.current);
+          const delay = withJitter(Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** count.current));
           count.current += 1;
           if (isListen && count.current >= LISTEN_MAX_FAILURES) return failListen(reason);
           const d = streak().fail(streakKey, "dropped", Date.now());
@@ -1034,6 +1049,19 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
       samplerRef.current = null;
     };
   }, [active, video, retryToken, attemptChoice, epoch, feedRef, onLogRef, onListenFailedRef]);
+
+  // After the attempt effect, which takes any handed-over session when it runs:
+  // one still here was not taken (the widget left the screen, lost its element,
+  // or stopped calling for an attempt as it was handed over), so it is closed
+  // rather than left receiving video from the relay. Back on screen, WebRTC
+  // opens a session of its own.
+  useEffect(() => {
+    const orphan = adoptedRef.current;
+    if (!orphan) return;
+    adoptedRef.current = null;
+    void orphan.session.stop();
+    setAdoptedUrl(null);
+  }, [active, video, attemptChoice, adoptedUrl]);
 
   const listen: ListenOutcome = verdict.kind === "attempt" || verdict.kind === "cant-play" ? verdict.listen : "off";
 

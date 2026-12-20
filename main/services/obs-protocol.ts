@@ -1,8 +1,4 @@
-// obs-protocol.ts — OBS Studio obs-websocket v5 wire protocol (JSON-over-WebSocket).
-//
-// obs-websocket v5 ships with OBS 28+. Enable it in OBS: Tools → WebSocket Server
-// Settings (default port 4455, optional password). It is a JSON message protocol
-// over a single WebSocket; every frame is `{ op, d }`:
+// Each OBS WebSocket frame is `{ op, d }`.
 //   server → Hello (op 0):      d = { obsWebSocketVersion, rpcVersion,
 //                                      authentication?: { challenge, salt } }
 //   client → Identify (op 1):   d = { rpcVersion, authentication?, eventSubscriptions }
@@ -12,11 +8,6 @@
 //                                          responseData }
 //   server → Event (op 5):      d = { eventType, eventIntent, eventData }
 // Auth string = base64( sha256( base64( sha256(password + salt) ) + challenge ) ).
-//
-// This adapter is intentionally generic: `request(type, data)` covers any OBS
-// request, and `onEvent` surfaces every event — so future OBS features (scene
-// switching, streaming control, …) need no protocol work. Node 24+ has a global
-// WebSocket so there is no runtime dependency.
 
 import { createHash } from "node:crypto";
 import { toError } from "./errors.js";
@@ -30,9 +21,7 @@ const OP_EVENT = 5;
 const OP_REQUEST = 6;
 const OP_REQUEST_RESPONSE = 7;
 
-// EventSubscription bitmask. `Outputs` (1 << 6) covers RecordStateChanged,
-// StreamStateChanged and VirtualcamStateChanged — all we need. `General` (1 << 0)
-// is cheap and harmless to include.
+// Outputs (1 << 6) includes RecordStateChanged.
 const EVENTSUB_GENERAL = 1 << 0;
 const EVENTSUB_OUTPUTS = 1 << 6;
 const EVENT_SUBSCRIPTIONS = EVENTSUB_GENERAL | EVENTSUB_OUTPUTS;
@@ -56,22 +45,7 @@ export interface ObsClose {
   reason: string;
 }
 
-/**
- * The obs-websocket close codes after which reconnecting cannot work, and what
- * to tell the operator.
- *
- * Only 4011 is documented as "you must not automatically reconnect", and it is
- * the one the **Kick** button in OBS's session list sends — so a reconnect loop
- * was the app arguing with an operator who had just told it to go away. The other
- * two are here because a retry cannot change their answer either: the same
- * password will fail again, and the same client will negotiate the same RPC
- * version again. Everything else (1006 network drop, 4000 unknown, a restarted
- * OBS) still retries, which is the behaviour that matters on a Sunday.
- *
- * Values from obs-websocket's protocol.md WebSocketCloseCode enum. Codes 4002-4008
- * and 4012 describe a MESSAGE this client got wrong, not a session that is over,
- * and retrying is right for them.
- */
+/** 4011 is the Kick button. Retrying 4009 or 4010 cannot succeed without a config change. Retry other close codes. */
 export const OBS_STAND_DOWN_CODES: ReadonlyMap<number, string> = new Map([
   [4009, "rejected the password"],
   [4010, "refused this obs-websocket RPC version"],
@@ -83,14 +57,7 @@ export function standDownReason(code: number | null | undefined): string | null 
   return code == null ? null : (OBS_STAND_DOWN_CODES.get(code) ?? null);
 }
 
-/**
- * A connection that failed with a close code attached.
- *
- * The code has to survive the failure because half the stand-down codes arrive
- * BEFORE the handshake finishes (4009, 4010), where the only thing the service
- * sees is a rejected promise. Without this they would land in the generic catch
- * and retry forever on a password that will never be right.
- */
+/** A connection failure that carries the close code. */
 export class ObsCloseError extends Error {
   constructor(
     message: string,
@@ -126,11 +93,6 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
-/**
- * Compute the obs-websocket v5 authentication string from the password and the
- * server-provided salt + challenge. Pure + exported so it can be unit-tested
- * against the documented example vector.
- */
 export function computeAuthString(password: string, salt: string, challenge: string): string {
   const secret = createHash("sha256").update(password + salt).digest("base64");
   return createHash("sha256").update(secret + challenge).digest("base64");

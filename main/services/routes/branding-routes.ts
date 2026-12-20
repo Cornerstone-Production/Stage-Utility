@@ -1,9 +1,6 @@
 // branding-routes.ts — Branding
 //
 // App name and logo images.
-//
-// Extracted verbatim from remote-server.ts's route chain; a bare `return` still
-// means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { type RouteCtx, json, error, MAX_IMAGE_BODY_BYTES, readJsonObject, typedFields } from "./context.js";
 import { stageController } from "../stage-controller.js";
@@ -65,13 +62,7 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
         }
       }
 
-      // Validate a data-URL image field; cap size so it can't bloat storage.
-      //
-      // An `*Original` also accepts a stored reference. The editor reopens an image
-      // from GET /api/branding/source, which hands back `/branding-images/<hash>`,
-      // and saves that same value back with the new crop: refusing it made every
-      // Adjust fail with a 400 (the pre-crop original is only ever stored as a file
-      // once it has been saved once). It must be a file this store actually holds.
+      // `*Original` also accepts the stored ref the editor got from /api/branding/source.
       const validateSource = async (value: unknown, field: string): Promise<boolean> => {
         const problem = isDataUrl(value) ? uploadProblem(value)
           : looksLikeStoredRef(value) && !(await isStoredBrandingImage(value)) ? "names an image that is not stored." : null;
@@ -115,11 +106,7 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
         partial.icon = icon.value;
       }
 
-      // One colour on its own, for an icon that is set. The tab's is drawn by the browser from the
-      // stored art, so no image changes. The home-screen's is baked into four PNGs the browser draws;
-      // saved alone it records the colour and Branding redraws the images when it next opens. A few
-      // bytes either way, which is what lets a colour pending as the page closes go out as a
-      // keepalive request; the icon as a whole is five PNGs and cannot.
+      // Colour alone stays a few bytes, so it can go out as a keepalive.
       for (const [field, valid, says] of [
         ["iconBackground", isHex6, "a #rrggbb hex"],
         ["iconTabBackground", isTabBackground, `a #rrggbb hex or "${NO_TAB_BACKGROUND}"`],

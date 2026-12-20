@@ -96,6 +96,28 @@ describe("when storage refuses", () => {
   });
 });
 
+describe("when storage refuses after it accepted", () => {
+  test("paste takes the latest copy, and the offsets keep advancing", () => {
+    const data = new Map<string, string>();
+    let refuse = false;
+    (globalThis as unknown as { localStorage: unknown }).localStorage = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (refuse) throw new Error("QuotaExceededError");
+        data.set(k, v);
+      },
+      removeItem: (k: string) => void data.delete(k),
+    };
+    clearClipboard();
+    copyItems([item({ label: "A" })]);
+    refuse = true;
+    copyItems([item({ label: "B" })]);
+    const first = takePaste()!;
+    assert.equal(first.items[0].label, "B", "pasted the previous copy");
+    assert.equal(takePaste()!.offset, first.offset + DUPLICATE_OFFSET, "the paste offset did not advance");
+  });
+});
+
 describe("a stored value that is not a clipboard", () => {
   test("is ignored: nothing to paste", () => {
     for (const raw of [

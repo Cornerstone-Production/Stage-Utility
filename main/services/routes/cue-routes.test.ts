@@ -701,6 +701,7 @@ describe("guards on a call", () => {
     assert.equal((second.json as { reason: string }).reason, "cooldown");
     assert.match((second.json as { error: string }).error, /try again in \d+ seconds?/);
     assert.equal(presses.length, 1, "exactly one press reached Companion");
+    assert.deepEqual(second.json, { error: "projectors_on just ran — try again in 60 seconds", reason: "cooldown" });
   });
 
   test("disarmed refuses everything, cue or not", async () => {
@@ -780,6 +781,7 @@ describe("oncePerService on a CALL", () => {
     const second = await call("projectors_on");
     assert.equal(second.status, 409);
     assert.equal((second.json as { reason: string }).reason, "once-per-service");
+    assert.deepEqual(second.json, { error: "projectors_on has already run for this service", reason: "once-per-service" });
     assert.equal(presses.length, 1, "exactly one press reached Companion");
   });
 

@@ -10,9 +10,10 @@
 //
 // It holds names, patterns and pure functions and nothing else: no Node, no DOM,
 // no Workers API. Its one import is the app's StagePlots limits (stageplots.ts,
-// which imports nothing), so the landing list is held to the numbers the app keeps
-// rather than a copy of them; it names the .ts file because plain Node runs this
-// module for the deploy script. The Worker bundles it and the browser bundles it,
+// which imports only limits.ts), so the landing list is held to the numbers the app
+// keeps rather than a copy of them; it names the .ts file because plain Node runs
+// this module for the deploy script. Those three files are all the Worker takes from
+// main/: scripts/servicecue-worker-imports.test.ts pins the list. The Worker bundles it and the browser bundles it,
 // and the root test suite runs it. docs/reference/servicecue-publishing.md
 // describes the protocol these constants define.
 //

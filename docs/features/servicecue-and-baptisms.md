@@ -192,7 +192,11 @@ a `[servicecue]` log line. An install that already holds two layouts with one na
 still be edited until one of them is renamed. A layout arriving in a view or plan export
 whose name is taken here is imported as "Audio 2" (the first free number), and the
 import report says so; it keeps its slug from the file unless a layout here already uses
-it.
+it. An imported layout is held to the limits a save is: a name past 200 characters is
+cut, an over-long slug or accent and any column past 500 characters are dropped, the
+columns cut to 200, and a layout whose id is past 200 characters, or one past the 200
+layouts the list holds, is left out. The import report names each, and so does one
+`[servicecue]` log line; nothing else in the file is refused for it.
 
 A name is saved when you leave the field or press Enter, not on each keystroke; Escape
 puts the saved name back. Every other change saves when it is made. Saves go one at a

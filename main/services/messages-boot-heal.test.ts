@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Output } from "../types/views.js";
 
 const DATA = tempDataDir("messages-boot-heal-", { home: true });
 

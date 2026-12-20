@@ -3,7 +3,7 @@
 import type { useSensors } from "@dnd-kit/core";
 import type { DeviceChannel } from "@main/types/devices";
 import type { CreateScreenInput, ViewSurface } from "@main/types/views";
-import type { Rotation } from "@main/types/output-format";
+import type { Rotation, VideoMode } from "@main/types/output-format";
 import type { BrandingPatch } from "../app/set-branding";
 
 /**
@@ -93,7 +93,7 @@ export interface SectionHandlers {
   /** Turn a Mac output helper screen's picture by quarter turns. */
   handleSetOutputRotation: (id: string, rotation: Rotation) => Promise<void>;
   /** Choose the video mode a DeckLink port sends this screen in. */
-  handleSetOutputVideoMode: (id: string, videoMode: string) => Promise<void>;
+  handleSetOutputVideoMode: (id: string, videoMode: VideoMode) => Promise<void>;
   handleSetViewShowInSidebar: (id: string, showInSidebar: boolean) => Promise<void>;
   handleSetViewSurface: (id: string, surface: "display" | "console") => Promise<void>;
   /** Resolves whether it is gone; the failure is already toasted. */

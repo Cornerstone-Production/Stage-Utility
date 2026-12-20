@@ -298,6 +298,33 @@ describe("rebuildTimelineRecord: identity of the items", () => {
     };
   }
 
+  // The once-per-warning dedupe was keyed on the title, and both blank-title
+  // messages used "". After one blank row matched by position, every later blank
+  // row that minted a fresh untitled-N id logged nothing, and that is the line
+  // that explains the invented ids.
+  it("logs each different warning about blank titles once, not just the first", () => {
+    const prior = record({
+      endedAt: "2026-09-18T00:00:00.000Z",
+      items: [storedItem({ itemId: "pco-a", title: "Alpha" })],
+    });
+    const { out, warnings } = withWarnings(() =>
+      rebuildTimelineRecord(
+        prior,
+        oldRows([
+          ["2026-09-17T23:20:00.000Z", ""],
+          ["2026-09-17T23:30:00.000Z", ""],
+          ["2026-09-17T23:40:00.000Z", ""],
+        ]),
+      ),
+    );
+
+    assert.deepEqual(out.items.map((i) => i.itemId), ["pco-a", "untitled-2", "untitled-3"]);
+    assert.deepEqual(warnings, [
+      "[service-timeline] rebuild: a row has no title, matched by position",
+      "[service-timeline] rebuild: a row has no title and no stored item to match it to",
+    ]);
+  });
+
   // A plan legitimately runs two different items called HOSTING. Matching every
   // HOSTING row to the FIRST stored one gave them one id, and the step-back
   // rule then folded the second item's run into the first item's entry — one
