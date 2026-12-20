@@ -12,6 +12,7 @@ import { useEffect, useState } from "react";
 
 import {
   Button,
+  confirm,
   Field,
   FieldContent,
   FieldDescription,
@@ -190,7 +191,16 @@ export function ChecklistSources({
             <Button
               variant="filled"
               disabled={!stageState.planId}
-              onClick={() => {
+              onClick={async () => {
+                if (
+                  !(await confirm({
+                    title: "Clear every tick?",
+                    message: "Unticks every row on the current plan. The ticks are kept nowhere else, so they cannot be brought back.",
+                    confirmLabel: "Clear",
+                    destructive: true,
+                  }))
+                )
+                  return;
                 // Reported, not swallowed: a clear that silently failed would
                 // leave ticks standing that the operator believes are gone.
                 void invoke("checklist:clear")

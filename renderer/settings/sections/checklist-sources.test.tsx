@@ -29,7 +29,11 @@ const teardown = installDom();
 let sourcesReply: () => Promise<unknown> = async () => ({ categories: [], teams: [] });
 let resolveSources: (() => void) | null = null;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
+/** Every write the panel made, as "METHOD url". */
+let writes: string[] = [];
+
+(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
+  if (init?.method && init.method !== "GET") writes.push(`${init.method} ${url}`);
   const payload = url.includes("checklist") ? await sourcesReply() : {};
   return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
 };
@@ -39,10 +43,12 @@ let resolveSources: (() => void) | null = null;
 const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { ChecklistSources } = await import("./checklist-sources.js");
+const { ConfirmHost } = await import("../../components/ui/index.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 beforeEach(() => {
   cleanup();
+  writes = [];
   resolveSources = null;
   sourcesReply = async () => ({
     categories: ["Production Notes", "Band Notes"],
@@ -268,5 +274,38 @@ describe("ticking a category reaches the handler", () => {
     await eventually(() => assert.ok(calls.length > 0, `the picker rendered and did nothing. Saw: ${JSON.stringify(calls)}`));
     assert.equal(calls.length, 1, `the picker rendered and did nothing. Saw: ${JSON.stringify(calls)}`);
     assert.deepEqual(calls[0], [["Band Notes"], ["Audio Team"]]);
+  });
+});
+
+describe("Clear ticks", () => {
+  // Unticks every row on the plan, in the middle of a service if that is when it
+  // is pressed, and the ticks are kept nowhere else. It asks first.
+  const press = async () => {
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        props({ categories: ["Production Notes"] }).node,
+        React.createElement(ConfirmHost),
+      ),
+    );
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Clear ticks" }));
+    await settle();
+  };
+
+  it("asks first, and clears nothing until the answer is yes", async () => {
+    await press();
+    assert.match(document.body.textContent ?? "", /Clear every tick\?/);
+    assert.deepEqual(writes, [], "the ticks were cleared before anyone said yes");
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await eventually(() => assert.equal(writes.some((w) => w.includes("clear")), true, "confirming never cleared them"));
+  });
+
+  it("cancelling clears nothing", async () => {
+    await press();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await settle();
+    assert.deepEqual(writes, []);
   });
 });
