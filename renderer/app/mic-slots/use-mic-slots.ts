@@ -132,6 +132,8 @@ interface BufferTarget {
   side: SlotsTargetSide;
   /** What to call it when telling the operator the editor stayed on it. */
   label: string;
+  /** What Save all sends as its target, built when the buffer was. */
+  wire: Record<string, unknown> | undefined;
 }
 
 /** The boards a 409 from Save all lists, or null when the answer lists none. */
@@ -181,12 +183,6 @@ export function useMicSlots() {
     return map;
   }, [telemetry.known, telemetry.failed, telemetry.channels, chargers.known, chargers.bays]);
 
-  // ── which plan, and which side of it ─────────────────────────────────
-  // One target for the whole page, read off the first board: the plan's date and
-  // the service type's name are the same whichever board they are asked of.
-  const pageTarget = useSlotsTarget(boards[0]?.id ?? "");
-  const { hasPlan, side: effectiveSide, setSide: setOwnSide, label, typeName, wireTarget } = pageTarget;
-
   // ── every board's two layouts at the target being edited ─────────────
   const targetQs = useQueries({
     queries: boards.map((b) => ({
@@ -211,6 +207,14 @@ export function useMicSlots() {
   const dataVersion = targetQs.map((q) => `${q.dataUpdatedAt}:${q.isError ? 1 : 0}`).join(",");
   const targetsFailed = targetQs.find((q) => q.isError)?.error ?? null;
   const isReady = (boardId: string) => !!targetsById.get(boardId);
+
+  // ── which plan, and which side of it ─────────────────────────────────
+  // One target for the whole page, read off the first board whose layouts were
+  // read: the plan's date and the service type's name are the same whichever
+  // board they are asked of, and a board that could not be read has neither (a
+  // plan save would carry no date).
+  const pageTarget = useSlotsTarget(boards.find((b) => isReady(b.id))?.id ?? boards[0]?.id ?? "");
+  const { hasPlan, side: effectiveSide, setSide: setOwnSide, label, typeName, wireTarget } = pageTarget;
 
   // A board written from anywhere (another browser, a screen's own editor, a
   // preset recall, the nightly prune) is named on boards:changed, and exactly
@@ -276,7 +280,7 @@ export function useMicSlots() {
     const ids = Object.keys(changed);
     if (ids.length === 0) return;
     for (const id of ids) if (!(id in editsRef.current)) bases.current.set(id, savedRev(id));
-    bufferAt.current ??= { serviceTypeId, planId, side: effectiveSide, label: effectiveSide === "plan" ? label : `${namedType(typeName)} default` };
+    bufferAt.current ??= { serviceTypeId, planId, side: effectiveSide, label: effectiveSide === "plan" ? label : `${namedType(typeName)} default`, wire: wireTarget() };
     editsRef.current = { ...editsRef.current, ...changed };
     setEdits(editsRef.current);
   }
@@ -471,7 +475,9 @@ export function useMicSlots() {
     const sent: Record<string, Slot[]> = {};
     for (const id of ids) sent[id] = editsRef.current[id]!;
     try {
-      const target = wireTarget();
+      // Where the buffer was made, not where the page is now: the pin-back to it
+      // can still be waiting on another editor's question.
+      const target = bufferAt.current?.wire;
       await sendState("boards:saveAll", {
         boards: ids.map((id) => {
           const rev = bases.current.get(id);

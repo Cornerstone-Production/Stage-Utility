@@ -2009,3 +2009,31 @@ describe("one write at a time", () => {
     await settle();
   });
 });
+
+describe("where Save all writes", () => {
+  test("to the target the edits were made at, even while the editor has not been pinned back yet", async () => {
+    planId = "p1";
+    await mount();
+    await click(leftSlot());
+    // Another editor's guard holds the pin-back open (the guard API allows any
+    // number); the page shows the next plan meanwhile.
+    registerTargetGuard("another-editor", () => new Promise<boolean>(() => {}));
+    try {
+      planId = "p2";
+      await frame();
+      await click(screen.getByRole("button", { name: "Save all" }));
+      assert.equal(sentBoards()[0]!.target.planId, "p1", "one week's edits were saved onto the next");
+    } finally {
+      registerTargetGuard("another-editor", null);
+    }
+  });
+
+  test("a plan save carries the plan's date when the first board's layouts could not be read", async () => {
+    planId = "p1";
+    failing = new Set(["GET /api/boards/b-left/targets"]);
+    await mount();
+    await click(rightSlot());
+    await click(screen.getByRole("button", { name: "Save all" }));
+    assert.equal((sentBoards()[0]!.target as { sortDate?: string | null }).sortDate, "2026-09-13T14:00:00Z", "an undated override is one the prune cannot age out");
+  });
+});
