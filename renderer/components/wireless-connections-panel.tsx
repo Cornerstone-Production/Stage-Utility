@@ -36,6 +36,7 @@ import { IpListField } from "./ip-list-field";
 import { isSecretField, numberFieldValue } from "./integration-number-fields";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
 import { logFailure } from "../lib/report-failure";
+import { selectMask, typedIntoMask } from "../lib/mask-field";
 import type { CertificateChange } from "@main/types/devices";
 import { CertificateNotice, CertificateValue, TrustCertificateDialog } from "./spectera-certificate";
 
@@ -148,6 +149,10 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const v = shownValue(field);
     // Skip if password is still masked
     if (isSecretField(field) && typeof v === "string" && isMask(v)) return;
+    if (isSecretField(field) && typedIntoMask(v)) {
+      toast.error(`${field.label} not saved: type the new one over the hidden one, not after it.`);
+      return settled(key, v);
+    }
 
     // A blur on a field left as it was is saved all the same, and is no edit: only a
     // changed one takes down the answer of a Test that ran against the old value.
@@ -326,6 +331,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                     onChange={(e: ChangeEvent<HTMLInputElement>) =>
                       edit(field.key, e.target.value)
                     }
+                    onFocus={(e) => selectMask(e, value)}
                     onBlur={() => handleConfigFieldBlur(field.key)}
                     placeholder={field.placeholder ?? ""}
                     className="w-44"
