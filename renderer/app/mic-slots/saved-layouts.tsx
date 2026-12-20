@@ -32,6 +32,7 @@ import { useSortableRow } from "../../lib/use-sortable-row";
 import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
 import { WriteQueue } from "@main/services/serial-queue";
+import { isRecord } from "@main/types/is-record";
 import { reportFailure } from "../../lib/report-failure";
 import { usePointerSensors } from "../drag-parts";
 import { QUERY_KEYS, useSlotPresets } from "../queries";
@@ -292,19 +293,21 @@ export function SavedLayouts({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    let parsed: { name?: string; slots?: Slot[] } | Slot[];
+    let parsed: unknown;
     try {
-      parsed = JSON.parse(await file.text()) as typeof parsed;
+      parsed = JSON.parse(await file.text());
     } catch (err) {
       toast.error(`Couldn't read that file: ${errorMessage(err)}`);
       return;
     }
-    const slots = Array.isArray(parsed) ? parsed : parsed.slots;
+    // Any JSON parses: `null`, a number or a string is not a layout either.
+    const slots: unknown = Array.isArray(parsed) ? parsed : isRecord(parsed) ? parsed.slots : undefined;
     if (!Array.isArray(slots)) {
       toast.error("That file doesn't contain slots.");
       return;
     }
-    const importedName = (!Array.isArray(parsed) && parsed.name) || file.name.replace(/\.slots\.json$|\.json$/i, "") || "Imported";
+    const named = isRecord(parsed) && typeof parsed.name === "string" ? parsed.name : "";
+    const importedName = named || file.name.replace(/\.slots\.json$|\.json$/i, "") || "Imported";
     await bank("import the layout", () => ipc<SlotPreset[]>("presets:import", { name: importedName, slots, ...(saveBoard ? { boardId: saveBoard } : {}) }));
   }
 

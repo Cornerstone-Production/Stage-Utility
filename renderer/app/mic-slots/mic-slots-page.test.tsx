@@ -2150,3 +2150,26 @@ describe("saving a layout under a name", () => {
     assert.equal(presets.length, 1);
   });
 });
+
+describe("importing a saved layout from a file", () => {
+  async function importFile(text: string, name = "layout.json") {
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [new File([text], name, { type: "application/json" })] } });
+    });
+    await settle();
+  }
+
+  test("a file holding null says it has no slots, and imports nothing", async () => {
+    await importFile("null");
+    assert.ok(document.body.textContent!.includes("That file doesn't contain slots."), "nothing was said");
+    assert.equal(posts("/api/presets/import").length, 0);
+  });
+
+  test("a name that is not text is not sent: the file's name is", async () => {
+    await importFile(JSON.stringify({ name: { evil: true }, slots: board("q") }), "Easter.slots.json");
+    assert.equal(JSON.parse(posts("/api/presets/import")[0]!.body!).name, "Easter");
+  });
+});
