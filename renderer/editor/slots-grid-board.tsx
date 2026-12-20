@@ -6,7 +6,7 @@
 // in one place for every screen and widget.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { AppLink } from "../app/app-link";
 import { useRouterHandle } from "../lib/use-search-param";
@@ -53,10 +53,13 @@ export function SlotsGridBoard({
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  // State lags a render behind, so two Enters in one tick both read busy as false.
+  const creating = useRef(false);
 
   async function create() {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed || creating.current) return;
+    creating.current = true;
     setBusy(true);
     try {
       const made = await invoke<{ id: string; boards: SlotBoardDTO[] }>("boards:create", { name: trimmed });
@@ -68,6 +71,7 @@ export function SlotsGridBoard({
       toast.error(`Couldn't create the board: ${errorMessage(err)}`);
       logFailure("slots", "create the board", err);
     } finally {
+      creating.current = false;
       setBusy(false);
     }
   }
