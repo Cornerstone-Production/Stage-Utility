@@ -19,21 +19,8 @@ import * as path from "node:path";
 import { errnoCode } from "./errors.js";
 import { scrub } from "./scrub.js";
 
-/** Serialises calls so a store's read-modify-write cannot interleave. */
-export class WriteQueue {
-  private chain: Promise<unknown> = Promise.resolve();
-
-  /** Run `fn` after all prior queued work settles (success or failure). */
-  enqueue<R>(fn: () => Promise<R>): Promise<R> {
-    const result = this.chain.then(fn, fn);
-    // Keep the chain alive even if a write rejects.
-    this.chain = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
-  }
-}
+// Declared in serial-queue.ts, which imports nothing from Node so the browser can use it too.
+export { WriteQueue } from "./serial-queue.js";
 
 /** Per-key WriteQueues: work under one key runs one at a time in the order it was
  *  queued, work under different keys does not wait for each other. A key's chain is
