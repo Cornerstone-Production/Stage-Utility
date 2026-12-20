@@ -370,17 +370,21 @@ export function SplDetail({
 
     let cancelled = false;
     let lastLoadAt = 0;
+    // Reads can overlap (an item change bypasses the refetch floor), and the older answer
+    // can land last: only the newest read's answer is drawn.
+    let latest = 0;
     // A failed re-read keeps the chart already drawn, marked stale; with none drawn it is unavailable.
     const failed = (s: SeriesState): SeriesState => (s.kind === "series" ? { ...s, stale: true } : { kind: "unavailable" });
     const load = () => {
       lastLoadAt = Date.now();
+      const mine = ++latest;
       invoke<SplSeriesResponse>("spl:series", {
         serviceKey: detail.serviceKey,
         metric: primaryKey,
         bucketSec: BUCKET_SEC,
       })
         .then((r) => {
-          if (cancelled) return;
+          if (cancelled || mine !== latest) return;
           // Shape-checked, not just null-checked. This route is the one thing
           // on the page that can answer with something other than what it
           // promises — a proxy's error page, an older server, a 200 from the
@@ -389,7 +393,7 @@ export function SplDetail({
           setState((s) => (Array.isArray(r?.buckets) ? { kind: "series", data: r } : failed(s)));
         })
         .catch((err) => {
-          if (cancelled) return;
+          if (cancelled || mine !== latest) return;
           // A 404 is the EXPECTED answer for a record with no raw rows — one
           // from before the raw layer, or one whose archive was pruned — and it
           // is what selects the per-item fallback. Anything else is a failure,

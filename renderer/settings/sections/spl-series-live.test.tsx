@@ -435,4 +435,33 @@ describe("a live re-read that goes wrong", () => {
       cleanup();
     }
   });
+
+  test("an older read that lands last does not replace the newer one", async () => {
+    let n = 0;
+    const r = routed(() => ({ status: 200, body: seriesBody(++n === 1) }));
+    r.hold = true;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = r.fetch;
+    try {
+      render(React.createElement(Page, detailProps([item("a", "MESSAGE", 0)])));
+      await settle();
+      await eventually(() => assert.equal(r.asksFor(KEY), 1));
+      await act(async () => {
+        FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "What a God", 1)]));
+      });
+      await settle();
+      await eventually(() => assert.equal(r.asksFor(KEY), 2));
+
+      await act(async () => r.releaseNewest()); // the second read answers first
+      await settle();
+      await eventually(() => assert.notEqual(peakPath(), ""));
+      const newer = peakPath();
+      await act(async () => r.release()); // then the first, late
+      await settle();
+      assert.equal(peakPath(), newer, "the older read overwrote the newer one");
+    } finally {
+      globalThis.fetch = realFetch;
+      cleanup();
+    }
+  });
 });
