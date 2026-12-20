@@ -242,6 +242,8 @@ export function useMicSlots() {
   /** Boards this page is writing now: its own write changing their revision is
    *  not somebody else's. */
   const writing = useRef(new Set<string>());
+  /** Writes out now (Save all, a copy, a revert, a promote). One at a time: a
+   *  second would send a revision the first is about to replace. */
   const [writes, setWrites] = useState(0);
   async function whileWriting<T>(ids: readonly string[], run: () => Promise<T>): Promise<T> {
     const mine = ids.filter((id) => !writing.current.has(id));
@@ -251,8 +253,14 @@ export function useMicSlots() {
       return await run();
     } finally {
       for (const id of mine) writing.current.delete(id);
-      setWrites((n) => n + 1);
+      setWrites((n) => n - 1);
     }
+  }
+  /** Refuse an action that writes layouts while another write is out, and say so. */
+  function refuseWhileWriting(): boolean {
+    if (writing.current.size === 0) return false;
+    toast.info("Wait for the change being saved to finish, then try again.");
+    return true;
   }
 
   /** The revision of what is saved at the target being edited, for one board. */
@@ -834,6 +842,9 @@ export function useMicSlots() {
       });
       if (!ok) return false;
     }
+    // Checked here, not first: the reads above leave the page live, and Save all
+    // may have started since.
+    if (refuseWhileWriting()) return false;
     const failed: { name: string; message: string }[] = [];
     const landed: string[] = [];
     // The edits the operator agreed to lose: one made while the copies are
@@ -904,6 +915,7 @@ export function useMicSlots() {
     // Only from the plan side: from Default, "unsaved changes" are the default's,
     // and a revert would throw them away with a plan layout they are not part of.
     if (!planId || effectiveSide !== "plan" || ids.length === 0) return false;
+    if (refuseWhileWriting()) return false;
     const unsaved = ids.filter((id) => id in edits);
     const ok = await confirm({
       title: `Revert ${what} to the default?`,
@@ -946,6 +958,7 @@ export function useMicSlots() {
     // Only from the plan side: from Default, unsaved DEFAULT edits would be saved
     // on the next Save all over the promotion they predate.
     if (!planId || effectiveSide !== "plan") return false;
+    if (refuseWhileWriting()) return false;
     const unsaved = ids.filter((id) => id in edits);
     const targets = [...new Set([...ids.filter((id) => overridden.some((b) => b.id === id)), ...unsaved])];
     if (targets.length === 0) return false;
@@ -958,13 +971,17 @@ export function useMicSlots() {
       destructive: true,
     });
     if (!ok) return false;
-    // Promoted only over a real save of every one of them: a board left out of it
-    // (refused, or deleted elsewhere meanwhile) would promote its old layout.
-    if (unsaved.length > 0) {
-      const saved = await submitSave(unsaved, false);
-      if (unsaved.some((id) => !saved.includes(id))) return false;
-    }
-    const r = await eachBoard(targets, (id) => sendState("boards:promote", { id, planId }));
+    // One write from the save to the last promote, so nothing starts in between.
+    const r = await whileWriting(targets, async () => {
+      // Promoted only over a real save of every one of them: a board left out of it
+      // (refused, or deleted elsewhere meanwhile) would promote its old layout.
+      if (unsaved.length > 0) {
+        const saved = await submitSave(unsaved, false);
+        if (unsaved.some((id) => !saved.includes(id))) return null;
+      }
+      return eachBoard(targets, (id) => sendState("boards:promote", { id, planId }));
+    });
+    if (!r) return false;
     reportPartial("Set as default", { done: r.landed.length, failed: r.failed });
     if (r.landed.length > 0 && Object.keys(editsRef.current).length === 0) setOwnSide("default");
     await refresh();
@@ -1007,6 +1024,8 @@ export function useMicSlots() {
     dirty,
     dirtyIds,
     saving,
+    /** A write is out: Save all, Discard, copy, revert and promote wait for it. */
+    busy: writes > 0,
     saveError,
     changedElsewhere,
     saveAll,

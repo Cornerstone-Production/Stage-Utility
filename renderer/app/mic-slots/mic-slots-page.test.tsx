@@ -1934,3 +1934,78 @@ describe("an edit made while a copy or a revert is being written", () => {
     assert.ok(unsaved(), "the edit typed after the confirm was thrown away with the revert");
   });
 });
+
+describe("one write at a time", () => {
+  const saveAllButton = () => screen.getByRole("button", { name: /^(Save all|Saving…)$/ }) as HTMLButtonElement;
+  const planMenu = async (item: RegExp) => {
+    await openMenu(screen.getByRole("button", { name: "Plan board actions" }));
+    await choose(screen.getByRole("menuitem", { name: item }));
+  };
+  /** Answer a question if one was asked: the refusal under test is that none is. */
+  const answer = async (label: string) => {
+    const asked = document.querySelector("[role=alertdialog]");
+    if (asked) await click(within(asked as HTMLElement).getByRole("button", { name: label }));
+  };
+
+  test("Save all and Discard are off while a revert is being written", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    let release!: () => void;
+    holdBoardAction = new Promise<void>((r) => (release = r));
+    await mount();
+    await click(rightSlot()); // unsaved work, so Save all is on
+    assert.equal(saveAllButton().disabled, false);
+    await planMenu(/^Revert/);
+    await act(async () => {
+      fireEvent.click(within(alertDialog()).getByRole("button", { name: "Revert" }));
+    });
+    await settle();
+    assert.equal(saveAllButton().disabled, true, "Save all was on while the revert was being written");
+    assert.equal((screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement).disabled, true, "Discard was on while the revert was being written");
+    await act(async () => release());
+    await settle();
+    assert.equal(saveAllButton().disabled, false, "and on again once it landed");
+  });
+
+  test("Revert and Set as default wait for a Save all that is out", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    let release!: () => void;
+    holdSave = new Promise<void>((r) => (release = r));
+    await mount();
+    await click(rightSlot());
+    await act(async () => {
+      fireEvent.click(saveAllButton());
+    });
+    await settle();
+    await planMenu(/^Revert/);
+    await answer("Revert");
+    assert.equal(requests.filter((r) => r.method === "DELETE" && r.url.includes("/override/")).length, 0, "a revert was written during Save all");
+    // Left wall's own Set as default: it has no unsaved edits, so nothing is saved first.
+    await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+    await choose(screen.getByRole("menuitem", { name: "Set this board as the default" }));
+    await answer("Set as default");
+    assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/promote")).length, 0, "a promote was written during Save all");
+    await act(async () => release());
+    await settle();
+  });
+
+  test("a copy waits for a Save all that is out", async () => {
+    upcomingPlans = PLANS_TWO_TYPES();
+    layouts["b-right"] = [];
+    typeLayouts = { "b-right|st-2": board("n") };
+    let release!: () => void;
+    holdSave = new Promise<void>((r) => (release = r));
+    await mount();
+    await click(leftSlot());
+    await act(async () => {
+      fireEvent.click(saveAllButton());
+    });
+    await settle();
+    await click(within(section("b-right")).getByRole("button", { name: /^Copy .* layout$/ }));
+    await answer("Copy");
+    assert.equal(copyPosts().length, 0, "a copy was written during Save all");
+    await act(async () => release());
+    await settle();
+  });
+});
