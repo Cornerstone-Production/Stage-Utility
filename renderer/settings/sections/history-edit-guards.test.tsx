@@ -39,7 +39,17 @@ function service(key: string, title: string, start: string, mid: string, end: st
     startedAt: at(start),
     endedAt: at(end),
     items: [
-      { itemId: `${key}:welcome`, title: `${title} welcome`, sequence: 0, plannedLengthSec: 300, startedAt: at(start), endedAt: at(mid), actualDurationSec: 900 },
+      // Already corrected once, so its row offers Reset.
+      {
+        itemId: `${key}:welcome`,
+        title: `${title} welcome`,
+        sequence: 0,
+        plannedLengthSec: 300,
+        startedAt: at(start),
+        endedAt: at(mid),
+        actualDurationSec: 900,
+        editedFrom: { startedAt: at(start), endedAt: at(end), actualDurationSec: 4500 },
+      },
       { itemId: `${key}:sermon`, title: `${title} sermon`, sequence: 1, plannedLengthSec: 1800, startedAt: at(mid), endedAt: at(end), actualDurationSec: 3600 },
     ],
   };
@@ -335,6 +345,29 @@ describe("History: an edit belongs to the service it was opened for", () => {
     await settle();
     assert.equal(document.querySelectorAll('[role="alertdialog"]').length, 0, "a second merge confirm opened while the first merge was out");
     assert.equal(posted(server, "/api/history/merge").length, 1);
+    release();
+    await settle();
+  });
+
+  test("Reset waits for a Save on the same row", async () => {
+    const { server, release } = holding("/api/history/item-times");
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+    await settle();
+    const row = "First Service welcome";
+    fireEvent.change(view.container.querySelector<HTMLInputElement>(`input[aria-label="Started — ${row}"]`)!, {
+      target: { value: "09:01:00" },
+    });
+    await settle();
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>(`button[aria-label="Save times — ${row}"]`)!);
+    await settle();
+    const reset = view.container.querySelector<HTMLButtonElement>(`button[aria-label="Reset times — ${row}"]`);
+    assert.ok(reset, "the edited row offers no Reset");
+    fireEvent.click(reset);
+    await settle();
+    assert.equal(posted(server, "/api/history/item-times").length, 1, "Reset sent a second write for a row whose Save was still out");
+    assert.ok(reset.disabled, "Reset stays enabled while the row's Save is out");
     release();
     await settle();
   });

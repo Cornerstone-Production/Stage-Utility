@@ -1474,8 +1474,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * row already commits on its own for the same reason.
      */
     async function saveItemTimes(it: ServiceTimelineItem) {
-      const key = rowKey(it);
-      if (itemTimeSaving.has(key)) return;
       const d = draftFor(it);
       // The RECORDED stamps — what the fields are compared against, and the anchor
       // for the date an HH:MM:SS is put back onto.
@@ -1503,45 +1501,35 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         if (recorded != null && typed === itemTimeInput(recorded)) return null;
         return fromZonedTimeInput(typed, Date.parse(recorded ?? it.startedAt), editZone) ?? null;
       };
-      const startedAt = field(d.start, wasStart);
-      const endedAt = field(d.end, wasEnd);
+      await commitRow(it, field(d.start, wasStart), field(d.end, wasEnd), "Item times updated", "Couldn't update this item");
+    }
+
+    /**
+     * Write one row's times, Save's or Reset's: one write per row at a time, so
+     * the two cannot race. Either way the draft goes and the row renders from
+     * the record — for Reset, "put it back" has to work mid-edit, which is
+     * exactly when an operator wants it.
+     */
+    async function commitRow(it: ServiceTimelineItem, startedAt: string | null, endedAt: string | null, done: string, failed: string) {
+      const key = rowKey(it);
+      if (itemTimeSaving.has(key)) return;
       setItemTimeSaving((s) => new Set(s).add(key));
       try {
         await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt, endedAt });
-        // Drop the draft so the row re-renders from the record.
         setItemTimeDraft((prev) => {
           const next = { ...prev };
           delete next[key];
           return next;
         });
-        toast.success("Item times updated");
+        toast.success(done);
       } catch (e) {
-        toast.error(`Couldn't update this item: ${errorMessage(e)}`);
+        toast.error(`${failed}: ${errorMessage(e)}`);
       } finally {
         setItemTimeSaving((s) => {
           const next = new Set(s);
           next.delete(key);
           return next;
         });
-      }
-    }
-
-    /** Clear a row's override: the recorded times come back. */
-    async function resetItemTimes(it: ServiceTimelineItem) {
-      const key = rowKey(it);
-      try {
-        await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt: null, endedAt: null });
-        // Reset discards what was typed as well as what was stored — that is what
-        // makes it reachable on a dirty row: "put it back" has to work while the
-        // fields are mid-edit, which is exactly when an operator wants it.
-        setItemTimeDraft((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-        toast.success("Item times reset to the recording");
-      } catch (e) {
-        toast.error(`Couldn't reset this item: ${errorMessage(e)}`);
       }
     }
 
@@ -1730,8 +1718,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                   {editingTimes && edited && (
                     <button
                       className={cn("ml-2 rounded-md border border-line-strong px-1.5 py-px align-middle text-caption2 text-fg-muted hover:bg-fill", wideOnly)}
+                      disabled={saving}
                       aria-label={`Reset times — ${it.title || "item"}`}
-                      onClick={() => void resetItemTimes(it)}
+                      onClick={() => void commitRow(it, null, null, "Item times reset to the recording", "Couldn't reset this item")}
                     >
                       Reset
                     </button>
