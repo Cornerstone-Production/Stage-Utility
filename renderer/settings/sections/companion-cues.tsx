@@ -40,7 +40,7 @@ import {
   readFingerprint,
   shortLocation,
 } from "@main/services/companion-fingerprint";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CopyIcon, DownloadIcon, KeyIcon, RefreshCwIcon, SearchIcon, Trash2Icon } from "lucide-react";
 
@@ -1233,11 +1233,19 @@ export function CueAccessCard() {
   });
   const [label, setLabel] = useState("");
   const [minted, setMinted] = useState<string | null>(null);
+  // A double click would mint twice and the second secret would replace the
+  // first before it was ever shown. A ref, because two clicks can land before a
+  // render: state would still read false for the second.
+  const mintingRef = useRef(false);
+  const [minting, setMinting] = useState(false);
   const tokens = data?.tokens ?? [];
 
   const refresh = () => void qc.invalidateQueries({ queryKey: ["cues:tokens"] });
 
   async function mint() {
+    if (mintingRef.current) return;
+    mintingRef.current = true;
+    setMinting(true);
     try {
       const r = await invoke<{ secret: string }>("cues:mintToken", { label });
       // Shown once, and only here. There is no route that can return it again.
@@ -1247,6 +1255,9 @@ export function CueAccessCard() {
     } catch (e) {
       toast.error(errorMessage(e));
       logFailure("companion", "mint a token", e);
+    } finally {
+      mintingRef.current = false;
+      setMinting(false);
     }
   }
 
@@ -1282,9 +1293,10 @@ export function CueAccessCard() {
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder="What is calling? e.g. Home Assistant"
+            maxLength={80}
             className="h-7 flex-1 text-footnote"
           />
-          <Button variant="filled" size="small" disabled={!label.trim()} onClick={() => void mint()}>
+          <Button variant="filled" size="small" disabled={!label.trim() || minting} onClick={() => void mint()}>
             <KeyIcon className="size-3.5" /> Mint
           </Button>
         </div>

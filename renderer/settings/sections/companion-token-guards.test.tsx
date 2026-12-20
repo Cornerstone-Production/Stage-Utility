@@ -100,3 +100,23 @@ describe("revoking a token", () => {
     assert.deepEqual(calls, []);
   });
 });
+
+describe("minting a token", () => {
+  test("two clicks before the first answer make one token", async () => {
+    mintGate = new Promise<void>((r) => (releaseMint = r));
+    mount();
+    fireEvent.change(document.querySelector("input") as HTMLInputElement, { target: { value: "Script" } });
+    await act(async () => {
+      fireEvent.click(mintButton());
+      fireEvent.click(mintButton());
+    });
+    releaseMint?.();
+    await actUntil(() => /secret-\d/.test(text()), () => "the minted secret never appeared");
+    assert.deepEqual(calls, ["mint"], "a double click minted two tokens");
+  });
+
+  test("the label box stops at the 80 characters the server accepts", () => {
+    mount();
+    assert.equal((document.querySelector("input") as HTMLInputElement).maxLength, 80);
+  });
+});
