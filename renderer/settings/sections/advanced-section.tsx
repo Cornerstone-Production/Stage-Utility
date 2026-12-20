@@ -783,10 +783,11 @@ function AutoBackupPanel() {
   const stored = sched?.destination ?? "";
   const [dest, setDest] = useSavedState(stored);
 
-  // The numeric fields save on every keystroke, and this schedule has no push to
-  // put right a save that reached the server out of order: typing "30" sent 3 and
-  // 30, and a 3 that landed last stayed. Saves go out one at a time, in the order
-  // made, so the server and the last answer painted both end on the newest.
+  // This schedule has no push to put right a save that reached the server out of
+  // order, so saves go out one at a time, in the order made: the server and the
+  // last answer painted both end on the newest. The numeric fields save when
+  // settled (blur or a stepper), not per keystroke: every save restarts the
+  // scheduler, and the "1" of a "14" typed into Every could run a backup early.
   const saves = useRef(Promise.resolve());
   function patch(partial: Partial<BackupSchedule>): Promise<void> {
     saves.current = saves.current.then(async () => {
@@ -862,7 +863,8 @@ function AutoBackupPanel() {
                 <FieldDescription>1 = daily, 7 = weekly, 30 = monthly.</FieldDescription>
               </FieldContent>
               <NumberInput value={sched.intervalDays} min={1} max={365} className="w-28"
-                onChange={(v) => { if (v !== sched.intervalDays) void patch({ intervalDays: Math.round(v) }); }}
+                onChange={() => {}}
+                onCommit={(v) => { if (v !== sched.intervalDays) void patch({ intervalDays: Math.round(v) }); }}
                 aria-label="Backup interval (days)" />
             </Field>
 
@@ -872,7 +874,8 @@ function AutoBackupPanel() {
                 <FieldDescription>How many of each to keep. Older ones are deleted.</FieldDescription>
               </FieldContent>
               <NumberInput value={sched.keep} min={1} max={100} className="w-28"
-                onChange={(v) => { if (v !== sched.keep) void patch({ keep: Math.round(v) }); }}
+                onChange={() => {}}
+                onCommit={(v) => { if (v !== sched.keep) void patch({ keep: Math.round(v) }); }}
                 aria-label="How many backups to keep" />
             </Field>
 

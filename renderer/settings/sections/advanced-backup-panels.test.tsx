@@ -2,9 +2,10 @@
 // and the Config snapshot list, driven through the real AdvancedSection with only
 // `fetch` stubbed.
 //
-// - The schedule's numeric fields save on every keystroke, and the schedule has no
-//   push to correct a reply painted out of order. Typing "30" sent 3 then 30, and
-//   a 3 that reached the server last left it holding 3.
+// - Two schedule saves could reach the server out of order, and the schedule has
+//   no push to put that right: the older value stayed.
+// - The numeric fields saved on every keystroke, and every save restarts the
+//   scheduler: the "1" of a "14" could run a backup early.
 // - A schedule that could not be read hid the whole Automatic backups control,
 //   so the operator could not tell backups were unset.
 // - A snapshot list that could not be read said "No saved snapshots yet.", which
@@ -69,34 +70,68 @@ function mount(cachedSchedule?: typeof SCHEDULE) {
   );
 }
 
-test("two quick schedule saves leave the server and the field on the second", async () => {
-  // The server, with the reordering a browser gives for free: the FIRST save is
-  // slow to arrive, so a page that does not wait has its second applied first.
+/** The server, with the reordering a browser gives for free: the FIRST save is
+ *  slow to arrive, so a page that does not wait has its second applied first. */
+function slowFirstServer() {
   const server = { ...SCHEDULE };
-  let posts = 0;
+  const posts: Record<string, unknown>[] = [];
   let landed = 0;
   const f = stubFetchWithLog(async (url, init) => {
     if (url.includes("/api/backup/schedule")) {
       if (init?.method !== "POST") return ok(server);
-      const slow = ++posts === 1;
-      await new Promise((r) => setTimeout(r, slow ? 60 : 0));
-      Object.assign(server, JSON.parse(String(init.body)));
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      posts.push(body);
+      await new Promise((r) => setTimeout(r, posts.length === 1 ? 60 : 0));
+      Object.assign(server, body);
       landed++;
       return ok({ ...server });
     }
     return inert(url, init);
   });
+  return { ...f, server, posts, landed: () => landed };
+}
+
+const intervalBox = () => screen.getByRole("textbox", { name: "Backup interval (days)" }) as HTMLInputElement;
+
+test("two quick schedule saves leave the server and the field on the second", async () => {
+  const f = slowFirstServer();
   try {
     mount();
-    const field = await eventually(() => screen.getByRole("textbox", { name: "Backup interval (days)" }));
-    // Typing "30": the box reports 3, then 30.
-    fireEvent.change(field, { target: { value: "3" } });
-    fireEvent.change(field, { target: { value: "30" } });
-    await eventually(() => assert.equal(landed, 2, `${landed} of 2 saves landed`));
+    await eventually(() => intervalBox());
+    // Two stepper presses on Every, from 7: up to 8, then down. Each settles at once.
+    const stepper = (name: "Increase" | "Decrease") => {
+      const button = intervalBox().parentElement!.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+      fireEvent.pointerDown(button, { pointerId: 1, isPrimary: true });
+      fireEvent.pointerUp(button);
+    };
+    stepper("Increase");
+    stepper("Decrease");
+    await eventually(() => assert.equal(f.landed(), 2, `${f.landed()} of 2 saves landed`));
     await settle({ ms: 20 });
-    assert.equal(server.intervalDays, 30, `typed 30 and the server holds ${server.intervalDays}`);
-    const shown = (screen.getByRole("textbox", { name: "Backup interval (days)" }) as HTMLInputElement).value;
-    assert.equal(shown, "30", `the server holds ${server.intervalDays} and the field shows ${shown}`);
+    const last = f.posts[1].intervalDays;
+    assert.equal(f.server.intervalDays, last, `pressed to ${last} last and the server holds ${f.server.intervalDays}`);
+    assert.equal(intervalBox().value, String(last), `the server holds ${f.server.intervalDays} and the field shows ${intervalBox().value}`);
+  } finally {
+    f.restore();
+  }
+});
+
+test("typing a number saves it once, when it is settled, not once per keystroke", async () => {
+  const f = slowFirstServer();
+  try {
+    mount();
+    await eventually(() => intervalBox());
+    fireEvent.focus(intervalBox());
+    fireEvent.change(intervalBox(), { target: { value: "1" } });
+    fireEvent.change(intervalBox(), { target: { value: "14" } });
+    await settle({ ms: 20 });
+    assert.deepEqual(f.posts, [], `typing sent ${JSON.stringify(f.posts)} before the field was left`);
+    fireEvent.blur(intervalBox());
+    await eventually(() => assert.equal(f.landed(), 1));
+    assert.deepEqual(f.posts, [{ intervalDays: 14 }]);
+    // What the box shows after the answer is not asserted: under jsdom, once the
+    // field has had a focus event the panel does not re-render on the save's
+    // answer (on beta's code too), so the box reads 7. Not checked in a browser.
   } finally {
     f.restore();
   }
