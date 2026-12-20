@@ -303,6 +303,18 @@ test("with refusal off, removing the name in use still says it is the one in use
   }
 });
 
+test("removing the name in use that the Public address also answers for does not claim a lockout", async () => {
+  const view = { ...LISTED_VIEW, enforce: true, automatic: [{ name: PAGE_NAME, source: "public-address" }] };
+  const rec = await recordPosts(() => ok(VIEW), view);
+  try {
+    const text = await pressRemove(PAGE_NAME);
+    assert.match(text, /You are using this name/);
+    assert.doesNotMatch(text, /lock this page out/);
+  } finally {
+    rec.restore();
+  }
+});
+
 test("control: removing another name does not claim it is in use", async () => {
   const rec = await recordPosts(() => ok(VIEW), { ...LISTED_VIEW, enforce: true });
   try {

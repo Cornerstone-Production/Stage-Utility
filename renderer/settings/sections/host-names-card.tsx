@@ -136,10 +136,14 @@ export function HostNamesCard({
   /** Remove a listed name once the operator confirms, saying plainly when it is the one in use. */
   async function removeName(name: string) {
     const inUse = name === currentName;
+    // This machine's name and the Public address are answered off the list too.
+    const answeredAnyway = automatic.some((a) => a.name === name);
     const message = inUse
-      ? enforce
+      ? enforce && !answeredAnyway
         ? "You are using this name. Refusal is on, so removing it would lock this page out, and the server refuses it: remove it from the server's IP address, or turn refusal off first."
-        : "You are using this name. It is still answered while refusal is off, but turning refusal on will need it kept."
+        : answeredAnyway
+          ? "You are using this name. It is still answered: this machine or the Public address answers to it."
+          : "You are using this name. It is still answered while refusal is off, but turning refusal on will need it kept."
       : enforce
         ? "Screens, panels and Home Assistant using this name get a 403 from then on."
         : "Refusal is off, so it is still answered until refusal is turned on.";
