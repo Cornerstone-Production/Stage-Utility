@@ -6,7 +6,7 @@ import { type RouteCtx, json, error, pcoReadFailed, readJsonObject } from "./con
 import type { PatchFile, ServiceCueLayout, Slot } from "../../types/stage.js";
 import type { CategoryRole } from "../../types/servicecue-roles.js";
 import { SlotsNotFoundError, stageController } from "../stage-controller.js";
-import { PatchLinksNotUpdated, patchStore } from "../patch-store.js";
+import { PatchLinksNotUpdated, PatchStale, patchStore } from "../patch-store.js";
 import { patchShapeProblem } from "../patch-shape.js";
 import { parseXlsx } from "../patch-xlsx.js";
 import { exportFilename, exportRows } from "../patch-export.js";
@@ -21,6 +21,9 @@ import { RolesRefused } from "../servicecue-roles-store.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { errorMessage } from "../errors.js";
 import { slotsBodyProblem } from "../slots-target-body.js";
+
+/** Whether a patch save without a base has been said, so it is said once a run. */
+let saidNoBase = false;
 
 export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -135,9 +138,22 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
         error(res, problem);
         return;
       }
+      if (body.base !== undefined && typeof body.base !== "string") {
+        error(res, "body.base must be the updatedAt of the patch the save started from");
+        return;
+      }
+      if (body.base === undefined && !saidNoBase) {
+        saidNoBase = true;
+        console.warn("[patch] a save came without the patch it was based on (a page from an older build), so it was not checked against a newer save");
+      }
       try {
-        json(res, await patchStore.save(file!));
+        json(res, await patchStore.save(file!, body.base));
       } catch (err) {
+        if (err instanceof PatchStale) {
+          console.warn("[patch] save refused: it started from an older patch than the one saved since");
+          json(res, { error: err.message, code: err.code, updatedAt: err.current }, 409);
+          return;
+        }
         if (!(err instanceof PatchLinksNotUpdated)) throw err;
         // Saved and announced: 500 with a code, so the page can tell it from a save that did not happen.
         error(res, err.message, 500, "plot-links-not-updated");

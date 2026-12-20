@@ -112,10 +112,13 @@ export function PatchSection() {
     if (!draft) return;
     setSaving(true);
     try {
-      adopt(await invoke<PatchFile>("patch:save", { file: draft }));
+      // The draft's updatedAt is the file it was edited from: the server refuses it if another window saved since.
+      adopt(await invoke<PatchFile>("patch:save", { file: draft, base: draft.updatedAt }));
       toast.success("Patch saved");
     } catch (e) {
-      if ((e as ApiError).code === "plot-links-not-updated") {
+      if ((e as ApiError).code === "stale") {
+        await resolveStale(e as ApiError);
+      } else if ((e as ApiError).code === "plot-links-not-updated") {
         // The patch WAS saved (and announced); what failed is the stage plot points following it.
         // The answer carries no file, so read what is stored: the page must not show it as unsaved.
         toast.error(errorMessage(e));
@@ -130,6 +133,28 @@ export function PatchSection() {
       }
     } finally {
       setSaving(false);
+    }
+  }
+
+  /** Another window saved since this draft was loaded. The draft stays on screen until the operator picks. */
+  async function resolveStale(e: ApiError) {
+    const reload = await confirm({
+      title: "Someone else saved the patch",
+      message: `${errorMessage(e)} Reload to load theirs, which discards yours, or keep yours on screen: saving them then replaces theirs.`,
+      confirmLabel: "Reload theirs",
+      cancelLabel: "Keep mine",
+      destructive: true,
+    });
+    if (!reload) {
+      const current = e.body?.updatedAt;
+      if (typeof current === "string") setDraft((d) => (d ? { ...d, updatedAt: current } : d));
+      return;
+    }
+    try {
+      adopt(await invoke<PatchFile>("patch:get"));
+    } catch (readErr) {
+      fail("patch", "the patch after another window saved it", readErr);
+      toast.error("Couldn't load their version. Your changes are still here; try again.");
     }
   }
 

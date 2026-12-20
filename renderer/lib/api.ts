@@ -901,7 +901,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return apiFetch<T>("/api/patch");
 
     case "patch:save":
-      return post<T>("/api/patch", { file: p.file });
+      return post<T>("/api/patch", { file: p.file, base: p.base });
 
     case "patch:parseXlsx":
       return post<T>("/api/patch/parse-xlsx", { xlsx: p.xlsx });

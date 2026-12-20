@@ -35,6 +35,12 @@ An unsaved-changes banner with **Save** and **Discard** floats at the top while 
 draft differs from the saved patch. Leaving the editor then (a sidebar link, Back,
 or closing the tab) asks first.
 
+Save sends the whole patch, so it is refused when another window has saved the patch
+since this one loaded it, rather than putting back what that window changed. The
+editor asks: **Reload theirs** loads the saved patch and discards your changes;
+**Keep mine** leaves your changes on screen, unsaved, and the next Save replaces
+theirs.
+
 ## Sheets
 
 The patch is a set of sheets, each an independent surface of the same shape — the
