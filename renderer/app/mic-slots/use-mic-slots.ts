@@ -836,6 +836,9 @@ export function useMicSlots() {
     }
     const failed: { name: string; message: string }[] = [];
     const landed: string[] = [];
+    // The edits the operator agreed to lose: one made while the copies are
+    // written is not, and stays.
+    const asked = editsRef.current;
     await whileWriting(copies.map((b) => b.id), async () => {
       for (const b of copies) {
         try {
@@ -845,7 +848,7 @@ export function useMicSlots() {
           failed.push({ name: b.name, message: errorMessage(err) });
         }
       }
-      dropEditsOf(landed);
+      removeEdits(landed, asked);
     });
     reportPartial("Copy", { done: landed.length, failed });
     await refresh();
@@ -911,9 +914,11 @@ export function useMicSlots() {
       destructive: true,
     });
     if (!ok) return false;
+    // As copyLayouts: an edit made while the reverts are written stays.
+    const asked = editsRef.current;
     const r = await whileWriting(ids, async () => {
       const done = await eachBoard(ids, (id) => sendState("boards:clearOverride", { id, planId }));
-      dropEditsOf(done.landed);
+      removeEdits(done.landed, asked);
       return done;
     });
     reportPartial("Revert", { done: r.landed.length, failed: r.failed });

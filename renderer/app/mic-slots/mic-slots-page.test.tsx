@@ -121,6 +121,8 @@ let holdSave: Promise<void> | null = null;
 let holdAfterWrite: Promise<void> | null = null;
 /** While set, a board PATCH answers (with the list as it was when the write arrived) only once it resolves. */
 let holdBoardWrite: Promise<void> | null = null;
+/** While set, a copy, revert or promote answers only once it resolves. */
+let holdBoardAction: Promise<void> | null = null;
 /** A custom view with two slots widgets on Left wall, and its layout revision. */
 let withWidgets = false;
 let padRev = 0;
@@ -221,7 +223,10 @@ const STATE = () =>
       out = STATE();
     }
   } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "DELETE") out = STATE();
-  else if (/\/copy-from$|\/promote$|\/override\/[^/]+$/.test(path)) out = STATE();
+  else if (/\/copy-from$|\/promote$|\/override\/[^/]+$/.test(path)) {
+    if (holdBoardAction) await holdBoardAction;
+    out = STATE();
+  }
   else if (/^\/api\/boards\/[^/]+\/duplicate$/.test(path) && method === "POST") {
     boards = [...boards, { id: "b-copy", name: "Left wall copy", columnWidthIn: null, createdAt: "", shownOn: [] } as unknown as SlotBoardDTO];
     out = { id: "b-copy", boards };
@@ -287,6 +292,7 @@ beforeEach(async () => {
   holdSave = null;
   holdAfterWrite = null;
   holdBoardWrite = null;
+  holdBoardAction = null;
   wirelessStatuses = [];
   chargerBays = [];
   withWidgets = false;
@@ -1886,5 +1892,45 @@ describe("a board deleted elsewhere while a save waits on a question", () => {
     await click(within(alertDialog()).getByRole("button", { name: "Save, then set as default" }));
     await settle();
     assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/promote")).length, 0, "promoted a layout that was never saved");
+  });
+});
+
+describe("an edit made while a copy or a revert is being written", () => {
+  // The copy dialogs stay open (modal) until their copy lands, so nothing can be
+  // edited behind them; the empty board's own Copy button has no dialog.
+  test("stays when the copy lands: only the edits the operator agreed to lose go", async () => {
+    upcomingPlans = PLANS_TWO_TYPES();
+    layouts["b-right"] = [];
+    typeLayouts = { "b-right|st-2": board("n") };
+    let release!: () => void;
+    holdBoardAction = new Promise<void>((r) => (release = r));
+    await mount();
+    await act(async () => {
+      fireEvent.click(within(section("b-right")).getByRole("button", { name: /^Copy .* layout$/ }));
+    });
+    await settle();
+    assert.equal(copyPosts().length, 1, "the copy is out");
+    await click(within(section("b-right")).getByRole("button", { name: "Start blank" })); // made while it is written
+    await act(async () => release());
+    await settle();
+    assert.ok(unsaved(), "the edit made while the copy was written was thrown away with it");
+  });
+
+  test("stays when the revert lands", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    let release!: () => void;
+    holdBoardAction = new Promise<void>((r) => (release = r));
+    await mount();
+    await openMenu(screen.getByRole("button", { name: "Plan board actions" }));
+    await choose(screen.getByRole("menuitem", { name: /^Revert/ }));
+    await act(async () => {
+      fireEvent.click(within(alertDialog()).getByRole("button", { name: "Revert" }));
+    });
+    await settle();
+    await click(leftSlot());
+    await act(async () => release());
+    await settle();
+    assert.ok(unsaved(), "the edit typed after the confirm was thrown away with the revert");
   });
 });
