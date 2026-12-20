@@ -161,7 +161,8 @@ export function HostNamesCard({
 
   const enforceText = settingText("host-names-enforce");
   const listText = settingText("host-names-list");
-  const enforce = data?.enforce ?? false;
+  /** The server's setting; undefined until it is read, and never guessed. */
+  const enforce = data?.enforce;
   const waiting = data?.waiting ?? [];
   const automatic = data?.automatic ?? [];
   const accepted = data?.accepted ?? [];
@@ -172,8 +173,19 @@ export function HostNamesCard({
       <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
         <h3 className="text-callout font-semibold text-fg">{title}</h3>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-line-strong px-2 py-0.5 text-caption1 text-fg-muted">
-          <span className={`inline-block size-2 rounded-full ${enforce ? "bg-ok-9" : "bg-warn-9"}`} />
-          {enforce ? "Refusing other names" : "Warn only"}
+          {data ? (
+            <>
+              <span className={`inline-block size-2 rounded-full ${enforce ? "bg-ok-9" : "bg-warn-9"}`} />
+              {enforce ? "Refusing other names" : "Warn only"}
+            </>
+          ) : error ? (
+            <>
+              <span className="inline-block size-2 rounded-full bg-danger-9" />
+              Not known
+            </>
+          ) : (
+            "Reading…"
+          )}
         </span>
       </div>
 
@@ -191,17 +203,21 @@ export function HostNamesCard({
                 Search to match, covering both switch positions at once. The row says
                 only what the switch does from where it stands. */}
             <span className="mt-0.5 text-caption2 leading-tight text-fg-subtle">
-              {enforce
-                ? "A request by any other name gets a 403. This server's IP address always works."
-                : "Off: other names are answered and listed below. Turning it on asks you which of them to keep."}
+              {!data
+                ? "Shown once the server's setting is read."
+                : enforce
+                  ? "A request by any other name gets a 403. This server's IP address always works."
+                  : "Off: other names are answered and listed below. Turning it on asks you which of them to keep."}
             </span>
           </div>
-          <Switch
-            checked={enforce}
-            disabled={busy || !data}
-            onCheckedChange={(on) => (on ? openConfirm() : void send({ enforce: false }))}
-            aria-label="Refuse names not on the list"
-          />
+          {data && (
+            <Switch
+              checked={enforce}
+              disabled={busy}
+              onCheckedChange={(on) => (on ? openConfirm() : void send({ enforce: false }))}
+              aria-label="Refuse names not on the list"
+            />
+          )}
         </div>
         )}
 

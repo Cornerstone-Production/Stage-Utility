@@ -311,3 +311,55 @@ test("control: removing another name does not claim it is in use", async () => {
     rec.restore();
   }
 });
+
+// The badge and the switch report the server's setting, never a default: an
+// install that may be refusing must not read "Warn only" while the read is out
+// or after it failed.
+
+async function mountReading(answer: () => unknown) {
+  const stub = stubFetchWithLog((url) => (url.includes("/api/security/host-names") ? answer() : ok({})));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
+  await mountInAct(render,
+    React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(TooltipProvider, null, React.createElement(HostNamesCard))),
+  );
+  return stub;
+}
+
+const cardText = () => document.querySelector(".su-card")?.textContent ?? "";
+const noSwitch = () => screen.queryByRole("switch", { name: "Refuse names not on the list" }) === null;
+
+test("while the setting is being read, the card says so and guesses nothing", async () => {
+  const stub = await mountReading(() => new Promise(() => {}));
+  try {
+    await eventually(() => assert.match(cardText(), /Reading/));
+    assert.doesNotMatch(cardText(), /Warn only|Refusing other names|Off: other names/);
+    assert.equal(noSwitch(), true, "a switch shows a position nobody read");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("when the read failed, the card says the setting is not known", async () => {
+  const stub = await mountReading(() => reply(500, { error: "The disk is full." }));
+  try {
+    await eventually(() => assert.match(cardText(), /Could not read the host names/));
+    assert.match(cardText(), /Not known/);
+    assert.doesNotMatch(cardText(), /Warn only|Refusing other names|Off: other names/);
+    assert.equal(noSwitch(), true, "a switch shows a position nobody read");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("control: once read, the badge says what the server said", async () => {
+  for (const [enforce, label] of [[false, "Warn only"], [true, "Refusing other names"]] as const) {
+    const stub = await mountReading(() => ok({ ...VIEW, enforce }));
+    try {
+      await eventually(() => assert.match(cardText(), new RegExp(label)));
+      assert.equal(noSwitch(), false);
+    } finally {
+      stub.restore();
+      cleanup();
+    }
+  }
+});
