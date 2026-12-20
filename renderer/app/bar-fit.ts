@@ -124,7 +124,12 @@ export function useBarFit<T extends HTMLElement>(): {
 } {
   // A callback ref, so a strip that unmounts and remounts (Customize swaps it for
   // the editor) hands the resize observer its new element, not a dead one.
+  const elRef = useRef<T | null>(null);
   const [el, setEl] = useState<T | null>(null);
+  const ref = useCallback((node: T | null) => {
+    elRef.current = node;
+    setEl(node);
+  }, []);
   const [over, setOver] = useState(0);
   // The level the DOM is actually on, read by the next fit. A ref rather than
   // state: setState is async, so two fits in one frame — a render and a resize —
@@ -132,6 +137,7 @@ export function useBarFit<T extends HTMLElement>(): {
   const at = useRef(0);
 
   const refit = useCallback(() => {
+    const el = elRef.current;
     if (!el) return;
     const next = chooseFitLevel(at.current, (lv) => {
       el.dataset.fit = String(lv);
@@ -144,7 +150,7 @@ export function useBarFit<T extends HTMLElement>(): {
     at.current = next;
     const short = Math.max(0, Math.round(el.scrollWidth - el.clientWidth));
     setOver((prev) => (prev === short ? prev : short));
-  }, [el]);
+  }, []);
 
   // Layout, not passive: the level has to be settled before the browser paints,
   // or the bar shows one frame at full length and snaps.
@@ -155,5 +161,5 @@ export function useBarFit<T extends HTMLElement>(): {
     return observeResize(el, refit);
   }, [el, refit]);
 
-  return { ref: setEl, el, over };
+  return { ref, el, over };
 }
