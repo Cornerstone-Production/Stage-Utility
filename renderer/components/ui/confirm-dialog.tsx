@@ -63,6 +63,12 @@ function notify() {
 /** Open the confirm dialog; resolves the button and the checkbox. */
 export function confirmWith(opts: ConfirmOptions): Promise<ConfirmResult> {
   return new Promise((resolve) => {
+    // A dialog already open is answered "no", not abandoned: its promise would
+    // never settle, and its caller would wait for the life of the page. Declined
+    // rather than queued, because a queued dialog is shown later about a moment
+    // that has passed, and the operator could confirm an action they never
+    // meant to repeat (a double-click opening the same delete twice).
+    _state?.resolve({ ok: false, checked: false });
     _state = { ...opts, id: _nextId++, resolve };
     notify();
   });
@@ -95,7 +101,7 @@ export const CONFIRM_CONTENT = cn(
 );
 
 export function ConfirmHost() {
-  const [state, setState] = React.useState<ConfirmState | null>(null);
+  const [state, setState] = React.useState<ConfirmState | null>(_state);
   // Per dialog, not per host: every dialog starts unticked.
   const [checked, setChecked] = React.useState(false);
   useResyncOn([state?.id], () => setChecked(false));
