@@ -106,11 +106,10 @@ describe("the one reader", () => {
     });
   }
 
-  test("two sheets with one name are refused by name, and still read", () => {
+  test("two sheets with one name are still read whole, and are not a shape problem", () => {
     const twice = file(sheet(), sheet({ id: "s2", name: " Analog" }));
-    assert.match(patchShapeProblem(twice) ?? "", /two sheets are named "Analog"/);
     assert.equal(normalizePatch(twice).file.sheets.length, 2, "a file already holding them must still load whole");
-    assert.equal(patchShapeProblem(file(sheet(), sheet({ id: "s2", name: "Dante" }))), null);
+    assert.equal(patchShapeProblem(twice), null, "a kept duplicate must not block a save");
   });
 
   test("an override that is a list is left out, not spread as fields 0 and 1", () => {

@@ -105,21 +105,35 @@ export function normalizePatch(file: PatchFile): { file: PatchFile; dropped: str
   return { file: { ...file, sheets }, dropped };
 }
 
-/** Two sheets of one name cannot be told apart on /patch or in an export's file name. A save is refused for it; a file
- *  already holding them is still read whole (normalizePatch does not look), so the editor can rename one. */
-function sameNamedSheets(sheets: unknown[]): string | null {
-  const seen = new Set<string>();
-  for (const s of sheets) {
-    const name = isRecord(s) && typeof s.name === "string" ? s.name.trim() : "";
-    if (!name) continue;
-    if (seen.has(name)) return `two sheets are named "${name}"; rename one`;
-    seen.add(name);
+/** How many sheets carry each name, trimmed. */
+function nameCounts(file: PatchFile): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const s of file.sheets) {
+    const name = typeof s.name === "string" ? s.name.trim() : "";
+    if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
   }
-  return null;
+  return counts;
+}
+
+/**
+ * Two sheets of one name cannot be told apart on /patch or in an export's file name. A save may not make a name more
+ * repeated than the stored file has it: `introduced` is the first name it does, or null. `kept` lists names the stored
+ * file already repeats and the save keeps, which an install from before the check may hold and still has to save.
+ */
+export function sheetNameDuplicates(next: PatchFile, stored: PatchFile): { introduced: string | null; kept: string[] } {
+  const before = nameCounts(stored);
+  let introduced: string | null = null;
+  const kept: string[] = [];
+  for (const [name, n] of nameCounts(next)) {
+    if (n < 2) continue;
+    if (n > Math.max(1, before.get(name) ?? 0)) introduced ??= name;
+    else kept.push(name);
+  }
+  return { introduced, kept };
 }
 
 /** Why a patch file has a value the readers cannot take, or null: what POST /api/patch refuses. */
 export function patchShapeProblem(file: unknown): string | null {
   if (!isRecord(file) || !Array.isArray(file.sheets)) return "body.file (PatchFile) required";
-  return normalizePatch(file as unknown as PatchFile).dropped[0] ?? sameNamedSheets(file.sheets);
+  return normalizePatch(file as unknown as PatchFile).dropped[0] ?? null;
 }

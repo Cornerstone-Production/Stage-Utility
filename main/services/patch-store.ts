@@ -7,7 +7,7 @@ import type { PatchFile, PatchSheet, PatchSheetKind } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { DataStore, StoreReadError } from "./data-store.js";
-import { normalizePatch } from "./patch-shape.js";
+import { normalizePatch, sheetNameDuplicates } from "./patch-shape.js";
 import { asArray, asObject, checked } from "./restore-check.js";
 import { scrub, scrubCause } from "./scrub.js";
 
@@ -81,6 +81,14 @@ export class PatchStale extends Error {
   constructor(readonly current: string) {
     super("The patch was saved from another window since this page loaded it. Your changes are not saved.");
     this.name = "PatchStale";
+  }
+}
+
+/** A save that would give two sheets one name where the stored file did not. Nothing is written. */
+export class PatchNameTaken extends Error {
+  constructor(name: string) {
+    super(`two sheets would be named "${name}"; rename one`);
+    this.name = "PatchNameTaken";
   }
 }
 
@@ -196,7 +204,8 @@ class PatchStore {
 
   /**
    * Replace the whole patch file, stamping updatedAt, and broadcast it on patch:updated. With `base`, throws PatchStale
-   * and writes nothing when the stored file is newer than it.
+   * and writes nothing when the stored file is newer than it. Throws PatchNameTaken, writing nothing, when it would
+   * repeat a sheet name the stored file does not.
    * Returns the saved file, or throws PatchLinksNotUpdated when the patch is saved and a follower failed. The broadcast is here and not in a route because every saver
    * owes it: /patch, the editor and the stage plots publisher all follow the patch on it,
    * and a view import that saved variants without one left them all on the old patch.
@@ -205,6 +214,13 @@ class PatchStore {
     return (await this.update((stored) => {
       // `base` is the updatedAt of the file the saver started from; read here, in the queue, so two saves from one base cannot both land.
       if (base !== undefined && stampMs(base) < stampMs(stored.updatedAt)) throw new PatchStale(stored.updatedAt);
+      const names = sheetNameDuplicates(file, stored);
+      if (names.introduced) throw new PatchNameTaken(names.introduced);
+      for (const name of names.kept) {
+        if (this.said.has(`name:${name}`)) continue;
+        this.said.add(`name:${name}`);
+        console.warn(`[patch] two or more sheets are named "${scrub(name)}"; saved as they are, rename one in the editor`);
+      }
       return file;
     }))!;
   }

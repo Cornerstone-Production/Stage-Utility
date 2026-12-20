@@ -6,7 +6,7 @@ import { type RouteCtx, json, error, pcoReadFailed, readJsonObject } from "./con
 import type { PatchFile, ServiceCueLayout, Slot } from "../../types/stage.js";
 import type { CategoryRole } from "../../types/servicecue-roles.js";
 import { SlotsNotFoundError, stageController } from "../stage-controller.js";
-import { PatchLinksNotUpdated, PatchStale, patchStore } from "../patch-store.js";
+import { PatchLinksNotUpdated, PatchNameTaken, PatchStale, patchStore } from "../patch-store.js";
 import { patchShapeProblem } from "../patch-shape.js";
 import { parseXlsx } from "../patch-xlsx.js";
 import { exportFilename, exportRows } from "../patch-export.js";
@@ -152,6 +152,11 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
         if (err instanceof PatchStale) {
           console.warn("[patch] save refused: it started from an older patch than the one saved since");
           json(res, { error: err.message, code: err.code, updatedAt: err.current }, 409);
+          return;
+        }
+        if (err instanceof PatchNameTaken) {
+          console.warn(`[patch] save refused: ${scrub(err.message)}`);
+          error(res, err.message);
           return;
         }
         if (!(err instanceof PatchLinksNotUpdated)) throw err;

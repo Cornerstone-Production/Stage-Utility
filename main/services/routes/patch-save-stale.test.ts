@@ -81,3 +81,37 @@ test("a base that is not text is refused 400 and saves nothing", async () => {
   assert.equal(r.status, 400);
   assert.equal((await patchStore.load()).sheets[0]!.name, "Kept");
 });
+
+// ---- sheet names: a save may not introduce a duplicate, but may keep one already stored ----
+
+const sheets = (...names: string[]): PatchFile => ({
+  updatedAt: "",
+  sheets: names.map((name, i) => ({ id: `s${i}`, name, kind: "custom", devices: [], endpoints: [], variants: [], assignments: { byServiceType: {}, byPlan: {} } })),
+});
+
+test("a stored file with two sheets of one name: an unrelated edit saves, and the kept duplicate is said once", async () => {
+  lines.length = 0;
+  await patchStore.update(() => sheets("Dante", "Dante", "Analog")); // as an older build stored it, past save()'s check
+  const edited = sheets("Dante", "Dante", "Analog edited");
+  const r1 = await post({ file: edited });
+  const r2 = await post({ file: edited });
+  assert.equal(r1.status, 200, `an install already holding a duplicate could not save: ${JSON.stringify(r1.json)}`);
+  assert.equal(r2.status, 200);
+  assert.equal((await patchStore.load()).sheets[2]!.name, "Analog edited");
+  assert.equal(lines.filter((l) => l.startsWith("[patch]") && l.includes('"Dante"')).length, 1, lines.join(" / "));
+});
+
+test("renaming a third sheet to a name already held twice is refused", async () => {
+  await patchStore.update(() => sheets("Dante", "Dante", "Analog")); // as an older build stored it, past save()'s check
+  const r = await post({ file: sheets("Dante", "Dante", "Dante") });
+  assert.equal(r.status, 400);
+  assert.match((r.json as { error: string }).error, /"Dante"/);
+  assert.equal((await patchStore.load()).sheets[2]!.name, "Analog");
+});
+
+test("turning a unique name into a duplicate is refused", async () => {
+  await patchStore.save(sheets("Dante", "Analog"));
+  const r = await post({ file: sheets("Dante", " Dante") });
+  assert.equal(r.status, 400);
+  assert.equal((await patchStore.load()).sheets[1]!.name, "Analog");
+});
