@@ -55,6 +55,10 @@ export function SlotsGridBoard({
   const [busy, setBusy] = useState(false);
   // State lags a render behind, so two Enters in one tick both read busy as false.
   const creating = useRef(false);
+  // The config as of now: create() awaits, and an edit made meanwhile must not be
+  // overwritten by the one captured when it started.
+  const latest = useRef(config);
+  latest.current = config;
 
   async function create() {
     const trimmed = name.trim();
@@ -64,7 +68,7 @@ export function SlotsGridBoard({
     try {
       const made = await invoke<{ id: string; boards: SlotBoardDTO[] }>("boards:create", { name: trimmed });
       qc.setQueryData(["boards:list"], made.boards);
-      onConfig(pointedGrid(config, made.id));
+      onConfig(pointedGrid(latest.current, made.id));
       setNaming(false);
       setName("");
     } catch (err) {
