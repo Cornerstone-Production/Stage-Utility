@@ -1255,7 +1255,8 @@ export function LayoutEditor({
   templates: LayoutTemplate[];
   /** Tells the operator, and logs, when it fails, then rejects: the Save pill reports nothing itself. */
   onSave: (layout: LayoutDTO) => Promise<void>;
-  onSaveTemplate: (name: string, layout: LayoutDTO) => Promise<void>;
+  /** Resolves false when the save failed (already told): the dialog stays open on the name. */
+  onSaveTemplate: (name: string, layout: LayoutDTO) => Promise<boolean | void>;
   onUpdateTemplate: (id: string, patch: { name?: string; layout?: LayoutDTO }) => Promise<void>;
   /** Open straight into editing, for callers that arrived to edit. */
   startEditing?: boolean;
@@ -2333,7 +2334,7 @@ export function LayoutEditor({
           description="Save this design by name so you can reuse it on other custom displays."
           confirmLabel="Save"
           confirmDisabled={tplName.trim().length === 0}
-          onConfirm={async () => { await onSaveTemplate(tplName.trim(), currentLayout()); setTplName(""); }}
+          onConfirm={async () => { if ((await onSaveTemplate(tplName.trim(), currentLayout())) === false) return false; setTplName(""); }}
         >
           <Input
             aria-label="Layout name"

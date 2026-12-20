@@ -42,13 +42,21 @@ const confirm = async () => {
   await settle();
 };
 
-test("a confirm whose promise rejects keeps the dialog open with what was typed", async () => {
-  await open(async () => {
-    throw new Error("save failed, already told");
-  });
-  await confirm();
+test("a confirm whose promise rejects keeps the dialog open with what was typed, and the fault is logged", async () => {
+  const warned: string[] = [];
+  const warn = console.warn;
+  console.warn = (...a: unknown[]) => void warned.push(a.map(String).join(" "));
+  try {
+    await open(async () => {
+      throw new Error("handler threw");
+    });
+    await confirm();
+  } finally {
+    console.warn = warn;
+  }
   assert.equal(isOpen(), true, "the dialog closed on a confirm that failed");
   assert.equal((screen.getByLabelText("Name") as HTMLInputElement).value, "Typed");
+  assert.ok(warned.some((l) => l.startsWith("[settings]") && l.includes("Name it") && l.includes("handler threw")), `the rejection was swallowed: ${JSON.stringify(warned)}`);
 });
 
 test("a confirm that resolves false keeps the dialog open; one that resolves closes it", async () => {

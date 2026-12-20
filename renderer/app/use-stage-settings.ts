@@ -448,13 +448,13 @@ export function useStageSettings(pinnedViewId?: string) {
     }
   }
 
-  /** Rejects when the save failed (already toasted), so the Save as layout dialog stays open on the typed name. */
-  async function handleSaveLayoutTemplate(name: string, layout: LayoutDTO) {
+  /** Resolves false when the save failed (already toasted), so the Save as layout dialog stays open on the typed name. */
+  async function handleSaveLayoutTemplate(name: string, layout: LayoutDTO): Promise<boolean> {
     const saved = await writeTo<LayoutTemplate[]>(["layoutTemplates:list"], "layoutTemplates:save", { name, layout }, {
       fail: "Failed to save layout",
       ok: `Saved layout "${name}".`,
     });
-    if (saved == null) throw new Error("Failed to save layout");
+    return saved != null;
   }
 
   async function handleUpdateLayoutTemplate(id: string, patch: { name?: string; layout?: LayoutDTO }) {

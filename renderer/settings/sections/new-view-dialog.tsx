@@ -58,8 +58,8 @@ export function NewViewDialog({
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ViewKind>("slots");
   const [startFrom, setStartFrom] = useState<StartFrom>("blank");
-  /** A view made by a Create whose starting layout then failed to save. */
-  const [madeId, setMadeId] = useState<string | null>(null);
+  /** A view made by a Create whose starting layout then failed to save, and the form it was made from. */
+  const [made, setMade] = useState<{ id: string; form: string } | null>(null);
   const [chosenSurface, setSurface] = useState<ViewSurface>("display");
   const surface = fixedSurface ?? chosenSurface;
   // This dialog makes a console only as a custom layout, the kind with a layout to
@@ -78,26 +78,29 @@ export function NewViewDialog({
       onConfirm={async () => {
         // A new view is a console only as a custom layout, whatever else can be one
         // (see effectiveKind): any other kind is created as a wall view.
-        const made = name.trim();
+        const viewName = name.trim();
+        const viewSurface = effectiveKind === "custom" ? surface : "display";
         const layout = effectiveKind === "custom" ? startingLayout(startFrom) : null;
+        // Made, but not yet with the layout asked for: Create again on the same form retries the layout on that view
+        // rather than making another. A changed form is a different view.
+        const form = JSON.stringify([viewName, effectiveKind, viewSurface, startFrom]);
         // Each handler has told the operator about its own failure. The dialog stays open on either, holding the form.
-        const id = (layout && madeId) || (await handlers.handleAddView(made, effectiveKind, effectiveKind === "custom" ? surface : "display"));
+        const id = made?.form === form ? made.id : await handlers.handleAddView(viewName, effectiveKind, viewSurface);
         if (!id) return false;
         if (layout) {
-          // Made, but not yet the layout asked for: Create again retries the layout on this view rather than making another.
-          setMadeId(id);
+          setMade({ id, form });
           try {
             await handlers.handleSetViewLayout(id, layout);
           } catch {
             return false;
           }
         }
-        setMadeId(null);
+        setMade(null);
         setName("");
         setKind("slots");
         setStartFrom("blank");
         setSurface("display");
-        onCreated?.(id, made);
+        onCreated?.(id, viewName);
         return true;
       }}
     >

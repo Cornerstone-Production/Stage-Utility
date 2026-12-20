@@ -125,3 +125,28 @@ test("Create pressed twice while the first is out makes one view", async () => {
   assert.deepEqual(made, ["v1"]);
   assert.equal(dialogOpen(), false, "a create that worked closes the dialog");
 });
+
+test("after a failed layout save, Create with a changed form makes the view it now describes", async () => {
+  const { made, calls } = await open(
+    {
+      add: async (name) => (name === "First" ? "v1" : "v2"),
+      layout: async () => {
+        if (calls.layout === 1) throw new Error("disk full");
+      },
+    },
+    "console",
+  );
+  const start = [...document.querySelectorAll<HTMLSelectElement>('[role="dialog"] select')].find((s) => [...s.options].some((o) => o.value === "dashboard"))!;
+  await act(async () => {
+    fireEvent.change(start, { target: { value: "dashboard" } });
+    fireEvent.change(nameField()!, { target: { value: "First" } });
+  });
+  await create();
+  assert.deepEqual(made, []);
+  await act(async () => {
+    fireEvent.change(nameField()!, { target: { value: "Second" } });
+  });
+  await create();
+  assert.equal(calls.add, 2, "Create on a changed form put the new layout on the view made for the old one");
+  assert.deepEqual(made, ["v2"]);
+});

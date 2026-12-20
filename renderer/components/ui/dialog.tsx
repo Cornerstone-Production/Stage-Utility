@@ -2,6 +2,7 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { XIcon } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { logFailure } from "../../lib/report-failure";
 import { Button } from "./button";
 
 // ── Low-level Radix primitives (re-exported for advanced use) ─────────────────
@@ -126,7 +127,8 @@ interface DialogProps {
   /**
    * Closes the dialog, unless it returns false. One that returns a promise keeps the
    * dialog open, Confirm off, until it settles, and closes only if it resolves to
-   * anything but false: a write that failed keeps what was typed.
+   * anything but false: a write that failed resolves false and keeps what was typed.
+   * A rejection keeps it open too, and is logged as a fault in the caller.
    */
   onConfirm?: () => void | boolean | Promise<void | boolean>;
   /** Optional controlled open state. */
@@ -160,8 +162,12 @@ export function Dialog({
       return;
     }
     setBusy(true);
-    // A rejection keeps the dialog open: the caller has told the operator, as its own write does.
-    outcome.then((ok) => ok !== false && setOpen(false), () => undefined).finally(() => setBusy(false));
+    outcome
+      .then(
+        (ok) => ok !== false && setOpen(false),
+        (err: unknown) => logFailure("settings", `finish "${title}"`, err),
+      )
+      .finally(() => setBusy(false));
   }
 
   return (
