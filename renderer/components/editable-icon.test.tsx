@@ -38,7 +38,7 @@ class FakeEventSource {
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { Toaster, __resetToastsForTests } = await import("./ui/toast.js");
+const { Toaster } = await import("./ui/toast.js");
 const { saveIcon } = await import("./editable-icon.js");
 const { until, actUntil } = await import("../test-fixtures/integrations-harness.js");
 
@@ -48,7 +48,6 @@ beforeEach(() => {
 });
 afterEach(async () => {
   cleanup();
-  __resetToastsForTests();
   await settle();
 });
 after(() => unmountAndTeardown(cleanup, teardown));

@@ -28,7 +28,6 @@ const { render, screen, cleanup, fireEvent } = await import("@testing-library/re
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider, Toaster } = await import("./ui/index.js");
-const { __resetToastsForTests } = await import("./ui/toast.js");
 const { OscTargetsPanel } = await import("./osc-targets-panel.js");
 const { RossTalkTargetsPanel } = await import("./rosstalk-targets-panel.js");
 const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
@@ -39,7 +38,6 @@ after(() => unmountAndTeardown(cleanup, teardown));
 const clients: InstanceType<typeof QueryClient>[] = [];
 afterEach(() => {
   cleanup();
-  __resetToastsForTests();
   for (const c of clients.splice(0)) c.clear();
 });
 

@@ -154,6 +154,16 @@ describe("the Toaster", () => {
     assert.ok(present("Fired before mount"), "a toast fired before the Toaster mounted was not shown");
   });
 
+  test("shows at most eight held toasts on mount, however many fired before it", () => {
+    // A boot loop failing once per retry before the Toaster mounts: the same
+    // message replaces itself, and distinct ones are capped.
+    for (let i = 0; i < 20; i++) toast.error("Retrying the same thing");
+    for (let i = 0; i < 20; i++) toast.error(`Distinct failure ${i}`);
+    render(React.createElement(Toaster));
+    assert.equal(document.querySelectorAll("li").length, 8, "every held toast came up at once");
+    assert.ok(present("Distinct failure 19") && !present("Distinct failure 11"), "the cap kept the oldest, not the newest");
+  });
+
   test("names its close button", () => {
     render(React.createElement(Toaster));
     act(() => toast.info("Named close"));
