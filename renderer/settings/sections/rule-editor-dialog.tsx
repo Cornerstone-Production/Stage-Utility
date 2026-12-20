@@ -1941,8 +1941,11 @@ export function RuleEditorDialog({
       // A pair's seed is its draft, not the patch: the patch also moves the pair's
       // settings off the OFF half, and a seed holding that would read as an edit.
       // Each half moves as soon as its own write lands, so an OFF half refused
-      // below leaves the ON half's seed where the server now is.
+      // below leaves the ON half's seed where the server now is. A single rule's
+      // draft takes what was written with it (a rename's old name, now a former
+      // name): a seed holding a key the draft lacks reads as a reset.
       setSeed((s) => ({ ...s, on: isPair ? onDraft : writtenOn }));
+      if (!isPair) setOnDraft(writtenOn);
       let anyIssues = onResult.issues.length > 0;
       // The command is renamed. Now the Buttons that named it follow, through the
       // views API, one screen at a time. A screen that refuses is named in the
@@ -1990,12 +1993,7 @@ export function RuleEditorDialog({
       // open, turned off, waiting to be fixed.
       if (anyIssues) setForcedOff(true);
       // Open over a refusal as well as over an issue, and with the saved name as the one now held.
-      if (anyIssues || refusedScreens > 0) {
-        // The draft takes what was written (the old name, now a former name) so the open dialog shows it.
-        if (!isPair) setOnDraft(writtenOn);
-      } else {
-        onClose();
-      }
+      if (!anyIssues && refusedScreens === 0) onClose();
     } catch (e) {
       // Two distinct refusals land here: the server refuses a duplicate or
       // malformed cue name with a 400, and refuses a bare "turn it on" over a
