@@ -15,7 +15,7 @@
 // deliberately.
 
 import { isControl } from "../types/object-capabilities.js";
-import { screenIsControlSurface, screenName, screensShowing, viewSurface } from "../types/views.js";
+import { type LayoutObject, screenIsControlSurface, screenName, screensShowing, type View, viewSurface } from "../types/views.js";
 import { plural } from "./plural.js";
 import { walkLayoutObjects } from "./layout-walk.js";
 import type { StoredOutput } from "./screen-role-migration.js";

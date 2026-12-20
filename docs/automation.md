@@ -121,6 +121,14 @@ server logs `[automation] rule "<name>" has no usable trigger` at every start.
 A save that asks for such a rule to be on is refused with that step as the
 reason, whatever else it changes, unless the same save sets the step.
 
+A stored rule whose switch, cooldown or once-per-service is not the type a save
+takes (`"enabled": "false"` as text, a cooldown that is not a number of seconds,
+0 or more) is kept but turned off, with a cooldown of 0 and once per service
+off, and the server logs `[automation] rule "<name>" has no usable switch` (or
+`cooldown`, `once per service`) at every start until it is saved again. A save
+or a restore that sends one of those of the wrong type is refused with a `400`
+naming the field.
+
 The rules list marks a rule with a problem **Needs setup: N fields**, naming
 them, and its switch will not turn it on — turning ON a rule that still has a
 problem is the one thing this refuses, both in the editor and from the list,

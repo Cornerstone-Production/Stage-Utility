@@ -49,7 +49,7 @@ import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
 import { Ticker } from "./ticker.js";
 import { viewsDrawnBy } from "./screen-reach.js";
-import { screenIsControlSurface } from "../types/views.js";
+import { type Output, screenIsControlSurface, type View } from "../types/views.js";
 import { walkLayoutObjects } from "./layout-walk.js";
 import { WriteQueue } from "./write-queue.js";
 import { toError } from "./errors.js";

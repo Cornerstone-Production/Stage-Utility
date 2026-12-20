@@ -17,7 +17,8 @@ export function useOnScreen(ref: RefObject<Element | null>, teardownMs: number):
       if (now) setShown(true);
       else timer = setTimeout(() => setShown(false), teardownMs);
     };
-    const io = new IntersectionObserver(([e]) => { intersecting = e?.isIntersecting ?? false; update(); });
+    // A batch is oldest first: the last entry is where the element is now.
+    const io = new IntersectionObserver((entries) => { intersecting = entries[entries.length - 1]?.isIntersecting ?? false; update(); });
     io.observe(el);
     document.addEventListener("visibilitychange", update);
     return () => { io.disconnect(); document.removeEventListener("visibilitychange", update); clearTimeout(timer); };

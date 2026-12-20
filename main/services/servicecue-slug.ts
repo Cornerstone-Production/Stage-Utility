@@ -8,6 +8,7 @@
 
 import type { ServiceCueLayout } from "../types/pco.js";
 import { firstFree } from "./first-free.js";
+import { addedRepeat } from "./repeated-id.js";
 import { slugText } from "./slug.js";
 
 /** The implicit layout showing every column; its slug is not a layout's to take. */
@@ -121,6 +122,11 @@ export function layoutNameRefusal(incoming: ServiceCueLayout[], stored: ServiceC
   return null;
 }
 
+/** At most this many characters in a layout's id, name or slug. Here rather than in
+ *  servicecue-layout-shape.ts, which re-exports it: this file is in the public page's bundle,
+ *  and that one, with what it imports, is not. */
+export const MAX_LAYOUT_TEXT = 200;
+
 /** A save refused over a layout's name, id or size; the route answers it with a 400. */
 export class LayoutNameRefused extends Error {}
 
@@ -147,6 +153,8 @@ export const NONE_RESERVED: Reserved = { ids: [], names: [], slugs: [] };
 export function prepareLayoutsSave(incoming: ServiceCueLayout[], stored: ServiceCueLayout[], reserved: Reserved = NONE_RESERVED): ServiceCueLayout[] {
   const taken = incoming.find((l) => reserved.ids.includes(l.id));
   if (taken) throw new LayoutNameRefused(`A stored layout this build cannot read has the id "${taken.id.slice(0, 60)}".`);
+  const repeat = addedRepeat(incoming.map((l) => l.id), stored.map((l) => l.id));
+  if (repeat !== undefined) throw new LayoutNameRefused(`Two layouts have the id "${repeat.slice(0, 60)}". Layout ids must differ.`);
   const refusal = layoutNameRefusal(incoming, stored, reserved);
   if (refusal) throw new LayoutNameRefused(refusal);
   const byId = new Map(stored.map((l) => [l.id, l]));
@@ -180,10 +188,21 @@ export function prepareLayoutsImport(
   // a layout here already has is dropped up front, so an import never moves one.
   const slugsHere = new Set([...stored.map(layoutSlug), ...reserved.slugs]);
   const renamed: { from: string; to: string }[] = [];
+  // Where the numbering of each name goes on from: n same-named layouts would otherwise each
+  // try every number the ones before them took.
+  const nextFor = new Map<string, number>();
   const added = incoming.map((l) => {
     const { autoNamed: _flag, slug, ...rest } = l;
     const base = l.name.trim() || "Layout";
-    const name = firstFree(base, (s) => keys.has(layoutNameKey(s)), (b, n) => `${b} ${n}`);
+    const baseKey = layoutNameKey(base);
+    let last = 1;
+    // The base gives up the room the suffix needs, so a name at the limit stays within it once numbered.
+    const numbered = (b: string, n: number) => {
+      last = n;
+      return `${b.slice(0, MAX_LAYOUT_TEXT - String(n).length - 1).trimEnd()} ${n}`;
+    };
+    const name = firstFree(base, (s) => keys.has(layoutNameKey(s)), numbered, nextFor.get(baseKey));
+    if (last > 1) nextFor.set(baseKey, last + 1);
     keys.add(layoutNameKey(name));
     if (name !== l.name.trim()) renamed.push({ from: l.name, to: name });
     return { ...rest, name, ...(isSlug(slug) && !slugsHere.has(slug) ? { slug } : {}) };

@@ -1,12 +1,42 @@
 // Drop the styling nobody chose off existing objects.
 //
-// Runs ONCE per install (a flag in settings, see stage-controller), because the file
-// cannot say who wrote a value. It changes only the exact strings the registry wrote;
-// a background an operator picked is left alone.
+// Runs ONCE per install, recorded in settings — see stage-controller. It has to
+// be once, because the file cannot say who wrote a value.
 //
-// Pass 1: translucent card grounds become the blend of themselves over kiosk black
-// (so a card occludes), and the legacy #191919 card becomes #141414 with CARD_HAIRLINE.
-// Pass 2, with its own flag: every 8% hairline moves to CARD_HAIRLINE (migrateCardHairline).
+// There was a third of these, and it is why: it took the centre ALIGNMENT off
+// every readout, since the registry wrote one into each object it created. But a
+// centre the registry wrote and a centre the operator picked in the inspector
+// are the same three characters, so running it every load deleted the operator's
+// choice on every restart — which is every update, and it was reported exactly
+// that way. That one is gone entirely; see readout-types.ts.
+//
+// What is left changes how a card OCCLUDES, which is a property of the widget
+// rather than a preference. TWO of them, in one pass over one file rather than
+// two walks and two writes:
+//
+//  1. the translucent card GROUND. Every preset ground was an rgba at 4-10%,
+//     which does not occlude: a status widget over a transcript let the text
+//     read straight through it, which looks exactly like the widget being drawn
+//     underneath. Paint order was verified correct while that was happening —
+//     the card was on top and 96% see-through. Each is swapped for the exact
+//     blend of itself over the kiosk black, so a card is unchanged on a bare
+//     canvas and now covers what is behind it.
+//
+//  2. the ELEVATED card. Objects created before the surface list was cut down
+//     wear #191919 with a 10% hairline, while everything created since wears
+//     #141414. Both are cards; they are just cards from two different years, and
+//     a layout built across both reads as some widgets having a border and
+//     others not. Reported exactly that way. Folded into the current card —
+//     #141414 and CARD_HAIRLINE, the registry's own — so a row of widgets looks
+//     like a row of widgets.
+//
+// A second pass, with its own once-flag, moves every 8% hairline to
+// CARD_HAIRLINE: the registry and the templates wrote 8% for a while, and so did
+// the first pass above, into every card it folded. See migrateCardHairline.
+//
+// Deliberately narrow, because this edits the operator's layouts: only the exact
+// strings the registry wrote. A background an operator picked themselves is left
+// alone.
 
 import { CARD_HAIRLINE, opaqueGroundFor } from "../types/readout-types.js";
 import type { LayoutObject, View } from "../types/views.js";
@@ -22,11 +52,10 @@ import { mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 const LEGACY_CARD = { background: "#191919", borderColor: "rgba(255,255,255,0.10)" } as const;
 const CURRENT_CARD = { background: "#141414", borderColor: CARD_HAIRLINE } as const;
 
+const norm = (v?: string | null) => (v ?? "").replace(/\s+/g, "").toLowerCase();
+
 function isLegacyCard(style: LayoutObject["style"]): boolean {
-  return (
-    (style?.background ?? "").replace(/\s+/g, "").toLowerCase() === LEGACY_CARD.background &&
-    (style?.borderColor ?? "").replace(/\s+/g, "").toLowerCase() === LEGACY_CARD.borderColor
-  );
+  return norm(style?.background) === LEGACY_CARD.background && norm(style?.borderColor) === LEGACY_CARD.borderColor;
 }
 
 /**
@@ -59,7 +88,12 @@ function cleanObject(o: LayoutObject): LayoutObject {
 
 /**
  * Run an object-level migration over every object of every view, nested ones
- * included. Returns `views` by reference when nothing changed, so a migrated load skips the write.
+ * included.
+ *
+ * Shared by both passes below and by the Run an action Button migration. Returns the views array BY REFERENCE when
+ * nothing changed, so a load that has already been migrated skips the write
+ * entirely — a fresh array every launch is a file rewrite for nothing, and
+ * this runs beside another migration that shares the same file.
  */
 export function migrateViews(
   views: readonly View[],
@@ -99,7 +133,7 @@ export function countNeverChosen(views: readonly View[]): number {
 const FAINT_HAIRLINE = "rgba(255,255,255,0.08)";
 
 function hasFaintHairline(style: LayoutObject["style"]): boolean {
-  return (style?.borderColor ?? "").replace(/\s+/g, "").toLowerCase() === FAINT_HAIRLINE;
+  return norm(style?.borderColor) === FAINT_HAIRLINE;
 }
 
 /**

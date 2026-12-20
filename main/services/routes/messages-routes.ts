@@ -1,29 +1,6 @@
-// messages-routes.ts — stage messages and the messaging config.
-//
-// Every route must finish responding before it returns (see RouteCtx).
-//
-//   GET  /api/messages                   the messages:state snapshot
-//   POST /api/messages                   send: { to, text, alert?, from? }
-//   POST /api/messages/:id/clear-alert   end a running alert early
-//   POST /api/messages/:id/replies       answer: { text, objectId, outputId? }; 201
-//                                        with the reply
-//   GET  /api/messaging                  groups, quick messages, quick replies
-//   PUT  /api/messaging                  replace them; carries the `version` it was
-//                                        built from
-//
-// A reply is answered 403, 404, 409 or 400 by who may answer and what the thread
-// holds: the rules and their statuses are on MessagesService.reply().
-//
-// A rule a body breaks is a 400 that says which (MessageRefused). A PUT built from
-// a config another window has since replaced is a 409 and changes nothing
-// (MessagingConflict). A PUT that saved but could not take a deleted group off the
-// screens is a 500 with code `groups-not-cleared` (GroupsNotCleared): saving again
-// retries it. Anything else that throws is a failed write and is left to the
-// server's own handler, which answers 500: a send that did not save must not read
-// as a refusal. All of that is answerFailure, so each route has one catch.
-//
-// Ids in a path are checked against the shape the server issues them in before
-// anything is looked up, so what reaches the lookup is always sixteen hex digits.
+// MessageRefused is 400, MessagingConflict is 409, and groups-not-cleared is 500.
+// Leave other failures to the dispatcher so a failed send never reads as a refusal.
+// Path ids are shape-checked before lookup.
 
 import { MESSAGE_ID } from "../../types/messages.js";
 import { MessageRefused } from "../message-rules.js";
@@ -33,8 +10,6 @@ import { type RouteCtx, error, json, readBodyOrEmpty, readBodyTolerant } from ".
 import type http from "node:http";
 import { isRecord } from "../../types/is-record.js";
 
-/** A body that must be a JSON object. A JSON array is not one, and readBodyTolerant
- *  hands one through, so it is checked here. */
 function objectBody(body: unknown): Record<string, unknown> | null {
   return isRecord(body) ? body : null;
 }
@@ -65,9 +40,6 @@ export async function messagesRoutes(c: RouteCtx): Promise<void> {
   }
 
   if (method === "POST" && pathname === "/api/messages") {
-    // readBodyTolerant: a body that is not JSON reads as empty and is refused below
-    // with the reason, the way every other route in this app answers one, instead
-    // of reaching the server's handler as a 500.
     const body = objectBody(await readBodyTolerant(req));
     if (!body) {
       error(res, "body must be { to, text, alert?, from? }");

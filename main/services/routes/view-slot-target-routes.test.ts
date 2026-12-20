@@ -11,6 +11,8 @@
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import type { Slot, SlotTargetsDTO } from "../../types/pco.js";
+import type { View } from "../../types/views.js";
 
 tempDataDir("stage-slot-routes-", { home: true });
 

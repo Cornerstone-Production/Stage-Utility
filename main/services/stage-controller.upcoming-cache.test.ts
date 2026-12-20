@@ -12,7 +12,7 @@
 // read is in flight share it rather than each asking Planning Center again.
 
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "node:test";
+import { after, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PcoReadCache } from "./pco-read-cache.js";
 
@@ -23,7 +23,7 @@ const { UPCOMING_CACHE_MS, UPCOMING_PARTIAL_CACHE_MS } = await import("./upcomin
 const { PCO_FAILURE_HOLD_MS: UPCOMING_OUTAGE_CACHE_MS } = await import("./pco-read-cache.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { pcoHttp } = await import("./pco-http.js");
-const { setPcoAccount } = await import("./fixtures/pco-request.js");
+const { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } = await import("./fixtures/pco-request.js");
 
 const ctl = stageController as unknown as {
   listServiceTypes: () => Promise<{ id: string; name: string }[]>;
@@ -43,8 +43,13 @@ let failing = new Set<string>();
 /** Types whose upcoming plans read, and whose recent plans did not. */
 let recentFailing = new Set<string>();
 
+// The controller's own reads are replaced below; anything else that reaches the
+// transport (the background plan re-selection) gets an empty answer, never the network.
+after(() => restorePcoRequest(pcoHttp));
+
 beforeEach(() => {
   setPcoAccount(pcoHttp, "app-upcoming", "secret");
+  stubPcoRequest(pcoHttp, () => jsonApi([]));
   reads = [];
   typeReads = 0;
   typesFail = false;

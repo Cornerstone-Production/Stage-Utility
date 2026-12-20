@@ -14,6 +14,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
+import { observeResize } from "../lib/use-element-size";
 
 /** Halvings of the search range: the answer is within a fraction of a unit. */
 const FIT_STEPS = 12;
@@ -77,8 +78,7 @@ export function useBoxFit<T extends HTMLElement = HTMLElement>(opts: BoxFit<T>) 
     if (!el) return;
     const measure = () => setBox((b) => (b.w === el.clientWidth && b.h === el.clientHeight ? b : { w: el.clientWidth, h: el.clientHeight }));
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
+    const stop = observeResize(el, measure);
     let live = true;
     // `document.fonts` is absent in some embedded browsers; there, nothing to wait for.
     void document.fonts?.ready.then(() => {
@@ -86,7 +86,7 @@ export function useBoxFit<T extends HTMLElement = HTMLElement>(opts: BoxFit<T>) 
     });
     return () => {
       live = false;
-      ro.disconnect();
+      stop();
     };
   }, []);
 

@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Slot } from "../types/pco.js";
 
 tempDataDir("stage-slots-boards-", { home: true });
 

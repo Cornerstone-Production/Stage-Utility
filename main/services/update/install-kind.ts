@@ -45,10 +45,7 @@ export function detectInstallKind(
       : "unknown";
   }
   if (exists(`${appRoot}/.git`)) return "git";
-  // Every formula we publish, not one hardcoded name. This matched only
-  // "/Cellar/stage-utility/", so the moment a beta formula existed every install
-  // from it detected as "unknown" — no strategy, no in-app update. Derived from
-  // FORMULA so adding a third track cannot reintroduce that.
+  // Every published formula, derived from FORMULA.
   if (HOMEBREW_KEGS.some((keg) => appRoot.includes(keg))) return "homebrew";
   if (TARBALL_PREFIXES.some((p) => isUnder(appRoot, p))) return "tarball";
   return "unknown";

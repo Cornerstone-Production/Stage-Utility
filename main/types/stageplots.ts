@@ -308,6 +308,8 @@ export const STAGEPLOT_LIMITS = {
   imageBytes: MAX_IMAGE_BYTES,
   /** The largest PDF upload. */
   pdfBytes: MAX_PDF_BYTES,
+  /** The most pages a PDF upload may name (its page number and its page count). */
+  pdfPages: 10_000,
   venues: 50,
   plotsPerVenue: 20,
   backgrounds: 50,
