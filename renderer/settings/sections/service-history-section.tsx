@@ -1298,11 +1298,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     }
     /**
      * Whether the rows' typed times may be dropped. Each row saves with its own
-     * Save; closing or reopening the form drops what was typed and not saved,
-     * so that asks first.
+     * Save; closing or reopening the form, or leaving the service, drops what
+     * was typed and not saved, so that asks first. A row whose Save is out is
+     * not unsaved.
      */
     async function mayDropRows(): Promise<boolean> {
-      const unsaved = det.items.filter(itemTimesDirty).length;
+      const unsaved = det.items.filter((it) => itemTimesDirty(it) && !rowWrites.has(rowKey(it))).length;
       if (!editingTimes || unsaved === 0) return true;
       return confirm({
         title: "Discard unsaved item times?",
@@ -1638,7 +1639,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           readOnly={readOnly}
           meta={metaLine}
           sections={sections}
-          onBack={() => setSelectedKey(null)}
+          onBack={() => void mayDropRows().then((drop) => drop && setSelectedKey(null))}
           onEditTimes={() => void startEditTimes()}
           onCopyReport={copyServiceReport}
           onMerge={mergeCandidates.length > 0 ? () => void toggleMerge() : undefined}

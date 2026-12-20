@@ -532,4 +532,28 @@ describe("History: an edit belongs to the service it was opened for", () => {
     assert.equal(title(view.container), "Second Service", "the first service's reply was drawn on the second's page");
     assert.ok(!text(view.container).includes("First Service sermon"), "the first service's rundown is on the second's page");
   });
+
+  test("leaving the service for the list asks before it drops a row's unsaved times", async () => {
+    const server: Server = { sent: [] };
+    const view = await mount(server);
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+    await settle();
+    const started = 'input[aria-label="Started — First Service sermon"]';
+    fireEvent.change(view.container.querySelector<HTMLInputElement>(started)!, { target: { value: "09:20:00" } });
+    await settle();
+
+    await back(view);
+    const dialog = document.querySelector('[role="alertdialog"]');
+    assert.ok(dialog, "leaving the service dropped the typed row times without asking");
+    fireEvent.click(await buttonLater(dialog, "Cancel", "the confirm offers no way back"));
+    await settle();
+    assert.equal(title(view.container), "First Service", "keeping the typing left the service anyway");
+    assert.equal(view.container.querySelector<HTMLInputElement>(started)?.value, "09:20:00", "the typed time was lost anyway");
+
+    await back(view);
+    fireEvent.click(await buttonLater(document.querySelector('[role="alertdialog"]')!, "Discard", "no Discard"));
+    await settle();
+    await eventually(() => assert.ok(!view.container.querySelector('[data-testid="history-service-header"]'), "Discard did not leave the service"));
+  });
 });

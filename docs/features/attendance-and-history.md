@@ -813,8 +813,9 @@ still being shuffled in Planning Center — is corrected to what it actually ran
 and the row's Actual, its delta, and the header's Actual and Avg overrun figures
 all follow. A corrected row is marked **edited**, with the recorded times in its
 tooltip and a **Reset** beside it that puts them back. Each item saves with
-its own **Save**; the form's Save, Cancel, Merge or a second Edit times with an
-item's times typed but not saved asks before dropping them.
+its own **Save**; the form's Save, Cancel, Merge, a second Edit times or
+**All services** with an item's times typed but not saved asks before dropping
+them.
 
 The correction is an overlay, not a rewrite. The recorded stamps stay exactly as
 the recorder wrote them, so Reset always has something to restore. Neighbouring
