@@ -196,6 +196,11 @@ let holdVersion = false;
 let heldVersion: http.ServerResponse[] = [];
 /** Delay on `/v1/playlist/<uuid>`, so a case can hold a real request in flight. */
 let playlistDelayMs = 0;
+/** Hold every `/v1/playlist/<uuid>` answer until releasePlaylist(), so a case
+ *  decides exactly when the read lands rather than racing a delay. */
+let holdPlaylist = false;
+/** The playlist answers currently parked. */
+let heldPlaylist: (() => void)[] = [];
 /** When each `/v1/playlist/<uuid>` read reached the stub — the back-off's own
  *  deadlines, measured rather than written by the test. */
 let playlistReadAt: number[] = [];
@@ -208,6 +213,13 @@ function releaseVersion(): void {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ host_description: "ProPresenter 21.3", api_version: "v1" }));
   }
+}
+
+/** Answer every parked playlist read. */
+function releasePlaylist(): void {
+  const parked = heldPlaylist;
+  heldPlaylist = [];
+  for (const answer of parked) answer();
 }
 
 /** Push a chunk to every held stream. */
@@ -304,7 +316,8 @@ before(async () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify(PLAYLIST_ITEMS));
       };
-      if (playlistDelayMs) setTimeout(answer, playlistDelayMs);
+      if (holdPlaylist) heldPlaylist.push(answer);
+      else if (playlistDelayMs) setTimeout(answer, playlistDelayMs);
       else answer();
       return;
     }
@@ -403,6 +416,7 @@ interface Reachable {
   scheduleIn(ms: number): void;
   connect(): Promise<void>;
   running: boolean;
+  publishAgain: boolean;
 }
 /** The private fields a case needs to reach. Reaching in beats exporting a
  *  test-only setter: every one of these is an implementation detail. */
@@ -462,6 +476,8 @@ afterEach(() => {
   subscribeStatus = 200;
   playlistStatus = 200;
   playlistDelayMs = 0;
+  holdPlaylist = false;
+  releasePlaylist();
   heartbeatOn = true;
   burstOn = true;
   stallSubscribe = false;
@@ -1259,6 +1275,38 @@ describe("one run, one publish at a time", () => {
       status().currentSlideText,
       "line 4",
       "the frames that arrived during the fetch were dropped rather than re-queued",
+    );
+  });
+
+  it("publishes the NEW run's frame when a restart lands inside the playlist read", async () => {
+    // GUARD. The old run is parked in publish(), on the playlist read. A restart
+    // (stop then start, as the manager does on a repoint) dials again, and the
+    // new stream's frames arrive while that read is still out: the publisher is
+    // busy, so they queue a re-run. When the old read lands, its publish is
+    // stale and returns without emitting. Ending the loop there because the run
+    // it STARTED for is gone drops the re-run with it, and the new machine's
+    // displays stay on OFFLINE until the next slide or timer frame.
+    holdPlaylist = true;
+    burstOn = false;
+    heartbeatOn = false;
+    await streaming();
+    push(frame(WIRE.playlist, PLAYLIST_FRAME)); // the change -> one playlist read, parked
+    await until(() => heldPlaylist.length === 1, "the playlist read to park on the stub");
+
+    propresenterService.stop();
+    propresenterService.start();
+    await until(() => subscribes().length === 2 && streams.length === 1, "the new run's stream");
+    push(frame(WIRE.slide, { current: { text: "new machine", notes: "" }, next: null }));
+    await until(() => inner(propresenterService).publishAgain, "the new frame to queue behind the busy publisher");
+
+    releasePlaylist(); // the old run's read lands, stale
+    await sleep(PUBLISH_SETTLE_MS * 3);
+
+    assert.equal(
+      status().currentSlideText,
+      "new machine",
+      "the new run's frame was queued behind the old run's playlist read and then " +
+        "dropped with it: the displays stay blank until the next slide",
     );
   });
 

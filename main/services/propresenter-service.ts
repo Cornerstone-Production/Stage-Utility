@@ -467,6 +467,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   /** Hang up on the held stream and disarm everything it armed. */
   private closeStream(): void {
     this.publishTimer = cleared(this.publishTimer);
+    this.publishAgain = false;
     this.clearIdleWatchdog();
     this.clearSustainTimer();
     this.unreadable.clear();
@@ -872,24 +873,26 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
    * Re-queued rather than dropped: the frame that lost the race is the newest
    * one, and dropping it leaves the display a slide behind until something else
    * changes.
+   *
+   * The loop runs while a re-run is queued, whatever run it started for. A
+   * restart (stop then start, inside one tick) while the playlist read is out
+   * leaves the new stream's frames queued here; the stale publish returns
+   * without emitting, and the re-run is the one that publishes them. publish()
+   * re-reads the run and `running` itself, and closeStream() clears the queue,
+   * so a re-run queued by the stream being left never publishes the new one's
+   * still-empty frames.
    */
   private async publishSerially(): Promise<void> {
     if (this.publishing) {
       this.publishAgain = true;
       return;
     }
-    // The run, not `running` — the one await continuation in this file that
-    // read the flag instead, against a class doc (see the base's `runId`) saying every one
-    // re-checks the counter. configure() is stop-then-start inside a tick, so
-    // `running` is back to true by the time this resumes and the loop runs
-    // another publish for a run that has already been superseded.
-    const run = this.run;
     this.publishing = true;
     try {
       do {
         this.publishAgain = false;
         await this.publish();
-      } while (this.publishAgain && this.current(run));
+      } while (this.publishAgain);
     } finally {
       this.publishing = false;
     }
