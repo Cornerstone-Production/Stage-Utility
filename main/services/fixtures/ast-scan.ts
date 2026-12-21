@@ -40,3 +40,22 @@ export function scanSource(
   visit(source);
   return out;
 }
+
+/** The string literal at argument `index` of every call to a function or method
+ *  named `callee` in `file` (`broadcast("x")` and `hub.broadcast("x")` alike, and
+ *  `"x" satisfies T`). A call whose argument there is not a literal is skipped; a
+ *  comment or a string naming the call is not a call. */
+export function literalArgs(file: string, callee: string, index: number, text?: string): string[] {
+  const out: string[] = [];
+  scanSource(file, (n) => {
+    if (!ts.isCallExpression(n)) return false;
+    const e = n.expression;
+    const name = ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : null;
+    let arg = n.arguments[index];
+    // `"x" satisfies typeof CHANNEL` and `("x")` are the literal still.
+    while (arg && (ts.isSatisfiesExpression(arg) || ts.isAsExpression(arg) || ts.isParenthesizedExpression(arg))) arg = arg.expression;
+    if (name === callee && arg && ts.isStringLiteralLike(arg)) out.push(arg.text);
+    return false;
+  }, text);
+  return out;
+}

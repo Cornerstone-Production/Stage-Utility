@@ -1,24 +1,20 @@
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
-import * as path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
+import { literalArgs } from "../../main/services/fixtures/ast-scan.js";
 import { HYDRATED_CHANNELS } from "./api.js";
 
 // The server pushes a snapshot of these channels the moment a stream connects.
 // A client that subscribes later missed it, so api.ts caches the last payload and
 // replays it — which only works if the two lists agree. Rather than trusting that
 // by hand, read the server and compare.
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 function serverHydratedChannels(): string[] {
-  const src = readFileSync(path.join(ROOT, "main/services/event-stream.ts"), "utf8");
-  // Whitespace-tolerant. The tight version could not see a call the formatter
-  // had wrapped across lines, and a hydrate the scan cannot see is the WORSE
-  // direction: the "everything hydrated is replayed" check below then passes for
-  // that channel by never considering it.
-  return [...src.matchAll(/sseWrite\(\s*res\s*,\s*"([^"]+)"/g)].map((m) => m[1]);
+  // Parsed, not grepped: a comment or a string naming `sseWrite(res, "x"` is not a
+  // hydrate, and a call the formatter wrapped across lines still is one. A hydrate
+  // the scan cannot see is the WORSE direction: the "everything hydrated is
+  // replayed" check below then passes for that channel by never considering it.
+  return literalArgs("main/services/event-stream.ts", "sseWrite", 1);
 }
 
 test("the scan finds exactly the channels the client expects to be hydrated", () => {

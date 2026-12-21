@@ -7,10 +7,11 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import * as path from "node:path";
 
 import { AUTOMATION_CONDITIONS } from "./automation-conditions.js";
+import { literalArgs, REPO } from "./fixtures/ast-scan.js";
 import { AUTOMATION_TRIGGERS, CALL_CHANNEL, INTEGRATIONS } from "./automation-triggers.js";
 import { INTEGRATION_IDS } from "./integration-ids.js";
 
@@ -24,11 +25,9 @@ import { INTEGRATION_IDS } from "./integration-ids.js";
  * `sseWrite(res, "<channel>"` under main/services, walked recursively, tests
  * excluded.
  *
- * A source scan is the weaker kind of guard (a comment can satisfy one), so two
- * things keep this one honest: the pattern matches a CALL with its opening paren
- * and a string literal, which prose does not contain, and SCAN_SANITY below
- * fails if the walk or the pattern ever stops finding the channels we know are
- * there.
+ * Parsed, not grepped (ast-scan.ts), so a comment or a string naming a call
+ * cannot satisfy it, and SCAN_SANITY below fails if the walk or the parse ever
+ * stops finding the channels we know are there.
  *
  * The integration channels (`obs:status`, `reaper:status`, `resi:status`,
  * `youtube:status`, `spl:metrics`, `people:count`) are passed to the
@@ -61,15 +60,9 @@ function sourceFiles(dir: string): string[] {
 
 function scanBroadcastChannels(): Set<string> {
   const found = new Set<string>(INTEGRATION_BASE_CHANNELS);
-  const patterns = [
-    /\bbroadcast\(\s*"([^"]+)"/g,
-    /\bsseWrite\(\s*res\s*,\s*"([^"]+)"/g,
-  ];
   for (const file of sourceFiles(path.join(import.meta.dirname, "..", "services"))) {
-    const text = readFileSync(file, "utf8");
-    for (const pattern of patterns) {
-      for (const m of text.matchAll(pattern)) found.add(m[1]!);
-    }
+    const rel = path.relative(REPO, file);
+    for (const channel of [...literalArgs(rel, "broadcast", 0), ...literalArgs(rel, "sseWrite", 1)]) found.add(channel);
   }
   return found;
 }
