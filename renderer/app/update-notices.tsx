@@ -1,8 +1,11 @@
-// Telling the operator about updates, wherever they happen to be.
+// Telling the operator about updates, wherever in the app they happen to be.
 //
-// Mounted once in the shell rather than on the Advanced page, because both of
-// these are things you should hear about while doing something else. Advanced is
-// where you go to ACT on an update; it is not where you find out there is one.
+// Mounted once in the operator's shell rather than on the Advanced page, because
+// both of these are things you should hear about while doing something else.
+// Advanced is where you go to ACT on an update; it is not where you find out
+// there is one. Not mounted on the shared read-only pages (shell.tsx): delivery
+// spends the announcement and Dismiss clears the dialog for everyone, neither of
+// which a volunteer's browser may do.
 
 import { useEffect, useState } from "react";
 
