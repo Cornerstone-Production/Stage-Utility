@@ -217,9 +217,13 @@ function Invoke-AclCommand([string[]]$Arguments) {
 }
 
 # The real installer, in its own process so its exit code is what a person sees.
+# Its stderr lines arrive as error records; each is kept as its own text, since
+# Out-String on a record puts "At ...", "CategoryInfo" and the like inside a
+# message the child already wrapped, between any two of its words.
 function Invoke-Installer {
   $ErrorActionPreference = 'Continue'
-  $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $InstallerPath 2>&1 | Out-String
+  $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $InstallerPath 2>&1 |
+    ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { $_ } } | Out-String
   return [pscustomobject]@{ Exit = $LASTEXITCODE; Output = $out }
 }
 
