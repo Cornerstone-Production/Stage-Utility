@@ -321,7 +321,7 @@ class AutomationEngine {
       // a label.
       //
       // The write path cannot produce one — addRule assigns a fresh uuid and
-      // updateRule's patch type excludes the id — so this is the only way in,
+      // updateRule keeps the rule's own id whatever the patch says — so this is the only way in,
       // and a restore writes the rules file raw with no other validation point.
       if (rule.id?.startsWith(BUILTIN_ID_PREFIX)) {
         out.push({
@@ -591,7 +591,9 @@ class AutomationEngine {
     // is merged once, by withOwner, for the check and for the write alike.
     const merge = (list: readonly Rule[], r: Rule, built: RulePatch): Rule => {
       const { ownedBy, ...rest } = built;
-      const merged = withOwner({ ...r, ...rest }, ownedBy);
+      // The id is pinned: RulePatch excludes it, but a request body is cast to one, and a
+      // patch carrying another rule's id moved this rule onto it, two rules sharing one.
+      const merged = withOwner({ ...r, ...rest, id: r.id }, ownedBy);
       this.assertCueValid(merged, id, list);
       return merged;
     };
