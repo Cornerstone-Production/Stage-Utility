@@ -197,6 +197,14 @@ describe("settings.json restore check", () => {
     assert.equal(warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("publicUrl")).length, 2, warnings.join("\n"));
   });
 
+  test("a relative backup destination is restored as none, as a save refuses it, and logged", async (t) => {
+    const warnings = captureConsole(t as TestContext, "warn");
+    const result = await settingsRestoreCheck({ backupSchedule: { enabled: true, destination: "backups" } });
+    assert.ok(result.ok, !result.ok ? result.reason : "");
+    assert.equal((result.value as { backupSchedule: { destination: string } }).backupSchedule.destination, "");
+    assert.equal(warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("backupSchedule.destination")).length, 1, warnings.join("\n"));
+  });
+
   test("a public URL carrying a user name or password is restored as none, and the log never repeats them", async (t) => {
     const warnings = captureConsole(t as TestContext, "warn");
     // Only the first parses. A space in the host, or a `/`, `?` or `#` inside
