@@ -21,6 +21,10 @@ import { describe, it } from "node:test";
 import { Updater } from "./updater.js";
 import { APP_ROOT } from "./app-root.js";
 import { parseReleases, type ReleaseInfo } from "./update/release-check.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// A real data directory is never resolved by a test: see app-paths.ts.
+tempDataDir("updater-checkout-notes-");
 
 /** A release whose body is shaped the way this repo's actually are. */
 const BODY = [

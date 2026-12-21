@@ -24,6 +24,22 @@ export const STALL_TIMEOUT_MS = 10 * 60 * 1000;
  *  past any quiet-but-healthy step (npm ci prints nothing until it is done). */
 export const HARD_STALL_MS = 60 * 60 * 1000;
 
+/**
+ * Is a result stamped `finishedAt` this run's, for a run started at `startedAt`?
+ *
+ * The shell writers stamp whole seconds (`date -u +%Y-%m-%dT%H:%M:%SZ`), so a
+ * script that fails inside the second it was spawned in (a download refused at
+ * once) stamps a time before `startedAt` to the millisecond, and its verdict was
+ * thrown away for the ten-minute stall. Compared to the second, it counts. For a
+ * spawned run, a result from an earlier one cannot land in that second: prepare()
+ * deletes the file first. For a script adopted at boot (watchAdopted), nothing is
+ * deleted, so a verdict it wrote in the second of adoption counts; it is that
+ * live script's own verdict, so acting on it is right.
+ */
+export function isThisRunsResult(finishedAt: string, startedAt: number): boolean {
+  return Date.parse(finishedAt || "") >= Math.floor(startedAt / 1000) * 1000;
+}
+
 export class ApplyWatchdog {
   private lastActivityAt = 0;
 
@@ -252,7 +268,7 @@ export class RunMonitor {
         return;
       }
       const result = this.readResult();
-      if (result && Date.parse(result.finishedAt || "") >= this.applyStartedAt && result.finishedAt !== this.stallMark) {
+      if (result && isThisRunsResult(result.finishedAt, this.applyStartedAt) && result.finishedAt !== this.stallMark) {
         this.drainLiveLog();
         if (markedStalled) logUpdateEvent(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
         if (result.ok) {

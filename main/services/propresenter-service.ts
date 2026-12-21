@@ -13,6 +13,7 @@ import { armTimeout, backoffMs, cleared } from "./timers.js";
 import { scrubCause } from "./scrub.js";
 import { RepeatLog } from "./repeat-log.js";
 import { parseJson } from "./parse-json.js";
+import { httpGetText } from "./capped-download.js";
 import { num as asNumber } from "../types/json-read.js";
 
 const ERROR_BASE_MS = 5000;
@@ -84,29 +85,9 @@ const OFFLINE: ProPresenterStatusDTO = {
 // Reported to the IntegrationManager so the Integrations card badge reflects
 // reachability (separate from the "propresenter:status" data channel).
 
-function getJson(host: string, port: number, path: string): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const req = http.get({ host, port, path, timeout: REQUEST_TIMEOUT_MS }, (res) => {
-      const status = res.statusCode ?? 0;
-      if (status >= 400) {
-        res.resume();
-        reject(new Error(`HTTP ${status}`));
-        return;
-      }
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", (c) => (body += c));
-      res.on("end", () => {
-        try {
-          resolve(body ? parseJson(body, "ProPresenter's answer") : null);
-        } catch (err) {
-          reject(err);
-        }
-      });
-    });
-    req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", reject);
-  });
+async function getJson(host: string, port: number, path: string): Promise<unknown> {
+  const body = await httpGetText({ host, port, path, timeoutMs: REQUEST_TIMEOUT_MS });
+  return body ? parseJson(body, "ProPresenter's answer") : null;
 }
 
 /**
