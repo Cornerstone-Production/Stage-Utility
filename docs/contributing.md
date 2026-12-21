@@ -407,7 +407,7 @@ lists. A PR that touches only documentation (Markdown, anywhere; an image or any
 file under `docs/` is not) runs none of them, and `build` passes. Documentation the test suite reads is
 not documentation for this: the release notes and their overrides, the integration
 pages, `docs/contributing.md` and `docs/reference/widgets.md` (`TEST_INPUTS` in the
-script). A PR that touches only test files (`*.test.ts`, `.tsx`, `.mjs`) and
+script). A PR that touches only test files (`*.test.ts`, `.tsx`) and
 documentation skips the app build, and runs lint, type-check, the audit, every test
 shard and the Worker's job. A PR that touches only `publish/servicecue/` and
 documentation runs the Worker's job alone, which then also lints the package, runs the
