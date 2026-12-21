@@ -727,7 +727,9 @@ landed.
   1,000,000,000 is dropped and logged, and the floor is worked out from the ids in
   the backup. A view numbered past that is left out and logged, and does not count
   toward the floor; a screen, or a legacy display, numbered past it refuses the
-  restore. No install the app has made comes near it.
+  restore. No install the app has made comes near it. A floor already in
+  `settings.json` that is not one (a hand edit, or a restore on an older build) is
+  ignored and logged, and replaced by the next floor written.
 
 Four things a save checks are not checked on a restore, because the snapshot
 cannot answer them: whether a service type or plan still exists in Planning

@@ -13,6 +13,7 @@ tempDataDir("stage-signal-action-", { home: true });
 const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
 const { signalStore } = await import("./signal-store.js");
 const { stageController } = await import("./stage-controller.js");
+const { automationEngine } = await import("./automation-engine.js");
 
 const action = () => AUTOMATION_ACTIONS["companion.signal-from-roster"];
 
@@ -105,5 +106,57 @@ describe("companion.signal-from-roster", () => {
     setRoster(undefined as never);
     const r = await action().run(params(), { simulate: false });
     assert.equal(r.ok, false);
+  });
+});
+
+// A signal is Companion's to act on: one left behind by a rule that is gone, or
+// that now sets another, is a route Companion keeps taking. Through the real engine.
+describe("a signal no rule sets any more", () => {
+  const ruleSetting = (signal: string, name = `sets ${signal}`) => ({
+    name,
+    enabled: false,
+    trigger: { id: "pco.service-started", params: {} },
+    conditions: [],
+    action: { id: "companion.signal-from-roster", params: params({ signal }) },
+    cooldownSec: 0,
+    oncePerService: false,
+  });
+
+  before(async () => {
+    await automationEngine.init();
+  });
+  beforeEach(async () => {
+    for (const r of automationEngine.listRules()) await automationEngine.removeRule(r.id);
+  });
+
+  it("is removed with the rule that set it", async () => {
+    const rule = await automationEngine.addRule(ruleSetting("gone-tb") as never);
+    await signalStore.set("gone-tb", "Vox 1");
+    await automationEngine.removeRule(rule.id);
+    assert.ok(!("gone-tb" in signalStore.all()));
+  });
+
+  it("is kept while another rule still sets it", async () => {
+    const one = await automationEngine.addRule(ruleSetting("shared-tb", "one") as never);
+    await automationEngine.addRule(ruleSetting("shared-tb", "two") as never);
+    await signalStore.set("shared-tb", "Vox 2");
+    await automationEngine.removeRule(one.id);
+    assert.equal(signalStore.all()["shared-tb"]?.value, "Vox 2");
+  });
+
+  it("is removed when its rule is saved setting another signal, and kept on any other edit", async () => {
+    const rule = await automationEngine.addRule(ruleSetting("old-tb") as never);
+    await signalStore.set("old-tb", "Vox 4");
+    await automationEngine.updateRule(rule.id, { name: "renamed" });
+    assert.equal(signalStore.all()["old-tb"]?.value, "Vox 4");
+    await automationEngine.updateRule(rule.id, { action: { id: "companion.signal-from-roster", params: params({ signal: "new-tb" }) } as never });
+    assert.ok(!("old-tb" in signalStore.all()));
+  });
+
+  it("is untouched by a rule that sets none", async () => {
+    await signalStore.set("other-tb", "Vox 1");
+    const rule = await automationEngine.addRule({ ...ruleSetting("x"), action: { id: "log.message", params: { message: "hi" } } } as never);
+    await automationEngine.removeRule(rule.id);
+    assert.equal(signalStore.all()["other-tb"]?.value, "Vox 1");
   });
 });
