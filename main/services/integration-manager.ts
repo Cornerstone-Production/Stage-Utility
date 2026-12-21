@@ -1567,11 +1567,12 @@ class IntegrationManager {
    * through `setConfig`'s ordinary secret path — it is in SECRET_KEYS for
    * "youtube" — so it lands in secrets.bin exactly like a pasted one; the
    * channel title is plain config beside it. `test()` then runs so the card
-   * turns green without waiting for the next poll.
+   * shows the answer without waiting for the next poll, and its result is
+   * returned: a token Google issued can still fail the first check.
    */
-  async saveYouTubeConnection(refreshToken: string, channelTitle: string): Promise<void> {
+  async saveYouTubeConnection(refreshToken: string, channelTitle: string): Promise<{ ok: boolean; message?: string }> {
     await this.setConfig("youtube", { refreshToken, channelTitle });
-    await this.test("youtube");
+    return await this.test("youtube");
   }
 
   /** Resolve the SenSource config from non-secret state + the secrets store. */

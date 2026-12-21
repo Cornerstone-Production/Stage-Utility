@@ -61,7 +61,6 @@ type Poller = {
   start: () => void;
   emit: (dto: PeopleCountDTO) => void;
   last: PeopleCountDTO;
-  tokenGen: number;
   safeSpaceAt: { occupancy: number; at: number } | null;
   veaOccupancy: number | null;
   safeSpacePolledIdle: boolean;
@@ -615,7 +614,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     );
   });
 
-  it("defers a reading that lands inside Test connection, rather than killing it", async () => {
+  it("keeps re-arming a reading that lands while Test connection is out", async () => {
     // GUARD, and the production failure the Ticker was built for.
     //
     // readSafeSpace's guard clauses used to sit ABOVE the try whose `finally`
@@ -626,16 +625,15 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // with nothing on screen or in the log saying why, and the only cures were
     // re-saving the card or restarting the box.
     //
-    // The window is not narrow: test() holds `testing` across TWO sequential
-    // round-trips while the reading ticks every 10s, and an operator debugging a
-    // space id presses Test repeatedly.
+    // Test now reads through its own session and never defers the reading, so
+    // this pins the re-arm for any tick that lands while a Test is out.
     stubFetch({ safeSpace: () => "417" });
     await poll(); // a connected snapshot, so a republish has something to republish
     const armed: number[] = [];
     svc.safeSpaceTicker.arm = (ms: number) => armed.push(ms);
 
-    // Driven through the REAL test(), which sets `testing` synchronously and
-    // then holds it across its awaits — exactly the production interleaving.
+    // Driven through the REAL test(), out across its awaits — exactly the
+    // production interleaving.
     const testing = sensourceService.test({ ...CFG });
     await svc.safeSpaceTicker.run();
     assert.deepEqual(
@@ -654,14 +652,12 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     assert.equal(published().total.occupancySource, "safespace");
   });
 
-  it("survives a Test pressed with the space-ID field BLANKED", async () => {
+  it("keeps the reading armed through a Test whose config has no space ID", async () => {
     // GUARD, and the second door into the same failure. The reading's "is
-    // SafeSpace even on" gate reads `this.cfg`, and test() swaps that for the
-    // operator's UNSAVED form values across two round-trips — so a Test pressed
-    // with the field cleared answered "switched off" for a poller whose saved
-    // config has an id, and the re-arm was refused. Same dead reading as the
-    // guard clause that lived above the try, reached through the gate instead of
-    // through the body.
+    // SafeSpace even on" gate reads `this.cfg`; when test() swapped that for the
+    // config under test, a Test with no space id answered "switched off" for a
+    // poller whose saved config has one, and the re-arm was refused. Test no
+    // longer touches `this.cfg`; this holds it to that.
     stubFetch({ safeSpace: () => "417" });
     await poll();
     // The REAL arm, because the gate under test lives inside it — a spy would
@@ -684,39 +680,6 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     assert.equal(svc.safeSpaceTicker.armed, true, "the deferred reading did not resume");
     assert.equal(published().total.occupancy, 417);
     svc.safeSpaceTicker.cancel(); // no real 10s timer survives the case
-  });
-
-  it("defers the VEA POLL that lands inside Test connection too", async () => {
-    // GUARD. The other half of the same window, and the one the two readings
-    // beside it were already guarded against: test() swaps `this.cfg` for the
-    // operator's UNSAVED form values and holds it across two round-trips, so a
-    // poll firing in there authenticates with unsaved credentials, publishes
-    // counts for a location scope nobody saved, and carries that scope's day
-    // aggregates for the next ten minutes.
-    //
-    // The poll could not have this guard before the ticker: with the re-arm in
-    // its own `finally`, "not this tick" was spelled either as a bare return
-    // (which left the poll unarmed for good) or as a failure (which stepped the
-    // exponential back-off while Vea was answering perfectly).
-    stubFetch({ safeSpace: () => "417" });
-    const armed: number[] = [];
-    svc.pollTicker.arm = (ms: number) => armed.push(ms);
-
-    const testing = sensourceService.test({ ...CFG, locationId: "a-location-nobody-saved" });
-    await svc.pollTicker.run();
-
-    assert.equal(
-      emitted.length,
-      0,
-      "a poll inside Test connection published counts for a scope nobody saved",
-    );
-    assert.deepEqual(reports, [], "a poll inside Test connection reported on the unsaved config");
-    assert.deepEqual(
-      armed,
-      [15_000],
-      "a deferred poll re-armed at something other than the configured cadence — a deferral is not a failure",
-    );
-    await testing;
   });
 
   it("pre-empts an IDLE SafeSpace wait, and only an idle one", async () => {
