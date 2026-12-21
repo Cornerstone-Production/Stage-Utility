@@ -4,7 +4,8 @@
 // are lives here, once, so the two scripts cannot disagree and a test can run the real rule.
 //
 // Usage:  git diff --name-only <old> <new> | node scripts/build-inputs.ts
-// Output: true | false      (an unreadable list reports true: do the work)
+// Output: true | false      (an unreadable or empty list reports true: do the work. A caller whose
+//                            `git diff` failed passes nothing, and a real update never changes no file)
 
 import { isMain } from "./is-main.ts";
 
@@ -38,12 +39,17 @@ export function needsBuild(paths: string[]): boolean {
   return paths.some((p) => !NOT_BUILD_INPUTS.includes(p) && BUILD_INPUT_PREFIXES.some((prefix) => p.startsWith(prefix)));
 }
 
+/** The command's answer: an empty list is a failed `git diff`, not a diff of nothing, so it rebuilds. */
+export function listNeedsBuild(paths: string[]): boolean {
+  return paths.length === 0 || needsBuild(paths);
+}
+
 if (isMain(import.meta.url, process.argv[1])) {
   let text = "";
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (c) => (text += c));
   process.stdin.on("end", () => {
-    process.stdout.write(String(needsBuild(text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))));
+    process.stdout.write(String(listNeedsBuild(text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))));
   });
   process.stdin.on("error", () => process.stdout.write("true"));
 }
