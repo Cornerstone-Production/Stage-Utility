@@ -787,6 +787,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
 | `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
 | `renderer/lib/zoned-time-input.ts` | A time typed into a field, in the app zone | `toZonedTimeInput`, `fromZonedTimeInput` |
+| `renderer/main/use-record-live.ts` | Is this History record the one a recorder is writing now? (an open record is not, on its own) | `useRecordLive`, `isRecordLive` |
 | `renderer/test-dom.ts` | A renderer test waiting for React | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper |
 
 ## Live data and storage
