@@ -44,7 +44,7 @@ export function PublicShell() {
   const fullBleed = layout !== undefined;
 
   return (
-    <div className="h-[100dvh] overflow-hidden bg-bg">
+    <div className="su-h-viewport overflow-hidden bg-bg">
       <div className="flex flex-col h-full min-w-0">
         {/* A row of its own above the page, so that when it is there it pushes the page
             down and covers none of it. See stale-notice.tsx. */}

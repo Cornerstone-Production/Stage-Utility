@@ -34,6 +34,10 @@ import { hasSecretValue, isTypedSecret } from "./mask.js";
 import { wirelessStore } from "./wireless-store.js";
 import { isRecord } from "../types/is-record.js";
 
+/** How long Test waits for an answer: past a Shure connect's own 10 s timeout,
+ *  under the browser's 15 s request timeout. */
+const TEST_TIMEOUT_MS = 12_000;
+
 /**
  * Each connection's credential slot as `list` has it, and an empty one, which
  * clears the slot, for each connection in `dropped` that `list` no longer has.
@@ -334,11 +338,14 @@ class WirelessManager {
       };
     }
 
-    // Real driver — report current connection state.
-    return {
-      ok: true,
-      message: `Provider available (state: ${conn.connection ?? "unknown"})`,
+    // Asked of the running driver: a second session could be refused by the
+    // device, or disturb the one already open.
+    const outcome = (await deviceManager.check(conn.id, TEST_TIMEOUT_MS)) ?? {
+      ok: false,
+      message: conn.enabled ? (conn.message ?? "Not connected") : "The connection is off · turn it on to test it",
     };
+    if (!outcome.ok) console.warn(`[wireless] test of ${scrub(conn.name)} failed: ${scrub(outcome.message)}`);
+    return outcome;
   }
 
   /**

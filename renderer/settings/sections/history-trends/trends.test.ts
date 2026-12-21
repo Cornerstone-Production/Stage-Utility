@@ -647,6 +647,39 @@ describe("the range control governs the comparison", () => {
   }
 });
 
+describe("the range edge on a multi-service Sunday", () => {
+  // The edge was a point in time, and on a Sunday of three services it falls between
+  // them. The chart tested each recording against it and drew the services after it
+  // as a one-service partial node; the tile tested a day by its first service and
+  // dropped the whole day. The edge is a day now, so a day is in or out whole.
+  test("an edge between a day's services does not make a partial node the chart draws and the tile drops", () => {
+    // Ten Sundays of a 9, an 11 and a 1. The newest finished recording is the tenth
+    // Sunday's 1 o'clock; eight weeks before it is the SECOND Sunday's 1 o'clock,
+    // after that day's first two services.
+    const recs = sundays("weekend", 10, [100, 100, 100]);
+    const drawn = withinRange(recs, 8);
+    const perDay = new Map<string, number>();
+    for (const r of drawn) perDay.set(r.serviceDate, (perDay.get(r.serviceDate) ?? 0) + 1);
+    assert.deepEqual([...new Set(perDay.values())], [3], `a day was drawn partly: ${JSON.stringify([...perDay])}`);
+    assert.equal(perDay.size, 9, "the edge day is drawn whole, with the eight after it");
+
+    const [tile] = typeTrends(recs, { weeks: 8 });
+    const compared = drawn.filter((r) => r.serviceDate !== tile.latestDate).length;
+    assert.equal(tile.priorServiceCount, compared, "the tile compares a different number of services than the chart draws");
+    assert.equal(tile.priorServiceCount, 24);
+  });
+
+  test("a Sunday between services compares against the same whole days, the edge day among them", () => {
+    // The latest Sunday has two of its three finished and nothing on air. The newest
+    // finished recording is its 11 o'clock, so the old edge fell on the edge day's 11
+    // o'clock, after its 9, and the tile lost that whole day (21 services, not 24).
+    const recs = sundays("weekend", 10, [100, 100, 100], { done: 2 });
+    const [tile] = typeTrends(recs, { weeks: 8, clock: sundayClock(10, 3, 2) });
+    assert.equal(tile.serviceCount, 2);
+    assert.equal(tile.priorServiceCount, 24, "three services for each of the eight prior days in range");
+  });
+});
+
 describe("what day it is", () => {
   // THE FAILURE THIS REPO HAS ACTUALLY BEEN BITTEN BY. Most Linux images and
   // every container run UTC, so on a UTC host the calendar date rolls at 19:00
