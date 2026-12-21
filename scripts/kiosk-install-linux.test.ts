@@ -343,7 +343,6 @@ function install(
     'case $1 in -u) echo "$line" | cut -d: -f2 ;; -g) echo "$line" | cut -d: -f3 ;; esac',
   ].join("\n"));
   shim("getent", `awk -F: -v u="$2" '$2 == u { print $1 ":x:" $2 ":" $3 }' "${passwd}"`);
-  const state = root + "/var/lib/stage-utility-display";
   shim("chown", `echo "$*" >> "${root}/chown.log"`);
   shim("chmod", [
     `case $2 in */token) ls -ln "$2" | cut -c1-10 >> "${root}/chmod.log" ;; esac`,
