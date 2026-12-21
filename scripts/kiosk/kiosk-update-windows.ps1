@@ -3,8 +3,14 @@
 # install-windows.ps1 puts this in %ProgramFiles%\StageUtility\kiosk-update.ps1 and
 # registers it as the scheduled task StageUtilityKioskUpdate, which runs it as
 # SYSTEM every five minutes. It lives in Program Files, which only an
-# administrator can write to, because it runs as SYSTEM; the state folder in
-# ProgramData lets any user create files.
+# administrator can write to, because it runs as SYSTEM.
+#
+# The state folder in ProgramData is locked by the installer (SYSTEM and
+# Administrators, read for the kiosk's account), but one an older installer left
+# lets any user create files. So before it replaces kiosk.ps1 this checks that
+# nobody but SYSTEM and Administrators owns or can write the folder or the file,
+# and refuses (state failed, "run the installer again") when somebody can. The new
+# kiosk.ps1 is then given the folder's ACL, not the one it was staged under.
 #
 # Each run asks the server GET /api/machine-updates/check whether the launcher
 # (kiosk.ps1 in the state folder) should be replaced. The server decides (the
@@ -35,8 +41,8 @@
 # still goes to the server meanwhile, so this PC stays listed.
 #
 # Which server: only `update-from` beside this script, in Program Files. This runs
-# as SYSTEM, and any user can create files in the state folder, so nothing there
-# decides which server SYSTEM trusts. The installer writes update-from from the
+# as SYSTEM, and an older install's state folder lets any user create files, so
+# nothing there decides which server SYSTEM trusts. The installer writes update-from from the
 # address it downloaded from, which STAGE_SERVER sets when the PC is pinned.
 #
 # Its own record of what it last did is status.json beside this script: state
@@ -46,8 +52,8 @@
 # a day later reports idle, since "takes effect at the next sign-in" is not true
 # for good), and retryAfter and failures (the backoff above). The log is
 # kiosk-update.log beside this script, not in
-# the state folder: SYSTEM writes it, and a standard user could leave a link in
-# ProgramData for SYSTEM to write through. One line for each change of the
+# the state folder: SYSTEM writes it, and a standard user could leave a link in an
+# older install's state folder for SYSTEM to write through. One line for each change of the
 # server's reason or of the outcome, never one every five minutes.
 #
 # Test hook, not for use on a PC: STAGE_KIOSK_TEST_ROOT replaces both
@@ -74,6 +80,15 @@ $StatusFile = Join-Path $AppDir 'status.json'
 $LogFile    = Join-Path $AppDir 'kiosk-update.log'
 $KeyFile    = Join-Path $AppDir 'release-signing.pub.xml'
 $Utf8       = New-Object System.Text.UTF8Encoding $false
+# Owners and ACLs are Windows'; the tests that run this under pwsh elsewhere have none.
+$OnWindows  = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+$SystemSid  = 'S-1-5-18'
+$AdminsSid  = 'S-1-5-32-544'
+# The rights that let an account change a file or folder, or what is in it: write
+# data or add a file, append or add a folder, write extended attributes, delete a
+# child, write attributes, delete, change permissions, take ownership, and the
+# generic all and write bits an inherit-only ACE can carry.
+$WriteMask  = [int64]0x500D0156
 
 # One line in the log, and on the console for a person running this by hand. Only
 # called where the output is not a return value.
@@ -185,6 +200,25 @@ function Test-ReleaseSignature($Key, [string]$File, [string]$Signature) {
   }
 }
 
+# Why kiosk.ps1 must not be written where it is, or '' when it may: an owner that
+# is not SYSTEM or Administrators, or an ACE letting any other account change the
+# state folder or the file. Not fixed here: the folder is the installer's to lock,
+# and SYSTEM tidying a folder somebody else could write would adopt whatever they
+# left in it.
+function Get-StateDirProblem {
+  if (-not $OnWindows) { return '' }
+  foreach ($path in @($StateDir, $Launcher)) {
+    $acl = Get-Acl -LiteralPath $path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @($SystemSid, $AdminsSid)) { return "$path is owned by $owner" }
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+      if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -in @($SystemSid, $AdminsSid)) { continue }
+      if ([int64]$rule.FileSystemRights -band $WriteMask) { return "$path is writable by $($rule.IdentityReference.Value)" }
+    }
+  }
+  return ''
+}
+
 # Replace the launcher with the one the server serves, or throw why not: a
 # System.Net.WebException when the download of the launcher or its signature
 # failed, anything else when what arrived was refused. The old kiosk.ps1 is not
@@ -196,6 +230,8 @@ function Install-NewLauncher([string]$Origin, [string]$Want) {
   if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
     throw "$Launcher is a link, not a file, and is not replaced"
   }
+  $problem = Get-StateDirProblem
+  if ($problem) { throw "not replaced: $problem; run the installer again to lock it" }
   $key = Read-SigningKey
   $id = [guid]::NewGuid().ToString('N')
   $temp = Join-Path $AppDir ('kiosk-windows.{0}.tmp' -f $id)
@@ -228,6 +264,13 @@ function Install-NewLauncher([string]$Origin, [string]$Want) {
     [void][System.Management.Automation.Language.Parser]::ParseFile($temp, [ref]$tokens, [ref]$errors)
     if ($errors -and $errors.Count -gt 0) { throw "the launcher downloaded from $Origin does not parse: $($errors[0].Message)" }
     Move-Item -Force -LiteralPath $temp -Destination $Launcher
+    if ($OnWindows) {
+      # Moved, it kept the ACL of the Program Files folder it was staged in.
+      foreach ($acl in @(@('/setowner', "*$AdminsSid"), @('/reset'))) {
+        $out = & icacls.exe $Launcher @acl /Q 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "kiosk.ps1 was replaced, but icacls $($acl -join ' ') on it failed: $($out.Trim())" }
+      }
+    }
   } finally {
     $key.Dispose()
     foreach ($leftover in @($temp, $sigTemp)) {

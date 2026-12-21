@@ -13,6 +13,14 @@
 # Run in an ELEVATED PowerShell: the device id lives in ProgramData so that
 # clearing a browser profile, or the user profile, cannot cost you a claim.
 #
+# That folder, %ProgramData%\StageUtility, holds the device's token and the
+# launcher the logon task runs, so it is locked to SYSTEM and Administrators, with
+# read for the account installing (the one the logon task runs as). One already
+# there that is not locked that way is moved aside to StageUtility.old-<guid>, and
+# only its device id and token are carried over. The launcher writes only to that
+# account's own %LOCALAPPDATA%\StageUtility (its server binding, the browser
+# profile, its log).
+#
 # The launcher (kiosk-windows.ps1) and an updater task (kiosk-update-windows.ps1) are
 # downloaded from the server this was fetched from, so the launcher follows the
 # server's version, with the release signing key the updater verifies every new
@@ -65,8 +73,9 @@ function Get-DownloadOrigin {
 # One script from the server, parsed before it replaces anything. With an $Accept
 # block, it is given the download's SHA-256 first and throws to refuse the file.
 # It is staged in Program Files, under a name nobody could have guessed, never
-# beside $To: the state folder in ProgramData lets any user create files, and one
-# who pre-created the staging file would still own it after it was moved into place.
+# beside $To: a state folder an older installer left lets any user create files,
+# and one who pre-created the staging file would still own it after it was moved
+# into place.
 function Save-KioskScript([string]$From, [string]$Name, [string]$To, [scriptblock]$Accept = $null) {
   New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
   $temp = Join-Path $AppDir ('{0}.{1}.tmp' -f $Name, [guid]::NewGuid().ToString('N'))
@@ -150,6 +159,145 @@ function Save-SigningKey([string]$From) {
   }
 }
 
+# icacls with these arguments, or a throw with what it said.
+function Invoke-AclCommand([string[]]$Arguments) {
+  $out = & icacls.exe @Arguments 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "icacls $($Arguments -join ' ') failed: $($out.Trim())" }
+}
+
+$SystemSid = 'S-1-5-18'
+$AdminsSid = 'S-1-5-32-544'
+# The account installing: the logon task below runs the launcher as it.
+$KioskSid  = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+# The rights that let an account change a folder or what is in it: write data or
+# add a file, append or add a folder, write extended attributes, delete a child,
+# write attributes, delete, change permissions, take ownership, and the generic
+# all and write bits an inherit-only ACE can carry.
+$WriteMask = [int64]0x500D0156
+# The shapes this installer writes a device id and a token in, and a server's id
+# (bound-to) is in: what is carried over from a folder moved aside must match.
+$IdPattern    = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+$TokenPattern = '^[0-9a-f]{48}$'
+
+# Whether the state folder is exactly as Protect-StateDir leaves it: owned by SYSTEM
+# or Administrators, inheriting nothing, and no ACE but SYSTEM's, Administrators'
+# and read for the account installing. Then nobody else could have put anything in
+# it, and it is kept where it is.
+function Test-StateDirLocked {
+  $acl = Get-Acl -LiteralPath $StateDir
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($SystemSid, $AdminsSid)) { return $false }
+  if (-not $acl.AreAccessRulesProtected) { return $false }
+  foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    $sid = $rule.IdentityReference.Value
+    if ($sid -in @($SystemSid, $AdminsSid)) { continue }
+    if ($rule.AccessControlType -eq 'Allow' -and $sid -eq $KioskSid -and -not ([int64]$rule.FileSystemRights -band $WriteMask)) { continue }
+    return $false
+  }
+  return $true
+}
+
+# $Name from the folder moved aside, or '' unless it is a plain file (not a link),
+# matches $Pattern, and, with -AdminOwned, was written by SYSTEM or an elevated
+# administrator, as this installer writes it: a token another account wrote is one
+# that account knows.
+function Read-CarriedFile([string]$Dir, [string]$Name, [string]$Pattern, [switch]$AdminOwned) {
+  $file = Join-Path $Dir $Name
+  $item = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+  if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return '' }
+  if ($AdminOwned -and (Get-Acl -LiteralPath $file).GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($SystemSid, $AdminsSid)) { return '' }
+  $text = [IO.File]::ReadAllText($file).Trim()
+  if ($text -cmatch $Pattern) { return $text }
+  return ''
+}
+
+# The kiosk browser an older launcher ran from the state folder holds files open in
+# it, and a folder with open files cannot be moved: stop that browser, and the
+# logon task that would start it again (registering it below enables it).
+function Close-KioskBrowser {
+  if (Get-ScheduledTask -TaskName 'StageUtilityKiosk' -ErrorAction SilentlyContinue) {
+    Disable-ScheduledTask -TaskName 'StageUtilityKiosk' | Out-Null
+  }
+  $profileDir = Join-Path $StateDir 'browser'
+  foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 'msedge.exe'")) {
+    if ($process.CommandLine -and $process.CommandLine.Contains($profileDir)) {
+      Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+# The state folder holds the device's token and the launcher the logon task runs.
+# Made here, before anything is read from it or written to it: owned by
+# Administrators, inheriting nothing, SYSTEM and Administrators full control, and
+# read for the account installing, since the launcher runs as it at sign-in (under
+# UAC that account's Administrators membership does not count for the task, so it
+# is named). Nobody else can read the token, or add a file.
+#
+# A folder already there that is not exactly that (an older installer's, which let
+# any user add files and links, one another account made first, one whose ACL was
+# changed) is moved aside whole, to StageUtility.old-<guid> beside it, and a new one
+# is made locked from the start. Only the device id and the token are carried over,
+# and only as plain files an administrator wrote in the shapes this installer writes
+# them; the server binding goes to the launcher's own folder. Nothing else in the
+# old folder is read: not a launcher, a server address, a link. A state folder that
+# is itself a link is refused, since moving it would leave whatever it points to.
+function Protect-StateDir {
+  $aside = ''
+  $existing = Get-Item -LiteralPath $StateDir -Force -ErrorAction SilentlyContinue
+  if ($existing) {
+    if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      throw "$StateDir is not a folder but a junction or symbolic link (a link). Remove the link (Remove-Item '$StateDir', which leaves what it points to) and run this again."
+    }
+    if (-not $existing.PSIsContainer) {
+      throw "$StateDir is a file, not a folder. Look at it, remove it, and run this again."
+    }
+    if (-not (Test-StateDirLocked)) {
+      Close-KioskBrowser
+      $aside = '{0}.old-{1}' -f $StateDir, [guid]::NewGuid().ToString('N')
+      try {
+        [IO.Directory]::Move($StateDir, $aside)
+      } catch {
+        throw "could not move $StateDir aside to $aside ($($_.Exception.Message)). Close whatever has a file open in it (the kiosk browser, a console in it) and run this again."
+      }
+      Write-Output "    moved the old state folder aside to $aside; it is not used again, and once this screen works it can be deleted"
+    }
+  }
+  $fresh = -not (Test-Path -LiteralPath $StateDir)
+  # Without -Force: a folder somebody made in the moment since the move is an error.
+  if ($fresh) { New-Item -ItemType Directory -Path $StateDir | Out-Null }
+  Invoke-AclCommand -Arguments @($StateDir, '/setowner', "*$AdminsSid", '/Q')
+  Invoke-AclCommand -Arguments @($StateDir, '/reset', '/Q')
+  $grants = @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
+  # Installed as SYSTEM, say by a management tool, there is no other account to name.
+  if ($KioskSid -notin @($SystemSid, $AdminsSid)) { $grants += "*${KioskSid}:(OI)(CI)RX" }
+  Invoke-AclCommand -Arguments (@($StateDir, '/inheritance:r', '/grant:r') + $grants + @('/Q'))
+  # Anything that appeared between making the folder and locking it was not ours.
+  if ($fresh -and @(Get-ChildItem -LiteralPath $StateDir -Force).Count -gt 0) {
+    throw "something was created in $StateDir while it was being made. Look at it, remove the folder, and run this again."
+  }
+  if (-not $aside) { return }
+
+  foreach ($name in @('device-id', 'token')) {
+    $pattern = if ($name -eq 'token') { $TokenPattern } else { $IdPattern }
+    $value = Read-CarriedFile -Dir $aside -Name $name -Pattern $pattern -AdminOwned
+    if ($value) {
+      [IO.File]::WriteAllText((Join-Path $StateDir $name), $value)
+    } elseif (Test-Path -LiteralPath (Join-Path $aside $name)) {
+      Write-Output "    not carrying over $name from the old folder (not a file an administrator wrote in the expected shape); a new one is made"
+    }
+  }
+  # The server binding, to the launcher's own folder, where it writes it now. The
+  # file is owned by Administrators, since this runs elevated; the account can
+  # still change it, because %LOCALAPPDATA% gives that account full control of
+  # what is created in it.
+  $bound = Read-CarriedFile -Dir $aside -Name 'bound-to' -Pattern $IdPattern
+  $runDir = Join-Path $env:LOCALAPPDATA 'StageUtility'
+  $newBound = Join-Path $runDir 'bound-to'
+  if ($bound -and -not (Test-Path -LiteralPath $newBound)) {
+    New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+    [IO.File]::WriteAllText($newBound, $bound)
+  }
+}
+
 # The updater: a SYSTEM task, so its script is in Program Files, where only an
 # administrator can write. Returns why it could not be installed, or '' when it was.
 function Install-Updater([string]$From) {
@@ -161,8 +309,9 @@ function Install-Updater([string]$From) {
     [IO.File]::WriteAllText((Join-Path $AppDir 'update-from'), $From)
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
       -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$updater`""
-    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) `
-      -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration ([TimeSpan]::MaxValue)
+    # No -RepetitionDuration: left out, it repeats for ever. TimeSpan.MaxValue, the
+    # old way to say so, is refused by Task Scheduler on Windows 10 and later.
+    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
       -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
@@ -181,14 +330,21 @@ if (-not $isAdmin) {
   exit 1
 }
 
+Write-Output '==> Installing the Stage Utility kiosk agent'
+try {
+  Protect-StateDir
+} catch {
+  Write-Error $_.Exception.Message
+  exit 1
+}
+
+# Only now: the pinned `server` file is one of the places it may download from, and
+# until the folder was checked, anybody could have written it.
 $Origin = Get-DownloadOrigin
 if (-not $Origin) {
   Write-Error 'This installer does not know which server to download from. Set STAGE_DOWNLOAD_FROM to its address (http://<server>:<port>) and run it again.'
   exit 1
 }
-
-Write-Output '==> Installing the Stage Utility kiosk agent'
-New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 
 # Generated ONCE. Re-running must never mint a new id, or this screen's binding
 # is orphaned and needs re-claiming.
@@ -218,6 +374,10 @@ try {
   Write-Error "could not get the kiosk launcher from ${Origin}: $($_.Exception.Message) Set STAGE_DOWNLOAD_FROM to the server's address (http://<server>:<port>) and run this again."
   exit 1
 }
+# Moved from Program Files, it kept the ACL it was staged under: give it the state
+# folder's.
+Invoke-AclCommand -Arguments @($Launcher, '/setowner', "*$AdminsSid", '/Q')
+Invoke-AclCommand -Arguments @($Launcher, '/reset', '/Q')
 [IO.File]::WriteAllText((Join-Path $StateDir 'port'), "$Port")
 
 # -- Survive a reboot, and a browser that dies ------------------------------
@@ -231,8 +391,8 @@ $action  = New-ScheduledTaskAction -Execute 'powershell.exe' `
 # comment above this block claimed. The minute repetition is what actually makes
 # it come back.
 $atLogon = New-ScheduledTaskTrigger -AtLogOn
-$repeat  = New-ScheduledTaskTrigger -Once -At (Get-Date) `
-  -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration ([TimeSpan]::MaxValue)
+# No -RepetitionDuration, as for the updater's: it repeats for ever.
+$repeat  = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
 
 # IgnoreNew, or the minute trigger stacks a second browser on top of the running
 # one every minute until the machine is unusable.

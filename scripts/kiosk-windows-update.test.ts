@@ -14,9 +14,10 @@
 // file ownership and ACLs (a standard user pre-creating a file in ProgramData is
 // modelled as a file this test plants, which says where the script reads and
 // writes, not who owns what), and install-windows.ps1 itself, which needs the
-// ScheduledTasks module and an elevated token. Those need a Windows PC. Of the
-// installer only Save-KioskScript and Install-Launcher are run, lifted out of the
-// file by its parser.
+// ScheduledTasks module and an elevated token. Those need a Windows PC:
+// scripts/test-windows-acl.ps1 runs them on one in CI
+// (.github/workflows/kiosk-windows.yml). Of the installer only Save-KioskScript
+// and Install-Launcher are run here, lifted out of the file by its parser.
 
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
@@ -196,7 +197,7 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
       const script = path.join(state, "port-probe.ps1");
       fs.writeFileSync(script, `${lines.slice(0, upTo).join("\n")}\n"PORT=$Port"\n`);
       if (written !== null) fs.writeFileSync(path.join(state, "port"), written);
-      const r = await pwsh(["-File", script], {});
+      const r = await pwsh(["-File", script], { LOCALAPPDATA: path.join(state, "local") });
       assert.equal(r.status, 0, r.err);
       return /^PORT=(.*)$/m.exec(r.out)?.[1] ?? "";
     };
@@ -210,6 +211,45 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
         fs.rmSync(path.join(state, "port"), { force: true });
         assert.equal(await portOf(junk), "8789", `port file ${JSON.stringify(junk)}`);
       }
+    });
+  });
+
+  describe("the launcher without a device id or token", () => {
+    // The whole launcher, run from a state folder as kiosk.ps1 is, with a pinned
+    // server so it goes straight to opening the screen. Opening it is stubbed: there
+    // is no Chrome or Edge here, so it would be Start-Process.
+    const launch = async (files: Record<string, string>) => {
+      const dir = fs.mkdtempSync(path.join(state, "launch-"));
+      for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+      const launcher = fs.readFileSync(path.join(KIOSK, "kiosk-windows.ps1"), "utf8");
+      fs.writeFileSync(path.join(dir, "kiosk.ps1"), `function Start-Process { "OPENED $args" }\n${launcher}`);
+      const local = path.join(dir, "local");
+      const r = await pwsh(["-File", path.join(dir, "kiosk.ps1")], { LOCALAPPDATA: local });
+      const logFile = path.join(local, "StageUtility", "kiosk.log");
+      return { ...r, log: fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8") : "" };
+    };
+    /** As long as a real token, which the log scrubs; not a random one, which a secret scan would flag. */
+    const TOKEN = "f".repeat(48);
+
+    it("stops with exit 1 and a [kiosk] line when there is no token, rather than opening /enroll without one", async () => {
+      const r = await launch({ "device-id": "dev-1", server: "http://192.0.2.10:8788" });
+      assert.equal(r.status, 1, r.out + r.err);
+      assert.doesNotMatch(r.out, /OPENED/);
+      assert.match(r.log, /^\S+Z \[kiosk\] no device id or token in .*; run the installer again$/m);
+    });
+
+    it("stops the same way when there is no device id", async () => {
+      const r = await launch({ token: TOKEN, server: "http://192.0.2.10:8788" });
+      assert.equal(r.status, 1, r.out + r.err);
+      assert.doesNotMatch(r.out, /OPENED/);
+      assert.match(r.log, /\[kiosk\] no device id or token/);
+    });
+
+    it("opens the screen with both, and logs nothing for a launch that worked", async () => {
+      const r = await launch({ "device-id": "dev-1", token: TOKEN, server: "http://192.0.2.10:8788" });
+      assert.equal(r.status, 0, r.out + r.err);
+      assert.match(r.out, new RegExp(`OPENED http://192\\.0\\.2\\.10:8788/enroll\\?device=dev-1&token=${TOKEN}`));
+      assert.equal(r.log, "");
     });
   });
 
