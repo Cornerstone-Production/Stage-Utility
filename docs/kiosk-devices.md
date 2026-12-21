@@ -395,8 +395,10 @@ made first, one whose ACL was changed) is moved aside whole, to
 `%PROGRAMDATA%\StageUtility.old-<id>`, and a new, locked one is made in its place;
 the installer says where it moved it. Before the move it stops the kiosk browser
 running from that folder and disables the logon task, which installing enables
-again; a move that fails enables it at once, so the screen comes back on the old
-install, and the installer says what to close before running it again. Only the
+again. A move that fails enables it at once, so the screen comes back on the old
+install, and the installer says what to close before running it again; a step after
+the move that fails enables it too, though the screen then stays dark until the
+installer runs to the end. Only the
 `device-id` and `token` are carried over, and only as plain files an administrator
 wrote, in the shapes the installer writes them (a GUID, and 48 hex characters): one
 another account wrote, or a link, is left behind and a new one is made, so a new
@@ -404,20 +406,29 @@ token means setting the screen up again in Screens. A `bound-to` holding a serve
 id, written by the account installing or an administrator, moves to the launcher's
 own folder. Nothing else in the old folder is read: not a launcher, not a `server`
 address (a PC pinned with `STAGE_SERVER` is pinned again by setting it for the
-reinstall), not a link. A folder moved aside that turns out to be a link by the
-time it is read is refused, `(a link)`. Once the carry-over is done, the folder
-moved aside is locked to SYSTEM and Administrators (the folder itself, and what
-inherits from it), since it still holds the token and the old browser profile's
-history holds the `/enroll` address with it. It is not used again, and once the
-screen works it can be deleted. A state folder that is itself a link is refused,
-with the message `(a link)`, and nothing is changed: remove the link and run the
-installer again.
+reinstall), not a link. The folder moved aside still holds what the old browser
+profile's history kept, the `/enroll` address with the token in it, so before
+anything is read from it, when SYSTEM or Administrators owned it, it is locked to
+them: owned by Administrators, every ACE it had removed, explicit ones included,
+inheriting nothing, so what is in it loses what it inherited. The `token` in it is
+deleted once it is carried over. A folder moved aside that turns out to be a link
+is refused, `(a link)`. One another account made is left as it is: that account
+could read everything in it all along, and as its owner could undo any lock, so
+treat the token it held as known to them (below). The folder moved aside is not
+used again, and once the screen works it can be deleted. A state folder that is
+itself a link is refused, with the message `(a link)`, and nothing is changed:
+remove the link and run the installer again.
 
 **An upgraded PC keeps a token others could read.** Before the folder was locked,
 every local account could read the token, so on a PC upgraded from such an install
-the token it keeps is one other local users may already have. To issue a fresh one,
-delete `%PROGRAMDATA%\StageUtility\token` in an elevated PowerShell, run the
-installer again, and set the screen up again in Screens.
+(or one whose state folder another account made) the token it keeps is one other
+local users may already have, and the server accepts it until the screen is
+released. To replace it: delete `%PROGRAMDATA%\StageUtility\token` in an elevated
+PowerShell and run the installer again, which makes a new one. The server still
+holds the old token, so the screen shows the holding screen. **Release** the screen
+in its Screen settings, which drops the old token, then set it up again when the PC
+appears under *Not set up yet*: the server pins the token the PC showed since the
+release. Until the release, the old token still opens the screen.
 
 The launcher writes only to its account's own `%LOCALAPPDATA%\StageUtility`: the
 server binding (`bound-to`), the browser profile (`browser`) and its log,
