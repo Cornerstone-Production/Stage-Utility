@@ -29,9 +29,21 @@ describe("machineOf", () => {
     assert.equal(machineOf(`${MAC}.3e0cd024-62c3`), MAC);
     assert.equal(machineOf(MAC), MAC);
   });
+
+  it("cuts at the last dot, as the groups on Screens do, so a Mac id with a dot in it keeps its outputs", () => {
+    assert.equal(machineOf("booth.local.decklink-e0f7d5d0-0"), "booth.local");
+  });
 });
 
 describe("readUpdate", () => {
+  it("finds the update line of a Mac whose own id has a dot in it", () => {
+    const dotted = "booth.local";
+    const out = { id: `${dotted}.decklink-e0f7d5d0-0`, output: output.output };
+    const reading = readUpdate(out, heard({ machine: dotted, state: "idle", waitingOn: "failed" }));
+    assert.equal(reading?.action, "Try again");
+    assert.equal(reading?.machine, dotted);
+  });
+
   it("shows the server's sentence, never one of its own", () => {
     assert.equal(readUpdate(output, heard())?.text, "the server's sentence");
   });

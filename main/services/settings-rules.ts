@@ -4,6 +4,9 @@
 // restore (settings-restore-check.ts), so the two cannot drift apart. Pure: no
 // store, no I/O.
 
+import * as path from "node:path";
+
+import { isOneLine, MAX_PATH_LENGTH } from "../types/is-record.js";
 import { clamp, inRange, type Range } from "./clamp.js";
 import { PORT_RANGE, configPort } from "./integration-targets.js";
 import { isSafeKey } from "./safe-key.js";
@@ -182,6 +185,17 @@ export function clampMeterRate(ms: number): number {
 }
 
 /** The automatic-backup schedule as setSchedule stores it. */
+/**
+ * A backup destination a save takes: blank (the data directory), or an absolute
+ * path of one line within MAX_PATH_LENGTH. A relative one would resolve against
+ * wherever the server was started from, which moves with the service manager.
+ */
+export function isBackupDestination(d: string): boolean {
+  if (!isOneLine(d, MAX_PATH_LENGTH)) return false;
+  const trimmed = d.trim();
+  return trimmed === "" || path.isAbsolute(trimmed);
+}
+
 export function clampSchedule<S extends { intervalDays?: number; keep?: number; destination?: string }>(s: S): S {
   const out = { ...s };
   if (out.intervalDays != null) out.intervalDays = clamp(Math.round(out.intervalDays), 1, 365);

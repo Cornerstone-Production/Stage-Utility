@@ -84,7 +84,7 @@ export class TrendsPrefs {
       this.soundMetric = next;
       this.rev++;
       broadcast(TRENDS_PREFS_CHANNEL, this.state());
-      console.log(`[history] Trends sound metric ${next === null ? "cleared (default)" : `set to ${scrub(next)}`}`);
+      console.log(`[history] Trends sound metric ${scrub(next === null ? "cleared (default)" : `set to ${next}`)}`);
     });
     return this.state();
   }

@@ -272,3 +272,51 @@ describe("SafeSpace live occupancy", () => {
     });
   });
 });
+
+describe("SafeSpace refusals", () => {
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  /** A response whose body records whether it was cancelled. */
+  function stubWithBody(status: number, headers: Record<string, string>): { cancelled: () => boolean } {
+    let cancelled = false;
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream({
+          pull(c) {
+            c.enqueue(new TextEncoder().encode("x"));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status, headers },
+      )) as typeof fetch;
+    return { cancelled: () => cancelled };
+  }
+
+  for (const status of [429, 500]) {
+    it(`cancels the body of a ${status} instead of holding the connection`, async () => {
+      const probe = stubWithBody(status, {});
+      const r = await new SafeSpaceClient().read(SPACE, T0);
+      assert.equal(r.kind, "failed");
+      assert.equal(probe.cancelled(), true, "the refused response's body was left open");
+    });
+  }
+
+  it("reads a hex Retry-After as no instruction, not as 16 seconds", async () => {
+    stubWithBody(429, { "Retry-After": "0x10" });
+    const c = new SafeSpaceClient();
+    await c.read(SPACE, T0);
+    // No usable header means the 20 s default; Number("0x10") held for 16 s only.
+    assert.equal((await c.read(SPACE, T0 + 18_000)).kind, "held");
+  });
+
+  it("reads a hex quota header as absent", async () => {
+    stub("5", { headers: { "X-RateLimit-Limit": "0x10", "X-RateLimit-Remaining": "1e1" } });
+    const c = new SafeSpaceClient();
+    await c.read(SPACE, T0);
+    assert.deepEqual(c.quota(), { limit: null, remaining: null, cost: null });
+  });
+});

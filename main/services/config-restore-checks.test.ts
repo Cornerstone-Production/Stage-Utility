@@ -157,7 +157,8 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "servicecue-config.json": { value: ["123"], says: "object" },
   // Only a file that is not a list: a bad field in one layout restores around it.
   "servicecue-layouts.json": { value: { layouts: [] }, says: "list" },
-  "servicecue-publish.json": { value: { enabled: true, url: "http://cue.example.org" }, says: "https" },
+  // Only a file that is not an object: a bad field restores as publishing off (config-restore-clean.test.ts).
+  "servicecue-publish.json": { value: ["https://cue.example.org"], says: "must be an object" },
   "servicecue-roles.json": { value: { roles: [] }, says: "list" },
   "settings.json": { value: { ...(GOOD["settings.json"] as object), accentColor: "red" }, says: "accentColor" },
   "sidebar-config.json": {
@@ -451,12 +452,13 @@ describe("config restore checks", () => {
     assert.deepEqual(await readOnDisk("automation-rules.json"), [ok]);
   });
 
-  test("refuses a cooldown or once-per-service that is not a number or a boolean, naming it", async () => {
+  test("refuses a cooldown, once-per-service or confirm that is not a number or a boolean, naming it", async () => {
     const rule = (GOOD["automation-rules.json"] as Record<string, unknown>[])[0];
     const refused = (over: Record<string, unknown>) => configSnapshot.apply(bundleOf({ "automation-rules.json": [{ ...rule, ...over }] }));
     await assert.rejects(() => refused({ cooldownSec: "600" }), /rule 1's cooldownSec must be a number/);
     await assert.rejects(() => refused({ cooldownSec: -1 }), /rule 1's cooldownSec must be a number of seconds, 0 or more/);
     await assert.rejects(() => refused({ oncePerService: "false" }), /rule 1's oncePerService must be true or false/);
+    await assert.rejects(() => refused({ confirmRequired: "yes" }), /rule 1's confirmRequired must be true or false/);
   });
 
   test("refuses ids that would reach the prototype, and a binding to no screen", async () => {
