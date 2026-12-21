@@ -9,6 +9,18 @@ export function errorMessage(err: unknown): string {
   return typeof err === "symbol" ? err.toString() : `${err as string}`;
 }
 
+/**
+ * The service refused the credential sent (an HTTP 401). Its own type so a poll
+ * drops a cached token on this and keeps it across a timeout or a 5xx, where
+ * dropping it would only send the password again on every retry.
+ */
+export class CredentialsRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CredentialsRejectedError";
+  }
+}
+
 /** A caught value's errno code ("ENOENT", "EACCES"), when it carries one. */
 export function errnoCode(err: unknown): string | undefined {
   const code = (err as NodeJS.ErrnoException | null)?.code;

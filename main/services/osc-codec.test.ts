@@ -140,3 +140,44 @@ describe("decodePacket", () => {
     assert.deepEqual(decodePacket(bundle), []);
   });
 });
+
+describe("encodeMessage refuses a value it cannot send as given", () => {
+  // `| 0` wrapped 2147483648 to -2147483648 and `|| 0` made NaN a 0, so a device
+  // was sent a number nobody configured, and the send reported success.
+  const refused = (arg: OscArg) => assert.throws(() => encodeMessage("/x", [arg]), /OSC argument 1/, JSON.stringify(arg));
+
+  test("an int32 out of range, fractional, not a number or missing is refused", () => {
+    for (const value of [2 ** 31, -(2 ** 31) - 1, 2 ** 32 + 5, 1.5, NaN, Infinity, "nope", "", "  "]) refused({ type: "i", value });
+    refused({ type: "i" });
+    refused({ type: "i", value: null as unknown as number });
+  });
+
+  test("the int32 limits themselves are sent", () => {
+    assert.deepEqual(roundTrip("/x", [{ type: "i", value: 2 ** 31 - 1 }, { type: "i", value: -(2 ** 31) }, { type: "i", value: "7" }]).at(0)?.args, [2 ** 31 - 1, -(2 ** 31), 7]);
+  });
+
+  test("a float that is NaN, infinite, missing or too big for 32 bits is refused; a real 0 is sent", () => {
+    for (const value of [NaN, Infinity, -Infinity, "abc", "", 1e39]) refused({ type: "f", value });
+    refused({ type: "f" });
+    assert.deepEqual(roundTrip("/x", [{ type: "f", value: 0 }]).at(0)?.args, [0]);
+  });
+
+  test("the refusal names the argument's position, counting booleans", () => {
+    assert.throws(() => encodeMessage("/x", [{ type: "T" }, { type: "i", value: 2 ** 31 }]), /OSC argument 2 \(i\)/);
+  });
+});
+
+describe("decodePacket tells its caller why it dropped a packet", () => {
+  test("a truncated message reaches onError, and still answers an empty list", () => {
+    const whole = encodeMessage("/x", [{ type: "i", value: 1 }]);
+    const errors: unknown[] = [];
+    assert.deepEqual(decodePacket(whole.subarray(0, whole.length - 2), (e) => errors.push(e)), []);
+    assert.equal(errors.length, 1);
+  });
+
+  test("a good packet never reaches onError", () => {
+    const errors: unknown[] = [];
+    assert.equal(decodePacket(encodeMessage("/x", [{ type: "i", value: 1 }]), (e) => errors.push(e)).length, 1);
+    assert.deepEqual(errors, []);
+  });
+});

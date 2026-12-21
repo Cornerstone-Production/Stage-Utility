@@ -66,8 +66,13 @@ export function pendingFlashTarget(): string | null {
   return pending;
 }
 
+/** Compared by attribute value, not through a selector string: an id holding a
+ *  quote or a backslash would make `querySelector` throw. */
 function find(flashId: string): HTMLElement | null {
-  return document.querySelector<HTMLElement>(`[data-flash-id="${flashId}"]`);
+  for (const el of document.querySelectorAll<HTMLElement>("[data-flash-id]")) {
+    if (el.getAttribute("data-flash-id") === flashId) return el;
+  }
+  return null;
 }
 
 function highlight(el: HTMLElement): void {
@@ -100,20 +105,22 @@ export function flashTarget(flashId: string): void {
 
   const deadline = Date.now() + FIND_TIMEOUT_MS;
   const attempt = () => {
-    const el = find(flashId);
-    if (el) {
-      pending = null;
-      highlight(el);
-      return;
+    // Anything that ends the search, a throw included, clears `pending`: left set
+    // it would make the next mount of any listener reveal something nobody asked
+    // for. Only a retry keeps it. Giving up is otherwise quiet.
+    let retry = false;
+    try {
+      const el = find(flashId);
+      if (el) {
+        highlight(el);
+        return;
+      }
+      // Keep looking while the route is still rendering or a section is mid-reveal.
+      retry = Date.now() < deadline;
+    } finally {
+      if (!retry) pending = null;
     }
-    if (Date.now() < deadline) {
-      // Keep looking: the route is still rendering, or a section is mid-reveal.
-      requestAnimationFrame(attempt);
-    } else {
-      // Give up quietly. Leaving `pending` set would make the next mount of any
-      // listener reveal something nobody asked for.
-      pending = null;
-    }
+    requestAnimationFrame(attempt);
   };
   // Two frames before the first look, as the original did: one for React to
   // commit, one for layout to settle so scrollIntoView lands somewhere real.

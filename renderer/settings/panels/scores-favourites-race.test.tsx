@@ -4,7 +4,7 @@
 // the INTENDED flow. Each tick saved the WHOLE list, built from a snapshot taken
 // when that row was drawn, and a browser orders nothing between the several
 // connections it opens per origin: the second write could reach the store before
-// the first, and scoresStore.setFavourites replaces outright. One of the three
+// the first, and setFavourites replaces outright. One of the three
 // teams was gone from scores-favourites.json with no error anywhere, and the
 // panel — which painted whichever RESPONSE resolved last — went on showing it.
 //
@@ -29,7 +29,7 @@ import { installRenderDom } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
-const { scoresStore } = await import("@main/services/scores-store.js");
+const { scoresFavourites, setFavourites } = await import("@main/services/scores-store.js");
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { ScoresTeamsPanel } = await import("./scores-teams-panel.js");
@@ -101,11 +101,11 @@ const reply = (body: unknown) => ({
   const url = String(input);
   if (url.startsWith("/api/scores/teams")) return reply(TEAMS);
   if (url.startsWith("/api/scores/favourites")) {
-    if (init?.method !== "POST") return reply(scoresStore.get());
+    if (init?.method !== "POST") return reply(await scoresFavourites.load());
     const body = JSON.parse(String(init.body)) as { favourites: ScoreFavourite[] };
     const slow = ++posts === 1;
     await new Promise((r) => setTimeout(r, slow ? 40 : 0));
-    const result = await scoresStore.setFavourites(body.favourites);
+    const result = await setFavourites(body.favourites);
     completed++;
     return reply(result);
   }
@@ -132,8 +132,7 @@ describe("following several teams in one burst", () => {
   });
 
   test("THE GUARD: every team ticked survives, and the panel matches the store", async () => {
-    await scoresStore.init();
-    await scoresStore.setFavourites([]);
+    await setFavourites([]);
     posts = 0;
     completed = 0;
 
@@ -167,7 +166,7 @@ describe("following several teams in one burst", () => {
       until(() => completed >= EXPECTED_SAVES, () => `${completed} of ${EXPECTED_SAVES} expected saves completed`),
     );
 
-    const stored = scoresStore.get().favourites;
+    const stored = (await scoresFavourites.load()).favourites;
     assert.deepEqual(
       [...stored].map((f) => f.teamId).sort(),
       ["901", "902", "903"],
@@ -204,7 +203,7 @@ describe("following several teams in one burst", () => {
   });
 
   test("un-ticking mid-burst is honoured, not lost to an earlier write", async () => {
-    await scoresStore.setFavourites([]);
+    await setFavourites([]);
     queryClient.setQueryData(["scores:getFavourites"], { favourites: [] });
     posts = 0;
     completed = 0;
@@ -240,7 +239,7 @@ describe("following several teams in one burst", () => {
       until(() => completed >= EXPECTED_SAVES, () => `${completed} of ${EXPECTED_SAVES} expected saves completed`),
     );
 
-    const stored = scoresStore.get().favourites;
+    const stored = (await scoresFavourites.load()).favourites;
     assert.deepEqual(
       [...stored].map((f) => f.teamId).sort(),
       ["901", "903"],
