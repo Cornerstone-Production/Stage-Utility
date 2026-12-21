@@ -1204,12 +1204,18 @@ class IntegrationManager {
     console.log("[propresenter] a saved poll interval is ignored: the polling fallback was removed");
   }
 
+  /** The primary's row, and the same state on the instances payload, which says it for the primary as it does for each extra. */
+  private setPropresenterState(state: IntegrationState["connection"], message: string | null): void {
+    this.setConnectionState("propresenter", state, message);
+    propresenterManager.setPrimaryConnection(state, message);
+  }
+
   /** Start/stop the ProPresenter status stream to match enabled + configured state. */
   private applyPropresenter(): void {
     // Reflect live reachability on the Integrations card badge. Idempotent —
     // setting the same listener again just overwrites it.
     propresenterService.setConnectionListener((state, message) => {
-      this.setConnectionState("propresenter", state, message);
+      this.setPropresenterState(state, message);
       this.broadcastStates();
     });
 
@@ -1233,12 +1239,12 @@ class IntegrationManager {
       // row reads "Connecting to h:p" over a live stream until it next drops.
       // The same two lines are in ProPresenterManager.apply for the extras.
       if (!propresenterService.isRunning) {
-        this.setConnectionState("propresenter", "connecting", `Connecting to ${host}:${port}`);
+        this.setPropresenterState("connecting", `Connecting to ${host}:${port}`);
       }
       propresenterService.start();
     } else {
       propresenterService.stop();
-      this.setConnectionState("propresenter", "disconnected", null);
+      this.setPropresenterState("disconnected", null);
     }
 
     // Extra ProPresenter instances (additional auditoriums) — only while enabled.
