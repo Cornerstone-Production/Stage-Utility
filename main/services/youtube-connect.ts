@@ -31,12 +31,12 @@ export const youtubeConnectDeps: {
   fetch: typeof fetch;
   /** Runs `fn` after `ms`; returns a canceller. Never keeps the process alive. */
   schedule: (fn: () => void, ms: number) => () => void;
-  /** Stores the result of a successful attempt through setConfig's secret path, and runs the integration's test. */
-  saveConnection: (refreshToken: string, channelTitle: string) => Promise<void>;
+  /** Stores the result of a successful attempt through setConfig's secret path, and answers the integration's test. */
+  saveConnection: (refreshToken: string, channelTitle: string) => Promise<{ ok: boolean; message?: string }>;
   /** Clears the stored refresh token and channel title, and stops the poll. */
   clearConnection: () => Promise<void>;
-  /** Whether a refresh token is on file now, read from storage rather than this module's memory (a pasted token can land without this module). */
-  connectionInfo: () => Promise<{ connected: boolean; channelTitle: string | null }>;
+  /** Whether a refresh token is on file now, read from storage rather than this module's memory (a pasted token can land without this module), and the integration's error while it has one. */
+  connectionInfo: () => Promise<{ connected: boolean; channelTitle: string | null; problem: string | null }>;
 } = {
   now: () => Date.now(),
   fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
@@ -165,8 +165,9 @@ async function finishSuccess(a: Attempt, accessToken: string, refreshToken: stri
 
   if (attempt !== a) return; // cancelled or disconnected while fetching the channel title
 
+  let checked: { ok: boolean; message?: string };
   try {
-    await youtubeConnectDeps.saveConnection(refreshToken, channelTitle ?? "");
+    checked = await youtubeConnectDeps.saveConnection(refreshToken, channelTitle ?? "");
   } catch (err) {
     if (attempt !== a) return; // cancelled or disconnected while saving
     const message = `The token could not be saved: ${replyText(errorMessage(err))}`;
@@ -178,9 +179,14 @@ async function finishSuccess(a: Attempt, accessToken: string, refreshToken: stri
 
   attempt = null;
   lastError = null;
-  console.log(
-    `[youtube] connect: approved, refresh token stored for ${scrub(channelTitle ?? "an unnamed channel")}`,
-  );
+  const who = channelTitle ?? "an unnamed channel";
+  if (checked.ok) {
+    console.log(`[youtube] connect: approved, refresh token stored for ${scrub(who)}`);
+  } else {
+    console.warn(
+      `[youtube] connect: ${scrub(`approved and stored for ${who}, but the first check failed: ${checked.message ?? "no reason given"}`)}`,
+    );
+  }
 }
 
 async function doPoll(): Promise<void> {
@@ -257,7 +263,9 @@ export async function status(): Promise<ConnectStatus> {
   }
   // Check storage first because a token can be pasted without going through the device flow.
   const info = await youtubeConnectDeps.connectionInfo();
-  if (info.connected) return { status: "connected", channelTitle: info.channelTitle };
+  if (info.connected) {
+    return { status: "connected", channelTitle: info.channelTitle, ...(info.problem ? { message: info.problem } : {}) };
+  }
   if (lastError) return { status: "error", message: lastError };
   return { status: "idle" };
 }

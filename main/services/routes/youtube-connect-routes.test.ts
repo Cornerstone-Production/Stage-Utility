@@ -6,6 +6,8 @@
 import assert from "node:assert/strict";
 import { afterEach, before, describe, test } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { captureConsole } from "../fixtures/capture-console.js";
+import { until } from "../fixtures/within.js";
 
 tempDataDir("youtube-connect-routes-");
 
@@ -13,6 +15,7 @@ const { integrationRoutes } = await import("./integration-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { integrationManager } = await import("../integration-manager.js");
 const { __resetForTests, youtubeConnectDeps } = await import("../youtube-connect.js");
+const { youtubeService } = await import("../youtube-service.js");
 
 const states = (integrationManager as unknown as {
   states: Map<string, { id: string; enabled: boolean; connection: string; message: string | null; config: Record<string, unknown> }>;
@@ -64,12 +67,17 @@ function installFakes(deviceCodeBody: unknown = {
   youtubeConnectDeps.saveConnection = async (refreshToken, channelTitle) => {
     saved.push({ refreshToken, channelTitle });
     connected = true;
+    return { ok: true };
   };
   youtubeConnectDeps.clearConnection = async () => {
     cleared++;
     connected = false;
   };
-  youtubeConnectDeps.connectionInfo = async () => ({ connected, channelTitle: connected ? "A Church" : null });
+  youtubeConnectDeps.connectionInfo = async () => ({
+    connected,
+    channelTitle: connected ? "A Church" : null,
+    problem: null,
+  });
 }
 
 before(async () => {
@@ -171,6 +179,59 @@ describe("GET /api/integrations/youtube/connect", () => {
     // A bare DELETE cancels the pending attempt rather than disconnecting, so
     // the connected flag set above must still be what GET reports next.
     assert.equal((done.json as { status: string }).status, "connected");
+  });
+});
+
+describe("a device flow whose first check fails", () => {
+  test("is not reported as a plain Connected", async (t) => {
+    // GUARD. saveYouTubeConnection ran test("youtube") and threw the answer
+    // away, so a token Google issued but YouTube then refused read "Connected —
+    // <channel>" on the connect row and "approved" in /log. Through the real
+    // saver and the real storage read: the bug is in how they compose.
+    const warnings = captureConsole(t, "warn");
+    await seed({ mode: "oauth", clientId: "saved-client-id", clientSecret: "saved-client-secret", refreshToken: "" });
+    let poll: (() => void) | null = null;
+    youtubeConnectDeps.schedule = (fn) => {
+      poll = fn;
+      return () => {};
+    };
+    youtubeConnectDeps.fetch = (async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const body = url.includes("/device/code")
+        ? { device_code: "dc", user_code: "ABCD-EFGH", verification_url: "https://www.google.com/device", expires_in: 1800, interval: 5 }
+        : url.includes("/token")
+          ? { access_token: "at", refresh_token: "rt" }
+          : { items: [{ snippet: { title: "A Church" } }] };
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    // What the integration's own check reaches: Google refusing the new token.
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "invalid_grant", error_description: "Token has been expired or revoked." }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    t.after(async () => {
+      globalThis.fetch = realFetch;
+      youtubeService.stop();
+      await seed({ mode: "key", apiKey: "", channel: "", refreshToken: "" });
+    });
+
+    await callRoute(integrationRoutes, "/api/integrations/youtube/connect", { method: "POST" });
+    assert.ok(poll, "the attempt scheduled no poll");
+    (poll as () => void)();
+    let reply: { status: string; message?: string } = { status: "pending" };
+    await until(async () => {
+      reply = (await callRoute(integrationRoutes, "/api/integrations/youtube/connect")).json as typeof reply;
+      return reply.status !== "pending";
+    }, "the attempt to finish");
+
+    assert.equal(reply.status, "connected", "the token is on file, so the row keeps Reconnect and Disconnect");
+    assert.match(reply.message ?? "", /expired or revoked/, `the failed first check was not in the reply: ${JSON.stringify(reply)}`);
+    assert.ok(
+      warnings.some((w) => w.includes("[youtube] connect:") && w.includes("first check failed")),
+      `/log said nothing about the failed check:\n${warnings.join("\n")}`,
+    );
   });
 });
 

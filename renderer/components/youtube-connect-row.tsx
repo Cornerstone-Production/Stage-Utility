@@ -22,7 +22,7 @@ import { Button, Input } from "./ui";
 type ConnectStatus =
   | { status: "idle" }
   | { status: "pending"; userCode: string; verificationUrl: string; expiresAt: number }
-  | { status: "connected"; channelTitle?: string | null }
+  | { status: "connected"; channelTitle?: string | null; message?: string }
   | { status: "error"; message: string };
 
 const POLL_MS = 2000;
@@ -120,6 +120,12 @@ export function YouTubeConnectRow({
             Cancel
           </Button>
         </div>
+      )}
+
+      {state.status === "connected" && state.message && (
+        // The token is on file, so Reconnect and Disconnect stay; the check that
+        // followed it failed, and that is what the operator needs to read.
+        <span className="text-body text-red-10">{state.message}</span>
       )}
 
       {state.status === "connected" && (
