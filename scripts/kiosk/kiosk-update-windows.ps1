@@ -211,9 +211,8 @@ function Get-StateDirProblem {
     $acl = Get-Acl -LiteralPath $path
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @($SystemSid, $AdminsSid)) { return "$path is owned by $owner" }
-    # A conditional (callback) ACE is left out of GetAccessRules below, so it is
-    # read from the SDDL, and refused whatever it grants.
-    if ($acl.GetSecurityDescriptorSddlForm('Access') -match '\((XA|XD|XU|ZA);') { return "$path has a conditional ACE" }
+    # Every ACE, conditional (callback) ones included: Windows PowerShell lists
+    # those too, as plain allow and deny rules (scripts/test-windows-acl.ps1, case K).
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
       if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -in @($SystemSid, $AdminsSid)) { continue }
       if ([int64]$rule.FileSystemRights -band $WriteMask) { return "$path is writable by $($rule.IdentityReference.Value)" }

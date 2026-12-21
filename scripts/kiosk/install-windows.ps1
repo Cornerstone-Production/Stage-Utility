@@ -178,8 +178,6 @@ $WriteMask = [int64]0x500D0156
 # (bound-to) is in: what is carried over from a folder moved aside must match.
 $IdPattern    = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 $TokenPattern = '^[0-9a-f]{48}$'
-# A conditional (callback) ACE in SDDL: allow, deny, audit, or object allow.
-$CallbackAcePattern = '\((XA|XD|XU|ZA);'
 
 # Whether the state folder is exactly as Protect-StateDir leaves it: owned by SYSTEM
 # or Administrators, inheriting nothing, and no ACE but SYSTEM's, Administrators'
@@ -189,9 +187,8 @@ function Test-StateDirLocked {
   $acl = Get-Acl -LiteralPath $StateDir
   if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($SystemSid, $AdminsSid)) { return $false }
   if (-not $acl.AreAccessRulesProtected) { return $false }
-  # A conditional (callback) ACE is left out of GetAccessRules below, so it is read
-  # from the SDDL: any at all and the folder is not as this installer leaves it.
-  if ($acl.GetSecurityDescriptorSddlForm('Access') -match $CallbackAcePattern) { return $false }
+  # Every ACE, conditional (callback) ones included: Windows PowerShell lists those
+  # too, as plain allow and deny rules (scripts/test-windows-acl.ps1, case P).
   foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
     $sid = $rule.IdentityReference.Value
     if ($sid -in @($SystemSid, $AdminsSid)) { continue }
@@ -239,6 +236,22 @@ function Close-KioskBrowser {
   }
 }
 
+# The logon task enabled again, when this stops after Close-KioskBrowser disabled it.
+function Enable-KioskTask {
+  if (Get-ScheduledTask -TaskName 'StageUtilityKiosk' -ErrorAction SilentlyContinue) {
+    Enable-ScheduledTask -TaskName 'StageUtilityKiosk' | Out-Null
+  }
+}
+
+# $Dir owned by Administrators, every ACE it had reset, inheriting nothing, and
+# $Grants only: explicit ACEs go too, which /inheritance:r alone leaves. /L: on a
+# link, the link itself, never what it points to.
+function Lock-Folder([string]$Dir, [string[]]$Grants) {
+  Invoke-AclCommand -Arguments @($Dir, '/setowner', "*$AdminsSid", '/L', '/Q')
+  Invoke-AclCommand -Arguments @($Dir, '/reset', '/L', '/Q')
+  Invoke-AclCommand -Arguments (@($Dir, '/inheritance:r', '/grant:r') + $Grants + @('/L', '/Q'))
+}
+
 # The old state folder, moved to $To. Its own function so that the Windows CI check
 # can swap the folder for a junction the moment it is moved (scripts/test-windows-acl.ps1,
 # case N).
@@ -263,6 +276,7 @@ function Move-StateDirAside([string]$From, [string]$To) {
 # is itself a link is refused, since moving it would leave whatever it points to.
 function Protect-StateDir {
   $aside = ''
+  $asideWasAdmins = $false
   $existing = Get-Item -LiteralPath $StateDir -Force -ErrorAction SilentlyContinue
   if ($existing) {
     if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -273,63 +287,79 @@ function Protect-StateDir {
     }
     if (-not (Test-StateDirLocked)) {
       Close-KioskBrowser
+      $asideWasAdmins = (Get-Acl -LiteralPath $StateDir).GetOwner([Security.Principal.SecurityIdentifier]).Value -in @($SystemSid, $AdminsSid)
       $aside = '{0}.old-{1}' -f $StateDir, [guid]::NewGuid().ToString('N')
       try {
         Move-StateDirAside -From $StateDir -To $aside
       } catch {
         # The old install stays as it was, so the screen comes back with it.
-        if (Get-ScheduledTask -TaskName 'StageUtilityKiosk' -ErrorAction SilentlyContinue) {
-          Enable-ScheduledTask -TaskName 'StageUtilityKiosk' | Out-Null
-        }
+        Enable-KioskTask
         throw "could not move $StateDir aside to $aside ($($_.Exception.Message)); the kiosk is running from it again. Close whatever has a file open in it (a console in it, say) and run this again."
       }
-      Assert-NotLink $aside
       Write-Output "    moved the old state folder aside to $aside; it is not used again, and once this screen works it can be deleted"
     }
   }
-  $fresh = -not (Test-Path -LiteralPath $StateDir)
-  # Without -Force: a folder somebody made in the moment since the move is an error.
-  if ($fresh) { New-Item -ItemType Directory -Path $StateDir | Out-Null }
-  Invoke-AclCommand -Arguments @($StateDir, '/setowner', "*$AdminsSid", '/Q')
-  Invoke-AclCommand -Arguments @($StateDir, '/reset', '/Q')
-  $grants = @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
-  # Installed as SYSTEM, say by a management tool, there is no other account to name.
-  if ($KioskSid -notin @($SystemSid, $AdminsSid)) { $grants += "*${KioskSid}:(OI)(CI)RX" }
-  Invoke-AclCommand -Arguments (@($StateDir, '/inheritance:r', '/grant:r') + $grants + @('/Q'))
-  # Anything that appeared between making the folder and locking it was not ours.
-  if ($fresh -and @(Get-ChildItem -LiteralPath $StateDir -Force).Count -gt 0) {
-    throw "something was created in $StateDir while it was being made. Look at it, remove the folder, and run this again."
-  }
-  if (-not $aside) { return }
-
-  foreach ($name in @('device-id', 'token')) {
-    $pattern = if ($name -eq 'token') { $TokenPattern } else { $IdPattern }
-    $value = Read-CarriedFile -Dir $aside -Name $name -Pattern $pattern -Owners @($SystemSid, $AdminsSid)
-    if ($value) {
-      [IO.File]::WriteAllText((Join-Path $StateDir $name), $value)
-    } elseif (Test-Path -LiteralPath (Join-Path $aside $name)) {
-      Write-Output "    not carrying over $name from the old folder (not a file an administrator wrote in the expected shape); a new one is made"
+  # From here a failure leaves the logon task as it was before this ran.
+  try {
+    if ($aside) {
+      # The folder moved aside still holds the token, and the old browser profile's
+      # history the enroll URL with it, under whatever ACL it had, which an older
+      # installer left readable (and some, writable) by every user. Locked first,
+      # before anything is read from it, so nobody else can rename it and put a
+      # link in its place; then checked that it is not one already. Only when an
+      # administrator owned it: another account that made the folder could read
+      # everything in it all along, and as its owner could change any ACL put on
+      # it, so locking it would prove nothing.
+      if ($asideWasAdmins) {
+        Lock-Folder -Dir $aside -Grants @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
+      } else {
+        Write-Output "    the old state folder was made by another account, which could read everything in it, so it is left as it is: treat the token it held as known to that account (see docs/kiosk-devices.md)"
+      }
+      Assert-NotLink $aside
     }
+    $fresh = -not (Test-Path -LiteralPath $StateDir)
+    # Without -Force: a folder somebody made in the moment since the move is an error.
+    if ($fresh) { New-Item -ItemType Directory -Path $StateDir | Out-Null }
+    $grants = @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
+    # Installed as SYSTEM, say by a management tool, there is no other account to name.
+    if ($KioskSid -notin @($SystemSid, $AdminsSid)) { $grants += "*${KioskSid}:(OI)(CI)RX" }
+    Lock-Folder -Dir $StateDir -Grants $grants
+    # Anything that appeared between making the folder and locking it was not ours.
+    if ($fresh -and @(Get-ChildItem -LiteralPath $StateDir -Force).Count -gt 0) {
+      throw "something was created in $StateDir while it was being made. Look at it, remove the folder, and run this again."
+    }
+    if (-not $aside) { return }
+
+    foreach ($name in @('device-id', 'token')) {
+      $pattern = if ($name -eq 'token') { $TokenPattern } else { $IdPattern }
+      $value = Read-CarriedFile -Dir $aside -Name $name -Pattern $pattern -Owners @($SystemSid, $AdminsSid)
+      if ($value) {
+        [IO.File]::WriteAllText((Join-Path $StateDir $name), $value)
+      } elseif (Test-Path -LiteralPath (Join-Path $aside $name)) {
+        Write-Output "    not carrying over $name from the old folder (not a file an administrator wrote in the expected shape); a new one is made"
+      }
+    }
+    # The token now lives in the state folder alone. Only from a folder this has
+    # locked: in one another account owns, that account could have put a link
+    # here since it was read.
+    if ($asideWasAdmins -and (Read-CarriedFile -Dir $aside -Name 'token' -Pattern $TokenPattern -Owners @($SystemSid, $AdminsSid))) {
+      Remove-Item -LiteralPath (Join-Path $aside 'token') -Force
+    }
+    # The server binding, to the launcher's own folder, where it writes it now; the
+    # old launcher wrote it as the account installing. The new file is owned by
+    # Administrators, since this runs elevated; the account can still change it,
+    # because %LOCALAPPDATA% gives that account full control of what is made in it.
+    $bound = Read-CarriedFile -Dir $aside -Name 'bound-to' -Pattern $IdPattern -Owners @($SystemSid, $AdminsSid, $KioskSid)
+    $runDir = Join-Path $env:LOCALAPPDATA 'StageUtility'
+    $newBound = Join-Path $runDir 'bound-to'
+    if ($bound -and -not (Test-Path -LiteralPath $newBound)) {
+      New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+      [IO.File]::WriteAllText($newBound, $bound)
+    }
+  } catch {
+    Enable-KioskTask
+    throw
   }
-  # The server binding, to the launcher's own folder, where it writes it now. The
-  # file is owned by Administrators, since this runs elevated; the account can
-  # still change it, because %LOCALAPPDATA% gives that account full control of
-  # what is created in it.
-  # The old launcher wrote it as the account installing.
-  $bound = Read-CarriedFile -Dir $aside -Name 'bound-to' -Pattern $IdPattern -Owners @($SystemSid, $AdminsSid, $KioskSid)
-  $runDir = Join-Path $env:LOCALAPPDATA 'StageUtility'
-  $newBound = Join-Path $runDir 'bound-to'
-  if ($bound -and -not (Test-Path -LiteralPath $newBound)) {
-    New-Item -ItemType Directory -Force -Path $runDir | Out-Null
-    [IO.File]::WriteAllText($newBound, $bound)
-  }
-  # The folder moved aside still holds the token just carried over, and the old
-  # browser profile's history the enroll URL with it, under whatever ACL it had,
-  # which an older installer left readable by every user. Locked to SYSTEM and
-  # Administrators, on the folder only: /T would follow the links in it. What
-  # inherited its ACEs from it loses them.
-  Invoke-AclCommand -Arguments @($aside, '/setowner', "*$AdminsSid", '/Q')
-  Invoke-AclCommand -Arguments @($aside, '/inheritance:r', '/grant:r', "*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F", '/Q')
 }
 
 # The updater: a SYSTEM task, so its script is in Program Files, where only an
