@@ -69,8 +69,10 @@ accepts the connection but does not answer within 10 seconds, or any other failu
 ask, holds the restart the same way while the server's process is still running
 (`[update] restart held: the server did not answer whether it may restart (<why>) but
 its process (pid N) is still running …`); only once that process has exited does the
-restart go ahead. The four
-scripts that restart a server this way all ask: `update.sh`, `update.ps1`, and the
+restart go ahead. Only a successful answer whose `mayRestart` is `true` restarts: an
+error status is a failure to ask, and the field is read as JSON is, whatever its
+spacing. The four
+scripts that restart a server this way all ask, and read the answer the same way: `update.sh`, `update.ps1`, and the
 one-line installers `install.sh` and `install.ps1`. A Homebrew update cannot: `brew
 upgrade` stops the service itself before it finishes.
 

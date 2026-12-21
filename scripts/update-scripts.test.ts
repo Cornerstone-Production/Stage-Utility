@@ -90,6 +90,19 @@ async function gate(body: unknown): Promise<{ url: string; close: () => void }> 
   return { url: `http://127.0.0.1:${port}`, close: () => p.kill() };
 }
 
+/** A server answering the may-restart question with `body` exactly as written, and
+ *  `status`: the spacing and case of a JSON answer, or one that is not JSON at all. Typed
+ *  as JSON, as the server's own answer is: without a text type PowerShell 7 hands the
+ *  body over as bytes. */
+async function rawGate(status: number, body: string): Promise<{ url: string; close: () => void }> {
+  const p = spawn(process.execPath, [
+    "-e",
+    `require("http").createServer((q, r) => { r.statusCode = ${status}; r.setHeader("content-type", "application/json"); r.end(${JSON.stringify(body)}); }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
+  ]);
+  const port = await new Promise<string>((resolve) => p.stdout.once("data", (d) => resolve(String(d).trim())));
+  return { url: `http://127.0.0.1:${port}`, close: () => p.kill() };
+}
+
 /** An address nothing listens on: the server is down. */
 async function nobody(): Promise<string> {
   const srv = net.createServer();
@@ -438,10 +451,50 @@ describe("the installers ask before they restart, as the update scripts do", () 
   });
 
   const env = (url: string, pid?: number) => ({ ...process.env, STAGE_UPDATE_SERVER_URL: url, STAGE_UPDATE_SERVER_PID: pid === undefined ? "" : String(pid) });
-  const runBash = (url: string, pid?: number) =>
-    runAsync("bash", ["-c", `set -euo pipefail; ${bashFn(path.join(ROOT, "install.sh"))}\nif out="$(may_restart)"; then echo "go|$out"; else echo "hold|$out"; fi`], env(url, pid));
-  const runPs = (url: string, pid?: number) =>
-    runAsync("pwsh", ["-NoProfile", "-Command", `${psFn(path.join(ROOT, "install.ps1"))}\n$g = Ask-MayRestart; "$(if ($g[0]) { 'go' } else { 'hold' })|$($g[1])"`], env(url, pid));
+  const bashIn = (file: string) => (url: string, pid?: number) =>
+    runAsync("bash", ["-c", `set -euo pipefail; ${bashFn(file)}\nif out="$(may_restart)"; then echo "go|$out"; else echo "hold|$out"; fi`], env(url, pid));
+  const psIn = (file: string) => (url: string, pid?: number) =>
+    runAsync("pwsh", ["-NoProfile", "-Command", `${psFn(file)}\n$g = Ask-MayRestart; "$(if ($g[0]) { 'go' } else { 'hold' })|$($g[1])"`], env(url, pid));
+  const runBash = bashIn(path.join(ROOT, "install.sh"));
+  const runPs = psIn(path.join(ROOT, "install.ps1"));
+
+  // One rule, four copies: each is run as written in its own file, so a copy that reads an
+  // answer differently is red here even while the text checks above pass. The server sends
+  // compact JSON; anything else a proxy or a future server could send must not split them.
+  // The server's process is running throughout, so a failure to ask holds.
+  const ANSWERS: [string, number, string, "go" | "hold"][] = [
+    ["compact JSON allowing it", 200, '{"mayRestart":true,"reasons":[]}', "go"],
+    ["spaced JSON allowing it", 200, '{"mayRestart": true, "reasons": []}', "go"],
+    ["JSON across lines allowing it", 200, '{\n  "mayRestart" : true\n}', "go"],
+    ["JSON refusing it", 200, '{"mayRestart":false,"reasons":["A PCO service is live"]}', "hold"],
+    ["the string \"true\"", 200, '{"mayRestart":"true"}', "hold"],
+    ["another key's case", 200, '{"MayRestart":true}', "hold"],
+    ["an empty answer", 200, "", "hold"],
+    ["a page that is not JSON", 200, "<html>mayRestart</html>", "hold"],
+    ["an error status carrying a yes", 500, '{"mayRestart":true}', "hold"],
+  ];
+  const copies: [string, (url: string, pid?: number) => Promise<string>, boolean | string][] = [
+    ["install.sh", runBash, true],
+    ["scripts/update.sh", bashIn(path.join(SCRIPTS, "update.sh")), true],
+    ["install.ps1", runPs, pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
+    ["scripts/update.ps1", psIn(path.join(SCRIPTS, "update.ps1")), pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
+  ];
+  for (const [name, run, available] of copies) {
+    test(`${name} reads every answer by the one rule`, { skip: available === true ? false : String(available) }, async () => {
+      const live = standInServer();
+      const got = await Promise.all(
+        ANSWERS.map(async ([label, status, body]) => {
+          const g = await rawGate(status, body);
+          try {
+            return `${label}: ${(await run(g.url, live)).split("|")[0]}`;
+          } finally {
+            g.close();
+          }
+        }),
+      );
+      assert.deepEqual(got, ANSWERS.map(([label, , , want]) => `${label}: ${want}`));
+    });
+  }
 
   const shells: [string, (url: string, pid?: number) => Promise<string>, boolean | string][] = [
     ["install.sh", runBash, true],

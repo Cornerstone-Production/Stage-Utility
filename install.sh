@@ -107,16 +107,20 @@ log() { printf '[install %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 # refused connection means the server is down, with nothing to interrupt. A
 # server that is slow or busy, or any other failure to ask, holds the restart
 # while the server's process still runs; once that process is gone, the restart
-# goes ahead. The same function is in scripts/update.sh and install.sh;
-# scripts/update-scripts.test.ts runs both.
+# goes ahead. Only a 2xx answer whose mayRestart is true (JSON: spacing does not
+# matter, case does) restarts. The same function is in scripts/update.sh and
+# install.sh, and its PowerShell twin in update.ps1 and install.ps1; each script is
+# fetched and run on its own, so none can load another's. scripts/update-scripts.test.ts
+# holds the bash pair and the PowerShell pair to the same text and runs all four on
+# the same answers.
 # Prints what it decided; returns 0 to restart, 1 to hold.
 may_restart() {
   [ -n "${STAGE_UPDATE_SERVER_URL:-}" ] || return 0
-  local answer rc why pid="${STAGE_UPDATE_SERVER_PID:-}"
+  local answer rc why pid="${STAGE_UPDATE_SERVER_PID:-}" go='"mayRestart"[[:space:]]*:[[:space:]]*true'
   if ! command -v curl >/dev/null 2>&1; then
     why="no curl"
-  elif answer="$(curl -sS --max-time 10 --max-redirs 0 "$STAGE_UPDATE_SERVER_URL/api/update/may-restart" 2>&1)"; then
-    case "$answer" in *'"mayRestart":true'*) return 0 ;; esac
+  elif answer="$(curl -fsS --max-time 10 --max-redirs 0 "$STAGE_UPDATE_SERVER_URL/api/update/may-restart" 2>&1)"; then
+    if [[ "$answer" =~ $go ]]; then return 0; fi
     echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
     return 1
   else

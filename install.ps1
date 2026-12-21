@@ -106,14 +106,17 @@ if ($env:STAGE_UPDATE_LOG)      { $script:LogTargets += $env:STAGE_UPDATE_LOG }
 # failure to ask, holds the restart while the server's process still runs; once
 # that process is gone, the restart goes ahead. Refused is told by the socket
 # error inside the exception, which Windows PowerShell 5.1 (WebException) and
-# PowerShell 7 (HttpRequestException) both carry. The same function is in
-# scripts/update.ps1 and install.ps1. Returns @(restart?, what it decided).
+# PowerShell 7 (HttpRequestException) both carry. Only a 2xx answer whose
+# mayRestart is true (JSON: spacing does not matter, case does: -cmatch) restarts.
+# The same function is in scripts/update.ps1 and install.ps1, and its bash twin in
+# update.sh and install.sh; scripts/update-scripts.test.ts runs all four on the same
+# answers. Returns @(restart?, what it decided).
 function Ask-MayRestart {
   if (-not $env:STAGE_UPDATE_SERVER_URL) { return @($true, "") }
   $why = $null
   try {
     $r = Invoke-WebRequest -Uri "$($env:STAGE_UPDATE_SERVER_URL)/api/update/may-restart" -TimeoutSec 10 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
-    if ($r.Content -match '"mayRestart"\s*:\s*true') { return @($true, "") }
+    if ($r.Content -cmatch '"mayRestart"\s*:\s*true') { return @($true, "") }
     $answer = [string]$r.Content
   } catch {
     $e = $_.Exception
