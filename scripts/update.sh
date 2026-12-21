@@ -171,7 +171,8 @@ write_result() {
   NEED_INSTALL=1
   NEED_BUILD=1
   # What is installed and built is judged from the commit the last clean install and build
-  # finished on (build/.built-rev, written below only once both have), not from HEAD before
+  # finished on (build/.built-rev, removed before any install or build and written again
+  # only once both have succeeded), not from HEAD before
   # the pull: a failed `npm ci` or build leaves HEAD on the new commit, and a retry that diffed
   # from there would see nothing to do and restart onto a tree that never built.
   BASE=none
@@ -223,6 +224,14 @@ write_result() {
   if [ "$BUNDLE_KNOWN_FAILED" = "1" ] && [ "$NEED_BUILD" = "0" ]; then
     { printf '%s\n' "$NEW_REV"; tail -n +2 build/servicecue.failed; } > build/servicecue.failed.tmp && mv build/servicecue.failed.tmp build/servicecue.failed
     echo "[update] the page bundle failed to build on the last build and no build input changed — not retrying (build/servicecue.failed)"
+  fi
+
+  # The record names a tree this run is about to change: gone until the work succeeds, so a
+  # failed install or build leaves none and the next run does the whole of it again, whatever
+  # the commit it lands on. A record left behind would name the last good commit over a
+  # node_modules that `npm ci` has already emptied.
+  if [ "$NEED_INSTALL" = "1" ] || [ "$NEED_BUILD" = "1" ]; then
+    rm -f build/.built-rev || { echo "[update] could not remove build/.built-rev before the install and build"; write_result false; exit 1; }
   fi
 
   if [ "$NEED_INSTALL" = "1" ]; then

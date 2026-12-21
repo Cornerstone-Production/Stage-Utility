@@ -215,10 +215,10 @@ keeps its plain label: it cannot reach the override, so it does not offer one.
 just restarts, because the backend runs via tsx.
 
 What is needed is judged against the commit the last install and build finished on,
-which an update records in `build/.built-rev` only once both have succeeded. A failed
-`npm ci` or build has already moved the checkout to the new commit, so the next attempt
-still sees every change since the last finished build and does the work again, rather
-than finding nothing changed and restarting onto a tree that never built. A checkout
+recorded in `build/.built-rev`. An update that installs or builds removes the record
+first and writes it again only once both have succeeded, so a failed `npm ci` or build
+leaves none, and the next attempt reinstalls and rebuilds whatever commit it lands on,
+rather than finding nothing changed and restarting onto a tree that never built. A checkout
 with no record (one last updated by an older release, or whose `build/` was removed)
 reinstalls and rebuilds once: `[update] no record of a finished install and build
 (build/.built-rev) - reinstalling and rebuilding`. So does one whose record names a

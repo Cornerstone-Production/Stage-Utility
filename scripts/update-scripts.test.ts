@@ -164,6 +164,9 @@ interface Case {
   /** This npm call fails on the first run, which must then fail; the second run, with npm
    *  working again and nothing new on origin, is the one returned. */
   failOnce?: "ci --include=dev" | "run build";
+  /** After the failed run, origin reverts the update, so the retry lands on a third commit
+   *  whose files are the first's again: what is on disk is still not what the record names. */
+  revertAfterFailure?: boolean;
   /** A failure marker left by the last build: for the commit the update starts from, or an older one. */
   marker?: "this-commit" | "older-commit";
   /** The checkout's change helpers exit non-zero without answering (3 and 4, so the log can tell them apart), as an unrunnable one does. */
@@ -259,6 +262,10 @@ function runUpdate(
     assert.equal(git(repo, "rev-parse", "HEAD").trim(), second, "the failed run has moved the checkout to the new commit, as a real one does");
     fs.rmSync(path.join(dir, "npm-fails"));
     fs.rmSync(calls, { force: true });
+    if (c.revertAfterFailure) {
+      git(other, "revert", "--no-edit", "HEAD");
+      git(other, "push", "-q", "origin", "main");
+    }
   }
   const result = runOnce(c.fails === true);
   const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
@@ -339,8 +346,16 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.deepEqual(runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev" }).calls, ["ci --include=dev", "run build"]);
     });
 
-    test("a retry after a failed build builds", () => {
-      assert.deepEqual(runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build" }).calls, ["run build"]);
+    test("a retry after a failed build reinstalls and builds", () => {
+      assert.deepEqual(runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build" }).calls, ["ci --include=dev", "run build"]);
+    });
+
+    // npm ci empties node_modules before it fails. A retry landing on a commit whose lockfile
+    // matches the last finished build's would find nothing to install, if that record survived.
+    test("a retry after a failed npm ci reinstalls, even onto a commit that undoes the update", () => {
+      const r = runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev", revertAfterFailure: true });
+      assert.notEqual(r.head, r.second, "the retry landed on the revert");
+      assert.deepEqual(r.calls, ["ci --include=dev", "run build"]);
     });
 
     test("a finished update records the commit it installed and built", () => {

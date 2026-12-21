@@ -158,7 +158,8 @@ try {
   $needInstall = $true
   $needBuild = $true
   # What is installed and built is judged from the commit the last clean install and build
-  # finished on (build/.built-rev, written below only once both have), not from HEAD before
+  # finished on (build/.built-rev, removed before any install or build and written again
+  # only once both have succeeded), not from HEAD before
   # the pull: a failed `npm ci` or build leaves HEAD on the new commit, and a retry that diffed
   # from there would see nothing to do and restart onto a tree that never built.
   $base = "none"
@@ -218,6 +219,19 @@ try {
     $why = @(Get-Content "build/servicecue.failed" | Select-Object -Skip 1)
     (@($newRev) + $why) | Set-Content "build/servicecue.failed"
     "[update] the page bundle failed to build on the last build and no build input changed - not retrying (build/servicecue.failed)" | Out-File -Append $log
+  }
+
+  # The record names a tree this run is about to change: gone until the work succeeds, so a
+  # failed install or build leaves none and the next run does the whole of it again, whatever
+  # the commit it lands on. A record left behind would name the last good commit over a
+  # node_modules that `npm ci` has already emptied.
+  if ($needInstall -or $needBuild) {
+    try {
+      if (Test-Path "build/.built-rev") { Remove-Item -Force "build/.built-rev" -ErrorAction Stop }
+    } catch {
+      "[update] could not remove build/.built-rev before the install and build" | Out-File -Append $log
+      throw
+    }
   }
 
   if ($needInstall) {
