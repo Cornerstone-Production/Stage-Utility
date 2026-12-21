@@ -190,7 +190,10 @@ prints where that directory is. A server's unit or plist and its install tree ar
 removed only once systemd or launchd confirms the server has stopped; one still
 running (a masked unit, a systemd it cannot reach) is left in place with a warning
 (`… did not stop it, so … is left in place`), and the script ends `Done, with
-problems above.` and exits 1. Stop it, then run the script again. Homebrew is separate and unsudoed on purpose:
+problems above.` and exits 1. Stop it, then run the script again. If you installed to
+a custom `STAGE_PREFIX`, pass the same value to the uninstaller; it refuses a prefix
+that is empty, `/`, or has fewer than two path components (`/opt`, `/usr`, `/home`),
+after resolving links, before it stops or removes anything. Homebrew is separate and unsudoed on purpose:
 brew refuses to run as root, and its agent lives in your own `gui/<uid>` domain,
 which root cannot reach.
 
