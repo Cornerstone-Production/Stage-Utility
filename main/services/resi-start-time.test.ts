@@ -14,7 +14,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -31,19 +30,15 @@ type Inner = {
 };
 const inner = resiService as unknown as Inner;
 
-/** Resolves once stream-starts.json holds `start` for Resi; fails, saying what it holds, if that does not happen. */
+/** Fails, saying what it holds, unless stream-starts.json holds `start` for Resi. */
 async function persistedStart(start: string): Promise<void> {
   const { getUserDataPath } = await import("./app-paths.js");
-  const file = path.join(getUserDataPath(), "stream-starts.json");
   let held = "(no file)";
-  for (let waited = 0; waited < 3000; waited += 10) {
-    try {
-      held = readFileSync(file, "utf8");
-      if ((JSON.parse(held) as Record<string, string>).resi === start) return;
-    } catch {
-      /* not written yet */
-    }
-    await sleep(10);
+  try {
+    held = readFileSync(path.join(getUserDataPath(), "stream-starts.json"), "utf8");
+    if ((JSON.parse(held) as Record<string, string>).resi === start) return;
+  } catch {
+    /* no file: said below */
   }
   assert.fail(`the observed start never reached stream-starts.json, which holds ${held}`);
 }
@@ -98,10 +93,11 @@ describe("a stream we watched begin", () => {
     inner.startedFor(NONE);
     const first = inner.startedFor(LIVE);
     assert.ok(first, "watched the stream go live and still got no start");
-    // The save is not awaited by the poll, so wait for it to land on disk.
+    // A restart: the queued save lands, everything in memory goes (the store's own
+    // copy too, or init() answers from it and never reads the file), and the start
+    // is read back from stream-starts.json.
+    await streamStartStore._restart();
     await persistedStart(first);
-    // A restart: everything in memory goes, and the start is read back from the file.
-    streamStartStore._reset();
     assert.equal(streamStartStore.known("resi"), null, "the restart left the start in memory, so this proves nothing about the file");
     await streamStartStore.init();
     inner.sawOffAir = false;
