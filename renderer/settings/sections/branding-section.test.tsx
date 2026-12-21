@@ -209,7 +209,7 @@ describe("the accent", () => {
     const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
 
     /** Mount, open the colour panel and type a hex into it; `next()` re-renders over fresh handlers. */
-    async function drag(value: string) {
+    async function drag(value: string, saved: string | null = null) {
       const writes: Partial_[] = [];
       const makeHandlers = () => ({
         handleSetBranding: async (p: Partial_) => {
@@ -226,7 +226,7 @@ describe("the accent", () => {
           React.createElement(
             TooltipProvider,
             null,
-            React.createElement(BrandingSection, { stageState: { ...BASE }, handlers } as never),
+            React.createElement(BrandingSection, { stageState: { ...BASE, accentColor: saved }, handlers } as never),
           ),
         );
       const view = render(tree(makeHandlers()));
@@ -245,6 +245,30 @@ describe("the accent", () => {
       assert.deepEqual(writes, [], "a new handlers identity flushed the pending save early");
       await wait(400);
       assert.deepEqual(writes, [{ accentColor: "#123456" }]);
+    });
+
+    test("a preset clicked inside the debounce wins: the pending drag value never lands over it", async () => {
+      const { writes } = await drag("#123456");
+      await press(screen.getByRole("button", { name: "Set accent #0d9488" }));
+      await wait(400);
+      assert.deepEqual(writes, [{ accentColor: "#0d9488" }], "the pending drag value overwrote the preset");
+    });
+
+    test("Default clicked inside the debounce wins too", async () => {
+      const { writes } = await drag("#123456");
+      await press(screen.getByRole("button", { name: "Default" }));
+      await wait(400);
+      assert.deepEqual(writes, [{ accentColor: null }], "the pending drag value overwrote Default");
+    });
+
+    test("dragging back to the saved colour drops the earlier pending value", async () => {
+      // The pending #123456 would otherwise land while the swatch shows the saved colour.
+      const { writes } = await drag("#123456", "#2e6691");
+      await act(async () => {
+        fireEvent.change(screen.getByLabelText("Custom accent color value"), { target: { value: "#2e6691" } });
+      });
+      await wait(400);
+      assert.deepEqual(writes, [], "the earlier pending value landed over the saved colour");
     });
 
     test("new handlers, then closing the page with a change pending, saves it once, not twice", async () => {
