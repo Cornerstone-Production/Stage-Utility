@@ -144,10 +144,21 @@ describe("a body the limits refuse leaves the stored config alone", () => {
     assert.equal(out.config.quickReplies.length, 12);
   });
 
-  test("a quick reply listed twice is saved once, in its first place", async () => {
-    const { config } = await messagingStore.replace(body({ quickReplies: ["Copy", "Need 2 min", " Copy ", "copy"] }));
-    assert.deepEqual(config.quickReplies, ["Copy", "Need 2 min", "copy"]);
-    assert.deepEqual(messagingStore.get().quickReplies, ["Copy", "Need 2 min", "copy"]);
+  test("a quick reply listed twice is refused, and one cased differently is not", async () => {
+    assert.match(await refusal(body({ quickReplies: ["Copy", "Need 2 min", " Copy "] })), /"Copy" is already a quick reply/);
+    const { config } = await messagingStore.replace(body({ quickReplies: ["Copy", "copy"] }));
+    assert.deepEqual(config.quickReplies, ["Copy", "copy"]);
+  });
+
+  test("a file a save wrote before replies had to differ loads with each once, and restores", async () => {
+    fs.writeFileSync(FILE, JSON.stringify({ ...messagingStore.get(), quickReplies: ["Copy", "Walking now", "Copy"] }));
+    await messagingStore.reload();
+    assert.deepEqual(messagingStore.get().quickReplies, ["Copy", "Walking now"]);
+    // The next save, of anything, is not refused for a repeat the page never sent.
+    await messagingStore.replace(body({ quickReplies: messagingStore.get().quickReplies }));
+    const { restoreCheckFor } = await import("./stores.js");
+    const result = await restoreCheckFor("messaging.json")!({ version: 1, groups: [], quickMessages: [], quickReplies: ["Copy", "Copy"] });
+    assert.equal(result.ok, true, "a backup holding a repeated reply was refused");
   });
 
   test("an id the body names twice", async () => {
