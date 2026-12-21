@@ -15,7 +15,7 @@ import { addLeqSample } from "./spl-leq.js";
 import { broadcast } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { isSafeFieldName } from "./safe-key.js";
-import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { smaartService } from "./smaart-service.js";
 import { splHistoryStore } from "./spl-history-store.js";
 import {
@@ -65,6 +65,8 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
   protected readonly persistDebounceMs = 60_000;
 
   private lastBroadcastAt = 0;
+  /** Every close's archive work so far, in order (see closeArchive). */
+  private archiveClosing: Promise<void> = Promise.resolve();
 
   protected createRecord(ctx: NewRecordContext): ServiceSplHistory {
     return { ...ctx, meterId: null, metricKey: null, endedAt: null, items: [] };
@@ -243,20 +245,35 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
   }
 
   /** Close every open item and the record (ItemRecorder), then the raw-archive
-   *  files. */
+   *  files. Only an open record: a second finalize of a closed one (a split
+   *  after a stop) would close its archive again mid-taper. */
   protected override finalizeRecord(iso?: string): void {
-    if (!this.current) return;
+    const open = this.getOpenRecord();
+    if (!open) return;
     super.finalizeRecord(iso);
-    // The record is closed: name what the raw layer captured, then release the
-    // appenders. A later item going live reopens the record and the files resume.
-    const ctx = { serviceKey: this.current.serviceKey, serviceDate: this.current.serviceDate };
-    void sampleArchive
-      .writeManifest(ctx)
-      .then(() => {
-        // Reopened while the manifest flushed: its writers are in use again.
-        if (this.getOpenRecord()?.serviceKey !== ctx.serviceKey) sampleArchive.closeService(ctx.serviceKey);
-      })
-      .catch((err) => console.error("[spl-recorder] archive close failed:", scrubError(err)));
+    const ctx = { serviceKey: open.serviceKey, serviceDate: open.serviceDate };
+    // Not awaited: this runs on the live tick. Chained, so a close, reopen and
+    // close again cannot land an older manifest over a newer one.
+    this.archiveClosing = this.archiveClosing.then(() => this.closeArchive(ctx)).catch((err: unknown) => {
+      console.error(
+        `[spl-recorder] could not write the archive manifest for ${scrub(ctx.serviceKey)} (${scrubCause(errorMessage(err))}); its rows are on disk, and the next close of it writes the manifest again`,
+      );
+    });
+  }
+
+  /**
+   * Name what the raw layer captured, then release its writers once their
+   * queued rows land, unless the record reopened meanwhile (the mode dropped
+   * and the same item came back a tick later): its writers are in use again.
+   * Throws when the manifest could not be written; the writers are released
+   * either way.
+   */
+  private async closeArchive(ctx: { serviceKey: string; serviceDate: string }): Promise<void> {
+    try {
+      await sampleArchive.writeManifest(ctx);
+    } finally {
+      await sampleArchive.closeService(ctx.serviceKey, () => this.getOpenRecord()?.serviceKey === ctx.serviceKey);
+    }
   }
 }
 
