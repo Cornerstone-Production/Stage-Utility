@@ -125,6 +125,12 @@ stage-utility-<version>-<os>-<arch>.tar.gz
 
 Targets: `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win-x64`.
 
+The build refuses to archive an interface built from older files than the tree it
+packs, and it checks each Node runtime against nodejs.org's `SHASUMS256.txt` only
+after verifying that list's signature (`gpg`) against the release keys pinned in
+`scripts/node-release-keys.asc`. Refresh that file from the active keys of
+`github.com/nodejs/release-keys` when the Node team rotates a signer.
+
 When the release's tree has the [Mac output helper](../kiosk-devices.md#installing-the-mac-output-helper)
 (`helper/macos/build-app.sh`), it is built too, on two macOS runners side by side, one
 per architecture, and the same release carries two more assets:
