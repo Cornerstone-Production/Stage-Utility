@@ -3,7 +3,14 @@ import { errorMessage } from "./errors.js";
 import type { SplMetricsDTO } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";
 import { StatusIntegration } from "./integration-base.js";
-import { ModernSmaartAdapter, type SmaartAdapter, type SmaartInput, type SplReading } from "./smaart-protocol.js";
+import {
+  ModernSmaartAdapter,
+  STREAM_IDLE_MS,
+  type SmaartAdapter,
+  type SmaartInput,
+  type SplReading,
+  type SplStreamStall,
+} from "./smaart-protocol.js";
 import { trailing } from "./timers.js";
 
 /** The one seam: tests drive the connect path without a Smaart. */
@@ -17,6 +24,12 @@ const TARGET_FPS = 4;
 
 const OFFLINE: SplMetricsDTO = { connected: false, apiVersion: null, meters: {} };
 
+/** What the log says when the adapter gave up on a stream itself. */
+const STALL_LINES: Record<SplStreamStall, string> = {
+  "connect-timeout": "a meter stream never opened — reconnecting",
+  idle: `a meter stream went silent for ${STREAM_IDLE_MS / 1000} s — reconnecting`,
+};
+
 function meterId(deviceName: string, channelName: string): string {
   return `${deviceName}::${channelName}`;
 }
@@ -28,6 +41,10 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
 
   private adapter: SmaartAdapter | null = null;
   private streamClosers: (() => void)[] = [];
+  /** A reading has arrived since the last connect. The back-off is forgiven on
+   *  the first one, not on connect: a Smaart that answers the control socket but
+   *  never streams would otherwise be retried at the base delay forever. */
+  private streaming = false;
 
   /** Coalesces a burst of readings into one broadcast. */
   private readonly throttle = trailing(BROADCAST_THROTTLE_MS, () => this.publish(this.last, false));
@@ -107,8 +124,9 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
         };
       }
       this.last = { connected: true, apiVersion: adapter.apiVersion, meters };
+      this.streaming = false;
       this.openStreams(adapter, inputs);
-      this.resetBackoff();
+      if (inputs.length === 0) this.resetBackoff();
       this.report(
         "connected",
         `Connected to ${adapter.serverInfo?.applicationName ?? "Smaart"} — ${inputs.length} input(s)`,
@@ -139,13 +157,17 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
         inp,
         TARGET_FPS,
         (reading: SplReading) => this.onReading(id, reading),
-        () => this.onStreamClose(adapter),
+        (stall) => this.onStreamClose(adapter, stall),
       );
       this.streamClosers.push(closer);
     }
   }
 
   private onReading(id: string, reading: SplReading): void {
+    if (!this.streaming) {
+      this.streaming = true;
+      this.resetBackoff();
+    }
     const meter = this.last.meters[id];
     if (meter) {
       meter.metrics = reading.metrics;
@@ -162,13 +184,14 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
   }
 
   /** A stream dropped — if we're still meant to be running, reconnect the lot. */
-  private onStreamClose(adapter: SmaartAdapter): void {
+  private onStreamClose(adapter: SmaartAdapter, stall?: SplStreamStall): void {
     if (!this.running || this.adapter !== adapter) return;
-    this.noteOutage("stream closed — reconnecting");
+    if (stall) this.noteOutage(STALL_LINES[stall], `stall:${stall}`);
+    else this.noteOutage("stream closed — reconnecting");
     this.teardownStreams();
     if (this.adapter === adapter) this.adapter = null;
     adapter.close();
-    this.report("error", "Smaart stream dropped — reconnecting");
+    this.report("error", stall ? "Smaart stream stalled — reconnecting" : "Smaart stream dropped — reconnecting");
     this.goOffline();
     this.scheduleReconnect();
   }

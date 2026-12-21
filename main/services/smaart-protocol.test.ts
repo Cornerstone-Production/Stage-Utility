@@ -127,3 +127,56 @@ test("Smaart: a reply carrying no sequence number still answers the oldest reque
 
   assert.deepEqual((await inputs).map((i) => i.channelName), ["FOH"]);
 });
+
+const meter = { deviceName: "dev", channelName: "FOH", channelIndex: 0, streamEndpoint: "/s/FOH" };
+const frame = { deviceName: "dev", channelName: "FOH", timestamp: null, metrics: [{ "SPL A Slow": 80 }] };
+
+test("Smaart: a meter stream that never opens is given up on", async (t) => {
+  useFakeSocket(t);
+  const adapter = new ModernSmaartAdapter("smaart.example", 26000);
+  const closes: unknown[] = [];
+  adapter.openSplStream(meter, 4, () => {}, (stall) => closes.push(stall));
+  const stream = FakeSocket.all[0];
+
+  t.mock.timers.tick(60_000);
+
+  assert.deepEqual(closes, ["connect-timeout"], "a stream that never opened was never closed");
+  assert.equal(stream.closed, true, "the unopened socket was left open");
+});
+
+test("Smaart: a meter stream that goes silent is closed; one that keeps reading is not", async (t) => {
+  useFakeSocket(t);
+  const adapter = new ModernSmaartAdapter("smaart.example", 26000);
+  const closes: unknown[] = [];
+  const readings: number[] = [];
+  adapter.openSplStream(meter, 4, (r) => readings.push(r.metrics["SPL A Slow"]), (stall) => closes.push(stall));
+  const stream = FakeSocket.all[0];
+  stream.open();
+
+  // Readings at 4 fps for a minute keep it alive.
+  for (let i = 0; i < 240; i++) {
+    t.mock.timers.tick(250);
+    stream.reply(frame);
+  }
+  assert.deepEqual(closes, [], "a stream still reading was closed");
+
+  t.mock.timers.tick(60_000);
+
+  assert.deepEqual(closes, ["idle"], "a silent stream was never closed");
+  assert.equal(stream.closed, true, "the silent socket was left open");
+  stream.reply(frame);
+  assert.equal(readings.length, 240, "a frame after the stream closed was read");
+});
+
+test("Smaart: closing a meter stream stops its watchdog", async (t) => {
+  useFakeSocket(t);
+  const adapter = new ModernSmaartAdapter("smaart.example", 26000);
+  const closes: unknown[] = [];
+  const close = adapter.openSplStream(meter, 4, () => {}, (stall) => closes.push(stall));
+  FakeSocket.all[0].open();
+
+  close();
+  t.mock.timers.tick(60_000);
+
+  assert.deepEqual(closes, [undefined], "the closer's own close was reported as a stall, or twice");
+});

@@ -19,6 +19,12 @@ not supported.
   (e.g. `SPL Fast`, `SPL A Slow`, `LAeq 10`). The connect/reconnect loop uses
   exponential backoff, capped by the PCO-time-aware service window, and only pushes
   when a display is subscribed.
+- A meter stream that does not open within 6 s, or sends no reading for 10 s,
+  is treated as dropped: every stream reconnects through the same backoff, and
+  the log says `[smaart] a meter stream went silent for 10 s — reconnecting`
+  once per outage. The backoff is forgiven on the first reading after a
+  reconnect, not on the connect itself, so a Smaart that answers but never
+  streams is retried at a growing interval rather than every few seconds.
 
 State broadcasts on the `spl:metrics` SSE channel. The latest snapshot is also read
 by the SPL history recorder (independent of whether any display is watching).

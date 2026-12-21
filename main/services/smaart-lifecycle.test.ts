@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { afterEach, test, type TestContext } from "node:test";
 
 import { smaartDeps, smaartService } from "./smaart-service.js";
-import type { SmaartAdapter, SmaartInput } from "./smaart-protocol.js";
+import type { SmaartAdapter, SmaartInput, SplReading, SplStreamStall } from "./smaart-protocol.js";
 
 const realAdapter = smaartDeps.adapter;
 
@@ -21,7 +21,8 @@ const realAdapter = smaartDeps.adapter;
 class ScriptedSmaart implements SmaartAdapter {
   readonly serverInfo = null;
   closed = false;
-  private streamCloses: (() => void)[] = [];
+  private streamCloses: ((stall?: SplStreamStall) => void)[] = [];
+  private streamReadings: ((r: SplReading) => void)[] = [];
   private held: { resolve: () => void; reject: (e: Error) => void } | null = null;
 
   constructor(
@@ -45,9 +46,25 @@ class ScriptedSmaart implements SmaartAdapter {
     return Promise.resolve(this.inputs);
   }
 
-  openSplStream(_input: SmaartInput, _fps: number, _onReading: unknown, onClose: () => void): () => void {
+  openSplStream(
+    _input: SmaartInput,
+    _fps: number,
+    onReading: (r: SplReading) => void,
+    onClose: (stall?: SplStreamStall) => void,
+  ): () => void {
     this.streamCloses.push(onClose);
+    this.streamReadings.push(onReading);
     return () => {};
+  }
+
+  /** Every stream gives up at once, as the adapter's watchdog does when Smaart stops pushing. */
+  stallAll(stall: SplStreamStall): void {
+    for (const cb of [...this.streamCloses]) cb(stall);
+  }
+
+  /** One stream delivers a reading. */
+  read(r: SplReading): void {
+    this.streamReadings[0]?.(r);
   }
 
   /** One stream drops, as Smaart closing a meter socket does. */
@@ -165,4 +182,55 @@ test("Smaart: a failure after the streams opened queues one reconnect", async (t
   await settle();
 
   assert.equal(delays.length, 1, `one failed connect queued ${delays.length} reconnects`);
+});
+
+test("Smaart: streams that stall on every connect back off instead of retrying at the base delay", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  quiet(t);
+  const adapters: ScriptedSmaart[] = [];
+  smaartDeps.adapter = () => {
+    const a = new ScriptedSmaart("4", [input(1), input(2)]);
+    adapters.push(a);
+    return a;
+  };
+  const delays = retries(t);
+
+  smaartService.configure("smaart.example", 26000, null);
+  await settle();
+  for (let i = 0; i < 3; i++) {
+    adapters.at(-1)?.stallAll("idle");
+    await settle();
+    t.mock.timers.tick(delays.at(-1) ?? 0);
+    await settle();
+  }
+
+  assert.equal(delays.length, 3, `three stalls of two streams queued ${delays.length} reconnects`);
+  assert.ok(
+    delays[0] < delays[1] && delays[1] < delays[2],
+    `a Smaart that connects but never streams was retried at ${delays.join(", ")} ms`,
+  );
+});
+
+test("Smaart: a reading forgives the back-off", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  quiet(t);
+  const adapters: ScriptedSmaart[] = [];
+  smaartDeps.adapter = () => {
+    const a = new ScriptedSmaart("4", [input(1)]);
+    adapters.push(a);
+    return a;
+  };
+  const delays = retries(t);
+
+  smaartService.configure("smaart.example", 26000, null);
+  await settle();
+  adapters.at(-1)?.stallAll("idle");
+  await settle();
+  t.mock.timers.tick(delays[0]);
+  await settle();
+  adapters.at(-1)?.read({ deviceName: "dev", channelName: "ch1", metrics: { "SPL A Slow": 80 }, timestamp: null });
+  adapters.at(-1)?.stallAll("idle");
+  await settle();
+
+  assert.equal(delays[1], delays[0], "a stream that read before stalling kept the back-off");
 });

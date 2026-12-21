@@ -25,6 +25,7 @@
 import { clamp } from "./clamp.js";
 import { toError } from "./errors.js";
 import { scrub } from "./scrub.js";
+import { armTimeout, cleared } from "./timers.js";
 
 /** Flattened SPL metric values keyed exactly as Smaart names them. */
 export interface SplMetrics {
@@ -62,12 +63,14 @@ export interface SmaartAdapter {
   connect(opts: { password?: string | null }): Promise<void>;
   /** Query the list of calibrated inputs (meters). */
   listInputs(): Promise<SmaartInput[]>;
-  /** Open an SPL stream for one input. Returns a closer. */
+  /** Open an SPL stream for one input. Returns a closer. onClose fires once,
+   *  with why when the adapter gave up on the stream itself (a socket that never
+   *  opened, or one that went silent), and without when it closed or errored. */
   openSplStream(
     input: SmaartInput,
     targetFPS: number,
     onReading: (r: SplReading) => void,
-    onClose: () => void,
+    onClose: (stall?: SplStreamStall) => void,
   ): () => void;
   /** Tear down the control connection (and is a no-op if already closed). */
   close(): void;
@@ -75,6 +78,12 @@ export interface SmaartAdapter {
 
 const CONNECT_TIMEOUT_MS = 6000;
 const REQUEST_TIMEOUT_MS = 5000;
+/** A meter pushes at its target rate (1 to 8 fps) for as long as it logs, so
+ *  10 s without a frame is a stalled or half-open socket, not a quiet room. */
+export const STREAM_IDLE_MS = 10_000;
+
+/** Why the adapter closed an SPL stream itself. */
+export type SplStreamStall = "connect-timeout" | "idle";
 /** Version paths to probe, newest first. Config may pin one to skip probing. */
 const DEFAULT_VERSION_PATHS = ["/api/v4/", "/api/v3/", "/api/v2/"];
 
@@ -353,16 +362,36 @@ export class ModernSmaartAdapter implements SmaartAdapter {
     input: SmaartInput,
     targetFPS: number,
     onReading: (r: SplReading) => void,
-    onClose: () => void,
+    onClose: (stall?: SplStreamStall) => void,
   ): () => void {
     let ws: WebSocket | null = new WebSocket(this.wsUrl(input.streamEndpoint));
     let done = false;
-    const finish = () => {
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (stall?: SplStreamStall) => {
       if (done) return;
       done = true;
-      onClose();
+      timer = cleared(timer);
+      onClose(stall);
     };
+    const closer = (stall?: SplStreamStall) => {
+      const w = ws;
+      ws = null;
+      finish(stall);
+      try {
+        w?.close();
+      } catch {
+        /* ignore */
+      }
+    };
+    // One timer: first the connect deadline, then the idle watchdog each frame re-arms.
+    const arm = (ms: number, stall: SplStreamStall) => {
+      timer = cleared(timer);
+      timer = armTimeout(() => closer(stall), ms);
+    };
+    arm(CONNECT_TIMEOUT_MS, "connect-timeout");
     ws.addEventListener("open", () => {
+      if (done) return;
+      arm(STREAM_IDLE_MS, "idle");
       // Streams start at 8 fps (the max); throttle to the requested rate.
       const fps = clamp(Math.floor(targetFPS), 1, 8);
       if (fps < 8) {
@@ -374,6 +403,8 @@ export class ModernSmaartAdapter implements SmaartAdapter {
       }
     });
     ws.addEventListener("message", (ev) => {
+      // A frame already queued when the stream closed is not a reading.
+      if (done) return;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
@@ -381,6 +412,7 @@ export class ModernSmaartAdapter implements SmaartAdapter {
         return;
       }
       if (!Array.isArray(msg.metrics)) return; // ignore the set-targetFPS ack
+      arm(STREAM_IDLE_MS, "idle");
       onReading({
         deviceName: str(msg.deviceName) ?? input.deviceName,
         channelName: str(msg.channelName) ?? input.channelName,
@@ -390,16 +422,7 @@ export class ModernSmaartAdapter implements SmaartAdapter {
     });
     ws.addEventListener("error", () => finish());
     ws.addEventListener("close", () => finish());
-    return () => {
-      const w = ws;
-      ws = null;
-      finish();
-      try {
-        w?.close();
-      } catch {
-        /* ignore */
-      }
-    };
+    return () => closer();
   }
 
   private teardownControl(): void {
