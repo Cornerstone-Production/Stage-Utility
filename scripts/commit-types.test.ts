@@ -75,7 +75,9 @@ const GIT_ENV = {
  * files it reads relative to itself.
  */
 function toolingRepo(version = "1.0.0") {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit-types-"));
+  // A space in the path, as a checkout under "Stage Utility" has: the override
+  // reader finds its files from its own URL, which encodes the space.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit types-"));
   tmpDirs.push(dir);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: GIT_ENV }).trim();
   fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
