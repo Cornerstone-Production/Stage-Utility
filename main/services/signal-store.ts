@@ -8,6 +8,15 @@ import { DataStore } from "./data-store.js";
 
 const store = new DataStore<Record<string, SignalState>>("signals.json", {}, "runtime");
 
+/** The action that sets a signal. */
+export const SIGNAL_ACTION_ID = "companion.signal-from-roster";
+
+/** The signal a rule's action sets, or null for an action that sets none. */
+export function signalSetBy(action: { id: string; params?: Record<string, unknown> }): string | null {
+  if (action.id !== SIGNAL_ACTION_ID) return null;
+  return String(action.params?.signal ?? "").trim() || null;
+}
+
 /** Kept in memory so reads are synchronous for the SSE hello burst. */
 let cache: Record<string, SignalState> | null = null;
 
@@ -65,5 +74,19 @@ export const signalStore = {
       };
     });
     publish(next);
+  },
+
+  /** Take a signal out, so Companion stops reading a value nothing sets any more. Whether it was there. */
+  async remove(name: string): Promise<boolean> {
+    const key = name.trim();
+    let removed = false;
+    const next = await store.update((cur) => {
+      if (!Object.hasOwn(cur, key)) return cur;
+      removed = true;
+      const { [key]: _gone, ...rest } = cur;
+      return rest;
+    });
+    if (removed) publish(next);
+    return removed;
   },
 };

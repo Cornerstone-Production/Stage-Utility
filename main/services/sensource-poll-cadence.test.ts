@@ -107,16 +107,9 @@ describe("the trend buffer keeps its span when the poll speeds up", () => {
 
 describe("parallel poll requests share one token exchange", () => {
   it("exchanges once when two requests race an expired token", async () => {
-    type Auth = {
-      cfg: unknown;
-      token: string | null;
-      tokenExpiresAt: number;
-      authInFlight: Promise<string> | null;
-      authHeader: () => Promise<string>;
-    };
-    const svc = sensourceService as unknown as Auth;
+    type Session = { cfg: unknown; token: string | null; tokenExpiresAt: number; authInFlight: Promise<string> | null };
+    const svc = sensourceService as unknown as { authHeader: (s: Session) => Promise<string> };
 
-    const prevCfg = svc.cfg;
     const prevFetch = globalThis.fetch;
     let exchanges = 0;
     // Slow enough that a second caller genuinely overlaps the first.
@@ -127,30 +120,32 @@ describe("parallel poll requests share one token exchange", () => {
     }) as typeof fetch;
 
     try {
-      svc.cfg = {
-        clientId: "test-client",
-        clientSecret: "test-secret",
-        apiToken: null,
-        pollSeconds: DEFAULT_POLL_SECONDS,
-        locationId: null,
-        zoneIds: [],
+      const session = {
+        cfg: {
+          clientId: "test-client",
+          clientSecret: "test-secret",
+          apiToken: null,
+          pollSeconds: DEFAULT_POLL_SECONDS,
+          locationId: null,
+          zoneIds: [],
+        },
+        token: null,
+        tokenExpiresAt: 0,
+        tokenIssuedAt: 0,
+        tokenGen: 0,
+        authInFlight: null,
+        lastExchangeAt: 0,
+        exchangeBlockedUntil: 0,
       };
-      svc.token = null;
-      svc.tokenExpiresAt = 0;
-      svc.authInFlight = null;
 
       // Exactly the shape the poll now has: both requests ask at once.
-      const [a, b] = await Promise.all([svc.authHeader(), svc.authHeader()]);
+      const [a, b] = await Promise.all([svc.authHeader(session), svc.authHeader(session)]);
 
       // THE bug: without the in-flight guard this is 2, and the two tokens race.
       assert.equal(exchanges, 1, "the parallel poll sent two client-credentials exchanges");
       assert.equal(a, b, "the two requests were given different tokens");
     } finally {
       globalThis.fetch = prevFetch;
-      svc.cfg = prevCfg;
-      svc.token = null;
-      svc.tokenExpiresAt = 0;
-      svc.authInFlight = null;
     }
   });
 });

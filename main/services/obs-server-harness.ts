@@ -13,6 +13,7 @@
 // dependency for two test files. Node ships a client, not a server.
 
 import { createHash } from "node:crypto";
+import { computeAuthString } from "./obs-protocol.js";
 import { createServer, type Server } from "node:http";
 import type { Duplex } from "node:stream";
 
@@ -84,6 +85,13 @@ export class FakeObs {
   port = 0;
   /** Close the socket with this code instead of answering Identify. */
   refuseIdentifyWith: number | null = null;
+  /** Ask for this password in Hello, and close with 4009 on an Identify that does not prove it. */
+  password: string | null = null;
+  /** How each request is met: answered, refused the way OBS refuses one, or held
+   *  unanswered (a far end that has gone without closing). */
+  onRequest: (requestType: string) => "answer" | "refuse" | "hold" = () => "answer";
+  /** What a status read other than the record's answers `outputActive` with. */
+  outputActive: Record<string, boolean> = {};
   /** What `GetRecordStatus` answers. Mutated by the test between phases, and put
    *  back by `reset()` — a recording left running by one test seeds the NEXT
    *  test's connect as already recording, which is a whole class of false
@@ -109,7 +117,8 @@ export class FakeObs {
         "Connection: Upgrade\r\n" +
         `Sec-WebSocket-Accept: ${createHash("sha1").update(key + WS_GUID).digest("base64")}\r\n\r\n`,
     );
-    this.send(socket, { op: 0, d: { obsWebSocketVersion: "5.5.0", rpcVersion: 1 } });
+    const auth = this.password === null ? {} : { authentication: { challenge: "challenge", salt: "salt" } };
+    this.send(socket, { op: 0, d: { obsWebSocketVersion: "5.5.0", rpcVersion: 1, ...auth } });
 
     let pending = Buffer.alloc(0);
     socket.on("data", (chunk: Buffer) => {
@@ -128,18 +137,31 @@ export class FakeObs {
         this.hangUp(socket, this.refuseIdentifyWith);
         return;
       }
+      if (this.password !== null && msg.d?.authentication !== computeAuthString(this.password, "salt", "challenge")) {
+        this.hangUp(socket, 4009);
+        return;
+      }
       this.send(socket, { op: 2, d: { negotiatedRpcVersion: 1 } });
       return;
     }
     if (msg.op === 6) {
       const requestType = String(msg.d?.requestType ?? "");
       this.requests.push(requestType);
+      const how = this.onRequest(requestType);
+      if (how === "hold") return;
+      if (how === "refuse") {
+        this.send(socket, {
+          op: 7,
+          d: { requestType, requestId: msg.d?.requestId, requestStatus: { result: false, code: 600, comment: "refused" } },
+        });
+        return;
+      }
       const responseData: Record<string, unknown> =
         requestType === "GetRecordStatus"
           ? { ...this.recordStatus }
           : requestType === "GetVersion"
             ? { obsVersion: "31.0.0", obsWebSocketVersion: "5.5.0" }
-            : { outputActive: false };
+            : { outputActive: this.outputActive[requestType] === true };
       this.send(socket, {
         op: 7,
         d: { requestType, requestId: msg.d?.requestId, requestStatus: { result: true, code: 100 }, responseData },
@@ -177,6 +199,9 @@ export class FakeObs {
     for (const s of this.sockets) s.destroy();
     this.sockets.length = 0;
     this.refuseIdentifyWith = null;
+    this.password = null;
+    this.onRequest = () => "answer";
+    this.outputActive = {};
   }
 
   async close(): Promise<void> {

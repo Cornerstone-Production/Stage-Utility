@@ -179,6 +179,8 @@ const ALLOWED: readonly (readonly [site: string, reason: string])[] = [
   ["main/services/pco-path.ts:constructor: token !== CHECKED", "a private brand symbol proving a path part was checked, not a credential"],
   ["main/services/resi-service.ts:configure: nextPass !== this.password", "the saved password against the one the running client holds; both are the server's own"],
   ["main/services/resi-service.ts:isAccount: password === this.password", "whether a fetched login token still belongs to the configured account; both sides are stored"],
+  ["main/services/sensource-service.ts:sessionFor: s.cfg.apiToken === cfg.apiToken", "whether a Test reuses the live or spare session for the same stored credentials; both sides are the server's own"],
+  ["main/services/sensource-service.ts:sessionFor: s.cfg.clientSecret === cfg.clientSecret", "whether a Test reuses the live or spare session for the same stored credentials; both sides are the server's own"],
   ["main/services/servicecue-publisher.ts:already: run.refused.get(doc) === hash", CONTENT_HASH],
   ["main/services/servicecue-publisher.ts:already: run.refused.get(key) === hash", CONTENT_HASH],
   ["main/services/servicecue-publisher.ts:already: run.sent.get(doc) === hash", CONTENT_HASH],

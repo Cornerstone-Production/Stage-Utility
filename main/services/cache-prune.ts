@@ -16,6 +16,8 @@ export interface PruneOptions {
   maxAgeMs: number;
   /** After the age pass, if the dir still exceeds this, delete oldest-first. */
   maxBytes: number;
+  /** After the age pass, if the dir still holds more files than this, delete oldest-first. */
+  maxFiles?: number;
 }
 
 export interface PruneResult {
@@ -23,6 +25,9 @@ export interface PruneResult {
   freedBytes: number;
   /** Entries that could not be read or deleted. A file that vanished is not one. */
   failed: number;
+  /** Files left in the directory, and their bytes. */
+  keptFiles: number;
+  keptBytes: number;
 }
 
 /**
@@ -42,10 +47,10 @@ export async function pruneCacheDir(dir: string, opts: PruneOptions): Promise<Pr
   try {
     entries = await fs.readdir(dir);
   } catch (err) {
-    if (isNotFound(err)) return { removed: 0, freedBytes: 0, failed: 0 };
+    if (isNotFound(err)) return { removed: 0, freedBytes: 0, failed: 0, keptFiles: 0, keptBytes: 0 };
     errors.push(err);
     report();
-    return { removed: 0, freedBytes: 0, failed: 1 };
+    return { removed: 0, freedBytes: 0, failed: 1, keptFiles: 0, keptBytes: 0 };
   }
 
   const now = Date.now();
@@ -79,23 +84,29 @@ export async function pruneCacheDir(dir: string, opts: PruneOptions): Promise<Pr
     }
   }
 
-  // 2. Size-cap backstop — delete oldest until under the cap.
+  // 2. Size and count caps — delete oldest until under both.
+  const maxFiles = opts.maxFiles ?? Infinity;
   let total = survivors.reduce((n, f) => n + f.size, 0);
-  if (total > opts.maxBytes) {
+  let count = survivors.length;
+  if (total > opts.maxBytes || count > maxFiles) {
     survivors.sort((a, b) => a.mtime - b.mtime);
     for (const f of survivors) {
-      if (total <= opts.maxBytes) break;
+      if (total <= opts.maxBytes && count <= maxFiles) break;
       try {
         await fs.unlink(f.file);
         removed++;
         freedBytes += f.size;
         total -= f.size;
+        count--;
       } catch (err) {
-        if (!isNotFound(err)) errors.push(err);
+        if (isNotFound(err)) {
+          total -= f.size;
+          count--;
+        } else errors.push(err);
       }
     }
   }
 
   report();
-  return { removed, freedBytes, failed: errors.length };
+  return { removed, freedBytes, failed: errors.length, keptFiles: count, keptBytes: total };
 }

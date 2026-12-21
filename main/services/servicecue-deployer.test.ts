@@ -15,6 +15,10 @@ import { cloudflareOrigin } from "./servicecue-cloudflare.js";
 import { backoffMs } from "./servicecue-publisher.js";
 import { DEFAULT_DEPLOY_TIMINGS, ServiceCueDeployer, isOlderVersion, type DeployTimings } from "./servicecue-deployer.js";
 import type { DeployCredentials } from "./servicecue-deploy-store.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// A real data directory is never resolved by a test: see app-paths.ts.
+tempDataDir("servicecue-deployer-");
 
 let fake: FakeCloudflare;
 let bundle: WrittenBundle;

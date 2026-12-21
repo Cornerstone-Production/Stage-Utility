@@ -607,6 +607,7 @@ export function IntegrationDialog({
         <YouTubeConnectRow
           disabled={connectFieldsUnready}
           disabledHint="Save the client ID and secret first"
+          problem={state.connection === "error" ? state.message : null}
           rawValue={value}
           onRawChange={(v) => setField(field.key, v)}
         />
