@@ -54,6 +54,12 @@ quiet. A manifest that cannot be written is said on an `[spl-recorder]` line. Th
 rows are on disk regardless and nothing reads them through it; the folder keeps
 its older manifest, or none, until the service closes again or is merged.
 
+A History merge writes `merge.json` into the source's folder before it changes
+the target: which recording it is merging into and what it is about to write
+there. The file goes with the source when the merge completes. One still there
+means a merge stopped part-way; running it again reads the file to finish
+without writing any row twice.
+
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.
 

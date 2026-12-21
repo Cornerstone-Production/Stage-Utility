@@ -5,15 +5,18 @@
 // failure is logged there. Closing a service waits for those writes; see
 // closeService. See docs/data-archive.md.
 
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { BaptismRawFields } from "../../types/stage.js";
 import { atomicWrite } from "../write-queue.js";
-import { serviceDirPath } from "./archive-paths.js";
-import { readArchiveRows, rolledFiles, rowsByTime, type ArchiveRow } from "./archive-rows.js";
+import { archiveRoot, isInside, serviceDirPath } from "./archive-paths.js";
+import { readArchiveRows, rolledFiles, rowsByTime, unreadableArchiveFile, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender } from "./csv-appender.js";
 import { encodeRow } from "../csv.js";
+import { isNotFound } from "../errors.js";
+import { scrub } from "../scrub.js";
 
 export interface ServiceCtx {
   serviceKey: string;
@@ -173,15 +176,19 @@ class SampleArchive {
    *
    * Rewrites the target sorted by time over the union header (an appended earlier
    * fragment would misdate every item). Every file is read before the first write.
-   * Returns rows moved per source: those the target did not already hold. Throws
-   * to the operator.
+   * Returns rows moved per source. Throws to the operator.
    *
    * Safe to run again after it failed part-way. Each step after the first write
    * (dropping a rolled file, the next source's write, removing the source) can
-   * fail and leave rows in two places: the source still there beside a target
-   * that holds its rows, or a rolled file beside the union that holds its rows.
-   * Read again, they were written twice, and a retry doubled every baptism row.
-   * So a row is written once however many places it is read from (rowIdentity).
+   * fail and leave rows in two places: the source beside a target that holds
+   * its rows, or a rolled file beside the union that holds its rows. Read again,
+   * they were written twice, and a retry doubled every baptism row. Content
+   * cannot tell those copies apart from two real rows alike to the millisecond
+   * (two presses joining one cue log the same `skipped` row in one tick), so the
+   * merge says what it is about to write, in the source's MERGE_JOURNAL, before
+   * the first write. A retry finds a source whose union is already in the target
+   * by that, finishes it, and merges the rest as new. The journal goes with the
+   * source, last.
    */
   async mergeInto(source: ServiceCtx, target: ServiceCtx): Promise<Record<string, number>> {
     const srcDir = serviceDirPath(source.serviceKey, source.serviceDate);
@@ -190,39 +197,72 @@ class SampleArchive {
 
     // Rows still queued land before the read, so they are merged, not lost.
     await Promise.all([this.closeService(source.serviceKey), this.closeService(target.serviceKey)]);
-    const plan: { base: string; srcRows: ArchiveRow[]; tgtRows: ArchiveRow[]; tgtRolled: string[] }[] = [];
+    let earlier = await readMergeJournal(srcDir);
+    if (earlier && earlier.target !== path.basename(tgtDir)) {
+      // Refused only while some of the source is in that other recording: one
+      // deleted or merged away since leaves nothing to finish, and refusing
+      // would strand the source for good.
+      if (await anyLanded(earlier)) {
+        throw new Error(
+          "An earlier merge of this recording into a different one stopped part-way. " +
+            "Merge it into that recording again to finish it; its raw samples are already partly there.",
+        );
+      }
+      console.log(
+        `[archive] merge ${scrub(source.serviceKey)}: an earlier merge into ${scrub(earlier.target)} stopped part-way ` +
+          "and left nothing there; merging afresh",
+      );
+      earlier = null;
+    }
+
+    const landed = new Map<string, JournalEntry>();
+    const plan: { base: string; body: string; entry: JournalEntry; moved: number }[] = [];
     for (const base of ARCHIVE_SOURCES) {
+      const tgtRolled = await rolledFiles(tgtDir, base);
+      const prior = earlier && Object.hasOwn(earlier.bases, base) ? earlier.bases[base] : undefined;
+      if (prior && (await hasLanded(tgtDir, base, prior))) {
+        // Only files the earlier run read and that are still here: the names
+        // come off disk, so one naming anything else is not followed.
+        landed.set(base, { ...prior, superseded: prior.superseded.filter((n) => n !== `${base}.csv` && tgtRolled.includes(n)) });
+        continue;
+      }
       const srcRows = await readArchiveRows(srcDir, base);
       if (!srcRows || srcRows.length === 0) continue;
       const tgtRows = (await readArchiveRows(tgtDir, base)) ?? [];
-      plan.push({ base, srcRows, tgtRows, tgtRolled: await rolledFiles(tgtDir, base) });
+      const all = rowsByTime([...tgtRows, ...srcRows]);
+      const header = unionHeader(all);
+      const body = [encodeRow(header), ...all.map((r) => encodeRow(header.map((h) => r[h] ?? "")))].join("");
+      const superseded = tgtRolled.filter((n) => n !== `${base}.csv`);
+      plan.push({ base, body, entry: { ...fingerprint(body), superseded }, moved: srcRows.length });
+    }
+    if (landed.size > 0) {
+      console.log(
+        `[archive] merge ${scrub(source.serviceKey)} -> ${scrub(target.serviceKey)}: finishing a merge that stopped part-way; ` +
+          `${scrub([...landed.keys()].join(", "))} already in the target`,
+      );
     }
 
+    if (plan.length > 0) {
+      const journal: MergeJournal = { target: path.basename(tgtDir), bases: Object.fromEntries([...landed, ...plan.map((p) => [p.base, p.entry] as const)]) };
+      await atomicWrite(path.join(srcDir, MERGE_JOURNAL), JSON.stringify(journal));
+    }
     const moved: Record<string, number> = {};
-    for (const { base, srcRows, tgtRows, tgtRolled } of plan) {
-      const seen = new Set<string>();
-      const all = rowsByTime([...tgtRows, ...srcRows]).filter((r) => {
-        const id = rowIdentity(r);
-        if (seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      });
-      const header = unionHeader(all);
+    for (const [base, entry] of landed) {
+      await dropFiles(tgtDir, entry.superseded);
+      moved[base] = 0;
+    }
+    for (const { base, body, entry, moved: n } of plan) {
       await fs.mkdir(tgtDir, { recursive: true });
-      const body = [encodeRow(header), ...all.map((r) => encodeRow(header.map((h) => r[h] ?? "")))].join("");
       await atomicWrite(path.join(tgtDir, `${base}.csv`), body);
       // The union is in `${base}.csv`; rolled files would read back as duplicates.
-      for (const name of tgtRolled) {
-        if (name !== `${base}.csv`) await fs.rm(path.join(tgtDir, name), { force: true });
-      }
-      const held = new Set(tgtRows.map(rowIdentity));
-      moved[base] = srcRows.filter((r) => !held.has(rowIdentity(r))).length;
+      await dropFiles(tgtDir, entry.superseded);
+      moved[base] = n;
     }
 
     // Again, for a writer opened during the merge: the target's would hold
     // the pre-merge header.
     await Promise.all([this.closeService(source.serviceKey), this.closeService(target.serviceKey)]);
-    await fs.rm(srcDir, { recursive: true, force: true });
+    await removeSource(srcDir);
     await this.rewriteManifest(target, tgtDir);
     return moved;
   }
@@ -273,18 +313,100 @@ class SampleArchive {
 }
 
 /**
- * What a row says, whichever file's header it was read under: a column it lacks
- * and an empty cell are the same, since the union rewrite fills one with the
- * other. Two rows alike in every cell, stamp to the millisecond included, are
- * one row read twice.
+ * In a source's folder while a merge of it is under way: the target, and per
+ * source file the union about to be written there and the target's rolled
+ * files it replaces. Not a CSV, so no row reader or manifest names it; an
+ * export carries it with the folder, so a restore can still finish the merge.
  */
-function rowIdentity(r: ArchiveRow): string {
-  return JSON.stringify(
-    Object.keys(r)
-      .filter((k) => r[k] !== "")
-      .sort()
-      .map((k) => [k, r[k]]),
-  );
+const MERGE_JOURNAL = "merge.json";
+
+interface JournalEntry {
+  bytes: number;
+  sha256: string;
+  superseded: string[];
+}
+
+interface MergeJournal {
+  target: string;
+  bases: Record<string, JournalEntry>;
+}
+
+function fingerprint(body: string | Buffer): { bytes: number; sha256: string } {
+  const buf = typeof body === "string" ? Buffer.from(body, "utf8") : body;
+  return { bytes: buf.length, sha256: createHash("sha256").update(buf).digest("hex") };
+}
+
+/** The journal an earlier merge of this source left, or null. One that cannot
+ *  be read or makes no sense throws: guessing would write rows twice or not at all. */
+async function readMergeJournal(srcDir: string): Promise<MergeJournal | null> {
+  let text: string;
+  try {
+    text = await fs.readFile(path.join(srcDir, MERGE_JOURNAL), "utf8");
+  } catch (err) {
+    if (isNotFound(err)) return null;
+    throw unreadableArchiveFile(srcDir, MERGE_JOURNAL, err);
+  }
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    j = null;
+  }
+  const entryOk = (e: unknown): e is JournalEntry =>
+    typeof e === "object" && e !== null &&
+    Number.isInteger((e as JournalEntry).bytes) && typeof (e as JournalEntry).sha256 === "string" &&
+    Array.isArray((e as JournalEntry).superseded) && (e as JournalEntry).superseded.every((n) => typeof n === "string");
+  const ok =
+    typeof j === "object" && j !== null &&
+    typeof (j as MergeJournal).target === "string" &&
+    typeof (j as MergeJournal).bases === "object" && (j as MergeJournal).bases !== null &&
+    Object.values((j as MergeJournal).bases).every(entryOk);
+  if (!ok) throw unreadableArchiveFile(srcDir, MERGE_JOURNAL, new Error("not a merge journal"));
+  return j as MergeJournal;
+}
+
+/** Whether the union this entry describes is in the target: its file begins
+ *  with exactly those bytes. Before the write it cannot, since the union holds
+ *  source rows the target does not. */
+async function hasLanded(tgtDir: string, base: string, entry: JournalEntry): Promise<boolean> {
+  let buf: Buffer;
+  try {
+    buf = await fs.readFile(path.join(tgtDir, `${base}.csv`));
+  } catch (err) {
+    if (isNotFound(err)) return false;
+    throw unreadableArchiveFile(tgtDir, `${base}.csv`, err);
+  }
+  if (buf.length < entry.bytes) return false;
+  return fingerprint(buf.subarray(0, entry.bytes)).sha256 === entry.sha256;
+}
+
+/** Whether any union a journal describes is in the target it names. A name
+ *  that would leave the archive root names nothing: it came off disk. */
+async function anyLanded(journal: MergeJournal): Promise<boolean> {
+  const dir = path.join(archiveRoot(), journal.target);
+  if (!isInside(archiveRoot(), dir) || path.resolve(path.dirname(dir)) !== path.resolve(archiveRoot())) return false;
+  for (const [base, entry] of Object.entries(journal.bases)) if (await hasLanded(dir, base, entry)) return true;
+  return false;
+}
+
+async function dropFiles(dir: string, names: string[]): Promise<void> {
+  for (const name of names) await fs.rm(path.join(dir, name), { force: true });
+}
+
+/** Everything but the journal first, so a removal that fails part-way leaves
+ *  the journal beside whatever source rows are left, and a retry knows them. */
+async function removeSource(srcDir: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await fs.readdir(srcDir);
+  } catch (err) {
+    if (isNotFound(err)) return;
+    throw err;
+  }
+  for (const name of names) {
+    if (name !== MERGE_JOURNAL) await fs.rm(path.join(srcDir, name), { recursive: true, force: true });
+  }
+  await fs.rm(srcDir, { recursive: true, force: true });
 }
 
 /** Every column across the rows, `at` first, then first-seen order. */
