@@ -138,14 +138,6 @@ export const INTEGRATION_DESCRIPTOR_FIXTURE: IntegrationDescriptor[] = [
         "label": "API Port",
         "type": "number",
         "placeholder": "1025"
-      },
-      {
-        "key": "pollMs",
-        "label": "Poll interval (ms)",
-        "type": "number",
-        "placeholder": "1000 when blank; 200 is the floor",
-        "min": 200,
-        "unsetHint": "1000"
       }
     ]
   },

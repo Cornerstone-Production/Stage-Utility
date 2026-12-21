@@ -1,5 +1,5 @@
-// The held ProPresenter status stream: its framing, its fallback, and its
-// liveness.
+// The held ProPresenter status stream: its framing, its refusal path, and
+// its liveness.
 //
 // Every case runs against a REAL http.createServer on an ephemeral port that
 // speaks ProPresenter's own wire format — chunked, CRLF-framed, `event:` names
@@ -33,12 +33,7 @@ import assert from "node:assert/strict";
 import { afterEach, after, before, describe, it } from "node:test";
 import * as http from "node:http";
 
-import {
-  IDLE_INTERVAL_MS,
-  POLL_INTERVAL_MS,
-  propresenterService,
-  propresenterManager,
-} from "./propresenter-service.js";
+import { propresenterService, propresenterManager } from "./propresenter-service.js";
 import { addBroadcastListener, setSubscriberCheck } from "./broadcaster.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { SSE_MAX_BUFFER } from "./sse-reader.js";
@@ -46,15 +41,9 @@ import type { ProPresenterStatusDTO } from "../types/stage.js";
 import { sleep, until } from "./fixtures/within.js";
 
 // THE unattended appliance. Without this the broadcaster fails open — its
-// documented behaviour before a transport registers a check — and the fallback
-// poll's demand gate reads "somebody is watching" for the whole file, which is
-// the one state that gate cannot be wrong in.
+// documented behaviour before a transport registers a check — and "somebody is
+// watching" would read true for the whole file, hiding a stream that depends on it.
 setSubscriberCheck(() => false);
-
-/** Stands in for an in-process consumer of `propresenter:status`. There is no
- *  real one today; the fallback poll's gate has to be right before there is. */
-let ppWanted = false;
-propresenterService.addDemandSource(() => ppWanted);
 
 // ── The wire ─────────────────────────────────────────────────────────────────
 
@@ -309,20 +298,6 @@ before(async () => {
       return;
     }
 
-    // The endpoints the FALLBACK poll asks for, one GET each.
-    const pollBodies: Record<string, unknown> = {
-      "/v1/presentation/active": presentationDoc(),
-      "/v1/status/slide": SLIDE_FRAME,
-      "/v1/presentation/slide_index": SLIDE_INDEX_FRAME,
-      "/v1/playlist/active": PLAYLIST_FRAME,
-      "/v1/timers/current": TIMERS_FRAME,
-    };
-    if (url in pollBodies) {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(pollBodies[url]));
-      return;
-    }
-
     res.writeHead(404);
     res.end();
   });
@@ -394,11 +369,9 @@ const PUBLISH_SETTLE_MS = 60;
 
 interface Reachable {
   streamIdleMs: number;
-  streamFallback: boolean;
   playlistRetryAt: number;
   playlistRetryBaseMs: number;
   playlistRetryMaxMs: number;
-  pollMs: number;
   req: unknown;
   scheduleIn(ms: number): void;
   connect(): Promise<void>;
@@ -437,12 +410,9 @@ const subscribes = (): string[] => seen.filter((s) => s.startsWith("POST /v1/sta
 const polls = (): string[] =>
   seen.filter((s) => s.startsWith("GET /v1/") && !s.startsWith("GET /v1/playlist/3"));
 
-/** Configure the primary at the stub and wait until its stream is up. `pollMs`
- *  is the FALLBACK cadence and changes nothing on the stream path — it is there
- *  so a case can pin it low enough that a poll wrongly re-armed beside the
- *  stream fires inside the case's own wait. */
-async function streaming(pollMs?: number): Promise<void> {
-  point("127.0.0.1", port, pollMs);
+/** Configure the primary at the stub and wait until its stream is up. */
+async function streaming(): Promise<void> {
+  point("127.0.0.1", port);
   await until(() => streams.length > 0, "the subscription to reach the stub");
 }
 
@@ -483,8 +453,8 @@ afterEach(() => {
  *  service now separates WHERE (setTarget) from WHETHER (start/stop), because
  *  the two disable paths call stop() without ever revisiting the target — see
  *  ProPresenterService.setTarget. */
-function point(host: string, port: number, pollMs?: number): void {
-  propresenterService.setTarget(host, port, pollMs);
+function point(host: string, port: number): void {
+  propresenterService.setTarget(host, port);
   if (host && port > 0) propresenterService.start();
   else propresenterService.stop();
 }
@@ -596,13 +566,7 @@ describe("the event name ProPresenter actually sends", () => {
 
 describe("a held stream costs no requests", () => {
   it("makes three requests to connect — probe, subscribe, playlist — and none after", async () => {
-    // The poll interval is pinned to its 200ms floor, and the wait below is past
-    // two of them. That is load-bearing: at the 1000ms default this case cannot
-    // fail on the regression it exists for. Re-arming the poll beside the stream
-    // — `scheduleIn(this.pollMs)` after a "streaming" outcome, the natural way
-    // this comes back — left it green, because the poll it armed was slower than
-    // the case's own wait.
-    await streaming(200);
+    await streaming();
     await until(() => status().currentSlideText === "line one", "the burst to publish");
     // /version, the subscribe, and one playlist read for the items list.
     const atRest = [...seen];
@@ -617,20 +581,18 @@ describe("a held stream costs no requests", () => {
       push(frame(WIRE.slide, { current: { text: `line ${i}`, notes: "" }, next: null }));
     }
     await until(() => status().currentSlideText === "line 19", "the last slide to publish");
-    await sleep(500); // two of the configured 200ms intervals, and then some
+    await sleep(500);
 
     assert.deepEqual(
       seen,
       atRest,
-      `the stream made ${seen.length - atRest.length} further requests — the poll it replaced ` +
-        "made six a cycle, and the whole point of holding a stream is that the steady state is zero",
+      `the stream made ${seen.length - atRest.length} further requests — ` +
+        "the whole point of holding a stream is that the steady state is zero",
     );
   });
 
   it("holds the stream open with nobody watching at all", async () => {
-    // This REVERSES the poll's demand gate on purpose. With no browser and no
-    // in-process consumer, the old code dropped to a five-second keepalive poll;
-    // an idle stream is cheaper than that, so it simply stays up.
+    // An idle stream costs one 40-byte frame a second, so it stays up unwatched.
     await streaming();
     await until(() => status().currentSlideText === "line one", "the burst to publish");
     assert.equal(streams.length, 1);
@@ -644,59 +606,32 @@ describe("a held stream costs no requests", () => {
   });
 });
 
-// ── The fallback ─────────────────────────────────────────────────────────────
+// ── A refused subscription ───────────────────────────────────────────────────
 
 describe("a ProPresenter that refuses the subscription", () => {
-  it("falls back to the poll, and the poll works", async () => {
-    subscribeStatus = 404;
-    point("127.0.0.1", port);
-    await until(() => status().currentSlideText === "line one", "the poll to publish");
-
-    // The fallback is a real path, not a comment: the five GETs went out and the
-    // DTO they build is the same one the stream builds.
-    assert.deepEqual(polls().sort(), [
-      "GET /v1/playlist/active",
-      "GET /v1/presentation/active",
-      "GET /v1/presentation/slide_index",
-      "GET /v1/status/slide",
-      "GET /v1/timers/current",
-    ]);
-    const s = status();
-    assert.equal(s.slideCount, TOTAL_SLIDES);
-    assert.deepEqual(s.currentSection, { name: "Verse 1", colorHex: "#ff0000" });
-    assert.equal(s.currentServiceItem, "Opening Song");
-  });
-
-  it("says which status refused it, once", async () => {
+  it("is an outage that names the status and the version needed, and never polls", async () => {
     subscribeStatus = 501;
-    point("127.0.0.1", port);
-    await until(() => status().currentSlideText === "line one", "the poll to publish");
-    assert.deepEqual(loggedMatching(/status\/updates unsupported/), [
-      "[propresenter] status/updates unsupported (HTTP 501) — falling back to polling " +
-        "for the rest of this run",
-    ]);
+    Object.defineProperty(propresenterService, "reconnectBaseMs", {
+      get: () => 30,
+      configurable: true,
+    });
+    try {
+      point("127.0.0.1", port);
+      await until(() => subscribes().length >= 2, "the refused subscribe to be retried");
+
+      assert.equal(status().connected, false);
+      assert.deepEqual(polls(), [], "a refused subscription fell back to polling the status endpoints");
+      const line = loggedMatching(/status\/updates answered HTTP 501/);
+      assert.equal(line.length, 1, `expected one outage line, got ${JSON.stringify(line)}`);
+      assert.match(line[0], /may be too old for the status stream/);
+    } finally {
+      delete (propresenterService as unknown as Record<string, unknown>).reconnectBaseMs;
+    }
   });
 
-  it("stops re-asking: one refused subscribe, then polls only", async () => {
-    subscribeStatus = 404;
-    point("127.0.0.1", port);
-    await until(() => status().currentSlideText === "line one", "the poll to publish");
-    seen = [];
-    // Drive two more cycles by hand rather than waiting out the poll interval.
-    await inner(propresenterService).connect();
-    await inner(propresenterService).connect();
-    assert.deepEqual(
-      subscribes(),
-      [],
-      "every poll cycle re-asked for a subscription the machine has already refused",
-    );
-  });
-
-  it("a transport failure on the subscribe is an outage, NOT an unsupported endpoint", async () => {
-    // The distinction matters: pinning the fallback on a machine that merely went
-    // away would leave it polling for the rest of the run once it came back. The
-    // stub answers /version and then kills the subscribe socket unanswered, which
-    // is what a machine rebooting between the two requests does.
+  it("a transport failure on the subscribe is an outage that is retried as a subscribe", async () => {
+    // The stub answers /version and then kills the subscribe socket unanswered,
+    // which is what a machine rebooting between the two requests does.
     resetSubscribe = true;
     Object.defineProperty(propresenterService, "reconnectBaseMs", {
       get: () => 30,
@@ -705,32 +640,17 @@ describe("a ProPresenter that refuses the subscription", () => {
     try {
       point("127.0.0.1", port);
       await until(() => subscribes().length >= 2, "the killed subscribe to be retried");
-
-      assert.equal(
-        inner(propresenterService).streamFallback,
-        false,
-        "a machine that went away was written off as too old to stream — it will poll " +
-          "for the rest of the run even once it is back",
-      );
-      const unsupported = loggedMatching(/unsupported/);
-      assert.equal(
-        unsupported.length,
-        0,
-        `an outage was logged as an unsupported endpoint: ${JSON.stringify(unsupported)}`,
-      );
-      // And it really is retried as a subscribe, not silently downgraded.
-      assert.deepEqual(polls(), [], "it fell back to polling instead of re-dialling the stream");
+      assert.deepEqual(polls(), [], "it polled instead of re-dialling the stream");
     } finally {
       delete (propresenterService as unknown as Record<string, unknown>).reconnectBaseMs;
     }
   });
 
   it("a subscribe that fails leaves no dead request handle behind", async () => {
-    // The unsupported branch forgets `req` with a comment explaining why. The
-    // failed branch did not, and it is the same situation: the caller is about
-    // to back off and re-dial, and endStream's ONLY guard is that `stream` and
-    // `req` are both null — a late event on a handle left in place tears down
-    // and schedules a second reconnect racing the one connect() just armed.
+    // The caller is about to back off and re-dial, and endStream's ONLY guard is
+    // that `stream` and `req` are both null — a late event on a handle left in
+    // place tears down and schedules a second reconnect racing the one connect()
+    // just armed.
     //
     // The late event itself cannot be staged against a stub, so what is asserted
     // is the invariant it depends on: a subscribe that produced no stream leaves
@@ -754,54 +674,16 @@ describe("a ProPresenter that refuses the subscription", () => {
     );
   });
 
-  it("the fallback poll still backs off when nobody is watching", async () => {
-    // The demand gate the stream drops still belongs on this path: it really does
-    // make five requests a cycle. This is the case demand-gating.test.ts points at
-    // now that ProPresenter is out of its table.
+  it("an HTTP refusal leaves no dead request handle behind either", async () => {
     subscribeStatus = 404;
     point("127.0.0.1", port);
-    await until(() => status().currentSlideText === "line one", "the poll to publish");
-
+    propresenterService.stop();
     const svc = inner(propresenterService);
-    /** One real poll, reporting the delay it chose next. The timer is never armed
-     *  (a live poll against the stub would run for the rest of the file) but the
-     *  expression that CHOOSES the delay — the gate — runs for real.
-     *
-     *  DELETED afterwards, not reassigned: `svc.scheduleIn = original` puts a
-     *  bound own property over the prototype method and leaves it there, so a
-     *  later case runs against a copy bound to whatever `svc` was then. The
-     *  reconnectBaseMs override in this file already uses delete. */
-    const scheduledDelayMs = async (): Promise<number> => {
-      let scheduled: number | null = null;
-      svc.scheduleIn = (ms: number) => {
-        scheduled = ms;
-      };
-      try {
-        await svc.connect();
-      } finally {
-        delete (svc as unknown as Record<string, unknown>).scheduleIn;
-      }
-      if (scheduled === null) {
-        assert.fail("the fallback poll scheduled nothing at all — it never reached the gate");
-      }
-      return scheduled;
-    };
-
-    ppWanted = false;
-    const idle = await scheduledDelayMs();
-    ppWanted = true;
-    const active = await scheduledDelayMs();
-    ppWanted = false;
-
-    // Both numbers, not "active < idle": that is satisfied by a one-millisecond
-    // difference, and both cadences are knowable from the source.
-    assert.deepEqual(
-      { active, idle },
-      { active: POLL_INTERVAL_MS, idle: IDLE_INTERVAL_MS },
-      "the fallback poll's cadence is not the configured interval with a consumer " +
-        "and the keepalive with none — the gate is gone from the one path that " +
-        "still makes five requests a cycle",
-    );
+    svc.running = true;
+    await svc.connect();
+    const leftBehind = svc.req;
+    propresenterService.stop();
+    assert.equal(leftBehind, null, "a refused subscribe left its request handle in place");
   });
 });
 
@@ -901,22 +783,21 @@ describe("a stream that has died without saying so", () => {
     }
   });
 
-  it("an interval-only save does not re-dial a healthy stream", async () => {
+  it("a save that keeps the target does not re-dial a healthy stream", async () => {
     // GUARD. The apply pass runs on every settings write, and the old configure()
-    // was restart() unconditionally — so editing the FALLBACK poll interval, a
-    // number the stream path does not even read, tore down a live subscription
-    // and opened a new one. It also moved the epoch, which is what made
-    // listMacros report a perfectly healthy machine as unreachable.
+    // was restart() unconditionally — so a save that left the target alone tore
+    // down a live subscription and opened a new one. It also moved the epoch,
+    // which is what made listMacros report a perfectly healthy machine as
+    // unreachable.
     await streaming();
     await until(() => status().currentSlideText === "line one", "the burst to publish");
     const before = subscribes().length;
 
-    propresenterService.setTarget("127.0.0.1", port, 900);
+    propresenterService.setTarget("127.0.0.1", port);
     await sleep(200);
 
-    assert.equal(subscribes().length, before, "an interval-only save re-dialled the booth machine");
-    assert.equal(streams.length, 1, "the live stream was dropped for a setting the stream does not read");
-    assert.equal(inner(propresenterService).pollMs, 900, "the new interval was not applied");
+    assert.equal(subscribes().length, before, "a save that kept the target re-dialled the booth machine");
+    assert.equal(streams.length, 1, "the live stream was dropped by a save that did not move the target");
   });
 
   it("switching the integration off and on reports the stream again", async () => {
@@ -1196,7 +1077,7 @@ describe("one run, one publish at a time", () => {
     //
     // The manager runs the apply pass on EVERY settings write, so the window is
     // one round trip wide. It used to include a bare poll-interval edit; that no
-    // longer re-dials at all (see "an interval-only save" below), so the repoint
+    // longer re-dials at all (see "a save that keeps the target" below), so the repoint
     // here is a real one — cleared and pointed back at the same stub, which is
     // exactly the stop-then-start the manager does when the host changes.
     holdVersion = true;
@@ -1609,11 +1490,9 @@ describe("two auditoriums, each on its own stream", () => {
     assert.equal(propresenterManager.getInstancesDto().status.default.connected, true);
   });
 
-  it("an extra instance says it is CONNECTING, not polling", async () => {
-    // The point of this branch is that it does not poll. The stream path reports
-    // "Streaming from" and the fallback reports "Connected to"; the connecting
-    // state for an extra instance still said "Polling", which is the one thing
-    // it never does.
+  it("an extra instance says it is CONNECTING until the stream reports", async () => {
+    // The connecting state for an extra instance once said "Polling", which is
+    // the one thing it never does; the stream then replaces it with "Streaming from".
     propresenterManager.apply("Main", [
       { id: "overflow", name: "Overflow", host: "127.0.0.1", port, enabled: true },
     ]);
@@ -1657,7 +1536,7 @@ describe("two auditoriums, each on its own stream", () => {
     });
   });
 
-  it("an interval-only save does not put a live extra instance back to Connecting", async () => {
+  it("a save that keeps the target does not put a live extra instance back to Connecting", async () => {
     // GUARD, the other half. The applier announced "Connecting to h:p" on EVERY
     // pass, and the pass runs on every settings write. Every other integration
     // gets away with that because its configure() restarts unconditionally and
@@ -1670,9 +1549,8 @@ describe("two auditoriums, each on its own stream", () => {
       "the extra instance to come up",
     );
 
-    // A save that changes the FALLBACK poll interval, which the stream path does
-    // not read and which must not disturb anything.
-    propresenterManager.apply("Main", [{ ...overflow, pollMs: 900 }]);
+    // A save that only renames the instance must not disturb anything.
+    propresenterManager.apply("Main", [{ ...overflow, name: "Renamed" }]);
     await sleep(150);
 
     assert.deepEqual(
@@ -1680,7 +1558,7 @@ describe("two auditoriums, each on its own stream", () => {
       { state: "connected", message: `Streaming from 127.0.0.1:${port}` },
       "a settings save left a live extra instance reading as still connecting",
     );
-    assert.equal(streams.length, 1, "the interval save dropped the extra instance's stream");
+    assert.equal(streams.length, 1, "the rename dropped the extra instance's stream");
   });
 
   it("each instance holds its own stream", async () => {

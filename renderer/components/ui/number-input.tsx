@@ -112,9 +112,9 @@ export function NumberInput({
    *  A blur used to clamp and commit whatever the box held, whether or not
    *  anything had been typed into it — so a stored value outside the field's
    *  bounds was silently rewritten by a click in and a click out. An operator
-   *  running `pollMs: 100` from before the field declared `min: 200` opened the
-   *  ProPresenter card, looked at the interval, closed it, and the next save
-   *  made for any other reason stored 200: a five-fold request-rate increase
+   *  running a poll interval of 100 from before its field declared `min: 200`
+   *  opened the card, looked at the interval, closed it, and the next save
+   *  made for any other reason stored 200: a doubled request rate
    *  nobody chose, from a gesture that changed nothing. `ross-tsl.port` did the
    *  same with 70000 -> 65535.
    *
