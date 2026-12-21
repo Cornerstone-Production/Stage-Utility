@@ -11,7 +11,7 @@ object on any screen, the same places the recording widgets appear.
 |---|---|
 | Resi Email | your Resi account sign-in |
 | Resi Password | stored encrypted, like every other credential here |
-| Encoders to watch | optional; blank watches all of them |
+| Encoders to watch | optional encoder ids, separated by commas or spaces; blank watches all of them |
 
 ## Why it wants an account login
 
@@ -46,8 +46,7 @@ reading it and every two minutes otherwise.
 Two things are read, from two places. The encoder status list is the live state
 and carries nothing else — no encoder name and no start time. Resi's broadcast
 list supplies both, joined on the encoder id: it is what puts a name rather than
-a bare id under the widget, and what names the encoders in the **Encoders to
-watch** picker.
+a bare id under the widget.
 
 The broadcast list is re-read about once a minute and is allowed to fail. If it
 stops answering, encoder names fall back to their ids and the elapsed clock to

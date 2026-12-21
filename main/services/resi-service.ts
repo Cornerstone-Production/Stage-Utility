@@ -230,19 +230,6 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     }
   }
 
-  /** Encoders to choose from, for the picker. Throws so the caller can report. The join is fetched fresh here so the picker names them. */
-  async listEncoders(): Promise<{ id: string; name: string }[]> {
-    const token = await this.ensureToken();
-    const customerId = await this.ensureCustomerId(token);
-    const [list, events] = await Promise.all([
-      this.fetchEncoderStatus(token, customerId),
-      // A picker that names most encoders beats one that errors because the join blinked.
-      this.fetchEvents(token, customerId).catch(() => [] as ResiEvent[]),
-    ]);
-    const named = encoderNamesFrom(events);
-    return list.map((e) => ({ id: e.uuid, name: e.name || named.get(e.uuid) || e.uuid }));
-  }
-
   private async json<T>(url: string, init: RequestInit): Promise<T> {
     const res = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     if (!res.ok) {
