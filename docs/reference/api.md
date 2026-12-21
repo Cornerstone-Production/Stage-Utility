@@ -267,7 +267,7 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/integrations` | `{descriptors, states}`: each integration's settings schema, and its connection state |
-| POST | `/api/integrations/:id/config` | Update config: `{config: {…}}` (`400` when `config` is not an object, or when Planning Center's `refreshIntervalMin` is not a whole number of minutes from 1 to 1440). Secrets are encrypted. A body that changes where ProdCom, OBS, Smaart or ProVideoPlayer sends its credential (host, port, ProVideoPlayer's HTTPS) clears the stored one unless it carries it again; the state then shows the field empty. Answers the integration's state |
+| POST | `/api/integrations/:id/config` | Update config: `{config: {…}}` (`400` when `config` is not an object, when a `port` (or a ProPresenter instance's) that is set is not a whole number from 1 to 65535, or when Planning Center's `refreshIntervalMin` is not a whole number of minutes from 1 to 1440). Secrets are encrypted. A body that changes where ProdCom, OBS, Smaart or ProVideoPlayer sends its credential (host, port, ProVideoPlayer's HTTPS) clears the stored one unless it carries it again; the state then shows the field empty. Answers the integration's state |
 | POST | `/api/integrations/:id/enabled` | Enable / disable: `{enabled: boolean}`. Answers the integration's state |
 | POST | `/api/integrations/:id/test` | Test a connection |
 | POST | `/api/integrations/youtube/connect` | Start a device-flow attempt using the SAVED client ID and secret. `409` with `{error: "Save the client ID and secret first"}` when either is blank or mode is not `oauth`. Otherwise the status below |
@@ -317,7 +317,7 @@ is never sent.
 | POST | `/api/osc/targets/:id/test` | Send a probe. UDP, so this proves the packet left, not that it arrived |
 | POST | `/api/osc/send` | `{targetId, address, args?}` — what an OSC button fires (`400` without a string `targetId` and `address`, or when the send fails) |
 | GET | `/api/osc/feedback` | The latest value seen per `targetId::address` |
-| GET / POST | `/api/osc/feedback-port` | The UDP port incoming feedback is listened for on, `{port}`; `POST` takes `{port}` (a number, or a string that reads as one) |
+| GET / POST | `/api/osc/feedback-port` | The UDP port incoming feedback is listened for on, `{port}`; `POST` takes `{port}` (a whole number from 1 to 65535, or a string of digits that reads as one; `400` otherwise) |
 
 **RossTalk** — the entry point for a layout button, Companion and automation
 alike. See [RossTalk](../integrations/rosstalk.md) for the command catalogue.

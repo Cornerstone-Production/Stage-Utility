@@ -14,6 +14,7 @@ import { isRecord } from "../../types/is-record.js";
 import { answeringUnknownTarget } from "./unknown-target.js";
 import { SHA256_FINGERPRINT } from "../../providers/wireless/tls-certificate.js";
 import { inRange } from "../clamp.js";
+import { PORT_RANGE, configPort } from "../integration-targets.js";
 import { METER_RATE_MS, integrationConfigProblem } from "../settings-rules.js";
 import { OSC_CONFIG_RULES, parseTargetPatch, wrappedPatch } from "../target-list.js";
 import type { OscArg } from "../../types/osc.js";
@@ -173,9 +174,9 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/osc/feedback-port") {
       const body = await readJsonObject(req);
-      const port = typeof body.port === "number" ? body.port : parseInt(String(body.port), 10);
-      if (!Number.isFinite(port)) {
-        error(res, "body.port (number) required");
+      const port = configPort(body.port);
+      if (port === null) {
+        error(res, `body.port must be a whole number from ${PORT_RANGE.min} to ${PORT_RANGE.max}`);
         return;
       }
       json(res, await oscManager.setFeedbackPort(port));
