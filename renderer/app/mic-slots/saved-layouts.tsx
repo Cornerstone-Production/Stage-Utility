@@ -33,7 +33,7 @@ import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
 import { usePointerSensors } from "../drag-parts";
 import { QUERY_KEYS, useSlotPresets } from "../queries";
-import { downloadJson, fileSlug } from "./download";
+import { downloadJson, fileSlug } from "../../lib/download";
 import { slotCount } from "./board-model";
 import { freshSlotId } from "./slot-factory";
 import type { MicSlots } from "./use-mic-slots";

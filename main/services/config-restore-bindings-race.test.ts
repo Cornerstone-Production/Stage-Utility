@@ -11,7 +11,7 @@
 // Driven through apply(), the heartbeat's own writer and the files on disk.
 
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { after, describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { captureConsole } from "./fixtures/capture-console.js";
@@ -20,6 +20,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const TMP = tempDataDir("stage-restore-bindings-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { kioskDevicesStore, recordDisplayScreen, updateDevices, touch, BindingsRestoring } = await import("./kiosk-devices-store.js");
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");

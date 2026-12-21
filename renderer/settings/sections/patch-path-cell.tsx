@@ -19,12 +19,15 @@ export type HopEditing = { index: number; focus: "device" | "connector" } | null
  * deleting a device does not walk the endpoints; patch-path-cell.test.tsx guards that.
  */
 export function PathCell({
+  dir,
   path,
   stageDevices,
   onChange,
   editing: controlled,
   onEditingChange,
 }: {
+  /** In: a From path, whose connectors are the devices' inputs. Out: a To path, their outputs. */
+  dir: "in" | "out";
   path: PatchHop[] | undefined;
   stageDevices: PatchDevice[];
   onChange: (hops: PatchHop[]) => void;
@@ -73,6 +76,7 @@ export function PathCell({
             <HopEditor
               key={i}
               hop={h}
+              dir={dir}
               devices={stageDevices}
               focus={editing.focus}
               onChange={(patch) => setHop(i, patch)}
@@ -132,6 +136,7 @@ export function PathCell({
  */
 function HopEditor({
   hop,
+  dir,
   devices,
   focus,
   onChange,
@@ -139,6 +144,7 @@ function HopEditor({
   onClose,
 }: {
   hop: PatchHop;
+  dir: "in" | "out";
   devices: PatchDevice[];
   focus: "device" | "connector";
   onChange: (patch: Partial<PatchHop>) => void;
@@ -151,10 +157,11 @@ function HopEditor({
     // Once, on open. Later renders (every keystroke) must not pull focus back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // Suggest the source device's connector labels (from "Generate labels").
+  // Suggest the device's connector labels (from "Generate labels") on the side this path uses, or the other side's
+  // when only that one is labelled.
   const device = devices.find((d) => d.id === hop.deviceId);
-  const labels = device?.inLabels ?? device?.outLabels ?? [];
-  const listId = labels.length ? `hoplabels-${hop.deviceId}` : undefined;
+  const labels = (dir === "in" ? (device?.inLabels ?? device?.outLabels) : (device?.outLabels ?? device?.inLabels)) ?? [];
+  const listId = labels.length ? `hoplabels-${dir}-${hop.deviceId}` : undefined;
   return (
     <span
       ref={rootRef}

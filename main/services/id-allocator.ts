@@ -13,6 +13,29 @@
 //   that already exists is worse than reuse: two live things sharing a key that
 //   slots.json, bookmarks and QR codes all treat as unique.
 
+/** The number nextId reads out of an id, NaN for none. */
+function idNumber(prefix: string, id: string): number {
+  return parseInt(id.slice(prefix.length + 1), 10);
+}
+
+/**
+ * The highest id number a restore takes, for a floor or an id. Far past any real
+ * install, and far short of 2^53, where `n++` stops changing n and the collision
+ * walk below never ends: a floor of 1e300, or a view numbered near 2^53, hung
+ * the server on the second Add.
+ */
+export const MAX_ID_NUMBER = 1_000_000_000;
+
+/** Whether an id of this kind is numbered past MAX_ID_NUMBER, read as nextId reads it. */
+export function idNumberTooLarge(kind: IdKind, id: string): boolean {
+  return idNumber(ID_KINDS[kind].prefix, id) > MAX_ID_NUMBER;
+}
+
+/** Whether a stored floor is one a restore may carry: a whole number up to MAX_ID_NUMBER. */
+export function isUsableFloor(v: unknown): v is number {
+  return Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= MAX_ID_NUMBER;
+}
+
 export function nextId(
   prefix: string,
   existingIds: readonly string[],
@@ -20,7 +43,7 @@ export function nextId(
 ): { id: string; nextFloor: number } {
   const used = new Set(existingIds);
   const highest = existingIds
-    .map((id) => parseInt(id.slice(prefix.length + 1), 10))
+    .map((id) => idNumber(prefix, id))
     .filter((n) => Number.isFinite(n));
   let n = Math.max(floor, highest.length > 0 ? Math.max(...highest) + 1 : 1);
   while (used.has(`${prefix}-${n}`)) n++;

@@ -90,4 +90,17 @@ describe("serviceWindowOf", () => {
     });
     assert.equal(w.startedAt, at("20:25"));
   });
+
+  test("the last-ended item is the latest INSTANT, not the latest string", () => {
+    // An operator-edited item time is only checked to parse, so it can carry an
+    // offset. 11:00-05:00 is 16:00Z, later than 15:30Z, but sorts before it.
+    const timeline = {
+      items: [
+        { startedAt: at("08:25"), endedAt: "2026-09-17T15:30:00.000Z", preService: false },
+        { startedAt: at("08:26"), endedAt: "2026-09-17T11:00:00-05:00", preService: false },
+      ],
+    };
+    const w = serviceWindowOf({ timeline: { ...timeline, endedAt: "2026-09-17T11:00:00-05:00" }, attendance: null });
+    assert.equal(w.endedAt, "2026-09-17T11:00:00-05:00");
+  });
 });

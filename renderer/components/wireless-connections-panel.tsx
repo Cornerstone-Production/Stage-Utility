@@ -36,6 +36,7 @@ import { IpListField } from "./ip-list-field";
 import { isSecretField, numberFieldValue } from "./integration-number-fields";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
 import { logFailure } from "../lib/report-failure";
+import { selectMask, typedIntoMask } from "../lib/mask-field";
 import type { CertificateChange } from "@main/types/devices";
 import { CertificateNotice, CertificateValue, TrustCertificateDialog } from "./spectera-certificate";
 
@@ -140,14 +141,19 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     }
   }
 
-  async function handleConfigFieldBlur(key: string) {
+  /** `committed` is the number a NumberInput committed; a text field's own draft is read instead. */
+  async function handleConfigFieldBlur(key: string, committed?: number) {
     if (!provider) return;
     const field = provider.configSchema.find((f) => f.key === key);
     if (!field) return;
 
-    const v = shownValue(field);
+    const v = committed ?? shownValue(field);
     // Skip if password is still masked
     if (isSecretField(field) && typeof v === "string" && isMask(v)) return;
+    if (isSecretField(field) && typedIntoMask(v)) {
+      toast.error(`${field.label} not saved: type the new one over the hidden one, not after it.`);
+      return settled(key, v);
+    }
 
     // A blur on a field left as it was is saved all the same, and is no edit: only a
     // changed one takes down the answer of a Test that ran against the old value.
@@ -297,21 +303,17 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                     // adding a `min` to a provider field no longer turns a click
                     // in and a click out into a stored number.
                     //
-                    // Two things to know before adding one anyway. A stepper
+                    // One thing to know before adding one anyway. A stepper
                     // press from the displayed 0 DOES commit `min` in one click,
                     // because a stepper is a real gesture and 0 is a real value
-                    // to step from. And `onCommit` below ignores the number it
-                    // is handed and re-reads the shown value, which React has
-                    // not updated yet inside the same event — so the write that
-                    // press triggers carries the PREVIOUS value, not the stepped
-                    // one. Give the field an `unsetHint` path instead if blank
-                    // ever needs to be a real answer here.
+                    // to step from. Give the field an `unsetHint` path instead if
+                    // blank ever needs to be a real answer here.
                     value={numberFieldValue(field, value)}
                     // The number, not String(n): the next blur writes this
                     // straight into the connection's config, and a stringified
                     // port is not what the provider is typed to read.
                     onChange={(n) => edit(field.key, n)}
-                    onCommit={() => handleConfigFieldBlur(field.key)}
+                    onCommit={(n) => handleConfigFieldBlur(field.key, n)}
                     min={field.min}
                     max={field.max}
                     className="w-44"
@@ -326,6 +328,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                     onChange={(e: ChangeEvent<HTMLInputElement>) =>
                       edit(field.key, e.target.value)
                     }
+                    onFocus={(e) => selectMask(e, value)}
                     onBlur={() => handleConfigFieldBlur(field.key)}
                     placeholder={field.placeholder ?? ""}
                     className="w-44"
@@ -498,13 +501,13 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
     if (meterData) setMeterInput(meterData.ms);
   });
 
-  async function commitMeterRate() {
+  async function commitMeterRate(ms: number) {
     // No `ms < 0` check: the bound NumberInput declares `min={0}` and clamps
     // before it calls onChange, so a negative cannot reach this state at all —
     // not by typing and not by a stepper press.
-    if (meterInput === meterData?.ms) return;
+    if (ms === meterData?.ms) return;
     try {
-      const next = await ipc<{ ms: number }>("wireless:setMeterRate", { ms: meterInput });
+      const next = await ipc<{ ms: number }>("wireless:setMeterRate", { ms });
       queryClient.setQueryData(["wireless:getMeterRate"], next);
       setMeterInput(next.ms);
       toast.success(`Polling interval set to ${next.ms} ms`);

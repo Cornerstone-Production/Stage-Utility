@@ -3,7 +3,9 @@ import { availableCount } from "@main/services/update/availability";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, RefreshCwIcon, DownloadIcon, CheckCircle2Icon, AlertTriangleIcon, XIcon, RotateCwIcon, LockIcon, FileTextIcon } from "lucide-react";
-import { invoke, lockedReasons, onNotification } from "../../lib/api";
+import { fetchDownload, invoke, lockedReasons, onNotification } from "../../lib/api";
+import { downloadBlob } from "../../lib/download";
+import { reportFailure } from "../../lib/report-failure";
 import { useServerNow } from "../../lib/server-clock";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import {
@@ -943,6 +945,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   useLogLoadFailure("config-snapshot", "the saved snapshots", snapshotsError);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["config:listSnapshots"] });
@@ -954,10 +957,20 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
     else toast.success(message);
   }
 
-  function download() {
-    // The export route sets Content-Disposition: attachment, so this downloads
-    // without navigating away.
-    window.location.assign("/api/config/export");
+  async function download() {
+    // Fetched, not navigated to: a refusal (a restore landing, a backup that cannot
+    // be read) is a toast with the server's reason, not its JSON in place of the page.
+    // The button is held while it runs: a config with every image is slow on a Pi, and
+    // a second click would build a second one.
+    setDownloading(true);
+    try {
+      const { filename, blob } = await fetchDownload("/api/config/export", "stage-utility-config.json");
+      downloadBlob(filename, blob);
+    } catch (e) {
+      reportFailure("config-snapshot", "download the config", e);
+    } finally {
+      setDownloading(false);
+    }
   }
 
   async function saveCurrent() {
@@ -1052,8 +1065,8 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
           </FieldContent>
 
           <div className="flex flex-wrap gap-2">
-            <Button variant="filled" size="small" onClick={download}>
-              <DlIcon className="size-3.5 text-gray-9" /> Download config
+            <Button variant="filled" size="small" onClick={download} disabled={downloading}>
+              <DlIcon className="size-3.5 text-gray-9" /> {downloading ? "Downloading…" : "Download config"}
             </Button>
             <Button variant="filled" size="small" onClick={() => fileRef.current?.click()}>
               <UploadIcon className="size-3.5 text-gray-9" /> Upload &amp; restore

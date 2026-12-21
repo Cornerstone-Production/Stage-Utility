@@ -22,6 +22,7 @@ const { callRoute } = await import("../../main/services/routes/route-harness.js"
 const { wirelessManager } = await import("../../main/services/wireless-manager.js");
 const { wirelessSecretSlot } = await import("../../main/services/wireless-credentials.js");
 const { secretsStore } = await import("../../main/services/secrets.js");
+const { FORM_MASK } = await import("../../main/services/mask.js");
 const { installRealRoutesFetch } = await import("../test-fixtures/real-routes-fetch.js");
 const bridge = installRealRoutesFetch(
   [
@@ -31,7 +32,7 @@ const bridge = installRealRoutesFetch(
   callRoute,
 );
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider, Toaster } = await import("./ui/index.js");
@@ -211,5 +212,88 @@ describe("a Spectera connection edited in the panel", () => {
         `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
       );
     });
+  });
+});
+
+describe("a stored password in the panel", () => {
+  /** A Spectera connection with a stored password, its card expanded; the last password field on the page. */
+  async function storedPassword(name: string): Promise<{ id: string; field: HTMLInputElement }> {
+    const list = await wirelessManager.addConnection({ name, providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443, password: "working-secret" } } });
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const field = await eventually(() => {
+      const all = document.querySelectorAll<HTMLInputElement>('input[type="password"]');
+      assert.ok(all.length > 0, "no password field");
+      return all[all.length - 1]!;
+    });
+    return { id, field };
+  }
+
+  test("is selected whole when focused, so typing replaces the mask rather than adding to it", async () => {
+    const { field } = await storedPassword("Masked focus");
+    assert.equal(field.value, FORM_MASK);
+    fireEvent.focus(field);
+    assert.deepEqual(
+      { start: field.selectionStart, end: field.selectionEnd },
+      { start: 0, end: FORM_MASK.length },
+      "focusing the mask left the caret in it: typing appends to the bullets",
+    );
+  });
+
+  test("is not overwritten by text typed into the mask", async () => {
+    // After the mask, and over part of it: a click that deselects, a few backspaces, then typing.
+    for (const typed of [`${FORM_MASK}typed`, "•••typed"]) {
+      const { id, field } = await storedPassword(`Masked ${typed}`);
+      const before = bridge.writes.length;
+      fireEvent.focus(field);
+      fireEvent.change(field, { target: { value: typed } });
+      fireEvent.blur(field);
+      await settle({ turns: 3 });
+      const sent = bridge.writes.slice(before).filter((w) => w.method === "PATCH");
+      assert.equal(sent.length, 0, `"${typed}" was sent as the password`);
+      assert.equal((await secretsStore.getSecrets(wirelessSecretSlot(id))).password, "working-secret");
+      assert.equal(field.value, FORM_MASK, "the refused draft stayed in the field");
+      cleanup();
+    }
+  });
+});
+
+describe("a wireless number field stepped once", () => {
+  /** A press and release on the field's Increase stepper. */
+  function increase(input: HTMLElement): void {
+    const plus = input.parentElement?.querySelector('button[aria-label="Increase"]');
+    assert.ok(plus, "no Increase stepper");
+    // One act: no render between press and release (see osc-targets-panel.test.tsx).
+    act(() => {
+      fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true, button: 0 });
+      fireEvent.pointerUp(plus, { pointerId: 1 });
+    });
+  }
+
+  test("saves the stepped polling interval", async () => {
+    await wirelessManager.setMeterRate(1000);
+    await mount();
+    const field = await eventually(() => {
+      const all = screen.getAllByLabelText("Polling interval in milliseconds") as HTMLInputElement[];
+      assert.equal(all.at(-1)!.value, "1000");
+      return all.at(-1)!;
+    });
+    increase(field);
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), 1100, "the interval saved was not the stepped one"));
+  });
+
+  test("saves the stepped port of a connection", async () => {
+    const list = await wirelessManager.addConnection({ name: "Stepped port", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443 } } });
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const port = await eventually(() => screen.getAllByRole("textbox", { name: "HTTPS Port" }).at(-1)!);
+    increase(port);
+    await eventually(() => assert.equal(wirelessManager.listConnections().find((c) => c.id === id)!.config.port, 444, "the port saved was not the stepped one"));
   });
 });

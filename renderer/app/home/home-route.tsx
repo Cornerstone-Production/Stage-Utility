@@ -17,11 +17,10 @@
 // every display with its URL, which is the same job done in the place you go to
 // think about screens.
 
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Loader2Icon, PencilIcon, CheckIcon } from "lucide-react";
 import { useRouter } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { useResyncOn } from "@renderer/lib/use-resync-on";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerClock } from "@renderer/lib/server-clock";
 import { useDashboardState } from "../../main/use-dashboard-state";
 import { useStageSettings } from "../use-stage-settings";
@@ -33,19 +32,25 @@ import { flashTarget } from "../flash";
 import { HOME_VIEW_ID, defaultHomeLayout } from "@main/services/home-view";
 import type { LayoutObject } from "@main/types/views";
 import { homeMode } from "./home-mode";
-import { addCard, cardsForNow, removeCard, replaceCard, setSize, setWhen } from "./home-cards";
+import { cardsForNow, removeCard, replaceCard, setWhen, withUniqueIds } from "./home-cards";
 import { pickedValue } from "./card-toggles";
 import { buildCardMenu } from "./card-menu";
 import { ButtonPressSheet, buttonConfigOf } from "./button-press-sheet";
 import { useCueLive } from "../../main/use-cue-live";
 import { useSplState } from "../../main/use-spl-state";
 import { invoke } from "../../lib/api";
+import { logToServer } from "../../lib/client-log";
+import { reportFailure } from "../../lib/report-failure";
+import { useLatestRef } from "../../lib/use-latest-ref";
+import { useListSaves, type ListIo } from "../../lib/use-list-saves";
+import { STAGE_STATE_KEY, reloadStageState } from "../../main/use-stage-state";
+import { readableObjects } from "@main/services/layout-walk";
 import { bindGesture, type GestureHandle } from "../../lib/pointer-gesture";
 import { ContextMenu, type ContextMenuItem } from "../../components/ui/context-menu";
 import { ROW_PX, GRID_GAP_PX } from "./home-grid";
 import { COLUMNS } from "./home-cards";
 import {
-  boxesOf, clampCol, isPlaced, placeAt, placeNewCard, pushAway, resetPlacement, resizeCard, type Box,
+  addNewCard, boxesOf, newCardId, clampCol, isPlaced, placeAt, pushAway, resetPlacement, resizeCard, type Box,
 } from "./home-placement";
 import { HomeGrid } from "./home-grid";
 import { AddWidgetSheet, CardChrome } from "./home-editor";
@@ -147,7 +152,7 @@ export function HomeRoute() {
    *
    * The CARD ID and a position — never the built items. Items built once and
    * kept in state close over the object list from the render that built them,
-   * and `editRef` is cleared the moment the save comes back: the second click on
+   * and the optimistic copy is dropped the moment the save comes back: the second click on
    * a checkable item then computed its new value from a stale card and wrote the
    * value that was already there. The tick moved and nothing else did.
    *
@@ -161,39 +166,69 @@ export function HomeRoute() {
   // The card drag in flight, so it lets go of the window if Home goes away under it.
   const cardGesture = useRef<GestureHandle | null>(null);
   useEffect(() => () => cardGesture.current?.cancel(), []);
-  /** The card list as the operator has it, ahead of the server. See `save`. */
-  const [pending, setPending] = useState<LayoutObject[] | null>(null);
-  /** The same list, readable synchronously inside one React batch. Written in
-   *  `save` only — never during a render. */
-  const editRef = useRef<LayoutObject[] | null>(null);
 
   // The SERVER's clock, ticking once a second — see renderer/lib/server-clock.ts.
   // Every card below reads against a server-stamped instant, so a console whose
   // own clock has drifted must not report the drift as the time.
   const now = useServerClock(pcoLive?.serverNow);
 
-  // The server has caught up — stop preferring the optimistic copy, so an edit
-  // made anywhere else (a restored snapshot, a second tab) is not masked forever.
-  // ABOVE the loading return, because a hook cannot be called conditionally --
-  // eslint caught these sitting below it. Read straight off the (possibly
-  // absent) state rather than from the derived `home` further down, which does
-  // not exist yet at this point in the render.
-  //
-  // ONE lookup: the same find ran three times, for the revision, for presence
-  // and for the placed check.
+  // ABOVE the loading return, because the hooks below need it and a hook cannot
+  // be called conditionally. Read straight off the (possibly absent) state.
+  // ONE lookup, for presence, the placed check and the save queue.
   const homeView = s.stageState?.views?.find((v) => v.id === HOME_VIEW_ID);
-  const savedRev = homeView?.layoutRev ?? 0;
-  useResyncOn([savedRev], () => {
-    setPending(null);
-    editRef.current = null;
-  });
+
+  // Two cards under one id (stored before ids were unique) are drawn and saved
+  // as two: Remove on one would otherwise remove both.
+  const storedObjects = homeView?.layout?.objects;
+  const uniqueObjects = useMemo(() => storedObjects && withUniqueIds(storedObjects), [storedObjects]);
+  const reidLogged = useRef(false);
+  useEffect(() => {
+    if (!storedObjects || uniqueObjects === storedObjects || reidLogged.current) return;
+    reidLogged.current = true;
+    const repeated = uniqueObjects!.filter((o, i) => o.id !== storedObjects[i]?.id).length;
+    logToServer("home", `the stored Home layout repeats ${repeated} card id(s); each later copy has a new id, stored at the next edit`);
+  }, [storedObjects, uniqueObjects]);
+
+  // Home's edits, one save out at a time (see `save`). The io reads the newest
+  // handlers and layout through a ref, because useListSaves needs it stable.
+  const queryClient = useQueryClient();
+  const homeIo = useLatestRef({ handlers: s.handlers, layout: homeView?.layout ?? defaultHomeLayout() });
+  const io = useMemo<ListIo<LayoutObject>>(() => {
+    // What the server stored, which can differ from what was sent (it converts
+    // an old Button), so the next edit builds on that. Read as the page draws it:
+    // the cache holds the raw state, and the server appends any entry that is not
+    // a layout object to what it is sent, so sending one back would double it.
+    const stored = (sent: LayoutObject[]) => {
+      const raw = queryClient.getQueryData<StageState>(STAGE_STATE_KEY)?.views?.find((v) => v.id === HOME_VIEW_ID)?.layout?.objects;
+      return raw ? withUniqueIds(readableObjects(raw)) : sent;
+    };
+    return {
+      save: async (list) => {
+        const { handlers, layout } = homeIo.current;
+        // handleSetViewLayout tells the operator and /log when this is refused.
+        // No layoutRev: Home has one editor, this one, so passing a rev would
+        // raise a conflict dialog with itself.
+        await handlers.handleSetViewLayout(HOME_VIEW_ID, { ...layout, objects: list });
+        return stored(list);
+      },
+      // After a refused save. Its own failure is told here, then returned to
+      // useListSaves, which keeps the waiting edits on the page it last had.
+      read: async () => {
+        if (await reloadStageState()) return stored(defaultHomeLayout().objects);
+        const err = new Error("the server did not answer");
+        reportFailure("home", "read Home's layout back after a refused save", err);
+        throw err;
+      },
+    };
+  }, [queryClient, homeIo]);
+  const { list: queued, adopt, edit, pending: saving } = useListSaves(io);
 
   const hasHome = homeView != null;
   // The commands, for the name beside Presses… in a Button's menu. Read only while that
   // menu is open on a Button: Home with no Button on it opens no cue channel at all.
   const menuIsButton =
     menu !== null &&
-    (pending ?? homeView?.layout?.objects ?? []).some((o) => o.id === menu.cardId && buttonConfigOf(o) !== null);
+    ((saving > 0 ? queued : uniqueObjects) ?? []).some((o) => o.id === menu.cardId && buttonConfigOf(o) !== null);
   const menuCues = useCueLive(menuIsButton);
   /**
    * The followed teams, for the "Game" submenu on a scores card.
@@ -207,7 +242,7 @@ export function HomeRoute() {
    * not to make. Read from the operator's optimistic copy first so a scores card
    * added a moment ago counts immediately.
    */
-  const wantsFavourites = (pending ?? homeView?.layout?.objects ?? []).some(
+  const wantsFavourites = ((saving > 0 ? queued : uniqueObjects) ?? []).some(
     (o) => pickedValue(o, "game") != null,
   );
   const { data: scoresConfig } = useQuery({
@@ -223,7 +258,7 @@ export function HomeRoute() {
    * the page every operator lands on, and opening an SPL subscription for a card
    * nobody placed is the always-on traffic this app tries not to make.
    */
-  const wantsMeters = (pending ?? homeView?.layout?.objects ?? []).some(
+  const wantsMeters = ((saving > 0 ? queued : uniqueObjects) ?? []).some(
     (o) => pickedValue(o, "meterId") != null,
   );
   const spl = useSplState(wantsMeters);
@@ -232,7 +267,7 @@ export function HomeRoute() {
    * services card. Gated like the two above: a summary read for a card nobody
    * has switched the line on for is traffic for nothing.
    */
-  const wantsSplMetrics = (pending ?? homeView?.layout?.objects ?? []).some(
+  const wantsSplMetrics = ((saving > 0 ? queued : uniqueObjects) ?? []).some(
     (o) => pickedValue(o, "splMetric") != null,
   );
   const { data: splSummary } = useQuery({
@@ -313,42 +348,36 @@ export function HomeRoute() {
   // A Home whose layout was cleared (a hand-edited views.json, a kind change)
   // gets this build's default rather than an editor whose switches do nothing.
   const layout = home?.layout ?? defaultHomeLayout();
-  // `pending` is what the operator has done since the last server round-trip.
-  // WITHOUT it, every edit was computed from the server's copy, so two changes
-  // inside one round-trip both built on the pre-edit array: switching two cards
-  // off in quick succession brought the first one back, and a switch followed by
-  // a drag moved the wrong card. Cleared when the server's revision advances.
-  const objects = pending ?? layout.objects;
+  // While a save is queued or out, the page draws the server's last answer with
+  // every waiting edit on top; once none is, what the server holds.
+  const objects = saving > 0 ? queued : (uniqueObjects ?? layout.objects);
 
   /**
-   * Apply a change to the card list and store it.
+   * Apply a change to the card list and store it, through useListSaves.
    *
-   * Takes an updater, not a finished array, and applies it to the NEWEST list
-   * rather than whatever this render closed over. Two things could make that
-   * stale, and both happened:
-   *
-   *  • across a round-trip — `pending`, the operator's copy, until the server
-   *    catches up. Switching two cards off in succession otherwise brought the
-   *    first one back, and a switch followed by a drag moved the wrong card.
-   *  • within one React batch — `editRef`, written here and never during a
-   *    render, because two handlers can both run before anything re-renders.
-   *
-   * No layoutRev: Home has one editor — this one — so there is nothing to
-   * conflict with, and passing a rev would raise a conflict dialog with itself.
+   * Takes an updater, not a finished array: it is applied to the list as it is
+   * when its turn to save comes, so two edits inside one round trip build on
+   * each other rather than on the pre-edit array (switching two cards off
+   * otherwise brought the first back). One save is out at a time, so a late
+   * reply cannot land over a newer one; a refused save is dropped alone, the
+   * layout is read back, and the edits after it are applied to that.
    */
   function save(update: (objs: readonly LayoutObject[]) => LayoutObject[]) {
-    const next = update(editRef.current ?? objects);
-    editRef.current = next;
-    setPending(next);
-    s.handlers
-      .handleSetViewLayout(HOME_VIEW_ID, { ...layout, objects: next })
-      // Not a swallowed failure: handleSetViewLayout has already told the
-      // operator. This drops the optimistic copy so the page snaps back to what
-      // was actually stored, rather than showing an edit that did not land.
-      .catch(() => {
-        setPending(null);
-        editRef.current = null;
-      });
+    // Idle, the queue starts from what the page shows. A second save in the
+    // same batch adopts again, harmlessly: the first's answer replaces it.
+    if (saving === 0) adopt(objects);
+    // Not a swallowed failure: io.save and io.read each tell the operator, and an
+    // edit that throws is told here, once (the queue also runs it to redraw).
+    let told = false;
+    void edit((objs) => {
+      try {
+        return update(objs);
+      } catch (err) {
+        if (!told) reportFailure("home", "apply that change to Home", err);
+        told = true;
+        throw err;
+      }
+    });
   }
 
   /** The right-click menu for one card — see buildCardMenu. */
@@ -523,12 +552,8 @@ export function HomeRoute() {
         onClose={() => setAdding(false)}
         onAdd={(type, size) => {
           setAdding(false);
-          save((objs) => {
-            const id = `home-${type}-${objs.length + 1}-${objs.length}`;
-            // Below everything on a page that has been arranged, rather than into
-            // the first free cell — which is often a gap somebody left on purpose.
-            return placeNewCard(setSize(addCard(objs, type, id), id, size), id);
-          });
+          const id = newCardId(type);
+          save((objs) => addNewCard(objs, type, size, id));
         }}
       />
 

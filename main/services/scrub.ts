@@ -25,8 +25,13 @@ import { cutText, UNSAFE_TEXT } from "../types/is-record.js";
  * overrides and isolates that make a line read as something it does not hold),
  * and half a surrogate pair, which a cut elsewhere can leave and which a log
  * reader shows as garbage.
+ *
+ * A whole pair is matched first and kept by the replacer, so what is left to
+ * match a lone surrogate is only ever half of one. No lookbehind: this module
+ * reaches the stage display's bundle, and an old panel browser cannot parse one
+ * (scripts/check-display-bundle.ts).
  */
-const CONTROL = new RegExp(`${UNSAFE_TEXT.source}|[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]`, "g");
+const CONTROL = new RegExp(`${UNSAFE_TEXT.source}|[\\ud800-\\udbff][\\udc00-\\udfff]|[\\ud800-\\udfff]`, "g");
 
 const NAMED: Record<string, string> = {
   "\n": "\\n",
@@ -53,7 +58,7 @@ function escapeChar(c: string): string {
  * through this, so no console call can forge a second line.
  */
 export function escapeControl(text: string): string {
-  return text.replace(CONTROL, escapeChar);
+  return text.replace(CONTROL, (c) => (c.length === 2 ? c : escapeChar(c)));
 }
 
 /**
@@ -113,9 +118,28 @@ export function scrubError(value: unknown, max = MAX_ERROR): string {
 }
 
 /** An IPv4 address, an IPv6 address written with `::` or in brackets, or a
- *  `.local`, `.lan` or `.home.arpa` host name, each with any port after it. */
-const ADDRESS =
-  /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b|\[[0-9a-f:.]+\](?::\d{1,5})?|(?<![\w:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4})*::[0-9a-f:.]*(?::\d{1,5})?|\b[\w-]+(?:\.[\w-]+)*\.(?:local|lan|home\.arpa)\b(?::\d{1,5})?/gi;
+ *  `.local`, `.lan` or `.home.arpa` host name, each with any port after it, tried
+ *  in that order at each position. The IPv6 form only counts where the character
+ *  before it is not a word character or a colon, so `10:00:00` and `a::b` inside a
+ *  longer word are left alone. That test is made in code, not with a lookbehind,
+ *  which the stage display's old panel browsers cannot parse. */
+const ADDRESS_FORMS = [
+  /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b|\[[0-9a-f:.]+\](?::\d{1,5})?/iy,
+  /[0-9a-f]{0,4}(?::[0-9a-f]{0,4})*::[0-9a-f:.]*(?::\d{1,5})?/iy,
+  /\b[\w-]+(?:\.[\w-]+)*\.(?:local|lan|home\.arpa)\b(?::\d{1,5})?/iy,
+];
+const IPV6 = ADDRESS_FORMS[1];
+
+/** The length of the address that starts at `at`, or 0. */
+function addressAt(text: string, at: number): number {
+  for (const form of ADDRESS_FORMS) {
+    if (form === IPV6 && at > 0 && /[\w:]/.test(text[at - 1]!)) continue;
+    form.lastIndex = at;
+    const length = form.exec(text)?.[0].length ?? 0;
+    if (length > 0) return length;
+  }
+  return 0;
+}
 
 /**
  * `text` with every network address in it replaced by `<address>`: for what a
@@ -124,5 +148,17 @@ const ADDRESS =
  * the service archives it is mirrored into. The server log keeps the address.
  */
 export function hideAddresses(text: string): string {
-  return text.replace(ADDRESS, "<address>");
+  let out = "";
+  let kept = 0;
+  for (let at = 0; at < text.length; ) {
+    const length = addressAt(text, at);
+    if (length === 0) {
+      at++;
+      continue;
+    }
+    out += `${text.slice(kept, at)}<address>`;
+    at += length;
+    kept = at;
+  }
+  return out + text.slice(kept);
 }
