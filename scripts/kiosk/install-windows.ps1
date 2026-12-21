@@ -280,7 +280,7 @@ function Move-StateDirAside([string]$From, [string]$To) {
 # A folder already there that is not exactly that (an older installer's, which let
 # any user add files and links, one another account made first, one whose ACL was
 # changed) is moved aside whole, to StageUtility.old-<guid> beside it, and a new one
-# is made locked from the start. Only the device id and the token are carried over,
+# is made and locked before anything is written in it. Only the device id and the token are carried over,
 # and only as plain files an administrator wrote in the shapes this installer writes
 # them; the server binding goes to the launcher's own folder. Nothing else in the
 # old folder is read: not a launcher, a server address, a link. A state folder that
@@ -507,12 +507,14 @@ try {
   Write-Output '    set it up under "Not set up yet".'
   Write-Output ''
   Write-Output '    Still to do by hand, once: enable automatic login (netplwiz).'
-  if ($TokenReplaced) {
-    Write-Output ''
-    Write-Warning 'THIS SCREEN HAS A NEW TOKEN. The old one could not be kept: it was in a state folder another account made, or not a file this installer wrote. The server still accepts the old one: open Screens, Release this screen in its Screen settings, then set it up again when it appears under "Not set up yet".'
-  }
 } finally {
   if ($KioskTaskDisabled) {
     Enable-KioskTask
+  }
+  # In finally so a run that fails after dropping the old token still says so:
+  # the rerun finds a locked folder and has nothing left to warn about.
+  if ($TokenReplaced) {
+    Write-Output ''
+    Write-Warning 'THIS SCREEN HAS A NEW TOKEN. The old one could not be kept: it was in a state folder another account made, or not a file this installer wrote. The server still accepts the old one: open Screens, Release this screen in its Screen settings, then set it up again when it appears under "Not set up yet".'
   }
 }
