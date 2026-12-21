@@ -5,7 +5,7 @@
 // under the strip. So a dark slab rendered inside a light border on all four
 // sides, which is what was reported.
 //
-// It also asked for `h-[100dvh]`. It was written as a standalone full-screen page
+// It also asked for the viewport's height (`su-h-viewport`). It was written as a standalone full-screen page
 // and it does not own the viewport here: it sits below a 44px context bar, so it
 // came out 60px taller than the space it was given and scrolled by exactly the
 // height of the chrome above it. Measured in a browser at 713x820: slot 760px,
@@ -84,7 +84,7 @@ describe("the page and the shell each do their half", () => {
   it("the page sizes to its slot, not to the viewport", () => {
     assert.doesNotMatch(
       page,
-      /h-\[100dvh\]/,
+      /su-h-viewport|h-\[100dvh\]/,
       "the rundown asks for the whole viewport again — below a 44px bar that is 60px of overflow",
     );
     assert.match(page, /flex flex-col h-full overflow-hidden kiosk-surface/, "the rundown no longer fills its slot");

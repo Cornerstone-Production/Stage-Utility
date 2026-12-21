@@ -16,6 +16,7 @@ import {
 import { peakLabel, plottedMetric, type PlotPrefs, type Plotted, writePlotChoice } from "./sound-plot";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { toastStoreFailure } from "../../lib/store-failure-toast";
+import { useRecordLive } from "../../main/use-record-live";
 
 /** Per-metric stat for an item, with legacy single-metric fallback. */
 function metricStat(item: SplItemHistory, key: string, record: ServiceSplHistory): SplMetricStat | null {
@@ -332,7 +333,7 @@ export function SplDetail({
   }, [timeline]);
 
   const primaryKey = plotted?.metric ?? null;
-  const live = detail.endedAt == null;
+  const live = useRecordLive("spl:history", detail);
 
   // ── The raw series ──
   //

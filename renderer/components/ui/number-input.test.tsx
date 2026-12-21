@@ -388,7 +388,7 @@ describe("NumberInput", () => {
     // that changed nothing — and the next save made for any other reason put
     // the new number on disk. Both real cases:
     //
-    //   propresenter.pollMs  100   -> 200    a 5x request-rate increase
+    //   a poll interval      100   -> 200    a doubled request rate
     //   ross-tsl.port        70000 -> 65535  a port nobody entered
     //
     // The value stays out of bounds and the box goes on showing it. Typing
@@ -466,10 +466,9 @@ describe("NumberInput", () => {
 
 // A field where BLANK is a setting, not a missing value.
 //
-// Three integration fields mean "no value" — a ProPresenter poll interval that
-// falls back to the poller's own 1000ms, a Ross TSL port that simply is not
+// Two integration fields mean "no value" — a Ross TSL port that simply is not
 // configured yet, and a SenSource attendance interval that means "same as the
-// Vea poll interval". All three rendered `0`, and every path out of that 0
+// Vea poll interval". Both rendered `0`, and every path out of that 0
 // committed it: a click in and a click out ran the blur clamp and wrote `min`,
 // and a stepper press stepped from zero.
 //

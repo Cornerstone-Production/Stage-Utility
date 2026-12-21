@@ -164,10 +164,10 @@ list through `integration-row-list.tsx`, their badge through `TargetBadge` or
 
 A `type: "number"` field prefills when nothing is saved: its `default` if it
 declares one, otherwise its `placeholder` when that parses as a number. A field
-where BLANK is the setting — a poll interval that falls back to the service's
-own, a port that is not configured yet — declares neither, and carries
+where BLANK is the setting — a port that is not configured yet, an interval
+that means "same as" another — declares neither, and carries
 `unsetHint` instead: the short string its empty box shows, and the opt-in to
-being blankable at all. Three do (`propresenter.pollMs`, `ross-tsl.port`,
+being blankable at all. Two do (`ross-tsl.port`,
 `sensource.attendancePollSeconds`). Their box opens empty, clearing one back to
 blank is a save the operator can make, and a stepper pressed on a blank one
 lands on the lowest value the field permits — its `min`, or zero where it
@@ -181,8 +181,8 @@ biconditional.
 stored in it. A value saved before the bound existed keeps its number and goes
 on being displayed; only a value the operator enters in that edit is pulled
 inside the bounds. Clamping a stored value on a click in and a click out was a
-silent config change nobody asked for: `propresenter.pollMs` 100 became 200, and
-because the poller ignores anything under 200 that box went from falling back to
+silent config change nobody asked for: a poll interval of 100 became 200, and
+because the poller ignored anything under 200 that box went from falling back to
 one request a second to making five. Bounds may therefore be added to an
 existing field without rewriting anybody's setting.
 

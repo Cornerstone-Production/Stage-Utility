@@ -25,7 +25,8 @@ Built for a room full of always-on screens.
   rewrite your whole history, and one that cannot be saved does not stop the next
   from recording: see
   [When a recorded service cannot be saved](#when-a-recorded-service-cannot-be-saved).
-- **Disk caches are pruned.** Photos and plan attachments go by age and size, and
+- **Disk caches are pruned.** Photos and plan attachments go by age and size, the
+  photo cache's size and file count also as each photo is written, and
   the Mac output helper's downloads (`cache/output-helper/`) are cut back to the
   running version. Images are served immutable so a screen fetches each one once.
 - **Updates skip what they can** — no reinstall unless dependencies changed, no
@@ -726,7 +727,9 @@ landed.
   1,000,000,000 is dropped and logged, and the floor is worked out from the ids in
   the backup. A view numbered past that is left out and logged, and does not count
   toward the floor; a screen, or a legacy display, numbered past it refuses the
-  restore. No install the app has made comes near it.
+  restore. No install the app has made comes near it. A floor already in
+  `settings.json` that is not one (a hand edit, or a restore on an older build) is
+  ignored and logged, and replaced by the next floor written.
 
 Four things a save checks are not checked on a restore, because the snapshot
 cannot answer them: whether a service type or plan still exists in Planning
