@@ -1,9 +1,10 @@
 // Shure ASCII-over-TCP receiver, IEM and charger drivers share this base.
 
 import * as net from "net";
-import type { DeviceChannel, DeviceProvider } from "../../types/devices.js";
+import type { DeviceChannel, DeviceProvider, Failure } from "../../types/devices.js";
 import { DeviceProviderBase, NO_ADDRESS, blankChannel, unreachable, type ChannelState } from "./device-provider-base.js";
 import { scrubCause, scrubError } from "../../services/scrub.js";
+import { armTimeout } from "../../services/timers.js";
 
 // Per-channel mutable runtime state.
 export interface ShureConfig {
@@ -23,6 +24,8 @@ const CONNECT_TIMEOUT_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 60_000;
 /** Most characters held while waiting for a frame's closing `>`; a real frame is a few hundred, so a peer streaming without one cannot grow the buffer. */
 export const SHURE_MAX_RECEIVE_BUFFER = 64 * 1024;
+/** A connected receiver that did not answer a test's question in time. */
+const NO_ANSWER: Failure = { cause: "Stopped answering", detail: "Connected, but the receiver did not answer · check it is powered and on the network" };
 
 export abstract class ShureBaseProvider extends DeviceProviderBase implements DeviceProvider {
   abstract readonly id: string;
@@ -42,6 +45,8 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
   // reconnect to a device that still refuses the command says so again.
   private rejectionLogged = false;
   private enabled = false;
+  /** Tests waiting for the next thing the device sends, or for the link to end. */
+  private readonly answerWaiters = new Set<(failure: Failure | null) => void>();
   private cfg: ShureConfig = { host: "", port: 2202, channels: 1, meterRateMs: 1000 };
 
   protected get meterRateMs(): number {
@@ -72,6 +77,12 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     this.destroySocket();
     this.setState("disconnected");
     this.markAllChannelsOffline();
+    this.settleChecks(unreachable("receiver"));
+  }
+
+  /** Answer every waiting test: null when the device spoke, else why the link ended. */
+  private settleChecks(failure: Failure | null): void {
+    for (const settle of [...this.answerWaiters]) settle(failure);
   }
 
   async listChannels(): Promise<DeviceChannel[]> {
@@ -85,6 +96,26 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
       });
     }
     return result;
+  }
+
+  /**
+   * A test, on the live socket: TCP keepalive can take minutes to notice a dead
+   * receiver, so "connected" alone proves little. Sends the heartbeat's
+   * read-only GET (never a SET) and passes on anything the device sends back.
+   */
+  async check(timeoutMs: number): Promise<Failure | null> {
+    if (this.getConnectionState() !== "connected") return this.getConnectionFailure() ?? unreachable("receiver");
+    return new Promise((resolve) => {
+      const done = (failure: Failure | null) => {
+        this.answerWaiters.delete(answered);
+        clearTimeout(timer);
+        resolve(failure);
+      };
+      const answered = done;
+      const timer = armTimeout(() => done(NO_ANSWER), timeoutMs);
+      this.answerWaiters.add(answered);
+      this.send(this.heartbeatCommand());
+    });
   }
 
   // Subclass hooks
@@ -314,6 +345,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
 
     socket.on("timeout", () => {
       this.reportFailure("timeout", "socket timeout", unreachable("receiver"));
+      this.setState("error");
       socket.destroy();
     });
 
@@ -331,9 +363,10 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
       // such as the charger's bay poll. A queued retry is not one of them.
       this.stopLinkTimers();
       this.markAllChannelsOffline();
-      if (this.getConnectionState() !== "disconnected") {
-        this.setState("disconnected");
-      }
+      // A close that follows a failure keeps the error and its reason; the
+      // retry's "connecting" is what replaces it.
+      if (this.getConnectionState() !== "error") this.setState("disconnected");
+      this.settleChecks(this.getConnectionFailure() ?? unreachable("receiver"));
       if (this.enabled) {
         this.scheduleReconnect();
       }
@@ -344,6 +377,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
 
   private handleData(chunk: string): void {
     this.reportWorking();
+    this.settleChecks(null);
     this.receiveBuffer += chunk;
 
     // Messages are delimited by `>`. Split on it; last segment is a partial frame.

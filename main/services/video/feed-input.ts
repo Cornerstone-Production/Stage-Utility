@@ -126,8 +126,11 @@ export function parseFeedInput(
     if (typeof source.url !== "string") {
       return { ok: false, error: "External source URL is required." };
     }
+    // new URL() ignores surrounding whitespace, so an untrimmed address would
+    // validate and then be stored with it.
+    const address = source.url.trim();
     try {
-      const u = new URL(source.url);
+      const u = new URL(address);
       if (u.protocol !== "http:" && u.protocol !== "https:") {
         return { ok: false, error: "External URL must be http or https." };
       }
@@ -135,7 +138,7 @@ export function parseFeedInput(
       if (hasUserinfo(u)) {
         return { ok: false, error: "Take the username and password out of the address: browsers refuse to play one that carries them." };
       }
-      return { ok: true, name, source: { kind: "external", url: source.url } };
+      return { ok: true, name, source: { kind: "external", url: address } };
     } catch {
       return { ok: false, error: "External URL is invalid." };
     }
@@ -146,9 +149,11 @@ export function parseFeedInput(
       return { ok: false, error: "Pull source URL is required." };
     }
 
+    // Trimmed for the same reason as the external address above.
+    const address = source.url.trim();
     let url: URL;
     try {
-      url = new URL(source.url);
+      url = new URL(address);
     } catch {
       return { ok: false, error: "Pull source URL is invalid." };
     }
@@ -172,7 +177,7 @@ export function parseFeedInput(
       return { ok: false, error: "Put the SRT passphrase in the Password field, not the address." };
     }
 
-    const username = typeof source.username === "string" ? source.username : "";
+    const username = typeof source.username === "string" ? source.username.trim() : "";
     if (username.length > 100) {
       return { ok: false, error: "Username must be at most 100 characters." };
     }
@@ -200,7 +205,7 @@ export function parseFeedInput(
       name,
       source: {
         kind: "pull",
-        url: source.url,
+        url: address,
         username,
       },
       ...audioFields,

@@ -134,5 +134,13 @@ export interface DeviceProvider {
   /** Read the certificate presented now and trust it if it is still `sha256`.
    *  Only a provider that remembers a certificate has this. */
   trustPresented?(sha256: string): Promise<TrustOutcome>;
+  /** Ask the device something read-only on the running connection and wait up
+   *  to `timeoutMs` for an answer; the failure, or null when it answered. Only a
+   *  driver with no silence watchdog of its own has this: for the others a
+   *  "connected" state is already recent proof. */
+  check?(timeoutMs: number): Promise<Failure | null>;
+  /** Run a queued reconnect now rather than when its back-off ends; false when
+   *  none is queued. A test uses it so a fixed fault reads as fixed. */
+  retryNow?(): boolean;
   getConnectionState(): ConnectionState;
 }

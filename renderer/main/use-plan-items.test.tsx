@@ -25,8 +25,11 @@ const teardown = installDom();
 let planItemsReads = 0;
 /** How many of the next plan-items reads fail, as a dropped connection would. */
 let planItemsFailures = 0;
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
+/** Every POST /api/log/client the page sent, parsed. */
+const clientLogs: { tag: string; message: string }[] = [];
+(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
   const url = String(input);
+  if (url.includes("/api/log/client")) clientLogs.push(JSON.parse(String(init?.body ?? "{}")));
   // The invoke case for "pco:getPlanItems" issues GET /api/pco/plan-items.
   if (url.includes("/api/pco/plan-items")) {
     planItemsReads++;
@@ -153,4 +156,19 @@ test("a hook that is switched off does not retry a failure", async () => {
   view.rerender(React.createElement(StatusProbe, { enabled: false }));
   await waitRetries(6);
   assert.equal(planItemsReads, afterFailure, "off means no reads, retries included");
+});
+
+test("an outage puts ONE line on /log, however many times the retry fails", async () => {
+  planItemsReads = 0;
+  planItemsFailures = 3;
+  clientLogs.length = 0;
+  __resetReplayCacheForTests();
+
+  render(React.createElement(StatusProbe));
+  await settle();
+  await waitRetries(10);
+  assert.equal(planItemsReads, 4, "three failures, then the read that worked");
+  const lines = clientLogs.filter((l) => l.tag === "plan-items");
+  assert.equal(lines.length, 1, `expected one line for the outage, saw ${JSON.stringify(lines)}`);
+  assert.match(lines[0].message, /could not read the plan's rundown/);
 });
