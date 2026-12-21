@@ -321,6 +321,24 @@ describe("a manual cue", () => {
     assert.equal(button("Next")?.disabled, false);
   });
 
+  test("a table with two rows under one key blocks Next until they differ", async () => {
+    // A key-value param is a JSON object: two rows with one key would be saved
+    // as one. Nothing is written while they collide, so Next waits.
+    await mount();
+    await press(button("New command"), "New command");
+    await pickOption("companion.signal-from-roster");
+    await typeInto(labelledInput("Signal name"), "vox", "Signal name");
+    await typeInto(labelledInput("Marker in notes"), "TB", "Marker in notes");
+    const slots = () => [...document.querySelectorAll('input[aria-label="Slot"]')];
+    await press(button("row"), "+ row");
+    await typeInto(slots()[0] ?? null, "01 Vox", "the first Slot");
+    await press(button("row"), "+ row");
+    await typeInto(slots()[1] ?? null, "01 Vox", "the second Slot");
+    assert.equal(button("Next")?.disabled, true, "Next was open over two rows under one key");
+    await typeInto(slots()[1] ?? null, "02 Keys", "the second Slot");
+    assert.equal(button("Next")?.disabled, false, "Next stayed closed once the keys differed");
+  });
+
   test("the Review step shows the cue name, read-only, and each row's Change goes back", async () => {
     await mount();
     await manualToName();

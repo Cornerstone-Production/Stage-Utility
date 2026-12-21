@@ -495,3 +495,49 @@ test("a live 409 the recheck did not catch shows the same refusal the header sho
     restore();
   }
 });
+
+// ── a Finish the server accepted is never reported as failed ───────────────
+
+test("a Finish that succeeded does not read as failed when the reload after it throws", async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    posts.push({ url: String(input), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+  }) as unknown as typeof fetch;
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const view = render(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(TimerCard, {
+          state: baptismState({ phase: "testimony", segmentStartedAt: "2026-09-20T15:00:00.000Z", sessionStartedAt: "2026-09-20T15:00:00.000Z" }),
+          onFinished: () => {
+            throw new Error("reload exploded");
+          },
+          onRebuilt: () => {},
+        }),
+        React.createElement(Toaster),
+      ),
+    );
+    await settle();
+    const finish = buttonNamed(view.container, "Finish");
+    assert.ok(finish, "expected a Finish button while a session runs");
+    fireEvent.click(finish!);
+    await act(async () => {
+      await settle();
+      await settle();
+    });
+    assert.ok(posts.some((c) => c.url.endsWith("/api/baptism/finish")), `sanity: the Finish POST went out, got ${JSON.stringify(posts.map((c) => c.url))}`);
+    assert.doesNotMatch(document.body.textContent ?? "", /Action failed/, "the server accepted the Finish, so no failure toast");
+    const logged = posts.find((c) => c.url.endsWith("/api/log/client"));
+    assert.ok(logged, "the reload failure still reaches /log");
+    assert.match(String((logged!.body as { message: string }).message), /reload exploded/);
+    assert.equal((logged!.body as { tag: string }).tag, "baptism");
+  } finally {
+    console.warn = warn;
+    globalThis.fetch = realFetch;
+  }
+});

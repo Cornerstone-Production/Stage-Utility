@@ -1,14 +1,8 @@
 // messages-store.ts — the day's stage messages, so a restart mid-service keeps
 // the thread.
 //
-// "runtime", NOT "config", and the distinction is the design. A message is an
-// observation about one day: restoring a backup from last winter and having its
-// "Walk now" reappear on this Sunday's screens would be worse than starting
-// empty. The groups the messages went to are the operator's work and live in
-// messaging-store.ts, which a backup does carry.
-//
-// The messages service is the only writer; it owns the nightly clear, the cap
-// and the broadcast. This module is the file and its shape.
+// "runtime", not "config": a message is an observation about one day, so a restored
+// backup must not bring last winter's "Walk now" back. Groups live in messaging-store.ts.
 
 import {
   ALERT_MS,
@@ -23,12 +17,7 @@ import { scrub } from "./scrub.js";
 import { isRecord } from "../types/is-record.js";
 
 export interface MessagesFile {
-  /**
-   * The calendar date, in the app time zone, on which the thread was last
-   * cleared (or first started). Null only before the first start. Compared each
-   * minute against today's date so a server that was off at midnight clears the
-   * stale day on boot.
-   */
+  /** App-zone date the thread was last cleared, compared each minute so a server off at midnight clears on boot. */
   lastClearedDate: string | null;
   /** Oldest first. */
   messages: StageMessage[];
@@ -44,11 +33,7 @@ function readReply(raw: unknown): MessageReply | null {
   return { id: r.id, at: r.at, from: r.from, text: r.text };
 }
 
-/** One stored message, or null when it cannot be read. Total: it runs on whatever
- *  the file held, including a hand edit, and the result is what every client is
- *  sent — a malformed entry would reach their renderers. An alert runs ALERT_MS,
- *  so `alertUntil` is held to that from when it was sent and from now: an alert
- *  stamped ahead by a clock that was later set back ends like any other. */
+/** One stored message, or null. Total: it runs on whatever the file held, and every client is sent the result. `alertUntil` is held to ALERT_MS from sending and from now. */
 function readMessage(raw: unknown, now: number): StageMessage | null {
   const m = raw as Partial<StageMessage> | null;
   if (!m || typeof m !== "object") return null;

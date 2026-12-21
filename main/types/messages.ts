@@ -1,9 +1,8 @@
 // main/types/messages.ts — stage messages: groups of screens, the day's thread,
 // and the alerts that are running.
 //
-// A producer sends a short message to one or more GROUPS of screens (or to
-// Everyone). A screen belongs to any number of groups (`Output.groups`). An
-// alert is a message that also takes the screens over for ALERT_MS.
+// A message goes to GROUPS of screens (`Output.groups`) or to Everyone; an alert
+// also takes the screens over for ALERT_MS.
 
 /** The built-in target that reaches every screen, in a group or not. Not a
  *  stored group: it cannot be renamed, deleted or assigned to a screen. */
@@ -91,12 +90,6 @@ export const ALERT_MS = 30_000;
 export const GROUP_ID = /^g-[0-9a-f]{8}$/;
 export const MESSAGE_ID = /^[0-9a-f]{16}$/;
 
-/** A layout object's id or an output's id as a reply names them. These are not
- *  issued by the messages service, so this is only the shape a wire id may have
- *  (the one notes-store.ts accepts): it is looked up in a Map of what exists, and
- *  never used as a property name. */
-export const WIRE_ID = /^[A-Za-z0-9_-]{1,64}$/;
-
 /** The limits, in one place so the Settings page can say them too. */
 export const MESSAGE_MAX = 280;
 export const MESSAGES_CAP = 200;
@@ -112,17 +105,9 @@ export const FROM_MAX = 60;
 /** What a message says it came from when the sender does not say. */
 export const DEFAULT_FROM = "Operator";
 
-/**
- * A screen's or console's name as a message signs it: without a trailing role
- * word. "Sam Display" signs as "Sam" and "Main Screen" as "Main", because the
- * thread already says it is a screen. One trailing `Display`, `Screen`, `Monitor`
- * or `Console` (a whole word, any case) goes; a name that is nothing but that
- * word keeps it, so a screen literally named "Display" still signs as something.
- *
- * Applied where a `from` is DERIVED (the composer's sender, the server's reply
- * signature), never to one a caller supplied, so every stored message, reply and
- * the alert banner agree.
- */
+/** A name as a message signs it: one trailing Display/Screen/Monitor/Console
+ *  word goes ("Sam Display" signs "Sam"), but a name that is only that word keeps
+ *  it. Derived names only, never a caller-supplied `from`. */
 export function senderLabel(name: string): string {
   const trimmed = name.trim();
   const stripped = trimmed.replace(/\s+(?:display|screen|monitor|console)$/i, "").trim();
@@ -140,14 +125,7 @@ export const DEFAULT_QUICK_MESSAGES: readonly string[] = [
 
 export const DEFAULT_QUICK_REPLIES: readonly string[] = ["Copy", "Walking now", "Need 2 min"];
 
-/**
- * The groups a Messages widget answers for and shows: its own list when it has
- * one, else the screen's. Null when neither applies — an in-app console whose
- * widget has no list yet.
- *
- * One function for the widget and for the server's reply check, so what a
- * console offers to answer and what the server lets it answer cannot drift.
- */
+/** Own list, else the screen's; shared with the server's reply check. */
 export function widgetGroups(
   own: readonly string[] | null | undefined,
   screen: readonly string[] | null,

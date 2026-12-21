@@ -1,6 +1,6 @@
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, LinkIcon } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "../components/ui/button";
 import { cn } from "../lib/cn";
@@ -202,18 +202,23 @@ function PlanList({
   timeZone: string;
   onChoose: (planId: string) => void;
 }) {
-  // Open on the current plan, not the top of the list.
-  function centreSelected(list: HTMLDivElement | null): void {
+  // Open on the current plan, not the top of the list, and centre it again when
+  // it changes; never on another render, or a list the operator is scrolling
+  // snaps back each second as the rundown page's clock re-renders it.
+  const listRef = useRef<HTMLDivElement>(null);
+  const shown = loaded && stops.length > 0;
+  useLayoutEffect(() => {
+    const list = listRef.current;
     const row = list?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (list && row) list.scrollTop = row.offsetTop - (list.clientHeight - row.offsetHeight) / 2;
-  }
+  }, [currentPlanId, shown]);
 
   if (!loaded) return <p className="px-3 py-3 text-footnote text-fg-subtle">Loading plans…</p>;
   if (stops.length === 0) {
     return <p className="px-3 py-3 text-footnote text-fg-subtle">No plans for this service type in the next 60 days.</p>;
   }
   return (
-    <div ref={centreSelected} role="listbox" aria-label="Plans" className="relative max-h-72 overflow-y-auto pb-1.5">
+    <div ref={listRef} role="listbox" aria-label="Plans" className="relative max-h-72 overflow-y-auto pb-1.5">
       {groupLabel && <div className="px-3 pb-1 pt-2 text-caption2 font-semibold uppercase tracking-wider text-fg-faint">{groupLabel}</div>}
       {stops.map((e) => {
         const when = planWhen(e.sortDate, timeZone);

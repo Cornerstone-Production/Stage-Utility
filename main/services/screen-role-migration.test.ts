@@ -205,7 +205,7 @@ describe("what it reports", () => {
     const plan = planScreenRoles(views, [{ ...screen("a", "ctl", "display"), name: "Lobby TV" }], { absentIsDisplay: false });
     assert.equal(plan.notes.length, 1);
     assert.match(plan.notes[0], /"Lobby TV".*"Booth controls".*"Booth controls \(wall\)".*read-only/);
-    assert.deepEqual([plan.checked, plan.changed], [1, 1]);
+    assert.equal(plan.changed, 1);
   });
 });
 

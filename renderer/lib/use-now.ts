@@ -27,12 +27,13 @@ export function tickOnBoundary(clock: () => number, everyMs: number, fn: () => v
 }
 
 /**
- * `clock()` now, and again every `everyMs`. Wall time by default, for a date. Pass
- * `() => performance.now()` for an elapsed time, which a step of the host clock must not move:
- * performance.now passed bare is called unbound and throws. Always ticking, so it is never more
+ * `clock()` now, and again every `everyMs`. The caller names its clock, because the default once
+ * picked the wrong one: `Date.now` for a date the server decides (use `useServerNow`), or
+ * `() => performance.now()` for an elapsed time, which a step of the host clock must not move
+ * (performance.now passed bare is called unbound and throws). Always ticking, so it is never more
  * than one interval stale when something first reads it.
  */
-export function useNow(everyMs: number, clock: () => number = Date.now): number {
+export function useNow(everyMs: number, clock: () => number): number {
   const [now, setNow] = useState(clock);
   useEffect(() => {
     return tickOnBoundary(clock, everyMs, () => setNow(clock()));

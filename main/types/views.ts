@@ -1564,6 +1564,9 @@ export function isLayoutObjectBody(v: unknown): v is LayoutObject {
  *  a board's length, since a new slots view names its board after itself. */
 export const MAX_VIEW_NAME = 80;
 
+/** Longest NDI source name a view takes: NDI names are "MACHINE (Source)", far under this. */
+export const MAX_NDI_SOURCE = 256;
+
 /**
  * Why `v` cannot be saved as the name in `field`, or null: text, on one line of
  * at most MAX_VIEW_NAME characters (isOneLine), and not blank unless `blankOk`

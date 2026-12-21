@@ -17,7 +17,7 @@ import { STAGEPLOT_DRAFTS_CHANNEL, type PlotDraft, type PlotDraftNotes } from "@
 
 import { onNotification } from "../../lib/api";
 import { logReadFailure } from "../../lib/client-log";
-import { nextRetryDelay } from "../../lib/retry-delay";
+import { nextRetryDelay, withJitter } from "../../lib/retry-delay";
 import { stageplotsApi } from "./stageplots-api";
 
 /** A failed re-read is made again after this, doubling up to DRAFTS_RETRY_MAX_MS. */
@@ -77,7 +77,7 @@ export function usePlotDrafts(): PlotDraftsState {
           retry.current = setTimeout(() => {
             retry.current = null;
             void attempt();
-          }, retryMs.current);
+          }, withJitter(retryMs.current));
         },
       );
     };

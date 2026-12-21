@@ -92,7 +92,8 @@ export interface ImportPlan {
  *  - skip    keep what is here, ignore the archive's copy (the default)
  *  - merge   fill the gaps: take what is missing, never overwrite what is here
  *  - replace discard the local copy entirely in favour of the archive's */
-export type ServiceDisposition = "skip" | "merge" | "replace";
+export const SERVICE_DISPOSITIONS = ["skip", "merge", "replace"] as const;
+export type ServiceDisposition = (typeof SERVICE_DISPOSITIONS)[number];
 
 export interface ImportResult {
   added: string[];

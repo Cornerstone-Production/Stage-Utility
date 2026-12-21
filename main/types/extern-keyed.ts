@@ -44,3 +44,15 @@ export function externKeyed<T extends object>(entries: T): T {
   // literal's own prototype comes across either.
   return Object.assign(Object.create(null) as T, entries);
 }
+
+/**
+ * `table[key]` when `key` is the table's own, else undefined: for a record that
+ * came over the wire as JSON (and so has a prototype) looked up by text from
+ * outside, such as a URL path segment.
+ *
+ * `hasOwnProperty.call`, not `Object.hasOwn`: this runs on stage displays whose
+ * browsers can predate it.
+ */
+export function ownEntry<V>(table: Readonly<Record<string, V>> | null | undefined, key: string): V | undefined {
+  return table && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}

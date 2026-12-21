@@ -379,6 +379,12 @@ describe("the section", () => {
     assert.equal(tokField().placeholder, "Paste a token to turn updating on");
   });
 
+  test("the API token field is masked and asks the browser not to offer it to a password manager", async () => {
+    await with_(deployOf());
+    assert.equal(tokField().type, "password");
+    assert.equal(tokField().autocomplete, "new-password", "autoComplete=off is ignored on a password field, so the token can land in the password manager");
+  });
+
   test("has no switch of its own: the card's one switch is the only one", async () => {
     await with_(deployOf());
     assert.equal(screen.getAllByRole("switch").length, 1);

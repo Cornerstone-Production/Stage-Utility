@@ -95,8 +95,6 @@ export interface ScreenRolePlan {
   copies: PlannedViewCopy[];
   /** One line per screen whose behaviour was kept by doing something, naming it. */
   notes: string[];
-  /** Screens looked at. */
-  checked: number;
   /** Screens that carried a stored role, or were made live by the surface
    *  migration: 0 means this load had nothing of the kind to take out. */
   carried: number;
@@ -194,7 +192,6 @@ export function planScreenRoles(
     consoleViewIds: [...consoleViewIds],
     copies: [...copies.values()],
     notes,
-    checked: outputs.length,
     carried,
     changed,
   };

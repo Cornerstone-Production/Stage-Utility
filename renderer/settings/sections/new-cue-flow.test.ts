@@ -138,6 +138,12 @@ describe("what a step needs before Next", () => {
     );
   });
 
+  test("If holds a time window the server would refuse, as it holds a required field", () => {
+    const window = (from: string) => auto({ conditions: [{ id: "time.between", params: { from, to: "17:00" } }] });
+    assert.equal(stepComplete("if", window("9am"), registry), false, "a window the server refuses with a 400 passed the If step");
+    assert.equal(stepComplete("if", window("09:00"), registry), true);
+  });
+
   test("Name, console and review need nothing", () => {
     for (const id of ["name", "console", "review"] as const) assert.equal(stepComplete(id, manual(), registry), true);
   });

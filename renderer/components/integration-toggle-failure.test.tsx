@@ -57,7 +57,7 @@ describe("a failed toggle's toast", () => {
     });
 
     await eventually(() => {
-      assert.ok(screen.getByText(/Failed to enable Video feeds: the relay is not running/));
+      assert.ok(screen.getByText(/Could not enable Video feeds: the relay is not running/));
     });
     const toastText = document.body.textContent ?? "";
     assert.equal(toastText.includes("Error:"), false, `toast still carries String(err)'s prefix: "${toastText}"`);
