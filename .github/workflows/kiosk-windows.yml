@@ -42,3 +42,29 @@ jobs:
           & ./scripts/test-windows-acl.ps1
           exit $LASTEXITCODE
 
+      # Guard proofs only, removed once they have run: each runs the cases that
+      # guard one check against the installer with that check cut out, and must fail.
+      - name: Cases N without no-link-check
+        if: always()
+        shell: powershell
+        run: |
+          & ./scripts/test-windows-acl.ps1 -Mutation no-link-check -Only N
+          exit $LASTEXITCODE
+      - name: Cases Q without no-owner-check
+        if: always()
+        shell: powershell
+        run: |
+          & ./scripts/test-windows-acl.ps1 -Mutation no-owner-check -Only Q
+          exit $LASTEXITCODE
+      - name: Cases R,N without no-task-enable
+        if: always()
+        shell: powershell
+        run: |
+          & ./scripts/test-windows-acl.ps1 -Mutation no-task-enable -Only R,N
+          exit $LASTEXITCODE
+      - name: Cases C, F (after D and E) and P without no-aside-lock
+        if: always()
+        shell: powershell
+        run: |
+          & ./scripts/test-windows-acl.ps1 -Mutation no-aside-lock -Only C,D,E,F,P
+          exit $LASTEXITCODE
