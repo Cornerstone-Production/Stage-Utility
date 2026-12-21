@@ -181,6 +181,11 @@ Three ways out, beside Import. **Export** opens a menu of the two file formats:
 | **Export Excel** | sending to someone — column widths set, header frozen |
 | **Print** | the copy that gets taped to the rack |
 
+A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return goes
+out in the CSV, and in the import template, with a `'` in front, so a spreadsheet
+shows it as text instead of running it as a formula; Import takes that `'` off
+again. Excel files hold every cell as text already.
+
 The file always covers the **one sheet you are looking at**. If you are editing a
 variant, that variant's patch is exported and its name is in the filename, so
 `analog-stage-baptism-week-2026-08-03.csv` is not mistakable for the default a year

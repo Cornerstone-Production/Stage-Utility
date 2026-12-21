@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, test, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { MAX_LOGO_DATA_URL_CHARS } from "../types/limits.js";
 
 tempDataDir("stage-settings-restore-check-", { home: true });
 
@@ -36,7 +37,8 @@ const CASES: Record<string, Case> = {
   appLogo: { bad: "javascript:alert(1)", says: "image" },
   appLogoCrop: { in: { scale: 1, x: 2, y: 3, extra: true }, out: { scale: 1, x: 2, y: 3 } },
   appLogoMonochrome: { bad: "yes", says: "true or false" },
-  appLogoOriginal: { bad: "data:image/png;base64," + "A".repeat(2_000_001), says: "too large" },
+  // One past the real cap, from the cap itself: a hard-coded length went stale when the cap moved.
+  appLogoOriginal: { bad: "data:image/png;base64," + "A".repeat(MAX_LOGO_DATA_URL_CHARS), says: "too large" },
   appName: { in: "   ", out: "Stage Utility" },
   autoUpdate: { in: { mode: "auto-full", hour: 25, dayOfWeek: null, extra: 1 }, out: { mode: "auto-full", hour: 23, dayOfWeek: null } },
   autoUpdateMachines: { bad: 1, says: "true or false" },

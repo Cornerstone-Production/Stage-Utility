@@ -61,6 +61,7 @@ function installFakes(): void {
   youtubeConnectDeps.saveConnection = async (refreshToken, channelTitle) => {
     saved.push({ refreshToken, channelTitle });
     storedConnection = { connected: true, channelTitle: channelTitle || null };
+    return { ok: true };
   };
   youtubeConnectDeps.clearConnection = async () => {
     cleared++;

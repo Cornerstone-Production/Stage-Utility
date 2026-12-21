@@ -172,6 +172,30 @@ export interface SenSourceConfig {
   safeSpacePollSeconds: number;
 }
 
+/**
+ * One set of Vea credentials and the token minted for them. configure() replaces
+ * the live session and Test with other credentials builds its own, so an exchange
+ * that lands after either writes to a session nothing reads any more.
+ */
+interface VeaSession {
+  readonly cfg: SenSourceConfig;
+  token: string | null;
+  tokenExpiresAt: number;
+  tokenIssuedAt: number;
+  /** Which mint the token is, unique across sessions, so a 401 never expires another session's token. */
+  tokenGen: number;
+  /** Share the exchange among parallel requests. */
+  authInFlight: Promise<string> | null;
+  lastExchangeAt: number;
+  exchangeBlockedUntil: number;
+}
+
+let mints = 0;
+
+function newSession(cfg: SenSourceConfig): VeaSession {
+  return { cfg, token: null, tokenExpiresAt: 0, tokenIssuedAt: 0, tokenGen: 0, authInFlight: null, lastExchangeAt: 0, exchangeBlockedUntil: 0 };
+}
+
 interface VeaLocation {
   locationId: string;
   name: string;
@@ -379,11 +403,9 @@ function buildDto(reduced: ReducedTraffic, updatedAt: string): PeopleCountDTO {
 
 class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   private cfg: SenSourceConfig | null = null;
-
-  private token: string | null = null;
-  private tokenExpiresAt = 0;
-  /** Share the exchange among parallel poll requests. */
-  private authInFlight: Promise<string> | null = null;
+  private session: VeaSession | null = null;
+  /** Test's and the pickers' session for credentials the poller is not running, kept while they stay the same so its token and mint floor outlive one press. */
+  private spare: VeaSession | null = null;
 
   private lastCountSig: string | null = null;
   private history: PeopleHistoryPoint[] = [];
@@ -411,13 +433,11 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   /** Fall back to this Vea count when SafeSpace goes stale. */
   private veaOccupancy: number | null = null;
   private safeSpaceInFlight = false;
-  private testing = false;
   private safeSpacePolledIdle = false;
   private readonly safeSpaceTicker = new Ticker<SafeSpaceReading | "skip">({
     tick: () => this.readSafeSpace(),
     nextDelayMs: (r) => this.safeSpaceDelayMs(r),
-    // While testing, cfg holds the unsaved form, so wanted() must keep the timer alive.
-    wanted: () => this.running && (this.testing || !!this.cfg?.safeSpaceId),
+    wanted: () => this.running && !!this.cfg?.safeSpaceId,
     generation: () => this.pollEpoch,
   });
   private attendanceInFlight = false;
@@ -427,18 +447,12 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   private readonly attendanceTicker = new Ticker({
     tick: () => this.readAttendance(),
     nextDelayMs: () => this.attendanceDelayMs(),
-    // During Test, cfg may temporarily change the cadence.
-    wanted: () => this.running && (this.testing || this.attendanceIsFaster()),
+    wanted: () => this.running && this.attendanceIsFaster(),
     generation: () => this.pollEpoch,
   });
   private readonly attendanceOutages = new OutageLog(settleWindowMs(DEFAULT_POLL_SECONDS));
   /** The fast read advances the main cycle's published attendance from this anchor. */
   private attendanceAnchor: { published: number; zoneAttendance: number } | null = null;
-  private tokenIssuedAt = 0;
-  /** Identify requests by generation without retaining token text in errors. */
-  private tokenGen = 0;
-  private lastExchangeAt = 0;
-  private exchangeBlockedUntil = 0;
   private lastSharedClientLogAt = 0;
   /** Discard the answer if configure() ran mid-poll. */
   private pollEpoch = 0;
@@ -500,7 +514,8 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
 
   configure(cfg: SenSourceConfig): void {
     this.cfg = cfg;
-    this.resetAuth();
+    this.session = newSession(cfg);
+    this.spare = null;
     this.resetReport();
     this.zonesCache = null;
     this.spacesCache = null;
@@ -515,8 +530,6 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     this.attendanceOutages.forget();
     this.attendanceOutages.settleAfter(settleWindowMs(this.attendanceSeconds()));
     this.attendanceAnchor = null;
-    this.lastExchangeAt = 0;
-    this.exchangeBlockedUntil = 0;
     this.lastSharedClientLogAt = 0;
     this.pollEpoch++;
     // Report here because start() returns early without Vea credentials.
@@ -594,8 +607,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   /** Publish the reading immediately instead of waiting for Vea. */
   private async readSafeSpace(): Promise<SafeSpaceReading | "skip"> {
     const id = this.cfg?.safeSpaceId;
-    // Skip during Test (cfg holds the unsaved id) and while a read is in flight.
-    if (!id || this.safeSpaceInFlight || this.testing) return "skip";
+    if (!id || this.safeSpaceInFlight) return "skip";
     this.safeSpaceInFlight = true;
     const epoch = this.pollEpoch;
     let reading: SafeSpaceReading;
@@ -714,8 +726,8 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
 
   /** One fast read: /data/traffic only, advance the anchor by how far it moved, publish. */
   private async readAttendance(): Promise<TickOutcome> {
-    // `testing`: test() swaps cfg for the unsaved form. `mainPollInFlight`: a same-sweep main poll already fetched; check before any await.
-    if (this.attendanceInFlight || this.testing || this.mainPollInFlight) return "skip";
+    // `mainPollInFlight`: a same-sweep main poll already fetched; check before any await.
+    if (this.attendanceInFlight || this.mainPollInFlight) return "skip";
     this.attendanceInFlight = true;
     const epoch = this.pollEpoch;
     try {
@@ -778,48 +790,41 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     return `; SafeSpace did not answer (${reading.why})`;
   }
 
-  /** One-shot reachability check for the Integrations "Test connection" button. */
+  /** One-shot reachability check for the Integrations "Test connection" button.
+   *  Reads through its own session, never the poller's config or token. */
   async test(cfg: SenSourceConfig): Promise<{ ok: boolean; message?: string }> {
     try {
-      const prev = this.cfg;
-      this.cfg = cfg;
-      this.testing = true;
-      this.resetAuth();
-      try {
-        const locations = await this.listLocations();
-        // Test is where an operator expects a pasted space id to be checked.
-        const safeSpace = await this.testSafeSpace(cfg);
-        return {
-          ok: true,
-          message: `Authenticated — ${locations.length} location(s) visible${safeSpace}`,
-        };
-      } finally {
-        this.cfg = prev;
-        this.testing = false;
-        this.resetAuth();
-      }
+      const locations = await this.listLocations(this.sessionFor(cfg));
+      // Test is where an operator expects a pasted space id to be checked.
+      const safeSpace = await this.testSafeSpace(cfg);
+      return {
+        ok: true,
+        message: `Authenticated — ${locations.length} location(s) visible${safeSpace}`,
+      };
     } catch (err) {
       return { ok: false, message: errorMessage(err) };
     }
   }
 
-  /** List locations using a given config without disturbing a running poller —
-   *  if already configured (same creds), reuse the live cfg + token. */
-  async listLocationsWith(cfg: SenSourceConfig): Promise<VeaLocation[]> {
-    if (this.cfg) return this.listLocations();
-    const prev = this.cfg;
-    this.cfg = cfg;
-    try {
-      return await this.listLocations();
-    } finally {
-      this.cfg = prev;
-      this.resetAuth();
+  /** The live session when `cfg` is the same API client, since a new token on a
+   *  client invalidates the last; otherwise the spare one for these credentials. */
+  private sessionFor(cfg: SenSourceConfig): VeaSession {
+    for (const s of [this.session, this.spare]) {
+      if (s && s.cfg.apiToken === cfg.apiToken && s.cfg.clientId === cfg.clientId && s.cfg.clientSecret === cfg.clientSecret) {
+        return s;
+      }
     }
+    return (this.spare = newSession(cfg));
+  }
+
+  /** List locations using a given config without disturbing a running poller. */
+  async listLocationsWith(cfg: SenSourceConfig): Promise<VeaLocation[]> {
+    return this.listLocations(this.sessionFor(cfg));
   }
 
   /** List the locations the client can see (backs the settings picker). */
-  async listLocations(): Promise<VeaLocation[]> {
-    const data = await this.apiGet<unknown>("/location");
+  async listLocations(session = this.session): Promise<VeaLocation[]> {
+    const data = await this.apiGet<unknown>("/location", session);
     return asRows(data)
       .map((l) => ({
         locationId: String(l.locationId ?? l.id ?? ""),
@@ -832,11 +837,11 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
    *  Zones carry no locationId, so resolve it via zone→sensor→site→location.
    *  The sensor/site joins are best-effort: if either fails, locationId is null
    *  (the zone still lists; the user can scope it manually). */
-  async listZones(): Promise<VeaZone[]> {
+  async listZones(session = this.session): Promise<VeaZone[]> {
     const [zoneData, sensorSite, siteLoc] = await Promise.all([
-      this.apiGet<unknown>("/zone"),
-      this.sensorToSite(),
-      this.siteToLocation(),
+      this.apiGet<unknown>("/zone", session),
+      this.sensorToSite(session),
+      this.siteToLocation(session),
     ]);
     return asRows(zoneData)
       .map((z) => {
@@ -852,10 +857,10 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       .filter((z) => z.zoneId);
   }
 
-  private async sensorToSite(): Promise<Map<string, string>> {
+  private async sensorToSite(session: VeaSession | null): Promise<Map<string, string>> {
     const m = new Map<string, string>();
     try {
-      for (const s of asRows(await this.apiGet<unknown>("/sensor"))) {
+      for (const s of asRows(await this.apiGet<unknown>("/sensor", session))) {
         if (typeof s.sensorId === "string" && typeof s.siteId === "string") m.set(s.sensorId, s.siteId);
       }
       const joinBack = this.recovered("sensor-join");
@@ -873,10 +878,10 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     return m;
   }
 
-  private async siteToLocation(): Promise<Map<string, string>> {
+  private async siteToLocation(session: VeaSession | null): Promise<Map<string, string>> {
     const m = new Map<string, string>();
     try {
-      for (const s of asRows(await this.apiGet<unknown>("/site"))) {
+      for (const s of asRows(await this.apiGet<unknown>("/site", session))) {
         if (typeof s.siteId === "string" && typeof s.locationId === "string") m.set(s.siteId, s.locationId);
       }
       const siteBack = this.recovered("site-join");
@@ -908,15 +913,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
 
   /** List zones with a given config without disturbing a running poller. */
   async listZonesWith(cfg: SenSourceConfig): Promise<VeaZone[]> {
-    if (this.cfg) return this.listZones();
-    const prev = this.cfg;
-    this.cfg = cfg;
-    try {
-      return await this.listZones();
-    } finally {
-      this.cfg = prev;
-      this.resetAuth();
-    }
+    return this.listZones(this.sessionFor(cfg));
   }
 
   /** Cached zone list (5-min TTL) — the poll resolves a location's zones from it
@@ -1020,60 +1017,50 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
 
   // ── Auth ──────────────────────────────────────────────────────────────────
 
-  private resetAuth(): void {
-    this.token = null;
-    this.tokenExpiresAt = 0;
-    this.tokenIssuedAt = 0;
-    this.authInFlight = null;
-  }
-
   /** Expire only the generation the poll found unusable. */
   private expireToken(tokenId: number): void {
-    if (!this.token || tokenId !== this.tokenGen) return;
-    this.token = null;
-    this.tokenExpiresAt = 0;
-    this.tokenIssuedAt = 0;
+    const s = this.session;
+    if (!s?.token || tokenId !== s.tokenGen) return;
+    s.token = null;
+    s.tokenExpiresAt = 0;
+    s.tokenIssuedAt = 0;
   }
 
   private tokenAgeMs(tokenId: number, now: number): number {
-    if (tokenId === 0 || tokenId !== this.tokenGen || this.tokenIssuedAt === 0) {
+    const s = this.session;
+    if (!s || tokenId === 0 || tokenId !== s.tokenGen || s.tokenIssuedAt === 0) {
       return Number.POSITIVE_INFINITY;
     }
-    return now - this.tokenIssuedAt;
+    return now - s.tokenIssuedAt;
   }
 
-  private exchangeWaitMs(now = Date.now()): number {
-    return Math.max(0, this.exchangeBlockedUntil - now, this.lastExchangeAt + MIN_EXCHANGE_GAP_MS - now);
-  }
-
-  private async authHeader(): Promise<string> {
-    const cfg = this.cfg;
-    if (!cfg) throw new Error("SenSource not configured");
+  private async authHeader(s: VeaSession): Promise<string> {
+    const cfg = s.cfg;
     if (cfg.apiToken) {
       const t = cfg.apiToken.trim();
       return /^bearer\s/i.test(t) ? t : `Bearer ${t}`;
     }
-    if (this.token && Date.now() < this.tokenExpiresAt) return `Bearer ${this.token}`;
+    if (s.token && Date.now() < s.tokenExpiresAt) return `Bearer ${s.token}`;
     if (!cfg.clientId || !cfg.clientSecret) throw new Error("Missing client id / secret");
 
     // Join pending exchanges so parallel requests share one mint.
-    if (this.authInFlight) return this.authInFlight;
+    if (s.authInFlight) return s.authInFlight;
 
     // Enforce the mint gap so retries cannot churn tokens.
-    const wait = this.exchangeWaitMs();
-    if (wait > 0) {
+    const now = Date.now();
+    if (Math.max(s.exchangeBlockedUntil - now, s.lastExchangeAt + MIN_EXCHANGE_GAP_MS - now) > 0) {
       // Keep countdowns out of messages because report() compares their text.
       throw new Error("Auth deferred — waiting before the next token request");
     }
 
-    this.lastExchangeAt = Date.now();
-    this.authInFlight = this.exchangeToken(cfg.clientId, cfg.clientSecret).finally(() => {
-      this.authInFlight = null;
+    s.lastExchangeAt = now;
+    s.authInFlight = this.exchangeToken(s, cfg.clientId, cfg.clientSecret).finally(() => {
+      s.authInFlight = null;
     });
-    return this.authInFlight;
+    return s.authInFlight;
   }
 
-  private async exchangeToken(clientId: string, clientSecret: string): Promise<string> {
+  private async exchangeToken(s: VeaSession, clientId: string, clientSecret: string): Promise<string> {
     let res: Response;
     try {
       res = await senSourceAuthFetch(senSourceAuthUrl(), {
@@ -1095,7 +1082,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       // Honor Retry-After up to the exchange delay ceiling.
       const after = retryAfterMs(res.headers.get("retry-after"), Date.now(), RETRY_AFTER_MAX_MS);
       const waitMs = Math.max(after ?? 0, EXCHANGE_RATE_LIMIT_MS);
-      this.exchangeBlockedUntil = Date.now() + waitMs;
+      s.exchangeBlockedUntil = Date.now() + waitMs;
       const rateLimited = this.failed("token-exchange", new Error("HTTP 429"));
       if (rateLimited.log) {
         console.warn(
@@ -1121,12 +1108,12 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     if (exchangeBack.log) {
       console.log(`[sensource] the token exchange is answering again${exchangeBack.note}`);
     }
-    this.token = json.access_token;
-    this.tokenIssuedAt = Date.now();
-    this.tokenGen++;
+    s.token = json.access_token;
+    s.tokenIssuedAt = Date.now();
+    s.tokenGen = ++mints;
     const ttlMs = (json.expires_in ?? 3600) * 1000;
-    this.tokenExpiresAt = Date.now() + Math.max(0, ttlMs - TOKEN_SKEW_MS);
-    return `Bearer ${this.token}`;
+    s.tokenExpiresAt = Date.now() + Math.max(0, ttlMs - TOKEN_SKEW_MS);
+    return `Bearer ${s.token}`;
   }
 
   /** A fresh token's rejection can mean another instance sharing the client minted a replacement. */
@@ -1141,9 +1128,10 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   }
 
   /** Retry a transient 401 once with the same token and generation. The poll decides its fate from all responses together. */
-  private async apiGet<T>(path: string, carry?: { auth: string; tokenId: number }): Promise<T> {
-    const auth = carry?.auth ?? (await this.authHeader());
-    const tokenId = carry?.tokenId ?? (this.cfg?.apiToken ? 0 : this.tokenGen);
+  private async apiGet<T>(path: string, s = this.session, carry?: { auth: string; tokenId: number }): Promise<T> {
+    if (!s) throw new Error("SenSource not configured");
+    const auth = carry?.auth ?? (await this.authHeader(s));
+    const tokenId = carry?.tokenId ?? (s.cfg.apiToken ? 0 : s.tokenGen);
     const res = await veaFetch(senSourceApiUrl(path), {
       headers: { "Content-Type": "application/json", Authorization: auth },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -1152,7 +1140,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       const body = await res.text().catch(() => "");
       if (!carry) {
         await new Promise((r) => setTimeout(r, RETRY_401_DELAY_MS));
-        return this.apiGet<T>(path, { auth, tokenId });
+        return this.apiGet<T>(path, s, { auth, tokenId });
       }
       const refused = this.failed(`auth:${path}`, new SenSourceHttpError(401, path, "", tokenId));
       if (refused.log) {
@@ -1295,15 +1283,6 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
    */
   private async pollOnce(): Promise<PollOutcome> {
     if (!this.running || !this.cfg) return "skip";
-    // The Test-connection button holds the operator's UNSAVED config in
-    // `this.cfg` across two network round-trips (see test()). A poll landing in
-    // that window authenticates with unsaved credentials and publishes counts —
-    // and carries day aggregates for ten minutes — for a location scope nobody
-    // has saved. readSafeSpace and readAttendance have guarded this since they
-    // were written; the poll beside them did not, because until the ticker there
-    // was no way to say "not this tick" that did not also mean either "stop" or
-    // "back off".
-    if (this.testing) return "skip";
     const epoch = this.pollEpoch;
     let ok = false;
     // Set SYNCHRONOUSLY, before the first await below — see readAttendance's

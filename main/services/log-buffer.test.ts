@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { addLogLine, getLevelCounts, getLogLines, getLogSince, initLogCapture } from "./log-buffer.js";
+import { addLogLine, getLevelCounts, getLogLines, getLogSince, initLogCapture, MAX_LINE_CHARS } from "./log-buffer.js";
 
 /** The buffer's own cap, restated so the eviction test can actually reach it. */
 const MAX = 10_000;
@@ -146,5 +146,25 @@ describe("console capture", () => {
     const found = getLogLines().filter((l) => l.msg === "[log-buffer-test] captured with no sink");
     assert.equal(found.length, 1);
     assert.equal(found[0].level, "warn");
+  });
+});
+
+describe("one message's length", () => {
+  test("a huge message is cut within the cap, says so, and a replay cuts nothing again", () => {
+    const huge = `[x] ${"a".repeat(MAX_LINE_CHARS * 3)}`;
+    addLogLine("error", huge);
+    const kept = getLogLines().at(-1)!.msg;
+    assert.ok(kept.length <= MAX_LINE_CHARS, `kept ${kept.length} characters`);
+    assert.ok(kept.startsWith("[x] aaa"), "the head is what is kept");
+    assert.match(kept, new RegExp(`\\[cut: ${huge.length} characters in all\\]$`));
+
+    addLogLine("error", kept); // what log-persist replays from server.log
+    assert.equal(getLogLines().at(-1)!.msg, kept, "a line already cut is not cut and marked a second time");
+  });
+
+  test("a message at the cap is untouched", () => {
+    const exact = "b".repeat(MAX_LINE_CHARS);
+    addLogLine("log", exact);
+    assert.equal(getLogLines().at(-1)!.msg, exact);
   });
 });
