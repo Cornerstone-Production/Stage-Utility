@@ -130,7 +130,7 @@ describe("renderIconSizes ink", () => {
     try {
       const { renderIconSizes } = await import("./app-icon-render");
       await renderIconSizes("art", "#000000", true);
-      assert.deepEqual(canvases.find((c) => c.tinted)!.fills, ["#ededf0"]);
+      assert.deepEqual(canvases.find((c) => c.tinted)!.fills, ["#ededed"]);
     } finally {
       restore();
     }
