@@ -209,3 +209,113 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
     assert.equal(r.status, 0, r.stdout);
   });
 });
+
+interface Install {
+  status: number | null;
+  err: string;
+  /** The scratch root every system path was moved under. */
+  root: string;
+  /** Each chown call, with the token's mode at that moment. */
+  chown: string[];
+  systemctl: string[];
+  unit: string | null;
+  launcher: string | null;
+}
+
+/** The installer's system paths, each moved under a scratch root. Each must appear in the script. */
+const SYSTEM_PATHS = [
+  "/etc/systemd/system/stage-utility-kiosk.service",
+  "/etc/xdg/autostart/stage-utility-noblank.desktop",
+  "/usr/local/bin/stage-utility-kiosk",
+  "/var/lib/stage-utility-display",
+];
+
+/** Run the installer as root would, with `users` ("name:uid:gid") as the only
+ *  accounts, every system path under a scratch root and every system tool stubbed. */
+function install(users: string[], env: Record<string, string> = {}): Install {
+  const root = fs.mkdtempSync(path.join(TMP, "root-"));
+  let script = fs.readFileSync(SCRIPT, "utf8");
+  for (const p of SYSTEM_PATHS) {
+    assert.ok(script.includes(p), `install-linux.sh no longer names ${p}; move it under the scratch root here`);
+    script = script.split(p).join(root + p);
+    fs.mkdirSync(path.dirname(root + p), { recursive: true });
+  }
+  const file = path.join(root, "install-linux.sh");
+  fs.writeFileSync(file, script);
+  const bin = path.join(root, "stub-bin");
+  fs.mkdirSync(bin);
+  const shim = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const passwd = path.join(root, "passwd");
+  fs.writeFileSync(passwd, users.map((u) => `${u}\n`).join(""));
+  shim("id", [
+    'if [ $# -eq 1 ]; then echo 0; exit 0; fi',
+    `line="$(grep "^$2:" "${passwd}")" || exit 1`,
+    'case $1 in -u) echo "$line" | cut -d: -f2 ;; -g) echo "$line" | cut -d: -f3 ;; esac',
+  ].join("\n"));
+  shim("getent", `awk -F: -v u="$2" '$2 == u { print $1 ":x:" $2 ":" $3 }' "${passwd}"`);
+  const state = root + "/var/lib/stage-utility-display";
+  shim("chown", `echo "$* token=$(ls -ln "${state}/token" | cut -c1-10)" >> "${root}/chown.log"`);
+  shim("systemctl", `echo "$*" >> "${root}/systemctl.log"`);
+  for (const t of ["apt-get", "chromium-browser", "socat", "unclutter"]) shim(t, "exit 0");
+  // Started under the usual umask, so a file the script does not protect shows it.
+  const r = spawnSync("sh", ["-c", 'umask 022; exec sh "$0"', file], {
+    encoding: "utf8", timeout: 30_000, env: { PATH: `${bin}:/usr/bin:/bin`, ...env },
+  });
+  const read = (p: string) => (fs.existsSync(root + p) ? fs.readFileSync(root + p, "utf8") : null);
+  const lines = (p: string) => (read(p) ?? "").split("\n").filter(Boolean);
+  return {
+    status: r.status, err: r.stderr, root,
+    chown: lines("/chown.log"), systemctl: lines("/systemctl.log"),
+    unit: read("/etc/systemd/system/stage-utility-kiosk.service"),
+    launcher: read("/usr/local/bin/stage-utility-kiosk"),
+  };
+}
+
+const mode = (p: string) => fs.statSync(p).mode & 0o777;
+
+describe("install-linux.sh, run as root with the system stubbed", () => {
+  it("creates the token readable only by its owner from the first write, and leaves the launcher runnable", () => {
+    const r = install(["pi:1000:1000"]);
+    assert.equal(r.status, 0, r.err);
+    const state = r.root + "/var/lib/stage-utility-display";
+    assert.deepEqual(r.chown, [`-R 1000:1000 ${state} token=-rw-------`]);
+    assert.equal(mode(`${state}/token`), 0o600);
+    assert.equal(mode(`${state}/device-id`), 0o644);
+    assert.equal(mode(state), 0o700);
+    assert.equal(mode(r.root + "/usr/local/bin/stage-utility-kiosk"), 0o755);
+  });
+
+  it("runs the display as uid 1000 by number, so a rename after install is followed", () => {
+    const r = install(["pi:1000:1000"]);
+    assert.match(r.unit ?? "", /^User=1000$/m);
+  });
+
+  it("with no uid 1000, uses the sudo user's own uid and gid everywhere", () => {
+    const r = install(["alice:1234:1235"], { SUDO_USER: "alice" });
+    assert.equal(r.status, 0, r.err);
+    assert.match(r.chown[0], /^-R 1234:1235 /);
+    assert.match(r.unit ?? "", /^User=1234$/m);
+  });
+
+  it("refuses, writing nothing, when there is no user to run the display as", () => {
+    const r = install([]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, /There is no user pi to run the display as/);
+    assert.equal(r.unit, null);
+    assert.deepEqual(r.chown, []);
+  });
+
+  for (const [name, value] of [["STAGE_KIOSK_PORT", "8789; touch /tmp/x"], ["STAGE_KIOSK_UID", "1000; x"]] as const) {
+    it(`refuses a ${name} that is not a number, before writing anything`, () => {
+      const r = install(["pi:1000:1000"], { [name]: value });
+      assert.notEqual(r.status, 0);
+      assert.match(r.err, new RegExp(`^${name} must be a number$`, "m"));
+      assert.equal(r.launcher, null);
+    });
+  }
+
+  it("restarts the service, so a re-run replaces the launcher that is running", () => {
+    const r = install(["pi:1000:1000"]);
+    assert.deepEqual(r.systemctl, ["daemon-reload", "enable stage-utility-kiosk.service", "restart stage-utility-kiosk.service"]);
+  });
+});

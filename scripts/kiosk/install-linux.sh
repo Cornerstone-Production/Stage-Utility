@@ -28,33 +28,35 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "Run with sudo — the device id and the service both live outside your home directory." >&2
   exit 1
 fi
+# Both are written into files that run or are read as root.
+case $PORT in ''|*[!0-9]*) echo "STAGE_KIOSK_PORT must be a number" >&2; exit 1 ;; esac
+case ${STAGE_KIOSK_UID:-1000} in ''|*[!0-9]*) echo "STAGE_KIOSK_UID must be a number" >&2; exit 1 ;; esac
 
 echo "==> Installing the Stage Utility kiosk agent"
 
-# The desktop user, by UID rather than by name.
-#
-# This used to be the shell's SUDO_USER written straight into the unit, which
-# is wrong twice. Under the pi-gen first-boot path the installer runs from
-# systemd, so SUDO_USER is unset and the unit hard-coded `pi` -- while the same
-# image config sets DISABLE_FIRST_BOOT_USER_RENAME=0, so Imager renames that
-# account and the unit then fails permanently with "Failed to determine user
-# credentials." It also caught anyone installing from a root shell instead of
-# sudo.
-#
-# UID 1000 is the desktop account on Raspberry Pi OS and survives the rename,
-# because renaming changes the name and keeps the id. Resolved again at START
-# time by the launcher, so even a rename after install is followed.
+# The desktop user, by UID rather than by name: UID 1000 is the desktop account on
+# Raspberry Pi OS, and Imager's first-boot rename changes its name but not its id.
+# The unit names the uid too, so a rename after install is followed. With no uid
+# 1000 it is the user who ran sudo, or pi, and from then on that user's own uid.
 KIOSK_UID="${STAGE_KIOSK_UID:-1000}"
 KIOSK_USER="$(getent passwd "$KIOSK_UID" | cut -d: -f1 || true)"
 if [ -z "$KIOSK_USER" ]; then
   KIOSK_USER="${SUDO_USER:-pi}"
   echo "    no user with uid $KIOSK_UID; falling back to $KIOSK_USER"
+  KIOSK_UID="$(id -u "$KIOSK_USER" 2>/dev/null)" || {
+    echo "There is no user $KIOSK_USER to run the display as. Run with sudo from the desktop account, or set STAGE_KIOSK_UID." >&2
+    exit 1
+  }
 fi
+KIOSK_GID="$(id -g "$KIOSK_USER")"
 echo "    kiosk user: $KIOSK_USER (uid $KIOSK_UID)"
 
 # ── Identity ────────────────────────────────────────────────────────────────
 # Generated ONCE. Re-running the installer must never mint a new id, or an
 # upgrade would silently orphan this screen's binding and need re-claiming.
+# Created under umask 077, so the token is never readable by anyone else, not
+# even for the moment before the chmod below.
+umask 077
 mkdir -p "$STATE_DIR"
 if [ ! -f "$STATE_DIR/device-id" ]; then
   if [ -r /proc/sys/kernel/random/uuid ]; then
@@ -74,6 +76,7 @@ if [ ! -f "$STATE_DIR/token" ]; then
   od -An -tx1 -N24 /dev/urandom | tr -d ' \n' > "$STATE_DIR/token"
 fi
 [ -n "$SERVER" ] && echo "$SERVER" > "$STATE_DIR/server" || true
+umask 022
 chmod 644 "$STATE_DIR/device-id"
 # The token is readable ONLY by the kiosk user -- it is the one thing standing
 # between this screen and anything else on the network.
@@ -87,7 +90,7 @@ chmod 644 "$STATE_DIR/device-id"
 # The whole directory, because the launcher also writes Chromium's profile and
 # the recorded server binding into it, and both were failing silently against a
 # 0755 root-owned dir.
-chown -R "$KIOSK_UID:$KIOSK_UID" "$STATE_DIR"
+chown -R "$KIOSK_UID:$KIOSK_GID" "$STATE_DIR"
 chmod 700 "$STATE_DIR"
 chmod 600 "$STATE_DIR/token"
 
@@ -317,7 +320,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=$KIOSK_USER
+User=$KIOSK_UID
 Environment=DISPLAY=:0
 ExecStart=$BIN
 # The browser exiting is not a failure to give up on — it is the cue to
@@ -340,7 +343,10 @@ BLANK
 fi
 
 systemctl daemon-reload
-systemctl enable --now stage-utility-kiosk.service
+systemctl enable stage-utility-kiosk.service
+# Restart, not start: on a re-run the old launcher is still running, and only a
+# restart puts the new one in front of the screen before the next reboot.
+systemctl restart stage-utility-kiosk.service
 
 echo
 echo "==> Done. This screen is device $(cat "$STATE_DIR/device-id")"
