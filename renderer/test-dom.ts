@@ -90,12 +90,14 @@ const EXPOSED = [
   "sessionStorage",
 ] as const;
 
-/** The browser APIs jsdom lacks that a test may ask installDom to stub. Both are opt-in; see installDom. */
+/** The browser APIs jsdom lacks that a test may ask installDom to stub (both opt-in; see installDom), and the page's address. */
 export interface PlatformStubs {
   /** A do-nothing IntersectionObserver: nothing ever intersects. */
   intersectionObserver?: boolean;
   /** A matchMedia whose queries never match. */
   matchMedia?: boolean;
+  /** The page's address, for a test of what a page opened by a given name does. */
+  url?: string;
 }
 
 /** What React says when an update lands outside act(), or act() runs without the flag. */
@@ -110,9 +112,9 @@ const ACT_WARNING = /not wrapped in act|not configured to support act/;
  */
 export function installDom(
   html = "<!doctype html><html><body></body></html>",
-  { intersectionObserver = false, matchMedia = false }: PlatformStubs = {},
+  { intersectionObserver = false, matchMedia = false, url = "http://localhost:8788/" }: PlatformStubs = {},
 ): () => void {
-  const dom = new JSDOM(html, { pretendToBeVisual: true, url: "http://localhost:8788/" });
+  const dom = new JSDOM(html, { pretendToBeVisual: true, url });
   const g = globalThis as unknown as Record<string, unknown>;
 
   const previous = new Map<string, PropertyDescriptor | undefined>();
@@ -239,7 +241,7 @@ export function installDom(
  *   enough: nothing here asserts a computed size — that is readout-size's job,
  *   and it is arithmetic with no DOM at all — only that a measurement was used
  *   instead of a fraction of the canvas.
- * @param intersectionObserver, matchMedia the opt-in stubs installDom takes.
+ * @param intersectionObserver, matchMedia, url the options installDom takes.
  */
 export function installRenderDom({
   clientHeight,

@@ -383,7 +383,10 @@ with when it was first and last seen. Names already on the list are ticked and
 every waiting name is not; the list becomes exactly the names ticked, and
 Cancel changes nothing. The name you are using stays on the list, so you cannot
 lock yourself out. The server logs a `[security]` line with how many names were
-kept and how many left out. Change the list from the server's IP address or a
+kept and how many left out. Removing a name from the list asks first, and says
+so when it is the name you are using; while refusal is on, the server refuses to
+remove that one, with a `[security]` line, so remove it from the server's IP
+address or turn refusal off first. Change the list from the server's IP address or a
 name already on it.
 
 ### Time zone
