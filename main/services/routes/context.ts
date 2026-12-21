@@ -11,9 +11,9 @@ import * as http from "http";
 import * as zlib from "node:zlib";
 
 import { errorMessage } from "../errors.js";
+import { Refused } from "../refused.js";
 import { logShortened, replyMessage, replyStatus, replyText } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
-import { PcoNotConfigured, PcoUrlRefused } from "../pco-path.js";
 import { typeName } from "../restore-check.js";
 import { isCrossOrigin } from "../http-origin.js";
 import { scrub, scrubCause } from "../scrub.js";
@@ -155,6 +155,13 @@ export function typedFields<const S extends Record<string, FieldKind>>(
   return Object.fromEntries(out) as { [K in keyof S]?: FieldValue<S[K]> };
 }
 
+/** `body[key]` when it is a `kind`, else a Refused: "body.<key> (<kind>) required". */
+export function requiredField<const K extends "string" | "boolean">(body: Record<string, unknown>, key: string, kind: K): FieldValue<K> {
+  const v = body[key];
+  if (typeof v !== kind) throw new Refused(`body.${key} (${kind}) required`);
+  return v as FieldValue<K>;
+}
+
 /**
  * Refuse a browser request that comes from another site: a 403 and a
  * `[remote-server] rejected cross-origin` line, the same line the mutating-method
@@ -183,9 +190,9 @@ export function pcoReadFailed(res: http.ServerResponse, what: string, err: unkno
   // The caller named something that is not a Planning Center id, or Planning Center is
   // not set up: the caller's mistake or the operator's setup, not an outage, and PCO was
   // never asked. 400, and the message says which.
-  if (err instanceof PcoUrlRefused || err instanceof PcoNotConfigured) {
+  if (err instanceof Refused) {
     console.warn(`[pco] ${scrub(what)} read refused: ${scrubCause(message)}`);
-    error(res, message, 400);
+    error(res, message, err.status);
     return;
   }
   console.warn(`[pco] ${scrub(what)} read failed: ${scrubCause(message)}`);
