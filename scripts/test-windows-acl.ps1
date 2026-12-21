@@ -226,7 +226,7 @@ public static extern IntPtr LocalFree(IntPtr memory);
   }
   try {
     # DACL_SECURITY_INFORMATION and PROTECTED_DACL_SECURITY_INFORMATION.
-    if (-not [KioskAclTest.Native]::SetFileSecurityW($Path, [uint32]0x80000004, $sd)) {
+    if (-not [KioskAclTest.Native]::SetFileSecurityW($Path, [uint32]2147483652, $sd)) {
       throw "could not set the DACL of $Path (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
     }
   } finally {

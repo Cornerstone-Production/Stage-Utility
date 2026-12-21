@@ -50,7 +50,8 @@ jobs:
         shell: powershell
         run: |
           $text = [IO.File]::ReadAllText("$PWD\scripts\kiosk\install-windows.ps1")
-          $cut = $text.Replace("    return `$false`n  }`n  return `$true", "  }`n  return `$true")
+          # A Windows checkout ends this file's lines in CRLF.
+          $cut = [regex]::Replace($text, '    return \$false\r?\n  \}(\r?\n)  return \$true', '  }$1  return $$true')
           if ($cut -eq $text) { throw 'the line this step removes is not in install-windows.ps1' }
           [IO.File]::WriteAllText("$env:RUNNER_TEMP\install-mutated.ps1", $cut)
           & ./scripts/test-windows-acl.ps1 -InstallerPath "$env:RUNNER_TEMP\install-mutated.ps1" -Only P
