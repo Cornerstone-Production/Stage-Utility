@@ -28,11 +28,18 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "Run with sudo — the device id and the service both live outside your home directory." >&2
   exit 1
 fi
+# Everything the installer writes outside the state folder (the launcher, the
+# unit) must be readable and runnable by others, whatever umask root has.
+umask 022
+# The ports a browser will not connect to: the Fetch standard's bad ports
+# (fetch.spec.whatwg.org/#port-blocking), which Chromium blocks. A server on one
+# would look down for ever, so both address checks refuse it. 0 is refused anyway.
+BAD_PORTS="1 7 9 11 13 15 17 19 20 21 22 23 25 37 42 43 53 69 77 79 87 95 101 102 103 104 109 110 111 113 115 117 119 123 135 137 139 143 161 179 389 427 465 512 513 514 515 526 530 531 532 540 548 554 556 563 587 601 636 989 990 993 995 1719 1720 1723 2049 3659 4045 4190 5060 5061 6000 6566 6665 6666 6667 6668 6669 6679 6697 10080"
 # Written into files that run or are read as root. The launcher checks the server
 # address again each time it starts; this says so at the terminal instead.
-# A port is 1-65535, a host does not end in ".", and a host whose last label is a
-# number (decimal, or 0x hex) is an IPv4 address of four 0-255 octets, because a
-# browser refuses anything else.
+# A port is 1-65535 and not a bad port, a host does not end in ".", and a host
+# whose last label is a number (decimal, or 0x hex) is an IPv4 address of four
+# 0-255 octets, because a browser refuses anything else.
 ipv4_ok() {
   case $1 in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
   set -f; _ifs=$IFS; IFS=.
@@ -51,7 +58,10 @@ if [ -n "$SERVER" ]; then
   case $SERVER in http://*|https://*) ;; *) SERVER="" ;; esac
   _hp=${SERVER#*://} _host=${SERVER#*://}; _host=${_host%%:*}; _port=${_hp#"$_host"}; _port=${_port#:}
   case $_hp in ''|:*|*:|*:*:*|*:*[!0-9]*|*:??????*|*[!A-Za-z0-9.:-]*) _hp="" ;; esac
-  if [ -n "$_port" ] && [ -n "$_hp" ] && { [ "$_port" -lt 1 ] || [ "$_port" -gt 65535 ]; }; then _hp=""; fi
+  if [ -n "$_port" ] && [ -n "$_hp" ]; then
+    if [ "$_port" -lt 1 ] || [ "$_port" -gt 65535 ]; then _hp=""; fi
+    case " $BAD_PORTS " in *" ${_port#"${_port%%[!0]*}"} "*) _hp="" ;; esac
+  fi
   case $_host in *.) _hp="" ;; esac
   _last=${_host##*.} _num=""
   case $_last in
@@ -92,6 +102,14 @@ echo "    kiosk user: $KIOSK_USER (uid $KIOSK_UID)"
 # token. So root makes and owns only the folder; everything inside is written as
 # the kiosk user, and a symlink in it reaches nothing that user could not already
 # touch. A symlink is refused anyway, rather than followed.
+# runuser is in /usr/sbin, which a root shell from plain `su` on Debian does not
+# have on its PATH.
+RUNUSER="$(command -v runuser || true)"
+[ -n "$RUNUSER" ] || [ ! -x /usr/sbin/runuser ] || RUNUSER=/usr/sbin/runuser
+if [ -z "$RUNUSER" ]; then
+  echo "runuser (from util-linux) was not found on PATH or in /usr/sbin; the installer needs it to write the state folder as $KIOSK_USER." >&2
+  exit 1
+fi
 for f in "$STATE_DIR" "$STATE_DIR/device-id" "$STATE_DIR/token" "$STATE_DIR/server"; do
   if [ -L "$f" ]; then
     echo "$f is a symbolic link, which the installer will not write through. Remove it and run the installer again." >&2
@@ -107,7 +125,7 @@ chmod 700 "$STATE_DIR"
 # pinned by the server the first time this screen is claimed: there is no channel
 # from a claim, in somebody else's browser, back to a script on a wall. umask 077,
 # so it is never readable by anyone else, not even before its chmod.
-runuser -u "$KIOSK_USER" -- sh -c '
+"$RUNUSER" -u "$KIOSK_USER" -- sh -c '
   set -eu
   d=$1
   umask 077
@@ -145,6 +163,7 @@ cat > "$BIN" <<LAUNCHER
 set -u
 STATE_DIR=$STATE_DIR
 PORT=$PORT
+BAD_PORTS="$BAD_PORTS"
 
 BOUND_FILE="\$STATE_DIR/bound-to"
 TOKEN_FILE="\$STATE_DIR/token"
@@ -166,10 +185,11 @@ server_url() {
   while [ "\${u%/}" != "\$u" ]; do u="\${u%/}"; done
   [[ \$u =~ \$re ]] || return 1
   host="\${BASH_REMATCH[1]}" port="\${BASH_REMATCH[3]}"
-  # A port is 1-65535, a host does not end in ".", and a host whose last label is
-  # a number (decimal, or 0x hex) is an IPv4 address of four 0-255 octets,
-  # because a browser refuses anything else.
+  # A port is 1-65535 and not a bad port (BAD_PORTS, above), a host does not end
+  # in ".", and a host whose last label is a number (decimal, or 0x hex) is an
+  # IPv4 address of four 0-255 octets, because a browser refuses anything else.
   if [ -n "\$port" ] && { [ "\$((10#\$port))" -lt 1 ] || [ "\$((10#\$port))" -gt 65535 ]; }; then return 1; fi
+  [[ -n \$port && " \$BAD_PORTS " == *" \$((10#\$port)) "* ]] && return 1
   [[ \$host == *. ]] && return 1
   if [[ \${host##*.} =~ ^(0[xX][0-9A-Fa-f]*|[0-9]+)\$ ]] && ! [[ \$host =~ ^\$o\\.\$o\\.\$o\\.\$o\$ ]]; then return 1; fi
   printf '%s' "\$u"
@@ -392,5 +412,5 @@ systemctl enable stage-utility-kiosk.service
 systemctl restart stage-utility-kiosk.service
 
 echo
-echo "==> Done. This screen is device $(runuser -u "$KIOSK_USER" -- cat "$STATE_DIR/device-id")"
+echo "==> Done. This screen is device $("$RUNUSER" -u "$KIOSK_USER" -- cat "$STATE_DIR/device-id")"
 echo "    Open Screens in Stage Utility and set it up under \"Not set up yet\"."

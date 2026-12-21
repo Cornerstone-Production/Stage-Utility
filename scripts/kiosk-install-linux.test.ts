@@ -47,11 +47,15 @@ after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const has = (cmd: string): boolean => spawnSync("sh", ["-c", `command -v ${cmd}`]).status === 0;
 
 /** The launcher the installer writes, for a state folder at `dir`. */
+/** The installer's own list of ports a browser will not connect to. */
+const BAD_PORTS = /^BAD_PORTS="([0-9 ]+)"$/m.exec(fs.readFileSync(SCRIPT, "utf8"))?.[1];
+assert.ok(BAD_PORTS, "install-linux.sh sets no BAD_PORTS");
+
 function render(dir: string): string {
   const body = /<<LAUNCHER\n([\s\S]*?)\nLAUNCHER\n/.exec(fs.readFileSync(SCRIPT, "utf8"))?.[1];
   assert.ok(body, "install-linux.sh has no launcher");
   const r = spawnSync("bash", ["-c", `cat <<LAUNCHER\n${body}\nLAUNCHER`], {
-    encoding: "utf8", env: { PATH: process.env.PATH ?? "", STATE_DIR: dir, PORT: "8789" },
+    encoding: "utf8", env: { PATH: process.env.PATH ?? "", STATE_DIR: dir, PORT: "8789", BAD_PORTS },
   });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout;
@@ -182,6 +186,8 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
       // Addresses a browser refuses, so the start page could never wait on them.
       "http://999.1.1.1", "http://192.168.1.500", "http://192.168.1.50:99999", "http://192.0.2.10:0",
       "http://192.168.1.500.", "http://999.1.1.1.", "http://1.2.3.4.5.", "http://a.0x10",
+      // Ports a browser will not connect to.
+      "http://192.0.2.10:22", "http://192.0.2.10:6000", "http://192.0.2.10:010080",
     ]) {
       const b = boot(stateDir(), [[reply({ url })], [A_CLAIMED]]);
       assert.equal(b.log, IGNORED, url);
@@ -314,14 +320,26 @@ const SYSTEM_PATHS = [
   "/etc/systemd/system/stage-utility-kiosk.service",
   "/etc/xdg/autostart/stage-utility-noblank.desktop",
   "/usr/local/bin/stage-utility-kiosk",
+  "/usr/sbin/runuser",
   "/var/lib/stage-utility-display",
 ];
 
+interface InstallOptions {
+  env?: Record<string, string>;
+  /** Called with the scratch root before the installer runs. */
+  prepare?: (root: string) => void;
+  /** False: runuser notes the call and runs nothing. */
+  runAsKiosk?: boolean;
+  /** Where runuser is: on PATH, only in /usr/sbin (off PATH), or nowhere. */
+  runuserAt?: "path" | "sbin" | "none";
+  /** The umask root runs the installer under. */
+  umask?: string;
+}
+
 /** Run the installer as root would, with `users` ("name:uid:gid") as the only
  *  accounts, every system path under a scratch root and every system tool stubbed. */
-function install(
-  users: string[], env: Record<string, string> = {}, prepare?: (root: string) => void, runAsKiosk = true,
-): Install {
+function install(users: string[], opts: InstallOptions = {}): Install {
+  const { env = {}, prepare, runAsKiosk = true, runuserAt = "path", umask = "022" } = opts;
   const root = fs.mkdtempSync(path.join(TMP, "root-"));
   let script = fs.readFileSync(SCRIPT, "utf8");
   for (const p of SYSTEM_PATHS) {
@@ -350,15 +368,19 @@ function install(
   ].join("\n"));
   // Tests are not root, so this cannot switch user; it notes who the command was
   // for and runs it, or, with runAsKiosk false, notes it and runs nothing.
-  shim("runuser", [
+  const runuser = [
+    "#!/bin/sh",
     `a=""; while [ "$1" != "--" ]; do a="$a $1"; shift; done; shift`,
     `echo "\${a# } --" >> "${root}/runuser.log"`,
     runAsKiosk ? 'exec "$@"' : "exit 0",
-  ].join("\n"));
+  ].join("\n");
+  if (runuserAt === "path") fs.writeFileSync(path.join(bin, "runuser"), runuser, { mode: 0o755 });
+  if (runuserAt === "sbin") fs.writeFileSync(root + "/usr/sbin/runuser", runuser, { mode: 0o755 });
   shim("systemctl", `echo "$*" >> "${root}/systemctl.log"`);
   for (const t of ["apt-get", "chromium-browser", "socat", "unclutter"]) shim(t, "exit 0");
-  // Started under the usual umask, so a file the script does not protect shows it.
-  const r = spawnSync("sh", ["-c", 'umask 022; exec sh "$0"', file], {
+  // Started under the usual umask unless a test says otherwise, so a file the
+  // script does not protect shows it.
+  const r = spawnSync("sh", ["-c", `umask ${umask}; exec sh "$0"`, file], {
     encoding: "utf8", timeout: 30_000, env: { PATH: `${bin}:/usr/bin:/bin`, ...env },
   });
   const read = (p: string) => (fs.existsSync(root + p) ? fs.readFileSync(root + p, "utf8") : null);
@@ -390,13 +412,35 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
 
   it("writes the device id, token and server file as the kiosk user, never as root", () => {
     const env = { STAGE_SERVER: "http://192.0.2.10:8788" };
-    const r = install(["pi:1000:1000"], env, undefined, false);
+    const r = install(["pi:1000:1000"], { env, runAsKiosk: false });
     const state = r.root + "/var/lib/stage-utility-display";
     assert.deepEqual(r.runuser, ["-u pi --", "-u pi --"]);
     assert.deepEqual(fs.readdirSync(state), []);
-    const ran = install(["pi:1000:1000"], env);
+    const ran = install(["pi:1000:1000"], { env });
     assert.equal(ran.status, 0, ran.err);
     assert.deepEqual(fs.readdirSync(ran.root + "/var/lib/stage-utility-display").sort(), ["device-id", "server", "token"]);
+  });
+
+  it("stops before touching the state folder when runuser is nowhere to be found", () => {
+    const r = install(["pi:1000:1000"], { runuserAt: "none" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, /^runuser \(from util-linux\) was not found on PATH or in \/usr\/sbin; the installer needs it to write the state folder as pi\.$/m);
+    assert.equal(fs.existsSync(r.root + "/var/lib/stage-utility-display"), false);
+    assert.deepEqual(r.chown, []);
+  });
+
+  it("finds runuser in /usr/sbin when the PATH of a plain su shell lacks it", () => {
+    const r = install(["pi:1000:1000"], { runuserAt: "sbin" });
+    assert.equal(r.status, 0, r.err);
+    assert.deepEqual(r.runuser, ["-u pi --", "-u pi --"]);
+  });
+
+  it("leaves the launcher and the unit readable and runnable under a root umask of 077", () => {
+    const r = install(["pi:1000:1000"], { umask: "077" });
+    assert.equal(r.status, 0, r.err);
+    assert.equal(mode(r.root + "/usr/local/bin/stage-utility-kiosk"), 0o755);
+    assert.equal(mode(r.root + "/etc/systemd/system/stage-utility-kiosk.service"), 0o644);
+    assert.equal(mode(r.root + "/var/lib/stage-utility-display/token"), 0o600);
   });
 
   it("runs the display as uid 1000 by number, so a rename after install is followed", () => {
@@ -405,7 +449,7 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
   });
 
   it("with no uid 1000, uses the sudo user's own uid and gid everywhere", () => {
-    const r = install(["alice:1234:1235"], { SUDO_USER: "alice" });
+    const r = install(["alice:1234:1235"], { env: { SUDO_USER: "alice" } });
     assert.equal(r.status, 0, r.err);
     assert.match(r.chown[0], /^-R -h 1234:1235 /);
     assert.equal(r.runuser[0], "-u alice --");
@@ -415,7 +459,7 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
   for (const name of ["", "device-id", "token", "server"]) {
     it(`refuses to write through a symlink at the state folder${name ? `'s ${name}` : ""}`, () => {
       let outside = "";
-      const r = install(["pi:1000:1000"], { STAGE_SERVER: "http://192.0.2.10:8788" }, (root) => {
+      const r = install(["pi:1000:1000"], { env: { STAGE_SERVER: "http://192.0.2.10:8788" }, prepare: (root) => {
         const state = root + "/var/lib/stage-utility-display";
         outside = path.join(root, "outside");
         fs.mkdirSync(outside);
@@ -429,7 +473,7 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
         } else {
           fs.symlinkSync(outside, state);
         }
-      });
+      } });
       assert.notEqual(r.status, 0);
       assert.match(r.err, /is a symbolic link, which the installer will not write through\. Remove it and run the installer again\.$/m);
       assert.equal(fs.readFileSync(path.join(outside, "victim"), "utf8"), "root's own file\n");
@@ -449,7 +493,7 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
 
   for (const [name, value] of [["STAGE_KIOSK_PORT", "8789; touch /tmp/x"], ["STAGE_KIOSK_UID", "1000; x"]] as const) {
     it(`refuses a ${name} that is not a number, before writing anything`, () => {
-      const r = install(["pi:1000:1000"], { [name]: value });
+      const r = install(["pi:1000:1000"], { env: { [name]: value } });
       assert.notEqual(r.status, 0);
       assert.match(r.err, new RegExp(`^${name} must be a number$`, "m"));
       assert.equal(r.launcher, null);
@@ -457,7 +501,7 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
   }
 
   it("writes STAGE_SERVER as an address the launcher takes, scheme added", () => {
-    const r = install(["pi:1000:1000"], { STAGE_SERVER: "192.0.2.10:8788/" });
+    const r = install(["pi:1000:1000"], { env: { STAGE_SERVER: "192.0.2.10:8788/" } });
     assert.equal(r.status, 0, r.err);
     assert.equal(fs.readFileSync(r.root + "/var/lib/stage-utility-display/server", "utf8"), "http://192.0.2.10:8788\n");
   });
@@ -471,12 +515,13 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
       "http://192.168.1.500", "http://192.168.1.50:99999", "http://h:0", "http://999.1.1.1", "http://192.168.1.50:65535",
       "http://010.1.1.1", "http://1.2.3", "http://a.5", "http://stage-2.example:1",
       "http://192.168.1.500.", "http://999.1.1.1.", "http://1.2.3.4.5.", "http://a.0x10", "http://a.0xg",
+      "http://h:22", "http://h:6000", "http://h:010080", "http://h:6001", "http://h:8788",
     ];
     for (const v of samples) {
       const dir = stateDir();
       fs.writeFileSync(path.join(dir, "server"), `${v}\n`);
       const launcherTakes = boot(dir, [[A_CLAIMED]]).probes.length === 0;
-      const r = install(["pi:1000:1000"], { STAGE_SERVER: v });
+      const r = install(["pi:1000:1000"], { env: { STAGE_SERVER: v } });
       assert.equal(r.status === 0, launcherTakes, `${v}: installer exit ${r.status}, launcher ${launcherTakes ? "takes" : "refuses"} it`);
       if (!launcherTakes) {
         assert.match(r.err, /^STAGE_SERVER must be an http:\/\/ or https:\/\/ address with only a host and port$/m, v);
