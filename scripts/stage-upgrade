@@ -77,7 +77,7 @@ fi
 got=""
 for i in $(seq 1 25); do
   if v="$(alive)"; then
-    got="$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' <<<"$v")"
+    got="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$v")"
     if [ "$got" = "$want" ]; then
       echo "==> Up: ${v}"
       exit 0

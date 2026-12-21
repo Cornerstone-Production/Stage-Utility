@@ -58,6 +58,11 @@ describe("stage-upgrade", () => {
     assert.match(r.out, /==> Up: \{"version":"1\.2\.3"/);
   });
 
+  it("reads the version from JSON with spaces in it", () => {
+    const r = run({ answers: '{ "version" : "1.2.3", "pid": 42 }' });
+    assert.equal(r.status, 0, r.err);
+  });
+
   it("reads a keg with a formula revision as its version", () => {
     const r = run({ keg: "1.2.3_1", answers: '{"version":"1.2.3"}' });
     assert.equal(r.status, 0, r.err);
