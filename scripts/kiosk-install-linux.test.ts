@@ -180,6 +180,17 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
     assert.equal(b.probes.length, 2);
   });
 
+  // A crafted reply that arrives first is dropped, not taken as "the first": the
+  // first well-formed reply of the same answer is the one opened.
+  it("opens the first well-formed reply when a crafted one arrives before two real ones", () => {
+    const second = reply({ serverId: "srv-y", url: "http://192.0.2.20:8788", claimed: false });
+    const b = boot(stateDir(), [[reply({ url: "javascript:alert(1)" }), reply({ claimed: false }), second]]);
+    assert.equal(target(b), ENROLL);
+    assert.equal(b.log, IGNORED);
+    assert.equal(b.probes.length, 1);
+    assert.equal(b.bound, null);
+  });
+
   it("refuses a url with a path, a query or a quote, and keeps one with only a trailing slash", () => {
     for (const url of [
       `${A}/x`, `${A}?a=b`, `${A}"`, "file:///etc/passwd", `javascript:alert(1)`,
