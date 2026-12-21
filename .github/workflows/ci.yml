@@ -128,7 +128,8 @@ jobs:
         run: npx vite build && npm run servicecue:bundle
 
       # Old panel browsers (a Ross Ultritouch's) cannot parse a regex lookbehind, and one in a
-      # chunk the display page loads blanks every display. Reads the build above.
+      # chunk the display page loads blanks every display; nor a dynamic viewport unit, which
+      # leaves a page sized by one with no height. Reads the build above.
       - name: Display bundle has no lookbehind
         if: ${{ needs.scope.result != 'success' || needs.scope.outputs.app-build == 'true' }}
         run: node scripts/check-display-bundle.ts

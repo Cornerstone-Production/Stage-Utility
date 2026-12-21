@@ -107,14 +107,14 @@ describe("the rundown has one implementation", () => {
   // left the scan green.
   //
   // The comment hazard the first draft hit is still real: servicecue-body.tsx's
-  // own docblock names `h-[100dvh]` in backticks to explain why not to use it.
+  // own docblock names `su-h-viewport` in backticks to explain why not to use it.
   // Handled by skipping lines that OPEN with a comment marker, which is far
   // narrower than stripping comments wholesale — that has its own history here
   // of swallowing real code and hiding a route. A line beginning `*` or `//` is
   // prose in this codebase; a line beginning with code is code, and a trailing
   // comment naming the token on such a line turns this red, which is the safe
   // direction.
-  const VIEWPORT_HEIGHT = /["'`][^"'`\n]*(?:h-\[100dvh\]|h-\[100vh\]|h-screen)/;
+  const VIEWPORT_HEIGHT = /["'`][^"'`\n]*(?:su-h-viewport|h-\[100dvh\]|h-\[100vh\]|h-screen|h-dvh)/;
   const isProse = (line: string) => /^\s*(?:\/\/|\*|\/\*)/.test(line);
   const viewportHeightLines = (src: string) =>
     src.split("\n").filter((l) => !isProse(l) && VIEWPORT_HEIGHT.test(l));

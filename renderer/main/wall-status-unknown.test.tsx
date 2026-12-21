@@ -110,6 +110,9 @@ const readsOnTheirWay = () => reads.pending() - readsHeld;
   // The live-update subscription posts on its own schedule and lands whenever it
   // likes; it is neither a read the page waits on nor one of these counts.
   if (isPlumbing(String(url))) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+  // A failed read now says so on /log (fire and forget, nobody waits on it). Not a
+  // read of this page: counting it, or holding it like one, wedges the ledger.
+  if (String(url).startsWith("/api/log/client")) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
   reads.begin(String(url));
   const path = String(url).split("?")[0];
   if (path === "/api/state") {

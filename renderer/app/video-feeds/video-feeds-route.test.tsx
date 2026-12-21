@@ -159,6 +159,8 @@ interface FetchStubOptions {
    *  when the switch is off AND when it is on with no relay feed yet).
    *  Default false. */
   videoIntegrationEnabled?: boolean;
+  /** Answers GET /api/video/state with a 500, so the page's first read fails. */
+  stateFails?: boolean;
   /** What GET /api/video/probe answers — the camera checks. Default: none yet. */
   probe?: VideoProbeState;
 }
@@ -173,6 +175,7 @@ function stubFetch(state: VideoState, opts: FetchStubOptions = {}) {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
     calls.push({ method, url, body });
     if (method === "GET" && url.endsWith("/api/video/state")) {
+      if (opts.stateFails) return { ok: false, status: 500, json: async () => ({ error: "boom" }), text: async () => "" } as unknown as Response;
       return { ok: true, status: 200, json: async () => state, text: async () => "" } as unknown as Response;
     }
     if (method === "GET" && url.endsWith("/api/video/probe")) {
@@ -2143,4 +2146,181 @@ test("audioStatusText ends the unavailable sentence with one full stop, whether 
   const { audioStatusText } = await import("./feed-editor");
   assert.equal(audioStatusText({ state: "unavailable", reason: "ffmpeg is not installed on this server" }), "Audio unavailable: ffmpeg is not installed on this server.");
   assert.equal(audioStatusText({ state: "unavailable", reason: "the path is not valid." }), "Audio unavailable: the path is not valid.");
+});
+
+test("a failed video:state read says so instead of spinning forever", async () => {
+  const g = stubGlobals(makeState([pushFeed()]), { stateFails: true });
+  try {
+    mount();
+    await settle();
+    await settle();
+    const note = await eventually(() => screen.getByRole("alert"));
+    assert.match(note.textContent ?? "", /Couldn't load the video feeds\./);
+    assert.equal(screen.queryByRole("heading", { name: "Video feeds" }), null, "no page behind the error");
+  } finally {
+    g.restore();
+  }
+});
+
+// Rotation against a competing preview read. The password on screen must be the
+// rotation's, never an older read's. These drive the REAL race: a preview begun
+// while the rotation is out reads the server before the new password exists.
+test("a preview read begun during a rotation cannot leave the revoked password on screen", async () => {
+  let rotated = false;
+  let releaseRotation: ((r: FeedResponse) => void) | null = null;
+  const g = stubGlobals(
+    { ...makeState([pushFeed()]), kinds: ALL_KINDS },
+    {
+      onPushAddress: (id, protocol) => ({
+        status: 200,
+        body: { protocol: protocol ?? "srt", address: `http://192.168.1.50:8788/video/${id}/${protocol}`, password: rotated ? "freshpw" : "oldpw" },
+      }),
+      onNewPushPassword: () =>
+        new Promise((resolve) => {
+          releaseRotation = (r) => {
+            rotated = true;
+            resolve(r);
+          };
+        }),
+    },
+  );
+  try {
+    mount();
+    await pageReady();
+    await eventually(() => assert.ok((screen.getByLabelText("Paste this into the device") as HTMLInputElement).value));
+
+    fireEvent.click(screen.getByRole("button", { name: "New password" }));
+    await settle();
+    // Preview WHIP while the rotation is out: answered with the OLD password.
+    fireEvent.click(screen.getByRole("button", { name: "WHIP (OBS)" }));
+    await settle();
+    await settle();
+    await showPassword();
+    assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "oldpw", "sanity: the preview read the pre-rotation password");
+
+    releaseRotation!({
+      status: 200,
+      body: { protocol: "srt", address: "srt://192.168.1.50:8890?streamid=publish:feed-push:video:freshpw", password: "freshpw", applied: true, kicked: "none" },
+    });
+    await settle();
+    await settle();
+    await eventually(() => assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "freshpw", "the revoked password is still on screen"));
+  } finally {
+    g.restore();
+  }
+});
+
+test("a preview read that straddles a rotation is dropped when it answers late, not painted over the new password", async () => {
+  let rotated = false;
+  let holdReads = false;
+  let releaseRotation: ((r: FeedResponse) => void) | null = null;
+  const heldPreviews: ((r: FeedResponse) => void)[] = [];
+  const g = stubGlobals(
+    { ...makeState([pushFeed()]), kinds: ALL_KINDS },
+    {
+      onPushAddress: (id, protocol) =>
+        holdReads
+          ? new Promise((resolve) => heldPreviews.push(resolve))
+          : { status: 200, body: { protocol: protocol ?? "srt", address: `srt://h/${id}`, password: rotated ? "freshpw" : "oldpw" } },
+      onNewPushPassword: () =>
+        new Promise((resolve) => {
+          releaseRotation = resolve;
+        }),
+    },
+  );
+  try {
+    mount();
+    await pageReady();
+    await eventually(() => assert.ok((screen.getByLabelText("Paste this into the device") as HTMLInputElement).value));
+    fireEvent.click(screen.getByRole("button", { name: "New password" }));
+    await settle();
+    // Flip away and back while the rotation is out: the newest preview read is
+    // for the protocol the rotation answers for, begun mid-rotation and held.
+    holdReads = true;
+    fireEvent.click(screen.getByRole("button", { name: "WHIP (OBS)" }));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "SRT" }));
+    await settle();
+    assert.equal(heldPreviews.length, 2, "sanity: both preview reads are held");
+    // The rotation lands with the fresh password for the protocol on screen.
+    rotated = true;
+    holdReads = false;
+    releaseRotation!({ status: 200, body: { protocol: "srt", address: "srt://h/feed-push", password: "freshpw", applied: true, kicked: "none" } });
+    await settle();
+    await settle();
+    // The held read finally answers, with the pre-rotation password.
+    heldPreviews[1]!({ status: 200, body: { protocol: "srt", address: "srt://h/feed-push", password: "oldpw" } });
+    await settle();
+    await settle();
+    await showPassword();
+    assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "freshpw", "a read older than the rotation overwrote it");
+  } finally {
+    g.restore();
+  }
+});
+
+test("a failed rotation says so and re-reads what the relay holds", async () => {
+  let reads = 0;
+  const g = stubGlobals(
+    { ...makeState([pushFeed()]), kinds: ALL_KINDS },
+    {
+      onPushAddress: (id, protocol) => {
+        reads++;
+        return { status: 200, body: { protocol: protocol ?? "srt", address: `srt://h/${id}`, password: "testpw" } };
+      },
+      onNewPushPassword: () => ({ status: 500, body: { error: "The relay could not be reached." } }),
+    },
+  );
+  try {
+    mount();
+    await pageReady();
+    await eventually(() => assert.ok((screen.getByLabelText("Paste this into the device") as HTMLInputElement).value));
+    const before = reads;
+    fireEvent.click(screen.getByRole("button", { name: "New password" }));
+    await settle();
+    await settle();
+    assert.ok(screen.getByText("The relay could not be reached."), "the failure must be shown");
+    assert.ok(reads > before, "a failed rotation must re-read the stored address, since it may have moved");
+  } finally {
+    g.restore();
+  }
+});
+
+test("Save sends the address, username and embed reference without surrounding spaces", async () => {
+  const g = stubGlobals(makeState([embedFeed({ id: "emb", name: "Emb" }), externalFeed({ id: "ext", name: "Ext" }), pullFeed({ id: "pl", name: "Pull" })]), {
+    onUpdateFeed: (id) => ({ status: 200, body: { feed: id === "ext" ? externalFeed({ id: "ext", name: "Ext" }) : id === "emb" ? embedFeed({ id: "emb", name: "Emb" }) : pullFeed({ id: "pl", name: "Pull" }) } }),
+  });
+  try {
+    mount();
+    await pageReady();
+    // Embed feed (selected first): the reference.
+    fireEvent.change(await eventually(() => screen.getByLabelText("Channel")), { target: { value: " UC1234567890123456789012 " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    await settle();
+    // External feed: the address.
+    fireEvent.click(screen.getByText("Ext"));
+    await settle();
+    fireEvent.change(await eventually(() => screen.getByLabelText("WebRTC (WHEP) or HLS address")), { target: { value: "  https://relay.example.org/a.whep  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    await settle();
+    // Pull feed: the address and username.
+    fireEvent.click(screen.getByText("Pull"));
+    await settle();
+    fireEvent.change(await eventually(() => screen.getByLabelText("Address")), { target: { value: " rtsp://192.0.2.21:8554/s " } });
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: " admin " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    await settle();
+
+    const patches = g.calls.filter((c) => c.method === "PATCH").map((c) => (c.body as { patch?: unknown }).patch ?? c.body) as { source: Record<string, string> }[];
+    assert.equal(patches.length, 3, "expected one PATCH per Save");
+    assert.equal(patches[0]!.source.ref, "UC1234567890123456789012");
+    assert.equal(patches[1]!.source.url, "https://relay.example.org/a.whep");
+    assert.equal(patches[2]!.source.url, "rtsp://192.0.2.21:8554/s");
+    assert.equal(patches[2]!.source.username, "admin");
+  } finally {
+    g.restore();
+  }
 });
