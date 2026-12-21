@@ -582,8 +582,8 @@ Homebrew run writes `[brew] run starting <time>` before the output of `brew` and
 `launchctl`. Only the `[update]` lines are copied into `/log` while the update
 runs; the rest stays in the file.
 
-`update.log` is **hard-capped at 128 KB** — trimmed to the last 128 KB on every
-append and at startup (always at a line boundary), and each run only appends a
+`update.log` is **hard-capped at 128 KB** — once over it, trimmed to the last 96 KB (three quarters) on an
+append or at startup, at a line boundary, so a rewrite is rare, and each run only appends a
 bounded ~8 KB tail. It holds roughly the last dozen runs and can never grow
 without bound.
 
@@ -592,7 +592,7 @@ without bound.
 
 `/log` holds the last 10,000 lines, mirrored to `server.log` in the data directory
 and replayed on boot with their original timestamps — so the run-up to a restart,
-a crash or an update is still there afterwards. The file is capped at 4 MB.
+a crash or an update is still there afterwards. The file is capped at 4 MB: once over it, it is cut back to the last 3 MB at a line boundary, so a rewrite is rare.
 
 ## What an update reports
 
