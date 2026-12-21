@@ -90,9 +90,9 @@ async function seed(): Promise<void> {
  * the dispatcher's own exported handlerErrorStatus rather than a second copy of
  * the mapping, which is what that export is for.
  */
-async function post(body: unknown) {
+async function post(body: unknown, to = "/api/history/item-times") {
   try {
-    return await callRoute(historyRoutes, "/api/history/item-times", { method: "POST", body });
+    return await callRoute(historyRoutes, to, { method: "POST", body });
   } catch (err) {
     const message = errorMessage(err);
     return { status: handlerErrorStatus(err), body: message, json: { error: message } };
@@ -385,5 +385,35 @@ describe("the hello burst", () => {
     const payload = JSON.parse(frame!.serialized) as ServiceTimeline;
     assert.equal(payload.items[0].actualDurationSec, 120, "the hello burst hydrated the RECORDED 682s");
     assert.ok(payload.items[0].editedFrom, "and carried no editedFrom for the row's marker");
+  });
+});
+
+// Stamps are stored as toISOString spells them, so the records compare and sort as
+// instants: an override restating the recorded time in another spelling is no edit.
+describe("a time an edit stores", () => {
+  beforeEach(async () => {
+    idle();
+    await serviceTimelineStore.delete(KEY);
+    await seed();
+  });
+
+  it("an item time with an offset is stored as the instant, and restating the recording is no edit", async () => {
+    // FIXED_END and WINDOW_START, spelled in Central daylight time.
+    const out = await post({ serviceKey: KEY, itemId: "vid-1", sequence: 0, startedAt: "2026-09-17T15:15:00-05:00", endedAt: "2026-09-17T15:17:00-05:00" });
+    assert.equal(out.status, 200, out.body);
+    const stored = (await serviceTimelineStore.get(KEY))!;
+    assert.deepEqual(
+      stored.itemTimeEdits?.map((e) => [e.startedAt, e.endedAt]),
+      [[WINDOW_START, FIXED_END]],
+      "the stamps were stored as sent, not as the instant",
+    );
+    assert.equal((out.json as ServiceTimeline).items[0].editedFrom?.startedAt, WINDOW_START);
+  });
+
+  it("a window with an offset is stored as the instant", async () => {
+    const out = await post({ serviceKey: KEY, startedAt: "2026-09-17T15:10:00-05:00", endedAt: "2026-09-17T16:45:00-05:00" }, "/api/history/window");
+    assert.equal(out.status, 200, out.body);
+    const stored = (await serviceTimelineStore.get(KEY))!;
+    assert.deepEqual([stored.startedAt, stored.endedAt], ["2026-09-17T20:10:00.000Z", WINDOW_END], "the window was stored as sent, not as the instant");
   });
 });

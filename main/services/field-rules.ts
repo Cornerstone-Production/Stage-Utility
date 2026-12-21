@@ -48,3 +48,18 @@ export function oneOf<const T extends string>(v: unknown, what: string, values: 
   if (!values.includes(v as T)) throw new Refused(`${what} must be one of ${values.join(", ")}`);
   return v as T;
 }
+
+/** The longest instant taken, in characters: an ISO instant with an offset is 29. */
+const INSTANT_CHARS = 40;
+
+/** An ISO date with a time on it. A bare date would be read as midnight UTC,
+ *  which is the evening before across the Americas. */
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+
+/** The ISO instant `v` names, in toISOString's one spelling, so the same instant
+ *  always stores, compares and sorts the same; null for anything else (not text,
+ *  over 40 characters, no time on it, or one Date cannot read). */
+export function canonicalInstant(v: unknown): string | null {
+  const at = typeof v === "string" && v.length <= INSTANT_CHARS && DATE_TIME.test(v) ? Date.parse(v) : NaN;
+  return Number.isFinite(at) ? new Date(at).toISOString() : null;
+}
