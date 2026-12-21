@@ -13,6 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { downscaleAvatarUrl, PHOTO_SIZES } from "./avatar-geometry.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import {
   __setPhotoCacheLimitsForTests,
@@ -21,6 +22,7 @@ import {
   getPhotoPath,
   getSizedPhotoPath,
 } from "./photo-cache.js";
+import { fitAvatarToColumn } from "./slot-resolver.js";
 
 const AVATAR = "https://avatars.planningcenteronline.com/uploads/person/100000001-1600000000/avatar.3.png";
 
@@ -81,6 +83,25 @@ describe("canonicalPhotoUrl", () => {
     for (const g of ["0x0", "0x256", "1001x1000", "1000x99999999"]) {
       assert.equal(canonicalPhotoUrl(`${AVATAR}?g=${g}`), AVATAR, g);
     }
+  });
+
+  it("leaves every URL the app itself builds as it is: a display's crops and every size of them", () => {
+    // A geometry it dropped would serve the uncropped original instead.
+    let checked = 0;
+    for (const base of [AVATAR, `${AVATAR}?g=1000x1000%23`, `${AVATAR}?g=224x224%23`]) {
+      for (let columns = 1; columns <= 16; columns++) {
+        for (let depth = 1; depth <= 4; depth++) {
+          for (const fit of ["column", "whole"] as const) {
+            const shaped = fitAvatarToColumn(base, columns, depth, fit)!;
+            for (const u of [shaped, ...PHOTO_SIZES.map((size) => downscaleAvatarUrl(shaped, size))]) {
+              assert.equal(canonicalPhotoUrl(u), u, `${columns} columns, depth ${depth}, ${fit}`);
+              checked++;
+            }
+          }
+        }
+      }
+    }
+    assert.equal(checked, 3 * 16 * 4 * 2 * (1 + PHOTO_SIZES.length));
   });
 
   it("is idempotent", () => {
@@ -144,13 +165,18 @@ describe("the photo cache under a flood of distinct URLs", () => {
     assert.ok(now.bytes <= 5_500, `${now.bytes} bytes on disk, over the cap of 5500`);
   });
 
-  it("evicts the oldest, so the photo just written is the one kept", async (t) => {
+  it("makes room by removing the oldest photos, keeping the newest", async (t) => {
     await empty();
     __setPhotoCacheLimitsForTests(LIMITS);
     t.mock.method(globalThis, "fetch", async () => new Response(BODY, { status: 200, headers: { "content-type": "image/png" } }));
     captureConsole(t, "log", "warn");
-    let last: string | null = null;
-    for (let i = 0; i < 30; i++) last = await getPhotoPath(`https://avatars.planningcenteronline.com/uploads/person/${i}/c.png`);
-    await fsp.access(last!);
+    const paths: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      paths.push((await getPhotoPath(`https://avatars.planningcenteronline.com/uploads/person/${i}/c.png`))!);
+      await new Promise((r) => setTimeout(r, 3)); // distinct mtimes, so "oldest" has one answer
+    }
+    const kept = async (p: string) => fsp.access(p).then(() => true, () => false);
+    assert.equal(await kept(paths[0]), false, "the oldest photo survived the overflow");
+    for (const p of paths.slice(-5)) assert.ok(await kept(p), "a newest photo was removed to make room");
   });
 });
