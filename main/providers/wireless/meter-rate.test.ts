@@ -52,7 +52,7 @@ describe("a Sennheiser driver handed a meter rate Node cannot hold", () => {
   beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "setInterval"] }));
   afterEach(() => mock.timers.reset());
 
-  it("polls at the ceiling, not every millisecond", async (t) => {
+  it("polls at the subscription's renewal cadence, not every millisecond", async (t) => {
     captureConsole(t, "log", "warn", "error");
     const p = new SennheiserEwDx();
     let polls = 0;
@@ -62,7 +62,9 @@ describe("a Sennheiser driver handed a meter rate Node cannot hold", () => {
     assert.equal(polls, 1, "the first poll goes out at once");
     for (let i = 0; i < 1000; i++) mock.timers.tick(1);
     assert.equal(polls, 1, `polled ${polls - 1} more times in one second`);
-    mock.timers.tick(59_000);
+    // An EW-DX subscription lives 15 s, so its poll never waits for the 60 s
+    // ceiling: it renews every 10 s (see sennheiser-renew-and-wake.test.ts).
+    mock.timers.tick(9_000);
     assert.equal(polls, 2, "the poll stopped altogether");
     await p.disconnect();
   });

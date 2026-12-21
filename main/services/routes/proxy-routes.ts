@@ -163,7 +163,7 @@ export async function proxyRoutes(c: RouteCtx): Promise<void> {
         res.end(hit.buf);
         return;
       }
-      const path = `/v1/presentation/${target.uuid}/thumbnail/${target.index}?quality=${PROPRESENTER_THUMBNAIL_QUALITY}`;
+      const path = `/v1/presentation/${encodeURIComponent(target.uuid)}/thumbnail/${target.index}?quality=${PROPRESENTER_THUMBNAIL_QUALITY}`;
       const fetched = await fetchThumbnail(target.host, target.port, path);
       if ("error" in fetched) {
         res.writeHead(502);

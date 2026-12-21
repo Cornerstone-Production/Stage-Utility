@@ -32,9 +32,7 @@ These pre-PR passes are yours to act on: fix what they find before opening the
 PR. If you disagree with a finding, say why; do not silently skip it.
 
 A review the maintainer requests is different. Report what it found and stop —
-which findings get fixed, and in which PR, is the maintainer's call. This file
-and that rule used to contradict each other, and the contradiction produced
-both behaviors at the wrong times.
+which findings get fixed, and in which PR, is the maintainer's call.
 
 ### Every review toward main checks the ServiceCue public side
 

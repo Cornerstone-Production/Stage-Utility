@@ -7,22 +7,42 @@
 // identified: the service lets go of it before closing it, because close()
 // fires onClose synchronously and would otherwise take the "connection dropped"
 // path too — a second line and a second retry for one failure.
+//
+// Then the seed, the keepalive and Test connection, which share the same stub:
+// a status read OBS refuses on connect is said and asked again rather than
+// published as "stopped"; an event that lands while the seed is still being read
+// is newer than the reads before it and wins; a link whose far end has gone
+// silent is dropped and redialled; and Test sends the password the live
+// connection sends.
 
 import assert from "node:assert/strict";
 import * as net from "node:net";
 import { after, before, beforeEach, test, type TestContext } from "node:test";
-import { until } from "./fixtures/within.js";
+import { sleep, until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-utility-obs-lifecycle-", { home: true });
 
 const { obsService } = await import("./obs-service.js");
 const { FakeObs } = await import("./obs-server-harness.js");
+const { addBroadcastListener } = await import("./broadcaster.js");
+import type { ObsStatusDTO } from "../types/stage.js";
 
 const fake = new FakeObs();
+/** Every `obs:status` frame that went out, in order. */
+const frames: ObsStatusDTO[] = [];
+addBroadcastListener((channel, payload) => {
+  if (channel === "obs:status") frames.push(payload as ObsStatusDTO);
+});
+
+/** The keepalive, shadowed by an own accessor as obs-record-clock.test.ts does. */
+function setKeepalive(ms: number): void {
+  Object.defineProperty(obsService, "anchorKeepaliveMs", { get: () => ms, configurable: true });
+}
 
 before(async () => {
   await fake.listen();
+  Object.defineProperty(obsService, "reconnectBaseMs", { get: () => 100, configurable: true });
 });
 after(async () => {
   obsService.stop();
@@ -32,6 +52,8 @@ beforeEach(() => {
   obsService.stop();
   obsService.setConnectionListener(() => {});
   fake.reset();
+  frames.length = 0;
+  setKeepalive(60_000);
 });
 
 /** A port that refuses: bound, read, and closed again. */
@@ -116,4 +138,112 @@ test("OBS: a failure after the handshake is one line and one retry", async (t) =
 
   assert.equal(lines.length, 1, `one failure wrote ${lines.length} lines:\n${lines.join("\n")}`);
   assert.equal(delays.length, 1, `one failure queued ${delays.length} retries`);
+});
+
+const RECORDING = { outputActive: true, outputPaused: false, outputTimecode: "00:01:40.000", outputDuration: 100_000 };
+
+test("OBS: a status read refused on connect is said and asked again, never published as stopped", async (t) => {
+  // GUARD. Each seed read sat in a bare catch: a refused GetRecordStatus left
+  // `recording` false with no line, and the keepalive only re-read a recording it
+  // already knew about, so a recording that was rolling stayed "stopped" for the
+  // whole connection with nothing in /log to say why.
+  const { lines } = watch(t);
+  setKeepalive(200);
+  fake.recordStatus = { ...RECORDING };
+  fake.outputActive = { GetStreamStatus: true };
+  const refused = new Set<string>();
+  fake.onRequest = (type) => {
+    if (type === "GetRecordStatus" || type === "GetStreamStatus") {
+      if (!refused.has(type)) {
+        refused.add(type);
+        return "refuse";
+      }
+    }
+    return "answer";
+  };
+
+  obsService.configure("127.0.0.1", fake.port, null);
+  await until(() => obsService.getLatest().connected, "the connection");
+  assert.ok(
+    lines.some((l) => l.includes("record anchor (connect) failed")),
+    `a refused record read on connect wrote nothing:\n${lines.join("\n")}`,
+  );
+  assert.ok(lines.some((l) => l.includes("streaming state (connect) failed")), "a refused stream read wrote nothing");
+  await until(
+    () => obsService.getLatest().recording && obsService.getLatest().streaming,
+    () => `the refused reads were never asked again: ${JSON.stringify(obsService.getLatest())}`,
+  );
+  assert.equal(obsService.getLatest().recordAnchorMs, 100_000, "the recovered recording carries no anchor");
+});
+
+test("OBS: an event that lands while the seed is read wins over the older read", async () => {
+  // GUARD. The event folded into the OFFLINE snapshot (a frame saying
+  // disconnected AND recording), and then the seed, read before the event,
+  // overwrote it: a recording started during the connect read as stopped.
+  fake.onRequest = (type) => {
+    // OBS answered the record read (idle) first; the recording starts after it.
+    if (type === "GetStreamStatus") {
+      fake.recordStatus = { ...RECORDING };
+      fake.pushEvent("RecordStateChanged", { outputActive: true, outputState: "OBS_WEBSOCKET_OUTPUT_STARTED" });
+    }
+    return "answer";
+  };
+
+  obsService.configure("127.0.0.1", fake.port, null);
+  await until(() => obsService.getLatest().connected, "the connection");
+  // The event's own record read, which follows it on the same socket, has landed.
+  await sleep(100);
+
+  assert.equal(obsService.getLatest().recording, true, "the seed read before the event overwrote it");
+  assert.deepEqual(
+    frames.filter((f) => !f.connected && f.recording),
+    [],
+    "an event during the seed was published on the offline snapshot",
+  );
+});
+
+test("OBS: a link that stops answering is dropped and redialled", async (t) => {
+  // GUARD. OBS sends nothing on an idle link and nothing read it while idle, so a
+  // far end that vanished without a close (power cut, pulled cable) read as
+  // connected until an operator's action timed out on it.
+  const { lines } = watch(t);
+  setKeepalive(200);
+  obsService.configure("127.0.0.1", fake.port, null);
+  await until(() => obsService.getLatest().connected, "the connection");
+  const attempts = fake.attempts.length;
+  fake.onRequest = () => "hold";
+
+  await until(() => fake.attempts.length > attempts, "a redial after OBS went silent", 9000);
+  assert.ok(
+    lines.some((l) => l.includes("did not answer") && l.includes("reconnecting")),
+    `the drop wrote no line:\n${lines.join("\n")}`,
+  );
+});
+
+test("OBS: an idle link is read once per keepalive and publishes nothing", async () => {
+  // The cost of the check above, held: one record read per keepalive, no frames.
+  setKeepalive(200);
+  obsService.configure("127.0.0.1", fake.port, null);
+  await until(() => obsService.getLatest().connected, "the connection");
+  const reads = fake.requests.length;
+  const published = frames.length;
+  const t0 = Date.now();
+  await until(() => fake.requests.length - reads >= 2, "two keepalive reads");
+  await sleep(300);
+  const asked = fake.requests.slice(reads);
+  assert.deepEqual([...new Set(asked)], ["GetRecordStatus"], "the keepalive asked for more than the record status");
+  assert.ok(asked.length <= Math.floor((Date.now() - t0) / 200) + 2, `${asked.length} reads is more than one per keepalive`);
+  assert.equal(frames.length - published, 0, "an idle keepalive published a frame");
+});
+
+test("OBS: Test connection sends the password the live connection sends", async () => {
+  // GUARD. configure() trimmed the saved password and test() sent it raw, so a
+  // password saved with a trailing space connected and failed Test, or the
+  // other way round.
+  fake.password = "secret";
+  obsService.configure("127.0.0.1", fake.port, " secret ");
+  await until(() => obsService.getLatest().connected, "the live connection with the trimmed password");
+
+  const tested = await obsService.test("127.0.0.1", fake.port, " secret ");
+  assert.equal(tested.ok, true, `Test failed on the password the live connection uses: ${tested.message}`);
 });

@@ -61,3 +61,30 @@ test("the row goes back to connected when the failing league answers again", asy
   await settle();
   assert.equal(reports.at(-1), "connected", "every league answered and the row still reads as failing");
 });
+
+test("a league that answers with no games counts as answered when another fails", async () => {
+  setAppTimeZone("America/New_York");
+  Date.now = () => Date.parse("2026-09-01T03:50:00.000Z");
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    if (String(input).includes("football/nfl")) return new Response(JSON.stringify({ events: [] }), { status: 200 });
+    throw new Error("connect ETIMEDOUT");
+  }) as typeof fetch;
+  const reports: string[] = [];
+  scoresService.setConnectionListener((state) => reports.push(state));
+
+  scoresService.configure([team("mlb", "9101"), team("nfl", "9201")]);
+  await settle();
+  assert.equal(reports.at(-1), "error", "the league that failed was not reported");
+  assert.equal(scoresService.getLatest().connected, true, "an empty answer from one league read as ESPN unreachable");
+});
+
+test("every league failing still takes the board offline", async () => {
+  setAppTimeZone("America/New_York");
+  Date.now = () => Date.parse("2026-09-01T03:50:00.000Z");
+  globalThis.fetch = (async () => {
+    throw new Error("connect ETIMEDOUT");
+  }) as typeof fetch;
+  scoresService.configure([team("mlb", "9101"), team("nfl", "9201")]);
+  await settle();
+  assert.equal(scoresService.getLatest().connected, false, "no league answered and the board still read as up");
+});

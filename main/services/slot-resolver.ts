@@ -1,7 +1,7 @@
 // Pure function: merges saved slots + PCO team members + device status.
 // No I/O — takes data already fetched and returns resolved Slot[].
 
-import { setAvatarGeometry } from "./avatar-geometry.js";
+import { AVATAR_MAX_PX, setAvatarGeometry } from "./avatar-geometry.js";
 import { clamp } from "./clamp.js";
 import { isPcoPersonId, normalizePcoPersonId } from "./pco-person-id.js";
 import type { PersonCardDTO, PrepTags, Slot, SlotDevice, SlotPositionMatch, TeamMemberDTO } from "../types/stage.js";
@@ -275,19 +275,6 @@ function matchByPositions(
   return null;
 }
 
-
-/**
- * Vertical resolution to ask PCO for — unchanged from what this always requested,
- * so nothing gets softer than it is today.
- *
- * There is no single ceiling to raise it to: originals are whatever each person
- * uploaded, measured here from 364×364 up to 1000×1000, with a couple that are not
- * even square (716×1000, 1000×750). PCO will happily serve any geometry asked of
- * it, upscaling past the original — so a bigger number costs bytes for everyone and
- * only buys detail for whoever uploaded something larger. 1000 is where real
- * originals top out in practice; if that changes, this is the one knob.
- */
-const AVATAR_MAX_PX = 1000;
 
 /** Widest a single column's photo can usefully be, as a fraction of its height.
  *  A 16:9 display split into C columns gives each roughly (16/C)/(9 × 0.87) — the

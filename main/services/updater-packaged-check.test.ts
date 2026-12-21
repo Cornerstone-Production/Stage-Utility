@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { Updater } from "./updater.js";
 import { parseReleases, type ReleaseInfo } from "./update/release-check.js";
 import { platformAsset } from "./update/package-availability.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// A real data directory is never resolved by a test: see app-paths.ts.
+tempDataDir("updater-packaged-check-");
 
 // The regression this file guards: `checkForUpdate` on a packaged install used
 // to set the track and stop. `behind` stayed 0 forever, the UI said "Up to
