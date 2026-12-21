@@ -37,11 +37,18 @@ const write = (root: string, file: string, text: string) => {
   fs.writeFileSync(path.join(root, file), text);
 };
 
-/** A stand-in for npm: records its arguments, one call per line, and succeeds. */
+/** A stand-in for npm: records its arguments, one call per line, and succeeds, unless
+ *  they are the line in `npm-fails`, which it fails as a dropped connection or a broken
+ *  build would. */
 function stubBin(dir: string): string {
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\necho "$@" >> "${path.join(dir, "npm-calls")}"\n`, { mode: 0o755 });
+  const fails = path.join(dir, "npm-fails");
+  fs.writeFileSync(
+    path.join(bin, "npm"),
+    `#!/bin/sh\necho "$@" >> "${path.join(dir, "npm-calls")}"\nif [ -f "${fails}" ] && [ "$*" = "$(cat "${fails}")" ]; then exit 1; fi\n`,
+    { mode: 0o755 },
+  );
   return bin;
 }
 
@@ -78,6 +85,19 @@ async function gate(body: unknown): Promise<{ url: string; close: () => void }> 
   const p = spawn(process.execPath, [
     "-e",
     `require("http").createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end(${JSON.stringify(JSON.stringify(body))}); }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
+  ]);
+  const port = await new Promise<string>((resolve) => p.stdout.once("data", (d) => resolve(String(d).trim())));
+  return { url: `http://127.0.0.1:${port}`, close: () => p.kill() };
+}
+
+/** A server answering the may-restart question with `body` exactly as written, and
+ *  `status`: the spacing and case of a JSON answer, or one that is not JSON at all. Typed
+ *  as JSON, as the server's own answer is: without a text type PowerShell 7 hands the
+ *  body over as bytes. */
+async function rawGate(status: number, body: string): Promise<{ url: string; close: () => void }> {
+  const p = spawn(process.execPath, [
+    "-e",
+    `require("http").createServer((q, r) => { r.statusCode = ${status}; r.setHeader("content-type", "application/json"); r.end(${JSON.stringify(body)}); }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
   ]);
   const port = await new Promise<string>((resolve) => p.stdout.once("data", (d) => resolve(String(d).trim())));
   return { url: `http://127.0.0.1:${port}`, close: () => p.kill() };
@@ -137,6 +157,16 @@ interface Case {
   changes: string[];
   /** Whether the checkout has the page's bundle from the last build. */
   hasBundle?: boolean;
+  /** A track switch (STAGE_UPDATE_CHECKOUT) rather than an update on the same track. */
+  trackSwitch?: boolean;
+  /** The checkout was built before this change, so it has no record of the commit its last build finished on. */
+  noBuiltRecord?: boolean;
+  /** This npm call fails on the first run, which must then fail; the second run, with npm
+   *  working again and nothing new on origin, is the one returned. */
+  failOnce?: "ci --include=dev" | "run build";
+  /** After the failed run, origin reverts the update, so the retry lands on a third commit
+   *  whose files are the first's again: what is on disk is still not what the record names. */
+  revertAfterFailure?: boolean;
   /** A failure marker left by the last build: for the commit the update starts from, or an older one. */
   marker?: "this-commit" | "older-commit";
   /** The checkout's change helpers exit non-zero without answering (3 and 4, so the log can tell them apart), as an unrunnable one does. */
@@ -154,7 +184,7 @@ interface Case {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   c: Case,
-): { calls: string[]; marker: string | null; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -175,12 +205,12 @@ function runUpdate(
   git(repo, "commit", "-q", "-m", "first");
   git(repo, "push", "-q", "origin", "main");
 
-  // The checkout has been built before.
-  fs.mkdirSync(path.join(repo, "build/renderer"), { recursive: true });
-  if (c.hasBundle !== false) write(repo, "build/servicecue/deploy.json", "{}");
-  if (c.marker) write(repo, "build/servicecue.failed", `${c.marker === "this-commit" ? git(repo, "rev-parse", "HEAD").trim() : "0".repeat(40)}\nthe reason\n`);
-
+  // The checkout has been built before, on the commit it is on.
   const before = git(repo, "rev-parse", "HEAD").trim();
+  fs.mkdirSync(path.join(repo, "build/renderer"), { recursive: true });
+  if (!c.noBuiltRecord) write(repo, "build/.built-rev", `${before}\n`);
+  if (c.hasBundle !== false) write(repo, "build/servicecue/deploy.json", "{}");
+  if (c.marker) write(repo, "build/servicecue.failed", `${c.marker === "this-commit" ? before : "0".repeat(40)}\nthe reason\n`);
 
   // The update lands: a second commit on origin, from another clone.
   const other = path.join(dir, "other");
@@ -204,6 +234,8 @@ function runUpdate(
     STAGE_UPDATE_RESULT: path.join(dir, "result.json"),
     STAGE_UPDATE_PROGRESS: path.join(dir, "progress.json"),
     STAGE_UPDATE_LIVE_LOG: path.join(dir, "live.log"),
+    STAGE_UPDATE_LOG: path.join(dir, "update.log"),
+    STAGE_UPDATE_CHECKOUT: c.trackSwitch ? "1" : "",
     STAGE_UPDATE_DEFER_RESTART: c.restart ? "" : "1",
     STAGE_UPDATE_RESTART_PENDING: path.join(dir, "restart-pending"),
     ...(c.restart ? { STAGE_UPDATE_SERVER_URL: c.restart.url, STAGE_UPDATE_SERVER_PID: String(standInServer()) } : {}),
@@ -211,21 +243,39 @@ function runUpdate(
     // What the server read from GitHub for the tag: the commit origin tagged, or another one.
     STAGE_UPDATE_TAG_COMMIT: c.tag?.commit === "the-tagged-one" ? second : c.tag?.commit === "another" ? before : "",
   };
-  const run =
-    script === "update.sh"
-      ? spawnSync("bash", [path.join(SCRIPTS, "update.sh")], { env, encoding: "utf8" })
-      : spawnSync("pwsh", ["-NoProfile", "-File", path.join(SCRIPTS, "update.ps1")], { env, encoding: "utf8" });
-  const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
-  if (c.fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
-  else assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
-  const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string };
-  assert.equal(result.ok, !c.fails, log);
-  const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
   const calls = path.join(dir, "npm-calls");
+  const runOnce = (fails: boolean) => {
+    const run =
+      script === "update.sh"
+        ? spawnSync("bash", [path.join(SCRIPTS, "update.sh")], { env, encoding: "utf8" })
+        : spawnSync("pwsh", ["-NoProfile", "-File", path.join(SCRIPTS, "update.ps1")], { env, encoding: "utf8" });
+    const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
+    if (fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
+    else assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
+    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string };
+    assert.equal(result.ok, !fails, log);
+    return result;
+  };
+  if (c.failOnce) {
+    fs.writeFileSync(path.join(dir, "npm-fails"), `${c.failOnce}\n`);
+    runOnce(true);
+    assert.equal(git(repo, "rev-parse", "HEAD").trim(), second, "the failed run has moved the checkout to the new commit, as a real one does");
+    fs.rmSync(path.join(dir, "npm-fails"));
+    fs.rmSync(calls, { force: true });
+    if (c.revertAfterFailure) {
+      git(other, "revert", "--no-edit", "HEAD");
+      git(other, "push", "-q", "origin", "main");
+    }
+  }
+  const result = runOnce(c.fails === true);
+  const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
   const marker = path.join(repo, "build/servicecue.failed");
+  const builtRev = path.join(repo, "build/.built-rev");
   return {
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
+    builtRev: fs.existsSync(builtRev) ? fs.readFileSync(builtRev, "utf8").trim() : null,
+    updateLog: fs.readFileSync(path.join(dir, "update.log"), "utf8"),
     serverPid,
     restartPending: fs.existsSync(path.join(dir, "restart-pending")),
     head: git(repo, "rev-parse", "HEAD").trim(),
@@ -282,6 +332,42 @@ for (const [script, available] of SCRIPT_LIST) {
       // manifest-changed failing already forces the build, so only the log can show build-inputs was heard.
       assert.match(r.log, /\[update\] manifest-changed\.ts exited 3 - reinstalling and rebuilding/);
       assert.match(r.log, /\[update\] build-inputs\.ts exited 4 - rebuilding/);
+    });
+
+    test("a checkout with no record of its last finished build reinstalls and builds, even for docs", () => {
+      const r = runUpdate(script, { changes: ["docs/ops/x.md"], noBuiltRecord: true });
+      assert.deepEqual(r.calls, ["ci --include=dev", "run build"]);
+      assert.match(r.log, /\[update\] no record of a finished install and build \(build\/\.built-rev\) - reinstalling and rebuilding/);
+    });
+
+    // The failed run has already moved HEAD to the new commit, so a retry that judged from
+    // HEAD would find nothing changed, skip the work and report success on an unbuilt tree.
+    test("a retry after a failed npm ci reinstalls and builds", () => {
+      assert.deepEqual(runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev" }).calls, ["ci --include=dev", "run build"]);
+    });
+
+    test("a retry after a failed build reinstalls and builds", () => {
+      assert.deepEqual(runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build" }).calls, ["ci --include=dev", "run build"]);
+    });
+
+    // npm ci empties node_modules before it fails. A retry landing on a commit whose lockfile
+    // matches the last finished build's would find nothing to install, if that record survived.
+    test("a retry after a failed npm ci reinstalls, even onto a commit that undoes the update", () => {
+      const r = runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev", revertAfterFailure: true });
+      assert.notEqual(r.head, r.second, "the retry landed on the revert");
+      assert.deepEqual(r.calls, ["ci --include=dev", "run build"]);
+    });
+
+    test("a finished update records the commit it installed and built", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"] });
+      assert.deepEqual(r.calls, ["run build"]);
+      assert.equal(r.builtRev, r.second, "build/.built-rev names the commit the build finished on");
+    });
+
+    // The persisted update log's line for each run, which an operator greps in /log.
+    test("the update log names an update an update, and a track switch a track switch", () => {
+      assert.match(runUpdate(script, { changes: ["README.md"] }).updateLog, /\[update\.(sh|ps1)\] ==== update on main finished: success ====/);
+      assert.match(runUpdate(script, { changes: ["README.md"], trackSwitch: true }).updateLog, /\[update\.(sh|ps1)\] ==== track-switch on main finished: success ====/);
     });
 
     test("a pinned release tag on origin is where the checkout lands", () => {
@@ -391,10 +477,59 @@ describe("the installers ask before they restart, as the update scripts do", () 
   });
 
   const env = (url: string, pid?: number) => ({ ...process.env, STAGE_UPDATE_SERVER_URL: url, STAGE_UPDATE_SERVER_PID: pid === undefined ? "" : String(pid) });
-  const runBash = (url: string, pid?: number) =>
-    runAsync("bash", ["-c", `set -euo pipefail; ${bashFn(path.join(ROOT, "install.sh"))}\nif out="$(may_restart)"; then echo "go|$out"; else echo "hold|$out"; fi`], env(url, pid));
-  const runPs = (url: string, pid?: number) =>
-    runAsync("pwsh", ["-NoProfile", "-Command", `${psFn(path.join(ROOT, "install.ps1"))}\n$g = Ask-MayRestart; "$(if ($g[0]) { 'go' } else { 'hold' })|$($g[1])"`], env(url, pid));
+  const bashIn = (file: string) => (url: string, pid?: number) =>
+    runAsync("bash", ["-c", `set -euo pipefail; ${bashFn(file)}\nif out="$(may_restart)"; then echo "go|$out"; else echo "hold|$out"; fi`], env(url, pid));
+  const psIn = (file: string) => (url: string, pid?: number) =>
+    runAsync("pwsh", ["-NoProfile", "-Command", `${psFn(file)}\n$g = Ask-MayRestart; "$(if ($g[0]) { 'go' } else { 'hold' })|$($g[1])"`], env(url, pid));
+  const runBash = bashIn(path.join(ROOT, "install.sh"));
+  const runPs = psIn(path.join(ROOT, "install.ps1"));
+
+  // One rule, four copies: each is run as written in its own file, so a copy that reads an
+  // answer differently is red here even while the text checks above pass. The server sends
+  // compact JSON; anything else a proxy or a future server could send must not split them.
+  // An answer decides whatever the server's pid says; only a failure to ask looks at the pid.
+  // So each answer is asked three ways: with the server's process running, gone, and unknown.
+  const ANSWERS: [string, number, string, "go" | "hold"][] = [
+    ["compact JSON allowing it", 200, '{"mayRestart":true,"reasons":[]}', "go"],
+    ["spaced JSON allowing it", 200, '{"mayRestart": true, "reasons": []}', "go"],
+    ["JSON across lines allowing it", 200, '{\n  "mayRestart" : true\n}', "go"],
+    ["JSON refusing it", 200, '{"mayRestart":false,"reasons":["A PCO service is live"]}', "hold"],
+    ["the string \"true\"", 200, '{"mayRestart":"true"}', "hold"],
+    ["another key's case", 200, '{"MayRestart":true}', "hold"],
+    ["an empty answer", 200, "", "hold"],
+    ["a page that is not JSON", 200, "<html>mayRestart</html>", "hold"],
+    ["an error status carrying a yes", 500, '{"mayRestart":true}', "hold"],
+    ["a redirect", 302, "", "hold"],
+  ];
+  const copies: [string, (url: string, pid?: number) => Promise<string>, boolean | string][] = [
+    ["install.sh", runBash, true],
+    ["scripts/update.sh", bashIn(path.join(SCRIPTS, "update.sh")), true],
+    ["install.ps1", runPs, pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
+    ["scripts/update.ps1", psIn(path.join(SCRIPTS, "update.ps1")), pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
+  ];
+  for (const [name, run, available] of copies) {
+    test(`${name} reads every answer by the one rule`, { skip: available === true ? false : String(available) }, async () => {
+      const pids: [string, number | undefined][] = [
+        ["running", standInServer()],
+        ["gone", gonePid()],
+        ["unknown", undefined],
+      ];
+      const got = await Promise.all(
+        ANSWERS.map(async ([label, status, body]) => {
+          const g = await rawGate(status, body);
+          try {
+            return await Promise.all(pids.map(async ([state, pid]) => `${label}, server ${state}: ${(await run(g.url, pid)).split("|")[0]}`));
+          } finally {
+            g.close();
+          }
+        }),
+      );
+      assert.deepEqual(
+        got.flat(),
+        ANSWERS.flatMap(([label, , , want]) => pids.map(([state]) => `${label}, server ${state}: ${want}`)),
+      );
+    });
+  }
 
   const shells: [string, (url: string, pid?: number) => Promise<string>, boolean | string][] = [
     ["install.sh", runBash, true],

@@ -1,6 +1,5 @@
-// patch-xlsx.ts — Parse an uploaded .xlsx (base64) into { headers, rows } for the
-// patch CSV/Excel importer, reusing the spreadsheet reader already used for the
-// history export. The renderer maps the columns to patch fields (see patch-import).
+// patch-xlsx.ts — parse an uploaded .xlsx (base64) into { headers, rows } with
+// read-excel-file; the renderer maps columns to patch fields (patch-import).
 
 import readXlsxFile from "read-excel-file/node";
 

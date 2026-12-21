@@ -12,7 +12,7 @@
 // something to sleep through.
 
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { after, beforeEach, describe, mock, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
 
@@ -162,7 +162,18 @@ const { onNotification } = await import("./api.js");
 const { serverClock } = await import("./server-clock.js");
 await flush();
 
-after(() => teardown());
+after(() => {
+  mock.restoreAll();
+  teardown();
+});
+
+// The failure backoff is jittered (withJitter); every case reads it exact, with no
+// jitter, unless it sets its own draw.
+let jitterDraw = 0;
+beforeEach(() => {
+  jitterDraw = 0;
+  mock.method(Math, "random", () => jitterDraw);
+});
 
 /** Only the poll requests, in order. */
 const polls = () => requests.filter((r) => r.startsWith("/api/events/poll"));
@@ -315,6 +326,33 @@ describe("?transport=poll", () => {
     serves({ seq: 90, resync: false, frames: [] });
     firePoll();
     await flush();
+  });
+
+  test("a failing server's first retry is jittered below the bare delay, and the cap still holds", async () => {
+    serves({ seq: 85, resync: false, frames: [] });
+    firePoll();
+    await flush();
+    jitterDraw = 0.5;
+    fails();
+    firePoll();
+    await flush();
+    const first = pending.find((p) => p.ms !== 200)?.ms ?? 0;
+    assert.equal(first, 3000, "a failed poll was retried at the bare 4 s delay, so every display retries in lockstep");
+
+    jitterDraw = 0.999_999;
+    for (let i = 0; i < 12; i++) {
+      fails();
+      firePoll();
+      await flush();
+    }
+    const capped = pending.find((p) => p.ms !== 200)?.ms ?? 0;
+    assert.ok(capped <= 20_000 && capped >= 10_000, `the jittered backoff left the 10-20 s band: ${capped}`);
+
+    jitterDraw = 0.5;
+    serves({ seq: 86, resync: false, frames: [] });
+    firePoll();
+    await flush();
+    assert.equal(pending.find((p) => p.ms !== 200)?.ms, 2000, "a healthy poll must keep its exact cadence, not be jittered");
   });
 
   test("becoming visible polls at once, but does not undo a running backoff", async () => {

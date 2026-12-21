@@ -75,7 +75,9 @@ const GIT_ENV = {
  * files it reads relative to itself.
  */
 function toolingRepo(version = "1.0.0") {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit-types-"));
+  // A space in the path, as a checkout under "Stage Utility" has: the override
+  // reader finds its files from its own URL, which encodes the space.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit types-"));
   tmpDirs.push(dir);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: GIT_ENV }).trim();
   fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
@@ -211,6 +213,24 @@ describe("release-level.sh reads the levels from the shared list", () => {
     repo.commit("fix(z): a bug");
     assert.equal(repo.level("HEAD~3..HEAD"), "minor");
     assert.equal(repo.level("HEAD~2..HEAD"), "patch");
+  });
+
+  it("a body breaks only by the footer, never by the phrase in prose", () => {
+    const levelWithBody = (subject: string, body: string) => {
+      repo.git("commit", "-q", "--allow-empty", "-m", subject, "-m", body);
+      return repo.level("HEAD~1..HEAD");
+    };
+    for (const prose of [
+      "Removes the old BREAKING CHANGE guard from the notes.",
+      "BREAKING CHANGE without a colon is a sentence, not a footer.",
+      "  BREAKING CHANGE: indented, so quoted rather than a footer.",
+    ]) {
+      assert.equal(levelWithBody("fix(x): a bug", prose), "patch", prose);
+      assert.equal(levelWithBody("feat(x): a capability", prose), "minor", prose);
+    }
+    for (const footer of ["BREAKING CHANGE: slots.json from before this will not load", "BREAKING-CHANGE: slots.json from before this will not load"]) {
+      assert.equal(levelWithBody("fix(x): a bug", `Why it breaks.\n\n${footer}`), "major", footer);
+    }
   });
 });
 

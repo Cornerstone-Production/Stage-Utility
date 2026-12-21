@@ -80,4 +80,36 @@ describe("useConnectionTest", () => {
     assert.equal(state(), "idle|true:still wanted", "clear() dropped an answer still in flight");
     cleanup();
   });
+
+  test("a second press while a Test is running is ignored", async () => {
+    let calls = 0;
+    let release: (o: Outcome) => void = () => {};
+    render(React.createElement(Harness, { run: () => { calls++; return new Promise<Outcome>((r) => (release = r)); } }));
+    press("test");
+    press("test");
+    await settle();
+    assert.equal(calls, 1, "the second press started a second Test");
+    release({ ok: true, message: "only one" });
+    await settle();
+    assert.equal(state(), "idle|true:only one");
+    cleanup();
+  });
+
+  test("after invalidate() a new Test starts, and the stale one finishing does not end it", async () => {
+    const releases: Array<(o: Outcome) => void> = [];
+    render(React.createElement(Harness, { run: () => new Promise<Outcome>((r) => releases.push(r)) }));
+    press("test");
+    await settle();
+    press("invalidate");
+    press("test");
+    await settle();
+    assert.equal(releases.length, 2, "a Test about the new settings could not start");
+    releases[0]({ ok: true, message: "stale" });
+    await settle();
+    assert.equal(state(), "testing|none", "the stale run switched testing off under the new one");
+    releases[1]({ ok: true, message: "fresh" });
+    await settle();
+    assert.equal(state(), "idle|true:fresh");
+    cleanup();
+  });
 });

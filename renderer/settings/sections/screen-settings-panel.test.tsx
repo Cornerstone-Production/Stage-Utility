@@ -767,12 +767,24 @@ describe("the device of a Mac output helper", () => {
     assert.match(screen.getByRole("status").textContent ?? "", /dropping frames or running late/);
   });
 
-  test("Release unbinds this device, and only this one", async () => {
+  test("Release asks first, naming the device, then unbinds this device and only this one", async () => {
     await open(SDI);
     await click(screen.getByRole("button", { name: "Release" }));
+    const dialog = await eventually(() => screen.getByRole("alertdialog"));
+    assert.match(dialog.textContent ?? "", /Release booth-mini\?/);
+    assert.equal(fetchCalls.some((c) => c.url.endsWith("/api/devices/release")), false, "released before the answer");
+    await click(within(dialog).getByRole("button", { name: "Release" }));
     const release = fetchCalls.find((c) => c.url.endsWith("/api/devices/release"));
     assert.ok(release, "Release never reached the server");
     assert.deepEqual(JSON.parse(release.body), { deviceId: "mac1.out-1" });
+  });
+
+  test("Cancel on Release keeps the binding", async () => {
+    await open(SDI);
+    await click(screen.getByRole("button", { name: "Release" }));
+    await answerConfirm(null);
+    assert.equal(fetchCalls.some((c) => c.url.endsWith("/api/devices/release")), false, "Cancel released the device");
+    assert.ok(screen.getByRole("button", { name: "Release" }), "the device section went");
   });
 
   test("a device that is not an output keeps today's section, with none of this", async () => {

@@ -197,6 +197,21 @@ describe("bucketSeries", () => {
   test("nothing in, nothing out", () => {
     assert.deepEqual(bucketSeries([], "SPL A Fast", 5), []);
   });
+
+  test("buckets at the width bucketSecFor widened to, past the largest a caller may ask", () => {
+    // Over about 333 hours the cap widens the bucket past 600 s. The response
+    // names that width, so the buckets must be that wide too, and stay under
+    // the cap; re-clamping to 600 made both untrue.
+    const span = 500 * 60 * 60_000;
+    const width = bucketSecFor(span, 600);
+    assert.ok(width > 600, "precondition: the span widens the bucket");
+    const sparse: ArchiveRow[] = [0, (width - 1) * 1000, width * 1000].map((ms) => ({
+      at: new Date(T0 + ms).toISOString(),
+      "SPL A Fast": "90",
+    }));
+    const out = bucketSeries(sparse, "SPL A Fast", width);
+    assert.deepEqual(out.map((b) => (b.t - T0) / 1000), [0, width], "a bucket is not the width the response names");
+  });
 });
 
 describe("metricsIn", () => {

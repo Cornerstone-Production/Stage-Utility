@@ -6,7 +6,7 @@
 // in one place for every screen and widget.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { AppLink } from "../app/app-link";
 import { useRouterHandle } from "../lib/use-search-param";
@@ -18,6 +18,7 @@ import { Row, RowNumber, RowSelect } from "./inspector-rows";
 import { QUIET_LINK } from "../lib/link-classes";
 import { cn } from "../lib/cn";
 import { logFailure } from "../lib/report-failure";
+import { useLatestRef } from "../lib/use-latest-ref";
 
 type GridConfig = Extract<LayoutObjectConfig, { type: "slots-grid" }>;
 
@@ -53,21 +54,28 @@ export function SlotsGridBoard({
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  // State lags a render behind, so two Enters in one tick both read busy as false.
+  const creating = useRef(false);
+  // The config as of now: create() awaits, and an edit made meanwhile must not be
+  // overwritten by the one captured when it started.
+  const latest = useLatestRef(config);
 
   async function create() {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed || creating.current) return;
+    creating.current = true;
     setBusy(true);
     try {
       const made = await invoke<{ id: string; boards: SlotBoardDTO[] }>("boards:create", { name: trimmed });
       qc.setQueryData(["boards:list"], made.boards);
-      onConfig(pointedGrid(config, made.id));
+      onConfig(pointedGrid(latest.current, made.id));
       setNaming(false);
       setName("");
     } catch (err) {
       toast.error(`Couldn't create the board: ${errorMessage(err)}`);
       logFailure("slots", "create the board", err);
     } finally {
+      creating.current = false;
       setBusy(false);
     }
   }

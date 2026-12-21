@@ -1,8 +1,11 @@
 import { Component, useEffect, useState, useSyncExternalStore } from "react";
 import { Tooltip } from "../components/ui/tooltip";
-import type { ReactNode, ErrorInfo } from "react";
+import type { ReactNode } from "react";
 import { getStreamStatus, onNotification, onSharedStreamChange, onStreamStatusChange, sharedStreamInUse } from "../lib/api";
 import { useLatestRef } from "../lib/use-latest-ref";
+import { logToServer } from "../lib/client-log";
+import { errorMessage } from "@main/services/errors";
+import { ownEntry } from "@main/types/extern-keyed";
 import { PREVIEW_MSG, readPreviewMessage, sendPreviewMessage, type PreviewLiveReport } from "./preview-messages";
 import { SlotPanel } from "../components/slot-panel";
 import { SlotsColumns } from "../components/slots-columns";
@@ -32,21 +35,41 @@ function getDisplayId(): string {
   return new URLSearchParams(window.location.search).get("display") ?? "display-1";
 }
 
-// ---- error boundary ---------------------------------------------------------
+// ---- error boundary ----------------------------------------------------------
 
 interface ErrorBoundaryState {
   error: Error | null;
 }
 
-class StageErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+interface StageErrorBoundaryProps {
+  children: ReactNode;
+  /** Each new state frame is a fresh try: one undrawable frame must not keep a
+   *  wall on the error screen until somebody walks over and reloads it. */
+  resetKey: unknown;
+  /** Which screen and view failed, for the line on /log. */
+  what: string;
+}
+
+class StageErrorBoundary extends Component<StageErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null };
+  /** This failure streak is already on /log. Every telemetry merge is a new
+   *  frame, so a view that keeps failing would otherwise write a line each time
+   *  and spend the client-log allowance; a render that commits clean re-arms it. */
+  private logged = false;
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { error };
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("[StageView] render error", error, info);
+  componentDidCatch(error: unknown) {
+    if (this.logged) return;
+    this.logged = true;
+    logToServer("displays", `${this.props.what} failed to draw; the error screen shows until a frame draws: ${errorMessage(error)}`);
+  }
+
+  componentDidUpdate(prev: StageErrorBoundaryProps) {
+    if (!this.state.error) this.logged = false;
+    else if (prev.resetKey !== this.props.resetKey) this.setState({ error: null });
   }
 
   render() {
@@ -638,7 +661,7 @@ export function StageView() {
       case "empty":
         return <KioskEmpty state={state} screen={screen} />;
       case "view":
-        return renderView(screen, state, previewViewId, previewDraftSlots, own);
+        return <RoutedView screen={screen} state={state} previewViewId={previewViewId} previewDraftSlots={previewDraftSlots} own={own} />;
       default: {
         const _never: never = screen;
         void _never;
@@ -652,27 +675,39 @@ export function StageView() {
   // screen stays black.
   return (
     <>
-      <StageErrorBoundary>{body}</StageErrorBoundary>
+      <StageErrorBoundary resetKey={state} what={drawSite(displayId, screen)}>{body}</StageErrorBoundary>
       {own && <MessageAlertOverlay groups={own.groups} />}
     </>
   );
+}
+
+/** Which screen, and which view on it, a draw failure was on: for its line on /log. */
+function drawSite(displayId: string, screen: StageScreen): string {
+  if (screen.k !== "view") return `display "${displayId}" (${screen.k})`;
+  return `display "${displayId}" view "${screen.view?.name ?? "?"}" (${screen.kind})`;
 }
 
 /**
  * What a routed View draws, once resolveScreen has decided a View is what this
  * screen shows.
  *
- * A plain function rather than a component, so the rendered tree is exactly the
- * one the chain of returns produced — nothing new between the kiosk shell and
- * the view.
+ * A component, not a function StageView calls, so it renders INSIDE the error
+ * boundary: a throw choosing or ordering what to draw (a malformed slot list)
+ * lands on the display's error screen and clears on the next frame.
  */
-function renderView(
-  screen: Extract<StageScreen, { k: "view" }>,
-  state: StageState,
-  previewViewId: string | null,
-  previewDraftSlots: Slot[] | null,
-  own: OwnScreen | null,
-): ReactNode {
+function RoutedView({
+  screen,
+  state,
+  previewViewId,
+  previewDraftSlots,
+  own,
+}: {
+  screen: Extract<StageScreen, { k: "view" }>;
+  state: StageState;
+  previewViewId: string | null;
+  previewDraftSlots: Slot[] | null;
+  own: OwnScreen | null;
+}): ReactNode {
   const { kind, view: activeView, displayId, isPreview, interactive, allowHls } = screen;
 
   switch (kind) {
@@ -794,11 +829,11 @@ function renderView(
   // an unsaved draft pushed from the Views editor (already resolved) takes
   // precedence so edits show live; null draft falls back to saved state.
   const displaySlots = previewViewId
-    ? (previewDraftSlots ?? state.slotsByView?.[previewViewId] ?? [])
+    ? (previewDraftSlots ?? ownEntry(state.slotsByView, previewViewId) ?? [])
     // Derived rather than read from a second copy: slotsByDisplay held exactly
     // slotsByView[thisOutput'sView], and shipping both put ~6 KB of duplicate slot
     // data in every state broadcast to every display.
-    : (state.slotsByView?.[state.resolvedByOutput?.[displayId]?.viewId ?? ""] ?? []);
+    : (ownEntry(state.slotsByView, ownEntry(state.resolvedByOutput, displayId)?.viewId ?? "") ?? []);
   const sortedSlots = [...displaySlots].sort((a, b) => a.order - b.order);
 
   // Physical alignment: when the screen has a display width and its board a

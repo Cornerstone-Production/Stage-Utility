@@ -318,7 +318,6 @@ export function PublishCard({
           </dl>
           <div
             className="flex h-[30px] min-w-0 items-center gap-1 rounded-md border border-line-strong bg-field pr-[3px] pl-[9px] text-caption1"
-            title={link.replace(/^https?:\/\//, "")}
           >
             {copy === "select" ? (
               <input
