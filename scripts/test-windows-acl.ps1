@@ -34,7 +34,8 @@
 #   L. links: a state folder that is itself a junction is refused; a junction and
 #      a symbolic link inside one are moved aside, never followed
 #   N. an old folder swapped for a junction the moment it is moved aside is
-#      refused, nothing is read through it, and the logon task is enabled again
+#      refused, nothing is read through it, what it points to keeps its owner and
+#      ACL, and the logon task is enabled again
 #   P. a protected, administrator-owned folder that lets another account read it,
 #      or carries a conditional ACE, is not taken as locked: it is moved aside and
 #      locked, explicit ACEs and all
@@ -42,6 +43,10 @@
 #   Q. a bound-to another account owns is not carried over
 #   R. a move that fails (a file held open in the old folder) enables the logon
 #      task again
+#   S. an install that stops later, after disabling the logon task (no server to
+#      download from), enables it again
+#   T. a token an administrator wrote, in a folder another account made, is not
+#      carried over: a new one is made, and the run says to release the screen
 #
 # -InstallerPath runs another installer; -Mutation runs it with one guard cut out
 # (see $Mutations), to show the cases that guard it fail; -Only runs the cases
@@ -77,7 +82,9 @@ $Cases = @($Only)
 $Mutations = @{
   'no-link-check'   = '(?m)^[ \t]*Assert-NotLink \$\w+\r?\n'                    # N
   'no-owner-check'  = '(?m)^.*-notin \$Owners\) \{ return .* \}\r?\n'           # Q
-  'no-task-enable'  = '(?m)^[ \t]*Enable-KioskTask\r?\n'                          # N, R
+  'no-task-enable'  = '(?m)^[ \t]*Enable-KioskTask\r?\n'                          # N, R, S
+  'no-link-flag'    = "'/L', "                                                    # N
+  'no-acl-remove'   = '(?m)^[ \t]*Invoke-AclCommand -Arguments @\(\$Dir, ''/remove''.*\r?\n'   # F, P
   'no-aside-lock'   = '(?m)^[ \t]*Lock-Folder -Dir \$aside .*\r?\n'              # C, F, P
 }
 if ($Mutation) {
@@ -601,44 +608,55 @@ try {
   }
 
   # -- N. The folder moved aside swapped for a junction --------------------------
-  Invoke-Case 'N. an old folder swapped for a junction once it is moved aside is refused' {
+  Invoke-Case 'N. an old folder swapped for a junction once it is moved aside is refused, and what it points to is untouched' {
     Clear-KioskInstall
     New-Item -ItemType Directory -Path $StateDir | Out-Null
     [IO.File]::WriteAllText((Join-Path $StateDir 'device-id'), $ValidId)
     [IO.File]::WriteAllText((Join-Path $StateDir 'token'), $ValidToken)
-    # The installer's own definitions, everything before it starts doing anything,
-    # then its move made the moment an attacker swaps the moved folder for a
-    # junction to a copy of their own.
+    # Elsewhere on the disk, with a token in it, and an owner and ACL of its own that
+    # nothing the installer does to the junction may change.
+    $outside = Join-Path ([IO.Path]::GetTempPath()) ('kiosk-acl-outside-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $outside | Out-Null
+    [IO.File]::WriteAllText((Join-Path $outside 'token'), $ValidToken)
+    $ownerBefore = Get-OwnerSid $outside
+    $aclBefore = (Get-AceList $outside) -join '; '
+    # The whole installer, with its move made the moment an attacker swaps the moved
+    # folder for a junction to that folder.
     $lines = [IO.File]::ReadAllLines($InstallerPath)
     $upTo = [Array]::FindIndex($lines, [Predicate[string]] { param($l) $l.StartsWith('$isAdmin = ') })
-    if ($upTo -lt 1) { throw "no `$isAdmin line in $InstallerPath to cut its definitions at" }
+    if ($upTo -lt 1) { throw "no `$isAdmin line in $InstallerPath to put the swap before" }
     $probe = Join-Path ([IO.Path]::GetTempPath()) ('kiosk-acl-swap-' + [guid]::NewGuid().ToString('N') + '.ps1')
     $swap = @'
 function Move-StateDirAside([string]$From, [string]$To) {
   [IO.Directory]::Move($From, $To)
-  $real = "$To-real"
-  [IO.Directory]::Move($To, $real)
-  & cmd.exe /c mklink /J "$To" "$real" | Out-Null
+  [IO.Directory]::Move($To, "$To-real")
+  & cmd.exe /c mklink /J "$To" "OUTSIDE" | Out-Null
 }
-try { Protect-StateDir | Out-Null; 'NOT REFUSED' } catch { "REFUSED: $($_.Exception.Message)" }
 '@
-    [IO.File]::WriteAllText($probe, (($lines[0..($upTo - 1)] -join "`n") + "`n" + $swap + "`n"))
-    # A logon task for Close-KioskBrowser to disable, and the refusal to enable again.
+    $swap = $swap.Replace('OUTSIDE', $outside)
+    [IO.File]::WriteAllText($probe, (($lines[0..($upTo - 1)] -join "`n") + "`n" + $swap + "`n" + ($lines[$upTo..($lines.Count - 1)] -join "`n") + "`n"))
+    # A logon task for Close-KioskBrowser to disable, and the installer to enable again.
     Register-ScheduledTask -TaskName 'StageUtilityKiosk' -Action (New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0') `
       -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
     try {
       $ErrorActionPreference = 'Continue'
       $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $probe 2>&1 | Out-String
+      $code = $LASTEXITCODE
       $ErrorActionPreference = 'Stop'
       Write-Output $out
-      Test-That ($out -match 'REFUSED: .*\(a link\)') 'the installer refuses to read from a folder moved aside that is now a link'
+      Test-That ($code -ne 0 -and $out -match '\(a link\)') "the installer refuses to read from a folder moved aside that is now a link (exit $code)"
       Test-That ((Read-Text (Join-Path $StateDir 'token')) -ne $ValidToken) 'nothing was carried over through it'
+      Test-That ((Get-OwnerSid $outside) -eq $ownerBefore) "what the junction points to keeps its owner ($(Get-OwnerSid $outside), was $ownerBefore)"
+      Test-That (((Get-AceList $outside) -join '; ') -eq $aclBefore) 'what the junction points to keeps its ACL'
+      Test-That (Test-Path -LiteralPath (Join-Path $outside 'token')) 'what the junction points to keeps what is in it'
       Test-That ((Get-ScheduledTask -TaskName 'StageUtilityKiosk').State -ne 'Disabled') 'the logon task is enabled again'
     } finally {
       Remove-Item -LiteralPath $probe -Force
       Clear-KioskInstall
+      Remove-Item -LiteralPath $outside -Recurse -Force
     }
   }
+
 
   # -- P. Protected and admin-owned, but not locked ------------------------------
   Invoke-Case 'P. a protected, administrator-owned folder that another account can read, or with a conditional ACE, is moved aside' {
@@ -719,6 +737,53 @@ try { Protect-StateDir | Out-Null; 'NOT REFUSED' } catch { "REFUSED: $($_.Except
     } finally {
       $held.Dispose()
       Clear-KioskInstall
+    }
+  }
+
+  # -- S. A failure after the move ---------------------------------------------------
+  Invoke-Case 'S. an install that stops after disabling the logon task enables it again' {
+    Clear-KioskInstall
+    $run = Invoke-Installer
+    Test-That ($run.Exit -eq 0) "a first install succeeds (exit $($run.Exit))"
+    # Not locked any more, so the next install disables the task and moves the
+    # folder aside; and no server to download from, so it then stops.
+    Invoke-AclCommand -Arguments @($StateDir, '/grant', '*S-1-5-32-545:(OI)(CI)RX', '/Q')
+    Enable-ScheduledTask -TaskName 'StageUtilityKiosk' | Out-Null
+    $from = $env:STAGE_DOWNLOAD_FROM
+    $env:STAGE_DOWNLOAD_FROM = ''
+    try {
+      $run = Invoke-Installer
+    } finally {
+      $env:STAGE_DOWNLOAD_FROM = $from
+    }
+    Write-Output $run.Output
+    Test-That ($run.Exit -ne 0 -and $run.Output -match 'which\s+server') "the install stops for want of a server (exit $($run.Exit))"
+    Test-That ((Get-ScheduledTask -TaskName 'StageUtilityKiosk').State -ne 'Disabled') 'the logon task is enabled again'
+    Clear-KioskInstall
+  }
+
+  # -- T. A token an administrator wrote, in a folder another account made ----------
+  Invoke-Case 'T. a token in a folder another account made is replaced, whoever wrote it' {
+    Clear-KioskInstall
+    Add-HostileUser
+    try {
+      New-Item -ItemType Directory -Path $StateDir | Out-Null
+      [IO.File]::WriteAllText((Join-Path $StateDir 'device-id'), $ValidId)
+      [IO.File]::WriteAllText((Join-Path $StateDir 'token'), $ValidToken)
+      # The folder is theirs; the token, as an older installer run over it would have
+      # left it, an administrator's.
+      Invoke-AclCommand -Arguments @($StateDir, '/setowner', $Hostile, '/Q')
+      Invoke-AclCommand -Arguments @($StateDir, '/grant', "${Hostile}:(OI)(CI)F", '/T', '/Q')
+      Invoke-AclCommand -Arguments @((Join-Path $StateDir 'token'), '/setowner', "*$Admins", '/Q')
+      $run = Invoke-Installer
+      Disable-KioskTask
+      Write-Output $run.Output
+      Test-That ($run.Exit -eq 0) "the installer succeeds (exit $($run.Exit))"
+      Test-That ((Read-Text (Join-Path $StateDir 'token')) -notin @('', $ValidToken)) 'the token is not carried over: a new one is made'
+      Test-That ($run.Output -match 'NEW\s+TOKEN' -and $run.Output -match 'Release') 'the run ends saying to release the screen and set it up again'
+    } finally {
+      Clear-KioskInstall
+      Remove-LocalUser -Name $Hostile
     }
   }
 } finally {
