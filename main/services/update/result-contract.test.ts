@@ -78,6 +78,7 @@ describe("update result-file contract", () => {
       checkout: false,
       deferRestart: false,
       version: "1.10.0",
+      stepDown: null,
       env: {},
     });
     // The no-op branch's writeResult is inside the generated script. Run just the

@@ -87,7 +87,7 @@ interface Spawned {
  *  `if ($env:X)`), so both are shown as "". */
 const READS: Record<string, string[]> = {
   bash: [],
-  git: ["STAGE_UPDATE_BRANCH", "STAGE_UPDATE_CHECKOUT", "STAGE_UPDATE_DEFER_RESTART", "STAGE_UPDATE_TAG", "STAGE_UPDATE_TAG_COMMIT"],
+  git: ["STAGE_UPDATE_ALLOW_UNSIGNED", "STAGE_UPDATE_BRANCH", "STAGE_UPDATE_CHECKOUT", "STAGE_UPDATE_DEFER_RESTART", "STAGE_UPDATE_STEP_DOWN", "STAGE_UPDATE_TAG", "STAGE_UPDATE_TAG_COMMIT"],
   tarball: ["STAGE_TRACK", "STAGE_UPDATE_DEFER_RESTART", "STAGE_UPDATE_MODE", "STAGE_VERSION"],
   homebrew: [],
 };
@@ -320,9 +320,11 @@ const INSTALLER = "https://raw.githubusercontent.com/Cornerstone-Production/Stag
 const GIT_SPAWN = { command: "bash", args: ["<root>/scripts/update.sh"], cwd: "<root>" };
 const TARBALL_SPAWN = { command: "bash", args: ["-c", `curl -fsSL ${INSTALLER} | bash`], cwd: "/" };
 const gitEnv = (over: Record<string, string> = {}) => ({
+  STAGE_UPDATE_ALLOW_UNSIGNED: "",
   STAGE_UPDATE_BRANCH: "beta",
   STAGE_UPDATE_CHECKOUT: "",
   STAGE_UPDATE_DEFER_RESTART: "",
+  STAGE_UPDATE_STEP_DOWN: "",
   STAGE_UPDATE_TAG: "v1.10.0-beta.31",
   STAGE_UPDATE_TAG_COMMIT: "a".repeat(40),
   ...over,

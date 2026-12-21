@@ -5,7 +5,7 @@ import { BREW_PATHS, FORMULA, HomebrewStrategy } from "./homebrew-strategy.js";
 
 const noBrew = () => false;
 const brewAt = (want: string) => (p: string) => p === want;
-const base = { track: "main", checkout: false, deferRestart: false, version: null, env: {} };
+const base = { track: "main", checkout: false, deferRestart: false, version: null, stepDown: null, env: {} };
 
 describe("HomebrewStrategy", () => {
   it("refuses when brew cannot be found, naming where it looked", () => {

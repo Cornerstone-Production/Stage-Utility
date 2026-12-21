@@ -46,6 +46,12 @@ export class GitStrategy implements UpdateStrategy {
       STAGE_UPDATE_BRANCH: o.track,
       // Switching tracks: check out the branch, force-pointed at origin, first.
       STAGE_UPDATE_CHECKOUT: o.checkout ? "1" : "",
+      // The release a track switch may step down to, and nothing on any other run,
+      // whatever this server inherited (scripts/update-gate.ts reads it).
+      STAGE_UPDATE_STEP_DOWN: o.checkout && o.stepDown ? o.stepDown : "",
+      // A rollback past the version rules is for a person at a shell, never a run
+      // the server starts: a service unit that set it would carry it into every update.
+      STAGE_UPDATE_ALLOW_UNSIGNED: "",
       // The release to land on; a track never released follows its tip.
       ...(o.version ? { STAGE_UPDATE_TAG: o.version } : {}),
     };

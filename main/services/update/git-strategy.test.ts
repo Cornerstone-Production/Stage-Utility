@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { GitStrategy } from "./git-strategy.js";
+import type { ApplyOptions } from "./strategy.js";
 
 const all = () => true;
-const base = { track: "beta", checkout: false, deferRestart: false, version: null, env: {} };
+const base: ApplyOptions = { track: "beta", checkout: false, deferRestart: false, version: null, stepDown: null, env: {} };
 
 describe("GitStrategy", () => {
   it("refuses when the update script is missing", () => {
@@ -40,6 +41,18 @@ describe("GitStrategy", () => {
     assert.equal(s.plan(base).env.STAGE_UPDATE_BRANCH, "beta");
     assert.equal(s.plan(base).env.STAGE_UPDATE_TAG, undefined);
     assert.equal(s.plan({ ...base, version: "v1.9.6" }).env.STAGE_UPDATE_TAG, "v1.9.6");
+  });
+
+  it("passes a track switch's step-down target on, and never on any other run or one it inherited", () => {
+    const s = new GitStrategy("/srv/app", "linux", all);
+    const inherited = { STAGE_UPDATE_STEP_DOWN: "v1.0.0", STAGE_UPDATE_ALLOW_UNSIGNED: "1" };
+    assert.equal(s.plan({ ...base, checkout: true, stepDown: "v1.9.6", env: inherited }).env.STAGE_UPDATE_STEP_DOWN, "v1.9.6");
+    assert.equal(s.plan({ ...base, checkout: false, stepDown: "v1.9.6", env: inherited }).env.STAGE_UPDATE_STEP_DOWN, "", "only a track switch steps down");
+    assert.equal(s.plan({ ...base, checkout: true, env: inherited }).env.STAGE_UPDATE_STEP_DOWN, "", "a switch with no target carries none");
+    assert.equal(s.plan({ ...base, env: inherited }).env.STAGE_UPDATE_STEP_DOWN, "");
+    for (const o of [{ ...base, env: inherited }, { ...base, checkout: true, stepDown: "v1.9.6", env: inherited }]) {
+      assert.equal(s.plan(o).env.STAGE_UPDATE_ALLOW_UNSIGNED, "", "the hand-set override never rides a run the server starts");
+    }
   });
 
   it("runs update.ps1 through PowerShell on Windows, not bash", () => {

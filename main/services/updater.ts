@@ -360,7 +360,8 @@ export class Updater {
     const tag = this.status.targetTag ?? null;
     const tagCommit = await this.tagCommitFor(tag);
     await this.captureJustUpdated(tag);
-    return this.launch(branch, false, opts.deferRestart === true, tag, tagCommit);
+    // Never a step down: only an operator's track switch may install an older release.
+    return this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null);
   }
 
   /**
@@ -449,7 +450,10 @@ export class Updater {
     }
 
     const tag = await this.targetTagFor(branch);
-    return this.launch(branch, true, false, tag, await this.tagCommitFor(tag));
+    // The newest release on the chosen track, worked out here, may be older than
+    // the one installed (beta to stable). This run, and only this run, may install
+    // it; its signed manifest must still verify (scripts/update-gate.ts).
+    return this.launch(branch, true, false, tag, await this.tagCommitFor(tag), tag);
   }
 
   /**
@@ -482,8 +486,12 @@ export class Updater {
     return { ...this.getStatus(), ...(relaunch.failure ? { relaunchFailure: relaunch.failure } : {}) };
   }
 
-  /** Spawn the detached update/switch script and enter the "updating" phase. */
-  private launch(branch: string, checkout: boolean, deferRestart: boolean, tag: string | null, tagCommit = ""): UpdateStatus {
+  /** Spawn the detached update/switch script and enter the "updating" phase.
+   *  `stepDown` is the one older release this run may install: switchTrack's
+   *  target, null from every other caller. It is an argument, never state, so
+   *  nothing after this launch (a retry, the next scheduled update, a relaunch)
+   *  can carry it. */
+  private launch(branch: string, checkout: boolean, deferRestart: boolean, tag: string | null, tagCommit: string, stepDown: string | null): UpdateStatus {
     // Again here, after the awaits in applyUpdate and switchTrack: the one place
     // that spawns is the one place that must not spawn twice.
     this.refuseWhileApplying();
@@ -538,6 +546,7 @@ export class Updater {
       checkout,
       deferRestart,
       version: tag,
+      stepDown,
       env: env as Record<string, string>,
     });
 
