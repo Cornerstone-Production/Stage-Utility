@@ -30,6 +30,7 @@ import type { BaptismSession, ServiceAttendance, ServiceSplHistory, ServiceTimel
 import { StoreReadError } from "../data-store.js";
 import { archiveRoot, isInside, serviceDirName } from "./archive-paths.js";
 import { unreadableArchiveFile } from "./archive-rows.js";
+import { MERGE_JOURNAL } from "./sample-archive.js";
 import {
   ARCHIVE_UNZIP_LIMITS,
   ArchiveRefusedError,
@@ -175,6 +176,15 @@ async function readDirInto(root: string, prefix: string, into: Map<string, Uint8
   }
   for (const e of entries) {
     const full = path.join(root, e.name);
+    if (e.name === MERGE_JOURNAL && !e.isDirectory()) {
+      // Holds for this box's files only (see MERGE_JOURNAL). Only the bundle
+      // leaves it out: it stays here for the merge's retry.
+      console.warn(
+        `[archive] export: ${scrub(`${prefix}${e.name}`)} left out; that recording is part-way through a History merge on this server. ` +
+          "Run the merge again to finish it.",
+      );
+      continue;
+    }
     if (e.isDirectory()) {
       await readDirInto(full, `${prefix}${e.name}/`, into);
       continue;
@@ -633,6 +643,12 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       const leaf = path.basename(name);
       if (leaf === "" || leaf === "." || leaf === ".." || leaf.includes("\0")) {
         console.warn(`[archive] skipped a bundle entry with an unusable name: ${scrub(JSON.stringify(name))}`);
+        continue;
+      }
+      // A merge journal holds for the files of the box that wrote it (see
+      // MERGE_JOURNAL); here it would drive a merge over different ones.
+      if (leaf === MERGE_JOURNAL) {
+        console.warn(`[archive] import: left out ${scrub(name)}, a History merge journal from the exporting server`);
         continue;
       }
       const dest = path.join(archiveRoot(), dirName, leaf);

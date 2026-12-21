@@ -315,10 +315,12 @@ class SampleArchive {
 /**
  * In a source's folder while a merge of it is under way: the target, and per
  * source file the union about to be written there and the target's rolled
- * files it replaces. Not a CSV, so no row reader or manifest names it; an
- * export carries it with the folder, so a restore can still finish the merge.
+ * files it replaces. Not a CSV, so no row reader or manifest names it. Never
+ * exported or imported (archive-bundle.ts): it holds for this box's files only,
+ * and on a box whose source folder holds other rows, an entry it calls landed
+ * would skip reading them and then delete them with the source.
  */
-const MERGE_JOURNAL = "merge.json";
+export const MERGE_JOURNAL = "merge.json";
 
 interface JournalEntry {
   bytes: number;

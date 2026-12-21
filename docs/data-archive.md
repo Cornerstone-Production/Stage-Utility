@@ -64,7 +64,10 @@ A History merge writes `merge.json` into the source's folder before it changes
 the target: which recording it is merging into and what it is about to write
 there. The file goes with the source when the merge completes. One still there
 means a merge stopped part-way; running it again reads the file to finish
-without writing any row twice.
+without writing any row twice. It holds only for this server's files, so the
+data archive neither exports nor imports it: each is left out on an `[archive]`
+line. Finish a stopped merge before exporting; one exported part-way and
+finished on another server writes the rows that had already moved twice.
 
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.

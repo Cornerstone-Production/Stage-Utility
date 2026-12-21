@@ -12,10 +12,10 @@
 // exercised the pair until they were both on beta.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, type TestContext } from "node:test";
-import { syncBuiltinESMExports } from "node:module";
+import { describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { failOnce } from "../fixtures/fail-once.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-arcmerge-", { home: true });
@@ -24,7 +24,6 @@ const { sampleArchive } = await import("./sample-archive.js");
 const { serviceDirPath } = await import("./archive-paths.js");
 const { rebuildSplItems } = await import("./rebuild.js");
 const { readArchiveRows } = await import("./archive-rows.js");
-const fsDefault = (await import("node:fs/promises")).default;
 
 const DATE = "2026-07-26";
 const SRC = { serviceKey: "st1:plan:9am", serviceDate: DATE };
@@ -172,26 +171,6 @@ describe("sampleArchive.mergeInto run again after it failed part-way", () => {
   const BAPTISM = "at,event,mode,phase,personNumber,baptismIndex,segmentMs,itemId,item,detail";
   const read = (ctx: typeof SRC, name: string) => fs.readFile(path.join(dir(ctx), name), "utf8");
   const OTHER = { serviceKey: "st1:plan:5pm", serviceDate: DATE };
-
-  /** Make `method` reject once, for the first call whose path `matches`. */
-  function failOnce(t: TestContext, method: "rm" | "rename", matches: (p: string) => boolean) {
-    const real = fsDefault[method] as (...a: unknown[]) => Promise<unknown>;
-    let failed = false;
-    t.mock.method(fsDefault, method, (async (...args: unknown[]) => {
-      const p = String(args[method === "rename" ? 1 : 0]);
-      if (!failed && matches(p)) {
-        failed = true;
-        throw Object.assign(new Error("injected"), { code: "EIO" });
-      }
-      return real(...args);
-    }) as never);
-    syncBuiltinESMExports();
-    return () => {
-      t.mock.restoreAll();
-      syncBuiltinESMExports();
-      assert.ok(failed, "the injected failure never fired");
-    };
-  }
 
   /** The target after one clean merge of the same files, to compare against. */
   async function cleanRun(seed: () => Promise<void>, names: string[]) {
