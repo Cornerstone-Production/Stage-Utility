@@ -153,8 +153,10 @@ npm start          # → http://localhost:8788/
 ```
 
 `sudo ./scripts/install.sh` registers a systemd service from a checkout, building
-from source and requiring Node ≥ 24 on the machine. `sudo ./scripts/uninstall.sh`
-removes it. Step-by-step per platform is in [INSTALL.md](../../INSTALL.md).
+from source and requiring Node ≥ 24 on the machine. Re-run after a `git pull`, it
+builds with the running service left up and stops it only to restart on the new
+build; if the install fails after that stop, it starts the service again on the
+build it had. `sudo ./scripts/uninstall.sh` removes it. Step-by-step per platform is in [INSTALL.md](../../INSTALL.md).
 
 ### Homebrew
 

@@ -69,7 +69,9 @@ Any saved slots.json from before this release will not load; the migration in
 slots-store.ts rewrites them on first read.
 ```
 
-A `!` bumps the **major** version, and so does the text `BREAKING CHANGE` anywhere in a commit body, so do not write that phrase in a body unless you mean it. Nothing in this repo has used one yet, which is
+A `!` bumps the **major** version, and so does a Conventional Commits footer: a body
+line that starts `BREAKING CHANGE:` or `BREAKING-CHANGE:`. The phrase elsewhere in a
+body is prose and counts for nothing. Nothing in this repo has used one yet, which is
 worth keeping true — most "breaking" changes here can be handled with a migration
 in the store instead, the way the data-dir rename was.
 
