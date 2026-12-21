@@ -707,7 +707,10 @@ search. A datagram that is not a reply is logged once, and the rest are counted 
 the server next answers. The `server` file is held to the same address rule: one
 that fails it is refused, with what is wrong ("a host with an underscore", "an IPv6
 address", "a port outside 1-65535", "a port browsers block") as an error in the
-helper's log and a note in its window, and discovery runs as if there were no file.
+helper's log and a note in its window. A refused file fails closed: no output looks
+for a server or loads a page, rather than fall back to discovery, until the file is
+fixed and the helper restarted (it reads the file when it starts). With no `server`
+file, or an empty one, the helper uses discovery.
 
 ## Reliability, honestly
 

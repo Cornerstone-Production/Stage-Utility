@@ -234,12 +234,15 @@ the output still appears under *Not set up yet* in a multi-output Mac. If the ho
 not resolve to an IPv4 address the helper says so once in the log. The address has to
 be the root of the server (`192.0.2.10:8788`): the server's redirects and assets start
 with `/`, so one with a path is refused, in the window and the log, with the address to
-use, and discovery runs as if there were no file. So is one that is not `http://` or
+use. So is one that is not `http://` or
 `https://`, or whose host is not letters, digits, dots and hyphens (no user name, no
 IPv6 literal, an IPv4 address of four 0-255 octets) or whose port is not 1 to 65535,
 or is one browsers block (the Fetch standard's bad ports, such as 6667)
 (`EnrollURL.check`). The refusal names what is wrong ("a host with an underscore", "a
-port browsers block (6667)") as an error in the log and a note in the window. While
+port browsers block (6667)") as an error in the log and a note in the window. A
+refused file fails closed: no output probes or loads a page, rather than fall back to
+discovery, until the file is fixed. The file is read when the helper starts, so restart
+it after fixing it (`MacIdentity.serverSource`). An empty file counts as none. While
 there is a file, only datagrams whose source address is its host's are read: an answer
 from any other address cannot bind or release the output or name its server, and is
 logged once per search as `not the server file's host`. That checks the source
