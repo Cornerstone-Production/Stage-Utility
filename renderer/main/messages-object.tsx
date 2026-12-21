@@ -291,9 +291,10 @@ function Replies({
         </div>
       )}
       {target &&
-        replies.map((r) => (
+        replies.map((r, i) => (
           <button
-            key={r}
+            // The list may hold the same words twice; the index is what tells them apart.
+            key={`${i}:${r}`}
             type="button"
             disabled={sending}
             onClick={() => onAnswer(target, r)}

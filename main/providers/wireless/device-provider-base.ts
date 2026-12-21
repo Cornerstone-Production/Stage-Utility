@@ -207,6 +207,15 @@ export abstract class DeviceProviderBase {
     queuedReconnects.delete(this);
   }
 
+  /** Run the queued retry now instead of when its back-off ends. False when none is queued. */
+  retryNow(): boolean {
+    const fn = this.reconnectQueued?.fn;
+    if (!fn) return false;
+    this.clearReconnect();
+    fn();
+    return true;
+  }
+
   /** Is a retry already queued? */
   protected get reconnectPending(): boolean {
     return this.reconnectTimer !== null;
