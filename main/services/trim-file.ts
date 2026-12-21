@@ -1,23 +1,5 @@
-// trim-file.ts — cap a log file at a byte budget without a check-then-use gap.
-//
-// Both persisted logs (the server log and the update log) grow forever and get
-// trimmed to their last N bytes. The obvious way to write that is
-//
-//   const size = fs.statSync(p).size;
-//   if (size <= MAX) return;
-//   const buf = fs.readFileSync(p);
-//   fs.writeFileSync(p, buf.subarray(...));
-//
-// which reopens the path three times. Between the stat and the read, the file
-// can be appended to, rotated, or replaced — so the bytes measured are not the
-// bytes read, and the write can clobber lines logged in between. In this app
-// the writers are the log appender, the updater, and the recorder, all in one
-// process but interleaved across async turns, so the window is real rather than
-// theoretical.
-//
-// Opening once and working through that single descriptor closes it: fstat,
-// read, and truncate all address the same open file, whatever happens to the
-// path meanwhile.
+// Use one descriptor for fstat, read and truncate so all three address the
+// same file even if the path is rotated or replaced between operations.
 
 import fs from "node:fs";
 
