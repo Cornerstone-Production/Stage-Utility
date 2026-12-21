@@ -38,7 +38,7 @@ export const DISPLAY_PAGES = ["app.html", "index.html"] as const;
 /** A character as source text can spell it: itself, or a \xNN, \uNNNN or \u{N} escape. */
 const spelled = (ch: string) => {
   const hex = ch.charCodeAt(0).toString(16).padStart(2, "0");
-  return `(?:${ch.replace(/[()?]/g, "\\$&")}|\\\\x${hex}|\\\\u00${hex}|\\\\u\\{0*${hex}\\})`;
+  return `(?:${ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|\\\\x${hex}|\\\\u00${hex}|\\\\u\\{0*${hex}\\})`;
 };
 /** `(?<=` or `(?<!`, each character as written or escaped in a string: `"\x28?<=a)"` is the same
  *  regex as `/(?<=a)/`. A backslash before a plain character is not told apart from a literal's own
