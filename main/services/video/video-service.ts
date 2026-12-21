@@ -88,6 +88,17 @@ function tooManyFeeds(adding: number): string {
   return `This server keeps at most ${MAX_FEEDS} feeds; adding ${adding} would pass that. Remove some first.`;
 }
 
+/** Undoes a failed write, then rethrows the write's own error. An undo that
+ *  fails too goes to `undoFailed` (the caller's log line), never thrown in its place. */
+async function undoThenRethrow(err: unknown, undo: () => Promise<unknown>, undoFailed: (why: string) => void): Promise<never> {
+  try {
+    await undo();
+  } catch (undoErr) {
+    undoFailed(errorMessage(undoErr));
+  }
+  throw err;
+}
+
 /** newPushPassword()'s own rotation-summary line, per KickResult — never
  *  the password either side of it. */
 const KICK_LOG_TEXT: Record<KickResult, string> = {
@@ -961,7 +972,7 @@ class VideoService {
   setVideoEnabled(enabled: boolean): void {
     if (this.videoEnabled === enabled) return;
     this.videoEnabled = enabled;
-    this.probes.switchChanged();
+    this.probes.feedsChanged();
   }
 
   private startPolling(): void {
@@ -1842,8 +1853,11 @@ class VideoService {
         console.warn(`[video] ${scrub(added.name)}: cleared a password left behind by an earlier feed with the same id`);
       }
     } catch (err) {
-      await videoFeedsStore.update((current) => ({ ...current, feeds: feedsOf(current).filter((f) => f.id !== added.id) }));
-      throw err;
+      await undoThenRethrow(
+        err,
+        () => videoFeedsStore.update((current) => ({ ...current, feeds: feedsOf(current).filter((f) => f.id !== added.id) })),
+        (why) => console.warn(`[video] ${scrub(added.name)}: its password could not be saved, and taking the feed back out failed, so it is stored without one: ${scrubCause(why)}`),
+      );
     }
     await this.publish();
     await this.notifyFeedsChanged(added.id);
@@ -1894,7 +1908,10 @@ class VideoService {
         feeds: feedsOf(current).map((f) => (f.id === id ? feed : f)),
       }));
     } catch (err) {
-      if (clearedForMove) await this.setFeedPassword(id, stored!);
+      if (clearedForMove) {
+        await undoThenRethrow(err, () => this.setFeedPassword(id, stored!), (why) =>
+          console.warn(`[video] ${scrub(existing.name)}: the edit could not be saved, and putting back the password it cleared failed, so the feed has none: ${scrubCause(why)}`));
+      }
       throw err;
     }
     await this.updateFeedSecret(id, existing.source.kind, feed.source.kind, parsed.password);
@@ -1907,23 +1924,11 @@ class VideoService {
   }
 
   /**
-   * updateFeed's secrets-slot half, split out for its own comment: the rule
-   * differs by whether the kind is CHANGING, not only by what it is now.
-   *
-   *  - Staying pull: `parsed.password` follows CLAUDE.md's wireless rule —
-   *    undefined (the body left it out) leaves the stored password alone,
-   *    "" clears it, anything else replaces it. feed-input.ts is what makes
-   *    "" survive as "" rather than collapsing to undefined.
-   *  - Becoming pull FROM something else (most notably push): the OLD
-   *    secret must never survive under the new kind — "a pull feed's
-   *    password comes only from its body" — so undefined here means clear,
-   *    not leave alone, the one place this differs from the bullet above.
-   *  - Becoming push (from anything else): a fresh password is minted the
-   *    same way addFeed() mints one for a brand new push feed. Staying push
-   *    touches nothing here; a push feed's password only ever changes
-   *    through newPushPassword().
-   *  - Landing on embed/external, having been pull or push before: the slot
-   *    is cleared — an embed/external feed keeps no secret at all.
+   * updateFeed's secrets-slot half. The rule depends on whether the kind changes:
+   *  - into push: a fresh password, minted as addFeed mints one; staying push touches nothing.
+   *  - staying pull: undefined leaves the password, "" clears it, anything else sets it.
+   *  - into pull: the old kind's secret never survives, so undefined clears too.
+   *  - into embed or external: whatever pull or push left is cleared.
    */
   private async updateFeedSecret(
     id: string,
@@ -1936,15 +1941,9 @@ class VideoService {
       return;
     }
     if (newKind === "pull") {
-      if (oldKind !== "pull") {
-        if (password) await this.setFeedPassword(id, password);
-        else await this.clearFeedSecret(id);
-        return;
-      }
-      if (password !== undefined) {
-        if (password === "") await this.clearFeedSecret(id);
-        else await this.setFeedPassword(id, password);
-      }
+      if (oldKind === "pull" && password === undefined) return;
+      if (password) await this.setFeedPassword(id, password);
+      else await this.clearFeedSecret(id);
       return;
     }
     if (oldKind === "pull" || oldKind === "push") await this.clearFeedSecret(id);
@@ -2203,8 +2202,8 @@ class VideoService {
         return { ...current, feeds: next };
       });
     } catch (err) {
-      await restoreCleared(() => false);
-      throw err;
+      await undoThenRethrow(err, () => restoreCleared(() => false), (why) =>
+        console.warn(`[video-import] import failed, and putting back the passwords cleared for moved feeds failed, so some feeds have none: ${scrubCause(why)}`));
     }
     if (landed.length === 0 && adds > 0) {
       await restoreCleared(() => false);

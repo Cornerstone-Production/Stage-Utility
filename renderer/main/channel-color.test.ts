@@ -160,3 +160,21 @@ describe("mergeChannels — every channel worth showing", () => {
     assert.equal(rows.length, 1, `expected one row for "Lead TB", got ${rows.length}`);
   });
 });
+
+describe("a channel named after an Object.prototype member", () => {
+  // Labels are text off ProdCom. customColors is a plain object, so
+  // customColors["constructor"] answered with Object's constructor: truthy, and
+  // returned as the colour.
+  for (const label of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+    it(`"${label}" with no saved pick gets the automatic colour, a string`, () => {
+      const color = resolveChannelColor({ channel: "CH-A", label, prodcomColor: null, followProdcom: false, customColors: {} });
+      assert.equal(color, channelColor("CH-A"));
+      assert.equal(typeof color, "string");
+    });
+  }
+
+  it("still honours a saved pick under such a name", () => {
+    const saved = JSON.parse('{"constructor":"#123456"}') as Record<string, string>;
+    assert.equal(lineColor({ channel: "x", channelName: "constructor" }, saved), "#123456");
+  });
+});

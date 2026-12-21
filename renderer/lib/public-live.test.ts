@@ -414,6 +414,9 @@ describe("with no socket", () => {
     }
     assert.ok(fetches.length >= 4, `a page with no socket asked ${fetches.length} times in three minutes`);
 
+    // The sockets that never opened were each replaced after CONNECT_TIMEOUT_MS: take the one
+    // that is connecting now (the newest may be waiting out a backoff, closed).
+    for (let s = 0; s < 60 && FakeSocket.last.readyState !== 0; s++) mock.timers.tick(1_000);
     FakeSocket.last.open();
     await settle();
     const withSocket = fetches.length;
@@ -649,6 +652,25 @@ describe("telling a dead connection from a quiet church", () => {
     assert.equal(warnings.filter((w) => w.includes("nothing arrived")).length, 1);
     mock.timers.tick(live.RECONNECT_MIN_MS);
     assert.equal(FakeSocket.instances.length, 2, "no replacement was opened");
+  });
+
+  test("a socket stuck connecting is closed and replaced, and one that opens in time is left alone", () => {
+    live.startPublicLive(deps().d);
+    const stuck = FakeSocket.last;
+    mock.timers.tick(live.CONNECT_TIMEOUT_MS - 1);
+    assert.equal(stuck.readyState, 0, "replaced before the bound");
+    mock.timers.tick(1);
+    assert.equal(stuck.readyState, 3, "a socket that never opened was left connecting");
+    assert.equal(warnings.filter((w) => w.includes("it did not open in time")).length, 1);
+    mock.timers.tick(live.RECONNECT_MIN_MS);
+    assert.equal(FakeSocket.instances.length, 2, "no replacement was opened");
+    // The replacement opens in time: the bound does not close it.
+    const second = FakeSocket.last;
+    mock.timers.tick(live.CONNECT_TIMEOUT_MS - 1);
+    second.open();
+    mock.timers.tick(live.CONNECT_TIMEOUT_MS * 2);
+    assert.equal(second.readyState, 1, "an open socket was closed by the connect bound");
+    assert.equal(FakeSocket.instances.length, 2);
   });
 
   test("a ping that cannot be sent replaces the socket", () => {

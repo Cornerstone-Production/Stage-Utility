@@ -191,7 +191,7 @@ describe("the release itself is unchanged by the helper", () => {
     const release = jobs["release"];
     assert.deepEqual(needsOf(release).sort(), ["target", "verify-checks", "verify-tests"]);
     const push = release.steps?.find((s) => s.id === "push");
-    assert.ok(push?.run?.includes('git push "$REMOTE" "HEAD:${GITHUB_REF_NAME}"'), "the bump is still pushed fast-forward only");
+    assert.ok(push?.run?.includes('git push --atomic "$REMOTE" "HEAD:${GITHUB_REF_NAME}" "v$V"'), "the bump is still pushed fast-forward only, with its tag");
     assert.ok(!push?.run?.includes("--force"));
   });
 

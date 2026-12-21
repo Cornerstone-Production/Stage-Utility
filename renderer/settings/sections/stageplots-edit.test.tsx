@@ -10,7 +10,7 @@
 // Every name below is invented. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import type { BackgroundView, Plot, PlotDraft, StagePlotsDoc, StagePlotsView } from "@main/types/stageplots";
 
@@ -275,6 +275,7 @@ const React = (await import("react")).default;
 const { act } = await import("react");
 const { StagePlotsEdit } = await import("./stageplots-edit.js");
 const { PATCH_REREAD } = await import("../../main/stageplots/use-patch.js");
+const { serverClock } = await import("../../lib/server-clock.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { itemRenderProbe } = await import("../../main/stageplots/plot-items.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
@@ -355,6 +356,27 @@ async function openMenu() {
 const tabs = () => screen.getAllByRole("tab");
 const writes = () => sent.map((s) => s.what);
 
+// The delays a retry asks of setTimeout, read off the call because the retry itself is
+// seconds away. Math.random picks the jitter draw (withJitter).
+/** The delays asked of setTimeout while `body` runs, with Math.random fixed at `draw`. */
+async function timeoutsAsked(draw: number, body: () => Promise<void>): Promise<number[]> {
+  const real = globalThis.setTimeout;
+  const asked: number[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+    asked.push(ms ?? 0);
+    return real(fn, ms, ...rest);
+  }) as typeof setTimeout;
+  mock.method(Math, "random", () => draw);
+  try {
+    await body();
+  } finally {
+    mock.restoreAll();
+    globalThis.setTimeout = real;
+  }
+  return asked;
+}
+
+
 beforeEach(() => {
   clearClipboard();
   DOC = doc();
@@ -379,6 +401,7 @@ beforeEach(() => {
   (globalThis as unknown as { URL: { revokeObjectURL: unknown } }).URL.revokeObjectURL = () => {};
 });
 afterEach(async () => {
+  serverClock.reset();
   cleanup();
   await settle();
   await resetClientCaches();
@@ -769,6 +792,23 @@ describe("/stageplots/edit", () => {
     assert.deepEqual(sent.at(-1), { what: "PATCH /api/stageplots/plots/p-2", body: { name: "Christmas" } });
   });
 
+  test("Escape in the plot name leaves the name alone, even when the removed field's blur still arrives", async () => {
+    await mount();
+    await act(async () => {
+      fireEvent.doubleClick(tabs()[1]);
+    });
+    const field = screen.getByRole("textbox", { name: "Plot name" }) as HTMLInputElement;
+    // Chrome fires blur on a focused field as it is removed, in the same batch as the Escape that removed it.
+    await act(async () => {
+      fireEvent.change(field, { target: { value: "Typed then escaped" } });
+      fireEvent.keyDown(field, { key: "Escape" });
+      fireEvent.blur(field);
+    });
+    await settle();
+    assert.deepEqual(writes(), [], "Escape saved the typed name");
+    assert.notEqual(tabs()[1].textContent, "Typed then escaped");
+  });
+
   test("a failed save shows the error beside the control and keeps the saved value", async () => {
     await mount();
     refuse = { what: "PATCH /api/stageplots/venues/v-1", error: "the venue's name is longer than 60 characters" };
@@ -1046,6 +1086,27 @@ describe("the plot editor", () => {
     assert.ok(banner() === null);
     assert.equal(DOC.plots[0].version, 1);
   });
+
+  // The server takes a rotation in (-180, 180] and refuses -180 itself. The Rotation field has no min or max on
+  // purpose: every edit goes through fitItem, which wraps the angle into that range, so a turn typed past a
+  // half-circle lands as the same turn the other way round and Save never sends a refused value.
+  for (const [typed, saved] of [["-180", 180], ["200", -160], ["270", -90]] as const) {
+    test(`typing ${typed} into Rotation saves ${saved}, a value the server accepts`, async () => {
+      await mount();
+      await addFromPalette("box");
+      const field = screen.getByRole("textbox", { name: "Rotation" }) as HTMLInputElement;
+      await act(async () => {
+        fireEvent.change(field, { target: { value: typed } });
+        fireEvent.blur(field);
+      });
+      await click(screen.getByRole("button", { name: "Save" }));
+      const put = sent.find((w) => w.what === "PUT /api/stageplots/plots/p-1/items")!;
+      assert.ok(put, `no save: ${writes().join(", ")}`);
+      const rotation = (put.body as { items: { rotation: number }[] }).items[0].rotation;
+      assert.equal(rotation, saved, "the saved rotation is not one the server accepts");
+      assert.equal(Number(field.value.replace("°", "").replace("−", "-").trim()), saved, "the field still shows the typed value");
+    });
+  }
 
   test("a 409 shows Reload and keeps the draft", async () => {
     await mount();
@@ -1650,6 +1711,31 @@ describe("the kept draft", () => {
     assert.ok(ids().includes("theirs"), "the other desk's draft did not open: this editor would store over it");
   });
 
+  // Every editor open on the same dead server retries together unless the waits are jittered
+  // (withJitter: never longer than the base); the tests read the wait off the setTimeout call.
+  test("a draft that fails to be kept is tried again after a jittered wait, not the bare two seconds", async () => {
+    await mount();
+    const asked = await timeoutsAsked(0.5, async () => {
+      refuse = { what: "PUT /api/stageplots/plots/p-1/draft", error: "the server refused the draft" };
+      await addFromPalette("box");
+      await wait(1500);
+    });
+    assert.ok(asked.includes(1500), `no retry was asked for at 1500 ms (2000 less the jitter): ${asked.join(", ")}`);
+    assert.ok(!asked.includes(2000), "a failed draft was retried at the bare 2 s, so every editor retries in lockstep");
+  });
+
+  test("a read of the drafts that fails is made again after a jittered wait, not the bare two seconds", async () => {
+    await mount();
+    const asked = await timeoutsAsked(0.5, async () => {
+      DRAFTS_READ_FAILS = 1;
+      DRAFTS = [...DRAFTS, { plotId: DOC.plots[1].id, baseVersion: DOC.plots[1].version, items: [item({ id: "theirs" })], savedAt: "2026-11-14T15:00:00.000Z" }];
+      await act(async () => announceDrafts());
+      await wait(50);
+    });
+    assert.ok(asked.includes(1500), `no re-read was asked for at 1500 ms (2000 less the jitter): ${asked.join(", ")}`);
+    assert.ok(!asked.includes(2000), "a failed read of the drafts was made again at the bare 2 s, so every editor retries in lockstep");
+  });
+
   test("a plot's draft survives a save on another plot, and opens again when its tab is picked", async () => {
     await mount();
     const mine = await addFromPalette("box");
@@ -1969,6 +2055,19 @@ describe("the This week card", () => {
     assert.equal(planSelect().value, "p-3");
   });
 
+  test("upcoming follows the server's clock, not the browser's", async () => {
+    connected();
+    // The browser's clock is in 2026, so by it every 2099 plan is still to come. The server says
+    // it is Mon 23 Nov 2099, so Sun 22 Nov is past in the app's zone and drops out of the list.
+    serverClock.observe(Date.UTC(2099, 10, 23, 12, 0, 0), 0);
+    DOC.overrides = [
+      { planId: "plan-22", venueId: "v-1", plotId: "p-2", planDate: "2099-11-22T15:00:00.000Z" },
+      { planId: "plan-29", venueId: "v-1", plotId: "p-3", planDate: "2099-11-29T15:00:00.000Z" },
+    ];
+    await mount();
+    assert.deepEqual(rows(), ["Sun 29 NovBaptism"]);
+  });
+
   test("another upcoming plan can be given its own plot", async () => {
     connected();
     await mount();
@@ -2201,6 +2300,22 @@ describe("linking a connection point to the patch", () => {
       await act(async () => new Promise((r) => setTimeout(r, 120)));
       await settle();
       assert.ok(screen.getByTestId("link-on"), "the point did not follow the patch once it could be read");
+    } finally {
+      Object.assign(PATCH_REREAD, was);
+    }
+  });
+
+  test("an unreadable patch is read again after a jittered wait, not the bare first delay", async () => {
+    const was = { ...PATCH_REREAD };
+    Object.assign(PATCH_REREAD, { firstMs: 777, maxMs: 1554 });
+    try {
+      PATCH_DOWN = true;
+      const asked = await timeoutsAsked(0.5, async () => {
+        await linkedOnServer();
+        await settle();
+      });
+      assert.ok(asked.includes(583), `no re-read was asked for at 583 ms (777 less the jitter): ${asked.join(", ")}`);
+      assert.ok(!asked.includes(777), "an unreadable patch was read again at the bare delay, so every page retries in lockstep");
     } finally {
       Object.assign(PATCH_REREAD, was);
     }

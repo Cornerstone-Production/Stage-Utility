@@ -3,7 +3,7 @@
 // Every route must finish responding before it returns (see RouteCtx).
 
 import { isRecord } from "../../types/is-record.js";
-import { type RouteCtx, error, json, readObjectBody, replyFailure, typedFields } from "./context.js";
+import { type RouteCtx, error, json, readObjectBody, replyFailure, typedFields, requiredField } from "./context.js";
 import { replyMessage } from "../reply-error.js";
 import { AUTOMATION_ACTIONS } from "../automation-actions.js";
 import { invokeAction } from "../action-invoke.js";
@@ -287,26 +287,23 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     }
     const body = await readObjectBody(req, res);
     if (!body) return;
-    if (typeof body.actionId !== "string") {
-      error(res, "body.actionId (string) required");
-      return;
-    }
+    const actionId = requiredField(body, "actionId", "string");
     const params = (body.params && typeof body.params === "object" && !Array.isArray(body.params))
       ? body.params as Record<string, unknown>
       : {};
     // The same check a rule save runs, so a blank, fractional or multi-line value
     // is refused here rather than read as something it is not. An unknown id has no
     // spec: invokeAction names it.
-    const spec = Object.hasOwn(AUTOMATION_ACTIONS, body.actionId) ? AUTOMATION_ACTIONS[body.actionId] : undefined;
+    const spec = Object.hasOwn(AUTOMATION_ACTIONS, actionId) ? AUTOMATION_ACTIONS[actionId] : undefined;
     const sentence = spec ? paramProblem(spec.params, params) : null;
     if (sentence) {
-      console.warn(`[action] ${scrub(body.actionId)} refused: ${scrub(sentence)}`);
+      console.warn(`[action] ${scrub(actionId)} refused: ${scrub(sentence)}`);
       error(res, sentence);
       return;
     }
     // invokeAction never throws: a failure returns { ok: false, detail } and is
     // reported to the operator rather than swallowed or turned into a 500.
-    json(res, await invokeAction(body.actionId, params));
+    json(res, await invokeAction(actionId, params));
     return;
   }
 

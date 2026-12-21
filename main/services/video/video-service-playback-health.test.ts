@@ -230,7 +230,7 @@ test("removeFeed and a departed pair's own cleanup both forget the struggling bo
   const removed = await addRelayFeed("Removed screen");
   const departed = await addRelayFeed("Departed screen");
   captureConsole(t, "log"); // both feeds cross into struggling on purpose; not asserting on the lines
-  const episodeIds = (videoService as unknown as { struggleLog: { has(key: string): boolean } }).struggleLog;
+  const episodeIds = (videoService as unknown as { struggleLog: { announced: ReadonlyMap<string, unknown> } }).struggleLog.announced;
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: removed, decoded: 1000, dropped: 51, stalls: 0 })], 0);
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: departed, decoded: 1000, dropped: 51, stalls: 0 })], 0);
@@ -403,7 +403,7 @@ test("removeFeed and a departed pair's own cleanup both forget the lagging-episo
   const removed = await addRelayFeed("Removed lag");
   const departed = await addRelayFeed("Departed lag");
   captureConsole(t, "log");
-  const ids = (videoService as unknown as { lagLog: { has(key: string): boolean } }).lagLog;
+  const ids = (videoService as unknown as { lagLog: { announced: ReadonlyMap<string, unknown> } }).lagLog.announced;
   try {
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: removed, jitterBufferMs: 1500 })], 0);
     videoService.recordPlaybackReports(OUTPUT_ID, [report({ feedId: departed, jitterBufferMs: 1500 })], 0);

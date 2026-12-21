@@ -510,6 +510,9 @@ export interface ServiceHeaderProps {
   onDelete: () => void;
   /** Live only — items before now stop counting toward the pacing readout. */
   onResetPacing: () => void;
+  /** One of the service's actions is out: the ones that write are disabled
+   *  until it answers. */
+  busy?: boolean;
   /** The nav's own list — SERVICE_SECTIONS by default. The caller passes a
    *  longer one for a service the Baptisms card applies to: the header must
    *  not hold a second, competing const of its own, since the two could
@@ -544,6 +547,7 @@ export function ServiceHeader({
   onRebuild,
   onDelete,
   onResetPacing,
+  busy = false,
   sections = SERVICE_SECTIONS,
 }: ServiceHeaderProps) {
   const live = timeline.endedAt == null;
@@ -611,6 +615,7 @@ export function ServiceHeader({
             <Button
               variant="filled"
               size="small"
+              disabled={busy}
               onClick={onResetPacing}
               tooltip="Stop items before now from counting toward the pacing readout — the recording itself is untouched"
             >
@@ -634,6 +639,7 @@ export function ServiceHeader({
             <Button
               variant="filled"
               size="small"
+              disabled={busy}
               onClick={onMerge}
               tooltip="Merge this recording into another service (fixes a split service), then delete this one"
             >
@@ -644,6 +650,7 @@ export function ServiceHeader({
             <Button
               variant="filled"
               size="small"
+              disabled={busy}
               onClick={onRebuild}
               tooltip="Recompute timing, sound and attendance from the raw rows, and merge in this service's baptism sessions — your per-item time corrections are kept"
             >
@@ -656,6 +663,7 @@ export function ServiceHeader({
               <Button
                 variant="filled"
                 size="small"
+                disabled={busy}
                 onClick={onDelete}
                 className="text-danger-11 hover:bg-danger-9/12 active:bg-danger-9/20"
                 tooltip="Delete this recording — timings, SPL and attendance"

@@ -67,3 +67,21 @@ describe("writeTo failure", () => {
     assert.deepEqual(logged, [{ tag: "branding", message: "Failed to update branding: read-only" }]);
   });
 });
+
+describe("a failed write puts back a field named after an Object.prototype member", () => {
+  test("a field the write added is removed, not replaced by the prototype's", async () => {
+    mock.method(toast, "error", () => {});
+    captureLog();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["k"], { n: 1 });
+    await writeOptimistic<Record<string, unknown>>(
+      queryClient,
+      ["k"],
+      (cur) => ({ ...cur, constructor: "x" }),
+      () => Promise.reject(new Error("no")),
+      { tag: "settings" },
+    );
+    const now = queryClient.getQueryData<Record<string, unknown>>(["k"])!;
+    assert.deepEqual(Object.keys(now), ["n"], "the added field survived the revert");
+  });
+});

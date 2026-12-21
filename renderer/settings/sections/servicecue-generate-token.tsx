@@ -34,7 +34,7 @@ export function useGenerateToken({
   confirmFirst,
 }: {
   quiet: () => Promise<void>;
-  adopt: (next: PublishSettingsDTO) => void;
+  adopt: (next: PublishSettingsDTO) => Promise<void>;
   /** Read at the press: whether a token saved for the address in the field would be replaced. */
   confirmFirst: () => boolean;
 }) {
@@ -68,9 +68,7 @@ export function useGenerateToken({
       if (body.generate) answer = body as GenerateAnswer;
     }
     if (answer) {
-      // Newer than any poll in flight, which must not put back an older copy.
-      await quiet();
-      adopt(answer);
+      await adopt(answer);
     }
     if (answer?.generate.kind === "ok") setState({ phase: "done", at: answer.generate.at });
     else

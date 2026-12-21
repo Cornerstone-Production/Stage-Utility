@@ -6,7 +6,7 @@
 // behaves like one: Escape closes, a click anywhere else closes, and it flips
 // rather than running off the screen.
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { CheckIcon } from "lucide-react";
 
 import { cn } from "../../lib/cn";
@@ -42,10 +42,52 @@ export interface ContextMenuItem {
 const ITEM_CLS =
   "flex w-full items-center gap-2 rounded-[5px] px-2 py-[3px] text-left text-footnote " +
   "text-fg outline-none disabled:pointer-events-none disabled:text-fg-subtle";
+// A focused row is lit the way a hovered one is, so the keyboard can see where it is.
+const FOCUS_CLS = "focus-visible:bg-fill-active";
 
-function MenuList({ items, onClose }: { items: ContextMenuItem[]; onClose: () => void }) {
+/** The enabled rows of ONE menu: a submenu's own rows sit under a nested role=menu
+ *  and belong to that menu, not this one. */
+function rowsOf(menu: HTMLElement): HTMLElement[] {
+  return Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]')).filter(
+    (el) => el.closest('[role="menu"]') === menu && !(el as HTMLButtonElement).disabled,
+  );
+}
+
+/** Arrow keys move between rows, wrapping; Home and End jump. ArrowLeft leaves a
+ *  submenu (`onExit`). Enter and Space are the button's own. Tab leaves the menu. */
+function menuKeys(e: ReactKeyboardEvent<HTMLElement>, onClose: () => void, onExit?: () => void) {
+  const menu = e.currentTarget;
+  const rows = rowsOf(menu);
+  const at = rows.indexOf(document.activeElement as HTMLElement);
+  let to: HTMLElement | undefined;
+  if (e.key === "ArrowDown") to = rows[(at + 1) % rows.length];
+  else if (e.key === "ArrowUp") to = rows[(at <= 0 ? rows.length : at) - 1];
+  else if (e.key === "Home") to = rows[0];
+  else if (e.key === "End") to = rows[rows.length - 1];
+  else if (e.key === "ArrowLeft" && onExit) onExit();
+  else if (e.key === "Tab") {
+    onClose();
+    return;
+  } else return;
+  e.preventDefault();
+  // A submenu's keys must not also move its parent.
+  e.stopPropagation();
+  to?.focus();
+}
+
+function MenuList({
+  items,
+  onClose,
+  onExit,
+}: {
+  items: ContextMenuItem[];
+  onClose: () => void;
+  /** Set on a submenu: ArrowLeft hands focus back to the row that opened it. */
+  onExit?: () => void;
+}) {
   return (
     <div
+      onKeyDown={(e) => menuKeys(e, onClose, onExit)}
       className={cn(
         "min-w-[190px] rounded-[9px] border border-line-strong p-1 shadow-2xl",
         "bg-popover/95 backdrop-blur-xl",
@@ -82,7 +124,9 @@ function MenuList({ items, onClose }: { items: ContextMenuItem[]; onClose: () =>
               // `danger` is destructive ("this deletes something"). Delete was
               // highlighting amber, which reads as a warning you can proceed
               // through rather than the last step before losing work.
-              !item.disabled && (item.danger ? "hover:bg-danger-9 hover:text-white" : "hover:bg-fill-active"),
+              !item.disabled && (item.danger
+                ? "hover:bg-danger-9 hover:text-white focus-visible:bg-danger-9 focus-visible:text-white"
+                : `hover:bg-fill-active ${FOCUS_CLS}`),
             )}
             onClick={() => {
               if (item.disabled) return;
@@ -146,6 +190,9 @@ function SubmenuItem({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  // Opened from the keyboard: focus moves into it once it is drawn.
+  const focusIn = useRef(false);
   const [side, setSide] = useState<{ h: "left" | "right"; v: "up" | "down" }>({ h: "right", v: "down" });
 
   useLayoutEffect(() => {
@@ -160,9 +207,48 @@ function SubmenuItem({
     });
   }, [open, item.items]);
 
+  useEffect(() => {
+    if (!open || !focusIn.current) return;
+    focusIn.current = false;
+    const menu = ref.current?.querySelector<HTMLElement>('[role="menu"]');
+    if (menu) rowsOf(menu)[0]?.focus();
+  }, [open]);
+
   return (
-    <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
-      <button type="button" className={cn(ITEM_CLS, "hover:bg-fill-active")} role="menuitem">
+    <div
+      className="relative"
+      onMouseEnter={() => setOpen(true)}
+      // A pointer leaving must not unmount the row the keyboard is on.
+      onMouseLeave={() => {
+        if (!ref.current?.contains(document.activeElement)) setOpen(false);
+      }}
+    >
+      <button
+        ref={button}
+        type="button"
+        className={cn(ITEM_CLS, "hover:bg-fill-active", FOCUS_CLS)}
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(e) => {
+          // Open, never toggle: hover has usually opened it already, and a touch
+          // browser sends mouseenter before the click, so toggling shut it again.
+          // detail 0 is Enter or Space: from the keyboard, go in.
+          if (e.detail === 0) focusIn.current = !open;
+          setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowRight") return;
+          e.preventDefault();
+          e.stopPropagation();
+          focusIn.current = true;
+          // Already open (hover): the effect will not run again, so focus now.
+          if (open) {
+            const menu = ref.current?.querySelector<HTMLElement>('[role="menu"]');
+            if (menu) rowsOf(menu)[0]?.focus();
+          } else setOpen(true);
+        }}
+      >
         {item.icon}
         <span className="flex-1 truncate">{item.label}</span>
         <span className="text-fg-subtle">›</span>
@@ -177,7 +263,14 @@ function SubmenuItem({
           )}
           style={{ [side.h === "right" ? "marginLeft" : "marginRight"]: 2 }}
         >
-          <MenuList items={item.items} onClose={onClose} />
+          <MenuList
+            items={item.items}
+            onClose={onClose}
+            onExit={() => {
+              setOpen(false);
+              button.current?.focus();
+            }}
+          />
         </div>
       )}
     </div>
@@ -243,6 +336,23 @@ export function ContextMenu({
       window.removeEventListener("keydown", onKey, true);
     };
   }, [onClose]);
+
+  // A menu the keyboard can reach: focus goes to its first row on open and back to
+  // where it was on close. Without this a keyboard user who opened it (ContextMenu
+  // key, Shift+F10) stays on the page behind a menu they cannot operate.
+  const hasItems = items.length > 0;
+  useEffect(() => {
+    if (!hasItems) return;
+    const before = document.activeElement as HTMLElement | null;
+    const menu = ref.current?.querySelector<HTMLElement>('[role="menu"]');
+    if (menu) rowsOf(menu)[0]?.focus();
+    return () => {
+      // Only when focus has nowhere better to be: an item that opened a field
+      // (Rename) or focused something has already put it where it belongs.
+      const now = document.activeElement;
+      if (before?.isConnected && (!now || now === document.body)) before.focus();
+    };
+  }, [hasItems]);
 
   // Nothing to offer, nothing to draw. An empty bordered rectangle following the
   // pointer looks like a menu that failed to load, and it swallows the next
