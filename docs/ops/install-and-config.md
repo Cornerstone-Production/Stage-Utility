@@ -456,7 +456,7 @@ here is required — every one has a working default.
 | | |
 |---|---|
 | `STAGE_UTILITY_DATA` | Where configuration, history and the encryption key live. Default `~/.stage-utility`; the installers set their own, above |
-| `STAGE_UTILITY_PORT` | The main port. Default `8788` |
+| `STAGE_UTILITY_PORT` | The main port: digits only, 1-65535. Default `8788`; any other value is ignored with a `[server]` line in the log and the default is used |
 | `STAGE_UTILITY_FRIENDLY_PORT` | The extra port-free listener. Default `80`; `0` disables it |
 | `STAGE_UTILITY_LOG_TOKEN` | Require `?token=…` on `/log`, `/api/log` and `/api/prodcom/transcript/raw` (the [unredacted transcript](../integrations/prodcom.md#sensitive-keywords)). Unset leaves them open on the LAN |
 | `STAGE_UTILITY_KEY_FILE` | Read the encryption key from a path of your own instead of beside the secrets — see [Reliability](reliability.md#backups) |
