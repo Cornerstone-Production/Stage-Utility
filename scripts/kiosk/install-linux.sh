@@ -245,8 +245,9 @@ discover() {
 
 # More than one server can answer in the two seconds. The answer kept is the one
 # from the server this screen remembers, else one from a server that says it is
-# set up there, else the last. A reply whose url or serverId is not a server's
-# shape is dropped first, so it can be neither picked nor remembered.
+# set up there, else the first, as the Windows launcher does. A reply whose url or
+# serverId is not a server's shape is dropped first, so it can be neither picked
+# nor remembered, nor be "the first".
 pick() {
   bound="\$(bound)"
   replies=""
@@ -264,7 +265,7 @@ pick() {
   claimed="\$(printf '%s\\n' "\$replies" | grep '"claimed":true' | head -n 1)"
   if [ -n "\$mine" ]; then printf '%s' "\$mine"
   elif [ -n "\$claimed" ]; then printf '%s' "\$claimed"
-  else printf '%s\\n' "\$replies" | tail -n 1
+  else printf '%s\\n' "\$replies" | head -n 1
   fi
 }
 

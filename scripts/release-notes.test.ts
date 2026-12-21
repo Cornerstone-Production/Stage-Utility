@@ -180,6 +180,40 @@ describe("a scope that names a renamed feature", () => {
   });
 });
 
+describe("a scope that is a prototype member", () => {
+  it("is shown as written in the published notes, not as the member's source", () => {
+    // `constructor` is a scope anyone can type. A bare lookup on a plain object
+    // answered with Object itself and the notes printed "function Object() { [native code] }".
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-notes-proto-"));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+        });
+      git("init", "-q", "-b", "main");
+      fs.writeFileSync(path.join(dir, "f"), "1");
+      git("add", "-A");
+      git("commit", "-q", "-m", "feat(patch): the patch sheet");
+      git("tag", "v1.0.0");
+      for (const scope of ["constructor", "toString", "__proto__"]) {
+        fs.appendFileSync(path.join(dir, "f"), "2");
+        git("add", "-A");
+        git("commit", "-q", "-m", `feat(${scope}): a thing for ${scope}`);
+      }
+      git("tag", "v1.1.0");
+      const out = notesFor("1.1.0", "v1.0.0", dir);
+      assert.doesNotMatch(out, /native code/);
+      for (const scope of ["constructor", "toString", "__proto__"]) {
+        assert.match(out, new RegExp(`- \\*\\*${scope}\\*\\* — a thing for ${scope}`), `${scope} was not shown as written:\n${out}`);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("release notes", () => {
   // Versions this repository will never publish, tagged in a fixture history: the
   // generator reads the range up to the version's tag and fails when it cannot.

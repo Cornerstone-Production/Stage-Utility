@@ -677,7 +677,9 @@ A device learns all of this from the server's answer to its probe, which says
 whether the device is set up on the server answering. It remembers a server only
 once one says yes: a server that merely answered it, with a Screens page open, has
 claimed nothing. When more than one server answers the same probe, the answer from
-the server it remembers wins, then one from a server it is set up on.
+the server it remembers wins, then one from a server it is set up on, then the
+first to arrive, on every kiosk agent. An answer the agent ignores for its shape
+(see [Discovery](#discovery)) is dropped first, so it is never the first.
 
 A Mac output helper output keeps probing every 30 s, so it hears a release within
 half a minute. A Pi, Linux, macOS or Windows kiosk probes only when it starts, and
