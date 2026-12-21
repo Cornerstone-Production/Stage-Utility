@@ -323,7 +323,7 @@ function rawTimersIn(file: string, text?: string): string[] {
 // one function are two entries.
 const SEAM = "a test's seam for the timer; its one caller passes a constant";
 const ALLOWED: readonly (readonly [site: string, reason: string])[] = [
-  ["main/services/calendar-broadcaster.ts:start: setInterval(…, REFRESH_MS)", "CALENDAR_REFRESH_MS, a constant in types/calendar.ts"],
+  ["main/services/calendar-broadcaster.ts:start: setInterval(…, CALENDAR_REFRESH_MS)", "a constant in types/calendar.ts"],
   ["main/services/cue-live.ts:setInterval: setInterval(…, ms)", SEAM + " (CUES_POLL_MS)"],
   ["main/services/event-stream.ts:startEventStream: setInterval(…, SSE_HEARTBEAT_MS)", "a constant in types/sse.ts"],
   ["main/services/obs-service.ts:startKeepalive: setInterval(…, this.anchorKeepaliveMs)", "ANCHOR_KEEPALIVE_MS, shortened only by a test's subclass"],

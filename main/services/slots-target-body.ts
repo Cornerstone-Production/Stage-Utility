@@ -6,7 +6,7 @@
 
 import type { SlotsTarget } from "./slots-store.js";
 import { slotListProblem } from "./slot-shape.js";
-import { isPcoId } from "./pco-path.js";
+import { isPcoId } from "./field-rules.js";
 
 /** Distinguishable from `undefined` — a target that was SENT and is malformed is
  *  a client error, where an absent one means "wherever a plain save goes". */

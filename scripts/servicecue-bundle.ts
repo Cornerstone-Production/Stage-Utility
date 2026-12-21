@@ -177,8 +177,29 @@ export interface BundleResult {
   workerExports: string[];
 }
 
+/**
+ * Why `outDir` cannot be the output folder, or null when it can. The folder is deleted whole
+ * before a build and after a failed one, so it must not be the checkout or hold it:
+ * `--out .` or `--out ~` would delete the repository. Compared by real path where the
+ * paths exist, so a symlink or /tmp and /private/tmp cannot hide one inside the other.
+ */
+export function outDirProblem(outDir: string, root: string = ROOT): string | null {
+  const real = (p: string) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const fromOut = path.relative(real(outDir), real(root));
+  const holdsRoot = fromOut === "" || (fromOut !== ".." && !fromOut.startsWith(`..${path.sep}`) && !path.isAbsolute(fromOut));
+  return holdsRoot ? `${outDir} is or holds the checkout (${root}), and the output folder is deleted whole` : null;
+}
+
 /** Build the page and the Worker into `outDir`, and write deploy.json beside them. */
 export async function bundleServiceCue(outDir: string = DEFAULT_OUT, quiet = false, wranglerConfig: string = WRANGLER_CONFIG): Promise<BundleResult> {
+  const refused = outDirProblem(outDir);
+  if (refused) throw new Error(refused);
   // The cheap failures first: a config this cannot describe should not cost a page build.
   const version = (JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as { version?: unknown }).version;
   if (typeof version !== "string" || version === "") throw new Error("package.json has no version");
@@ -266,6 +287,12 @@ if (isMain(import.meta.url, process.argv[1])) {
   };
   const out = path.resolve(flag("--out") ?? DEFAULT_OUT);
   const wrangler = flag("--wrangler");
+  // Before the try: its failure path deletes `out` as well.
+  const refused = outDirProblem(out);
+  if (refused) {
+    console.error(`[servicecue-bundle] refusing --out: ${refused}`);
+    process.exit(2);
+  }
   try {
     const { manifest } = await bundleServiceCue(out, false, wrangler ? path.resolve(wrangler) : undefined);
     // The bundle is whole again: nothing is missing for an update to wait on.

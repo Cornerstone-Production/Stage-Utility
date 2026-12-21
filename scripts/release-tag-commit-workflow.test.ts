@@ -122,6 +122,38 @@ describe("the release job hands over the commit it tagged", () => {
     assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/tags/v1.2.3"], { cwd: r.origin }).status, 1, "no tag pushed");
   });
 
+  /** Origin's beta tip and whether it has the tag, to compare before and after a push. */
+  const originState = (origin: string) => ({
+    beta: git(origin, ["rev-parse", "refs/heads/beta"]),
+    tagged: spawnSync("git", ["rev-parse", "-q", "--verify", "refs/tags/v1.2.3"], { cwd: origin }).status === 0,
+  });
+
+  it("pushes neither the bump nor the tag when the remote refuses the tag", () => {
+    let before = { beta: "", tagged: false };
+    const r = runPush((origin) => {
+      // A tag ruleset, as the remote applies it: every tag update is refused.
+      const hook = path.join(origin, "hooks", "update");
+      fs.writeFileSync(hook, '#!/bin/sh\ncase "$1" in refs/tags/*) echo "tags are protected" >&2; exit 1 ;; esac\n', { mode: 0o755 });
+      before = originState(origin);
+    });
+    assert.equal(r.status, 1, r.err);
+    assert.deepEqual(originState(r.origin), before, "the branch moved without its tag");
+    assert.equal(r.out["pushed"], undefined, "a refused tag must not read as a stand-down");
+    assert.match(r.err, /::error::pushing the v1\.2\.3 bump to beta failed, and not because the branch moved/);
+  });
+
+  it("fails, pushing nothing, when the tag is already on the remote", () => {
+    let before = { beta: "", tagged: false };
+    const r = runPush((origin) => {
+      git(origin, ["tag", "v1.2.3", "refs/heads/beta"]);
+      before = originState(origin);
+    });
+    assert.equal(r.status, 1, r.err);
+    assert.deepEqual(originState(r.origin), before);
+    assert.equal(r.out["pushed"], undefined);
+    assert.match(r.err, /v1\.2\.3 -> v1\.2\.3 \(already exists\)/);
+  });
+
   it("hands bump to the create step as COMMIT, through the release job's outputs", () => {
     assert.equal(jobs["release"]?.outputs?.["commit"], "${{ steps.push.outputs.bump }}");
     assert.equal(create?.env?.["COMMIT"], "${{ needs.release.outputs.commit }}");

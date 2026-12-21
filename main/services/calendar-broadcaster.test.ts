@@ -42,6 +42,9 @@ let frames: { channel: string; payload: unknown }[] = [];
 /** What getCalendarGrid will answer with next, by view id. */
 let answer: (viewId: string | null) => CalendarGrid | Promise<CalendarGrid> = () => grid([]);
 
+/** Called on every frame, for a test that acts the moment one goes out. */
+let onFrame: ((channel: string) => void) | null = null;
+
 /** How many times Planning Center was actually asked. */
 let reads = 0;
 
@@ -75,6 +78,7 @@ function grid(names: string[], monthLabel = "August 2026"): CalendarGrid {
 before(() => {
   addBroadcastListener((channel: string, payload: unknown) => {
     frames.push({ channel, payload });
+    onFrame?.(channel);
   });
   // Pretend a display is watching, so the demand gate is not what makes these
   // pass — the gate has its own test below.
@@ -309,6 +313,40 @@ describe("two refreshes at once", () => {
     assert.equal(calendarBroadcaster.getLatest()["v-cal"].days[0].events[0].name, "Fresh");
   });
 
+  // A refresh landing in the microtasks between the last pass's trailing check
+  // and the clearing of the in-flight mark joined a pass that had finished:
+  // no read happened, and a filter change resolved with the old grid. Every
+  // depth from the broadcast on is tried, since which one is the gap depends
+  // on how many awaits sit between the broadcast and the return.
+  for (let depth = 0; depth <= 6; depth++) {
+    it(`a refresh ${depth} microtasks after a broadcast still reads (no gap after the last pass)`, async () => {
+      answer = () => grid(["Before"]);
+      let late: Promise<unknown> | null = null;
+      onFrame = (channel) => {
+        if (channel !== CALENDAR_CHANNEL || late) return;
+        answer = () => grid(["After"]);
+        let hop = () => {
+          late = calendarBroadcaster.refresh(true);
+        };
+        for (let i = 0; i < depth; i++) {
+          const next = hop;
+          hop = () => queueMicrotask(next);
+        }
+        queueMicrotask(hop);
+      };
+      try {
+        await calendarBroadcaster.refresh(true);
+        for (let i = 0; i < 20 && !late; i++) await Promise.resolve();
+        assert.ok(late, "precondition: the late refresh was made");
+        await late;
+      } finally {
+        onFrame = null;
+      }
+      assert.equal(reads, 2, `the late refresh joined a finished pass and read nothing (${reads} reads)`);
+      assert.equal(calendarBroadcaster.getLatest()["v-cal"].days[0].events[0].name, "After");
+    });
+  }
+
   it("a forced arrival still forces the pass it is folded into", async () => {
     // The gate is shut, so only `force` can make the trailing pass read at all.
     // Losing the flag on the way through the coalesce would leave the operator's
@@ -346,11 +384,13 @@ describe("what the grid is built from changing", () => {
   };
 
   /** The read a change started, if one did. refresh() sets inFlight synchronously. */
+  /** Waits out a pass still running and says whether Planning Center was read
+   *  since `reads` was last reset. A pass can finish before the caller looks,
+   *  so the in-flight mark alone cannot say a read happened. */
   async function startedRead(): Promise<boolean> {
     const running = (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
-    if (!running) return false;
-    await running;
-    return true;
+    if (running) await running;
+    return reads > 0;
   }
 
   beforeEach(() => {

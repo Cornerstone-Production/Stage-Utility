@@ -22,6 +22,7 @@ import { patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { readablePresets } from "./slot-shape.js";
 import { stageController } from "./stage-controller.js";
+import { Refused } from "./refused.js";
 import { scrub } from "./scrub.js";
 import type { ViewBundle } from "../types/view-bundle.js";
 
@@ -72,7 +73,7 @@ async function buildPlan(
   const type = types.find((t) => t.id === opts.serviceTypeId);
   // Loudly, before anything is read: a bundle naming a service type this server
   // has never heard of is a file the far end cannot describe either.
-  if (!type) throw new Error(`plan export — unknown service type ${opts.serviceTypeId}`);
+  if (!type) throw new Refused(`plan export — unknown service type ${opts.serviceTypeId}`);
 
   const all = await viewsStore.load();
   const defaults = await slotsStore.allDefaults();
@@ -99,7 +100,7 @@ async function buildPlan(
   });
 
   if (roots.length === 0) {
-    throw new Error(`plan export — nothing to export for ${type.name}: no view has a slot board for it`);
+    throw new Refused(`plan export — nothing to export for ${type.name}: no view has a slot board for it`);
   }
 
   const parts = await collectBundleParts(all, roots);

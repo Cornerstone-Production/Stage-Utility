@@ -3,10 +3,9 @@
 // Every route must finish responding before it returns (see RouteCtx).
 
 import { replyMessage } from "../reply-error.js";
-import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject } from "./context.js";
+import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, requiredField } from "./context.js";
 import { ROSSTALK_COMMANDS, commandsForFamily } from "../rosstalk-commands.js";
 import { rosstalkManager } from "../rosstalk-manager.js";
-import { answeringUnknownTarget } from "./unknown-target.js";
 import { ROSSTALK_CONFIG_RULES, parseTargetPatch } from "../target-list.js";
 
 export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
@@ -28,17 +27,17 @@ export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
   if (method === "PATCH" && idMatch) {
     const body = await readJsonObject(req);
     const patch = parseTargetPatch(body, { configRules: ROSSTALK_CONFIG_RULES });
-    await answeringUnknownTarget(res, async () => json(res, await rosstalkManager.updateTarget({ id: idMatch[1], patch })));
+    json(res, await rosstalkManager.updateTarget({ id: idMatch[1], patch }));
     return;
   }
   if (method === "DELETE" && idMatch) {
-    await answeringUnknownTarget(res, async () => json(res, await rosstalkManager.removeTarget({ id: idMatch[1] })));
+    json(res, await rosstalkManager.removeTarget({ id: idMatch[1] }));
     return;
   }
 
   const testMatch = pathname.match(/^\/api\/rosstalk\/targets\/([^/]+)\/test$/);
   if (method === "POST" && testMatch) {
-    await answeringUnknownTarget(res, async () => json(res, await rosstalkManager.testTarget({ id: testMatch[1] })));
+    json(res, await rosstalkManager.testTarget({ id: testMatch[1] }));
     return;
   }
 
@@ -58,24 +57,18 @@ export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
   }
   if (method === "POST" && pathname === "/api/rosstalk/simulate") {
     const body = await readJsonObject(req);
-    if (typeof body.simulate !== "boolean") {
-      error(res, "body.simulate (boolean) required");
-      return;
-    }
-    json(res, await rosstalkManager.setSimulate(body.simulate));
+    const simulate = requiredField(body, "simulate", "boolean");
+    json(res, await rosstalkManager.setSimulate(simulate));
     return;
   }
 
   if (method === "POST" && pathname === "/api/rosstalk/send") {
     const body = await readJsonObject(req);
-    if (typeof body.targetId !== "string") {
-      error(res, "body.targetId (string) required");
-      return;
-    }
+    const targetId = requiredField(body, "targetId", "string");
     try {
       json(
         res,
-        await rosstalkManager.send(body.targetId, {
+        await rosstalkManager.send(targetId, {
           commandId: typeof body.commandId === "string" ? body.commandId : undefined,
           params: (body.params as Record<string, string | number>) ?? {},
           raw: typeof body.raw === "string" ? body.raw : undefined,

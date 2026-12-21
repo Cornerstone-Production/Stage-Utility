@@ -24,6 +24,20 @@ describe("categoryColor", () => {
     assert.equal(categoryColor("Aux Keys"), "#12a594");
   });
 
+  test("a name that holds two keywords takes the first rule's color, in a fixed order", () => {
+    // "pro" is a bare substring (projection, producer) and sits in the video rule;
+    // audio is checked before it so a name that is plainly audio is not green.
+    const table: Array<[string, string]> = [
+      ["Pro Audio", "#0091ff"],
+      ["Audio Production", "#0091ff"],
+      ["Pro Sound", "#0091ff"],
+      ["Stage Lighting", "#ffb224"],
+      ["Video Producer", "#46a758"],
+      ["Projection", "#46a758"],
+    ];
+    for (const [name, colour] of table) assert.equal(categoryColor(name), colour, name);
+  });
+
   test("an unmatched category is neutral rather than arbitrary", () => {
     assert.equal(categoryColor("Hospitality"), NEUTRAL_CATEGORY_COLOUR);
     assert.equal(categoryColor(""), NEUTRAL_CATEGORY_COLOUR);

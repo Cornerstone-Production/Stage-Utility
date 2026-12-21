@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { withoutComments } from "../source-comments.js";
 
 // reachable.test.ts asks whether every settings SECTION is routed. This asks a
 // different question that the audit showed nothing was asking: is each behaviour
@@ -82,16 +83,9 @@ const REACHABLE_HANDLERS = [
   "handleRemoveView",
 ];
 
-function stripComments(src: string): string {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/^\s*\/\/.*$/gm, " ")
-    .replace(/\s\/\/[^\n"'`]*$/gm, " ");
-}
-
 function sourceOf(rel: string): string {
   const full = path.join(RENDERER, rel);
-  return stripComments(readFileSync(full, "utf8"));
+  return withoutComments(readFileSync(full, "utf8"));
 }
 
 describe("shell behaviours are wired, not merely written", () => {
@@ -125,7 +119,7 @@ describe("shell behaviours are wired, not merely written", () => {
     const DECLARERS = ["use-stage-settings.ts", "types.ts"];
     const callers = all
       .filter((f) => !DECLARERS.includes(path.basename(f)))
-      .map((f) => stripComments(readFileSync(f, "utf8")))
+      .map((f) => withoutComments(readFileSync(f, "utf8")))
       .join("\n");
 
     const unreachable = REACHABLE_HANDLERS.filter(
@@ -180,7 +174,7 @@ describe("shell behaviours are wired, not merely written", () => {
       }
       const importers = all.filter((f) => {
         if (path.basename(f).replace(/\.tsx?$/, "") === mod && path.dirname(f) === libDir) return false;
-        return new RegExp(`from\\s+["'][^"']*\\b${mod}["']`).test(stripComments(readFileSync(f, "utf8")));
+        return new RegExp(`from\\s+["'][^"']*\\b${mod}["']`).test(withoutComments(readFileSync(f, "utf8")));
       });
       if (importers.length === 0) orphans.push(`lib/${mod}`);
     }

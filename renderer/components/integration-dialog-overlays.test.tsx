@@ -16,7 +16,7 @@ import { installDom, unmountAndTeardown } from "../test-dom.js";
 const teardown = installDom();
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, until, integrationCard, settleFor, actIdle } = await import(
+const { installFakeServer, withQueryClient, until, actUntil, integrationCard, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { IntegrationsPanel } = await import("./integrations-panel.js");
@@ -61,6 +61,11 @@ describe("a popover inside the dialog", () => {
       (b) => b.textContent?.includes("Add a team"),
     );
     assert.ok(trigger, "no team picker trigger in the scores dialog");
+    // The picker stays shut until the followed teams have been read.
+    await actUntil(
+      () => !trigger.disabled,
+      () => "the team picker never enabled: the followed teams were not read",
+    );
 
     fireEvent.click(trigger);
     // Radix Popover opens on pointerdown; jsdom's click does not synthesise one.

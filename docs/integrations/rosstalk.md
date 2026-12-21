@@ -60,6 +60,8 @@ control character (CR, LF, NUL, ESC and the rest) stripped, so one raw entry is 
 exactly one command. Typed parameters (clip name, transition type, levels) are trimmed,
 then refused, not stripped, if a control character remains inside them, so a cue never
 loads a different clip than the one named.
+Number parameters (bank, source, GPI, salvo and the rest) are whole numbers within their
+range; a fraction such as `1.5` is refused with a `400` naming the parameter.
 
 ## Simulate mode
 

@@ -29,15 +29,8 @@ export interface ExportRow {
 }
 
 /**
- * Column order is reading order for an engineer holding the sheet.
- *
- * The names are not arbitrary: each is one the patch IMPORTER's column detection
- * already recognises, so a sheet exported from here re-imports without hand-mapping.
- * Getting this wrong is not cosmetic — an earlier draft called the console channel
- * "Channel", which the importer auto-maps to the RACK channel number, silently
- * shifting every row's identity on the way back in. Changing a header here means
- * checking autoMap() in patch-import.tsx, and patch-export-roundtrip.test.ts fails
- * if the two stop agreeing.
+ * Column order is reading order. Each name must be one the importer's autoMap()
+ * (patch-import.tsx) recognises; patch-export-roundtrip.test.ts fails if they disagree.
  */
 export const EXPORT_HEADERS = [
   "Rack ch",
@@ -102,17 +95,7 @@ export interface ExportOptions {
   /** Include endpoints marked unused. Off by default: they are blank rows on
    *  paper, and a patch sheet is read at a glance. */
   includeUnused?: boolean;
-  /**
-   * Export what a given plan actually runs: default → standing variant →
-   * per-plan variant → that week's tweaks, via resolvePatch. Takes precedence
-   * over `variantId`, which cannot express a week.
-   *
-   * Without this the "This week" tab had nothing to send. It passed
-   * variantId=null, so the download was the untouched DEFAULT patch while the
-   * screen showed the variant plus this Sunday's tweaks — an engineer who
-   * swapped a mic for the week taped a sheet to the rack showing the old patch,
-   * with nothing in the file or its name to say anything had been dropped.
-   */
+  /** Export what a plan actually runs, via resolvePatch. Wins over `variantId`, which cannot express one week. */
   plan?: { planId: string | null; serviceTypeId: string | null };
 }
 
@@ -158,12 +141,7 @@ export function rowCells(r: ExportRow): string[] {
   return [r.rackCh, r.console, r.dir, r.label, r.source, r.phantom, r.rack, r.path, r.owner, r.notes];
 }
 
-/**
- * Slugified, variant-named, dated.
- *
- * These get emailed and then sit in a downloads folder for a year; "patch.csv" is
- * worthless by then, and two of them in the same folder are worse.
- */
+/** Slugified, variant-named, dated: these sit in a downloads folder for a year. */
 export function exportFilename(
   sheetName: string,
   variantName: string | null,
@@ -173,9 +151,7 @@ export function exportFilename(
   // The shared slug, for its length cap. "patch" where the other exports drop
   // an empty segment: the sheet name is this file's only label.
   const slug = (s: string) => filenameSlug(s) || "patch";
-  // The app's zone, not the server's clock. toISOString() here dated a file
-  // exported at 22:35 in Chicago as the NEXT day, which is how you end up with
-  // two "different" patch sheets from one evening.
+  // The app zone for the date, not toISOString().
   const parts = [slug(sheetName), variantName ? slug(variantName) : null, zonedDateKey(at)];
   return `${parts.filter(Boolean).join("-")}.${ext}`;
 }

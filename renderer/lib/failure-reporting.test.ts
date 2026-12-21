@@ -32,7 +32,6 @@ const LOGGING_CALLS = new Set(["logFailure", "logReadFailure", "logToServer", "r
 const NOT_YET_LOGGING = [
   "app/mic-slots/saved-layouts.tsx", // mic-slots is held by another branch
   "app/mic-slots/use-mic-slots.ts", // mic-slots is held by another branch
-  "components/integrations-panel.tsx", // held by another branch; console.error only
 ];
 
 function walkFiles(dir: string): string[] {

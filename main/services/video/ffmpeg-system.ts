@@ -80,18 +80,18 @@ interface Why {
 
 type RunResult = { ok: true; stdout: string } | ({ ok: false } & Why);
 
+/** A failure whose detail says no more than its reason unless given one. */
+const failure = (reason: string, detail: string = reason): { ok: false } & Why => ({ ok: false, reason, detail });
+
 function run(file: string, args: string[], timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve) => {
     execFile(file, args, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
       if (!err) return resolve({ ok: true, stdout });
       const e = err as { killed?: boolean; code?: unknown };
-      if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve({ ok: false, reason: "printed more than 8 MB", detail: "printed more than 8 MB" });
-      if (e.killed === true) {
-        const t = `did not answer within ${timeoutMs / 1000} s`;
-        return resolve({ ok: false, reason: t, detail: t });
-      }
+      if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(failure("printed more than 8 MB"));
+      if (e.killed === true) return resolve(failure(`did not answer within ${timeoutMs / 1000} s`));
       // errorMessage() quotes the command line, which holds the path.
-      resolve({ ok: false, reason: "it exited with an error", detail: errorMessage(err) });
+      resolve(failure("it exited with an error", errorMessage(err)));
     });
   });
 }
@@ -118,12 +118,12 @@ const REAL_FS: FsOps = { realpath: (p) => fs.realpath(p), isRunnable: isRunnable
 
 /** The rules in the header, applied to one candidate that exists. */
 async function vet(candidate: string, platform: NodeJS.Platform, ops: FsOps): Promise<Vetted> {
-  const refuse = (why: string, detail: string): Vetted => ({
+  const refuse = (why: string, detail: string = why): Vetted => ({
     ok: false,
     reason: `the ffmpeg found was refused: ${why}`,
     detail: `found at ${candidate} but it was refused: ${detail}`,
   });
-  if (!namesFfmpeg(candidate, platform)) return refuse("its file name is not ffmpeg", "its file name is not ffmpeg");
+  if (!namesFfmpeg(candidate, platform)) return refuse("its file name is not ffmpeg");
   let resolved: string;
   try {
     resolved = await ops.realpath(candidate);

@@ -54,7 +54,7 @@ export function PlanSection({
                   : "Manually choose a service type and plan."}
               </FieldDescription>
             </FieldContent>
-            <ButtonGroup>
+            <ButtonGroup role="group">
               <Button
                 variant={stageState.planMode === "auto" ? "accent" : "filled"}
                 size="small"

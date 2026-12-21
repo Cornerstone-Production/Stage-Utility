@@ -184,6 +184,16 @@ describe("recording what a probe saw", () => {
     assert.equal(after, before, "an identical probe caused a write");
   });
 
+  test("a probe with no MACs (an agent that cannot read them) keeps the stored ones", () => {
+    const before = [dev({ macs: ["02:00:00:00:00:01"] })];
+    assert.equal(touch(before, "d1", { macs: [], now: 1 }), before, "an empty MAC list overwrote the stored hints");
+  });
+
+  test("a re-claim from a probe with no MACs keeps the stored ones", () => {
+    const { devices } = claim([dev({ macs: ["02:00:00:00:00:01"] })], "d1", "display-1", { macs: [] });
+    assert.deepEqual(devices[0].macs, ["02:00:00:00:00:01"], "an empty MAC list overwrote the stored hints");
+  });
+
   test("a device we do not know is not added by a probe", () => {
     // Probes do not create bindings. Claiming does.
     const before = [dev()];
