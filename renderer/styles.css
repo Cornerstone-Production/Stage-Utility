@@ -560,8 +560,15 @@
    * one, that the extra ~10px on each side stays inside — this was NOT
    * re-verified pixel-by-pixel for every caller; see the touch sweep notes
    * for which ones were checked in a browser.
+   *
+   * `position: relative` (the ::after's anchor) is skipped for a host that
+   * already carries `absolute`, `fixed` or `sticky`: this block comes after the
+   * generated utilities, so a plain `.touch-target { position: relative }` beat
+   * them at equal specificity. `:where()` adds none, and those three are
+   * positioned already, so the pseudo still anchors. The -y and -x variants
+   * below follow the same rule.
    */
-  .touch-target {
+  .touch-target:where(:not(.absolute, .fixed, .sticky)) {
     position: relative;
   }
   @media (pointer: coarse) {
@@ -587,7 +594,7 @@
    * mouse no-op, same overflow-hidden gap as `.touch-target` above — swap this
    * in for that one, never add both to the same host.
    */
-  .touch-target-y {
+  .touch-target-y:where(:not(.absolute, .fixed, .sticky)) {
     position: relative;
   }
   @media (pointer: coarse) {
@@ -607,7 +614,7 @@
    * past the gap into the button ABOVE or BELOW it, the exact bug that class
    * exists to avoid on a row. This grows width only, and stays the host's own
    * height, for the same reason in the other axis. */
-  .touch-target-x {
+  .touch-target-x:where(:not(.absolute, .fixed, .sticky)) {
     position: relative;
   }
   @media (pointer: coarse) {
