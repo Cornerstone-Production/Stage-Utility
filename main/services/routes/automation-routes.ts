@@ -5,6 +5,7 @@
 import { isRecord } from "../../types/is-record.js";
 import { type RouteCtx, error, json, readObjectBody, replyFailure, typedFields, requiredField } from "./context.js";
 import { replyMessage } from "../reply-error.js";
+import { Refused } from "../refused.js";
 import { AUTOMATION_ACTIONS } from "../automation-actions.js";
 import { invokeAction } from "../action-invoke.js";
 import { AUTOMATION_CONDITIONS } from "../automation-conditions.js";
@@ -25,7 +26,7 @@ import { cueUsage, ownerHolds } from "../button-ownership.js";
 import { viewsStore } from "../views-store.js";
 import { cueManifest } from "../cue-manifest.js";
 import { planOwnedPress, rewriteOf, type DraftButton, type OwnedPressRequest } from "../owned-press-plan.js";
-import type { OwnedBy } from "../../types/automation.js";
+import type { OwnedBy, Rule } from "../../types/automation.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
 import { propresenterManager } from "../propresenter-service.js";
 import { isCooldown } from "../rule-steps.js";
@@ -222,6 +223,16 @@ function ownedPressRequest(body: Record<string, unknown>): OwnedPressRequest | s
   };
 }
 
+/**
+ * The rule as it stands now. Read after an await, so a DELETE that landed in between
+ * is a 404 naming it, not a TypeError off the missing rule.
+ */
+function ruleNow(id: string): Rule {
+  const rule = automationEngine.listRules().find((r) => r.id === id);
+  if (!rule) throw new Refused(`Automation: rule ${id} was deleted`, 404);
+  return rule;
+}
+
 /** Two requests for one Button must not both read "no command yet" and each mint `btn_x`. */
 let ownedPressChain: Promise<unknown> = Promise.resolve();
 function inOrder<T>(job: () => Promise<T>): Promise<T> {
@@ -262,13 +273,13 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
   const usage = new Map(Object.entries(cueUsage(await viewsStore.loadStrict())));
   const plan = await planOwnedPress(req, { rules: automationEngine.listRules(), usage, manifest: () => cueManifest() });
   if (plan.kind === "update") {
-    const existing = automationEngine.listRules().find((r) => r.id === plan.id)!;
+    const existing = ruleNow(plan.id);
     const issues = issuesFor({ ...existing, ...plan.patch } as unknown as RuleStepsLike);
     // Refused as a make is: a stale tab's action list can be older than this server's, and a
     // Button's command must not be saved turned off under it.
     if (issues.length > 0) return refusedForSetup(req, issues);
     await automationEngine.updateRule(plan.id, (rule) => rewriteOf(plan, rule));
-    const rule = automationEngine.listRules().find((r) => r.id === plan.id)!;
+    const rule = ruleNow(plan.id);
     return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) }, ...(await bindStored(req, plan.cue)) } };
   }
   const issues = issuesFor(plan.rule as unknown as RuleStepsLike);
@@ -484,7 +495,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     const patch = forcedOff(body, issues);
     try {
       await automationEngine.updateRule(idMatch[1], patch as never);
-      const rule = automationEngine.listRules().find((r) => r.id === idMatch[1])!;
+      const rule = ruleNow(idMatch[1]);
       logSavedOff(rule.name, issues);
       json(res, { ...rule, issues: listedIssues(rule) });
     } catch (err) {

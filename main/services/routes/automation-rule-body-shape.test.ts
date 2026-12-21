@@ -224,6 +224,42 @@ describe("only the fields of a rule are stored", () => {
   });
 });
 
+describe("a rule deleted while its change was saved", () => {
+  /** The engine's real updateRule, then a DELETE that lands before the route reads the rule back. */
+  function deletedDuringSave(t: { mock: { method: typeof import("node:test").mock.method } }, id: string): void {
+    const real = automationEngine.updateRule.bind(automationEngine);
+    t.mock.method(automationEngine, "updateRule", async (...args: Parameters<typeof real>) => {
+      const out = await real(...args);
+      await automationEngine.removeRule(id);
+      return out;
+    });
+  }
+
+  test("PATCH answers 404 naming it, not a TypeError", async (t) => {
+    const made = await automationEngine.addRule(rule() as never);
+    deletedDuringSave(t, made.id);
+    const res = await patch(made.id, { name: "renamed" });
+    assert.equal(res.status, 404);
+    assert.equal(errorOf(res), `Automation: rule ${made.id} was deleted`);
+  });
+
+  test("a Button's command rewritten in place answers 404 naming it, not a TypeError", async (t) => {
+    const owner = { viewId: "home", objectId: "b1" };
+    const made = await automationEngine.addRule({
+      ...rule(),
+      trigger: { id: "call.by-name", params: { name: "house_lights" } },
+      ownedBy: owner,
+    } as never);
+    deletedDuringSave(t, made.id);
+    const res = await callRoute(automationRoutes, "/api/automation/owned-press", {
+      method: "POST",
+      body: { owner, cue: "house_lights", target: { name: "Cut", action: { id: "rosstalk.command", params: { targetId: "t1", commandId: "cut" } } } },
+    });
+    assert.equal(res.status, 404);
+    assert.equal(errorOf(res), `Automation: rule ${made.id} was deleted`);
+  });
+});
+
 describe("a body that is not a JSON object", () => {
   for (const [label, body] of [["a number", 5], ["null", null], ["an array", []], ["a string", "x"]] as const) {
     test(`POST with ${label} is 400 and creates nothing`, async () => {
