@@ -52,7 +52,7 @@ was, and one line saying why, ending `- refusing v1.32.0; nothing was changed`:
 
 | Why | The line begins |
 |---|---|
-| The signature is not the installed key's, or the manifest changed after signing | `[update] release-commit.txt.sig does not verify against the installed release signing key` |
+| The signature is not the installed key's, or the manifest changed after signing. After a rotation of the release signing key, every release fails this way until the box takes the new key by hand ([Rotating it](distribution.md#the-release-signing-key)) | `[update] release-commit.txt.sig does not verify against the installed release signing key` |
 | The manifest names another tag or commit | `[update] the signed manifest names '<line>', not v1.32.0 at <commit>` |
 | The release has no manifest or no signature (a release whose sign job failed) | `[update] could not download release-commit.txt for v1.32.0 (HTTP 404)` |
 | GitHub cannot be reached, or does not answer in 30 seconds | `[update] could not download release-commit.txt for v1.32.0 (ENOTFOUND)`, or `(no answer within 30 s)` |

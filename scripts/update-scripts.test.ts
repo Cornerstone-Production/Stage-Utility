@@ -253,6 +253,9 @@ interface Case {
   installed?: string;
   /** The update's commit replaces the release signing key with another one. */
   keySwapped?: boolean;
+  /** Before the run, the checkout takes the new key by hand, as docs/ops/distribution.md
+   *  says a box stranded by a key rotation does (run it as a track switch, too). */
+  trustNewKey?: boolean;
   /** STAGE_UPDATE_STEP_DOWN, as switchTrack's launch passes it. */
   stepDown?: string;
   /** STAGE_UPDATE_ALLOW_UNSIGNED=1, as set by hand. */
@@ -409,6 +412,12 @@ function runUpdate(
     // What the server read from GitHub for the tag: the commit origin tagged, or another one.
     STAGE_UPDATE_TAG_COMMIT: c.tag?.commit === "the-tagged-one" ? second : c.tag?.commit === "another" ? before : "",
   };
+  if (c.trustNewKey && c.tag) {
+    // docs/ops/distribution.md, "Rotating it", for a git install.
+    git(repo, "fetch", "-q", "--tags", "--force", "origin", "main");
+    git(repo, "checkout", c.tag.name, "--", "scripts/kiosk/release-signing.pub.pem");
+    git(repo, "commit", "-q", "-m", "Trust the new release signing key", "scripts/kiosk/release-signing.pub.pem");
+  }
   const calls = path.join(dir, "npm-calls");
   const runOnce = (fails: boolean) => {
     const run =
@@ -633,6 +642,12 @@ for (const [script, available] of SCRIPT_LIST) {
 
     test("an update that brings its own signing key is checked against the installed one, and refused", () => {
       refused({ ...next, keySwapped: true }, /release-commit\.txt\.sig does not verify against the installed release signing key - refusing/);
+    });
+
+    test("a box stranded by a key rotation recovers with the documented commands, and still verifies the release", () => {
+      const r = runUpdate(script, { ...next, keySwapped: true, trustNewKey: true, trackSwitch: true });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, new RegExp(`release-commit\\.txt is signed by the installed release signing key and names ${esc(NEXT)}`));
     });
 
     test("a signed manifest naming another commit is refused", () => {

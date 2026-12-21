@@ -262,13 +262,35 @@ runs the first release with the new key, run the installer on every Mac with
 and on every Windows kiosk with `$env:STAGE_REPLACE_SIGNING_KEY = '1'` set first. Until
 then they stay on the version they have.
 
-A git checkout checks each release against the key in the tree it runs, so it too
-refuses the first release signed with the new key: that release is the one that
-carries the new public key, and the checkout still holds the old. Move each git
-install onto that release by hand, in the checkout, as the account the service runs
-as: `git fetch --tags --force origin <branch> && git checkout -B <branch> v<version>
-&& npm ci --include=dev && npm run build`, then restart it. From then on its updates
-verify against the new key.
+**Every git install is stranded by a rotation.** A git checkout checks each release
+against the key in the tree it runs. The first release signed with the new key is the
+one that carries the new public key, and the checkout still holds the old one, so it
+refuses that release and every one after it (`[update] release-commit.txt.sig does not
+verify against the installed release signing key`). Updates in the app keep failing
+until the box is moved by hand. Do it once per git install, in the checkout, as the
+account the service runs as, with `<tag>` the first release signed with the new key
+and `<branch>` the track the box follows:
+
+```sh
+git fetch --tags --force origin <branch>
+git checkout <tag> -- scripts/kiosk/release-signing.pub.pem
+node -e "const c=require('crypto'),f=require('fs');console.log(c.createHash('sha256').update(c.createPublicKey(f.readFileSync('scripts/kiosk/release-signing.pub.pem')).export({type:'spki',format:'der'})).digest('hex'))"
+git -c user.name=stage-utility -c user.email=stage-utility@localhost commit -m "Trust the new release signing key" scripts/kiosk/release-signing.pub.pem
+STAGE_UPDATE_CHECKOUT=1 STAGE_UPDATE_TAG=<tag> STAGE_UPDATE_BRANCH=<branch> scripts/update.sh
+```
+
+The key comes from the fetch, which is what the signature exists to distrust, so
+compare the fingerprint the third line prints with the new key's, taken on the trusted
+machine that made it (`openssl pkey -pubin -in scripts/kiosk/release-signing.pub.pem
+-outform DER | shasum -a 256`), and stop if they differ. The commit puts the key in the
+tree the update script trusts (it reads `HEAD:`, so an uncommitted file changes
+nothing). `STAGE_UPDATE_CHECKOUT=1` is needed because that commit is the box's own:
+a fast-forward would refuse it as diverged, and the checkout moves the branch onto
+the release, which is checked against the new key like any other. On Windows run the
+same lines in PowerShell, setting the three variables with `$env:` and running
+`powershell -NoProfile -File scripts\update.ps1` last. A hand run installs and builds
+but does not restart the server; restart it from Settings → Advanced → Updates. From
+then on its updates verify against the new key.
 
 The runtime ships inside the archive, so a server needs neither Node, nor npm, nor a
 build toolchain — installed or to update. About 45 to 55 MB compressed and 150 MB on
