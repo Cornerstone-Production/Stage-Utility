@@ -6,7 +6,8 @@ import { NO_APP_ICON, type AppIconSettings } from "./app-icon.js";
 import { setAppTimeZone } from "./app-timezone.js";
 import { externalizeBrandingImages } from "./branding-image-store.js";
 import { DataStore } from "./data-store.js";
-import { ID_KINDS, initialFloor, nextId, type IdKind } from "./id-allocator.js";
+import { ID_KINDS, initialFloor, isUsableFloor, MAX_ID_NUMBER, nextId, type IdKind } from "./id-allocator.js";
+import { scrub } from "./scrub.js";
 import { settingsRestoreCheck } from "./settings-restore-check.js";
 
 /** AppIconSettings is spread into settings so the icon fields stay in sync. */
@@ -192,6 +193,21 @@ function syncTimeZone(data: SettingsData): SettingsData {
   return data;
 }
 
+/**
+ * The stored floor of `kind`, or 0 when it is not one the allocator can count on from:
+ * a hand edit's text, or a number past MAX_ID_NUMBER, which a restore from an older
+ * build let in. Said on a line, and replaced by the next floor written.
+ */
+function storedFloor(floors: SettingsData["idFloors"], kind: IdKind): number {
+  const v: unknown = floors?.[kind];
+  if (v === undefined || isUsableFloor(v)) return v ?? 0;
+  console.warn(
+    `[stage-controller] the stored ${kind} id floor in settings.json ${scrub(JSON.stringify(v) ?? String(v))} is not a whole number from 0 to ${MAX_ID_NUMBER}; ` +
+      "ignored, and new ids fall back to the collision walk",
+  );
+  return 0;
+}
+
 export const settingsStore = {
   async load(): Promise<SettingsData> {
     return syncTimeZone(await store.load());
@@ -278,7 +294,8 @@ export const settingsStore = {
     const { prefix, first } = ID_KINDS[kind];
     let allocated!: R;
     syncTimeZone(await store.update((current) => {
-      let floor = Math.max(current.idFloors?.[kind] ?? first, first);
+      const stored = storedFloor(current.idFloors, kind);
+      let floor = Math.max(stored, first);
       allocated = allocate((existingIds) => {
         const minted = nextId(prefix, existingIds, floor);
         floor = minted.nextFloor;
@@ -289,7 +306,7 @@ export const settingsStore = {
         ...alsoWrite(allocated),
         // Monotonic against `current`, not against the floor read above: a floor
         // that went backwards is the id-reuse bug again.
-        idFloors: { ...current.idFloors, [kind]: Math.max(current.idFloors?.[kind] ?? 0, floor) },
+        idFloors: { ...current.idFloors, [kind]: Math.max(stored, floor) },
       };
     }));
     return allocated;
@@ -301,7 +318,7 @@ export const settingsStore = {
       const floors = { ...current.idFloors };
       let changed = false;
       for (const kind of Object.keys(seeds) as IdKind[]) {
-        const raised = Math.max(floors[kind] ?? 0, initialFloor(kind, seeds[kind]));
+        const raised = Math.max(storedFloor(floors, kind), initialFloor(kind, seeds[kind]));
         if (raised === floors[kind]) continue;
         floors[kind] = raised;
         changed = true;
