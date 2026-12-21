@@ -114,6 +114,8 @@ function routed(series: (key: string) => { status: number; body?: unknown }): Ro
     releaseNewest: () => pending.pop()?.(),
     fetch: (async (input: string) => {
       const url = String(input);
+      // The recorder's own record: the service these tests mount, live.
+      if (url.includes("/api/spl/history/current")) return { ok: true, status: 200, json: async () => record(KEY, { live: true }) };
       if (!url.includes("/series")) return { ok: true, status: 200, json: async () => ({ metrics: [] }) };
       const key = decodeURIComponent(/history\/([^/]+)\/series/.exec(url)?.[1] ?? "");
       asks.push(key);

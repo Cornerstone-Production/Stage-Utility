@@ -750,8 +750,8 @@ current item's block grows, and the time axis widens in ten-minute steps rather
 than sliding on every sample. All of that motion is off when the machine asks for
 reduced motion; the live edge itself stays, because it is information. A chart is
 live only while its recorder is writing that record: a record still open that no
-recorder is writing (one a crash left open, until the next start closes it, or
-one an archive import brought in open) ends at its last sample, not now.
+recorder is writing (one a crash left open, until a start closes it and saves the
+close, or one an archive import brought in open) ends at its last sample, not now.
 
 ### Recent services on Home
 

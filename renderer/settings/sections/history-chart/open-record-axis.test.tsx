@@ -12,8 +12,11 @@
 //     is writing, so a stale one ends at its last sample.
 //
 // Driven through the real renderer/lib/api.ts with a fake EventSource, as
-// history-chart-live.test.tsx is: the recorder's broadcast is the evidence of
-// what is live, and a props-only test would skip it.
+// history-chart-live.test.tsx is: the recorder's broadcast and its read are the
+// evidence of what is live, and a props-only test would skip them.
+//
+// NOT TESTED HERE, because jsdom measures no text and loads no stylesheet: whether
+// the date labels of a day-stepped axis fit and read well. That needs a browser.
 
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
@@ -31,6 +34,7 @@ Object.defineProperty(Element.prototype, "getBoundingClientRect", {
 });
 
 const { act, render, cleanup } = await import("@testing-library/react");
+const { settle } = await import("../../../test-dom.js");
 const { __resetReplayCacheForTests } = await import("../../../lib/api.js");
 const { __resetForTests: resetStageState } = await import("../../../main/use-stage-state.js");
 const { isRecordLive, nextOpenKey } = await import("../../../main/use-record-live.js");
@@ -151,6 +155,29 @@ describe("a record left open that no recorder is writing", () => {
     assert.equal(liveEdge(), 0, "drawn as live");
   });
 
+  // The case of every weekday: the recorder holds the record it last closed, and
+  // the hello burst sends that. A closed record on the channel is also what a
+  // History edit sends, so only the recorder's own read can say nothing is open.
+  test("ends its axis at its last sample when the recorder last closed another record", async () => {
+    const lastClosed = { ...staleRecord("gathering:plan-10:time-1"), endedAt: new Date().toISOString() };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string) =>
+      String(input).includes("/api/attendance/history/current")
+        ? { ok: true, status: 200, json: async () => lastClosed, text: async () => JSON.stringify(lastClosed) }
+        : { ok: false, status: 404, json: async () => ({}), text: async () => "" }) as unknown as typeof fetch;
+    try {
+      await act(async () => {
+        container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
+      });
+      await recorderSays(lastClosed);
+      await settle();
+      assert.ok(Math.max(...ticks()) <= LAST_SAMPLE, `a tick at ${new Date(Math.max(...ticks())).toISOString()}, after the last sample`);
+      assert.equal(liveEdge(), 0, "drawn as live");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   test("ends its axis at its last sample when the recorder is writing nothing", async () => {
     await act(async () => {
       container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
@@ -202,21 +229,26 @@ function staleSpl(serviceKey = KEY) {
 }
 
 describe("a sound record left open that no recorder is writing", () => {
-  test("ends its axis at its last item, not now", async () => {
+  test("ends its axis at its last item when the recorder last closed another record", async () => {
     const realFetch = globalThis.fetch;
     // No sample series for it: the per-item step, which needs no other read.
+    const lastClosedSpl = { ...staleSpl("gathering:plan-10:time-1"), endedAt: new Date().toISOString() };
     globalThis.fetch = (async (input: string) =>
       String(input).includes("/series")
         ? { ok: false, status: 404, json: async () => ({}), text: async () => "" }
-        : { ok: true, status: 200, json: async () => ({ metrics: ["LAeq"] }) }) as unknown as typeof fetch;
+        : String(input).includes("/api/spl/history/current")
+          ? { ok: true, status: 200, json: async () => lastClosedSpl, text: async () => JSON.stringify(lastClosedSpl) }
+          : { ok: true, status: 200, json: async () => ({ metrics: ["LAeq"] }) }) as unknown as typeof fetch;
     try {
       await act(async () => {
         container = render(<SplDetailOnPage detail={staleSpl()} timeline={null} />).container;
       });
+      // The recorder's last record, closed: the hello burst all week.
       await act(async () => {
-        FakeEventSource.last?.push("spl:history", null);
+        FakeEventSource.last?.push("spl:history", lastClosedSpl);
         await Promise.resolve();
       });
+      await settle();
       const t = ticks();
       assert.ok(t.length > 0, "no axis");
       assert.ok(Math.max(...t) <= LAST_SAMPLE, `a tick at ${new Date(Math.max(...t)).toISOString()}, after the last item`);
