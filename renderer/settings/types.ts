@@ -73,7 +73,7 @@ export interface SectionHandlers {
     layout: LayoutDTO,
     layoutRev?: number,
   ) => Promise<{ rev: number; discarded: boolean }>;
-  handleSaveLayoutTemplate: (name: string, layout: LayoutDTO) => Promise<void>;
+  handleSaveLayoutTemplate: (name: string, layout: LayoutDTO) => Promise<boolean | void>;
   handleUpdateLayoutTemplate: (id: string, patch: { name?: string; layout?: LayoutDTO }) => Promise<void>;
   handleDeleteLayoutTemplate: (id: string) => Promise<void>;
   // Outputs (physical screens + routing)

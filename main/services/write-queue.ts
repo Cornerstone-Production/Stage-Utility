@@ -1,17 +1,5 @@
-// write-queue.ts — serialise writes to one file, and name temp files uniquely.
-//
-// Two stores had independently grown the same need and only one had solved it.
-// DataStore serialises through a promise chain so concurrent callers cannot
-// interleave a read-modify-write; secrets.ts had no such guard and, worse, wrote
-// through a temp path fixed at `${file}.tmp`. Two overlapping saves then wrote
-// the SAME temp file with different ciphertexts — a non-atomic writeFile, so the
-// bytes could interleave — and the first rename promoted a blob whose AES-GCM
-// auth tag no longer verified. Every integration credential and wireless
-// password, gone, with the loser's rename failing ENOENT out of an HTTP handler.
-//
-// So this exists once, and both use it. A unique temp name per write means two
-// writers can never share a scratch file even if they are never serialised; the
-// queue means, for one store, they are.
+// One queue per store serialises read-modify-write. A unique temp name per
+// write keeps concurrent writers from sharing a scratch file.
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -89,8 +77,39 @@ export async function atomicWrite(
   data: string | Uint8Array,
   opts: { mode?: number } = {},
 ): Promise<void> {
+  const staged = await stageWrite(filePath, data, opts);
+  try {
+    await staged.commit();
+  } catch (err) {
+    await staged.discard();
+    throw err;
+  }
+}
+
+/** A write whose bytes are on disk beside its target, not yet in its place. */
+export interface StagedWrite {
+  readonly target: string;
+  /** Rename it into place, then flush the directory. */
+  commit(): Promise<void>;
+  /** Remove the scratch file. Never throws: a leftover costs disk, nothing else. */
+  discard(): Promise<void>;
+}
+
+/**
+ * atomicWrite's first half: the temp file written and fsynced, the target not
+ * touched. For a writer that must have every one of several files staged before
+ * it replaces any (a config restore). A failed stage leaves nothing behind.
+ */
+export async function stageWrite(
+  filePath: string,
+  data: string | Uint8Array,
+  opts: { mode?: number } = {},
+): Promise<StagedWrite> {
   const dir = path.dirname(filePath);
   const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${++counter}.tmp`);
+  // Never leave scratch behind on a failed write — on a full disk that is the
+  // one thing that makes the next attempt fail too.
+  const discard = () => fs.rm(tmp, { force: true }).catch(() => {});
   try {
     const fh = await fs.open(tmp, "w", opts.mode);
     try {
@@ -99,14 +118,18 @@ export async function atomicWrite(
     } finally {
       await fh.close();
     }
-    await fs.rename(tmp, filePath);
   } catch (err) {
-    // Never leave scratch behind on a failed write — on a full disk that is the
-    // one thing that makes the next attempt fail too.
-    await fs.rm(tmp, { force: true }).catch(() => {});
+    await discard();
     throw err;
   }
-  await syncDirectory(dir);
+  return {
+    target: filePath,
+    async commit() {
+      await fs.rename(tmp, filePath);
+      await syncDirectory(dir);
+    },
+    discard,
+  };
 }
 
 /**

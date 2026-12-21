@@ -26,14 +26,19 @@ public enum HealthPost {
       var latencyMs: Double?
     }
     func twoPlaces(_ v: Double) -> Double { (v * 100).rounded() / 100 }
+    // JSONEncoder throws on NaN or infinity: a figure that is not a number is sent as 0.
+    func finiteOr0(_ v: Double) -> Double { v.isFinite ? twoPlaces(v) : 0 }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let wire = Wire(
       changed: changeId,
-      fps: twoPlaces(sample.fps), repeated: twoPlaces(sample.repeated), dropped: sample.dropped,
+      fps: finiteOr0(sample.fps), repeated: finiteOr0(sample.repeated), dropped: sample.dropped,
       at: Int64((at.timeIntervalSince1970 * 1000).rounded()),
       latencyMs: sample.latencyMs.flatMap { $0.isFinite && (0...maxLatencyMs).contains($0) ? twoPlaces($0) : nil })
-    return try! encoder.encode(wire)
+    // Every Double above is finite, so this does not fail. Were it to, the empty body
+    // is refused by the server (400) and the health log says so, rather than the
+    // helper trapping on air.
+    return (try? encoder.encode(wire)) ?? Data()
   }
 
   /// What an output that is switched off posts: `{ enabled: false }` and nothing

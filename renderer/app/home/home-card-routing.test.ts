@@ -78,4 +78,11 @@ describe("routing a home card", () => {
       );
     }
   });
+
+  test("a stored type that names an Object prototype member is not a Home card", () => {
+    // `in` on the table claimed these, so a hand-edited layout drew a blank tile
+    // instead of the renderer's unknown-type path.
+    const claimed = ["__proto__", "constructor", "hasOwnProperty", "toString", "valueOf"].filter((type) => isHomeCard({ type } as never));
+    assert.deepEqual(claimed, []);
+  });
 });

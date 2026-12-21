@@ -88,6 +88,18 @@ describe("findBetaOnlyCandidates", () => {
     }
   });
 
+  it("flags a fix that shares a file whose name git would quote (non-ASCII)", () => {
+    const dir = makeRepo();
+    commit(dir, "old.txt", "old", "chore: seed");
+    run(dir, ["tag", "v1.0.0"]);
+    commit(dir, "caf\u00e9.txt", "new", "feat(thing): add the thing");
+    commit(dir, "caf\u00e9.txt", "changed", "fix(thing): a change to the new thing");
+
+    const flagged = inRepo(dir, () => findBetaOnlyCandidates("v1.0.0", "v1.0.0"));
+    assert.equal(flagged.length, 1);
+    assert.equal(flagged[0].sharedWith[0].file, "caf\u00e9.txt");
+  });
+
   it("does not flag the same commit with a Beta-only: true trailer", () => {
     for (const type of PATCH_TYPES) {
       const dir = makeRepo();

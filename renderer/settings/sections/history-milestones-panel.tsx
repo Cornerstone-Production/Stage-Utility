@@ -13,10 +13,11 @@
 // a bad one comes back as a failure toast rather than as a row that silently
 // never appears.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 
 import { errorMessage } from "@main/services/errors";
+import { MAX_LABEL_LENGTH } from "@main/services/history-milestone-limits";
 import { invoke } from "../../lib/api";
 import { settingText } from "./advanced-settings";
 import { useFailedReads } from "../../lib/use-failed-reads";
@@ -93,8 +94,14 @@ export function HistoryMilestonesPanel() {
     };
   }, [fail]);
 
+  // A ref, not `saving`: two Enters inside one tick both read the same render's
+  // state, and the server stores every save under a fresh id, so the second
+  // would be a duplicate row.
+  const inFlight = useRef(false);
+
   async function add() {
-    if (!date || !label.trim()) return;
+    if (!date || !label.trim() || inFlight.current) return;
+    inFlight.current = true;
     setSaving(true);
     try {
       setList(await invoke<StoredMilestone[]>("history:saveMilestone", {
@@ -110,6 +117,7 @@ export function HistoryMilestonesPanel() {
       toast.error(`Couldn't save that milestone: ${errorMessage(e)}`);
       logFailure("history", "save that milestone", e);
     } finally {
+      inFlight.current = false;
       setSaving(false);
     }
   }
@@ -188,6 +196,7 @@ export function HistoryMilestonesPanel() {
             }}
             placeholder="Moved to two services"
             aria-label="Milestone label"
+            maxLength={MAX_LABEL_LENGTH}
           />
         </label>
         <label className="flex flex-col gap-1 text-caption2 text-fg-subtle">

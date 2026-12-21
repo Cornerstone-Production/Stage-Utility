@@ -86,7 +86,7 @@ function Row({ rackId, idx, rackLabel, dir, endpoint: e, stageDevices, showOwner
         <Cell label="Feed" placeholder="IEM / wedge…" value={e?.feedType ?? ""} onChange={(v) => edit(rackId, idx, "feedType", v)} />
       )}
       <td className={TD_PLAIN}>
-        <PathCell path={e?.path} stageDevices={stageDevices} editing={editing} onEditingChange={onEditing} onChange={(hops) => edit(rackId, idx, "path", hops)} />
+        <PathCell dir={dir} path={e?.path} stageDevices={stageDevices} editing={editing} onEditingChange={onEditing} onChange={(hops) => edit(rackId, idx, "path", hops)} />
       </td>
       {showOwner && <Cell label="Owner" placeholder="Owner" value={e?.owner ?? ""} onChange={(v) => edit(rackId, idx, "owner", v)} />}
     </tr>
@@ -137,7 +137,8 @@ export function PatchTable({
   racks: PatchDevice[];
   stageDevices: PatchDevice[];
   endpoints: PatchEndpoint[];
-  onChange: (next: PatchEndpoint[]) => void;
+  /** An updater, run on the list as it is when it applies: two edits before a re-render both land. */
+  onChange: (change: (prev: PatchEndpoint[]) => PatchEndpoint[]) => void;
   ripple: RippleState;
   /** Functional, so the one-shot disarm cannot overwrite a chip pressed meanwhile. */
   setRipple: (next: RippleState | ((r: RippleState) => RippleState)) => void;
@@ -174,10 +175,11 @@ export function PatchTable({
 
   function upsert(rackId: string, index: number, patch: Partial<PatchEndpoint>) {
     const k = keyOf(rackId, dir, index);
-    const existing = byKey.get(k) ?? { rackId, dir, index };
-    const next = endpoints.filter((e) => keyOf(e.rackId, e.dir, e.index) !== k);
-    next.push({ ...existing, ...patch });
-    onChange(next);
+    onChange((prev) => {
+      const at = prev.findIndex((e) => keyOf(e.rackId, e.dir, e.index) === k);
+      if (at < 0) return [...prev, { rackId, dir, index, ...patch }];
+      return prev.map((e, i) => (i === at ? { ...e, ...patch } : e));
+    });
   }
 
   // Route an edit through ripple when armed + the field is checked + it has a
@@ -185,7 +187,7 @@ export function PatchTable({
   function edit(rackId: string, index: number, field: RippleField, value: unknown) {
     const rackChannels = channelsOf(rackId);
     if (rippleActive && ripple.fields[field] && rippleHasValue(field, value)) {
-      onChange(rippleEndpoints({ endpoints, rackId, dir, startIndex: index, field, value, count: ripple.count, rackChannels, stageDevices }));
+      onChange((prev) => rippleEndpoints({ endpoints: prev, rackId, dir, startIndex: index, field, value, count: ripple.count, rackChannels, stageDevices }));
       rippledRef.current = true; // disarm on the next blur
     } else {
       upsert(rackId, index, { [field]: value } as Partial<PatchEndpoint>);

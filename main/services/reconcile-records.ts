@@ -1,20 +1,6 @@
-// reconcile-records.ts — On startup, finalize any history record left open
-// (endedAt == null) by a prior run that didn't close it (crash, or a process
-// restart after a service — the in-memory "current record" is gone, so nothing
-// would ever close the on-disk record and it shows "recording…" forever).
-//
-// Safe: at boot the service can't actually be live (we weren't running), and if it
-// IS still live, the recorder resumes the record on the next tick (ensureRecord
-// clears endedAt again, and the item on air reopens). So this only closes true
-// orphans.
-//
-// Closed the way the recorders close a record, with their own item closers from
-// service-recorder.ts: an SPL record's items get an end, a timeline's get an end
-// and a length. The one difference is the clock. This runs after the fact, so
-// "now" is never the end; the end is the latest moment the occurrence's records
-// show the service running.
-//
-// Records an older version's own close left half-closed: see repairOldBootCloses.
+// Close history records left open at boot. A live recorder reopens its record.
+// End at the latest moment the occurrence's records show the service running.
+// See repairOldBootCloses for records left half-closed by an earlier boot repair.
 
 import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 import { attendanceStore } from "./attendance-store.js";
@@ -59,24 +45,10 @@ function latestOwnMs(rec: OpenRecord): number {
 }
 
 /**
- * The last attendance sample per occurrence taken while the service ran: the one
- * clock that keeps ticking through a plan item.
- *
- * The item-shaped records stamp only item changes, and the recorder stamps a
- * change from this host's clock a moment AFTER Planning Center's live_start_at
- * for the incoming item. So their own latest stamp sits a second or two into the
- * last item, and a length computed from it is an item that ran for two seconds.
- * Attendance samples every 30 s while the service runs, pre-roll items above
- * SERVICE START included ("pre" in item mode, before serviceStartedAt). Taper
- * samples ("post") are the room emptying after the service and are left out.
- * So is a "pre" sample after serviceStartedAt: that is the NEXT occurrence's
- * arrival ramp, which a recorder holding the closed record through the
- * service-time change used to append to it. Records written before that was
- * fixed still carry those samples.
- *
- * Walks every attendance record, closed ones too, so a record missing its
- * samples (an import, a hand-edited file) is skipped rather than stopping every
- * orphan from being closed.
+ * Attendance keeps sampling through long items, where item timestamps only mark changes.
+ * Use the last in-service sample per occurrence, including pre-roll before SERVICE START.
+ * Exclude all `post` samples and any `pre` sample at or after serviceStartedAt.
+ * Include closed attendance records and skip missing samples.
  */
 function inServiceWitness(records: ServiceAttendance[]): Map<string, number> {
   const out = new Map<string, number>();
@@ -133,50 +105,20 @@ function laterIso(a: string, b: string | null): string {
 }
 
 /**
- * Put right the gap a boot-time close left in closed history records, by the
- * close reconcileOpenRecords makes now. Shared by the one-time boot repair
- * (repairOldBootCloses), an archive import and a rebuild from raw, which bring
- * in or recreate records the boot repair never saw. `only` limits it to those
- * keys.
+ * Repair a boot-close gap in closed history, optionally limited to imported or rebuilt keys.
+ * A gap is an open SPL item or a timeline item with no end or a readable start and no length.
  *
- * The gap. A close before v1.29.0 gave an SPL record an end and left the item on
- * air open, and gave the timeline's item on air an end (the record's last stamp,
- * a moment after that item went live) and no length; v1.29.0's own close still
- * leaves no length when nothing measured the item. A timeline item with an end,
- * a readable start and no length is only ever written by a boot close: every
- * other close measures it. History's Actual total skips such an item, and a
- * closed SPL record holds an item still running.
+ * Repair only the item that was on air. SPL uses its sole open item. Timeline uses the
+ * gap item with no end or with an end at the latest item timestamp. A step back can
+ * reopen an earlier entry with its original start, so start order would pick the wrong item.
+ * Leave ambiguous matches and gaps on other items alone.
  *
- * The fill, on the one item that was on air when the record was closed, and
- * only what the close would have written:
+ * End at the later of the record's latest timestamp and last in-service attendance sample.
+ * A timeline gets a length only when attendance measured it. Preserve an existing item
+ * end when unmeasured and preserve any later record end, including an operator edit.
  *
- *   - the end: the occurrence's last in-service people count, when it is later
- *     than every stamp the record's items hold; else that latest stamp
- *   - an SPL item gets that end; a timeline item gets it with its length when a
- *     people count measured it, an end alone when nothing did and it had none,
- *     and is left as it is when nothing did and it had an end
- *   - the record's end moves to that end when it is later, never earlier, so an
- *     end an operator set later stays
- *
- * Which item was on air. SPL: the record's one item with no end. Timeline: the
- * gap item with no end, or whose end is the latest stamp its items hold (the old
- * close stamped exactly that). Not by start order: a step back reopens an
- * earlier entry with its first start. More than one such item is a shape no
- * close leaves (two old fragments merged in History can) and is left and
- * logged; a merge leaving one is indistinguishable from a step back, and is
- * filled like one. A timeline gap item that is not the one on air (a record
- * resumed on another item after the old close) has nothing to measure it by
- * and is left and logged.
- *
- * An open record is not touched: reconcileOpenRecords closes those by the same
- * rule, and a live recorder owns them. Each record it changes is copied as it
- * was beside it first (see replaceKeepingPrior), and each record with the gap
- * it changes, leaves or cannot save is logged by key. A record with no gap is
- * not written, so a second run changes nothing.
- *
- * With the attendance records not all read, nothing is written: the end would
- * be taken without the witness, and a record repaired short would no longer
- * look like one to repair once the witness reads again.
+ * Open records belong to the live recorder or reconcileOpenRecords. Write nothing
+ * while attendance is unreadable, since a short repair could hide the gap permanently.
  */
 export async function repairBootCloseGaps(only?: ReadonlySet<string>): Promise<GapRepairResult> {
   const result: GapRepairResult = { repaired: [], leftAsIs: [], failed: [], waiting: null };
@@ -269,13 +211,7 @@ export async function repairBootCloseGaps(only?: ReadonlySet<string>): Promise<G
   return result;
 }
 
-/**
- * repairBootCloseGaps for records that arrived after the boot repair ran: an
- * archive import's, or a service Rebuild from raw recreated. What it could not
- * repair (an attendance record unreadable, a save that failed) is tried again
- * at the next start: the once-per-install marker is taken back, and the boot
- * run is a no-op on every record it already repaired.
- */
+/** Repair imported or rebuilt records. Clear the boot marker on failure so the next boot retries. */
 export async function repairArrivedRecords(keys: ReadonlySet<string>): Promise<GapRepairResult> {
   const retryAtNextStart = async () => {
     await historyRepairsStore.update((done) => {
@@ -307,15 +243,8 @@ export async function repairArrivedRecords(keys: ReadonlySet<string>): Promise<G
   return result;
 }
 
-/**
- * repairBootCloseGaps over every record, once per install, at boot: the records
- * a close before v1.29.0 wrote.
- *
- * The marker saves a record it could not measure from being looked at and
- * logged again on every boot. It is set only when every record was read and
- * every save landed, so a failure is tried again next boot. A marker that cannot
- * be written throws: the repair then runs again next boot.
- */
+/** Repair every record once per install. Mark completion only after all reads and saves
+ *  succeed, so boot retries failures and skips rechecking gaps it cannot measure. */
 async function repairOldBootCloses(): Promise<GapRepairResult | null> {
   if ((await historyRepairsStore.load())[OLD_BOOT_CLOSE_REPAIR]) return null;
   const result = await repairBootCloseGaps();
@@ -346,9 +275,7 @@ async function openRecords<T extends { serviceKey: string; endedAt?: string | nu
 export async function reconcileOpenRecords(): Promise<void> {
   const attendance = await attendanceStore.list();
   const witness = inServiceWitness(attendance);
-  // Before the close below, so the records it closes now (by today's rule) are
-  // not taken for the old close's. A repair that throws does not stop that
-  // close; its failure is thrown once the close is done.
+  // Repair earlier closes first and defer any repair failure until open records are closed.
   let repairFailure: unknown = null;
   try {
     const repair = await repairOldBootCloses();

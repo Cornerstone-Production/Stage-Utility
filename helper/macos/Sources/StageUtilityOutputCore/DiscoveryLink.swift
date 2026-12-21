@@ -85,6 +85,59 @@ public struct ProbeLinkState: Equatable {
   }
 }
 
+/// Reading the datagrams waiting on a probe socket, a few at a time.
+///
+/// The socket's read source fires on the main queue, where card outputs are handed
+/// their pictures. A host sending a flood to the socket's port (it is in every
+/// broadcast probe) would hold the main thread in an unbounded read loop. At most
+/// `perWakeup` are read per wakeup: the source is level-triggered, so it fires again
+/// for the rest, with other main-queue work in between.
+public enum DatagramDrain {
+  public static let perWakeup = 32
+
+  /// Calls `read` until it returns nil or `limit` datagrams were delivered; returns
+  /// how many were.
+  @discardableResult
+  public static func run<T>(limit: Int = perWakeup, read: () -> T?, deliver: (T) -> Void) -> Int {
+    var delivered = 0
+    while delivered < limit, let datagram = read() {
+      deliver(datagram)
+      delivered += 1
+    }
+    return delivered
+  }
+}
+
+/// What to say about datagrams on a probe socket that are not server replies: the
+/// first of a run, then nothing until a reply is believed, when the count of the rest
+/// is said once. A host sending junk at the port must not fill the log.
+public struct JunkDatagrams: Equatable {
+  private var announced = false
+  private var unsaid = 0
+
+  public init() {}
+
+  /// One more junk datagram: true when this one is to be logged.
+  public mutating func heard() -> Bool {
+    if !announced {
+      announced = true
+      return true
+    }
+    unsaid += 1
+    return false
+  }
+
+  /// A reply was believed: how many junk datagrams since the logged one went
+  /// unsaid, or nil when none. Starts a new run.
+  public mutating func replied() -> Int? {
+    defer {
+      announced = false
+      unsaid = 0
+    }
+    return unsaid > 0 ? unsaid : nil
+  }
+}
+
 /// Whether to believe an answer to a probe.
 ///
 /// Anything on the LAN can answer a broadcast. Once an output is bound to a server it
@@ -97,6 +150,10 @@ public struct ProbeLinkState: Equatable {
 /// that merely answered has not claimed anything. Two answers break it: one that says
 /// this output is set up on the server that sent it (an operator just claimed it
 /// there), and the release that makes it forget its server.
+///
+/// With a `server` file the probe goes to that one host, so an answer from any other
+/// address is not read at all (`senders`): it would otherwise still set, or forget,
+/// the server this output is bound to, and name it in the window.
 public struct ReplyFilter: Equatable {
   public enum Decision: Equatable {
     /// Believed, and what it does to the server the output remembers.
@@ -105,16 +162,48 @@ public struct ReplyFilter: Equatable {
     /// per run for each of the two, so the log has the line and a noisy host cannot
     /// fill it.
     case ignore(firstTime: Bool)
+    /// From an address the probe was not sent to, when it went to one host.
+    /// `firstTime` once per run, like `ignore`.
+    case stranger(firstTime: Bool)
   }
 
+  /// Who may answer. `.only` holds the server file's host's IPv4 address in network
+  /// byte order (`in_addr.s_addr`), nil until it has resolved: until then nobody is.
+  public enum Senders: Equatable {
+    case anyone
+    case only(UInt32?)
+  }
+
+  public private(set) var senders: Senders
   private var announcedBound = false
   private var announcedFollowing = false
+  private var announcedStranger = false
   /// The server an unbound output is following, once one has answered.
   public private(set) var following: String?
 
-  public init() {}
+  public init(senders: Senders = .anyone) { self.senders = senders }
 
-  public mutating func decide(_ reply: DiscoveryReply, boundTo: String?) -> Decision {
+  /// For one output's discovery: with a `server` file (`unicast`) only its host is
+  /// heard, and nobody until it has resolved.
+  public init(unicast: Bool) { self.init(senders: unicast ? .only(nil) : .anyone) }
+
+  /// A search began again: what was announced and followed is forgotten, but who may
+  /// answer is not. The server file's host is the same host across a restart.
+  public mutating func searchBegan() { self = ReplyFilter(senders: senders) }
+
+  /// The server file's host resolved to `address` (`in_addr.s_addr`). Nothing for a
+  /// broadcast search, which hears anyone.
+  public mutating func resolved(_ address: UInt32) {
+    if case .only = senders { senders = .only(address) }
+  }
+
+  /// `sender` is the datagram's source address in network byte order, nil when it
+  /// is not known (refused whenever `senders` is `.only`).
+  public mutating func decide(_ reply: DiscoveryReply, boundTo: String?, from sender: UInt32? = nil) -> Decision {
+    if case .only(let expected) = senders, expected == nil || sender != expected {
+      defer { announcedStranger = true }
+      return .stranger(firstTime: !announcedStranger)
+    }
     if let boundTo {
       guard reply.serverId == boundTo else { return Self.ignore(&announcedBound) }
       // Released by its own server: free to follow whoever answers next.

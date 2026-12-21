@@ -472,6 +472,13 @@ feed exists under **Paste this into the device** — the exact address to
 paste, with **Copy** (its label reads "Copied" for a moment after) — and
 **Password**.
 
+The password is hidden until you press **Show password**: it reads as a row
+of dots in its own field and where it sits inside the SRT and RTMP address.
+**Copy** and **Copy password** put the real value on the clipboard without
+showing it (if the browser refuses the copy, the address is shown and selected
+so Ctrl+C or Cmd+C works). Closing the editor or opening another feed hides it
+again; nothing about it is saved.
+
 The password is part of the SRT and RTMP addresses already (a device pushing
 without it is refused); for WHIP it is OBS's Bearer Token, entered separately
 under Settings, Stream, Service WHIP. **New password** replaces it and drops

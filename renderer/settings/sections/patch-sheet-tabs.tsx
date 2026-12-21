@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { DropdownMenu } from "radix-ui";
 import { MoreHorizontalIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 
-import { MENU_ITEM, MENU_ITEM_DANGER, menuContent } from "../../components/ui";
+import { MENU_ITEM, MENU_ITEM_DANGER, menuContent, toast } from "../../components/ui";
 import { cn } from "../../lib/cn";
 
 const TAB = "shrink-0 py-2 font-medium text-footnote transition-colors";
@@ -13,7 +13,8 @@ const TAB = "shrink-0 py-2 font-medium text-footnote transition-colors";
  * Delete. "+" adds a sheet.
  *
  * Rename edits the tab's own label in place and commits on Enter or blur; Escape
- * keeps the old name. An empty name is not a name, so it keeps the old one too.
+ * keeps the old name. An empty name is not a name, and another sheet's name would
+ * make two tabs alike, so either keeps the old one too.
  */
 export function SheetTabs({
   sheets,
@@ -47,7 +48,13 @@ export function SheetTabs({
     renamingRef.current = false;
     setRenamingId(null);
     const name = draftName.trim();
-    if (commit && name && name !== current) onRename(name);
+    if (!commit || !name || name === current) return;
+    // Two tabs of one name cannot be told apart, here or on /patch; Add sheet already picks a free one.
+    if (sheets.some((s) => s.id !== renamingId && s.name.trim() === name)) {
+      toast.error(`A sheet is already named "${name}". The name is kept as it was.`);
+      return;
+    }
+    onRename(name);
   }
 
   return (

@@ -23,6 +23,9 @@ const { decodePacket, encodeMessage } = await import("./osc-codec.js");
 const { oscStore } = await import("./osc-store.js");
 const { settingsStore } = await import("./settings-store.js");
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
 const BY_NAME = "22222222-2222-4222-8222-222222222222";

@@ -294,14 +294,3 @@ export async function listImages(dirName: string): Promise<string[]> {
   }
 }
 
-/** Write bytes back under a known name — used when restoring a backup. Refuses a
- *  name that is not content-addressed-looking, so a bundle cannot write anywhere. */
-export async function restoreImage(dirName: string, file: string, data: Buffer): Promise<boolean> {
-  if (!/^[A-Za-z0-9._-]+$/.test(file) || file.includes("..")) return false;
-  const ext = file.split(".").pop()?.toLowerCase() ?? "";
-  if (!MIME_BY_EXT[ext]) return false;
-  const d = imageDir(dirName);
-  await fs.mkdir(d, { recursive: true });
-  await atomicWrite(path.join(d, file), data);
-  return true;
-}

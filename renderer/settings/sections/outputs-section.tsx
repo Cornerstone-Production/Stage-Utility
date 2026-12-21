@@ -459,7 +459,7 @@ export function OutputRow({ output, views, baseUrl, online, struggles, lags, out
                   the moment it is assigned — so the name you look at every week
                   was the one name you could not change. */}
               {assignedView && (
-                <DropdownMenu.Item onSelect={() => setRenamingView(true)} className={MENU_ITEM}>
+                <DropdownMenu.Item onSelect={() => { setViewName(assignedView.name); setRenamingView(true); }} className={MENU_ITEM}>
                   <PencilIcon className="size-3.5 text-fg-subtle" />
                   Rename view
                 </DropdownMenu.Item>
@@ -584,18 +584,20 @@ export function OutputRow({ output, views, baseUrl, online, struggles, lags, out
         {/* A pill, not a full-width field. The card is a thing you glance at;
             a form control spanning it made every card read as a form. */}
         {/* Controlled, because it is opened from a menu item: Radix closes the
-            menu on select, which would unmount an inline trigger mid-click. */}
+            menu on select, which would unmount an inline trigger mid-click. The
+            item fills in the name: onOpenChange does not run for an open set here. */}
         {assignedView && (
           <Dialog
             open={renamingView}
-            onOpenChange={(o: boolean) => { setRenamingView(o); if (o) setViewName(assignedView.name); }}
+            onOpenChange={setRenamingView}
             title={`Rename "${assignedView.name}"`}
             description="This renames the view itself, so it changes everywhere the view is used."
             confirmLabel="Rename"
             confirmDisabled={viewName.trim().length === 0}
             onConfirm={() => {
               const next = viewName.trim();
-              if (next && next !== assignedView.name) onRenameView(assignedView.id, next);
+              // A refused rename (false) keeps the dialog open on what was typed; the refusal is toasted.
+              if (next && next !== assignedView.name) return onRenameView(assignedView.id, next);
             }}
           >
             <Input value={viewName} onChange={(e) => setViewName(e.target.value)} autoFocus />
