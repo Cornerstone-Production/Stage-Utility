@@ -51,10 +51,11 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
 
   private adapter: SmaartAdapter | null = null;
   private streamClosers: (() => void)[] = [];
-  /** A reading has arrived since the last connect. The back-off is forgiven on
-   *  the first one, not on connect: a Smaart that answers the control socket but
-   *  never streams would otherwise be retried at the base delay forever. */
-  private streaming = false;
+  /** Meters still to send their first reading since the last connect. The
+   *  back-off is forgiven once every one has, not on connect: a Smaart that
+   *  answers the control socket but leaves a meter silent would otherwise be
+   *  torn down and redialled at the base delay forever. */
+  private unread = new Set<string>();
 
   /** Coalesces a burst of readings into one broadcast. */
   private readonly throttle = trailing(BROADCAST_THROTTLE_MS, () => this.publish(this.last, false));
@@ -134,7 +135,7 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
         };
       }
       this.last = { connected: true, apiVersion: adapter.apiVersion, meters };
-      this.streaming = false;
+      this.unread = new Set(Object.keys(meters));
       this.openStreams(adapter, inputs);
       if (inputs.length === 0) this.resetBackoff();
       this.report(
@@ -181,10 +182,7 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
    *  (offline, stopped or superseded) is not this connection's. */
   private onReading(adapter: SmaartAdapter, id: string, reading: SplReading): void {
     if (this.adapter !== adapter) return;
-    if (!this.streaming) {
-      this.streaming = true;
-      this.resetBackoff();
-    }
+    if (this.unread.delete(id) && this.unread.size === 0) this.resetBackoff();
     const meter = this.last.meters[id];
     this.last = {
       ...this.last,

@@ -21,6 +21,8 @@ const realAdapter = smaartDeps.adapter;
 class ScriptedSmaart implements SmaartAdapter {
   readonly serverInfo = null;
   closed = false;
+  /** How many of its streams the service closed. */
+  streamsClosed = 0;
   private streamCloses: ((stall?: SplStreamStall) => void)[] = [];
   private streamReadings: ((r: SplReading) => void)[] = [];
   private held: { resolve: () => void; reject: (e: Error) => void } | null = null;
@@ -54,7 +56,9 @@ class ScriptedSmaart implements SmaartAdapter {
   ): () => void {
     this.streamCloses.push(onClose);
     this.streamReadings.push(onReading);
-    return () => {};
+    return () => {
+      this.streamsClosed++;
+    };
   }
 
   /** Every stream gives up at once, as the adapter's watchdog does when Smaart stops pushing. */
@@ -63,8 +67,8 @@ class ScriptedSmaart implements SmaartAdapter {
   }
 
   /** One stream delivers a reading. */
-  read(r: SplReading): void {
-    this.streamReadings[0]?.(r);
+  read(r: SplReading, stream = 0): void {
+    this.streamReadings[stream]?.(r);
   }
 
   /** One stream drops, as Smaart closing a meter socket does. */
@@ -170,7 +174,8 @@ test("Smaart: a dropped stream queues one reconnect, not one per stream the clos
 test("Smaart: a failure after the streams opened queues one reconnect", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   quiet(t);
-  smaartDeps.adapter = () => new ScriptedSmaart("4", [input(1)]);
+  const live = new ScriptedSmaart("4", [input(1)]);
+  smaartDeps.adapter = () => live;
   const delays = retries(t);
   // Something past openStreams throws — here the connection listener — so the
   // connect fails with a stream already open on the adapter it closes.
@@ -182,6 +187,7 @@ test("Smaart: a failure after the streams opened queues one reconnect", async (t
   await settle();
 
   assert.equal(delays.length, 1, `one failed connect queued ${delays.length} reconnects`);
+  assert.equal(live.streamsClosed, 1, "the failed connect left its stream open");
 });
 
 test("Smaart: streams that stall on every connect back off instead of retrying at the base delay", async (t) => {
@@ -287,4 +293,47 @@ test("Smaart: a reading after going offline leaves no meter in later offline sna
     [],
     "a reading taken while offline came back in a later offline snapshot",
   );
+});
+
+test("Smaart: one silent meter beside a reading one still backs off", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  quiet(t);
+  const adapters: ScriptedSmaart[] = [];
+  smaartDeps.adapter = () => {
+    const a = new ScriptedSmaart("4", [input(1), input(2)]);
+    adapters.push(a);
+    return a;
+  };
+  const delays = retries(t);
+  const reading = { deviceName: "dev", channelName: "ch1", metrics: { "SPL A Slow": 80 }, timestamp: null };
+
+  smaartService.configure("smaart.example", 26000, null);
+  await settle();
+  for (let i = 0; i < 3; i++) {
+    adapters.at(-1)?.read(reading, 0);
+    adapters.at(-1)?.stallAll("idle");
+    await settle();
+    t.mock.timers.tick(delays.at(-1) ?? 0);
+    await settle();
+  }
+
+  assert.ok(
+    delays[0] < delays[1] && delays[1] < delays[2],
+    `a Smaart with one silent meter was redialled at ${delays.join(", ")} ms`,
+  );
+});
+
+test("Smaart: a snapshot already read does not change under its reader", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  quiet(t);
+  const live = new ScriptedSmaart("4", [input(1)]);
+  smaartDeps.adapter = () => live;
+
+  smaartService.configure("smaart.example", 26000, null);
+  await settle();
+  const before = smaartService.getLatest();
+  live.read({ deviceName: "dev", channelName: "ch1", metrics: { "SPL A Slow": 80 }, timestamp: null });
+
+  assert.deepEqual(before.meters["dev::ch1"]?.metrics, {}, "a reading wrote into a snapshot already handed out");
+  assert.deepEqual(smaartService.getLatest().meters["dev::ch1"]?.metrics, { "SPL A Slow": 80 });
 });

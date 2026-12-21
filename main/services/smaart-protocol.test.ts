@@ -168,7 +168,7 @@ test("Smaart: a meter stream that goes silent is closed; one that keeps reading 
   assert.equal(readings.length, 240, "a frame after the stream closed was read");
 });
 
-test("Smaart: closing a meter stream stops its watchdog", async (t) => {
+test("Smaart: a meter stream the service closes reports one plain close, not a stall", async (t) => {
   useFakeSocket(t);
   const adapter = new ModernSmaartAdapter("smaart.example", 26000);
   const closes: unknown[] = [];
@@ -178,5 +178,5 @@ test("Smaart: closing a meter stream stops its watchdog", async (t) => {
   close();
   t.mock.timers.tick(60_000);
 
-  assert.deepEqual(closes, [undefined], "the closer's own close was reported as a stall, or twice");
+  assert.deepEqual(closes, [undefined], "the service's own close was reported as a stall, or twice");
 });
