@@ -295,7 +295,9 @@ A time window requires two 24-hour times in `HH:MM` format (`00:00` through
 `23:59`). It may cross midnight, for example `22:00` to `02:00`. Day-of-week
 uses the days you tick and matches every day when no days are selected. Both
 conditions use the app's time zone (Settings → Advanced → General). A save with
-invalid time or day values is refused. A malformed condition already stored on
+invalid time or day values is refused. The editor and New cue name the field, a blank one
+included, and send nothing until it is fixed; the footer reads **Fix it to save**.
+That holds for a value an older release stored, too, whatever else is being edited. A malformed condition already stored on
 disk does not hold and writes one `[automation]` warning per rule per server run
 when evaluated.
 
@@ -475,12 +477,14 @@ switch or Run — opens the editor in a dialog over the list, so the list and th
 tabs stay where they are. **Test** and **Delete** are in its footer beside
 **Cancel** and **Save**; Escape, the overlay and Cancel all discard the draft, and
 a save the server refuses leaves the dialog open with the change still in it.
-Deleting asks first, naming the commands that go and the screens whose Buttons press them. The editor's header repeats **Used on**. Where a command is used is read again
+Deleting asks first, naming the commands that go and the screens whose Buttons press them. A pair is deleted `_on` rule first; if the `_off` rule then fails, the toast says so, the list shows the half that is left, and it is deleted from its own row. The editor's header repeats **Used on**. Where a command is used is read again
 whenever any view is added, removed, renamed or saved, from this page or anywhere
 else, after a short pause, so the chips follow a Button as it is added or deleted.
 
 Adds, edits and deletes are each logged on `/log` under `[automation]`, with the
-rule's name and id, so a bulk delete leaves a record of exactly which rules went.
+rule's name and id, so a bulk delete leaves a record of exactly which rules went. A
+save, delete or **Test** the editor could not complete is logged there too, as
+`could not save a rule (<id>): <reason>`, with the id of the half that failed.
 A command's name is on its add line, and a line of its own says when a command's name
 changes or a rule stops being a command, which is where to look when a console button
 reads **Unbound**.
@@ -963,7 +967,9 @@ suppressed. It does not use up **once per service**.
 
 **Test** in the editor's footer is the same run, by the same route, for the saved
 rule: it respects simulate and disarm, and asks first when the rule is set to
-**Ask twice**.
+**Ask twice**. While the half on screen has unsaved changes it is disabled,
+and its tooltip says to save first: it would fire the saved version, not the one
+being edited.
 
 A pair's row has one Run button per half, **Run on** and **Run off**, stacked on
 a narrow screen. Each runs its own rule exactly as above: it asks first when that
