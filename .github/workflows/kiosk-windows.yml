@@ -30,7 +30,7 @@ jobs:
   acl:
     name: Kiosk state folder ACLs
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,41 +42,3 @@ jobs:
           & ./scripts/test-windows-acl.ps1
           exit $LASTEXITCODE
 
-      # Guard proofs only, removed once they have run: each runs the cases that
-      # guard one check against the installer with that check cut out, and must fail.
-      - name: Cases N without no-link-check
-        if: always()
-        shell: powershell
-        run: |
-          & ./scripts/test-windows-acl.ps1 -Mutation no-link-check -Only N
-          exit $LASTEXITCODE
-      - name: Cases N without no-link-flag
-        if: always()
-        shell: powershell
-        run: |
-          & ./scripts/test-windows-acl.ps1 -Mutation no-link-flag -Only N
-          exit $LASTEXITCODE
-      - name: Cases Q without no-owner-check
-        if: always()
-        shell: powershell
-        run: |
-          & ./scripts/test-windows-acl.ps1 -Mutation no-owner-check -Only Q
-          exit $LASTEXITCODE
-      - name: Cases R,N,S without no-task-enable
-        if: always()
-        shell: powershell
-        run: |
-          & ./scripts/test-windows-acl.ps1 -Mutation no-task-enable -Only R,N,S
-          exit $LASTEXITCODE
-      - name: Cases C,D,E,F,P without no-aside-lock
-        if: always()
-        shell: powershell
-        run: |
-          & ./scripts/test-windows-acl.ps1 -Mutation no-aside-lock -Only C,D,E,F,P
-          exit $LASTEXITCODE
-      - name: Cases C,D,E,F,P without no-dacl-restore
-        if: always()
-        shell: powershell
-        run: |
-          & ./scripts/test-windows-acl.ps1 -Mutation no-dacl-restore -Only C,D,E,F,P
-          exit $LASTEXITCODE
