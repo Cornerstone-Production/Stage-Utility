@@ -37,6 +37,8 @@ const stub = stubFetchWithLog((url, init) => {
   const method = init?.method ?? "GET";
   if (method === "GET") return path === "/api/osc/feedback-port" ? ok({ port: 9000 }) : ok(path === "/api/osc/targets" ? [TARGET] : []);
   const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+  // The shared event stream reports its subscriptions whenever it settles; that is not the panel's write.
+  if (path.startsWith("/api/events/")) return ok({});
   writes.push({ method, path, body });
   if (path === "/api/osc/feedback-port") return ok({ port: body.port });
   return ok([TARGET]);
