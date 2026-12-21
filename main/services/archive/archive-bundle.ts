@@ -30,7 +30,17 @@ import type { BaptismSession, ServiceAttendance, ServiceSplHistory, ServiceTimel
 import { StoreReadError } from "../data-store.js";
 import { archiveRoot, isInside, serviceDirName } from "./archive-paths.js";
 import { unreadableArchiveFile } from "./archive-rows.js";
-import { ARCHIVE_UNZIP_LIMITS, ArchiveRefusedError, refuseArchive, unzipBounded } from "./archive-unzip.js";
+import {
+  ARCHIVE_UNZIP_LIMITS,
+  ArchiveRefusedError,
+  ArchiveScratchError,
+  dropScratch,
+  makeScratch,
+  refuseArchive,
+  scratchFailed,
+  unzipBounded,
+  type UnpackedArchive,
+} from "./archive-unzip.js";
 import {
   baptismSessions,
   keyedRecords,
@@ -283,7 +293,7 @@ function looksLikeConfigSnapshot(bytes: Uint8Array): boolean {
 /** An archive unpacked and checked: the records to write, and those of them
  *  flagged. See archive-check.ts. */
 interface Bundle {
-  files: Map<string, Uint8Array>;
+  files: UnpackedArchive;
   manifest: ArchiveManifest;
   spl: ServiceSplHistory[];
   attendance: ServiceAttendance[];
@@ -293,17 +303,36 @@ interface Bundle {
 }
 
 /**
- * Unpack and check everything, so a caller reads only what passed. Throws a
- * readable reason, on an [archive] line, for what would corrupt a store: nothing
- * is written before this returns. inspect runs the same, so an archive it
- * accepts is one import takes.
+ * Unpack `zip` to a scratch folder, hand it to `run`, and remove the folder
+ * however `run` ends. inspect and import both read an archive through this.
  */
-function open(zip: Uint8Array): Bundle {
-  let files: Map<string, Uint8Array>;
+async function withBundle<T>(zip: Uint8Array, run: (bundle: Bundle) => Promise<T>): Promise<T> {
+  let dir: string;
   try {
-    files = unzipBounded(zip);
+    dir = await makeScratch();
   } catch (err) {
-    if (err instanceof ArchiveRefusedError) throw err;
+    throw scratchFailed(err);
+  }
+  try {
+    return await run(open(zip, dir));
+  } finally {
+    await dropScratch(dir);
+  }
+}
+
+/**
+ * Unpack into `dir` and check everything, so a caller reads only what passed.
+ * Throws a readable reason, on an [archive] line, for what would corrupt a
+ * store: nothing is written before this returns. inspect runs the same, so an
+ * archive it accepts is one import takes.
+ */
+function open(zip: Uint8Array, dir: string): Bundle {
+  let files: UnpackedArchive;
+  try {
+    files = unzipBounded(zip, dir);
+  } catch (err) {
+    // Refused, or this box's disk would not take it: neither is "not a zip".
+    if (err instanceof ArchiveRefusedError || err instanceof ArchiveScratchError) throw err;
     // The realistic mistake is a config snapshot (plain JSON): name it here.
     throw refuseArchive(
       looksLikeConfigSnapshot(zip)
@@ -369,7 +398,7 @@ function refused(fault: string): Error {
 
 /** Parse a store member, refusing rather than importing nothing from a corrupt
  *  one. Null when the archive does not carry it. */
-function requireStore(files: Map<string, Uint8Array>, name: string): unknown {
+function requireStore(files: UnpackedArchive, name: string): unknown {
   const raw = files.get(`stores/${name}`);
   if (!raw) return null;
   try {
@@ -409,7 +438,10 @@ function archiveRecordsByKey(bundle: Bundle): Map<string, Record<string, unknown
 
 /** What an import would do. Writes nothing. */
 export async function inspectArchive(zip: Uint8Array): Promise<ImportPlan> {
-  const bundle = open(zip);
+  return withBundle(zip, (bundle) => inspectBundle(bundle));
+}
+
+async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
   const { manifest } = bundle;
   const local = await localServices();
   const services = manifest.services;
@@ -443,7 +475,10 @@ export async function importArchive(
   zip: Uint8Array,
   opts: { mode?: ServiceDisposition } = {},
 ): Promise<ImportResult> {
-  const bundle = open(zip);
+  return withBundle(zip, (bundle) => importBundle(bundle, opts.mode ?? "skip"));
+}
+
+async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<ImportResult> {
   const { files, manifest, spl, attendance, timeline } = bundle;
   const local = await localServices();
 
@@ -453,7 +488,6 @@ export async function importArchive(
   // Mode applies only to services whose content DIFFERS, so the result matches
   // the readout the operator agreed to ("50 differ" must not come back as
   // "merged 56").
-  const mode = opts.mode ?? "skip";
   const mineByKey = await localRecordsByKey();
   const theirsByKey = archiveRecordsByKey(bundle);
   const contentDiffers = (key: string) =>
@@ -584,7 +618,7 @@ export async function importArchive(
     // walk out of the archive root.
     const prefix = `archive/${s.dir}/`;
     const dirName = serviceDirName(s.serviceKey, s.serviceDate);
-    for (const [name, bytes] of files) {
+    for (const name of files.names()) {
       if (!name.startsWith(prefix)) continue;
       // Reject '', '.', '..' and NUL leaves: '..' joins to the archive root (EISDIR
       // after records were written), '.' writes a file where the service dir belongs.
@@ -597,6 +631,8 @@ export async function importArchive(
       // Strictly under the root, never the root itself.
       if (!isInside(archiveRoot(), dest) || path.resolve(dest) === path.resolve(archiveRoot())) continue;
       try {
+        // Read here, one entry at a time: only this one is in memory.
+        const bytes = (await files.read(name))!;
         await fs.mkdir(path.dirname(dest), { recursive: true });
         let out = new TextDecoder().decode(bytes);
         if (merge.has(s.serviceKey) && name.endsWith(".csv")) {
