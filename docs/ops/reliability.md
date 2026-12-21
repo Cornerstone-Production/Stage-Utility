@@ -575,6 +575,8 @@ are the exception: one bad field in them never refuses the restore.
   `{id, text, done}`, is dropped and the rest of that note kept; an entry whose
   key is not an object id is left out.
 - **Saved colors.** An entry that is not a color the picker reads is dropped.
+- **Baptism auto-start.** A rule that is not whole (a true or false `enabled` and a text
+  keyword) is left out, so it runs at its default, off; a keyword is cut to 80 characters.
 - **Layout library.** A saved custom layout whose layout is not one, or a saved
   group whose object is not an object, or either with no text id, is left out; a
   name that is not text is restored as the id.

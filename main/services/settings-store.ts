@@ -5,6 +5,7 @@ import type { AutoUpdateSettings, BaptismAutoStart, BaptismMode, DisplayInfo, Ou
 import { NO_APP_ICON, type AppIconSettings } from "./app-icon.js";
 import { setAppTimeZone } from "./app-timezone.js";
 import { externalizeBrandingImages } from "./branding-image-store.js";
+import { DEFAULT_BAPTISM_AUTO_START } from "./baptism-autostart.js";
 import { DataStore } from "./data-store.js";
 import { ID_KINDS, initialFloor, nextId, type IdKind } from "./id-allocator.js";
 import { settingsRestoreCheck } from "./settings-restore-check.js";
@@ -123,7 +124,7 @@ export interface SettingsData extends AppIconSettings {
 export const DEFAULT_SETTINGS: SettingsData = {
   // Off until someone turns it on: a timer that starts itself unasked during a
   // service is worse than one that has to be started.
-  baptismAutoStart: { enabled: false, testimonyKeyword: "baptism stories" },
+  baptismAutoStart: { ...DEFAULT_BAPTISM_AUTO_START },
   baptismDefaultMode: "grouped",
   serviceTypeId: null,
   serviceTypeName: null,

@@ -13,7 +13,23 @@
 // lands on whichever person is timing. Started from the item the baptisms actually
 // happen during, it belongs to neither phase.
 
+import { isRecord } from "../types/is-record.js";
 import type { BaptismAutoStart, BaptismTriggers } from "../types/stage.js";
+
+/** Off until someone turns it on: a timer that starts itself unasked during a service is worse than one that has to be started. */
+export const DEFAULT_BAPTISM_AUTO_START: BaptismAutoStart = { enabled: false, testimonyKeyword: "baptism stories" };
+
+/**
+ * The stored keyword rule as a whole one, or the default when what is stored is not (a restored or
+ * hand-edited file with no keyword, say). A half-formed rule is not read as half on: it reads as not
+ * configured, so nothing starts the timer that the operator never set up.
+ */
+export function readBaptismAutoStart(stored: unknown): BaptismAutoStart {
+  if (isRecord(stored) && typeof stored.enabled === "boolean" && typeof stored.testimonyKeyword === "string") {
+    return { enabled: stored.enabled, testimonyKeyword: stored.testimonyKeyword };
+  }
+  return { ...DEFAULT_BAPTISM_AUTO_START };
+}
 
 /** What the timer should do when an item goes live. */
 export type AutoAction = "start-testimonies" | "start-baptisms" | null;
@@ -55,7 +71,8 @@ export function autoStartAction(input: AutoStartInput): AutoAction {
     return "start-testimonies";
   }
 
-  const keyword = auto?.enabled ? auto.testimonyKeyword.trim().toLowerCase() : "";
+  const { enabled, testimonyKeyword } = readBaptismAutoStart(auto);
+  const keyword = enabled ? testimonyKeyword.trim().toLowerCase() : "";
   if (keyword && (itemTitle ?? "").toLowerCase().includes(keyword)) {
     return "start-testimonies";
   }

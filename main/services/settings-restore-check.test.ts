@@ -151,6 +151,17 @@ describe("settings.json restore check", () => {
     });
   }
 
+  test("a baptism auto-start rule that is not whole is left out, so it runs at its default, and says so", async (t) => {
+    const warnings = captureConsole(t as TestContext, "warn");
+    for (const rule of [{ enabled: true }, { testimonyKeyword: "x" }, { enabled: "yes", testimonyKeyword: "x" }, { enabled: true, testimonyKeyword: 5 }]) {
+      warnings.length = 0;
+      const result = await settingsRestoreCheck({ baptismAutoStart: rule, planMode: "auto" });
+      assert.ok(result.ok, !result.ok ? result.reason : "");
+      assert.deepEqual(result.value, { planMode: "auto" }, JSON.stringify(rule));
+      assert.equal(warnings.filter((w) => w.startsWith("[config-snapshot] restore: baptismAutoStart")).length, 1, warnings.join("\n"));
+    }
+  });
+
   test("a screen's address is stored as setOutputSlug stores it, and an empty one is removed", async () => {
     const result = await settingsRestoreCheck({ outputs: [{ ...SCREEN, slug: " Lobby-TV " }, { id: "2", name: "Two", slug: "  " }] });
     assert.ok(result.ok, !result.ok ? result.reason : "");
