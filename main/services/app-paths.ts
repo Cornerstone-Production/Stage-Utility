@@ -11,6 +11,7 @@
 // non-destructive, the first time we resolve a target dir with no settings.json
 // we look for an older dir that still holds config and copy it forward. The
 // source is left intact, and nothing the target already holds is overwritten.
+// A copy that does not finish lands nothing and is tried again at the next start.
 // This is what keeps the App ID, secrets, logos, and slot layout from
 // disappearing after an update/rename.
 
@@ -54,56 +55,139 @@ function legacyCandidates(target: string): string[] {
 /** Only usable together: secrets.bin opens with the encryption.key it was saved with. */
 const SECRET_PAIR = ["secrets.bin", "encryption.key"];
 
+/** Where a migration copies the legacy dir first, inside the target so the
+ *  moves into place are renames on one filesystem. */
+const STAGING = ".legacy-migration";
+/** Present while a migration has not finished: the next start tries it again,
+ *  though the target may by then hold a settings.json of its own. */
+const PENDING = ".legacy-migration-pending";
+
+const exists = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+
+/** Every path under `dir`, relative to it, a folder before what it holds. */
+function walk(dir: string, rel = ""): { rel: string; isDir: boolean }[] {
+  const out: { rel: string; isDir: boolean }[] = [];
+  for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+    const child = path.join(rel, e.name);
+    out.push({ rel: child, isDir: e.isDirectory() });
+    if (e.isDirectory()) out.push(...walk(dir, child));
+  }
+  return out;
+}
+
 /**
  * Copy `source` into `target`, never over anything `target` already holds. A file
  * already there is kept and named on a line. secrets.bin and encryption.key move
  * as a pair: when `target` holds either, neither is copied, since the legacy one
  * beside the target's own could not open its partner, and an unreadable
  * secrets.bin refuses every save of a secret.
+ *
+ * Copied whole into a staging folder first, then moved into place, settings.json
+ * last: a copy that fails part-way puts nothing in `target`, and settings.json,
+ * which says a dir holds data, lands only once everything else has.
  */
 function copyMissing(source: string, target: string): void {
-  const held = SECRET_PAIR.filter((name) => fs.existsSync(path.join(target, name)));
-  fs.cpSync(source, target, {
-    recursive: true,
-    force: false,
-    errorOnExist: false,
-    filter: (src, dest) => {
-      if (src === source) return true;
-      const rel = path.relative(source, src);
-      if (held.length > 0 && SECRET_PAIR.includes(rel) && !held.includes(rel)) {
-        console.warn(`[app-paths] did not copy ${rel} from ${source}: ${target} holds its own ${held.join(" and ")}, which only works with its own partner`);
-        return false;
+  const staging = path.join(target, STAGING);
+  fs.rmSync(staging, { recursive: true, force: true });
+  try {
+    fs.cpSync(source, staging, { recursive: true, errorOnExist: true, force: false });
+    const held = SECRET_PAIR.filter((name) => exists(path.join(target, name)));
+    const placed: string[] = [];
+    const place = (rel: string) => {
+      const dest = path.join(target, rel);
+      if (exists(dest)) {
+        console.warn(`[app-paths] kept ${rel} already in ${target}; the one in ${source} was not copied over it`);
+        return;
       }
-      const there = fs.lstatSync(dest, { throwIfNoEntry: false });
-      if (!there) return true;
-      // A folder in both is merged, file by file.
-      if (there.isDirectory() && fs.lstatSync(src).isDirectory()) return true;
-      console.warn(`[app-paths] kept ${rel} already in ${target}; the one in ${source} was not copied over it`);
-      return false;
-    },
-  });
+      fs.renameSync(path.join(staging, rel), dest);
+      placed.push(dest);
+    };
+    for (const { rel, isDir } of walk(staging)) {
+      if (rel === "settings.json" || SECRET_PAIR.includes(rel)) continue;
+      const dest = path.join(target, rel);
+      // A folder in both is merged, file by file; one only in the source moves whole.
+      if (isDir && fs.lstatSync(dest, { throwIfNoEntry: false })?.isDirectory()) continue;
+      if (isDir && exists(dest)) {
+        console.warn(`[app-paths] kept ${rel} already in ${target}; the one in ${source} was not copied over it`);
+        continue;
+      }
+      // Under a folder that moved whole, already in place.
+      if (!exists(path.join(staging, rel))) continue;
+      place(rel);
+    }
+    const pair = SECRET_PAIR.filter((name) => exists(path.join(staging, name)));
+    if (held.length > 0) {
+      for (const rel of pair) {
+        if (held.includes(rel)) place(rel);
+        else console.warn(`[app-paths] did not copy ${rel} from ${source}: ${target} holds its own ${held.join(" and ")}, which only works with its own partner`);
+      }
+    } else {
+      const before = placed.length;
+      try {
+        for (const rel of pair) place(rel);
+      } catch (err) {
+        // Both or neither: take back the half that landed.
+        for (const dest of placed.splice(before)) fs.rmSync(dest, { force: true });
+        throw err;
+      }
+    }
+    if (exists(path.join(staging, "settings.json"))) place("settings.json");
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
 }
 
-/** Exported for its test; getUserDataPath runs it once, on first access. */
-export function migrateLegacyData(target: string): void {
-  if (hasData(target)) return; // already populated — nothing to do
+/**
+ * A retry, after a start that generated its own encryption.key: with no
+ * secrets.bin beside it that key encrypted nothing, and it would keep the
+ * legacy pair out for good. Kept beside it, never deleted.
+ */
+function setAsideLoneKey(source: string, target: string): void {
+  const key = path.join(target, "encryption.key");
+  if (!exists(key) || exists(path.join(target, "secrets.bin"))) return;
+  if (!SECRET_PAIR.every((name) => exists(path.join(source, name)))) return;
+  const aside = `${key}.unused-${Date.now()}`;
+  fs.renameSync(key, aside);
+  console.warn(`[app-paths] ${target} held an encryption.key with no secrets.bin, made after a migration that did not finish; kept as ${aside} so the legacy pair can be copied`);
+}
+
+/**
+ * Exported for its test; getUserDataPath runs it once, on first access. Returns
+ * the failure, having logged it, when the copy did not finish: the next start
+ * tries again.
+ */
+export function migrateLegacyData(target: string): unknown {
+  const pending = exists(path.join(target, PENDING));
+  if (hasData(target) && !pending) return null; // already populated — nothing to do
 
   const source = legacyCandidates(target).find(hasData);
-  if (!source) return;
+  if (!source) {
+    if (pending) {
+      fs.rmSync(path.join(target, PENDING), { force: true });
+      console.warn(`[app-paths] a legacy data-dir migration into ${target} did not finish, and no legacy dir holds data any more; not tried again`);
+    }
+    return null;
+  }
 
   try {
     fs.mkdirSync(target, { recursive: true });
+    // Before the copy: a start that dies part-way through is retried too.
+    fs.writeFileSync(path.join(target, PENDING), `${source}\n`);
+    if (pending) setAsideLoneKey(source, target);
     // Copy everything (settings.json, slots.json, secrets.bin, encryption.key,
     // photo cache) the target does not already hold. The encryption key must come
     // along or secrets won't decrypt.
     copyMissing(source, target);
+    fs.rmSync(path.join(target, PENDING), { force: true });
     console.log(`[app-paths] recovered config from legacy data dir ${source} → ${target}`);
+    return null;
   } catch (err) {
     console.error(
-      `[app-paths] could not migrate legacy data ${source} → ${target}; ` +
+      `[app-paths] could not migrate legacy data ${source} → ${target}, so the next start tries again; ` +
         `you may need to copy it manually. Error:`,
       scrubError(err),
     );
+    return err;
   }
 }
 
@@ -133,7 +217,9 @@ export function withoutDataDir(text: string, dataDir: string = getUserDataPath()
     // Not created yet: nothing can have named its real path either.
   }
   let out = text;
-  for (const dir of new Set([dataDir, real])) {
+  // The longer first: a real path can hold the configured one (/tmp/x is
+  // /private/tmp/x on macOS), and taking that out first cuts the real one in two.
+  for (const dir of [...new Set([dataDir, real])].sort((a, b) => b.length - a.length)) {
     out = out.split(dir + path.sep).join("").split(dir + "/").join("").split(dir).join("Stage Utility's data folder");
   }
   return out;
