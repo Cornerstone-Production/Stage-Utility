@@ -429,9 +429,10 @@ export function UpdatesPanel({
     if (!ok) return;
     // Overridden already when the page read the lock; one it had not read is asked about once.
     const send = (override: boolean) => invoke("update:setTrack", { branch, override: locked || override });
-    await (locked ? send(true) : sendUnderLock(send, SWITCH_INTERRUPTS, "switch")).catch((e: unknown) =>
-      window.alert(`Track switch failed: ${errorMessage(e)}`),
-    );
+    await (locked ? send(true) : sendUnderLock(send, SWITCH_INTERRUPTS, "switch")).catch((e: unknown) => {
+      logFailure("updater", "switch the update track", e);
+      window.alert(`Track switch failed: ${errorMessage(e)}`);
+    });
   }
 
   // No usable updater → say so. Gated on canUpdate, NOT on isGitRepo: a Homebrew
