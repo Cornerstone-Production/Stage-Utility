@@ -656,6 +656,16 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
     ]);
   });
 
+  test("the custom swatch's real button says whether a custom colour is the one in use", async () => {
+    mount({ ...SAVED_ICON, appIconBackground: "#123456", appIconTabBackground: "#654321" });
+    await press(screen.getByRole("button", { name: /Tab and home-screen icon/ }));
+    const d = within(await dialog("Tab and home-screen icon"));
+    assert.equal(d.getByRole("button", { name: "Tab background, custom colour" }).getAttribute("aria-pressed"), "true");
+    assert.equal(d.getByRole("button", { name: "Home-screen background, custom colour" }).getAttribute("aria-pressed"), "true");
+    // And a preset in use is not custom.
+    assert.equal(d.getByRole("button", { name: "Tab background black" }).getAttribute("aria-pressed"), "false");
+  });
+
   describe("the custom background's debounced write", () => {
     // Same stub the accent's group needs: the colour panel reads shared stage state.
     const g = globalThis as unknown as Record<string, unknown>;
