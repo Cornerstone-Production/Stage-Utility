@@ -24,7 +24,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { DataStore } from "./data-store.js";
 import { asArray, checked, restoredAround } from "./restore-check.js";
 import { isWireId } from "./field-rules.js";
-import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
+import { fitOneLine, isOneLine, isRecord, UNSAFE_TEXT } from "../types/is-record.js";
 import { isCalendarDate } from "./calendar-date.js";
 import { MAX_LABEL_LENGTH } from "./history-milestone-limits.js";
 import { errorMessage } from "./errors.js";
@@ -158,7 +158,8 @@ export function partitionMilestones(raw: unknown): {
       id: isWireId(r.id) ? r.id : idFor(r, seen),
       date: r.date,
       // One line, as a save holds it: a row from before that rule is drawn read as one.
-      label: fitOneLine(label, label.length),
+      // Only a label that breaks it: fitting also folds runs of spaces, which a save keeps.
+      label: UNSAFE_TEXT.test(label) ? fitOneLine(label, label.length) : label,
       serviceTypeId: typeof r.serviceTypeId === "string" && r.serviceTypeId ? r.serviceTypeId : null,
     });
   }

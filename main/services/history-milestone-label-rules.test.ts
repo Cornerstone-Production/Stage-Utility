@@ -45,6 +45,12 @@ describe("a file from before the rule", () => {
     assert.match(valid[0]!.id, /^row-[0-9a-f]{16}$/);
   });
 
+  test("leaves a label that is already one line exactly as stored", () => {
+    const label = "Easter  (two services)  ";
+    const { valid } = partitionMilestones([{ id: "m1", date: "2026-04-05", label, serviceTypeId: null }]);
+    assert.equal(valid[0]!.label, label, "an ordinary label was changed on read");
+  });
+
   test("restores around: not refused, each fit said once on a [config-snapshot] line, the rest kept", async () => {
     const rows = [
       { id: "a", date: "2026-01-04", label: "line1\nline2", serviceTypeId: null },
