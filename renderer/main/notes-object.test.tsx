@@ -173,6 +173,49 @@ test("a page that stays (a bfcache restore) goes back to ordinary requests", asy
   }
 });
 
+test("the echo of an earlier save does not paint over typing that is still waiting or in flight", async () => {
+  // A save settling used to mark the note as no longer being typed, whatever was
+  // typed after it, so the broadcast of that earlier save replaced the newer text.
+  const answers: (() => void)[] = [];
+  const net = stubFetchWithLog((url, init) => {
+    if (!(url.endsWith("/api/notes") && init?.method === "POST")) return ok({});
+    return new Promise((resolve) => answers.push(() => resolve(ok({}))));
+  });
+  const box = () => screen.getByRole("textbox", { name: "Notes" }) as HTMLTextAreaElement;
+  const echo = (text: string) => React.createElement(NotesObject, { objectId: "note-1", config: {}, editable: true, all: { "note-1": { text } }, ts: {} });
+  try {
+    const view = render(note());
+    type("Walk");
+    await wait(PAST_DEBOUNCE_MS);
+    assert.equal(answers.length, 1, "the first save did not go");
+
+    // Typed while the first save is out; its own save is still in the pause.
+    type("Walk-in");
+    await act(async () => answers[0]!());
+    view.rerender(echo("Walk"));
+    await settle();
+    assert.equal(box().value, "Walk-in", "the first save's echo replaced typing still waiting to be saved");
+
+    // The second save goes out; a third is typed and sent while it is in flight.
+    await wait(PAST_DEBOUNCE_MS);
+    type("Walk-in at 9");
+    await wait(PAST_DEBOUNCE_MS);
+    assert.equal(answers.length, 3);
+    await act(async () => answers[1]!());
+    view.rerender(echo("Walk-in"));
+    await settle();
+    assert.equal(box().value, "Walk-in at 9", "the second save's echo replaced the third, still in flight");
+
+    // Everything typed has settled: the server's copy is followed again.
+    await act(async () => answers[2]!());
+    view.rerender(echo("Changed elsewhere"));
+    await settle();
+    assert.equal(box().value, "Changed elsewhere", "the note stopped following the server once every save had settled");
+  } finally {
+    net.restore();
+  }
+});
+
 test("stored content the page cannot draw shows an empty note rather than blanking the screen", async () => {
   // Text that was not text, stored before POST /api/notes checked it, made React
   // throw "Objects are not valid as a React child" and took the screen down.
