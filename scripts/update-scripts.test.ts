@@ -37,11 +37,18 @@ const write = (root: string, file: string, text: string) => {
   fs.writeFileSync(path.join(root, file), text);
 };
 
-/** A stand-in for npm: records its arguments, one call per line, and succeeds. */
+/** A stand-in for npm: records its arguments, one call per line, and succeeds, unless
+ *  they are the line in `npm-fails`, which it fails as a dropped connection or a broken
+ *  build would. */
 function stubBin(dir: string): string {
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\necho "$@" >> "${path.join(dir, "npm-calls")}"\n`, { mode: 0o755 });
+  const fails = path.join(dir, "npm-fails");
+  fs.writeFileSync(
+    path.join(bin, "npm"),
+    `#!/bin/sh\necho "$@" >> "${path.join(dir, "npm-calls")}"\nif [ -f "${fails}" ] && [ "$*" = "$(cat "${fails}")" ]; then exit 1; fi\n`,
+    { mode: 0o755 },
+  );
   return bin;
 }
 
@@ -137,6 +144,11 @@ interface Case {
   changes: string[];
   /** Whether the checkout has the page's bundle from the last build. */
   hasBundle?: boolean;
+  /** The checkout was built before this change, so it has no record of the commit its last build finished on. */
+  noBuiltRecord?: boolean;
+  /** This npm call fails on the first run, which must then fail; the second run, with npm
+   *  working again and nothing new on origin, is the one returned. */
+  failOnce?: "ci --include=dev" | "run build";
   /** A failure marker left by the last build: for the commit the update starts from, or an older one. */
   marker?: "this-commit" | "older-commit";
   /** The checkout's change helpers exit non-zero without answering (3 and 4, so the log can tell them apart), as an unrunnable one does. */
@@ -154,7 +166,7 @@ interface Case {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   c: Case,
-): { calls: string[]; marker: string | null; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; marker: string | null; builtRev: string | null; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -175,12 +187,12 @@ function runUpdate(
   git(repo, "commit", "-q", "-m", "first");
   git(repo, "push", "-q", "origin", "main");
 
-  // The checkout has been built before.
-  fs.mkdirSync(path.join(repo, "build/renderer"), { recursive: true });
-  if (c.hasBundle !== false) write(repo, "build/servicecue/deploy.json", "{}");
-  if (c.marker) write(repo, "build/servicecue.failed", `${c.marker === "this-commit" ? git(repo, "rev-parse", "HEAD").trim() : "0".repeat(40)}\nthe reason\n`);
-
+  // The checkout has been built before, on the commit it is on.
   const before = git(repo, "rev-parse", "HEAD").trim();
+  fs.mkdirSync(path.join(repo, "build/renderer"), { recursive: true });
+  if (!c.noBuiltRecord) write(repo, "build/.built-rev", `${before}\n`);
+  if (c.hasBundle !== false) write(repo, "build/servicecue/deploy.json", "{}");
+  if (c.marker) write(repo, "build/servicecue.failed", `${c.marker === "this-commit" ? before : "0".repeat(40)}\nthe reason\n`);
 
   // The update lands: a second commit on origin, from another clone.
   const other = path.join(dir, "other");
@@ -211,21 +223,34 @@ function runUpdate(
     // What the server read from GitHub for the tag: the commit origin tagged, or another one.
     STAGE_UPDATE_TAG_COMMIT: c.tag?.commit === "the-tagged-one" ? second : c.tag?.commit === "another" ? before : "",
   };
-  const run =
-    script === "update.sh"
-      ? spawnSync("bash", [path.join(SCRIPTS, "update.sh")], { env, encoding: "utf8" })
-      : spawnSync("pwsh", ["-NoProfile", "-File", path.join(SCRIPTS, "update.ps1")], { env, encoding: "utf8" });
-  const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
-  if (c.fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
-  else assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
-  const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string };
-  assert.equal(result.ok, !c.fails, log);
-  const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
   const calls = path.join(dir, "npm-calls");
+  const runOnce = (fails: boolean) => {
+    const run =
+      script === "update.sh"
+        ? spawnSync("bash", [path.join(SCRIPTS, "update.sh")], { env, encoding: "utf8" })
+        : spawnSync("pwsh", ["-NoProfile", "-File", path.join(SCRIPTS, "update.ps1")], { env, encoding: "utf8" });
+    const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
+    if (fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
+    else assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
+    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string };
+    assert.equal(result.ok, !fails, log);
+    return result;
+  };
+  if (c.failOnce) {
+    fs.writeFileSync(path.join(dir, "npm-fails"), `${c.failOnce}\n`);
+    runOnce(true);
+    assert.equal(git(repo, "rev-parse", "HEAD").trim(), second, "the failed run has moved the checkout to the new commit, as a real one does");
+    fs.rmSync(path.join(dir, "npm-fails"));
+    fs.rmSync(calls, { force: true });
+  }
+  const result = runOnce(c.fails === true);
+  const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
   const marker = path.join(repo, "build/servicecue.failed");
+  const builtRev = path.join(repo, "build/.built-rev");
   return {
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
+    builtRev: fs.existsSync(builtRev) ? fs.readFileSync(builtRev, "utf8").trim() : null,
     serverPid,
     restartPending: fs.existsSync(path.join(dir, "restart-pending")),
     head: git(repo, "rev-parse", "HEAD").trim(),
@@ -282,6 +307,28 @@ for (const [script, available] of SCRIPT_LIST) {
       // manifest-changed failing already forces the build, so only the log can show build-inputs was heard.
       assert.match(r.log, /\[update\] manifest-changed\.ts exited 3 - reinstalling and rebuilding/);
       assert.match(r.log, /\[update\] build-inputs\.ts exited 4 - rebuilding/);
+    });
+
+    test("a checkout with no record of its last finished build reinstalls and builds, even for docs", () => {
+      const r = runUpdate(script, { changes: ["docs/ops/x.md"], noBuiltRecord: true });
+      assert.deepEqual(r.calls, ["ci --include=dev", "run build"]);
+      assert.match(r.log, /\[update\] no record of a finished install and build \(build\/\.built-rev\) - reinstalling and rebuilding/);
+    });
+
+    // The failed run has already moved HEAD to the new commit, so a retry that judged from
+    // HEAD would find nothing changed, skip the work and report success on an unbuilt tree.
+    test("a retry after a failed npm ci reinstalls and builds", () => {
+      assert.deepEqual(runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev" }).calls, ["ci --include=dev", "run build"]);
+    });
+
+    test("a retry after a failed build builds", () => {
+      assert.deepEqual(runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build" }).calls, ["run build"]);
+    });
+
+    test("a finished update records the commit it installed and built", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"] });
+      assert.deepEqual(r.calls, ["run build"]);
+      assert.equal(r.builtRev, r.second, "build/.built-rev names the commit the build finished on");
     });
 
     test("a pinned release tag on origin is where the checkout lands", () => {

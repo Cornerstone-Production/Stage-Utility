@@ -34,8 +34,8 @@ cd "$REPO" || exit 1
 # back to a temp file when run by hand with no data dir wired in.
 LOG="${STAGE_UPDATE_LIVE_LOG:-$(mktemp)}"
 : >"$LOG" 2>/dev/null || LOG="$(mktemp)"
-# Commit before the pull — lets us diff what changed and skip the (slow) reinstall
-# / rebuild when an update doesn't touch them.
+# Commit before the pull, for the log's account of what this update brings. What to
+# reinstall and rebuild is judged from build/.built-rev instead (below).
 OLD_REV="$(git rev-parse HEAD 2>/dev/null || echo none)"
 
 # Publish the current step so the (still-running) server can broadcast progress.
@@ -149,8 +149,9 @@ write_result() {
   # Decide what's actually needed. The backend runs via tsx (no build), so a
   # backend-only update just needs a restart. Reinstall only when the lockfile
   # changed; rebuild only when renderer/build inputs changed. Default to doing the
-  # work whenever we can't tell (no OLD rev, or build/ missing, or no build/servicecue:
-  # a build whose page bundle failed leaves none, and the next update tries again).
+  # work whenever we can't tell (no record of a finished build, or build/ missing, or
+  # no build/servicecue: a build whose page bundle failed leaves none, and the next
+  # update tries again).
   NEW_REV="$(git rev-parse HEAD 2>/dev/null || echo none)"
   if [ "$OLD_REV" != "none" ] && [ "$NEW_REV" != "none" ] && [ "$OLD_REV" != "$NEW_REV" ]; then
     echo "[update] $(git rev-parse --short "$OLD_REV") -> $(git rev-parse --short "$NEW_REV") ($(git rev-list --count "$OLD_REV..$NEW_REV" 2>/dev/null || echo '?') commits)"
@@ -165,21 +166,41 @@ write_result() {
   fi
   NEED_INSTALL=1
   NEED_BUILD=1
+  # What is installed and built is judged from the commit the last clean install and build
+  # finished on (build/.built-rev, written below only once both have), not from HEAD before
+  # the pull: a failed `npm ci` or build leaves HEAD on the new commit, and a retry that diffed
+  # from there would see nothing to do and restart onto a tree that never built.
+  BASE=none
+  if [ -f build/.built-rev ]; then
+    BASE="$(head -n 1 build/.built-rev)"
+    if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+      echo "[update] build/.built-rev names a commit this checkout does not have - reinstalling and rebuilding"
+      BASE=none
+    fi
+  else
+    echo "[update] no record of a finished install and build (build/.built-rev) - reinstalling and rebuilding"
+  fi
   # A missing page bundle is a reason to build, unless the build that left it missing says it
   # failed on the commit this update starts from (build/servicecue.failed: the commit, then why):
   # a bundle that keeps failing must not cost every update a reinstall and a build.
   BUNDLE_KNOWN_FAILED=0
-  if [ ! -f build/servicecue/deploy.json ] && [ -f build/servicecue.failed ] && [ "$(head -n 1 build/servicecue.failed)" = "$OLD_REV" ]; then BUNDLE_KNOWN_FAILED=1; fi
-  if [ "$OLD_REV" != "none" ] && [ "$NEW_REV" != "none" ] && [ -d build ] && { [ -f build/servicecue/deploy.json ] || [ "$BUNDLE_KNOWN_FAILED" = "1" ]; }; then
-    CHANGED="$(git diff --name-only "$OLD_REV" "$NEW_REV" 2>/dev/null || echo "")"
-    echo "[update] $(printf '%s\n' "$CHANGED" | grep -c .) file(s) changed"
-    NEED_INSTALL=0; NEED_BUILD=0
+  if [ ! -f build/servicecue/deploy.json ] && [ -f build/servicecue.failed ] && [ "$(head -n 1 build/servicecue.failed)" = "$BASE" ]; then BUNDLE_KNOWN_FAILED=1; fi
+  if [ "$BASE" != "none" ] && [ "$NEW_REV" != "none" ] && [ -d build ] && { [ -f build/servicecue/deploy.json ] || [ "$BUNDLE_KNOWN_FAILED" = "1" ]; }; then
+    # A diff that fails is not "nothing changed": the work stays on.
+    if CHANGED="$(git diff --name-only "$BASE" "$NEW_REV" 2>/dev/null)"; then
+      echo "[update] $(printf '%s\n' "$CHANGED" | grep -c .) file(s) changed since the last build"
+      NEED_INSTALL=0; NEED_BUILD=0
+    else
+      echo "[update] git diff $BASE $NEW_REV failed - reinstalling and rebuilding"
+    fi
+  fi
+  if [ "$NEED_INSTALL" = "0" ]; then
     # The manifests are judged by CONTENT, not filename. Every release carries a
     # version bump that rewrites package.json and package-lock.json without
     # changing a single dependency — matching on the path made this skip fire on
     # every update, so it never once saved the work it exists to save.
     # A helper that exits non-zero keeps the safe default, and the log says which one.
-    if MANIFEST="$(node --no-warnings "$REPO/scripts/manifest-changed.ts" "$OLD_REV" "$NEW_REV" 2>/dev/null)"; then :; else
+    if MANIFEST="$(node --no-warnings "$REPO/scripts/manifest-changed.ts" "$BASE" "$NEW_REV" 2>/dev/null)"; then :; else
       echo "[update] manifest-changed.ts exited $? - reinstalling and rebuilding"
       MANIFEST='{"deps":true,"manifest":true}'
     fi
@@ -219,6 +240,11 @@ write_result() {
     npm run build || { echo "[update] npm run build failed"; write_result false; exit 1; }
   else
     echo "[update] no renderer changes — skipping npm run build (backend runs via tsx)"
+  fi
+  # Installed and built on this commit: the next update judges what it needs from here.
+  # A record that cannot be written costs the next update a full install and build.
+  if ! { mkdir -p build && printf '%s\n' "$NEW_REV" > build/.built-rev.tmp && mv build/.built-rev.tmp build/.built-rev; }; then
+    echo "[update] could not record $NEW_REV as installed and built (build/.built-rev); the next update reinstalls and rebuilds"
   fi
 } >>"$LOG" 2>&1
 

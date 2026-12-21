@@ -212,6 +212,18 @@ keeps its plain label: it cannot reach the override, so it does not offer one.
 `npm ci` and the build only run when they are actually needed; a backend-only update
 just restarts, because the backend runs via tsx.
 
+What is needed is judged against the commit the last install and build finished on,
+which an update records in `build/.built-rev` only once both have succeeded. A failed
+`npm ci` or build has already moved the checkout to the new commit, so the next attempt
+still sees every change since the last finished build and does the work again, rather
+than finding nothing changed and restarting onto a tree that never built. A checkout
+with no record (one last updated by an older release, or whose `build/` was removed)
+reinstalls and rebuilds once: `[update] no record of a finished install and build
+(build/.built-rev) - reinstalling and rebuilding`. So does one whose record names a
+commit it does not have, or whose diff against it fails (`[update] git diff <from> <to>
+failed - reinstalling and rebuilding`). A record that cannot be written says `[update]
+could not record <commit> as installed and built`, and the next update does the work.
+
 That decision compares the **content** of `package.json` and `package-lock.json` at
 each revision, with the root version removed (`scripts/manifest-changed.ts`), rather
 than matching filenames. Every release carries the workflow's own version bump, which
@@ -234,7 +246,7 @@ the tooling) and the public ServiceCue page's Worker source and config.
 
 A checkout with no `build/servicecue/deploy.json` reinstalls and rebuilds on the next
 update whatever changed, unless `build/servicecue.failed` says the last build failed to
-make it on the commit the update starts from: then only a change to a build input rebuilds
+make it on the commit that build finished on: then only a change to a build input rebuilds
 ([the marker](servicecue-on-the-web.md#the-copy-every-build-prepares)).
 
 Both helpers are TypeScript that the update scripts run with the `node` on `PATH`, which
@@ -562,7 +574,7 @@ rebuild are needed or being skipped.
 what changed:
   perf(sse): split volatile slot telemetry onto its own channel
   refactor: retire the DisplayInfo shim from state
-86 file(s) changed
+86 file(s) changed since the last build
 dependencies unchanged — skipping npm ci
 ```
 

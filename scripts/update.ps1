@@ -20,8 +20,8 @@ $ulog = $env:STAGE_UPDATE_LOG
 
 Set-Location $repo
 $log = New-TemporaryFile
-# Commit before the pull — lets us diff what changed and skip the (slow) reinstall
-# / rebuild when an update doesn't touch them.
+# Commit before the pull. What to reinstall and rebuild is judged from
+# build/.built-rev instead (below).
 $oldRev = (git rev-parse HEAD 2>$null)
 if (-not $oldRev) { $oldRev = "none" }
 
@@ -148,24 +148,47 @@ try {
   # Decide what's actually needed. The backend runs via tsx (no build), so a
   # backend-only update just needs a restart. Reinstall only when the lockfile
   # changed; rebuild only when renderer/build inputs changed. Default to doing the
-  # work whenever we can't tell (no OLD rev, or build/ missing, or no build/servicecue:
-  # a build whose page bundle failed leaves none, and the next update tries again).
+  # work whenever we can't tell (no record of a finished build, or build/ missing, or
+  # no build/servicecue: a build whose page bundle failed leaves none, and the next
+  # update tries again).
   $newRev = (git rev-parse HEAD 2>$null); if (-not $newRev) { $newRev = "none" }
   $needInstall = $true
   $needBuild = $true
+  # What is installed and built is judged from the commit the last clean install and build
+  # finished on (build/.built-rev, written below only once both have), not from HEAD before
+  # the pull: a failed `npm ci` or build leaves HEAD on the new commit, and a retry that diffed
+  # from there would see nothing to do and restart onto a tree that never built.
+  $base = "none"
+  if (Test-Path "build/.built-rev") {
+    $base = [string](Get-Content "build/.built-rev" -TotalCount 1)
+    git cat-file -e "$base^{commit}" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+      "[update] build/.built-rev names a commit this checkout does not have - reinstalling and rebuilding" | Out-File -Append $log
+      $base = "none"
+    }
+  } else {
+    "[update] no record of a finished install and build (build/.built-rev) - reinstalling and rebuilding" | Out-File -Append $log
+  }
   # A missing page bundle is a reason to build, unless the build that left it missing says it
   # failed on the commit this update starts from (build/servicecue.failed: the commit, then why):
   # a bundle that keeps failing must not cost every update a reinstall and a build.
   $bundleKnownFailed = $false
   if (-not (Test-Path "build/servicecue/deploy.json") -and (Test-Path "build/servicecue.failed")) {
-    if ((Get-Content "build/servicecue.failed" -TotalCount 1) -eq $oldRev) { $bundleKnownFailed = $true }
+    if ((Get-Content "build/servicecue.failed" -TotalCount 1) -eq $base) { $bundleKnownFailed = $true }
   }
-  if ($oldRev -ne "none" -and $newRev -ne "none" -and (Test-Path "build") -and ((Test-Path "build/servicecue/deploy.json") -or $bundleKnownFailed)) {
-    $changed = (git diff --name-only $oldRev $newRev 2>$null)
-    "[update] changed files:" | Out-File -Append $log
-    ($changed | ForEach-Object { "[update]   $_" }) | Out-File -Append $log
-    $needInstall = $false
-    $needBuild = $false
+  if ($base -ne "none" -and $newRev -ne "none" -and (Test-Path "build") -and ((Test-Path "build/servicecue/deploy.json") -or $bundleKnownFailed)) {
+    $changed = (git diff --name-only $base $newRev 2>$null)
+    # A diff that fails is not "nothing changed": the work stays on.
+    if ($LASTEXITCODE -eq 0) {
+      "[update] changed files since the last build:" | Out-File -Append $log
+      ($changed | ForEach-Object { "[update]   $_" }) | Out-File -Append $log
+      $needInstall = $false
+      $needBuild = $false
+    } else {
+      "[update] git diff $base $newRev failed - reinstalling and rebuilding" | Out-File -Append $log
+    }
+  }
+  if (-not $needInstall) {
     # The manifests are judged by CONTENT, not filename. Every release carries a
     # version bump that rewrites package.json and package-lock.json without
     # changing a single dependency — matching on the path made this skip fire on
@@ -173,7 +196,7 @@ try {
     $manifest = '{"deps":true,"manifest":true}'
     # A failing native command does not throw, so its exit code decides: anything but 0 keeps the safe default.
     try {
-      $out = (node --no-warnings (Join-Path $repo "scripts/manifest-changed.ts") $oldRev $newRev)
+      $out = (node --no-warnings (Join-Path $repo "scripts/manifest-changed.ts") $base $newRev)
       if ($LASTEXITCODE -eq 0) { $manifest = $out } else { "[update] manifest-changed.ts exited $LASTEXITCODE - reinstalling and rebuilding" | Out-File -Append $log }
     } catch {}
     if ($manifest -match '"deps":true') { $needInstall = $true; $needBuild = $true }
@@ -210,6 +233,15 @@ try {
     npm run build *>> $log; if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
   } else {
     "[update] no renderer changes — skipping npm run build (backend runs via tsx)" | Out-File -Append $log
+  }
+  # Installed and built on this commit: the next update judges what it needs from here.
+  # A record that cannot be written costs the next update a full install and build.
+  try {
+    New-Item -ItemType Directory -Force "build" | Out-Null
+    Set-Content -Encoding ascii -Path "build/.built-rev.tmp" -Value $newRev -ErrorAction Stop
+    Move-Item -Force "build/.built-rev.tmp" "build/.built-rev" -ErrorAction Stop
+  } catch {
+    "[update] could not record $newRev as installed and built (build/.built-rev); the next update reinstalls and rebuilds" | Out-File -Append $log
   }
 } catch {
   $_ | Out-File -Append $log
