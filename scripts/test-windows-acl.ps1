@@ -252,6 +252,76 @@ function Add-HostileUser {
   $script:HostileCredential = New-Object Management.Automation.PSCredential($Hostile, $secret)
 }
 
+# Grant $Account "Log on as a batch job", the logon a task with a stored password
+# uses. A fresh standard account does not hold it (Users is not in the default
+# list), and Task Scheduler does not add it when a task is registered from
+# PowerShell, so the task is accepted and then never starts (result 0x41303). It
+# is a logon right, not file access: the account stays a plain member of Users.
+function Grant-BatchLogon([string]$Account) {
+  if (-not ('KioskAclTest.Lsa' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace KioskAclTest {
+  public static class Lsa {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct LsaString { public ushort Length; public ushort MaximumLength; public string Buffer; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ObjectAttributes { public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes; public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService; }
+    [DllImport("advapi32.dll")]
+    static extern uint LsaOpenPolicy(IntPtr system, ref ObjectAttributes attributes, uint access, out IntPtr policy);
+    [DllImport("advapi32.dll")]
+    static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid, LsaString[] rights, uint count);
+    [DllImport("advapi32.dll")]
+    static extern uint LsaClose(IntPtr policy);
+    [DllImport("advapi32.dll")]
+    static extern uint LsaNtStatusToWinError(uint status);
+    public static void AddRight(byte[] sid, string right) {
+      ObjectAttributes attributes = new ObjectAttributes();
+      IntPtr policy;
+      // POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES
+      uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, 0x00000810, out policy);
+      if (status != 0) { throw new System.ComponentModel.Win32Exception((int)LsaNtStatusToWinError(status)); }
+      try {
+        LsaString[] rights = new LsaString[1];
+        rights[0].Buffer = right;
+        rights[0].Length = (ushort)(right.Length * 2);
+        rights[0].MaximumLength = (ushort)((right.Length + 1) * 2);
+        status = LsaAddAccountRights(policy, sid, rights, 1);
+        if (status != 0) { throw new System.ComponentModel.Win32Exception((int)LsaNtStatusToWinError(status)); }
+      } finally {
+        LsaClose(policy);
+      }
+    }
+  }
+}
+'@
+  }
+  $sid = (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier])
+  $bytes = New-Object byte[] $sid.BinaryLength
+  $sid.GetBinaryForm($bytes, 0)
+  [KioskAclTest.Lsa]::AddRight($bytes, 'SeBatchLogonRight')
+}
+
+# What Task Scheduler says about $Task: its state, last run and principal, and its
+# events. The operational channel is off on server images until a case turns it
+# on. Never throws, so a task that did not start still says why.
+function Get-TaskReport([string]$Task) {
+  $lines = New-Object 'System.Collections.Generic.List[string]'
+  try {
+    $t = Get-ScheduledTask -TaskName $Task
+    $info = Get-ScheduledTaskInfo -TaskName $Task
+    $lines.Add("state $($t.State), last run $($info.LastRunTime), result $($info.LastTaskResult), principal $($t.Principal.UserId) $($t.Principal.LogonType) $($t.Principal.RunLevel)")
+  } catch { $lines.Add("task: $($_.Exception.Message)") }
+  try {
+    $events = @(Get-WinEvent -LogName 'Microsoft-Windows-TaskScheduler/Operational' -MaxEvents 200 -ErrorAction Stop |
+      Where-Object { $_.Message -like "*$Task*" } | Select-Object -First 15)
+    foreach ($e in $events) { $lines.Add("event $($e.Id): $(($e.Message -replace '\s+', ' '))") }
+    if ($events.Count -eq 0) { $lines.Add('no Task Scheduler events name it') }
+  } catch { $lines.Add("events: $($_.Exception.Message)") }
+  return ($lines -join "`n")
+}
+
 # The state folders an installer moved aside.
 function Get-AsideFolder {
   return @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -Filter 'StageUtility.old-*')
@@ -1075,13 +1145,20 @@ Add-Content -LiteralPath $Out -Value 'stopped'
     $task = 'StageUtilityAclRace'
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
       -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$racer`" -StateDir `"$StateDir`" -Out `"$out`" -Stop `"$stop`" -Pause `"$pause`""
+    $started = $false
     try {
-      Register-ScheduledTask -TaskName $task -Action $action -User $Hostile `
+      & wevtutil.exe sl 'Microsoft-Windows-TaskScheduler/Operational' /e:true
+      Grant-BatchLogon $Hostile
+      # The installer's own tasks allow a start on batteries; this one does too, so
+      # no power condition can hold it back.
+      $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+      Register-ScheduledTask -TaskName $task -Action $action -Settings $settings -User $Hostile `
         -Password $HostileCredential.GetNetworkCredential().Password -Force | Out-Null
       Start-ScheduledTask -TaskName $task
       $deadline = (Get-Date).AddSeconds(60)
       while (-not ((Read-Text $out) -match 'started') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
       $started = (Read-Text $out) -match "started as .*\\$Hostile"
+      if (-not $started) { Write-Output (Get-TaskReport $task) }
       Test-That $started "the racing process runs as $Hostile ($(Read-Text $out); task result $((Get-ScheduledTaskInfo -TaskName $task).LastTaskResult))"
       if ($started) {
         # Each run's outcome: locked with nothing of that account's in it, or stopped
@@ -1119,7 +1196,8 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       }
     } finally {
       [IO.File]::WriteAllText($stop, '')
-      Start-Sleep -Seconds 3
+      $deadline = (Get-Date).AddSeconds(20)
+      while ($started -and -not ((Read-Text $out) -match 'stopped') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
       if (Test-Path -LiteralPath $pause) { Remove-Item -LiteralPath $pause -Force }
       if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
         Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
@@ -1127,6 +1205,8 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       }
       $log = Read-Text $out
       Write-Output "the racing process: $(@($log -split "`n" | Sort-Object -Unique) -join '; ')"
+      # Only a racer that ran until told to stop proves anything by not reading it.
+      Test-That ($started -and $log -match 'stopped') 'M: the racing process ran until the installs were done'
       Test-That ($log -notmatch 'read the token') 'M: the racing account never read the token'
       Clear-KioskInstall
       Remove-LocalUser -Name $Hostile
