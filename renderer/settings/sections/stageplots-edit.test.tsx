@@ -10,7 +10,7 @@
 // Every name below is invented. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import type { BackgroundView, Plot, PlotDraft, StagePlotsDoc, StagePlotsView } from "@main/types/stageplots";
 
@@ -354,6 +354,27 @@ async function openMenu() {
 }
 const tabs = () => screen.getAllByRole("tab");
 const writes = () => sent.map((s) => s.what);
+
+// The delays a retry asks of setTimeout, read off the call because the retry itself is
+// seconds away. Math.random picks the jitter draw (withJitter).
+/** The delays asked of setTimeout while `body` runs, with Math.random fixed at `draw`. */
+async function timeoutsAsked(draw: number, body: () => Promise<void>): Promise<number[]> {
+  const real = globalThis.setTimeout;
+  const asked: number[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+    asked.push(ms ?? 0);
+    return real(fn, ms, ...rest);
+  }) as typeof setTimeout;
+  mock.method(Math, "random", () => draw);
+  try {
+    await body();
+  } finally {
+    mock.restoreAll();
+    globalThis.setTimeout = real;
+  }
+  return asked;
+}
+
 
 beforeEach(() => {
   clearClipboard();
@@ -1650,6 +1671,31 @@ describe("the kept draft", () => {
     assert.ok(ids().includes("theirs"), "the other desk's draft did not open: this editor would store over it");
   });
 
+  // Every editor open on the same dead server retries together unless the waits are jittered
+  // (withJitter: never longer than the base); the tests read the wait off the setTimeout call.
+  test("a draft that fails to be kept is tried again after a jittered wait, not the bare two seconds", async () => {
+    await mount();
+    const asked = await timeoutsAsked(0.5, async () => {
+      refuse = { what: "PUT /api/stageplots/plots/p-1/draft", error: "the server refused the draft" };
+      await addFromPalette("box");
+      await wait(1500);
+    });
+    assert.ok(asked.includes(1500), `no retry was asked for at 1500 ms (2000 less the jitter): ${asked.join(", ")}`);
+    assert.ok(!asked.includes(2000), "a failed draft was retried at the bare 2 s, so every editor retries in lockstep");
+  });
+
+  test("a read of the drafts that fails is made again after a jittered wait, not the bare two seconds", async () => {
+    await mount();
+    const asked = await timeoutsAsked(0.5, async () => {
+      DRAFTS_READ_FAILS = 1;
+      DRAFTS = [...DRAFTS, { plotId: DOC.plots[1].id, baseVersion: DOC.plots[1].version, items: [item({ id: "theirs" })], savedAt: "2026-11-14T15:00:00.000Z" }];
+      await act(async () => announceDrafts());
+      await wait(50);
+    });
+    assert.ok(asked.includes(1500), `no re-read was asked for at 1500 ms (2000 less the jitter): ${asked.join(", ")}`);
+    assert.ok(!asked.includes(2000), "a failed read of the drafts was made again at the bare 2 s, so every editor retries in lockstep");
+  });
+
   test("a plot's draft survives a save on another plot, and opens again when its tab is picked", async () => {
     await mount();
     const mine = await addFromPalette("box");
@@ -2201,6 +2247,22 @@ describe("linking a connection point to the patch", () => {
       await act(async () => new Promise((r) => setTimeout(r, 120)));
       await settle();
       assert.ok(screen.getByTestId("link-on"), "the point did not follow the patch once it could be read");
+    } finally {
+      Object.assign(PATCH_REREAD, was);
+    }
+  });
+
+  test("an unreadable patch is read again after a jittered wait, not the bare first delay", async () => {
+    const was = { ...PATCH_REREAD };
+    Object.assign(PATCH_REREAD, { firstMs: 777, maxMs: 1554 });
+    try {
+      PATCH_DOWN = true;
+      const asked = await timeoutsAsked(0.5, async () => {
+        await linkedOnServer();
+        await settle();
+      });
+      assert.ok(asked.includes(583), `no re-read was asked for at 583 ms (777 less the jitter): ${asked.join(", ")}`);
+      assert.ok(!asked.includes(777), "an unreadable patch was read again at the bare delay, so every page retries in lockstep");
     } finally {
       Object.assign(PATCH_REREAD, was);
     }

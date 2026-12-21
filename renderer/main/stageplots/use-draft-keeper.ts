@@ -23,7 +23,7 @@ import type { PlotDraft, PlotItem } from "@main/types/stageplots";
 import type { ApiError } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
 import { useLatestRef } from "../../lib/use-latest-ref";
-import { nextRetryDelay } from "../../lib/retry-delay";
+import { nextRetryDelay, withJitter } from "../../lib/retry-delay";
 import { sameItems } from "./editor-state";
 import { stageplotsApi } from "./stageplots-api";
 
@@ -159,7 +159,7 @@ export function useDraftKeeper({
         retryMs.current = nextRetryDelay(retryMs.current, RETRY_FIRST_MS, RETRY_MAX_MS);
         hold();
         // Not once the editor is gone: its last chance was the keepalive on pagehide.
-        if (!gone.current) timer.current = setTimeout(() => void store(forPlot), retryMs.current);
+        if (!gone.current) timer.current = setTimeout(() => void store(forPlot), withJitter(retryMs.current));
         return false;
       } finally {
         done();
