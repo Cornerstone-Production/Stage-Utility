@@ -6,7 +6,8 @@ objects (current/next slide text, notes, section, progress, thumbnail).
 
 ## How it works
 
-ProPresenter 7.9+ exposes an official local HTTP API on the LAN (no auth).
+ProPresenter exposes an official local HTTP API on the LAN (no auth); the status
+stream is verified with 21.3.
 `propresenter-service.ts` holds **one server-sent-event stream per configured
 instance** and makes no periodic requests at all while it is up. Connecting is
 two requests — `GET /version` as the reachability probe, then:
@@ -33,11 +34,10 @@ playlist the API refuses — it answers 404 for a Planning Center linked playlis
 — is retried on a back-off (30 s, doubling to 10 minutes) rather than on every
 frame, and everything else on the panel is unaffected.
 
-If a ProPresenter refuses `status/updates`, the service falls back to polling
-the same endpoints as REST reads, at the configured poll interval, and says so
-in the log. The fallback lasts for the rest of the run: the subscription is
-re-probed when the integration is reconfigured or Stage restarts, not on every
-poll cycle.
+A ProPresenter that refuses `status/updates` is treated as an outage: the card
+shows the error, the log names the HTTP status, and the subscription is retried
+on the usual back-off. There is no polling fallback, so a version too old for the
+status stream shows nothing on the dashboard.
 
 ### Timers
 
@@ -84,7 +84,7 @@ names.
 ```
 [propresenter] streaming 6 endpoints from 192.168.1.50:1025
 [propresenter] stream ended (closed by ProPresenter) — reconnecting in 5s
-[propresenter] status/updates unsupported (HTTP 404) — falling back to polling for the rest of this run
+[propresenter] 192.168.1.50:1025 unreachable (status/updates answered HTTP 404 — this ProPresenter may be too old for the status stream (verified with 21.3)) — backing off, will keep retrying quietly
 [propresenter] playlist unreadable on 192.168.1.50:1025 (HTTP 404) — no next-item name, retrying in 30s
 [propresenter] 192.168.1.50:1025 unreachable (connect ECONNREFUSED) — backing off, will keep retrying quietly
 [propresenter] unreadable presentation/current frame from 192.168.1.50:1025 (Unexpected end of JSON input) — that field goes blank, staying quiet about the rest
@@ -130,22 +130,13 @@ ProPresenter is the fix.
 the **port** (default 1025). The machine must be on the same network as Stage.
 
 **In Stage:** Settings → Integrations → **ProPresenter** → enter a **Name**,
-**Host** (IP), **API Port**, and optionally a **Poll interval**, enable it, and
-**Test connection**. Add more auditoriums via extra instances.
+**Host** (IP) and **API Port**, enable it, and **Test connection**. Add more
+auditoriums via extra instances.
 
-**Poll interval** applies only to the fallback: on a ProPresenter that supports
-`status/updates`, updates are pushed and there is no interval. Leave it blank —
-the field shows `1000` in gray — and the fallback polls at **1000 ms**, dropping
-to a 5 s keepalive when nothing is reading the channel; open displays and
-in-process consumers such as an automation rule both count. **200 ms** is the
-floor the field accepts, because the poller ignores anything below it. Clearing
-the field back to blank returns it to 1000 ms.
-
-A poll interval saved before that floor existed keeps its number — opening the
-card and closing it again changes nothing — but the poller still ignores
-anything below 200 ms and falls back to 1000 ms. If the field reads under 200
-and updates look slow, that is why: type a value of 200 or more, or clear the
-field.
+Updates are pushed, so there is no poll interval. A poll interval saved by an
+earlier version stays in the stored settings and is ignored; Stage logs
+`[propresenter] a saved poll interval is ignored: the polling fallback was removed`
+once per run when it finds one.
 
 **On a layout:** add slide objects — current/next slide text, lyrics, current/next
 slide notes, current/next section, slide progress, slide thumbnail. Each can target a
@@ -200,8 +191,7 @@ and says so:
 [propresenter] macro list from 192.168.1.50:1025 discarded — the instance was pointed at another machine while it was being read
 ```
 
-Saving a change that does not move the target — the poll interval, the display
-name — does not drop the stream or the cached list.
+Saving a change that does not move the target — the display name, say — does not drop the stream or the cached list.
 
 A rule whose ProPresenter is **switched off** triggers nothing: the action fails
 with `Main is switched off`, rather than dialling the last address the card held.
