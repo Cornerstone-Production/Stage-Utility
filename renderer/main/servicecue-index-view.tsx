@@ -5,6 +5,8 @@ import { Loader2Icon, ListChecksIcon, ArrowRightIcon, ChevronDownIcon } from "lu
 
 import { pcoConnected, useStageState } from "./use-stage-state";
 import { invoke } from "../lib/api";
+import { LISTS_RETRY_MS, useLiveServiceCueLists } from "../lib/use-live-servicecue-lists";
+import { refreshWhileMounted } from "../lib/live-refresh";
 import { useFailedReads } from "../lib/use-failed-reads";
 import { useResyncOn } from "../lib/use-resync-on";
 import { cn } from "../lib/cn";
@@ -55,9 +57,8 @@ export function ServiceCueIndex({ standalone = false }: { standalone?: boolean }
   const stage = useStageState();
   const stateLoading = stage.isLoading;
   const [types, setTypes] = useState<ServiceTypeDTO[] | null>(null);
-  const [layouts, setLayouts] = useState<ServiceCueLayout[]>([]);
   const [shownIds, setShownIds] = useState<string[]>([]);
-  const { failed, fail, clear } = useFailedReads<"load">("servicecue");
+  const { failed, fail, clear } = useFailedReads<"load" | "layouts" | "roles">("servicecue");
   // On the public page: the church has not sent one of the three yet (see notPublishedYet).
   const [notSent, setNotSent] = useState(false);
   // Lets a rundown's back arrow lead back to this page.
@@ -74,34 +75,53 @@ export function ServiceCueIndex({ standalone = false }: { standalone?: boolean }
 
   useEffect(() => { document.title = "ServiceCue"; }, []);
 
+  // The service types and the landing page's choice of them. A read that fails is
+  // tried again while it is failing (a 502 at boot, Planning Center still waking),
+  // never on a timer while it is fine: nothing announces a change to either in the
+  // building. On the public page the Worker's doc notices re-read them.
   useEffect(() => {
     if (!pcoConfigured) return;
     let cancelled = false;
-    Promise.all([
-      invoke<ServiceTypeDTO[]>("stage:listServiceTypes"),
-      invoke<ServiceCueLayout[]>("servicecue:listLayouts"),
-      invoke<ServiceCueConfig>("servicecue:getConfig"),
-    ])
-      .then(([t, l, c]) => {
-        if (cancelled) return;
-        setTypes(t);
-        setLayouts(l);
-        setShownIds(c.serviceTypeIds ?? []);
-        setNotSent(false);
-        clear("load");
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        const missing = notPublishedYet(err);
-        setNotSent(missing);
-        if (missing) clear("load");
-        else fail("load", "the ServiceCue service types and layouts", err);
-      });
-    return () => { cancelled = true; };
+    let latest = 0;
+    let failing = false;
+    const load = () => {
+      const mine = ++latest;
+      Promise.all([
+        invoke<ServiceTypeDTO[]>("stage:listServiceTypes"),
+        invoke<ServiceCueConfig>("servicecue:getConfig"),
+      ])
+        .then(([t, c]) => {
+          if (cancelled || mine !== latest) return;
+          failing = false;
+          setTypes(t);
+          setShownIds(c.serviceTypeIds ?? []);
+          setNotSent(false);
+          clear("load");
+        })
+        .catch((err: unknown) => {
+          if (cancelled || mine !== latest) return;
+          const missing = notPublishedYet(err);
+          failing = !missing;
+          setNotSent(missing);
+          if (missing) clear("load");
+          else fail("load", "the ServiceCue service types and landing page", err);
+        });
+    };
+    load();
+    const stopDocs = refreshWhileMounted(load, ["service-types", "servicecue-config"], null);
+    const retry = isPublicMode() ? null : setInterval(() => { if (failing) load(); }, LISTS_RETRY_MS);
+    return () => {
+      cancelled = true;
+      stopDocs();
+      if (retry) clearInterval(retry);
+    };
   }, [pcoConfigured, fail, clear]);
+  // Read again when a layout is saved, and retried while failing.
+  const { layouts } = useLiveServiceCueLists(!!pcoConfigured, { fail, clear }, { layouts: "the ServiceCue layouts" });
+  const loadFailed = failed.has("load") || failed.has("layouts");
 
   // Layouts are global — every service type offers the same set.
-  const globalLayouts = useMemo(() => [...layouts].sort((a, b) => a.order - b.order), [layouts]);
+  const globalLayouts = useMemo(() => [...(layouts ?? [])].sort((a, b) => a.order - b.order), [layouts]);
 
   // The curated set is authoritative: show exactly the enabled service types, in
   // the configured order. Nothing enabled → empty (guide the operator to the ServiceCue page).
@@ -119,7 +139,7 @@ export function ServiceCueIndex({ standalone = false }: { standalone?: boolean }
   // Edit layouts sits under a centred message, and stays at the left everywhere else, the loading
   // spinner and the error included, so it does not jump left when the rows arrive.
   const messageShown =
-    pcoConfigured === false || notSent || (!failed.has("load") && !!types && !stateLoading && rows.length === 0);
+    pcoConfigured === false || notSent || (!loadFailed && !!types && !stateLoading && rows.length === 0);
   const selectedFor = (typeId: string) => sel[typeId] ?? globalLayouts[0]?.id ?? ALL_COLUMNS_LAYOUT_ID;
   // Only the chromeless page brands itself; the shell around /servicecue/manage already does.
   const image = standalone ? landingImage(stage.state) : null;
@@ -183,7 +203,7 @@ export function ServiceCueIndex({ standalone = false }: { standalone?: boolean }
             </p>
           ) : notSent ? (
             <p className={MESSAGE}>{SERVICES_NOT_SENT}</p>
-          ) : failed.has("load") ? (
+          ) : loadFailed ? (
             <ErrorNote>Couldn't load ServiceCue's service types and layouts.</ErrorNote>
           ) : !types || stateLoading ? (
             <div className="flex justify-center py-8"><Loader2Icon className="size-7 text-fg-subtle animate-spin" /></div>

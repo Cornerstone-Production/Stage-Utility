@@ -34,7 +34,7 @@ const {
   rebuildServiceRecords,
   WindowTrimsDataError,
 } = await import("./history-edit.js");
-const { applyItemTimeEdits } = await import("./history-item-times.js");
+const { overlaidTimeline } = await import("./history-item-times.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 
 const broadcasts: { channel: string; payload: unknown }[] = [];
@@ -401,7 +401,7 @@ describe("editServiceWindow and recalcAttendance", () => {
       "the correction still points past the new end of the recording",
     );
     assert.equal(
-      applyItemTimeEdits(tl).record.items[0].actualDurationSec,
+      overlaidTimeline(tl).items[0].actualDurationSec,
       900,
       "15 minutes, the most the window allows — not the 90 the correction asked for",
     );
@@ -1085,7 +1085,7 @@ describe("mergeServiceRecords with an item that ran twice on the source", () => 
       [{ itemId: "song", sequence: 1, endedAt: iso(720_000), editedAt: iso(0) }],
       "the edit must be re-keyed onto the item's new sequence",
     );
-    const effective = applyItemTimeEdits(tl).record;
+    const effective = overlaidTimeline(tl);
     assert.equal(effective.items[1].actualDurationSec, 120, "the correction still applies after a merge");
     assert.equal(effective.items[0].editedFrom, undefined, "and did not land on the wrong row");
   });

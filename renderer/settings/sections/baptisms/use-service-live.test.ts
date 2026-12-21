@@ -85,3 +85,40 @@ test("a replayed service-timeline:history frame does not ask history:live a seco
     `a replayed service-timeline:history frame asked history:live again (calls went ${before} -> ${liveCalls}, expected ${before + 1})`,
   );
 });
+
+test("two asks for the same key resolving out of order: the LATEST ask's answer stands", async (t) => {
+  // The answer gates the destructive Rebuild button, so an older ask that
+  // resolves last must not overwrite a newer one.
+  const pending: Array<(live: boolean) => void> = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes("/api/history/live")) {
+      return new Promise<Response>((resolve) => {
+        pending.push((live) => resolve(new Response(JSON.stringify({ live }), { status: 200 })));
+      });
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  }) as typeof fetch;
+  const { __resetReplayCacheForTests } = await import("../../../lib/api.js");
+  __resetReplayCacheForTests();
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    __resetReplayCacheForTests();
+  });
+
+  const hook = renderHook(() => useServiceLive("st1:plan1:out-of-order"));
+  await flush();
+  assert.equal(pending.length, 1, "sanity: the mount ask is in flight");
+  const es = FakeEventSource.last!;
+  await act(async () => es.push("service-timeline:history", { serviceKey: "st1:plan1:out-of-order" }));
+  await flush();
+  assert.equal(pending.length, 2, "sanity: a live push started a second ask while the first is held");
+
+  await act(async () => pending[1]!(true));
+  await flush();
+  assert.equal(hook.result.current.status, "live", "sanity: the newer answer applied");
+  await act(async () => pending[0]!(false));
+  await flush();
+  assert.equal(hook.result.current.status, "live", "a stale answer released late must not replace the newer one");
+  hook.unmount();
+});

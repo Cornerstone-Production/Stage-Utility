@@ -1,21 +1,15 @@
 // message-rules.ts — what stage messages refuse, said once.
 //
-// The messaging config (messaging-store.ts) and a send (messages-service.ts) both
-// take text off the wire and both refuse it the same way: not text, empty once
-// trimmed, too long. They used to say so twice with two classes for the same
-// thing; routes answer both as a 400 with the reason, so there is one.
+// Shared by messaging-store and messages-service; routes answer MessageRefused 400.
+
+import { Refused } from "./refused.js";
 
 /**
  * The caller's mistake rather than ours: a body the rules refuse. Routes answer
  * it 400 with the message; anything else that throws out of the stores is a
  * failed write and is not dressed up as one.
  */
-export class MessageRefused extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "MessageRefused";
-  }
-}
+export class MessageRefused extends Refused {}
 
 /**
  * Text off the wire, trimmed: a string of 1 to `max` characters once trimmed.

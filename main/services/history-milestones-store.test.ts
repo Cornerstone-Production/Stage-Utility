@@ -37,7 +37,8 @@ const logged = await captureConsoleDuringAsync(["log"], async () => {
   loaded = await import("./history-milestones-store.js");
   await loaded.historyMilestonesStore.init();
 });
-const { historyMilestonesStore, partitionMilestones, isCalendarDate, MAX_LABEL_LENGTH } = loaded;
+const { historyMilestonesStore, partitionMilestones, MAX_LABEL_LENGTH } = loaded;
+const { isCalendarDate } = await import("./calendar-date.js");
 
 describe("reading the list", () => {
   test("an entry with a date that cannot be drawn is skipped", () => {
@@ -70,6 +71,21 @@ describe("reading the list", () => {
     // whose label has one. (That entry has a valid date, so it is drawn; this
     // asserts the logger is the only place scrubbing has to happen.)
     assert.equal(logged.filter((l) => l.includes("Summer\nseries")).length, 0);
+  });
+
+  test("a row with no id is given the same id on every read, so it can be deleted after a restart", () => {
+    // A fresh random id on every init meant a page holding the list from
+    // before a restart deleted by an id that was gone, and got a 404.
+    const file = [
+      { date: "2026-08-02", label: "No id" },
+      { date: "2026-08-02", label: "No id" },
+      { id: "kept", date: "2026-08-09", label: "Has one" },
+    ];
+    const first = partitionMilestones(structuredClone(file)).valid.map((m) => m.id);
+    const again = partitionMilestones(structuredClone(file)).valid.map((m) => m.id);
+    assert.deepEqual(again, first, "a row with no id was given a different one on the next read");
+    assert.equal(new Set(first).size, 3, "two identical rows share an id, so deleting one deletes both");
+    assert.equal(first[2], "kept");
   });
 
   test("the newest milestone is first", () => {

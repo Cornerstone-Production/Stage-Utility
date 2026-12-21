@@ -10,11 +10,10 @@
 // own test.
 //
 // Every rule here was proved red by a scratch edit of the script that reintroduces
-// the bug it guards (see the commit that added the case). Two behaviours cannot be
-// made red and are tested only as documentation: a CRLF line ending in a SOURCE
+// the bug it guards (see the commit that added the case). One behaviour cannot be
+// made red and is tested only as documentation: a CRLF line ending in a SOURCE
 // file (every rule's pattern already stops at whitespace, so splitting on "\n"
-// changes nothing), and the symlink target being read through a tracked symlink
-// to a directory.
+// changes nothing).
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -24,7 +23,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { findViolations, formatFinding, listTrackedFiles, loadPrivateTerms } from "./check-public-hygiene.ts";
+import { BINARY_FORMATS, findViolations, formatFinding, listTrackedFiles, loadPrivateTerms } from "./check-public-hygiene.ts";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "check-public-hygiene.ts");
 
@@ -32,6 +31,8 @@ const ip = (...octets: number[]) => octets.join(".");
 const email = (local: string, domain: string) => `${local}@${domain}`;
 const unixHome = (root: string, user: string) => `/${root}/${user}`;
 const winHome = (user: string, sep = "\\") => ["C:", "Users", user].join(sep);
+const v6 = (...groups: string[]) => groups.join(":");
+const host = (name: string, suffix: string) => `${name}.${suffix}`;
 
 const made: string[] = [];
 
@@ -55,7 +56,10 @@ function makeRepo(tracked: Record<string, string | Buffer>, opts: RepoOptions = 
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
     fs.writeFileSync(path.join(dir, name), content);
   }
-  for (const [name, target] of Object.entries(opts.links ?? {})) fs.symlinkSync(target, path.join(dir, name));
+  for (const [name, target] of Object.entries(opts.links ?? {})) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.symlinkSync(target, path.join(dir, name));
+  }
   execFileSync("git", ["add", "-A"], { cwd: dir });
   for (const name of opts.removeAfterAdd ?? []) fs.rmSync(path.join(dir, name));
   for (const [name, content] of Object.entries(opts.untracked ?? {})) fs.writeFileSync(path.join(dir, name), content);
@@ -89,12 +93,14 @@ const NOTES = [
 
 const TERMS = ["foo bar", "never-appears", "CHURCH", "zebra"];
 
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
 const PLANTED = {
   "notes/a.md": NOTES,
   // A private term in a file NAME is as public as one in its content.
   "notes/zebra-room.md": "nothing inside\n",
-  // Binary: a NUL in the first 8 KB. The address inside must not be read.
-  "bin/blob.dat": Buffer.concat([Buffer.from([0x00, 0x01]), Buffer.from(`${ip(192, 168, 16, 61)} Foo Bar`)]),
+  // Binary: a PNG by its signature. The address inside must not be read.
+  "bin/blob.png": Buffer.concat([PNG_MAGIC, Buffer.from(`${ip(192, 168, 16, 61)} Foo Bar`)]),
   // Lockfiles are skipped whatever they contain.
   "package-lock.json": `{"resolved": "http://${ip(192, 168, 16, 61)}/x"}`,
 };
@@ -130,7 +136,7 @@ describe("findViolations over a real git repo", () => {
     const { files } = listTrackedFiles(repo);
     assert.ok(!files.includes("untracked.md"), "git ls-files listed an untracked file");
     const from = scan(repo, TERMS).join("\n");
-    for (const skipped of ["untracked.md", "bin/blob.dat", "package-lock.json"]) {
+    for (const skipped of ["untracked.md", "bin/blob.png", "package-lock.json"]) {
       assert.ok(!from.includes(skipped), `${skipped} was scanned`);
     }
   });
@@ -156,6 +162,13 @@ describe("the address, email and path rules at their edges", () => {
     /* 9 */ `shared: ${unixHome("Users", "Shared")}/Library`,
     /* 10 */ `subdomain only: ${email("jane", "corp.example.org.evil.com")}`,
     /* 11 */ `variables: ${unixHome("Users", "$" + "{ME}")} ${unixHome("home", "$USER")} ${unixHome("Users", "$" + "(id -un)")} ${winHome("%USERNAME%", "\\")} but ${unixHome("Users", "jdoe")}`,
+    /* 12 */ `ula ${v6("fd12", "3456", "789a", "", "1")} link-local ${v6("fe80", "", "1ff", "fe23", "4567", "890a")} global [${v6("3ffe", "1234", "", "200e")}]:80`,
+    /* 13 */ `fine: ${v6("2001", "db8", "", "1")} ${v6("", "", "1")} ${v6("fe80", "", "1")} ${v6("fd00", "", "5")} ${v6("ff02", "", "fb")} ${v6("", "", "ffff", "192.0.2.1")}`,
+    /* 14 */ `ids, not addresses: ${v6("c1", "", "3")} ${v6("7", "", "3")} ${v6("abc", "", "")} std::vec 12:34:56 02:00:00:aa:bb:01`,
+    /* 15 */ `hosts ${host("studio-mac", "local")} ${host("foh-rack", "lan")} ${host("nas", "home.arpa")}`,
+    /* 16 */ `fine: ${host("stage", "local")} ${host("Stage", "local")} .env.local settings.local.json \${name}.local`,
+    /* 17 */ `windows: ${["c:", "users", "jdoe", "x"].join("\\")} and ${["C:", "Users", "jdoe", "x"].join("\\\\\\\\")}`,
+    /* 18 */ `credentials, not an address: https://x-access-token:${"t".repeat(8)}@github.com/o/r but ${email("jane", "corp.com")}`,
   ].join("\n");
 
   it("reports exactly these findings", () => {
@@ -171,6 +184,15 @@ describe("the address, email and path rules at their edges", () => {
       `rules.md:8: home path ${winHome("jdoe", "\\\\")}`,
       `rules.md:10: email address ${email("jane", "corp.example.org.evil.com")}`,
       `rules.md:11: home path ${unixHome("Users", "jdoe")}`,
+      `rules.md:12: IPv6 address ${v6("3ffe", "1234", "", "200e")}`,
+      `rules.md:12: IPv6 address ${v6("fd12", "3456", "789a", "", "1")}`,
+      `rules.md:12: IPv6 address ${v6("fe80", "", "1ff", "fe23", "4567", "890a")}`,
+      `rules.md:15: LAN host name ${host("foh-rack", "lan")}`,
+      `rules.md:15: LAN host name ${host("nas", "home.arpa")}`,
+      `rules.md:15: LAN host name ${host("studio-mac", "local")}`,
+      `rules.md:17: home path ${["C:", "Users", "jdoe"].join("\\\\\\\\")}`,
+      `rules.md:17: home path ${["c:", "users", "jdoe"].join("\\")}`,
+      `rules.md:18: email address ${email("jane", "corp.com")}`,
     ]);
   });
 });
@@ -203,13 +225,26 @@ describe("terms split across lines, spaces and Unicode forms", () => {
       "wrap.ts:6: private term #1", // non-breaking space
       "wrap.ts:7: private term #1", // "# " and spaces between
       "wrap.ts:9: private term #1", // "> " between
+      "wrap.ts:11: private term #1", // hygiene-allow never silences a term
       "wrap.ts:14: private term #2", // NFC: composed term, decomposed text
     ]);
-    assert.deepEqual(skipped, [{ file: "wrap.ts", line: 11 }], "a match starting on a hygiene-allow line was not listed");
+    assert.deepEqual(skipped, [], "hygiene-allow suppressed a private term");
   });
 
   it("is off when there is no term list", () => {
     assert.deepEqual(scan(makeRepo({ "wrap.ts": WRAPPED })), []);
+  });
+
+  it("joins words only on word boundaries, so a term is not found across the inside of a word", () => {
+    const repo = makeRepo({
+      "words.ts": [
+        "const PATCH_COLOR_NAMES = [];", // joined up, "colornames" holds "olornam" mid-word
+        "load the service type names",
+        "const olorNam = 2;", // the two-word term written as one identifier
+        "the olor nam room",
+      ].join("\n"),
+    });
+    assert.deepEqual(scan(repo, ["olor nam"]), ["words.ts:3: private term #1", "words.ts:4: private term #1"]);
   });
 });
 
@@ -227,15 +262,19 @@ describe("a file name that contains a term", () => {
 });
 
 describe("what the scan does not read", () => {
-  it("skips a tracked symlink, whatever it points at", () => {
+  it("reads a tracked symlink's target path as its text, never the file it points at", () => {
     // In a directory of its own, made with an unpredictable name, never a fixed
     // name straight in the shared temp directory.
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "hygiene-outside-"));
     made.push(outsideDir);
     const outside = path.join(outsideDir, "outside.txt");
     fs.writeFileSync(outside, `${ip(192, 168, 16, 61)}\n`);
-    const repo = makeRepo({ "real.md": "fine\n" }, { links: { "link.md": outside } });
-    assert.deepEqual(scan(repo), []);
+    const repo = makeRepo(
+      { "real.md": "fine\n" },
+      { links: { "link.md": outside, "docs/music": `${unixHome("Users", "jdoe")}/Music`, "zebra-link": "real.md" } },
+    );
+    // A link's content in git is its target, so the target is what is published.
+    assert.deepEqual(scan(repo, ["zebra"]), ["***-link:0: private term #1", `docs/music:1: home path ${unixHome("Users", "jdoe")}`]);
   });
 
   it("skips a tracked file that is gone from the working tree, and still scans the rest", () => {
@@ -265,11 +304,11 @@ describe("CRLF line endings", () => {
   });
 });
 
-function run(repo: string, env: Record<string, string> = {}, script = SCRIPT) {
+function run(repo: string, env: Record<string, string> = {}, script = SCRIPT, args: string[] = []) {
   const clean = { ...process.env };
   delete clean.PRIVATE_TERMS;
   delete clean.REQUIRE_TERMS;
-  const r = spawnSync(process.execPath, [script, repo], { encoding: "utf8", env: { ...clean, ...env } });
+  const r = spawnSync(process.execPath, [script, repo, ...args], { encoding: "utf8", env: { ...clean, ...env } });
   return { status: r.status, lines: r.stdout.split("\n").filter(Boolean), stderr: r.stderr };
 }
 
@@ -359,6 +398,126 @@ describe("the command line", () => {
     const r = run(repo, {}, link);
     assert.equal(r.status, 1, "a symlinked invocation exited without scanning");
     assert.deepEqual(r.lines, ["[hygiene] PRIVATE_TERMS not set; checking generic rules only", `a.md:1: private IPv4 ${ip(192, 168, 16, 61)}`]);
+  });
+});
+
+describe("text in any encoding, and what counts as binary", () => {
+  const line = `srv ${ip(192, 168, 16, 61)}`;
+  const utf16le = (text: string, bom: boolean) => Buffer.concat([bom ? Buffer.from([0xff, 0xfe]) : Buffer.alloc(0), Buffer.from(text, "utf16le")]);
+  const utf16be = (text: string) => Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, "utf16le").swap16()]);
+
+  it("decodes UTF-16 and reads past a NUL; a binary name alone is not enough", () => {
+    const repo = makeRepo({
+      "win/le-bom.txt": utf16le(`first\r\n${line}\r\n`, true),
+      "win/be-bom.txt": utf16be(`first\n${line}\n`),
+      "win/le-no-bom.csv": utf16le(`${line}\n`, false),
+      "notes/nul-first.md": Buffer.concat([Buffer.from([0]), Buffer.from(`${line}\n`)]),
+      // Named like an image, but it is text: the name is not evidence.
+      "img/not-really.png": `${line}\n`,
+      // These are what they say, by signature, and are not read.
+      "img/real.png": Buffer.concat([PNG_MAGIC, Buffer.from(line)]),
+      "pkg/real.zip": Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from(line)]),
+      // Not ASCII, so only a real UTF-16 decode reads the term.
+      "win/term-le.txt": utf16le("the Café Bar\n", true),
+      "win/term-be.txt": utf16be("the Café Bar\n"),
+    });
+    assert.deepEqual(scan(repo), [
+      `img/not-really.png:1: private IPv4 ${ip(192, 168, 16, 61)}`,
+      `notes/nul-first.md:1: private IPv4 ${ip(192, 168, 16, 61)}`,
+      `win/be-bom.txt:2: private IPv4 ${ip(192, 168, 16, 61)}`,
+      `win/le-bom.txt:2: private IPv4 ${ip(192, 168, 16, 61)}`,
+      `win/le-no-bom.csv:1: private IPv4 ${ip(192, 168, 16, 61)}`,
+    ]);
+    assert.deepEqual(
+      scan(repo, ["café bar"]).filter((f) => f.includes("term")),
+      ["win/term-be.txt:1: private term #1", "win/term-le.txt:1: private term #1"],
+    );
+  });
+
+  it("skips each binary format only under its own extension; the same bytes in a .md are read", () => {
+    const files: Record<string, Buffer> = {};
+    const read: string[] = [];
+    BINARY_FORMATS.forEach(([exts, at, signature], i) => {
+      const bytes = Buffer.concat([Buffer.alloc(at, 0x20), Buffer.from(signature), Buffer.from(` ${line}\n`)]);
+      for (const ext of exts) files[`bin/f${i}${ext}`] = bytes;
+      // A text file that merely starts with a signature: GIF8, %PDF- and RIFF are plain ASCII.
+      files[`text/f${i}.md`] = bytes;
+      // PNG's signature holds two line feeds, so count the line the address is on.
+      const lineNo = Buffer.from(signature).toString("latin1").split("\n").length;
+      read.push(`text/f${i}.md:${lineNo}: private IPv4 ${ip(192, 168, 16, 61)}`);
+    });
+    assert.deepEqual(scan(makeRepo(files)), read.sort());
+  });
+});
+
+describe("a term written as an identifier, split by code, or hidden by invisible characters", () => {
+  const FORMS = [
+    /* 1 */ "const FOO_BAR_WIFI = 1;",
+    /* 2 */ "let fooBarRoom;",
+    /* 3 */ "https://foo-bar.example.org",
+    /* 4 */ 'const name = "Foo" +',
+    /* 5 */ '  "Bar";',
+    /* 6 */ "-- the Foo",
+    /* 7 */ "-- Bar room",
+    /* 8 */ "Fo\u200Bo Bar",
+    /* 9 */ "foo\u00ADbar",
+    /* 10 */ "the foobar domain",
+    /* 11 */ "ＦＯＯ ＢＡＲ in full width",
+    /* 12 */ "Foo Bar // hygiene-allow: does not silence a term",
+    /* 13 */ "the qu. Okka, the quok kA: a one-word term is never joined across words",
+    /* 14 */ "Foo, then something else, Bar",
+    /* 15 */ "zeb\u200Bra, a one-word term with a zero-width space in it",
+    /* 16 */ "const alBo = 1; a two-word term too short to compact, as camelCase",
+  ].join("\n");
+
+  it("finds every form, once per line, and never joins a one-word term", () => {
+    const repo = makeRepo({ "forms.ts": FORMS });
+    const skipped: { file: string; line: number }[] = [];
+    assert.deepEqual(scan(repo, ["foo bar", "zebra", "al bo", "quokka"], skipped), [
+      ...[1, 2, 3, 4, 6, 8, 9, 10, 11, 12].map((n) => `forms.ts:${n}: private term #1`),
+      "forms.ts:15: private term #2",
+      "forms.ts:16: private term #3",
+    ]);
+    assert.deepEqual(skipped, []);
+  });
+
+  it("finds a term in a file name written as an identifier, and withholds that path", () => {
+    const repo = makeRepo({ "src/FooBarSetup.ts": "fine\n", "src/other.ts": `${ip(192, 168, 16, 61)}\n` });
+    assert.deepEqual(scan(repo, ["foo bar"]), ["<path withheld>:0: private term #1", `src/other.ts:1: private IPv4 ${ip(192, 168, 16, 61)}`]);
+  });
+});
+
+describe("commit messages", () => {
+  const git = (repo: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Someone", "-c", "user.email=someone@example.org", "-c", "commit.gpgsign=false", ...args], {
+      cwd: repo,
+      encoding: "utf8",
+    }).trim();
+
+  function repoWithCommits(): { repo: string; base: string; sha: string } {
+    const repo = makeRepo({ "a.md": "fine\n" });
+    git(repo, "commit", "-q", "-m", "chore: base");
+    const base = git(repo, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(repo, "a.md"), "still fine\n");
+    // Dependabot signs off every commit with its vendor address, which must pass.
+    const body = `reached at ${ip(192, 168, 16, 61)}\n\nSigned-off-by: dependabot[bot] <${email("support", "github.com")}>`;
+    git(repo, "commit", "-q", "-am", `fix(room): the Quokka hall\n\n${body}`);
+    return { repo, base, sha: git(repo, "rev-parse", "--short=12", "HEAD") };
+  }
+
+  it("with --commits, scans each message in the range, subject and body", () => {
+    const { repo, base, sha } = repoWithCommits();
+    const r = run(repo, { PRIVATE_TERMS: "quokka" }, SCRIPT, ["--commits", base]);
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.lines, [`commit ${sha}:1: private term #1`, `commit ${sha}:3: private IPv4 ${ip(192, 168, 16, 61)}`]);
+    assert.ok(!(r.lines.join("") + r.stderr).toLowerCase().includes("quokka"), "the term leaked into the output");
+  });
+
+  it("fails, rather than scanning nothing, when the base does not resolve", () => {
+    const { repo } = repoWithCommits();
+    const r = run(repo, { PRIVATE_TERMS: "quokka" }, SCRIPT, ["--commits", "origin/no-such-branch"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /\[hygiene\] cannot read the commits/);
   });
 });
 

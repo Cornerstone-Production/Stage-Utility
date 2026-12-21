@@ -117,6 +117,8 @@ interface Server {
   /** How many reads of the settings have been made, and how long each takes to answer. */
   reads: number;
   slowRead: number;
+  /** How long a settings write takes to land: the server changes what it holds only when it does. */
+  slowSave: number;
   /** When set, a settings write is refused with this message, as the route refuses a bad token or address. */
   refuseSave: string | null;
   /** When set, a Cloudflare credentials write is refused with this message. */
@@ -143,6 +145,7 @@ beforeEach(() => {
     failRead: false,
     reads: 0,
     slowRead: 0,
+    slowSave: 0,
     refuseSave: null,
     refuseCredentials: null,
     generateRefusal: null,
@@ -169,6 +172,12 @@ beforeEach(() => {
       if (url === "/api/servicecue/publish") {
         server.posts.push(["save", body]);
         if (server.refuseSave) return reply(400, { error: server.refuseSave });
+        if (server.slowSave > 0) {
+          return new Promise((resolve) => setTimeout(() => {
+            server.dto = server.save(body);
+            resolve(ok(server.dto));
+          }, server.slowSave));
+        }
         server.dto = server.save(body);
         return ok(server.dto);
       }
@@ -287,6 +296,13 @@ describe("Not set up", () => {
     assert.match(a.rel, /noreferrer/);
   });
 
+  test("the publishing token field is masked and asks the browser not to offer it to a password manager", async () => {
+    await mount();
+    const el = input("Publishing token");
+    assert.equal(el.type, "password");
+    assert.equal(el.autocomplete, "new-password", "autoComplete=off is ignored on a password field, so the token can land in the password manager");
+  });
+
   test("puts a stored token back when its field is emptied and left, so the switch can still turn on", async () => {
     server.dto = { ...off(), url: ORIGIN, token: MASK };
     await mount();
@@ -298,6 +314,17 @@ describe("Not set up", () => {
     assert.equal(input("Publishing token").value, FORM_MASK, "the field stayed blank with the token still stored");
     assert.equal(sw().disabled, false, "the switch stayed off with a token stored");
     assert.deepEqual(server.posts, []);
+  });
+
+  test("a stored token does not turn the switch on for an address it was not saved for, and says why", async () => {
+    server.dto = { ...off(), url: ORIGIN, token: MASK };
+    await mount();
+    assert.equal(sw().disabled, false);
+    await fire.change(input("Page address"), { target: { value: "https://another.example-account.example" } });
+    assert.equal(sw().disabled, true, "the server refuses a saved token for another address");
+    assert.match(text(), /A different address needs its token: paste it again\./);
+    await fire.change(input("Page address"), { target: { value: ORIGIN } });
+    assert.equal(sw().disabled, false, "the saved address has its token back");
   });
 
   test("turns on once both fields are filled, and not before", async () => {
@@ -813,6 +840,26 @@ describe("Publishing", () => {
       seen.push(stateOf() ?? "");
     }
     assert.equal(seen.includes("publishing"), false, `the card went back to Publishing: ${seen.join(",")}`);
+  });
+
+  test("drops a read that began during a write and lands after it, instead of putting the old copy back", async () => {
+    // The poll starts inside the write's own window (after the write cancelled what was running), carries the
+    // copy from before the save, and lands after the answer was adopted.
+    await mount({ pollMs: 20 });
+    server.slowRead = 150;
+    server.slowSave = 60;
+    await fire.click(sw());
+    const seen: string[] = [];
+    const deadline = Date.now() + 500;
+    while (Date.now() < deadline) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      seen.push(stateOf() ?? "");
+    }
+    const saved = seen.findIndex((x) => x !== "publishing");
+    assert.ok(saved >= 0, `the save never showed: ${seen.join(",")}`);
+    assert.equal(seen.slice(saved).includes("publishing"), false, `the saved switch looked undone: ${seen.join(",")}`);
   });
 
   test("follows the server while the page is open", async () => {

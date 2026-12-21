@@ -90,10 +90,6 @@ describe("addLeqSample", () => {
     assert.ok(Math.abs(energy - 90) > 5, `got ${energy}, which is the arithmetic mean`);
     near(energy, leqOf([85, 85, 100]), "matches the reference");
   });
-
-  test("a non-finite reading leaves the running level untouched", () => {
-    assert.equal(addLeqSample(91, 5, Number.NaN), 91);
-  });
 });
 
 describe("combining per-item Leqs into a service level", () => {

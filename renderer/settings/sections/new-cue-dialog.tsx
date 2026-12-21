@@ -51,8 +51,10 @@ import type { OptionSources } from "./automation-option-sources";
 import { AutomationPicker, NOT_PICKED_TRIGGERS, PickerField } from "./automation-picker";
 import {
   ActionParamsFields,
+  HeldRowsContext,
   ParamField,
   Row,
+  useHeldRows,
   seededParams,
   type Registry,
 } from "./rule-editor-dialog";
@@ -118,7 +120,10 @@ export function NewCueDialog({
   const steps = stepsFor(draft.kind);
   const step = steps[Math.min(stepIndex, steps.length - 1)];
   const last = stepIndex === steps.length - 1 && steps.length > 1;
-  const complete = stepComplete(step.id, draft, registry);
+  // A table with two rows under one key writes nothing until they differ, so the
+  // step is not done while one stands (see KeyValueField).
+  const { held, report: reportHeld } = useHeldRows();
+  const complete = stepComplete(step.id, draft, registry) && held === 0;
 
   // Consoles come from the same state read the rest of the app shares, so this
   // is not a request of its own while the page already holds it.
@@ -339,13 +344,15 @@ export function NewCueDialog({
               }
             />
             {draft.action.id !== "" && (
-              <ActionParamsFields
-                actionId={draft.action.id}
-                action={registry.actions.find((a) => a.id === draft.action.id) ?? null}
-                params={draft.action.params}
-                optionSources={optionSources}
-                onChange={(params) => patch({ action: { ...draft.action, params } })}
-              />
+              <HeldRowsContext.Provider value={reportHeld}>
+                <ActionParamsFields
+                  actionId={draft.action.id}
+                  action={registry.actions.find((a) => a.id === draft.action.id) ?? null}
+                  params={draft.action.params}
+                  optionSources={optionSources}
+                  onChange={(params) => patch({ action: { ...draft.action, params } })}
+                />
+              </HeldRowsContext.Provider>
             )}
           </>
         );

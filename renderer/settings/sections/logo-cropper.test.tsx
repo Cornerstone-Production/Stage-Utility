@@ -81,6 +81,42 @@ describe("the soft-image note", () => {
   });
 });
 
+describe("Save", () => {
+  test("says so when the browser gives no canvas to draw on, and saves nothing", async () => {
+    const saved: unknown[] = [];
+    const proto = (window as unknown as { HTMLCanvasElement: typeof HTMLCanvasElement }).HTMLCanvasElement.prototype;
+    const real = proto.getContext;
+    proto.getContext = (() => null) as typeof proto.getContext;
+    try {
+      const undo = imagesOf(300);
+      try {
+        await act(async () => {
+          render(
+            React.createElement(LogoCropper, {
+              src: "data:image/png;base64,AAAA",
+              noun: "icon",
+              onCancel: () => {},
+              onSave: (r: unknown) => void saved.push(r),
+            }),
+          );
+          await settle();
+          await settle();
+        });
+      } finally {
+        undo();
+      }
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Save icon" }));
+        await settle();
+      });
+    } finally {
+      proto.getContext = real;
+    }
+    assert.deepEqual(saved, [], "a crop was saved with no canvas");
+    assert.match(screen.getByRole("alert").textContent ?? "", /Could not prepare the image/);
+  });
+});
+
 describe("panning the crop", () => {
   const left = () => parseFloat((document.querySelector("img.absolute") as HTMLElement).style.left);
   /** jsdom has no pointer capture. */

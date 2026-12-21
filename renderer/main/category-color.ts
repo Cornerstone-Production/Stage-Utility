@@ -19,8 +19,9 @@ export const NEUTRAL_CATEGORY_COLOUR = "#8b8d98";
 export function categoryColor(name: string): string {
   const d = name.trim().toLowerCase();
   if (d.includes("light")) return "#ffb224";
-  if (d.includes("video") || d.includes("graphic") || d.includes("pro") || d.includes("screen")) return "#46a758";
+  // Audio before video: "pro" in the video rule is a bare substring, so "Pro Audio" matched it first.
   if (d.includes("audio") || d.includes("sound") || d.includes("foh")) return "#0091ff";
+  if (d.includes("video") || d.includes("graphic") || d.includes("pro") || d.includes("screen")) return "#46a758";
   if (d.includes("vocal") || d.includes("band") || d.includes("music") || d.includes("md") || d.includes("key") || d.includes("drum")) return "#12a594";
   if (d.includes("stage") || d.includes("cam") || d.includes("director")) return "#e5484d";
   return NEUTRAL_CATEGORY_COLOUR;
