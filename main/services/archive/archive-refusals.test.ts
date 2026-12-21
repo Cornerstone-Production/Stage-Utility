@@ -533,7 +533,7 @@ test("a baptism session that is not a session is written as it came and flagged"
 // Everything a box writes into its own history imports back, flagged where its
 // fields are odd, and its export says so first.
 
-test("a box's own odd records, as the boot repair and a Rebuild over a torn row leave them, import back as they were", async (t) => {
+test("a box's own odd records, as the boot repair and an older Rebuild over a torn row left them, import back as they were", async (t) => {
   const lines = captureConsole(t, "log", "warn", "error");
   const keys = ["st1:pOdd1:t1", "st1:pOdd2:t1", "st1:pOdd3:t1", "st1:pOdd4:t1", "st1:pRebuilt:t1"];
   // Closed items, so the gap repair an import runs leaves them alone.
@@ -549,14 +549,11 @@ test("a box's own odd records, as the boot repair and a Rebuild over a torn row 
   delete noSamples.samples;
   await attendanceStore.upsert(noSamples as never);
   // A power cut left a row without its newline, and the next append glued onto
-  // it; Rebuild copies the glued stamp into the item's start.
-  const { serviceDirPath } = await import("./archive-paths.js");
-  const { rebuildServiceRecords } = await import("../history-edit.js");
-  await splHistoryStore.upsert(splRecord({ serviceKey: keys[4] }) as never);
-  const dir = serviceDirPath(keys[4], DATE);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, "spl.csv"), `at,itemId,item,LAeq 10\n${DATE}T09:00:00.000Z,i1,Welcome,88\n2026-11-01T15:00:02026-12-13T05:18:43.368Z,i2,Song,90\n`);
-  await rebuildServiceRecords(keys[4]);
+  // it; a Rebuild before readableStamp copied the glued stamp into the item's
+  // start, and boxes still hold records it wrote that way.
+  await splHistoryStore.upsert(
+    splRecord({ serviceKey: keys[4], items: [it("i1", `${DATE}T09:00:00.000Z`), it("i2", "2026-11-01T15:00:02026-12-13T05:18:43.368Z")] }) as never,
+  );
 
   const expected = [
     ["service-timeline.json", keys[2], "items[0].startedAt is not a time"],
@@ -579,7 +576,6 @@ test("a box's own odd records, as the boot repair and a Rebuild over a torn row 
   assert.deepEqual(res.samplesLeftOut, []);
   assert.equal(await now(), before);
   await forget(...keys);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
 test("odd values imported, exported and imported again are never refused", async (t) => {

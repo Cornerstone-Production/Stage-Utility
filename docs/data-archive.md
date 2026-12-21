@@ -40,6 +40,12 @@ Nothing is written outside a service.
 
 Rows are only ever whole: each ends in a newline and the parser stops at the last
 one, so a file cut short by a power loss reads back as every complete row it had.
+The incomplete line such a cut leaves is removed before the writer next appends to
+that file, so the next row, or the header of a file whose very first write was
+cut, starts on a line of its own; an `[archive]` line says how many bytes went.
+Readers walk rows in time order. A row whose `at` cannot be read keeps its place
+after the row written before it, so a Finish with a damaged stamp still closes its
+own baptism session.
 If a meter starts reporting a new metric mid-service the writer moves to
 `spl.2.csv` rather than leaving earlier rows misaligned. A file that is there and
 cannot be read, or stops taking rows, is passed over the same way and left as it
@@ -245,8 +251,8 @@ them again from the rows underneath, each from its own file:
 
 | Record | Derived from | How |
 |---|---|---|
-| Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end |
-| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count |
+| Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end. A row whose `at` cannot be read is skipped and counted on a `[service-timeline]` line |
+| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count. A row whose `at` cannot be read is skipped, rather than becoming an item's start or end, and counted on an `[spl-history]` line |
 | Attendance | the record's own samples | Peak, lowest and last re-derived, as **Recalculate** does |
 | Baptism sessions | `baptism.csv` | See [Baptisms are merged, never replaced](#baptisms-are-merged-never-replaced) — unlike the other three, this leg never removes a session at all, not even at the MAX_SESSIONS cap: a new session the store has no room for is simply not added, not evicted for |
 
