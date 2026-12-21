@@ -96,18 +96,43 @@ describe("the legacy data-dir migration", () => {
     assert.ok(failed, "the failure is returned");
     assert.ok(lines.some((l) => l.includes("so the next start tries again")), lines.join("\n"));
 
-    // That start ran on, and made a key of its own with nothing to encrypt.
-    writeFileSync(path.join(target, "encryption.key"), "fresh key");
+    // That start ran on, on an empty data dir, and wrote what an empty start
+    // writes: its own settings, slots, views and a key with nothing to encrypt.
+    for (const [name, text] of [["settings.json", "boot settings"], ["slots.json", "boot slots"], ["views.json", "boot views"], ["encryption.key", "fresh key"]]) {
+      writeFileSync(path.join(target, name), text);
+    }
     chmodSync(path.join(source, "slots.json"), 0o600);
     assert.equal(migrateLegacyData(target), null);
     assert.deepEqual(
-      ["settings.json", "slots.json", "secrets.bin", "encryption.key", "photo-cache/b.jpg"].map(holds),
-      ["{}", "[]", "legacy secrets", "legacy key", "legacy b"],
+      ["settings.json", "slots.json", "secrets.bin", "encryption.key", "photo-cache/b.jpg", "views.json"].map(holds),
+      ["{}", "[]", "legacy secrets", "legacy key", "legacy b", "boot views"],
     );
-    const aside = readdirSync(target).filter((f) => f.startsWith("encryption.key.unused-"));
-    assert.equal(aside.length, 1, "the key it made is kept beside it");
+    const aside = readdirSync(target).filter((f) => f.includes(".unused-")).sort();
+    assert.deepEqual(aside.map((f) => f.split(".unused-")[0]), ["encryption.key", "settings.json", "slots.json"], "what that start made is kept beside it");
     assert.equal(holds(aside[0]!), "fresh key");
     assert.deepEqual(readdirSync(target).filter((f) => f.startsWith(".legacy-migration")), [], "no staging or marker left");
+  });
+
+  test("a retry still keeps what the target held before the first try", (t) => {
+    mkdirSync(target, { recursive: true });
+    writeFileSync(path.join(target, "secrets.bin"), "own secrets");
+    writeFileSync(path.join(target, "encryption.key"), "own key");
+    chmodSync(path.join(source, "slots.json"), 0o000);
+    t.after(() => chmodSync(path.join(source, "slots.json"), 0o600));
+    assert.ok(captureConsoleDuring(["log", "warn", "error"], () => migrateLegacyData(target)));
+    chmodSync(path.join(source, "slots.json"), 0o600);
+    migrate();
+    assert.deepEqual(["secrets.bin", "encryption.key", "settings.json"].map(holds), ["own secrets", "own key", "{}"]);
+    assert.deepEqual(readdirSync(target).filter((f) => f.includes(".unused-")), []);
+  });
+
+  test("a source folder where the target has a file is kept out whole", () => {
+    mkdirSync(target, { recursive: true });
+    writeFileSync(path.join(target, "photo-cache"), "a file");
+    const lines = migrate();
+    assert.equal(holds("photo-cache"), "a file");
+    assert.equal(holds("settings.json"), "{}");
+    assert.ok(lines.some((l) => l.startsWith("[app-paths] kept photo-cache")), lines.join("\n"));
   });
 
   test("a finished migration is not run again", () => {

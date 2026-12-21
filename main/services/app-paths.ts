@@ -18,7 +18,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { scrubError } from "./scrub.js";
+import { scrub, scrubError } from "./scrub.js";
 
 let _userDataPath: string | null = null;
 
@@ -96,19 +96,23 @@ function copyMissing(source: string, target: string): void {
     const place = (rel: string) => {
       const dest = path.join(target, rel);
       if (exists(dest)) {
-        console.warn(`[app-paths] kept ${rel} already in ${target}; the one in ${source} was not copied over it`);
+        console.warn(`[app-paths] kept ${scrub(rel)} already in ${scrub(target)}; the one in ${scrub(source)} was not copied over it`);
         return;
       }
       fs.renameSync(path.join(staging, rel), dest);
       placed.push(dest);
     };
+    // Folders kept out whole: a file of the target's stands where they would go.
+    const skipped: string[] = [];
     for (const { rel, isDir } of walk(staging)) {
       if (rel === "settings.json" || SECRET_PAIR.includes(rel)) continue;
+      if (skipped.some((dir) => rel.startsWith(dir + path.sep))) continue;
       const dest = path.join(target, rel);
       // A folder in both is merged, file by file; one only in the source moves whole.
       if (isDir && fs.lstatSync(dest, { throwIfNoEntry: false })?.isDirectory()) continue;
       if (isDir && exists(dest)) {
-        console.warn(`[app-paths] kept ${rel} already in ${target}; the one in ${source} was not copied over it`);
+        console.warn(`[app-paths] kept ${scrub(rel)} already in ${scrub(target)}; the one in ${scrub(source)} was not copied over it`);
+        skipped.push(rel);
         continue;
       }
       // Under a folder that moved whole, already in place.
@@ -119,7 +123,7 @@ function copyMissing(source: string, target: string): void {
     if (held.length > 0) {
       for (const rel of pair) {
         if (held.includes(rel)) place(rel);
-        else console.warn(`[app-paths] did not copy ${rel} from ${source}: ${target} holds its own ${held.join(" and ")}, which only works with its own partner`);
+        else console.warn(`[app-paths] did not copy ${scrub(rel)} from ${scrub(source)}: ${scrub(target)} holds its own ${scrub(held.join(" and "))}, which only works with its own partner`);
       }
     } else {
       const before = placed.length;
@@ -137,18 +141,51 @@ function copyMissing(source: string, target: string): void {
   }
 }
 
+/** Every file under `dir`, relative to it, leaving out the migration's own. */
+function filesIn(dir: string): string[] {
+  if (!exists(dir)) return [];
+  return walk(dir)
+    .filter((e) => !e.isDir && e.rel !== PENDING && !e.rel.startsWith(STAGING + path.sep))
+    .map((e) => e.rel);
+}
+
+/** The marker: the source, and the files the target held before the first try. */
+function writePending(target: string, source: string, held: string[]): void {
+  fs.writeFileSync(path.join(target, PENDING), JSON.stringify({ source, held }));
+}
+
+/** The files the target held before the first try; null when the marker cannot say. */
+function heldBeforeFirstTry(target: string): string[] | null {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(target, PENDING), "utf8"));
+    const held = (parsed as { held?: unknown } | null)?.held;
+    return Array.isArray(held) && held.every((h) => typeof h === "string") ? held : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * A retry, after a start that generated its own encryption.key: with no
- * secrets.bin beside it that key encrypted nothing, and it would keep the
- * legacy pair out for good. Kept beside it, never deleted.
+ * A retry. The start after the failed try ran on an empty data dir, and wrote
+ * its own settings.json, slots.json, encryption.key and the rest: each would
+ * now keep the legacy one out for good. A file the legacy dir also holds that
+ * the target did not hold before the first try is moved aside as
+ * `<name>.unused-<ts>`, never deleted, so the legacy one can come in. What the
+ * target held before the first try keeps the never-overwrite rule.
  */
-function setAsideLoneKey(source: string, target: string): void {
-  const key = path.join(target, "encryption.key");
-  if (!exists(key) || exists(path.join(target, "secrets.bin"))) return;
-  if (!SECRET_PAIR.every((name) => exists(path.join(source, name)))) return;
-  const aside = `${key}.unused-${Date.now()}`;
-  fs.renameSync(key, aside);
-  console.warn(`[app-paths] ${target} held an encryption.key with no secrets.bin, made after a migration that did not finish; kept as ${aside} so the legacy pair can be copied`);
+function setAsideSinceFirstTry(source: string, target: string): void {
+  const before = heldBeforeFirstTry(target);
+  if (before === null) {
+    console.warn(`[app-paths] the marker of an unfinished migration into ${scrub(target)} cannot be read, so everything the data dir holds is kept`);
+    return;
+  }
+  const stamp = Date.now();
+  for (const rel of filesIn(target)) {
+    if (before.includes(rel) || !exists(path.join(source, rel))) continue;
+    const aside = `${path.join(target, rel)}.unused-${stamp}`;
+    fs.renameSync(path.join(target, rel), aside);
+    console.warn(`[app-paths] ${scrub(rel)} was made after a migration that did not finish; kept as ${scrub(aside)} so the one in ${scrub(source)} can be copied`);
+  }
 }
 
 /**
@@ -164,26 +201,26 @@ export function migrateLegacyData(target: string): unknown {
   if (!source) {
     if (pending) {
       fs.rmSync(path.join(target, PENDING), { force: true });
-      console.warn(`[app-paths] a legacy data-dir migration into ${target} did not finish, and no legacy dir holds data any more; not tried again`);
+      console.warn(`[app-paths] a legacy data-dir migration into ${scrub(target)} did not finish, and no legacy dir holds data any more; not tried again`);
     }
     return null;
   }
 
   try {
     fs.mkdirSync(target, { recursive: true });
+    if (pending) setAsideSinceFirstTry(source, target);
     // Before the copy: a start that dies part-way through is retried too.
-    fs.writeFileSync(path.join(target, PENDING), `${source}\n`);
-    if (pending) setAsideLoneKey(source, target);
+    else writePending(target, source, filesIn(target));
     // Copy everything (settings.json, slots.json, secrets.bin, encryption.key,
     // photo cache) the target does not already hold. The encryption key must come
     // along or secrets won't decrypt.
     copyMissing(source, target);
     fs.rmSync(path.join(target, PENDING), { force: true });
-    console.log(`[app-paths] recovered config from legacy data dir ${source} → ${target}`);
+    console.log(`[app-paths] recovered config from legacy data dir ${scrub(source)} → ${scrub(target)}`);
     return null;
   } catch (err) {
     console.error(
-      `[app-paths] could not migrate legacy data ${source} → ${target}, so the next start tries again; ` +
+      `[app-paths] could not migrate legacy data ${scrub(source)} → ${scrub(target)}, so the next start tries again; ` +
         `you may need to copy it manually. Error:`,
       scrubError(err),
     );
