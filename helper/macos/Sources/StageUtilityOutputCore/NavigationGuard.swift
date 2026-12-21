@@ -3,9 +3,10 @@ import Foundation
 /// Where an output's browser may go: the origin of the server the app last sent it
 /// to, and the app's own `data:` pages (`UnreachablePage`, `LatencyPage`). Anything
 /// else in the main frame is cancelled, whether the page asked for it (`location=`, a
-/// link, a meta refresh) or the server's answer redirected there: the output's page
-/// is plain HTTP carrying operator and Planning Center text, and without this a
-/// hostile page or a man in the middle could put any site on the wall or the SDI feed.
+/// link, a meta refresh) or the server's answer redirected there, so a page that
+/// carries hostile operator or Planning Center text cannot send the output to another
+/// site. It does not make plain HTTP safe: a man in the middle can still rewrite the
+/// server's own page, which this allows.
 ///
 /// The allowed origin follows the app's own loads, so a server rediscovered at a new
 /// address is loaded at once.
@@ -16,6 +17,36 @@ public struct NavigationGuard: Equatable {
     /// allowed origin stays the same, up to `maxSaid` of them, so a page or a retry
     /// looping cannot fill the log.
     case refuse(log: Bool)
+  }
+
+  /// What to do about one main-frame navigation the browser host asks about.
+  public struct Verdict {
+    /// Let it go ahead; false cancels it.
+    public var allow: Bool
+    /// A `[cef]` error line to write, or nil.
+    public var log: String?
+    /// A refused redirect: the load it ended, as a failure for the loader to report
+    /// and retry (after the host's callback returns), so the output does not stay on
+    /// a cancelled load with nothing on screen.
+    public var failedLoad: NSError?
+  }
+
+  /// net::ERR_BLOCKED_BY_CLIENT, in Chromium's net_error_list.h.
+  public static let blockedCode = -20
+
+  /// The browser host's `navigating` event, decided: `label` names the output in
+  /// the log line.
+  public mutating func navigating(to url: String, isRedirect: Bool, label: String) -> Verdict {
+    guard case .refuse(let log) = decide(url) else { return Verdict(allow: true) }
+    var line: String?
+    if log {
+      let allowed = origin.map { Redact.url($0.absoluteString) } ?? "none yet"
+      let what = isRedirect ? "a redirect to" : "the page's move to"
+      line = "\(label): cancelled \(what) \(Redact.url(url)): an output goes only to its server (\(allowed)) and its own pages"
+    }
+    let failure = isRedirect
+      ? PageLoadTracker.navigationError(code: Self.blockedCode, text: "the server redirected away from itself", url: url) : nil
+    return Verdict(allow: false, log: line, failedLoad: failure)
   }
 
   public private(set) var origin: URL?

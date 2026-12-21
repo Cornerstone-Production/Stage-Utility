@@ -69,3 +69,54 @@ import Testing
     #expect(g.decide("http://192.0.2.10:8788/s") == .refuse(log: true))
   }
 }
+
+/// What the browser host's `navigating` event (OnBeforeBrowse) gets back, with the
+/// log line and the loader's failure: everything CEFSurfaces does with it but call.
+@Suite struct NavigationVerdictTests {
+  let enroll = URL(string: "http://192.0.2.10:8788/enroll?device=d&token=t")!
+
+  @Test func theServersRedirectToItsScreenGoesAhead() {
+    var g = NavigationGuard()
+    g.appLoads(enroll)
+    let v = g.navigating(to: "http://192.0.2.10:8788/left-mic?device=d", isRedirect: true, label: "Display 2")
+    #expect(v.allow && v.log == nil && v.failedLoad == nil)
+  }
+
+  /// A 302 from the server to another origin: cancelled, logged without the token,
+  /// and handed to the loader as a failed load so the output retries its server.
+  @Test func aRedirectElsewhereIsAFailedLoad() throws {
+    var g = NavigationGuard()
+    g.appLoads(enroll)
+    let v = g.navigating(to: "http://203.0.113.5/collect?token=secret", isRedirect: true, label: "Display 2")
+    #expect(!v.allow)
+    let line = try #require(v.log)
+    #expect(line.hasPrefix("Display 2: cancelled a redirect to http://203.0.113.5/collect"))
+    #expect(!line.contains("secret"))
+    #expect(v.failedLoad?.code == NavigationGuard.blockedCode)
+    // Said once; the next is cancelled quietly but still fails the load.
+    let again = g.navigating(to: "http://203.0.113.5/collect", isRedirect: true, label: "Display 2")
+    #expect(!again.allow && again.log == nil && again.failedLoad != nil)
+  }
+
+  /// A page setting `location=` elsewhere: cancelled and logged, but the page it was
+  /// on stays, so it is not a failed load.
+  @Test func aPagesOwnMoveElsewhereIsCancelledOnly() {
+    var g = NavigationGuard()
+    g.appLoads(enroll)
+    let v = g.navigating(to: "https://example.org/", isRedirect: false, label: "SDI 1")
+    #expect(!v.allow)
+    #expect(v.log?.hasPrefix("SDI 1: cancelled the page's move to https://example.org/") == true)
+    #expect(v.failedLoad == nil)
+  }
+
+  /// Port 80 written out and left out are one origin, either way round.
+  @Test func port80WrittenOrNotIsOneOrigin() {
+    var g = NavigationGuard()
+    g.appLoads(URL(string: "http://booth.local:80/enroll")!)
+    #expect(g.navigating(to: "http://booth.local/left", isRedirect: true, label: "x").allow)
+    var h = NavigationGuard()
+    h.appLoads(URL(string: "http://booth.local/enroll")!)
+    #expect(h.navigating(to: "http://booth.local:80/left", isRedirect: false, label: "x").allow)
+    #expect(!h.navigating(to: "http://booth.local:8788/left", isRedirect: false, label: "x").allow)
+  }
+}

@@ -17,7 +17,7 @@ final class BrowserEvents {
   var navigation = NavigationGuard()
   /// A server redirect away from the allowed origin was cancelled. Called after the
   /// host's callback has returned, never inside it.
-  var redirectRefused: ((String) -> Void)?
+  var redirectRefused: ((NSError) -> Void)?
   private var label = ""
 
   private static func of(_ context: UnsafeMutableRawPointer?) -> BrowserEvents {
@@ -53,19 +53,14 @@ final class BrowserEvents {
       })
   }
 
-  /// A main-frame navigation: allowed, or cancelled with a `[cef]` line (once per
-  /// address per app load).
+  /// A main-frame navigation, decided by `NavigationGuard.navigating`.
   private func allows(_ url: String, isRedirect: Bool) -> Bool {
-    guard case .refuse(let log) = navigation.decide(url) else { return true }
-    if log {
-      let allowed = navigation.origin.map { Redact.url($0.absoluteString) } ?? "none yet"
-      let what = isRedirect ? "a redirect to" : "the page's move to"
-      Log.error(.cef, "\(label): cancelled \(what) \(Redact.url(url)): an output goes only to its server (\(allowed)) and its own pages")
+    let verdict = navigation.navigating(to: url, isRedirect: isRedirect, label: label)
+    if let line = verdict.log { Log.error(.cef, line) }
+    if let failure = verdict.failedLoad, let refused = redirectRefused {
+      DispatchQueue.main.async { MainActor.assumeIsolated { refused(failure) } }
     }
-    if isRedirect, let refused = redirectRefused {
-      DispatchQueue.main.async { MainActor.assumeIsolated { refused(url) } }
-    }
-    return false
+    return verdict.allow
   }
 
   /// Route a browser's navigation events to a loader, which every engine shares.
@@ -73,9 +68,7 @@ final class BrowserEvents {
     self.label = label
     // The app's own load, or a page's, was sent elsewhere by its server: a failed
     // load, so the output shows why and tries its server again.
-    redirectRefused = { url in
-      loader.failed(PageLoadTracker.navigationError(code: blockedCode, text: "the server redirected away from itself", url: url))
-    }
+    redirectRefused = { failure in loader.failed(failure) }
     committed = { url, status in
       loader.responded(status: status)
       if let u = URL(string: url) { loader.committed(u) }
@@ -91,9 +84,6 @@ final class BrowserEvents {
     }
   }
 }
-
-/// net::ERR_BLOCKED_BY_CLIENT, in Chromium's net_error_list.h.
-private let blockedCode = -20
 
 enum CEFTermination {
   /// `cef_termination_status_t`, in that order.
