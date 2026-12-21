@@ -895,6 +895,14 @@ read of the server's screens never follow a redirect: a `3xx` is the answer, and
 log says the post was refused with that status. Each request gives up after 10 s in
 all.
 
+An output's page goes only to its server's address (scheme, host and port) and the
+helper's own pages. A page that moves itself anywhere else (a link, `location=`, a
+meta refresh) stays where it was, and a redirect to anywhere else counts as a failed
+load: the output shows "Can't reach" and tries its server again. Either way the log
+has `[cef] <output>: cancelled … an output goes only to its server`, once per address.
+A server served over `http://` that redirects to `https://` is another address, so
+point the helper at the address that answers.
+
 **Replacing an output's token.** If an output's token has been seen (an older helper
 showed it on air in Chromium's error page), give that output a new one: quit the
 helper from its window, run

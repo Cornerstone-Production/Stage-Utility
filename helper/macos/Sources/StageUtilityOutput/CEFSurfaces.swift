@@ -13,6 +13,12 @@ final class BrowserEvents {
   var failed: ((Int, String, String) -> Void)?
   var processGone: ((Int, Int, String) -> Void)?
   var painted: ((IOSurfaceRef) -> Void)?
+  /// Where the main frame may go: set by every load the app makes (`CEFPage.navigate`).
+  var navigation = NavigationGuard()
+  /// A server redirect away from the allowed origin was cancelled. Called after the
+  /// host's callback has returned, never inside it.
+  var redirectRefused: ((String) -> Void)?
+  private var label = ""
 
   private static func of(_ context: UnsafeMutableRawPointer?) -> BrowserEvents {
     Unmanaged<BrowserEvents>.fromOpaque(context!).takeUnretainedValue()
@@ -41,11 +47,35 @@ final class BrowserEvents {
           let s = Unmanaged<IOSurfaceRef>.fromOpaque(surface!).takeUnretainedValue()
           BrowserEvents.of(ctx).painted?(s)
         }
+      },
+      navigating: { ctx, url, isRedirect in
+        MainActor.assumeIsolated { BrowserEvents.of(ctx).allows(String(cString: url!), isRedirect: isRedirect) }
       })
+  }
+
+  /// A main-frame navigation: allowed, or cancelled with a `[cef]` line (once per
+  /// address per app load).
+  private func allows(_ url: String, isRedirect: Bool) -> Bool {
+    guard case .refuse(let log) = navigation.decide(url) else { return true }
+    if log {
+      let allowed = navigation.origin.map { Redact.url($0.absoluteString) } ?? "none yet"
+      let what = isRedirect ? "a redirect to" : "the page's move to"
+      Log.error(.cef, "\(label): cancelled \(what) \(Redact.url(url)): an output goes only to its server (\(allowed)) and its own pages")
+    }
+    if isRedirect, let refused = redirectRefused {
+      DispatchQueue.main.async { MainActor.assumeIsolated { refused(url) } }
+    }
+    return false
   }
 
   /// Route a browser's navigation events to a loader, which every engine shares.
   func drive(_ loader: SurfaceLoader, label: String) {
+    self.label = label
+    // The app's own load, or a page's, was sent elsewhere by its server: a failed
+    // load, so the output shows why and tries its server again.
+    redirectRefused = { url in
+      loader.failed(PageLoadTracker.navigationError(code: blockedCode, text: "the server redirected away from itself", url: url))
+    }
     committed = { url, status in
       loader.responded(status: status)
       if let u = URL(string: url) { loader.committed(u) }
@@ -61,6 +91,9 @@ final class BrowserEvents {
     }
   }
 }
+
+/// net::ERR_BLOCKED_BY_CLIENT, in Chromium's net_error_list.h.
+private let blockedCode = -20
 
 enum CEFTermination {
   /// `cef_termination_status_t`, in that order.
@@ -113,6 +146,7 @@ class CEFPage {
   /// Send the browser to `url`. The loader calls this for every load and reload.
   func navigate(_ url: URL) {
     guard let browser else { return }
+    events.navigation.appLoads(url)
     api.pointee.load!(browser, url.absoluteString)
   }
 
@@ -154,6 +188,7 @@ final class CEFWindowedSurface: CEFPage, WebSurface {
       return
     }
     var table = events.table
+    events.navigation.appLoads(url)
     browser = api.pointee.create_windowed!(Unmanaged.passUnretained(container).toOpaque(), url.absoluteString, &table)
     guard browser != nil else {
       Log.error(.cef, "\(label): Chromium could not make a browser in the window")
