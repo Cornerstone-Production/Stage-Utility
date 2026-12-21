@@ -171,6 +171,14 @@ its last channel; label text around it (`Ch 3`, `#3`) is fine. A row whose chann
 is anything else (`1-2`, `1.5`, past the rack's last channel) is flagged before
 **Apply import** and left out.
 
+An Excel file is read up to 5 MB, its parts up to 32 MB once unpacked, and its
+sheet up to 5,000 rows, 100 columns (CV) and 100,000 cells, counted to the farthest
+cell holding anything, in any sheet of the workbook. A file past one of these is
+refused with the limit it hit. The usual cause is a stray value far below or to the
+right of the data: the refusal names where the sheet reaches, so delete the rows
+and columns past your data, save, and import again. Empty formatted cells do not
+count, unless one sheet holds more than 200,000 rows and cells in all.
+
 ## Export and print
 
 Three ways out, beside Import. **Export** opens a menu of the two file formats:
