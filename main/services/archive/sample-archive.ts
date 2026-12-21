@@ -173,7 +173,15 @@ class SampleArchive {
    *
    * Rewrites the target sorted by time over the union header (an appended earlier
    * fragment would misdate every item). Every file is read before the first write.
-   * Returns rows moved per source. Throws to the operator.
+   * Returns rows moved per source: those the target did not already hold. Throws
+   * to the operator.
+   *
+   * Safe to run again after it failed part-way. Each step after the first write
+   * (dropping a rolled file, the next source's write, removing the source) can
+   * fail and leave rows in two places: the source still there beside a target
+   * that holds its rows, or a rolled file beside the union that holds its rows.
+   * Read again, they were written twice, and a retry doubled every baptism row.
+   * So a row is written once however many places it is read from (rowIdentity).
    */
   async mergeInto(source: ServiceCtx, target: ServiceCtx): Promise<Record<string, number>> {
     const srcDir = serviceDirPath(source.serviceKey, source.serviceDate);
@@ -192,7 +200,13 @@ class SampleArchive {
 
     const moved: Record<string, number> = {};
     for (const { base, srcRows, tgtRows, tgtRolled } of plan) {
-      const all = rowsByTime([...tgtRows, ...srcRows]);
+      const seen = new Set<string>();
+      const all = rowsByTime([...tgtRows, ...srcRows]).filter((r) => {
+        const id = rowIdentity(r);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
       const header = unionHeader(all);
       await fs.mkdir(tgtDir, { recursive: true });
       const body = [encodeRow(header), ...all.map((r) => encodeRow(header.map((h) => r[h] ?? "")))].join("");
@@ -201,7 +215,8 @@ class SampleArchive {
       for (const name of tgtRolled) {
         if (name !== `${base}.csv`) await fs.rm(path.join(tgtDir, name), { force: true });
       }
-      moved[base] = srcRows.length;
+      const held = new Set(tgtRows.map(rowIdentity));
+      moved[base] = srcRows.filter((r) => !held.has(rowIdentity(r))).length;
     }
 
     // Again, for a writer opened during the merge: the target's would hold
@@ -255,6 +270,21 @@ class SampleArchive {
     this.services.delete(serviceKey);
     return true;
   }
+}
+
+/**
+ * What a row says, whichever file's header it was read under: a column it lacks
+ * and an empty cell are the same, since the union rewrite fills one with the
+ * other. Two rows alike in every cell, stamp to the millisecond included, are
+ * one row read twice.
+ */
+function rowIdentity(r: ArchiveRow): string {
+  return JSON.stringify(
+    Object.keys(r)
+      .filter((k) => r[k] !== "")
+      .sort()
+      .map((k) => [k, r[k]]),
+  );
 }
 
 /** Every column across the rows, `at` first, then first-seen order. */

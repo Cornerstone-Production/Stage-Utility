@@ -521,6 +521,8 @@ Two things to know:
   [data archive](../data-archive.md) is the source of truth the records are
   derived from; removing it is a separate, irreversible decision. A merge does
   move the raw samples, because otherwise a later rebuild would undo the merge.
+  A merge that stopped part-way can be run again: a raw row already in the
+  target is not written a second time.
 
 **ServiceCue**
 | Method | Path | Purpose |

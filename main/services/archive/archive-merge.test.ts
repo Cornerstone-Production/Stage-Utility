@@ -152,3 +152,85 @@ describe("sampleArchive.mergeInto", () => {
     assert.equal(rows?.length, 3, "all three rows, once each");
   });
 });
+
+// A merge that fails after its first write leaves rows in two places: the
+// source still there beside a target already holding its rows, or a rolled
+// file beside the union that holds its rows. The operator's retry read both,
+// and a baptism service went from 2 rows to 4. Each case below puts the disk in
+// the state a failure at that step leaves, by putting back what the merge
+// removed, then runs the merge again: the target must come out byte for byte
+// as the first run left it.
+describe("sampleArchive.mergeInto run again after it failed part-way", () => {
+  const dir = (c: { serviceKey: string; serviceDate: string }) => serviceDirPath(c.serviceKey, c.serviceDate);
+  const aside = path.join(path.dirname(dir(SRC)), "..", "merge-aside");
+
+  async function writeCsv(ctx: typeof SRC, name: string, header: string, rows: string[]) {
+    await fs.mkdir(dir(ctx), { recursive: true });
+    await fs.writeFile(path.join(dir(ctx), name), [header, ...rows].join("\n") + "\n", "utf8");
+  }
+  const BAPTISM = "at,event,mode,phase,personNumber,baptismIndex,segmentMs,itemId,item,detail";
+
+  beforeEach(async () => {
+    for (const d of [dir(SRC), dir(TGT), aside]) await fs.rm(d, { recursive: true, force: true });
+  });
+
+  it("does not double the rows when the source's removal failed", async () => {
+    await writeCsv(TGT, "baptism.csv", BAPTISM, ["2026-07-26T11:30:00.000Z,start,grouped,testimony,1,0,0,,,"]);
+    await writeCsv(SRC, "baptism.csv", BAPTISM, [
+      "2026-07-26T11:00:00.000Z,start,grouped,testimony,1,0,0,,,",
+      "2026-07-26T11:05:00.000Z,finish,grouped,idle,1,0,0,,,people=1",
+    ]);
+    await writeCsv(TGT, "spl.csv", "at,itemId,item,dbA", ["2026-07-26T11:30:00.000Z,item-b,Sermon,88"]);
+    await writeCsv(SRC, "spl.csv", "at,itemId,item,dbC", ["2026-07-26T11:00:00.000Z,item-a,Worship,95"]);
+    await fs.cp(dir(SRC), aside, { recursive: true });
+
+    assert.deepEqual(await sampleArchive.mergeInto(SRC, TGT), { spl: 1, baptism: 2 });
+    const first = {
+      baptism: await fs.readFile(path.join(dir(TGT), "baptism.csv"), "utf8"),
+      spl: await fs.readFile(path.join(dir(TGT), "spl.csv"), "utf8"),
+    };
+    assert.equal(first.baptism.trim().split("\n").length, 4, "header and three rows");
+
+    await fs.cp(aside, dir(SRC), { recursive: true }); // the removal never happened
+    const again = await sampleArchive.mergeInto(SRC, TGT);
+    assert.equal(await fs.readFile(path.join(dir(TGT), "baptism.csv"), "utf8"), first.baptism);
+    assert.equal(await fs.readFile(path.join(dir(TGT), "spl.csv"), "utf8"), first.spl);
+    assert.deepEqual(again, { spl: 0, baptism: 0 }, "nothing new to move");
+    await assert.rejects(fs.stat(dir(SRC)), "the retry finishes the job and removes the source");
+  });
+
+  it("does not double the rows when one source landed and the next did not", async () => {
+    await writeCsv(SRC, "spl.csv", "at,itemId,item,dbA", ["2026-07-26T11:00:00.000Z,item-a,Worship,95"]);
+    await writeCsv(SRC, "baptism.csv", BAPTISM, ["2026-07-26T11:00:00.000Z,start,grouped,testimony,1,0,0,,,"]);
+    await writeCsv(TGT, "spl.csv", "at,itemId,item,dbA", ["2026-07-26T11:30:00.000Z,item-b,Sermon,88"]);
+    await fs.cp(dir(SRC), aside, { recursive: true });
+    await sampleArchive.mergeInto(SRC, TGT);
+    const first = await fs.readFile(path.join(dir(TGT), "spl.csv"), "utf8");
+    const firstBaptism = await fs.readFile(path.join(dir(TGT), "baptism.csv"), "utf8");
+
+    // The spl write landed; the baptism write failed, so the source is intact
+    // and the target has no baptism file yet.
+    await fs.cp(aside, dir(SRC), { recursive: true });
+    await fs.rm(path.join(dir(TGT), "baptism.csv"));
+    const again = await sampleArchive.mergeInto(SRC, TGT);
+    assert.equal(await fs.readFile(path.join(dir(TGT), "spl.csv"), "utf8"), first);
+    assert.equal(await fs.readFile(path.join(dir(TGT), "baptism.csv"), "utf8"), firstBaptism);
+    assert.deepEqual(again, { spl: 0, baptism: 1 });
+  });
+
+  it("does not double the target's own rows when dropping a rolled file failed", async () => {
+    await writeCsv(TGT, "spl.csv", "at,itemId,item,dbA", ["2026-07-26T11:30:00.000Z,item-b,Sermon,88"]);
+    await writeCsv(TGT, "spl.2.csv", "at,itemId,item,dbC", ["2026-07-26T11:31:00.000Z,item-b,Sermon,70"]);
+    await writeCsv(SRC, "spl.csv", "at,itemId,item,dbA", ["2026-07-26T11:00:00.000Z,item-a,Worship,95"]);
+    const rolled = await fs.readFile(path.join(dir(TGT), "spl.2.csv"), "utf8");
+    await fs.cp(dir(SRC), aside, { recursive: true });
+    await sampleArchive.mergeInto(SRC, TGT);
+    const first = await fs.readFile(path.join(dir(TGT), "spl.csv"), "utf8");
+
+    await fs.writeFile(path.join(dir(TGT), "spl.2.csv"), rolled); // its removal failed
+    await fs.cp(aside, dir(SRC), { recursive: true }); // so the source was never removed
+    await sampleArchive.mergeInto(SRC, TGT);
+    assert.equal(await fs.readFile(path.join(dir(TGT), "spl.csv"), "utf8"), first);
+    assert.equal((await readArchiveRows(dir(TGT), "spl"))?.length, 3, "all three rows, once each");
+  });
+});
