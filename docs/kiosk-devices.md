@@ -411,8 +411,10 @@ profile's history kept, the `/enroll` address with the token in it, so before
 anything is read from it, when SYSTEM or Administrators owned it, it is locked to
 them: owned by Administrators, inheriting nothing, and every other ACE removed,
 explicit ones included, so what is in it loses what it inherited. The new state
-folder is locked the same way, and neither passes through a moment of inheriting
-from `%PROGRAMDATA%`, which lets every user read and create files. The `token` in it is
+folder is locked the same way. A folder already there is relocked in one step, so it
+never passes through a moment of inheriting from `%PROGRAMDATA%`, which lets every
+user read and create files. A new folder inherits for the moment between its creation
+and its lock, while it is still empty and holds no token. The `token` in it is
 deleted once it is carried over. A folder moved aside that turns out to be a link
 is refused, `(a link)`. One another account made is left as it is: that account
 could read everything in it all along, and as its owner could undo any lock, so
