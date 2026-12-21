@@ -275,6 +275,7 @@ const React = (await import("react")).default;
 const { act } = await import("react");
 const { StagePlotsEdit } = await import("./stageplots-edit.js");
 const { PATCH_REREAD } = await import("../../main/stageplots/use-patch.js");
+const { serverClock } = await import("../../lib/server-clock.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { itemRenderProbe } = await import("../../main/stageplots/plot-items.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
@@ -400,6 +401,7 @@ beforeEach(() => {
   (globalThis as unknown as { URL: { revokeObjectURL: unknown } }).URL.revokeObjectURL = () => {};
 });
 afterEach(async () => {
+  serverClock.reset();
   cleanup();
   await settle();
   await resetClientCaches();
@@ -2051,6 +2053,19 @@ describe("the This week card", () => {
     // plan-29 has no stored date: the upcoming list names it.
     assert.deepEqual(rows(), ["Sun 22 NovSpecial", "Sun 29 NovBaptism"]);
     assert.equal(planSelect().value, "p-3");
+  });
+
+  test("upcoming follows the server's clock, not the browser's", async () => {
+    connected();
+    // The browser's clock is in 2026, so by it every 2099 plan is still to come. The server says
+    // it is Mon 23 Nov 2099, so Sun 22 Nov is past in the app's zone and drops out of the list.
+    serverClock.observe(Date.UTC(2099, 10, 23, 12, 0, 0), 0);
+    DOC.overrides = [
+      { planId: "plan-22", venueId: "v-1", plotId: "p-2", planDate: "2099-11-22T15:00:00.000Z" },
+      { planId: "plan-29", venueId: "v-1", plotId: "p-3", planDate: "2099-11-29T15:00:00.000Z" },
+    ];
+    await mount();
+    assert.deepEqual(rows(), ["Sun 29 NovBaptism"]);
   });
 
   test("another upcoming plan can be given its own plot", async () => {

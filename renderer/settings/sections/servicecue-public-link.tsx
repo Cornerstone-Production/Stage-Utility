@@ -334,7 +334,7 @@ export function PublicLinkCard({
   const branch = useUpdateStatus().data?.branch ?? null;
   // The clock now. The age is read off the SERVER's stamps and the browser's own time
   // since the answer arrived, so a browser whose clock is wrong still says how long ago.
-  const clock = useNow(1_000);
+  const clock = useNow(1_000, Date.now);
   // What the operator has typed. null follows the server, so a value read back is
   // what shows until something is typed over it.
   const [addrDraft, setAddrDraft] = useState<string | null>(null);
