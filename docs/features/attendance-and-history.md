@@ -635,7 +635,8 @@ rest.
 **The plot** draws one line per series with no fill behind the plot area. The
 time axis is ticked every thirty minutes — every ten on a service under ninety —
 on the clock's own half hours, so a service starting at 19:47 is ticked at 20:00
-and 20:30.
+and 20:30. An axis that would carry more than forty ticks that way is ticked every
+hour, then at midnight every whole number of days, labelled with the date.
 
 Time before and after the service proper is hatched at 45°, with a hairline at
 each boundary, so the arrival ramp and the emptying-room taper are visibly not
