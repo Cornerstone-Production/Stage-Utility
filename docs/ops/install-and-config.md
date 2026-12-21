@@ -190,7 +190,11 @@ prints where that directory is. A server's unit or plist and its install tree ar
 removed only once systemd or launchd confirms the server has stopped; one still
 running (a masked unit, a systemd it cannot reach) is left in place with a warning
 (`… did not stop it, so … is left in place`), and the script ends `Done, with
-problems above.` and exits 1. Stop it, then run the script again. Homebrew is separate and unsudoed on purpose:
+problems above.` and exits 1. Stop it, then run the script again. If you installed to
+a custom `STAGE_PREFIX`, pass the same value to the uninstaller; it refuses a prefix
+that is empty, `/`, or has fewer than two path components (`/opt`, `/usr`, `/home`),
+after resolving links, before it stops or removes anything. It also leaves a folder
+that holds no `current/`, `releases/` or server entry point, since that is not an install. Homebrew is separate and unsudoed on purpose:
 brew refuses to run as root, and its agent lives in your own `gui/<uid>` domain,
 which root cannot reach.
 
@@ -456,7 +460,7 @@ here is required — every one has a working default.
 | | |
 |---|---|
 | `STAGE_UTILITY_DATA` | Where configuration, history and the encryption key live. Default `~/.stage-utility`; the installers set their own, above |
-| `STAGE_UTILITY_PORT` | The main port. Default `8788` |
+| `STAGE_UTILITY_PORT` | The main port: digits only, 1-65535. Default `8788`; any other value is ignored with a `[server]` line in the log and the default is used |
 | `STAGE_UTILITY_FRIENDLY_PORT` | The extra port-free listener. Default `80`; `0` disables it |
 | `STAGE_UTILITY_LOG_TOKEN` | Require `?token=…` on `/log`, `/api/log` and `/api/prodcom/transcript/raw` (the [unredacted transcript](../integrations/prodcom.md#sensitive-keywords)). Unset leaves them open on the LAN |
 | `STAGE_UTILITY_KEY_FILE` | Read the encryption key from a path of your own instead of beside the secrets — see [Reliability](reliability.md#backups) |

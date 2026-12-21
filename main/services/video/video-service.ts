@@ -1290,7 +1290,7 @@ class VideoService {
       if (state.running) return;
       state.running = true;
       this.audio.outage.forget(id);
-      console.log(`[video] ${scrub(name)}: audio converter started${state.why ? ` (${scrub(state.why)})` : ""}`);
+      console.log(`[video] ${scrub(name)}: audio converter started${scrub(state.why ? ` (${state.why})` : "")}`);
     } else if (event.kind === "listen-stopped") {
       state.running = false;
       console.log(`[video] ${scrub(name)}: audio converter stopped (${scrub(event.reason || "no listeners")})`);

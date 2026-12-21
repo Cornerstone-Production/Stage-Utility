@@ -345,9 +345,9 @@
   --su-rail:           #0e0e0e;   /* seamless with content in dark */
   --su-line:           rgba(255, 255, 255, 0.08);
   --su-line-strong:    rgba(255, 255, 255, 0.14);
-  --su-fg:             #ededf0;
-  --su-fg-muted:       #9a9aa2;
-  --su-fg-subtle:      #63636b;
+  --su-fg:             #ededed;
+  --su-fg-muted:       #9b9b9b;
+  --su-fg-subtle:      #646464;
   --su-fg-faint:       rgba(255, 255, 255, 0.32);
   --su-fg-strong:      #ffffff;
   --su-fg-soft:        rgba(255, 255, 255, 0.82);

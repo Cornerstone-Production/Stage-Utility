@@ -3,7 +3,7 @@
 
 import { errorMessage } from "./errors.js";
 import { hasUserinfo } from "./http-origin.js";
-import { StatusIntegration } from "./integration-base.js";
+import { dialTarget, StatusIntegration } from "./integration-base.js";
 import { pinToOrigin } from "./pinned-origin.js";
 import { scrub, scrubCause } from "./scrub.js";
 import {
@@ -112,8 +112,7 @@ export function pvpFetch(origin: PvpOrigin, url: PvpUrl, init: RequestInit): Pro
   return fetch(pinToOrigin(origin, url, "pvp"), init);
 }
 
-class PvpService extends StatusIntegration<PvpStatusDTO> {
-  private target: PvpTarget | null = null;
+class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
   private imageDurationSec: number = DEFAULT_IMAGE_DURATION_SEC;
   private lastBroadcastAtMs = 0;
   private mediaSince = new Map<string, MediaSinceEntry>();
@@ -130,14 +129,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
     super("pvp", "pvp:status", PVP_OFFLINE);
   }
 
-  protected get configured(): boolean {
-    return !!this.target;
-  }
-
   configure(host: string, port: number, https: boolean, token: string | null, imageDurationSec: number): void {
-    const h = host?.trim() || null;
-    const p = port > 0 ? Math.floor(port) : null;
-    this.target = h && p ? { host: h, port: p, https, token: token?.trim() || null } : null;
     if (
       Number.isFinite(imageDurationSec) &&
       imageDurationSec >= MIN_IMAGE_DURATION_SEC &&
@@ -148,17 +140,21 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
       console.warn(`[pvp] image duration ${imageDurationSec} ignored, using ${DEFAULT_IMAGE_DURATION_SEC}`);
       this.imageDurationSec = DEFAULT_IMAGE_DURATION_SEC;
     }
-    // A (re)configure is a fresh start: the old map may belong to a machine the operator switched away from.
-    this.mediaSince = new Map();
-    this.resetReport();
-    this.restart();
+    const at = dialTarget(host, port);
+    this.retarget(at && { ...at, https, token: token?.trim() || null });
   }
 
-  override start(): void {
-    if (this.running || !this.target) return;
-    // The token is never logged, here or anywhere.
-    console.log(`[pvp] polling ${plainOrigin(this.target)}`);
-    super.start();
+  /** A (re)configure is a fresh start: the hold times and the playlist tree may belong to a machine the operator switched away from. */
+  protected override forgetTarget(): void {
+    this.mediaSince = new Map();
+    this.successors = null;
+    this.playlistsReadAtMs = 0;
+    this.playlistErrorLogged = false;
+  }
+
+  /** The token is never logged, here or anywhere. */
+  protected override get startNote(): string | null {
+    return this.target && `polling ${plainOrigin(this.target)}`;
   }
 
   private async request(
@@ -224,7 +220,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
   }
 
   /** Refresh the playlist cache when shouldReadPlaylists says so. */
-  private async refreshSuccessors(t: PvpTarget, layers: readonly PvpLayerDTO[]): Promise<void> {
+  private async refreshSuccessors(run: number, t: PvpTarget, layers: readonly PvpLayerDTO[]): Promise<void> {
     const unknown = this.successors !== null && hasUnknownCue(layers, this.successors);
     if (!PvpService.shouldReadPlaylists(this.successors !== null, Date.now() - this.playlistsReadAtMs, unknown)) {
       return;
@@ -242,7 +238,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
       return;
     }
     // The target can change mid-read: a tree from the old machine must not be cached against the new one.
-    if (!this.running || this.target !== t) return;
+    if (!this.current(run)) return;
     this.playlistErrorLogged = false;
     this.successors = got.successors;
   }
@@ -295,36 +291,29 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
   protected async connect(): Promise<void> {
     const t = this.target;
     if (!this.running || !t) return;
+    const run = this.run;
     // Stamped before the request so a slow poll cannot overwrite a later verify read.
     const startedAtMs = Date.now();
     try {
       const layers = await this.fetchWorkspace(t);
       // Host switched mid-read: configure() restarts (running clears and resets), so `running` alone misses it.
-      if (!this.running || this.target !== t) return;
-      if (!this.last.connected) {
-        this.resetBackoff();
-        this.report("connected", `Connected to ProVideoPlayer at ${t.host}:${t.port}`);
-        // A fresh connect (first or recovery): a still already up counts its hold from now.
-        this.mediaSince = new Map();
-      }
+      if (!this.current(run)) return;
+      // A fresh connect (first or recovery): a still already up counts its hold from now.
+      if (!this.last.connected) this.mediaSince = new Map();
+      this.reachable(`Connected to ProVideoPlayer at ${t.host}:${t.port}`);
       this.emitFresh(layers, startedAtMs);
       // inDemand, not hasSubscribers: a rule reading this channel is a watcher.
-      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS);
+      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
 
       // After both, deliberately not awaited: a hung playlist endpoint (4s timeout)
       // must not delay the layer snapshot or the next poll. Top of the chain, so the
       // catch logs on the tagged line.
-      void this.refreshSuccessors(t, layers).catch((err: unknown) => {
+      void this.refreshSuccessors(run, t, layers).catch((err: unknown) => {
         console.warn(`[pvp] playlist refresh failed (${scrubCause(errorMessage(err))}) — the next-cue line may be stale`);
       });
     } catch (err) {
       const msg = errorMessage(err);
-      // Same guard on failure: a read against the OLD host failing is not the new target's error, and the new poll is already running.
-      if (!this.running || this.target !== t) return;
-      this.noteOutage(`${t.host}:${t.port} unreachable (${msg}) — backing off quietly`);
-      this.report("error", `Can't reach ${t.host}:${t.port} — ${msg}`);
-      this.goOffline();
-      this.scheduleReconnect();
+      this.failAttempt(run, `${t.host}:${t.port} unreachable (${msg}) — backing off quietly`, `Can't reach ${t.host}:${t.port} — ${msg}`);
     }
   }
 
@@ -334,6 +323,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
     if (!t) {
       return { ok: false, detail: "ProVideoPlayer is not connected — check it is switched on under Settings -> Integrations" };
     }
+    const run = this.run;
 
     try {
       await this.request(t, path, {
@@ -357,7 +347,8 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
         continue;
       }
       sawCleanRead = true;
-      this.emitFresh(layers, readAtMs);
+      // Still checked after a stop or a host change, but published only for the run that sent it.
+      if (this.current(run)) this.emitFresh(layers, readAtMs);
       if (verify.holds(layers)) return { ok: true, detail: verify.what };
     }
 

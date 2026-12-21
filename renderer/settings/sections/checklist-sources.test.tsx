@@ -65,6 +65,8 @@ function props(over: {
   serviceTypeId?: string | null;
   categories?: string[];
   teams?: string[];
+  /** Answer the first save with a refusal, as a rejected write does. */
+  refuseFirst?: boolean;
 }): { node: React.ReactElement; calls: [string[], string[]][] } {
   const calls: [string[], string[]][] = [];
   const stageState = {
@@ -76,6 +78,7 @@ function props(over: {
   const handlers = {
     handleSetChecklistSources: async (categories: string[], teams: string[]) => {
       calls.push([categories, teams]);
+      return !(over.refuseFirst && calls.length === 1);
     },
   } as SectionProps["handlers"];
   return { node: React.createElement(ChecklistSources, { stageState, handlers }), calls };
@@ -290,6 +293,25 @@ describe("ticking a category reaches the handler", () => {
 
     await eventually(() => assert.equal(calls.length, 2, `Saw: ${JSON.stringify(calls)}`));
     assert.deepEqual(calls[1], [["Band Notes"], ["Audio Team"]], "the second tick wiped the first: it was built from stale props");
+  });
+});
+
+describe("a refused save", () => {
+  it("is not sent again with the next tick", async () => {
+    // The ref kept the refused pair, so the next tick re-sent the failed change.
+    const { node, calls } = props({ refuseFirst: true });
+    render(node);
+    await settle();
+
+    open("categories");
+    fireEvent.click(await eventually(() => within(rows()).getByText("Band Notes")));
+    await eventually(() => assert.equal(calls.length, 1));
+    await settle();
+    open("teams");
+    fireEvent.click(await eventually(() => within(rows()).getByText("Audio Team")));
+
+    await eventually(() => assert.equal(calls.length, 2, `Saw: ${JSON.stringify(calls)}`));
+    assert.deepEqual(calls[1], [[], ["Audio Team"]], "the refused tick rode along with the next one");
   });
 });
 

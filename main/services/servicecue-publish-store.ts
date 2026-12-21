@@ -9,7 +9,7 @@
 // by a failed write or a second request reads as no token at all.
 
 import { DataStore } from "./data-store.js";
-import { asObject, checked, optional, refuse } from "./restore-check.js";
+import { asObject, checked, restoredAround } from "./restore-check.js";
 import { PUBLISH_SECRET_SLOT } from "./secret-slots.js";
 import { secretsStore } from "./secrets.js";
 import { parsePublishUrl, type PublishOrigin } from "./servicecue-publish-rules.js";
@@ -30,18 +30,27 @@ export const servicecuePublishStore = new DataStore<ServiceCuePublishSettings>(
   {
     // POST /api/servicecue/publish: enabled a boolean, the address empty or one
     // parsePublishUrl takes (kept as its origin), and no publishing without one.
+    // One bad field never refuses the backup: it falls back to publishing off with
+    // no address (never the bad value, so nothing is published that a save would not
+    // allow), said on a [config-snapshot] line. Only a file that is not an object
+    // is refused.
     restoreCheck: checked((raw) => {
       const s = asObject(raw, "the publishing settings");
-      optional(s.enabled, "boolean", "enabled");
-      optional(s.url, "string", "the page address");
-      const url = typeof s.url === "string" ? s.url.trim() : "";
-      if (!url) {
-        if (s.enabled === true) refuse("publishing is on with no page address");
-        return { ...s, url: "" };
+      const off = (what: string, value: unknown, why: string, url: string) => {
+        restoredAround("servicecue-publish", `servicecue-publish.json ${what}`, value, `restored as publishing off${url ? "" : " with no page address"}${why}`);
+        return { ...s, enabled: false, url };
+      };
+      if (s.url !== undefined && typeof s.url !== "string") return off("url", s.url, "", "");
+      const text = typeof s.url === "string" ? s.url.trim() : "";
+      let origin = "";
+      if (text) {
+        const parsed = parsePublishUrl(text);
+        if (!parsed.ok) return off("url", s.url, ` (${parsed.message})`, "");
+        origin = parsed.origin;
       }
-      const parsed = parsePublishUrl(url);
-      if (!parsed.ok) refuse(`the page address: ${parsed.message}`);
-      return { ...s, url: parsed.origin };
+      if (s.enabled !== undefined && typeof s.enabled !== "boolean") return off("enabled", s.enabled, "", origin);
+      if (s.enabled === true && !origin) return off("enabled", s.enabled, ", as there is no page address", "");
+      return { ...s, url: origin };
     }),
   },
 );
