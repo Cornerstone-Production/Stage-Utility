@@ -70,6 +70,12 @@ const SAME_BOOT_MS = 2 * 60 * 1000;
 /** The machine's boot time, epoch ms. */
 const osBootAt = (): number => Date.now() - os.uptime() * 1000;
 
+/** A file the update scripts wrote. Windows PowerShell 5.1's `Set-Content
+ *  -Encoding utf8` starts it with a byte-order mark, which JSON.parse rejects. */
+function readPowerShellText(file: string): string {
+  return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+}
+
 /** What the monitor needs from the updater that owns the run. */
 export interface RunHost {
   run(): Pick<UpdateStatus, "phase" | "step">;
@@ -133,7 +139,7 @@ export class RunMonitor {
   /** Read the detached updater's current step (written by scripts/update.*). */
   private readProgressStep(): UpdateStatus["step"] {
     try {
-      const r = JSON.parse(fs.readFileSync(this.progressFile(), "utf8")) as { step?: string };
+      const r = JSON.parse(readPowerShellText(this.progressFile())) as { step?: string };
       const s = r.step;
       if (s === "pull" || s === "install" || s === "build" || s === "restarting") return s;
       return null;
@@ -145,7 +151,7 @@ export class RunMonitor {
   /** The last run's result file (written by scripts/update.*, install.*, the brew script). */
   readResult(): UpdateStatus["lastResult"] {
     try {
-      const raw = fs.readFileSync(this.resultFile(), "utf8");
+      const raw = readPowerShellText(this.resultFile());
       const r = JSON.parse(raw) as { ok?: boolean; finishedAt?: string; log?: string };
       if (typeof r.ok !== "boolean") return null;
       return { ok: r.ok, finishedAt: r.finishedAt ?? "", log: r.log ?? null };
