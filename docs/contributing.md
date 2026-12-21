@@ -910,33 +910,47 @@ because they are believed.
 
 ## Public hygiene
 
-This repository is public, so tracked files carry no real addresses, people or
-places. `node scripts/check-public-hygiene.ts` reads every file `git ls-files`
-lists (binaries and lockfiles are skipped) and exits 1 on any of:
+This repository is public, so tracked files and commit messages carry no real
+addresses, people or places. `node scripts/check-public-hygiene.ts` reads every
+file `git ls-files` lists and exits 1 on any of the rules below. In CI it runs as
+`node scripts/check-public-hygiene.ts --commits origin/<base>`, which also reads
+the subject and body of every commit in the PR: subjects become the public
+release notes. A base that cannot be read fails the check rather than reading no
+commits.
+
+Lockfiles are skipped, and so is a file that starts with a binary format's
+signature (PNG, JPEG, GIF, ZIP, fonts and the others listed in the script). A
+file's name does not make it binary, and neither does a NUL byte: every other
+file is read as text, UTF-16 when it has a byte-order mark, with NULs dropped. A
+tracked symlink is read as its target path, which is what git publishes for it.
 
 | Rule | Fails on | Use instead |
 |---|---|---|
 | Private IPv4 | an address in 10/8, 172.16/12, 192.168/16, 100.64/10 (carrier-grade NAT, Tailscale) or 169.254/16 (link-local), outside `192.168.1.x`, `10.0.0.x` and `192.168.0.x`. The cloud-metadata endpoint `169.254.169.254` is allowed by name | `192.168.1.50` for a machine on the LAN; `10.0.0.x` for a second network |
-| Email | an address not at `example.com`, `example.org` or `example.net` (or a subdomain), a reserved TLD (`.example`, `.test`, `.invalid`, `.localhost`) or `users.noreply.github.com`. Three addresses are allowed by name: `noreply@anthropic.com`, `git@github.com` and the RFC 2617 example `testrealm@host.com` | `someone@example.org` |
-| Home path | a macOS, Linux or Windows home-directory path (a Windows one also with doubled backslashes) whose user is not `x`, `op`, `pi`, `someone`, `<someone>`, `youruser` or `Shared` | `/Users/someone/...` |
-| Private term | a case-insensitive substring match against a list the repository keeps secret. A term is also found when it is wrapped over two lines of a comment, or separated by doubled or non-breaking spaces | a generic name: "The Gathering", "Main Room", `Main_Projector` |
+| IPv6 | a unique-local (starting `fc` or `fd`), link-local (`fe80` to `febf`) or global unicast address. Allowed: the documentation ranges `2001:db8::/32` and `3fff::/20`, and a unique-local or link-local address in `fd00::/64` or `fe80::/64` whose interface id fits in 16 bits. Loopback, multicast, IPv4-mapped and unassigned shapes (the app's `c1::3` ids) name no one and are not flagged | `2001:db8::1`, `fe80::1`, `fd00::5` |
+| Email | an address not at `example.com`, `example.org` or `example.net` (or a subdomain), a reserved TLD (`.example`, `.test`, `.invalid`, `.localhost`) or `users.noreply.github.com`. Four addresses are allowed by name: `noreply@anthropic.com`, `git@github.com`, Dependabot's sign-off `support@github.com` and the RFC 2617 example `testrealm@host.com` | `someone@example.org` |
+| Home path | a macOS, Linux or Windows home-directory path whose user is not `x`, `op`, `pi`, `someone`, `<someone>`, `youruser` or `Shared`. A Windows one in any case, with its backslashes single, doubled or quadrupled (a path in a string, or in JSON in a string) | `/Users/someone/...` |
+| LAN host name | a `.local`, `.lan` or `.home.arpa` name that is not one of the role names the script lists (`stage.local`, `cam.local`, `stage-utility.local` and the like) | `stage.local` |
+| Private term | a case-insensitive substring match against a list the repository keeps secret. Each file is also matched after folding: full-width and other compatibility forms made plain, invisible characters (zero-width space, soft hyphen) removed, camelCase split, and any run of punctuation, whitespace or comment markers read as one gap. So a term is found as `FOO_BAR`, `fooBar`, `foo-bar`, `"Foo" + "Bar"` over two lines, or wrapped in a comment. A term of two or more words with at least six letters is also found with no gap at all (`foobar`); a one-word term is never joined across words | a generic name: "The Gathering", "Main Room", `Main_Projector` |
 
 ### What it prints
 
-One line per finding, `path:line: rule`. For the three generic rules the line
-includes the matched value (`private IPv4 192.168.1.50`). A private-term finding
-prints only `private term #N`, the entry's 1-based position in the list, never the
-term. A term found in a file's name reports line `0`, with the term in the path
-replaced by `***`. A term wrapped over lines is reported on the line where it
-starts.
+One line per finding, `path:line: rule`. For the generic rules the line includes
+the matched value (`private IPv4 192.168.1.50`). A private-term finding prints
+only `private term #N`, the entry's 1-based position in the list, never the term.
+A term found in a file's name reports line `0`, with the term in the path replaced
+by `***`, or the whole path withheld when the term is there only in a folded form
+(`FooBar`). A term over several lines is reported on the line where it starts. A
+finding in a commit message reads `commit <sha>:line: rule`.
 
 A home path whose user is a variable (`$USER`, `${ME}`, `$(id -un)`,
 `%USERNAME%`) names nobody and is not flagged.
 
-A line containing `hygiene-allow` is skipped by every rule. Reserve it for a
-genuine exception, with the reason beside it. Each line whose finding was skipped
-this way is listed at the end of the output, under
-`[hygiene] N line(s) skipped by hygiene-allow`, so an exception is never invisible.
+A line containing `hygiene-allow` is skipped by every rule except the private
+term, which has no legitimate exception. Reserve it for a genuine exception, with
+the reason beside it. Each line whose finding was skipped this way is listed at
+the end of the output, under `[hygiene] N line(s) skipped by hygiene-allow`, so an
+exception is never invisible.
 
 ### What it protects, and what it does not
 
@@ -966,7 +980,7 @@ Setting it again replaces the whole list. Entries are numbered by position, so
 ### When there is no list
 
 With no list the check prints `PRIVATE_TERMS not set; checking generic rules
-only` and runs the first three rules. A fork's PR and a Dependabot PR see exactly
+only` and runs every rule but the private term. A fork's PR and a Dependabot PR see exactly
 that, because neither can read the repository secret.
 
 The workflow sets `REQUIRE_TERMS=1` for a PR from a branch of this repository
