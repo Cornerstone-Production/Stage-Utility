@@ -40,9 +40,18 @@ const restoreCheck = checked((raw) => {
 
 const KNOWN = new Set(["items", "mobileItems", "schema"]);
 
+type BarSet = "items" | "mobileItems";
+
 /** The fields the file holds that the bar cannot read: an `items` or
- *  `mobileItems` that is not a list. Set by the last load. */
-let unreadableLists: ("items" | "mobileItems")[] = [];
+ *  `mobileItems` that is not a list. Set by the last load; a set leaves it once
+ *  a save of that set has landed. */
+let unreadableLists: BarSet[] = [];
+
+/** The sets the write in flight replaces. Set by that write's own mutator, in
+ *  the store's queue, and taken off unreadableLists only when it lands: a save
+ *  that failed took its set off first, and the next save of the other set wrote
+ *  the empty list over what the file held. */
+let replacing: readonly BarSet[] = [];
 
 /**
  * What the bar does not read, kept in the file: fields this build does not know
@@ -62,12 +71,16 @@ const keep: KeepAside<BarConfig> = {
     const held = kept as Record<string, unknown>;
     const out: Record<string, unknown> = { ...held, ...bar };
     // A set the operator has not saved since is still the file's, not the empty one read for it.
-    for (const k of unreadableLists) out[k] = held[k];
+    for (const k of unreadableLists) if (!replacing.includes(k)) out[k] = held[k];
     return out;
   },
 };
 
 const store = new DataStore<BarConfig>("bar-config.json", DEFAULT, "config", { restoreCheck, keep });
+store.onSaved(() => {
+  unreadableLists = unreadableLists.filter((k) => !replacing.includes(k));
+  replacing = [];
+});
 
 let cache: BarConfig = DEFAULT;
 
@@ -95,7 +108,8 @@ function current(raw: unknown): BarConfig {
 }
 
 export const barConfigStore = {
-  /** Returns a save failure. The migrated bar is already in cache and the next start retries. */
+  /** Returns a save failure. The migrated bar is served all the same, and kept
+   *  by the next save, which builds on current() too. */
   async init(): Promise<Error | null> {
     const saved = normalize(await store.load());
     if (saved.schema === SCHEMA) {
@@ -111,7 +125,7 @@ export const barConfigStore = {
     }
     // Stamp unchanged bars too, so a later start leaves the operator's choices in place.
     try {
-      await store.save(cache);
+      cache = await store.update(current);
     } catch (err) {
       return toError(err);
     }
@@ -127,16 +141,24 @@ export const barConfigStore = {
     //
     // Built inside the store's queue on what is committed then, so a save of the
     // other list landing meanwhile is kept, and served once it is on disk.
-    // A set saved now replaces whatever the file held for it, readable or not.
-    unreadableLists = unreadableLists.filter((k) => next[k] === undefined);
-    cache = await store.update((raw) => {
-      const base = current(raw);
-      return normalize({
-        items: next.items ?? base.items,
-        mobileItems: next.mobileItems ?? base.mobileItems,
-        schema: SCHEMA,
+    // A set saved now replaces whatever the file held for it, readable or not,
+    // once that save lands.
+    const replaced = (["items", "mobileItems"] as const).filter((k) => next[k] !== undefined);
+    try {
+      cache = await store.update((raw) => {
+        replacing = replaced;
+        const base = current(raw);
+        return normalize({
+          items: next.items ?? base.items,
+          mobileItems: next.mobileItems ?? base.mobileItems,
+          schema: SCHEMA,
+        });
       });
-    });
+    } finally {
+      // Failed, or changed nothing: the file's sets stay as they were. Another
+      // save's mutator may have run since, so only this save's own mark is cleared.
+      if (replacing === replaced) replacing = [];
+    }
     return cache;
   },
 };
