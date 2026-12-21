@@ -6,8 +6,8 @@
 // persists update activity to a small on-disk file that survives restarts, and
 // replays its tail back into the /log buffer at startup so it's visible there.
 //
-// Storage-safe by construction: the file is HARD-CAPPED at MAX_BYTES, trimmed to
-// the last MAX_BYTES (at a line boundary) on every append and at startup. Each
+// Storage-safe by construction: the file is HARD-CAPPED at MAX_BYTES, cut back to
+// three quarters of MAX_BYTES (at a line boundary) once over it, on an append and at startup. Each
 // update run only appends a bounded tail (see scripts/update.sh), so it can
 // never grow without limit — worst case it holds the most recent ~128 KB.
 
