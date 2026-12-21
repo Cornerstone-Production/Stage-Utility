@@ -86,6 +86,44 @@ BAD_PORTS="1 7 9 11 13 15 17 19 20 21 22 23 25 37 42 43 53 69 77 79 87 95 101 10
 # SERVER is written to the `server` file and pins the Mac to it; DOWNLOAD_FROM only
 # says where this run downloads the app from and is never saved.
 SERVER="${STAGE_SERVER:-}"
+
+# STAGE_SERVER is held to the address rule install-linux.sh's installer and the
+# --browser launcher apply: http(s) and a host and port, nothing after, the port
+# 1-65535 and not a bad port, the host a name or an IPv4 address of four 0-255
+# octets. scripts/kiosk-install-macos.test.ts runs this and the launcher's check
+# over one list, so a change to one that is not made to the other fails.
+check_stage_server() {
+  [ -n "$SERVER" ] || return 0
+  case $SERVER in *://*) ;; *) SERVER="http://$SERVER" ;; esac
+  while [ "${SERVER%/}" != "$SERVER" ]; do SERVER="${SERVER%/}"; done
+  case $SERVER in http://*|https://*) ;; *) SERVER="" ;; esac
+  _hp=${SERVER#*://} _host=${SERVER#*://}; _host=${_host%%:*}; _port=${_hp#"$_host"}; _port=${_port#:}
+  case $_hp in ''|:*|*:|*:*:*|*:*[!0-9]*|*:??????*|*[!A-Za-z0-9.:-]*) _hp="" ;; esac
+  if [ -n "$_port" ] && [ -n "$_hp" ]; then
+    if [ "$_port" -lt 1 ] || [ "$_port" -gt 65535 ]; then _hp=""; fi
+    case " $BAD_PORTS " in *" ${_port#"${_port%%[!0]*}"} "*) _hp="" ;; esac
+  fi
+  case $_host in *.) _hp="" ;; esac
+  _last=${_host##*.} _num=""
+  case $_last in
+    ''|*[!0-9]*) case $_last in 0[xX]*) case ${_last#0?} in *[!0-9A-Fa-f]*) ;; *) _num=1 ;; esac ;; esac ;;
+    *) _num=1 ;;
+  esac
+  [ -z "$_num" ] || ipv4_ok "$_host" || _hp=""
+  [ -n "$_hp" ] || die "STAGE_SERVER must be an http:// or https:// address with only a host and port"
+}
+ipv4_ok() {
+  case $1 in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  set -f; _ifs=$IFS; IFS=.
+  # shellcheck disable=SC2086 # split on the dots, on purpose
+  set -- $1
+  IFS=$_ifs; set +f
+  [ $# -eq 4 ] || return 1
+  for o; do
+    case $o in ????*|0?*) return 1 ;; esac
+    [ "$o" -le 255 ] || return 1
+  done
+}
 DOWNLOAD_FROM="${STAGE_DOWNLOAD_FROM:-}"
 
 APP_NAME=StageUtilityOutput.app
@@ -1614,10 +1652,16 @@ find_server() {
   printf '%s' "\$url"
 }
 
+# A server file skips discovery, for networks where broadcast does not cross. One
+# that holds anything but an address (as install-linux.sh's launcher holds it) is
+# ignored, and said, and the server is found by discovery instead.
+URL=""
 if [ -r "\$STATE_DIR/server" ]; then
-  URL="\$(cat "\$STATE_DIR/server")"
-else
-  URL=""; fails=0
+  URL="\$(server_url "\$(cat "\$STATE_DIR/server")")"
+  [ -n "\$URL" ] || say "[kiosk] \$STATE_DIR/server is not an http:// or https:// address with only a host and port; finding the server by discovery instead"
+fi
+if [ -z "\$URL" ]; then
+  fails=0
   while [ -z "\$URL" ]; do
     # Say we cannot reach our server only after a real effort, as the Linux agent
     # does, so another server offers a screen whose own server is gone.
@@ -1710,6 +1754,7 @@ main() {
   trap 'INTERRUPTED=1; exit 1' HUP INT TERM
   trap on_exit EXIT
   check_macos
+  check_stage_server
   if [ "$DRY" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
     die "run with sudo — the device id lives outside your home directory so a profile reset cannot cost you a claim."
   fi

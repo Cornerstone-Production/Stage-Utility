@@ -334,6 +334,24 @@ describe("--dry-run", () => {
     assert.match(r.err, /STAGE_SERVER=http:\/\/<server> also works, but it pins this Mac to that server for good/);
   });
 
+  it("refuses a malformed STAGE_SERVER at the terminal, in both modes, before it writes anything", async () => {
+    const env = { STAGE_INSTALL_TEST_UNAME_S: "Darwin", STAGE_INSTALL_TEST_OS_VERSION: "14.5", STAGE_INSTALL_TEST_CONSOLE_USER: ME, STAGE_INSTALL_TEST_UNAME_M: "arm64" };
+    for (const v of ["ftp://192.0.2.10:8788", "http://192.0.2.10:6000", "http://192.0.2.10:0", "http://a b", "http://192.168.1.500", "http://h/x", 'http://h"']) {
+      for (const args of [[], ["--browser"]]) {
+        const r = await dryRun(scratch, args, { ...env, STAGE_SERVER: v });
+        assert.equal(r.status, 1, `${v} ${args.join(" ")}: ${r.out}${r.err}`);
+        assert.match(r.err, /^install-macos\.sh: STAGE_SERVER must be an http:\/\/ or https:\/\/ address with only a host and port$/m, v);
+        assert.doesNotMatch(r.out, /\/server\b/, `${v} was about to be written`);
+      }
+    }
+  });
+
+  it("writes STAGE_SERVER as an address the launcher takes, scheme added and slash dropped", async () => {
+    const r = await dryRun(scratch, [], { STAGE_INSTALL_TEST_UNAME_S: "Darwin", STAGE_INSTALL_TEST_OS_VERSION: "14.5", STAGE_INSTALL_TEST_CONSOLE_USER: ME, STAGE_INSTALL_TEST_UNAME_M: "arm64", STAGE_SERVER: "192.0.2.10:8788/" });
+    assert.equal(r.status, 0, r.err);
+    assert.match(r.out, /write http:\/\/192\.0\.2\.10:8788 to .*\/server\n/);
+  });
+
   it("downloads from STAGE_DOWNLOAD_FROM without pinning the Mac to it", async () => {
     const env = { STAGE_INSTALL_TEST_UNAME_S: "Darwin", STAGE_INSTALL_TEST_OS_VERSION: "14.5", STAGE_INSTALL_TEST_CONSOLE_USER: ME, STAGE_INSTALL_TEST_UNAME_M: "arm64" };
     const only = await dryRun(scratch, [], { ...env, STAGE_DOWNLOAD_FROM: "http://192.0.2.20:8788" });
