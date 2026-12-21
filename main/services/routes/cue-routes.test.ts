@@ -2097,6 +2097,64 @@ describe("importing single buttons", () => {
   });
 });
 
+// The import answers a cue it will not make with a sentence in `skipped`, and
+// holds it to what the rule editor's save holds a rule to (issuesFor), plus the
+// name cap deriveCueName gives a typed name.
+describe("importing cues the rule editor would not save", () => {
+  const good = { page: 1, row: 0, col: 1, label: "Hall Fan", slug: "hall_fan" };
+  const post = (body: Record<string, unknown>) =>
+    callRoute(cueRoutes, "/api/automation/rules/import-pairs", { method: "POST", headers: browser, body });
+  const answer = (r: { json: unknown }) =>
+    r.json as { created: string[]; skipped: { name: string; why: string }[] };
+
+  beforeEach(async () => {
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+  });
+
+  const bad: [string, Record<string, unknown>, RegExp][] = [
+    ["page: null", { page: null }, /no usable command name/],
+    ["row: -1.5", { row: -1.5 }, /Row: Must be a whole number/],
+    ["col: 1e300", { col: 1e300 }, /Column: Must be between/],
+    ["a 61-character name", { label: "x".repeat(61), slug: "" }, /longer than 60 characters/],
+    ["a name with a newline", { label: "Hall\nFan" }, /Must be one line/],
+  ];
+
+  for (const [what, over, why] of bad) {
+    test(`a button with ${what} is skipped with its reason and nothing is created`, async () => {
+      const r = answer(await post({ buttons: [{ ...good, ...over }] }));
+      assert.deepEqual(r.created, []);
+      assert.equal(r.skipped.length, 1);
+      assert.match(r.skipped[0].why, why);
+      assert.equal(automationEngine.cueRules().length, 0);
+    });
+  }
+
+  test("a pair with one bad half creates neither half", async () => {
+    const r = answer(
+      await post({
+        pairs: [{ base: "Hall Fan", slug: "hall_fan", on: good, off: { ...good, col: 1e300 } }],
+      }),
+    );
+    assert.deepEqual(r.created, []);
+    assert.deepEqual(r.skipped.map((s) => s.name), ["hall_fan_on", "hall_fan_off"]);
+    assert.equal(automationEngine.cueRules().length, 0);
+  });
+
+  test("a toggle with a bad coordinate creates neither half", async () => {
+    const r = answer(await post({ buttons: [{ ...good, row: -1.5, label: "Hall Fan ON", slug: "hall_fan_on", stateVariable: "fan" }] }));
+    assert.deepEqual(r.created, []);
+    assert.equal(r.skipped.length, 2);
+    assert.equal(automationEngine.cueRules().length, 0);
+  });
+
+  test("a valid import still lands beside a refused one", async () => {
+    const r = answer(await post({ buttons: [good, { ...good, label: "Bad", slug: "bad", row: -1.5 }] }));
+    assert.deepEqual(r.created, ["hall_fan"]);
+    assert.deepEqual(r.skipped.map((s) => s.name), ["bad"]);
+    assert.equal(automationEngine.cueRules().length, 1);
+  });
+});
+
 // ── A cue whose button moved ──────────────────────────────────────────────────
 
 describe("reconciling a cue's Companion button", () => {

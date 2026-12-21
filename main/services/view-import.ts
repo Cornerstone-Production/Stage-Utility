@@ -502,7 +502,6 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   let slotRows = 0;
   for (const n of landedBoards.values()) slotRows += n;
 
-  await notesStore.init();
   for (const [oldId, content] of Object.entries(bundle.sideData?.notes ?? {})) {
     const newId = objectIdMap.get(oldId);
     if (!newId) continue;

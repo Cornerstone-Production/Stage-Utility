@@ -138,7 +138,9 @@ network; a refusal for that says so. If neither works, it installs nothing and s
 answered.
 A server that has not cached the zip yet sends nothing until it has all of it, so the
 installer waits on a server for up to 2 hours 10 minutes. A download from GitHub is given
-up on after a minute below 1 KB/s, with the same overall limit.
+up on after a minute below 1 KB/s, with the same overall limit. Every download follows
+at most five redirects, and only to `https://`: a redirect to plain `http://` fails
+the download.
 
 | Request | |
 |---|---|
@@ -662,7 +664,9 @@ A device learns all of this from the server's answer to its probe, which says
 whether the device is set up on the server answering. It remembers a server only
 once one says yes: a server that merely answered it, with a Screens page open, has
 claimed nothing. When more than one server answers the same probe, the answer from
-the server it remembers wins, then one from a server it is set up on.
+the server it remembers wins, then one from a server it is set up on, then the
+first to arrive, on every kiosk agent. An answer the agent ignores for its shape
+(see [Discovery](#discovery)) is dropped first, so it is never the first.
 
 A Mac output helper output keeps probing every 30 s, so it hears a release within
 half a minute. A Pi, Linux, macOS or Windows kiosk probes only when it starts, and
@@ -789,9 +793,13 @@ followed by hex digits. The port is 1 to 65535 and not one the browser blocks (t
 [Fetch standard's bad ports](https://fetch.spec.whatwg.org/#port-blocking), such as
 22 or 6000). A server id is only letters, digits, `.`, `_` and `-`. The kiosk
 ignores a `server` file, or a discovery reply, that is not in that shape, and says so in `journalctl -u stage-utility-kiosk`; the installer
-refuses such a `STAGE_SERVER`. This is a check on form only. It does not tell a Stage
-Utility server's reply from one sent by any other host on the network, which a
-well-formed reply can still come from.
+refuses such a `STAGE_SERVER`. A Mac's `--browser` kiosk holds a discovery reply to
+the same rules, and skips a reply that fails them on one network without missing a
+server answering on the next. It says so in the system log, which
+`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'` reads. It does not
+check its `server` file or a `STAGE_SERVER`. This is a check on form only. It does not
+tell a Stage Utility server's reply from one sent by any other host on the network,
+which a well-formed reply can still come from.
 
 Anything on the network can answer a probe, so the Mac output helper holds every
 answer to what a server sends. An answer whose `url` is not `http://` or `https://`

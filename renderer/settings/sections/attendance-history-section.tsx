@@ -10,6 +10,7 @@ import {
   type LaneItem,
 } from "./history-chart";
 import { toastStoreFailure } from "../../lib/store-failure-toast";
+import { useRecordLive } from "../../main/use-record-live";
 
 // Which chart series/overlays and at-rest figures to surface. Attendance has a
 // fixed, small set (not arbitrary per-item columns), so the keys are enumerated
@@ -128,6 +129,7 @@ export function AttendanceDetail({ detail, timeline }: { detail: ServiceAttendan
     toastStoreFailure(err);
   }
 
+  const live = useRecordLive("attendance:history", detail);
   const avgOccupancy = averageOccupancy(detail);
   // Attendance is cumulative; plot it per-service (each sample minus the first) so
   // a service not reset off the prior one still reads its own count.
@@ -234,7 +236,7 @@ export function AttendanceDetail({ detail, timeline }: { detail: ServiceAttendan
       window={serviceWindowOf({ timeline, attendance: detail })}
       yScale={{ kind: "count" }}
       figures={figures}
-      live={detail.endedAt == null}
+      live={live}
       ariaLabel="Attendance and in-room occupancy over the service, with the plan's items"
       onToggleSeries={toggleMetric}
       customize={

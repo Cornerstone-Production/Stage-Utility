@@ -341,6 +341,22 @@ describe("command() proves the write landed", () => {
     assert.ok(!res.detail.includes("s3cret-token-value"), res.detail);
     assert.ok(!(probe.message ?? "").includes("s3cret-token-value"), probe.message);
   });
+
+  test("Test connection sends the token the live poll sends", async () => {
+    // GUARD. configure() trimmed the saved token and test() sent it raw, so a
+    // token pasted with a trailing newline polled fine and failed Test.
+    const sent: (string | null)[] = [];
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers).get("authorization"));
+      return new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const svc = new PvpService();
+    started.push(svc);
+    svc.configure("pvp.invalid", 1, false, " tok\n", 20);
+    await svc.readLayers();
+    await svc.test("pvp.invalid", 1, false, " tok\n");
+    assert.deepEqual([...new Set(sent)], ["Bearer tok"], "Test and the live poll sent different tokens");
+  });
 });
 
 describe("readLayers", () => {
@@ -421,6 +437,66 @@ describe("a host change forgets the old machine's playlists", () => {
       svc.getLatest().layers.filter((l) => l.nextCueName !== null).map((l) => l.nextCueName),
       [],
       "the new machine's layers were named from the old machine's playlists",
+    );
+  });
+});
+
+describe("a host change forgets what was said about the old machine", () => {
+  test("the old machine's playlist failure landing late does not silence the new one's", async (t) => {
+    // GUARD. The failure branch set playlistErrorLogged before asking whether its
+    // run was still current, so a dead old desk's read timing out after the
+    // switch marked the new desk's failure as already said, and the new desk's
+    // missing next-cue line had nothing in /log to explain it.
+    const lines = captureConsole(t, "warn");
+    const pending = new Map<string, (r: Response) => void>();
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/data/playlists")) {
+        return new Promise<Response>((resolve) => pending.set(url.includes("old-desk") ? "old" : "new", resolve));
+      }
+      return Promise.resolve(new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } }));
+    }) as typeof fetch;
+    const svc = new PvpService();
+    started.push(svc);
+
+    svc.configure("old-desk.invalid", 8080, false, null, 20);
+    await settle();
+    svc.configure("new-desk.invalid", 8080, false, null, 20);
+    await settle();
+    assert.deepEqual([...pending.keys()].sort(), ["new", "old"], "both playlist reads should be in flight");
+
+    pending.get("old")?.(new Response("", { status: 500 }));
+    await settle();
+    pending.get("new")?.(new Response("", { status: 404 }));
+    await settle();
+
+    assert.ok(
+      lines.some((l) => l.includes("playlist tree unavailable") && l.includes("HTTP 404")),
+      `the new machine's playlist failure was never said:\n${lines.join("\n")}`,
+    );
+  });
+
+  test("a duplicated layer name is said again for the new machine", (t) => {
+    // GUARD. The note of which duplicates were last said outlived a host change,
+    // so a new desk with the same duplicated name never said so.
+    const lines = captureConsole(t, "warn");
+    globalThis.fetch = (async () => {
+      throw new Error("no transport stub installed");
+    }) as typeof fetch;
+    const svc = new PvpService();
+    started.push(svc);
+    const twice = parseWorkspace(JSON.parse(FIXTURE_TEXT)).slice(0, 2).map((l) => ({ ...l, name: "Lyrics" }));
+    const note = (at: number) => (svc as unknown as { emitFresh(l: PvpLayerDTO[], at: number): void }).emitFresh(twice, at);
+
+    svc.configure("old-desk.invalid", 8080, false, null, 20);
+    note(Date.now());
+    svc.configure("new-desk.invalid", 8080, false, null, 20);
+    note(Date.now() + 1);
+
+    assert.equal(
+      lines.filter((l) => l.includes('more than one layer is called "Lyrics"')).length,
+      2,
+      `the new machine's duplicate went unsaid:\n${lines.join("\n")}`,
     );
   });
 });

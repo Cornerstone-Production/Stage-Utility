@@ -40,6 +40,12 @@ Nothing is written outside a service.
 
 Rows are only ever whole: each ends in a newline and the parser stops at the last
 one, so a file cut short by a power loss reads back as every complete row it had.
+The incomplete line such a cut leaves is removed before the writer next appends to
+that file, so the next row, or the header of a file whose very first write was
+cut, starts on a line of its own; an `[archive]` line says how many bytes went.
+Readers walk rows in time order. A row whose `at` cannot be read keeps its place
+after the row written before it, so a Finish with a damaged stamp still closes its
+own baptism session.
 If a meter starts reporting a new metric mid-service the writer moves to
 `spl.2.csv` rather than leaving earlier rows misaligned. A file that is there and
 cannot be read, or stops taking rows, is passed over the same way and left as it
@@ -61,6 +67,9 @@ no automatic pruning.
 
 **Settings → Advanced → Data → Data archive.** Download produces
 `stage-archive-YYYY-MM-DD.zip` — the raw CSVs plus the recorded service records.
+The CSVs are written exactly as recorded, for this app to read back, and are not
+made safe for a spreadsheet: a plan item titled `=…` opens as a formula. Import
+one into a spreadsheet as text rather than opening it directly.
 
 This is not the config snapshot. **Config snapshot** covers how the app is set up;
 the **Data archive** covers what it recorded. They are separate files with separate
@@ -115,8 +124,21 @@ the same item — those combine correctly only across disjoint time, and two mac
 watching one service overlap almost entirely. The raw samples are merged, so the
 figures can be recomputed properly.
 
+A record exported while its service was still recording arrives open. The import
+closes it as the server closes an orphan at startup: at the last moment its own
+stamps or an in-service people count show the service running, never at the time
+of the import. A service a recorder on this server is writing is left open. Each
+close is a `[history]` line.
+
 Importing the same archive twice changes nothing. Every file is read and validated
 before anything is written, so a corrupt archive cannot leave a half-imported year.
+
+Inspect and import unpack the archive into a scratch folder, `tmp/` in the data
+directory, a file at a time, and read each raw file back as they write it, so the
+server holds the uploaded zip and the store records but never the unpacked
+archive. The folder is removed when the inspect or import ends, however it ends;
+one left behind by a power cut is removed by the next import, on an `[archive]`
+line. The disk needs room for the unpacked archive while it runs, up to 1 GB.
 
 An archive is refused whole, with nothing written, when:
 
@@ -129,7 +151,8 @@ An archive is refused whole, with nothing written, when:
   than 100 times its size in the zip is refused too: the most a real one packs
   is about 34 to 1. Both are counted as the archive is unpacked, not taken from
   what the archive says about itself. The ratio catches only data that packs
-  that tightly; an archive packed at 50 to 1 can still unpack close to 1 GB.
+  that tightly; an archive packed at 50 to 1 can still unpack close to 1 GB of
+  scratch before the total stops it.
 - something in it would corrupt a store or break what reads it: a manifest that
   is not a list of services, a record that is not an object, a service key that
   is empty or not text, a key such as `__proto__` or `constructor` anywhere in
@@ -142,9 +165,10 @@ parse, a number that is not finite, a sample that is not a reading, an item that
 is null) is stored as it came, as imports always have. The import screen names
 the first such record, and the log names each one. A machine's own backup
 always restores: a power cut can leave a raw row that the next row is glued
-onto, and a Rebuild then copies that into an item's start. A CSV column named
-`__proto__` or `constructor` is passed over when the raw rows are read; one
-named `prototype` is an ordinary column.
+onto, and a Rebuild then copies that into an item's start. A raw CSV column named
+`__proto__` or `constructor` is kept in the file, and a History merge carries it
+into the file it rewrites, but Rebuild makes no metric of it; one named
+`prototype` is an ordinary column.
 
 Download checks what an import of the file would do: its file count, the bytes
 each file and all of them unpack to, and every record. It never refuses. Each
@@ -215,8 +239,8 @@ them again from the rows underneath, each from its own file:
 
 | Record | Derived from | How |
 |---|---|---|
-| Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end |
-| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count |
+| Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end. A row whose `at` cannot be read is skipped and counted on a `[service-timeline]` line |
+| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count. A row whose `at` cannot be read is skipped, rather than becoming an item's start or end, and counted on an `[spl-history]` line |
 | Attendance | the record's own samples | Peak, lowest and last re-derived, as **Recalculate** does |
 | Baptism sessions | `baptism.csv` | See [Baptisms are merged, never replaced](#baptisms-are-merged-never-replaced) — unlike the other three, this leg never removes a session at all, not even at the MAX_SESSIONS cap: a new session the store has no room for is simply not added, not evicted for |
 

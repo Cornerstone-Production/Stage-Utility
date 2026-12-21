@@ -1,8 +1,7 @@
 // A recovery is said once it has held for the settle window (integration-base.ts,
 // noteHealthy). The window is a timer started by resetBackoff() on a success, and
 // cancelled by a failure. Some integrations call resetBackoff() on every successful
-// poll, not only on the one that ends an outage: ProPresenter's fallback poll every
-// 5 s, SenSource's poll, ProdCom's WebSocket on every frame. Each call re-armed the
+// poll, not only on the one that ends an outage: SenSource's poll, ProdCom's WebSocket on every frame. Each call re-armed the
 // two-minute timer, so with a poll faster than the window it never fired: "reachable
 // again" was never logged, the outage never ended, and the next one read "still
 // failing after 2 attempts (360 min)". A pending timer is not re-armed now.

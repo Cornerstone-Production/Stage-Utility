@@ -66,6 +66,8 @@ import { takenCueNames } from "../cue-aliases.js";
 import { stageController } from "../stage-controller.js";
 import type { Rule } from "../../types/automation.js";
 import { isOneLine } from "../../types/is-record.js";
+import { MAX_CUE_NAME } from "../cue-name.js";
+import { issuesFor } from "../rule-registry-issues.js";
 
 /** Longest label a minted cue token may carry. */
 const MAX_TOKEN_LABEL = 80;
@@ -483,9 +485,14 @@ interface ImportButton {
 function asButton(v: unknown): ImportButton | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
-  const page = Number(o.page);
-  const row = Number(o.row);
-  const col = Number(o.col);
+  // A coordinate is a number or the text of one, never null or blank:
+  // Number(null) and Number("") are 0, which would press a button nobody named.
+  // Whether it is a whole number in the grid is importProblem's call.
+  const coordinate = (v: unknown) =>
+    typeof v === "number" || (typeof v === "string" && v.trim() !== "") ? Number(v) : NaN;
+  const page = coordinate(o.page);
+  const row = coordinate(o.row);
+  const col = coordinate(o.col);
   if (![page, row, col].every((n) => Number.isFinite(n))) return null;
   return {
     page,
@@ -521,6 +528,25 @@ function bindingFromOffer(o: Record<string, unknown>): Record<string, string> {
     onValue: String(o.stateOnValue ?? "").trim(),
     offValue: String(o.stateOffValue ?? "").trim(),
   });
+}
+
+/**
+ * The first thing wrong with a cue about to be imported, or null.
+ *
+ * The cue's name is held to MAX_CUE_NAME, which a typed name gets from
+ * deriveCueName but a name sliced from a button label does not; everything else
+ * goes through issuesFor, the check the rule editor's save runs, so a
+ * coordinate that is not a whole number in the grid, or text with a line break
+ * in it, is refused for the same reason on both paths. An imported cue is
+ * SKIPPED with this sentence rather than saved turned off as the editor does:
+ * nobody is looking at the row to fix it, and a disabled cue for a button that
+ * cannot be pressed is a name taken for nothing.
+ */
+function importProblem(rule: Omit<Rule, "id">): string | null {
+  const cue = String(rule.trigger.params.name ?? "");
+  if (cue.length > MAX_CUE_NAME) return `"${cue}" is longer than ${MAX_CUE_NAME} characters`;
+  const [issue] = issuesFor(rule);
+  return issue ? `${issue.label}: ${issue.message}` : null;
 }
 
 /**
@@ -638,7 +664,7 @@ async function addPairRules(
   },
   out: ImportResult,
 ): Promise<void> {
-  for (const suffix of ["on", "off"] as const) {
+  const rules = (["on", "off"] as const).map((suffix) => {
     const name = `${pair.slug}_${suffix}`;
     const rule: Omit<Rule, "id"> = {
       name: `${pair.spoken} ${suffix.toUpperCase()}`,
@@ -667,6 +693,19 @@ async function addPairRules(
       cooldownSec: IMPORT_COOLDOWN_SEC,
       oncePerService: false,
     };
+    return { name, rule };
+  });
+
+  // Both halves are checked BEFORE either is created, for the reason the
+  // binding is: the halves share their buttons and their words, so one bad
+  // half is a bad pair, and creating the other would leave half of it behind.
+  const problem = rules.map((r) => importProblem(r.rule)).find((p) => p !== null);
+  if (problem) {
+    for (const { name } of rules) out.skipped.push({ name, why: problem });
+    return;
+  }
+
+  for (const { name, rule } of rules) {
     try {
       // addRule is what enforces uniqueness, so a duplicate is refused by the
       // same check the rule editor goes through rather than by a second copy
@@ -784,6 +823,11 @@ async function importButtons(raw: unknown[]): Promise<ImportResult> {
       cooldownSec: IMPORT_COOLDOWN_SEC,
       oncePerService: false,
     };
+    const problem = importProblem(rule);
+    if (problem) {
+      skipped.push({ name: slug, why: problem });
+      continue;
+    }
     try {
       // addRule enforces uniqueness, so a name already in use is refused by the
       // same check the rule editor goes through.

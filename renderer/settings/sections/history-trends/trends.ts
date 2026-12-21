@@ -6,7 +6,7 @@
 // arithmetic rather than through a render jsdom cannot lay out.
 
 import { isCalendarDate } from "@main/services/calendar-date";
-import { startOfZonedDay, zonedDateKey, type TimeZone } from "@main/services/app-timezone";
+import { addDays, startOfZonedDay, zonedDateKey, type TimeZone } from "@main/services/app-timezone";
 import { displayTimeZone } from "../../../lib/clock-format";
 import { maxOf } from "../../../lib/extent";
 
@@ -612,11 +612,11 @@ export function typeTrends(
   const window = opts.window ?? TREND_WINDOW;
   const measure = opts.measure ?? "attendance";
   const clock = opts.clock ?? null;
-  /** The left edge of the comparison: `rangeEdge`, the chart's own, so a tile
+  /** The first day of the comparison: `rangeEdge`, the chart's own, so a tile
    *  is compared against exactly the days drawn under it. Omitted (the
    *  arithmetic tests) means no bound; the card always passes the operator's
    *  choice. */
-  const cutoff = rangeEdge(recordings, opts.weeks ?? Infinity, measure);
+  const edge = rangeEdge(recordings, opts.weeks ?? Infinity, measure);
   const byType = new Map<string, TrendRecording[]>();
   const names = new Map<string, string>();
   for (const r of recordings) {
@@ -682,7 +682,7 @@ export function typeTrends(
     // change here, and one that adds a fourth gets it the first Sunday it
     // finishes.
     const before = latestDay == null ? [] : everyDay.slice(0, everyDay.indexOf(latestDay));
-    const inRange = before.filter((d) => d.t >= cutoff && d.values.length > 0);
+    const inRange = before.filter((d) => inRangeFrom(edge, d.date) && d.values.length > 0);
     const basisDays = basisOf(state) === "whole-day"
       ? inRange
       : inRange.filter((d) => d.values.length >= serviceCount);
@@ -886,21 +886,40 @@ function plottedOf(recordings: TrendRecording[], measure: TrendMeasure): TrendRe
 }
 
 /**
- * The left edge of a range, `weeks` back from the newest recording rather than
- * from the clock: a history that stops in June should still draw when it is
- * opened in September. `-Infinity` for All, or with nothing to draw.
+ * The first DAY of a range: `weeks` of civil days back from the day of the newest
+ * recording rather than from the clock, so a history that stops in June still draws
+ * when it is opened in September. `null` for All, or with nothing to draw.
+ *
+ * A day, not an instant. The edge was once a point in time (the newest start less
+ * `weeks` of milliseconds), and on a Sunday of three services it falls between them:
+ * the chart, which tests each recording, drew the services after it as a one-service
+ * partial node, while the tile, which tests a day by its first service, dropped the
+ * whole day, so 22 services were compared where 21 and a partial were drawn. Every
+ * recording of a day is in or out together, by its `serviceDate` (the local date in
+ * the app's zone, which is how a day is grouped everywhere here), so the chart and the
+ * tile count the same days. The edge day is whole: a range of 8 weeks from a Sunday
+ * reaches the whole Sunday 8 weeks back.
  *
  * ONE edge for the chart (`withinRange`) and the tiles' comparison (`typeTrends`).
  *
- * THE EDGE IS THE NEWEST FINISHED RECORDING WITH A READING. A service that
+ * THE EDGE IS FROM THE NEWEST FINISHED RECORDING WITH A READING. A service that
  * started this morning, or a recording nobody counted, contributes no finished
  * node, and measuring from it pushes a real week off the left of the range.
  */
-export function rangeEdge(recordings: TrendRecording[], weeks: number, measure: TrendMeasure = "attendance"): number {
-  if (!Number.isFinite(weeks)) return -Infinity;
+export function rangeEdge(recordings: TrendRecording[], weeks: number, measure: TrendMeasure = "attendance"): string | null {
+  if (!Number.isFinite(weeks)) return null;
   const plotted = plottedOf(recordings, measure);
   const finished = plotted.filter((r) => r.complete);
-  return maxOf((finished.length ? finished : plotted).map((r) => r.t)) - weeks * 7 * 24 * 60 * 60_000;
+  const pool = finished.length ? finished : plotted;
+  if (pool.length === 0) return null;
+  const newest = pool.reduce((a, b) => (b.t > a.t ? b : a));
+  const date = isCalendarDate(newest.serviceDate) ? newest.serviceDate : zonedDateKey(newest.t, displayTimeZone());
+  return addDays(date, -weeks * 7);
+}
+
+/** Is this day on or after the range's first day (see `rangeEdge`)? */
+function inRangeFrom(edge: string | null, date: string): boolean {
+  return edge === null || date >= edge;
 }
 
 /** Recordings inside the chosen range (see `rangeEdge`). A running one inside it
@@ -912,5 +931,5 @@ export function withinRange(
   measure: TrendMeasure = "attendance",
 ): TrendRecording[] {
   const from = rangeEdge(recordings, weeks, measure);
-  return plottedOf(recordings, measure).filter((r) => r.t >= from).sort(byTime);
+  return plottedOf(recordings, measure).filter((r) => inRangeFrom(from, r.serviceDate)).sort(byTime);
 }

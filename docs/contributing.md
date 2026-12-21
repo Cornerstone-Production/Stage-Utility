@@ -340,6 +340,12 @@ warning is yours to fix. Two cheap checks run on every pull request and are wort
 running first: `node scripts/check-public-hygiene.ts` (see
 [Public hygiene](#public-hygiene)) and `node scripts/check-commit-subjects.ts`.
 
+A test never resolves the machine's own data directory: under the test runner,
+`getUserDataPath` (`main/services/app-paths.ts`) throws, and fails the file's process,
+when `STAGE_UTILITY_DATA` is unset. Call `tempDataDir()`
+(`main/services/fixtures/temp-data-dir.ts`) at the top of any test that reaches code
+reading it.
+
 `npm test` runs three test files at once (`--test-concurrency=3` in
 `scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
 `--test-concurrency` passed after `--` wins. Each test file's process loads tsx
@@ -728,7 +734,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
 | `main/services/cached-read.ts` | One read shared while it is out and kept for a while, that an invalidate stops any read already out from filling | `CachedRead` |
 | `main/services/canonical-json.ts` | Do two records say the same thing? | `canonicalJson`, `sameJson` |
-| `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout | `readCapped`, `streamToPart`, `downloadWatchdog` |
+| `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout; a GET to a device on the LAN, under a cap and one deadline for the whole answer | `readCapped`, `streamToPart`, `downloadWatchdog`, `httpGetText` |
 | `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |
 | `main/services/companion-export.ts` | Which style layers a Companion key draws | `enabledLayers` |
 | `main/services/cue-name.ts` | A cue name from typed words | `deriveCueName` |
@@ -788,6 +794,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
 | `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
 | `renderer/lib/zoned-time-input.ts` | A time typed into a field, in the app zone | `toZonedTimeInput`, `fromZonedTimeInput` |
+| `renderer/main/use-record-live.ts` | Is this History record the one a recorder is writing now? (an open record is not, on its own) | `useRecordLive`, `isRecordLive` |
 | `renderer/test-dom.ts` | A renderer test waiting for React, or setting the page's clock to its fixture's day | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper. `pinPageClock` for dated fixtures that render anything reading the page's clock |
 
 ## Live data and storage
@@ -846,8 +853,14 @@ Nothing a panel can load (`index.html` for a display, `app.html` for
 `/servicecue`, and every chunk either reaches, shared modules from `main/`
 included) may use a regex lookbehind, `(?<=` or `(?<!`: an engine without one
 fails to parse the chunk and the page goes blank. Match the character and keep
-it, or test it in code. `scripts/check-display-bundle.ts` fails CI on one in the
-build.
+it, or test it in code. The same browser has no dynamic viewport units (`dvh`,
+`svh`, `lvh`) and drops a declaration that uses one, so a page sized by `100dvh`
+alone has no height. A page that owns the screen takes `su-h-viewport`
+(`renderer/styles.css`: `100vh`, then `100dvh` behind `@supports`); any other use
+of a dynamic unit sits behind `supports-[height:100dvh]:` with a `vh` value
+before it. Not two declarations in one rule: the build's minifier keeps only the
+last. `scripts/check-display-bundle.ts` fails CI on a lookbehind in the build, and
+on a dynamic unit with no fallback in a stylesheet or inline style the pages load.
 
 ## React state
 

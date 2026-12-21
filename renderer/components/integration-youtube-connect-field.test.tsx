@@ -33,10 +33,14 @@ after(() =>
 /** Open YouTube's dialog with the given saved config, and answer the connect
  *  row's own GET as idle — this file is not exercising the connect flow
  *  itself, only what the surrounding card does around the field. */
-async function openYoutube(config: Record<string, unknown>): Promise<HTMLElement> {
+async function openYoutube(
+  config: Record<string, unknown>,
+  row: Record<string, unknown> = {},
+  connect: unknown = { status: "idle" },
+): Promise<HTMLElement> {
   server = installFakeServer(
-    { youtube: { config, configured: true } },
-    { "/api/integrations/youtube/connect": { status: "idle" } },
+    { youtube: { config, configured: true, ...row } },
+    { "/api/integrations/youtube/connect": connect },
   );
   const c = render(withQueryClient(<IntegrationsPanel />));
   await actIdle();
@@ -51,6 +55,22 @@ const connectButton = (content: HTMLElement) =>
   [...content.querySelectorAll("button")].find((b) => b.textContent?.includes("Connect YouTube"));
 
 describe("the oauth-device field in the real dialog", () => {
+  test("a token on file over a failing integration shows the card's error beside Connected", async () => {
+    // GUARD. The row read only its own status route, which says "connected"
+    // whenever a token is on file, so a token YouTube refused (the check right
+    // after Connect, or a revoke later) read as a plain Connected in the dialog.
+    const content = await openYoutube(
+      { mode: "oauth", clientId: "saved-id", clientSecret: "••••", refreshToken: "••••" },
+      { enabled: true, connection: "error", message: "Token has been expired or revoked." },
+      { status: "connected", channelTitle: "A Church" },
+    );
+    await settleFor(30);
+    const row = content.querySelector('[data-config-field="refreshToken"]');
+    assert.ok(row, "the connect row is not in the dialog");
+    assert.match(row!.textContent ?? "", /Connected/);
+    assert.match(row!.textContent ?? "", /Token has been expired or revoked\./, "the card's error is not on the connect row");
+  });
+
   test("renders the connect row rather than a bare password field", async () => {
     const content = await openYoutube({ mode: "oauth", clientId: "saved-id", clientSecret: "••••" });
     await settleFor(30);

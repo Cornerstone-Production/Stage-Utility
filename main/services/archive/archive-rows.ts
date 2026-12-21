@@ -10,7 +10,6 @@ import * as path from "node:path";
 import { StoreReadError } from "../data-store.js";
 import { isNotFound } from "../errors.js";
 import { parseRows } from "../csv.js";
-import { isSafeFieldName } from "../safe-key.js";
 
 /** A parsed row keyed by its file's header. Key order is the header's order. */
 export type ArchiveRow = Record<string, string>;
@@ -46,13 +45,15 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
     if (rows.length < 2) continue;
     const header = rows[0];
     // Keyed by the file's own column names, so a row has no prototype for one
-    // to reach. A column named __proto__ or constructor is passed over as
-    // well: Rebuild writes a metric record per column into the stored item,
-    // and an import refuses a record holding either name.
-    const columns = header.flatMap((h, idx) => (isSafeFieldName(h) ? [[h, idx] as const] : []));
+    // to reach, and every column is kept, __proto__ and constructor included:
+    // a history merge writes the target's file back from these rows and then
+    // deletes the source, so a column left out here was gone from disk. What
+    // turns a column into a key of a stored record decides for itself
+    // (rebuildSplItems passes those two names over: an import refuses a record
+    // holding either).
     for (const r of rows.slice(1)) {
       const rec: ArchiveRow = Object.create(null);
-      for (const [h, idx] of columns) rec[h] = r[idx] ?? "";
+      header.forEach((h, idx) => (rec[h] = r[idx] ?? ""));
       out.push(rec);
     }
   }
@@ -60,16 +61,38 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
 }
 
 /**
- * Stable sort; an unparseable stamp stays beside its neighbours. Shared so the
- * timing rebuild and the baptism replay order rows identically.
+ * Rows in time order. Shared so the timing rebuild and the baptism replay order
+ * rows identically.
+ *
+ * Stable, and a row whose stamp cannot be read takes the time of the readable
+ * row before it as given (the very start, when there is none), so it stays
+ * beside the rows it was written among: a `finish` whose stamp was torn still
+ * closes its own session rather than whichever is open at the end. One key per
+ * row is what makes the order total. A comparator answering 0 whenever either
+ * stamp was unreadable is not transitive, and the engine's sort then put such a
+ * row, and rows around it, wherever its algorithm happened to.
  */
 export function rowsByTime<T extends ArchiveRow>(rows: T[]): T[] {
-  return [...rows].sort((a, b) => {
-    const ta = Date.parse(a.at ?? "");
-    const tb = Date.parse(b.at ?? "");
-    if (!Number.isFinite(ta) || !Number.isFinite(tb)) return 0;
-    return ta - tb;
+  let last = -Infinity;
+  const keyed = rows.map((row) => {
+    const t = Date.parse(row.at ?? "");
+    if (Number.isFinite(t)) last = t;
+    return { row, t: last };
   });
+  // Compared, not subtracted: two rows before any readable stamp are both -Infinity.
+  keyed.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
+  return keyed.map((k) => k.row);
+}
+
+/**
+ * A raw row's `at`, or null when it cannot be read as a time. Every rebuild
+ * checks a stamp here before it goes into a record: taken as it was, an
+ * unreadable one (a torn line, two lines glued together) became an item's start
+ * or end, or a baptism session's finish, and every reader of that record then
+ * placed it nowhere.
+ */
+export function readableStamp(at: string | undefined): string | null {
+  return at !== undefined && Number.isFinite(Date.parse(at)) ? at : null;
 }
 
 /** The rolled filenames actually present for one source, in roll order. Throws

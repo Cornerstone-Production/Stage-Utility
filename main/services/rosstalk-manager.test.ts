@@ -3,7 +3,7 @@
 // dials one is a broken test.
 
 import assert from "node:assert/strict";
-import { test, describe, before, after, beforeEach } from "node:test";
+import { test, describe, before, after, afterEach, beforeEach } from "node:test";
 import * as net from "node:net";
 import { addBroadcastListener } from "./broadcaster.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
@@ -40,6 +40,14 @@ after(async () => {
 });
 beforeEach(() => {
   device.received.length = 0;
+});
+// No test sees another's targets. stopAll() stops the sockets and keeps the list, so a
+// target left enabled is dialled again by every later edit, at the port it had; once its
+// device has closed, the system can hand that port to a later test's device, which then
+// counts a connection the test never made ("changing the host or port" saw 2, not 1).
+afterEach(async () => {
+  rosstalkManager.stopAll();
+  for (const t of rosstalkManager.listTargets()) await rosstalkManager.removeTarget({ id: t.id });
 });
 
 /** Add an enabled Carbonite target pointing at the fake device, and settle. */
@@ -229,8 +237,8 @@ describe("editing the target list", () => {
   });
 
   test("adding and renaming a target broadcast the list", async () => {
-    // Nothing enabled, so no socket report can broadcast on the edit's behalf.
-    for (const t of rosstalkManager.listTargets()) await rosstalkManager.updateTarget({ id: t.id, patch: { enabled: false } });
+    // Nothing enabled (the hook above removed every target), so no socket report can
+    // broadcast on the edit's behalf.
     await sleep(50);
     events.length = 0;
     const list = await rosstalkManager.addTarget({ name: "announced" });

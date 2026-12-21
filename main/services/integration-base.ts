@@ -53,6 +53,8 @@ export abstract class ConnectionLifecycle<S = never> {
    * noteOutage. One run at a time, under one key; a kind per distinct line.
    */
   private readonly connectionOutages = new OutageLog();
+  /** Fire-and-forget work that threw, keyed by what it was: see settle(). */
+  private readonly backgroundFailures = new OutageLog();
   /** Re-asks whether a recovery has held, for an integration whose success is
    *  a single event (a socket that connects and stays up). See noteHealthy. */
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -133,6 +135,7 @@ export abstract class ConnectionLifecycle<S = never> {
     // credentials is true of the new ones, and a run carried across would
     // swallow the first line of the next outage.
     this.connectionOutages.forget();
+    this.backgroundFailures.forget();
     this.connectionOutages.settleAfter(this.outageSettleMs);
     this.begin();
   }
@@ -154,6 +157,22 @@ export abstract class ConnectionLifecycle<S = never> {
       const msg = errorMessage(err);
       this.failAttempt(run, `the connection attempt failed before it started (${scrubCause(msg)}) — backing off quietly`, `Can't connect — ${msg}`);
     });
+  }
+
+  /**
+   * Run `task` with nothing awaiting it: a timer tick or an event handler that
+   * has no caller to hand a failure to. A rejection is said once per distinct
+   * reason on this integration's line, as `<what> failed: <reason>`, instead of
+   * escaping as an unhandled rejection.
+   */
+  protected settle(task: Promise<unknown>, what: string): void {
+    task.catch((err: unknown) => this.sayBackgroundFailure(what, err));
+  }
+
+  private sayBackgroundFailure(what: string, err: unknown): void {
+    const reason = scrubCause(errorMessage(err));
+    const said = this.backgroundFailures.fail(what, reason, Date.now());
+    if (said.log) console.warn(`[${this.log}] ${what} failed: ${reason}${said.note}`);
   }
 
   stop(): void {
