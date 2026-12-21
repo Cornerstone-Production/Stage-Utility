@@ -164,6 +164,18 @@ describe("PATCH /api/automation/rules/:id body shape", () => {
     assert.equal(res.status, 200);
   });
 
+  test("the engine keeps a rule's own id whatever its patch says", async () => {
+    // Below the route, so this holds whatever the route lets through: a patch carrying
+    // another rule's id moved the rule onto it, two rules shared one id, and the rules
+    // file then failed its own restore check, so every later backup was refused.
+    const a = await existing();
+    const b = await existing();
+    await automationEngine.updateRule(a, { id: b, name: "moved" } as never);
+    const ids = automationEngine.listRules().map((r) => r.id).sort();
+    assert.deepEqual(ids, [a, b].sort());
+    assert.equal(automationEngine.listRules().find((r) => r.id === a)?.name, "moved");
+  });
+
   test("a patch that carries no steps is unaffected", async () => {
     const id = await existing();
     const res = await patch(id, { cooldownSec: 5 });
