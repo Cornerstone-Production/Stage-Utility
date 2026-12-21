@@ -32,7 +32,7 @@ const TMP = tempDataDir("stage-failed-setter-", { home: true });
 const { wirelessManager } = await import("./wireless-manager.js");
 const { oscManager } = await import("./osc-manager.js");
 const { rosstalkManager } = await import("./rosstalk-manager.js");
-const { rosstalkStore } = await import("./rosstalk-store.js");
+const { rosstalkSettings } = await import("./rosstalk-store.js");
 const { integrationManager } = await import("./integration-manager.js");
 const { settingsStore } = await import("./settings-store.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
@@ -123,7 +123,7 @@ before(async () => {
   await wirelessManager.init();
   await oscManager.init();
   await rosstalkManager.init();
-  await rosstalkStore.saveSimulate(true);
+  await rosstalkSettings.update((c) => ({ ...c, simulate: true }));
 });
 after(() => {
   oscManager.stop();
@@ -237,7 +237,7 @@ describe("rosstalk setSimulate", () => {
   it("turning it on applies at once, and stays on when the save fails, saying so on [rosstalk]", async (t) => {
     sim().simulate = false;
     const warned = captureConsole(t, "warn");
-    const pending = holdSaves(t, rosstalkStore, "saveSimulate");
+    const pending = holdSaves(t, rosstalkSettings, "update");
     const call = rosstalkManager.setSimulate(true);
     assert.equal(rosstalkManager.getSimulate(), true, "simulate ON waited for its save");
     pending[0].reject(FULL());
@@ -250,7 +250,7 @@ describe("rosstalk setSimulate", () => {
   });
 
   it("turning it off waits for the save", async (t) => {
-    const pending = holdSaves(t, rosstalkStore, "saveSimulate");
+    const pending = holdSaves(t, rosstalkSettings, "update");
     const call = rosstalkManager.setSimulate(false);
     assert.equal(rosstalkManager.getSimulate(), true, "simulate OFF applied before it was saved");
     pending[0].resolve();
@@ -259,7 +259,7 @@ describe("rosstalk setSimulate", () => {
   });
 
   it("turning it off stays on when the save fails", async (t) => {
-    const pending = holdSaves(t, rosstalkStore, "saveSimulate");
+    const pending = holdSaves(t, rosstalkSettings, "update");
     const call = rosstalkManager.setSimulate(false);
     pending[0].reject(FULL());
     await assert.rejects(call);
@@ -267,7 +267,7 @@ describe("rosstalk setSimulate", () => {
   });
 
   it("an off that lands after a newer on does not turn it back off", async (t) => {
-    const pending = holdSaves(t, rosstalkStore, "saveSimulate");
+    const pending = holdSaves(t, rosstalkSettings, "update");
     const off = rosstalkManager.setSimulate(false);
     const on = rosstalkManager.setSimulate(true);
     pending[0].resolve();

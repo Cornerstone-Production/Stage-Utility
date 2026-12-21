@@ -92,8 +92,56 @@ describe("stageplots store restore check", () => {
     );
     assert.deepEqual(
       logged.filter((l) => l.startsWith("[stageplots] ")),
-      ["[stageplots] 1 background(s) (b-1) carried a size larger than an upload can make; fitted to the largest that can be"],
+      [
+        "[stageplots] background b-1 converted.width was 1000000000000, converted.height was 1000000000000, original.bytes was 1000000000000, " +
+          "converted.bytes was 1000000000000, pdfPage was 1000000000, pdfPages was 1000000000: a size no upload can make, fitted to the nearest one that can be",
+      ],
     );
+  });
+
+  test("a restored size that reaches the public page is the fitted one, not the stored 1e12", async () => {
+    // The sink: publishedPlot is what the Worker is sent. Driven from the restore check's output.
+    const { publishedPlot } = await import("./stageplots-publish.js");
+    const doc = goodDoc();
+    Object.assign(doc.backgrounds[0].converted, { width: 1e12, height: 1e12 });
+    const check = restoreCheckFor("stageplots.json");
+    assert.ok(check);
+    const r = await check(doc);
+    assert.ok(r.ok, "the restore was refused");
+    const restored = r.value as ReturnType<typeof checkStagePlotsDoc>;
+    const sent = JSON.stringify(publishedPlot(restored.plots[0], restored.backgrounds[0], true, []));
+    assert.equal(sent.includes("1000000000000"), false, sent);
+    assert.deepEqual(JSON.parse(sent).background, { hash: "fedcba9876543210", width: CONVERTED_LONG_EDGE, height: CONVERTED_LONG_EDGE });
+  });
+
+  test("a restored byte count below 0 and a page below 1 are reset, not refused", async (t) => {
+    const doc = goodDoc();
+    doc.backgrounds[0].converted.bytes = -5;
+    doc.backgrounds[0].original.bytes = 2.5;
+    Object.assign(doc.backgrounds[0], { pdfPage: 0, pdfPages: -3 });
+    const logged = captureConsole(t, "warn");
+    const check = restoreCheckFor("stageplots.json");
+    assert.ok(check);
+    const r = await check(doc);
+    assert.ok(r.ok, "the restore was refused");
+    const b = (r.value as typeof doc).backgrounds[0];
+    assert.deepEqual([b.converted.bytes, b.original.bytes, b.pdfPage, b.pdfPages], [0, 0, null, null]);
+    assert.equal(logged.filter((l) => l.startsWith("[stageplots] ")).length, 1, logged.join("\n"));
+  });
+
+  test("a document that skipped the fitting is still refused for a size no upload makes", () => {
+    // The backstop: a write that does not go through normalizeStagePlots never carries one to the page.
+    for (const [put, says] of [
+      [(d: ReturnType<typeof goodDoc>) => { d.backgrounds[0].converted.height = 1e12; }, /height must be at most 2400/],
+      [(d: ReturnType<typeof goodDoc>) => { d.backgrounds[0].converted.width = 2401; }, /width must be at most 2400/],
+      [(d: ReturnType<typeof goodDoc>) => { d.backgrounds[0].converted.bytes = 1e12; }, /converted size must be at most/],
+      [(d: ReturnType<typeof goodDoc>) => { d.backgrounds[0].original.bytes = 1e12; }, /original size must be at most/],
+      [(d: ReturnType<typeof goodDoc>) => { Object.assign(d.backgrounds[0], { pdfPage: 10_001 }); }, /PDF page must be at most 10000/],
+    ] as const) {
+      const doc = goodDoc();
+      put(doc);
+      assert.match(refusal(doc), says);
+    }
   });
 
   test("a restored background with a side below 1 is reset to a 16:9 box, not refused", async (t) => {

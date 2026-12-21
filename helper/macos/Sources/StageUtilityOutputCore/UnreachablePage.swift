@@ -84,7 +84,7 @@ public enum UnreachablePage {
     let detail = content.localNetwork ? "<p class=\"hint\">\(escape(localNetworkLine))</p>" : ""
     return """
       <!doctype html><html><head><meta charset="utf-8"><title>\(escape(content.headline))</title><style>
-      html,body{margin:0;height:100%;background:#0a0a0a;color:#ededf0;font-family:-apple-system,system-ui,sans-serif}
+      html,body{margin:0;height:100%;background:#0a0a0a;color:#ededed;font-family:-apple-system,system-ui,sans-serif}
       body{display:flex;align-items:center;justify-content:center;text-align:center}
       main{max-width:60vw}
       h1{font-size:5vh;font-weight:700;margin:0 0 2vh}

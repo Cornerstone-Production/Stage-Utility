@@ -8,12 +8,11 @@
 // (the Video feeds page, a Home card) offer a Listen button (listen-control.tsx),
 // and never a wall, a kiosk or a stage display. Nothing there to scrub or pause.
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ErrorInfo } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { BrandLogo } from "../../components/brand-logo";
 import { ErrorBoundary } from "../../components/ui/error-boundary-view";
 import { logToServer } from "../../lib/client-log";
-import { errorMessage } from "@main/services/errors";
 import type { RelayStatus } from "@main/types/video";
 import { currentSlug, isPreviewSlug } from "../preview-url";
 import { usePreviewHidden } from "../preview-messages";
@@ -40,18 +39,6 @@ type VideoObjectConfig = Extract<LayoutObjectConfig, { type: "video" }>;
 
 function isPreviewRoute(): boolean {
   return isPreviewSlug(currentSlug());
-}
-
-/**
- * The shared ErrorBoundary, plus a `[video]` log line on the way to its
- * fallback — silent in the base class, which is right for a route boundary
- * but wrong for a widget an operator has no other way of hearing failed.
- */
-class VideoErrorBoundary extends ErrorBoundary {
-  override componentDidCatch(error: Error, info: ErrorInfo): void {
-    logToServer("video", `widget crashed: ${errorMessage(error)}`);
-    super.componentDidCatch(error, info);
-  }
 }
 
 /**
@@ -85,9 +72,9 @@ export function VideoObject({
     // wedged forever once the operator points the object at a working one —
     // and a verdict about the PREVIOUS feed's WebRTC support, or a pending
     // backoff timer, can never carry onto the next feed either.
-    <VideoErrorBoundary key={config.feedId ?? "none"} fallback={<CantPlayBody name="This feed" />}>
+    <ErrorBoundary tag="video" key={config.feedId ?? "none"} fallback={<CantPlayBody name="This feed" />}>
       <VideoObjectBody objectId={o.id} config={config} appLogo={appLogo} appLogoMonochrome={appLogoMonochrome} allowHls={allowHls} listen={listen} />
-    </VideoErrorBoundary>
+    </ErrorBoundary>
   );
 }
 

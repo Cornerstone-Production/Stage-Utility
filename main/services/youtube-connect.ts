@@ -69,6 +69,13 @@ function stopPolling(): void {
   pollCancel = null;
 }
 
+/** Forget any attempt in flight and the last error. */
+function reset(): void {
+  stopPolling();
+  attempt = null;
+  lastError = null;
+}
+
 function schedulePoll(delayMs: number): void {
   stopPolling();
   pollCancel = youtubeConnectDeps.schedule(() => void doPoll(), delayMs);
@@ -83,9 +90,7 @@ function describeStartError(body: { error?: string; error_description?: string }
 }
 
 export async function start(clientId: string, clientSecret: string): Promise<ConnectStatus> {
-  stopPolling();
-  attempt = null;
-  lastError = null;
+  reset();
 
   const res = await youtubeConnectDeps.fetch(DEVICE_CODE_URL, {
     method: "POST",
@@ -263,24 +268,16 @@ export function cancel(): void {
     lastError = null;
     return;
   }
-  stopPolling();
-  attempt = null;
-  lastError = null;
+  reset();
   console.log("[youtube] connect: cancelled");
 }
 
 /** DELETE with `{ disconnect: true }`: clear the stored refresh token and channel title and stop the service, through setConfig. */
 export async function disconnect(): Promise<void> {
-  stopPolling();
-  attempt = null;
-  lastError = null;
+  reset();
   await youtubeConnectDeps.clearConnection();
   console.log("[youtube] disconnected, refresh token cleared");
 }
 
 /** Test-only: resets the singleton attempt between test files. */
-export function __resetForTests(): void {
-  stopPolling();
-  attempt = null;
-  lastError = null;
-}
+export const __resetForTests = reset;

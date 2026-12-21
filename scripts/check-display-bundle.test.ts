@@ -102,6 +102,45 @@ describe("check-display-bundle", () => {
     assert.equal(scan.findings.length, 1);
   });
 
+  for (const [what, spelling] of [
+    ["the ( as \\x28", 'new RegExp("\\x28?<=a)b")'],
+    ["the ( as \\u0028", 'new RegExp("\\u0028?<!a)b")'],
+    ["the ? as \\u{3f}", 'new RegExp("(\\u{3f}<=a)b")'],
+    ["the = as \\x3d", 'new RegExp("(?<\\x3da)b")'],
+  ] as const) {
+    it(`finds one with ${what}`, () => {
+      const scan = scanDisplayBundle(displayBuild("assets/styles-B.js", `var C=${spelling};`));
+      assert.equal(scan.findings.length, 1);
+    });
+  }
+
+  for (const [what, ref] of [
+    ["an import with a version query", 'import("./late-J.js?v=1");'],
+    ["a static import with a hash", 'import{z}from"./late-J.js#x";'],
+    ["new URL(name, import.meta.url)", 'new Worker(new URL("late-J.js",import.meta.url),{type:"module"});'],
+    ["new URL with a ./ name and a query", "new Worker(new URL(`./late-J.js?v=2`,import.meta.url));"],
+    ["an asset URL with a query", 'new SharedWorker(new URL("/assets/late-J.js?v=1",""+import.meta.url));'],
+  ] as const) {
+    it(`follows a chunk named by ${what}`, () => {
+      const dir = displayBuild("assets/main-A.js", ref);
+      fs.writeFileSync(path.join(dir, "assets", "late-J.js"), "const r=/(?<=a)b/;");
+      const scan = scanDisplayBundle(dir);
+      assert.deepEqual(scan.errors, []);
+      assert.deepEqual(scan.findings.map((f) => f.file), ["assets/late-J.js"]);
+      assert.ok(scan.chunks.includes("assets/late-J.js"));
+    });
+
+    it(`fails rather than passes when the chunk named by ${what} is not in the build`, () => {
+      const scan = scanDisplayBundle(displayBuild("assets/main-A.js", ref));
+      assert.deepEqual(scan.errors, ["assets/main-A.js loads assets/late-J.js, which is not in the build"]);
+    });
+  }
+
+  it("does not follow a new URL that is not relative to the chunk (a page URL)", () => {
+    const scan = scanDisplayBundle(displayBuild("assets/main-A.js", 'new URL("late-J.js",location.href);'));
+    assert.deepEqual(scan.errors, []);
+  });
+
   it("finds one in the page's inline script", () => {
     const dir = displayBuild("assets/main-A.js", "");
     fs.writeFileSync(path.join(dir, "index.html"), PAGE.replace("classList.add", "/(?<!x)y/.test(location.search);classList.add"));
