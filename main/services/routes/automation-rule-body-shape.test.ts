@@ -183,6 +183,47 @@ describe("PATCH /api/automation/rules/:id body shape", () => {
   });
 });
 
+describe("only the fields of a rule are stored", () => {
+  test("POST with a key that is not a field of a rule is 400 and creates nothing", async () => {
+    const res = await post(rule({ colour: "red" }));
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.colour is not a field of a rule/);
+    assert.equal(automationEngine.listRules().length, 0);
+  });
+
+  test("PATCH with a key that is not a field of a rule is 400 and leaves the rule alone", async () => {
+    const made = await automationEngine.addRule(rule() as never);
+    const res = await patch(made.id, { name: "renamed", colour: "red" });
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.colour is not a field of a rule/);
+    assert.deepEqual(automationEngine.listRules(), [made]);
+  });
+
+  test("a confirm-before-running sent as text is 400", async () => {
+    const made = await automationEngine.addRule(rule() as never);
+    const res = await patch(made.id, { confirmRequired: "yes" });
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.confirmRequired must be true or false/);
+    assert.equal(automationEngine.listRules()[0].confirmRequired, undefined);
+  });
+
+  test("a step keeps only its id and params", async () => {
+    const res = await post(rule({ action: { id: "rosstalk.command", params: { targetId: "t1", commandId: "cut" }, extra: 1 } }));
+    assert.equal(res.status, 201);
+    assert.deepEqual(automationEngine.listRules()[0].action, { id: "rosstalk.command", params: { targetId: "t1", commandId: "cut" } });
+  });
+
+  test("a rule read from the list and sent back whole saves, its computed fields not stored", async () => {
+    const made = await automationEngine.addRule(rule() as never);
+    const listed = await callRoute(automationRoutes, "/api/automation/rules", { method: "GET" });
+    const [whole] = (listed.json as { rules: Record<string, unknown>[] }).rules;
+    assert.ok("issues" in whole);
+    const res = await patch(made.id, { ...whole, name: "renamed", ownerMissing: true });
+    assert.equal(res.status, 200);
+    assert.deepEqual(automationEngine.listRules(), [{ ...made, name: "renamed" }]);
+  });
+});
+
 describe("a body that is not a JSON object", () => {
   for (const [label, body] of [["a number", 5], ["null", null], ["an array", []], ["a string", "x"]] as const) {
     test(`POST with ${label} is 400 and creates nothing`, async () => {

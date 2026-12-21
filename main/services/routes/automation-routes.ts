@@ -59,15 +59,32 @@ function listedIssues(rule: RuleStepsLike): RuleIssue[] {
 }
 
 /** One trigger, condition or action as the engine reads it: a string `id` and a
- *  params object. A missing `params` is `{}`; anything else wrong is the sentence. */
+ *  params object, and nothing else. A missing `params` is `{}`; anything else wrong
+ *  is the sentence. */
 function stepOf(field: string, v: unknown): { id: string; params: Record<string, unknown> } | string {
   if (!isRecord(v) || typeof v.id !== "string" || !v.id.trim()) {
     return `body.${field} must be an object with a string id`;
   }
-  if (v.params === undefined) return { ...v, id: v.id, params: {} };
+  if (v.params === undefined) return { id: v.id, params: {} };
   if (!isRecord(v.params)) return `body.${field}.params must be an object`;
-  return { ...v, id: v.id, params: v.params };
+  return { id: v.id, params: v.params };
 }
+
+/** The fields of a rule a body may set. */
+const RULE_FIELDS = new Set([
+  "action",
+  "conditions",
+  "confirmRequired",
+  "cooldownSec",
+  "enabled",
+  "name",
+  "oncePerService",
+  "ownedBy",
+  "trigger",
+]);
+/** What the server's own replies add to a rule, so a rule read and sent back whole is
+ *  taken: dropped, never stored. The id is the path's (or a new one), the rest computed. */
+const REPLY_FIELDS = new Set(["id", "issues", "ownerMissing"]);
 
 /**
  * The name, flags and steps of a rule body, checked and normalised BEFORE anything reads them:
@@ -76,7 +93,8 @@ function stepOf(field: string, v: unknown): { id: string; params: Record<string,
  * mistake, a 400 here, not a TypeError out of them.
  *
  * Only the keys the body carries are judged, so a PATCH is held to what it
- * changes. `conditions` is optional on a create, per docs/automation.md ("zero or
+ * changes. A key that is not a field of a rule is refused, and a step keeps only
+ * its id and params: anything else was stored as sent. `conditions` is optional on a create, per docs/automation.md ("zero or
  * more"): `forCreate` saves a missing one as [].
  *
  * One of three places a rule's shape is checked: rulesRestoreCheck in
@@ -92,13 +110,15 @@ function normalizeSteps(
   if ((forCreate || "name" in body) && (typeof body.name !== "string" || !body.name.trim())) {
     return { problem: "body.name must be text that is not blank" };
   }
-  for (const key of ["enabled", "oncePerService"] as const) {
+  const unknown = Object.keys(body).filter((key) => !RULE_FIELDS.has(key) && !REPLY_FIELDS.has(key));
+  if (unknown.length > 0) return { problem: `body.${unknown[0]} is not a field of a rule` };
+  for (const key of ["enabled", "oncePerService", "confirmRequired"] as const) {
     if (key in body && typeof body[key] !== "boolean") return { problem: `body.${key} must be true or false` };
   }
   if ("cooldownSec" in body && !isCooldown(body.cooldownSec)) {
     return { problem: "body.cooldownSec must be a number of seconds, 0 or more" };
   }
-  const out = { ...body };
+  const out = Object.fromEntries(Object.entries(body).filter(([key]) => RULE_FIELDS.has(key)));
   for (const key of ["trigger", "action"] as const) {
     if (!(key in body)) continue;
     const step = stepOf(key, body[key]);
