@@ -39,6 +39,7 @@ import {
   uniqueIds,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
+import { isRecord } from "../types/is-record.js";
 import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
 import { isWireKey } from "./field-rules.js";
 import { scrub } from "./scrub.js";
@@ -155,15 +156,23 @@ const hex6: KeyCheck = (v, k) => {
   return v;
 };
 
-/** setIconColor / setIconGlyph: writeIconEntry's key rule and the setter's value rule. */
+/** setIconColor / setIconGlyph: writeIconEntry's key rule and the setter's value rule.
+ *  An entry that breaks either is dropped with one [config-snapshot] line, never a refusal. */
 const iconMap =
   (valueRule: RegExp, what: string): KeyCheck =>
   (v, k) => {
-    for (const [key, value] of Object.entries(asObject(v, k))) {
-      if (!isIconKey(key)) refuse(`${k} has a key that is not an id or a tool path`);
-      if (typeof value !== "string" || !valueRule.test(value)) refuse(`${k}.${key} must be ${what}`);
-    }
-    return v;
+    const kept = Object.entries(asObject(v, k)).filter(([key, value]) => {
+      if (!isIconKey(key)) {
+        restoredAround("settings", `${k}.${key}`, value, "its key is not an id or a tool path; dropped");
+        return false;
+      }
+      if (typeof value !== "string" || !valueRule.test(value)) {
+        restoredAround("settings", `${k}.${key}`, value, `not ${what}; dropped`);
+        return false;
+      }
+      return true;
+    });
+    return Object.fromEntries(kept);
   };
 
 /**
@@ -277,15 +286,19 @@ const integrationConfigs: KeyCheck = async (v, k) => {
   safeKeys(all, k);
   const { foldConfigEntries, secretKeysFor } = await import("./integration-manager.js");
   return Object.fromEntries(
-    Object.entries(all).map(([id, config]) => {
-      const folded = { ...foldConfigEntries(asObject(config, `${k}.${id}`), secretKeysFor(id), id).config };
+    Object.entries(all).flatMap(([id, config]) => {
+      if (!isRecord(config)) {
+        restoredAround("settings", `${k}.${id}`, config, "not an object; dropped");
+        return [];
+      }
+      const folded = { ...foldConfigEntries(config, secretKeysFor(id), id).config };
       const refresh = folded.refreshIntervalMin;
       if (id === "planning-center" && Object.hasOwn(folded, "refreshIntervalMin") && refresh !== null && refresh !== "") {
         const held = timerSetting(refresh, `${k}.${id}.refreshIntervalMin`, PCO_REFRESH_MIN, true);
         if (held === LEFT_OUT) delete folded.refreshIntervalMin;
         else folded.refreshIntervalMin = held;
       }
-      return [id, folded];
+      return [[id, folded]];
     }),
   );
 };
@@ -321,8 +334,13 @@ function describeHeld(where: string, v: unknown, out?: unknown): string {
 const integrationEnabled: KeyCheck = (v, k) => {
   const map = asObject(v, k);
   safeKeys(map, k);
-  for (const [id, on] of Object.entries(map)) required(on, "boolean", `${k}.${id}`);
-  return v;
+  return Object.fromEntries(
+    Object.entries(map).filter(([id, on]) => {
+      if (typeof on === "boolean") return true;
+      restoredAround("settings", `${k}.${id}`, on, "not true or false; dropped");
+      return false;
+    }),
+  );
 };
 
 /** setBaptismAutoStart: a keyword cut to MAX_TESTIMONY_KEYWORD. The setter always saves both

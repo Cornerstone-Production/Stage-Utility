@@ -86,9 +86,21 @@ function toFile(map: ReadonlyMap<string, NotesContent>): NotesFile {
 }
 
 export const notesStore = {
+  /**
+   * Read the file into memory, once. A second call does nothing: from here on
+   * the cache is kept by set() and forget() from what their writes committed,
+   * and a reader that wants a save still in the write queue asks current().
+   */
   async init(): Promise<void> {
+    if (loaded) return;
     cache = new Map(Object.entries(await store.load()));
     loaded = true;
+  },
+
+  /** Everything, once every save queued before this call has landed: for an
+   *  export, which must carry a note whose save is still being written. */
+  async current(): Promise<NotesFile> {
+    return store.update((file) => file);
   },
 
   /** Everything, for the state broadcast. */

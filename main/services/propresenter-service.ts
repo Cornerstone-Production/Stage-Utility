@@ -11,7 +11,9 @@ import { StatusIntegration } from "./integration-base.js";
 import { createSseReader, keepSocketAlive } from "./sse-reader.js";
 import { armTimeout, backoffMs, cleared } from "./timers.js";
 import { scrubCause } from "./scrub.js";
+import { RepeatLog } from "./repeat-log.js";
 import { parseJson } from "./parse-json.js";
+import { httpGetText } from "./capped-download.js";
 import { num as asNumber } from "../types/json-read.js";
 
 const ERROR_BASE_MS = 5000;
@@ -83,29 +85,9 @@ const OFFLINE: ProPresenterStatusDTO = {
 // Reported to the IntegrationManager so the Integrations card badge reflects
 // reachability (separate from the "propresenter:status" data channel).
 
-function getJson(host: string, port: number, path: string): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const req = http.get({ host, port, path, timeout: REQUEST_TIMEOUT_MS }, (res) => {
-      const status = res.statusCode ?? 0;
-      if (status >= 400) {
-        res.resume();
-        reject(new Error(`HTTP ${status}`));
-        return;
-      }
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", (c) => (body += c));
-      res.on("end", () => {
-        try {
-          resolve(body ? parseJson(body, "ProPresenter's answer") : null);
-        } catch (err) {
-          reject(err);
-        }
-      });
-    });
-    req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", reject);
-  });
+async function getJson(host: string, port: number, path: string): Promise<unknown> {
+  const body = await httpGetText({ host, port, path, timeoutMs: REQUEST_TIMEOUT_MS });
+  return body ? parseJson(body, "ProPresenter's answer") : null;
 }
 
 /**
@@ -353,6 +335,8 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   private publishing = false;
   /** A frame landed while a publish was in flight — run one more when it ends. */
   private publishAgain = false;
+  /** A publish that threw: once per distinct error, and once when it recovers. */
+  private readonly publishFailures = new RepeatLog("[propresenter] publishing status frames:");
   /** Endpoints already reported unreadable on THIS stream. Cleared with the
    *  stream, so a re-dial that hits the same schema says so again once. */
   private unreadable = new Set<string>();
@@ -441,6 +425,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   /** Hang up on the held stream and disarm everything it armed. */
   private closeStream(): void {
     this.publishTimer = cleared(this.publishTimer);
+    this.publishAgain = false;
     this.clearIdleWatchdog();
     this.clearSustainTimer();
     this.unreadable.clear();
@@ -811,7 +796,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     if (this.publishTimer) return;
     this.publishTimer = setTimeout(() => {
       this.publishTimer = null;
-      void this.publishSerially();
+      void this.publishSerially(); // settles its own failures; see the loop
     }, PUBLISH_COALESCE_MS);
   }
 
@@ -831,27 +816,41 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
    * Re-queued rather than dropped: the frame that lost the race is the newest
    * one, and dropping it leaves the display a slide behind until something else
    * changes.
+   *
+   * The loop runs while a re-run is queued, whatever run it started for. A
+   * restart (stop then start, inside one tick) while the playlist read is out
+   * leaves the new stream's frames queued here; the stale publish returns
+   * without emitting, and the re-run is the one that publishes them. publish()
+   * re-reads the run and `running` itself, and closeStream() clears the queue,
+   * so a re-run queued by the stream being left never publishes the new one's
+   * still-empty frames.
    */
   private async publishSerially(): Promise<void> {
     if (this.publishing) {
       this.publishAgain = true;
       return;
     }
-    // The run, not `running` — the one await continuation in this file that
-    // read the flag instead, against a class doc (see the base's `runId`) saying every one
-    // re-checks the counter. configure() is stop-then-start inside a tick, so
-    // `running` is back to true by the time this resumes and the loop runs
-    // another publish for a run that has already been superseded.
-    const run = this.run;
     this.publishing = true;
     try {
       do {
         this.publishAgain = false;
-        await this.publish();
-      } while (this.publishAgain && this.current(run));
+        // Caught per pass, and only logged: a timer started this, so there is no
+        // caller to hand the failure to, and an escaped rejection here takes the
+        // process down. Per pass so a throw cannot strand the re-run behind it.
+        try {
+          await this.publish();
+          this.notePublish(this.publishFailures.ok(Date.now()));
+        } catch (err) {
+          this.notePublish(this.publishFailures.fail(scrubCause(errorMessage(err)), Date.now()));
+        }
+      } while (this.publishAgain);
     } finally {
       this.publishing = false;
     }
+  }
+
+  private notePublish({ line }: { line: string | null }): void {
+    if (line) console.warn(line);
   }
 
   private async publish(): Promise<void> {
@@ -883,7 +882,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         this.playlistRetryAt = 0;
       }
       try {
-        const pl = await getJson(host, port, `/v1/playlist/${pUuid}`);
+        const pl = await getJson(host, port, `/v1/playlist/${encodeURIComponent(pUuid)}`);
         if (!this.current(run)) return { current: curName, next: null };
         const items = pick(pl, "items");
         this.playlistItems = Array.isArray(items)
