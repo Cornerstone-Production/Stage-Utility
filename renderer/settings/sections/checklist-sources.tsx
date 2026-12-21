@@ -12,6 +12,7 @@ import { useEffect, useState } from "react";
 
 import {
   Button,
+  confirm,
   Field,
   FieldContent,
   FieldDescription,
@@ -24,6 +25,7 @@ import {
 import { invoke } from "../../lib/api";
 import { logReadFailure } from "../../lib/client-log";
 import { reportFailure } from "../../lib/report-failure";
+import { useSentPair } from "../../lib/use-sent-pair";
 import { optionsFor as pcoOptions } from "./pco-options";
 import type { SectionProps } from "../types";
 
@@ -59,6 +61,14 @@ export function ChecklistSources({
   const categories = stageState.checklistNoteCategories ?? [];
   const teams = stageState.checklistNoteTeams ?? [];
   const serviceTypeId = stageState.serviceTypeId;
+  // What the last save sent, until the state's own lists change: two quick ticks
+  // in different pickers must not each start from the same stale state.
+  const sentRef = useSentPair(stageState.checklistNoteCategories, stageState.checklistNoteTeams);
+  const save = (next: (current: { categories: string[]; teams: string[] }) => { categories: string[]; teams: string[] }) => {
+    const { categories: c, teams: t } = next({ categories: sentRef.current.a ?? [], teams: sentRef.current.b ?? [] });
+    sentRef.current = { a: c, b: t };
+    void handlers.handleSetChecklistSources(c, t);
+  };
 
   // Re-read when the service type changes: categories belong to a service type,
   // so the options for a Weekend plan are not the options for an Events night.
@@ -144,7 +154,7 @@ export function ChecklistSources({
             label="Note categories"
             options={listing(offered?.categories, categories)}
             selected={categories}
-            onChange={(next) => { void handlers.handleSetChecklistSources(next, teams); }}
+            onChange={(next) => save((cur) => ({ ...cur, categories: next }))}
             placeholder="None"
             disabled={!serviceTypeId}
           />
@@ -161,7 +171,7 @@ export function ChecklistSources({
             label="Teams"
             options={listing(offered?.teams, teams)}
             selected={teams}
-            onChange={(next) => { void handlers.handleSetChecklistSources(categories, next); }}
+            onChange={(next) => save((cur) => ({ ...cur, teams: next }))}
             placeholder="None"
             disabled={!serviceTypeId}
           />
@@ -190,7 +200,16 @@ export function ChecklistSources({
             <Button
               variant="filled"
               disabled={!stageState.planId}
-              onClick={() => {
+              onClick={async () => {
+                if (
+                  !(await confirm({
+                    title: "Clear every tick?",
+                    message: "Unticks every row on the current plan. The ticks are kept nowhere else, so they cannot be brought back.",
+                    confirmLabel: "Clear",
+                    destructive: true,
+                  }))
+                )
+                  return;
                 // Reported, not swallowed: a clear that silently failed would
                 // leave ticks standing that the operator believes are gone.
                 void invoke("checklist:clear")

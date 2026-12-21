@@ -22,6 +22,7 @@
 import { HYDRATED_SET, staleByRemoval, withRemovalChannels } from "./sse-channels";
 import { uid } from "@main/services/uid";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "../../main/types/sse";
+import { withJitter } from "./retry-delay";
 import { SUBSCRIBE_REPORT_TIMEOUT_MS, createSubscribeReporter } from "./subscribe-reporter";
 
 // The renderer tsconfig uses the DOM lib (self: Window), so type the shared-worker
@@ -202,7 +203,7 @@ function scheduleReconnect(): void {
     reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_MAX_MS);
     ensureEs();
     report();
-  }, reconnectDelayMs);
+  }, withJitter(reconnectDelayMs));
 }
 
 function ensureEs(): void {

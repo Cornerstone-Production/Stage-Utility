@@ -566,6 +566,7 @@ export function ColorField({
   label = "Color",
   className,
   icon,
+  pressed,
 }: {
   value: string | null | undefined;
   onChange: (css: string) => void;
@@ -579,6 +580,9 @@ export function ColorField({
   className?: string;
   /** See IconEditing — present only when the thing being coloured is an icon. */
   icon?: IconEditing;
+  /** Set when this swatch is one choice in a row of toggle swatches and says
+   *  whether it is the one in use; omitted, the trigger carries no pressed state. */
+  pressed?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   // Opening THIS one closes whichever was open. `open` is per-instance state,
@@ -638,6 +642,7 @@ export function ColorField({
         aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-pressed={pressed}
         onClick={() => setOpen((o) => !o)}
         className={cn(
           "size-7 shrink-0 rounded-md border border-line-strong transition-shadow",

@@ -14,6 +14,12 @@
 # A stopfirst run that REPORTS SUCCESS is a failing test, not a passing one: it
 # means the teardown is no longer reaching the process and the case has stopped
 # proving anything.
+#
+# Neither case tests the spawn options parent.ts shares with updater.ts: swap
+# stops nothing, so the work finishes whatever they are, and a cgroup kill takes
+# the work whatever they are. That the updater spawns with those options is
+# main/services/updater-stall.test.ts's job; macOS and Windows are where they
+# decide survival.
 
 set -euo pipefail
 

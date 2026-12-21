@@ -3,7 +3,9 @@
 // Recorded service history: attendance counts, actual rundown timing, and
 // the baptism timer.
 
-import { type RouteCtx, json, error, pcoReadFailed, readJsonObject, replyFailure } from "./context.js";
+import { oneOf } from "../field-rules.js";
+import { BAPTISM_MODES } from "../../types/baptism.js";
+import { type RouteCtx, json, error, pcoReadFailed, queryFlag, readJsonObject, replyFailure, requiredField } from "./context.js";
 import { baptismTriggersStore } from "../baptism-triggers-store.js";
 import { stageController } from "../stage-controller.js";
 import { attendanceStore } from "../attendance-store.js";
@@ -26,7 +28,7 @@ import {
 } from "../history-edit.js";
 import { broadcastTimeline, overlaidTimeline } from "../history-item-times.js";
 import { historyMilestonesStore } from "../history-milestones-store.js";
-import { trendsPrefs, TrendsPrefsRefused } from "../trends-prefs.js";
+import { trendsPrefs } from "../trends-prefs.js";
 import { sampleArchive } from "../archive/sample-archive.js";
 import { readBaptismRows } from "../archive/rebuild-baptism.js";
 import { baptismLaneSpans, type BaptismSpan } from "../archive/baptism-lane.js";
@@ -131,11 +133,8 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
     // ── Attendance history (mirrors the SPL history routes) ─────────────────
     if (method === "POST" && pathname === "/api/history/window") {
       const body = await readJsonObject(req);
-      if (typeof body.serviceKey !== "string") {
-        error(res, "body.serviceKey (string) required");
-        return;
-      }
-      await editServiceWindow(body.serviceKey, {
+      const serviceKey = requiredField(body, "serviceKey", "string");
+      await editServiceWindow(serviceKey, {
         startedAt: typeof body.startedAt === "string" ? body.startedAt : undefined,
         endedAt: typeof body.endedAt === "string" ? body.endedAt : undefined,
         // Allow trimming recorded data only on literal true.
@@ -146,21 +145,15 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/history/recalc") {
       const body = await readJsonObject(req);
-      if (typeof body.serviceKey !== "string") {
-        error(res, "body.serviceKey (string) required");
-        return;
-      }
-      await recalcAttendance(body.serviceKey);
+      const serviceKey = requiredField(body, "serviceKey", "string");
+      await recalcAttendance(serviceKey);
       json(res, { ok: true });
       return;
     }
     if (method === "POST" && pathname === "/api/history/rebuild") {
       const body = await readJsonObject(req);
-      if (typeof body.serviceKey !== "string") {
-        error(res, "body.serviceKey (string) required");
-        return;
-      }
-      json(res, await rebuildServiceRecords(body.serviceKey));
+      const serviceKey = requiredField(body, "serviceKey", "string");
+      json(res, await rebuildServiceRecords(serviceKey));
       return;
     }
     if (method === "POST" && pathname === "/api/history/item-counted") {
@@ -214,12 +207,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/history/trends-prefs") {
       const body = await readJsonObject(req);
-      try {
-        json(res, await trendsPrefs.setSoundMetric(body.soundMetric));
-      } catch (err) {
-        if (!(err instanceof TrendsPrefsRefused)) throw err;
-        error(res, err.message);
-      }
+      json(res, await trendsPrefs.setSoundMetric(body.soundMetric));
       return;
     }
     // ── Milestones: the operator's own dates marked under the Trends chart ──
@@ -279,7 +267,11 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       // and Home read only its stored figures, and the samples are nearly all
       // of the bytes. A record still recording keeps them (see
       // ServiceAttendanceSummary). Without it the records go out whole.
-      const summary = c.url.searchParams.get("summary") === "1";
+      const summary = queryFlag(c.url, "summary", false);
+      if (summary === null) {
+        error(res, "summary must be 1 or 0");
+        return;
+      }
       json(res, summary ? all.map((r) => (r.endedAt == null ? r : { ...r, samples: undefined })) : all);
       return;
     }
@@ -400,16 +392,13 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         case "dismiss-save-error": json(res, baptismTimerService.dismissSaveError()); return;
         case "mode": {
           const body = await readJsonObject(req);
-          json(res, baptismTimerService.setMode(body.mode === "grouped" ? "grouped" : "per-person"));
+          json(res, baptismTimerService.setMode(oneOf(body.mode, "body.mode", BAPTISM_MODES)));
           return;
         }
         case "rebuild": {
           const body = await readJsonObject(req);
-          if (typeof body.serviceKey !== "string") {
-            error(res, "body.serviceKey (string) required");
-            return;
-          }
-          json(res, await rebuildServiceBaptisms(body.serviceKey));
+          const serviceKey = requiredField(body, "serviceKey", "string");
+          json(res, await rebuildServiceBaptisms(serviceKey));
           return;
         }
         default: {

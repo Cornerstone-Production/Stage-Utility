@@ -10,15 +10,21 @@ import { clamp } from "@main/services/clamp";
 
 let pdfjsPromise: Promise<typeof import("pdfjs-dist")> | null = null;
 
-export async function loadPdfjs(): Promise<typeof import("pdfjs-dist")> {
-  if (!pdfjsPromise) {
-    pdfjsPromise = (async () => {
-      const pdfjs = await import("pdfjs-dist");
-      const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
-      pdfjs.GlobalWorkerOptions.workerSrc = (worker as { default: string }).default;
-      return pdfjs;
-    })();
-  }
+async function importPdfjs(): Promise<typeof import("pdfjs-dist")> {
+  const pdfjs = await import("pdfjs-dist");
+  const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+  pdfjs.GlobalWorkerOptions.workerSrc = (worker as { default: string }).default;
+  return pdfjs;
+}
+
+/** The loaded library, once. A failed load is not kept: a dropped connection while the
+ *  chunk downloads must not leave every later PDF failing until the page is reloaded.
+ *  `doImport` is for a test. */
+export function loadPdfjs(doImport: typeof importPdfjs = importPdfjs): Promise<typeof import("pdfjs-dist")> {
+  pdfjsPromise ??= doImport().catch((err: unknown) => {
+    pdfjsPromise = null;
+    throw err;
+  });
   return pdfjsPromise;
 }
 
@@ -59,12 +65,16 @@ async function renderToCanvas(
 }
 
 /** Rasterize a PDF page (~1600px wide, at most 3x) to a fresh canvas. */
-export async function rasterizePdf(data: ArrayBuffer, pageNum: number): Promise<HTMLCanvasElement> {
-  const pdfjs = await loadPdfjs();
+export async function rasterizePdf(
+  data: ArrayBuffer,
+  pageNum: number,
+  load: () => Promise<Pick<typeof import("pdfjs-dist"), "getDocument">> = loadPdfjs,
+): Promise<HTMLCanvasElement> {
+  const pdfjs = await load();
   // pdf.js v6: cleanup is via the loading task (PDFDocumentProxy.destroy() was removed).
   const loadingTask = pdfjs.getDocument({ data });
-  const doc = await loadingTask.promise;
   try {
+    const doc = await loadingTask.promise;
     return await renderToCanvas(doc, pageNum, (base) => {
       const scale = Math.min(3, 1600 / base.width);
       return { scale, width: Math.ceil(base.width * scale), height: Math.ceil(base.height * scale) };

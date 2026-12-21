@@ -12,7 +12,7 @@
 import { useState } from "react";
 
 import { invoke } from "../../lib/api";
-import { Switch, Tooltip, toast } from "../../components/ui";
+import { Switch, Tooltip, confirm, toast } from "../../components/ui";
 import { errorMessage } from "@main/services/errors";
 import type { PublicDevice } from "@main/services/kiosk-devices-store";
 import type { DeviceOutput } from "@main/types/kiosk";
@@ -25,9 +25,17 @@ import { logFailure } from "../../lib/report-failure";
 /**
  * Unbind a device from the screen it shows, and say so. One function for the two
  * places that offer it, the card's strip and the Device section of Screen
- * settings, so a release reads and fails the same from either.
+ * settings, so a release reads and fails the same from either. Asks first: it
+ * takes the picture off a live output. Cancel changes nothing.
  */
-export async function releaseDevice(deviceId: string, screenName: string): Promise<void> {
+export async function releaseDevice(deviceId: string, screenName: string, deviceName: string): Promise<void> {
+  const yes = await confirm({
+    title: `Release ${deviceName}?`,
+    message: `${screenName} goes back to waiting for a device.`,
+    confirmLabel: "Release",
+    destructive: true,
+  });
+  if (!yes) return;
   try {
     await invoke("devices:release", { deviceId });
     // Returns its failure rather than throwing — a release that worked but did
@@ -81,10 +89,11 @@ export function ScreenDevice({ outputId, name, videoMode }: { outputId: string; 
   const sw = output ? outputSwitchState(device, data.health.find((h) => h.deviceId === device.id)) : null;
 
   const deviceId = device.id;
+  const deviceName = device.hostname || device.label || "this device";
   async function release() {
     setBusy(true);
     try {
-      await releaseDevice(deviceId, name);
+      await releaseDevice(deviceId, name, deviceName);
     } finally {
       setBusy(false);
     }

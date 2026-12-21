@@ -58,7 +58,9 @@ test("a refresh the server refuses shows its reason, not a success", async () =>
     fireEvent.click(button!);
     await settleFor(60);
     assert.deepEqual(successes, [], "a refused refresh was reported as a success");
-    assert.deepEqual(errors, [`Refresh failed: ${HELD}`]);
+    assert.deepEqual(errors, [`Could not refresh the plan: ${HELD}`]);
+    const logged = server.posts.filter((p) => p.path.includes("/api/log/client")).map((p) => p.body as { tag: string; message: string });
+    assert.deepEqual(logged, [{ tag: "integrations", message: `could not refresh the plan: ${HELD}` }], "the refusal never reached /log");
   } finally {
     mock.restoreAll();
     globalThis.fetch = fake;

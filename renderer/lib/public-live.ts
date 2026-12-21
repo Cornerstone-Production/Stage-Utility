@@ -48,6 +48,13 @@ export const RECONNECT_MAX_MS = 30_000;
  * viewer, so opening proves nothing.
  */
 export const STABLE_AFTER_MS = 10_000;
+/**
+ * How long a socket may stay CONNECTING before it is closed and replaced. The liveness timer
+ * starts only on open, so a handshake that never completes (a network that swallows the
+ * upgrade) would otherwise leave the page on the 60 s HTTP read for good. Long enough for a slow
+ * mobile handshake, short enough to be replaced before the second HTTP read.
+ */
+export const CONNECT_TIMEOUT_MS = 15_000;
 /** How often an open socket is asked whether anyone is there. */
 export const PING_EVERY_MS = 30_000;
 /**
@@ -60,6 +67,7 @@ export const DEAD_AFTER_MS = 75_000;
 export const READ_EVERY_MS = 60_000;
 export const FIRST_READ_AFTER_MS = 3_000;
 
+const CONNECTING = 0;
 const OPEN = 1;
 
 // ── When the church was last heard from ───────────────────────────────────────
@@ -126,6 +134,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectDelayMs = RECONNECT_MIN_MS;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
 let stableTimer: ReturnType<typeof setTimeout> | null = null;
+let connectTimer: ReturnType<typeof setTimeout> | null = null;
 let readTimer: ReturnType<typeof setInterval> | null = null;
 let firstReadTimer: ReturnType<typeof setTimeout> | null = null;
 /** The monotonic time anything last arrived on the open socket. */
@@ -176,8 +185,16 @@ function connect(): void {
     return;
   }
   socket = ws;
+  connectTimer = setTimeout(() => {
+    connectTimer = null;
+    if (socket === ws && ws.readyState === CONNECTING) lose(ws, "it did not open in time");
+  }, CONNECT_TIMEOUT_MS);
   ws.onopen = () => {
     if (socket !== ws) return;
+    if (connectTimer) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
+    }
     // Opening proves nothing: the backoff is forgiven only once the socket has stayed open.
     if (stableTimer) clearTimeout(stableTimer);
     stableTimer = setTimeout(() => {
@@ -209,6 +226,10 @@ function lose(ws: WebSocket, why: string): void {
   ws.onopen = ws.onmessage = ws.onclose = null;
   if (ws.readyState === OPEN || ws.readyState === 0) ws.close();
   socket = null;
+  if (connectTimer) {
+    clearTimeout(connectTimer);
+    connectTimer = null;
+  }
   if (stableTimer) {
     clearTimeout(stableTimer);
     stableTimer = null;
@@ -371,9 +392,9 @@ async function readEdge(): Promise<void> {
 
 /** Test seam: close the socket, stop every timer and forget everything, so a case starts from a page that has just loaded. */
 export function __resetPublicLiveForTests(): void {
-  for (const t of [reconnectTimer, firstReadTimer, stableTimer]) if (t) clearTimeout(t);
+  for (const t of [reconnectTimer, firstReadTimer, stableTimer, connectTimer]) if (t) clearTimeout(t);
   for (const t of [pingTimer, readTimer]) if (t) clearInterval(t);
-  reconnectTimer = pingTimer = readTimer = firstReadTimer = stableTimer = null;
+  reconnectTimer = pingTimer = readTimer = firstReadTimer = stableTimer = connectTimer = null;
   const ws = socket;
   socket = null;
   if (ws) {

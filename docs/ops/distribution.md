@@ -264,8 +264,8 @@ compiled into `build/` by Vite. Nothing is compiled per platform.
 GitHub App, and from nobody else. A repository ruleset on both branches enforces that
 (step 5 below): it requires a pull request and restricts updates, and its bypass list
 names only those two. The workflow's own `GITHUB_TOKEN` cannot be put on that list, so
-the release job pushes the version-bump commit and the tag with a token minted from the
-app, in the step right before the push, which works with or without the ruleset. The token is scoped to this repository and to contents, and is revoked when the
+the release job pushes the version-bump commit and the tag, in one atomic push so
+neither lands without the other, with a token minted from the app, in the step right before the push, which works with or without the ruleset. The token is scoped to this repository and to contents, and is revoked when the
 job ends. The job's own token is read-only for contents.
 
 The app's private key is a secret of the `release` environment, not of the

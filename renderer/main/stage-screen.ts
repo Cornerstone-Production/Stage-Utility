@@ -15,6 +15,7 @@
 // included. Where a comment records a bug that was fixed once, it travelled
 // with the line it guards.
 
+import { ownEntry } from "@main/types/extern-keyed";
 import { viewIsConsole } from "@main/types/views";
 import { capabilityLive, contextForOutput } from "./render-context";
 
@@ -125,7 +126,7 @@ export function ownScreen(
   if (input.previewViewId) return null;
   return {
     outputId: input.displayId,
-    groups: input.state?.resolvedByOutput?.[input.displayId]?.groups ?? [],
+    groups: ownEntry(input.state?.resolvedByOutput, input.displayId)?.groups ?? [],
   };
 }
 
@@ -163,7 +164,7 @@ export function resolveScreen(input: ScreenInput): StageScreen {
   // NULL IN A PREVIEW, and that is load-bearing: it is the line that keeps an
   // output's blackout and its kiosk lock out of the settings preview iframe.
   // Those two checks read it and do not re-test previewViewId.
-  const resolved = previewViewId ? null : state.resolvedByOutput?.[displayId];
+  const resolved = previewViewId ? null : ownEntry(state.resolvedByOutput, displayId);
 
   // AND THIS IS THE OTHER HALF, because a per-output flag now has two possible
   // answers in a preview and the difference is not a detail:
@@ -194,7 +195,7 @@ export function resolveScreen(input: ScreenInput): StageScreen {
   // A new per-output flag picks a side here. "Would the Screens page still be
   // usable if every card did this at once" is the question that decides it.
   const standingIn = previewViewId
-    ? (previewOutputId ? state.resolvedByOutput?.[previewOutputId] : null)
+    ? (previewOutputId ? ownEntry(state.resolvedByOutput, previewOutputId) : null)
     : resolved;
 
   // The kiosk chrome every arm below carries, built once.

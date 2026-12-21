@@ -26,6 +26,16 @@ interface TslFeed {
   suffix?: string;
 }
 
+const TSL_MAX_INDEX = 126;
+
+/** The smallest TSL address no feed uses (126 when all are taken): two feeds on one address write the same tile. */
+export function firstFreeTslIndex(taken: readonly number[]): number {
+  const used = new Set(taken);
+  let n = 0;
+  while (used.has(n) && n < TSL_MAX_INDEX) n++;
+  return n;
+}
+
 // Maps each people count (attendance/occupancy, building total or a zone) to a
 // TSL display address on the Ross multiviewer. Stored as non-secret config.feeds.
 export function RossTslFeedsPanel({
@@ -53,7 +63,7 @@ export function RossTslFeedsPanel({
     failedWhat: "save feeds",
   });
   const addFeed = () =>
-    add((prev) => ({ id: feedId(), metric: "attendance", zoneId: null, displayIndex: prev.length, prefix: "", suffix: "" }));
+    add((prev) => ({ id: feedId(), metric: "attendance", zoneId: null, displayIndex: firstFreeTslIndex(prev.map((f) => f.displayIndex)), prefix: "", suffix: "" }));
 
   return (
     // Metric + zone + TSL # + prefix + suffix is ~620px of row and the widest
@@ -77,14 +87,14 @@ export function RossTslFeedsPanel({
       {feeds.map((f, i) => (
         <div key={f.id} className="flex flex-wrap items-center gap-1.5">
           <Select value={f.metric} onValueChange={(v: string) => update(i, { metric: v as TslFeed["metric"] })}>
-            <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-32" aria-label="Metric"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="attendance">Attendance</SelectItem>
               <SelectItem value="occupancy">In room</SelectItem>
             </SelectContent>
           </Select>
           <Select value={f.zoneId ?? ""} onValueChange={(v: string) => update(i, { zoneId: v || null })}>
-            <SelectTrigger className="w-36"><SelectValue placeholder="Building total" /></SelectTrigger>
+            <SelectTrigger className="w-36" aria-label="Zone"><SelectValue placeholder="Building total" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="">Building total</SelectItem>
               {zones.map((z) => <SelectItem key={z.id} value={z.id}>{z.name}</SelectItem>)}
@@ -92,10 +102,10 @@ export function RossTslFeedsPanel({
           </Select>
           <div className="flex items-center gap-1">
             <span className="text-caption2 text-gray-9">TSL #</span>
-            <NumberInput value={f.displayIndex} step={1} min={0} max={126} onChange={(v) => update(i, { displayIndex: Math.round(v) })} className="w-24" />
+            <NumberInput value={f.displayIndex} step={1} min={0} max={TSL_MAX_INDEX} aria-label="TSL number" onChange={(v) => update(i, { displayIndex: Math.round(v) })} className="w-24" />
           </div>
-          <Input value={f.prefix ?? ""} onChange={(e: ChangeEvent<HTMLInputElement>) => update(i, { prefix: e.target.value })} placeholder="prefix" className="w-20" />
-          <Input value={f.suffix ?? ""} onChange={(e: ChangeEvent<HTMLInputElement>) => update(i, { suffix: e.target.value })} placeholder="suffix" className="w-20" />
+          <Input value={f.prefix ?? ""} onChange={(e: ChangeEvent<HTMLInputElement>) => update(i, { prefix: e.target.value })} placeholder="prefix" aria-label="Prefix" className="w-20" />
+          <Input value={f.suffix ?? ""} onChange={(e: ChangeEvent<HTMLInputElement>) => update(i, { suffix: e.target.value })} placeholder="suffix" aria-label="Suffix" className="w-20" />
           <Button variant="transparent" size="small" iconOnly onClick={() => remove(i)} aria-label="Remove feed">
             <TrashIcon className="size-3.5" />
           </Button>

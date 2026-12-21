@@ -411,6 +411,17 @@ before it lands loses that service.
 
 The "still could not save" line repeats every ten minutes while it fails.
 
+The open record is saved a few seconds after each change while the service runs.
+One of those saves that fails is tried again on the same delay until one lands,
+so the disk catches up without waiting for the next item:
+
+```
+[service-timeline-recorder] persist failed for st1:p1:t1: EACCES: …; trying again every 4 s
+[service-timeline-recorder] saved st1:p1:t1 after failed writes
+```
+
+The first line repeats every ten minutes while it fails.
+
 ### When a setting, view or screen will not save
 
 A change to a setting, a view or a screen stays in memory only once it is on disk.
@@ -515,7 +526,9 @@ holds to follow this rule: a checklist list past 200 names or 100 characters a
 name, and a context bar set past 100 items, are cut to the bounds; a backup
 destination that is not a usable path is dropped, so backups go to the data
 directory; a feed address over 2,048 characters, and more than 200 feeds, are
-kept (no feed can be added until some are removed); a sidebar section name holding a
+kept (no feed can be added until some are removed); a screen binding whose
+device id is longer than a claim takes, or that repeats an earlier binding's
+device id or screen, is left out, to be set up again from Screens; a sidebar section name holding a
 line break, control or text-direction character has it taken out (an empty name
 becomes *Section n*). Older rules still refuse where
 a save refuses: a feed whose address is not one this build plays, for one. Every uploaded image in it must

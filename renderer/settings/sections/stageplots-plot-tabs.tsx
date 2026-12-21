@@ -216,17 +216,10 @@ export function PlotTabs({
               <div key={p.id} className="relative flex items-center">
                 {dropAt && at === dropAt.index && p.id !== dropAt.id && marker}
                 {renaming === p.id ? (
-                  <Input
-                    ref={inputRef}
-                    aria-label="Plot name"
-                    defaultValue={p.name}
-                    maxLength={STAGEPLOT_LIMITS.nameChars}
-                    className="mb-1 h-7 w-40"
-                    onBlur={(e) => void finishRename(p, e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") e.currentTarget.blur();
-                      if (e.key === "Escape") void finishRename(p, null);
-                    }}
+                  <PlotNameField
+                    inputRef={inputRef}
+                    name={p.name}
+                    onDone={(name) => void finishRename(p, name)}
                   />
                 ) : (
                   <TabButton
@@ -389,6 +382,32 @@ function TabButton({
       }}
       style={trigger.style}
       className={cn(tabClass(selected), "touch-pan-y select-none", dragging && "opacity-50")}
+    />
+  );
+}
+
+/** The tab's name while it is renamed. Enter or leaving saves, Escape does not. Escape
+ *  removes the field, and a browser may still send a blur for it, so the first answer is
+ *  the only one: the venue name field's `done` guard. */
+function PlotNameField({ inputRef, name, onDone }: { inputRef: React.Ref<HTMLInputElement>; name: string; onDone: (name: string | null) => void }) {
+  const done = useRef(false);
+  const finish = (value: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(value);
+  };
+  return (
+    <Input
+      ref={inputRef}
+      aria-label="Plot name"
+      defaultValue={name}
+      maxLength={STAGEPLOT_LIMITS.nameChars}
+      className="mb-1 h-7 w-40"
+      onBlur={(e) => finish(e.currentTarget.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") finish(null);
+      }}
     />
   );
 }

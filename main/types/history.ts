@@ -2,10 +2,6 @@
 //
 // The three per-service records — SPL, attendance, timeline — that survive a
 // restart, keyed alike so they line up per service occurrence.
-//
-// Split out of stage.ts, which had grown to 1,509 lines. Every name is still
-// re-exported from stage.ts, so no import anywhere had to change.
-
 
 export interface SplMetricStat {
   max: number | null;
@@ -44,48 +40,15 @@ export interface SplItemHistory {
   endedAt: string | null;
 }
 
-/**
- * One service's SPL, reduced to a level per metric.
- *
- * The trend line needs one number per service, not every item of every service.
- * A year of weekly services is a few thousand per-item stat objects; this is one
- * row each, so the History chart and the Home tile can both read the whole
- * history without pulling the archive across the wire.
- *
- * `count` rides along per metric because the client combines rows further — the
- * trend plots one point per DATE, and two services on a Sunday morning combine
- * by the same energy weighting that built each of these in the first place.
- */
+/** One service's SPL per metric for trend reads. The count lets clients energy-weight rows without fetching per-item records. */
 export interface SplServiceSummary {
   serviceKey: string;
   serviceTypeId: string | null;
   serviceTypeName?: string | null;
   serviceDate: string;
-  /**
-   * Null while the recording behind this summary is still running.
-   *
-   * NOT written once at the end: the recorder persists `current` on every live
-   * tick (see spl-recorder.ts's schedulePersist), so a service still in
-   * progress already has a summary here, and its Leq is a partial that will
-   * keep climbing as more items are sung or spoken. The overview's average
-   * has to know that on the SPL data's own terms — see overview-data.ts —
-   * rather than by asking a different recorder (attendance) whether IT thinks
-   * the occurrence is still live.
-   */
+  /** Null while recording. The recorder persists during live ticks, so a live summary's Leq is partial. */
   endedAt: string | null;
-  /**
-   * Per Smaart metric key: the service-level Leq, the samples behind it, and
-   * the loudest single reading anywhere in the service.
-   *
-   * `max` exists so a caller asking "how loud did it PEAK" does not have to
-   * pull the whole per-item record. The Trends chart plots one point per
-   * recording across up to 52 weeks, and fetching every record for that is
-   * hundreds of files to answer one number each — while this summary is
-   * already loaded by every page that needs it.
-   *
-   * Either may be null: a legacy capture has maxima and no Leq. A metric with
-   * NEITHER is left out entirely.
-   */
+  /** Leq, sample count and peak per Smaart metric. Leq or peak can be null, and a metric with neither is omitted. */
   metrics: Record<string, { leq: number | null; max: number | null; count: number }>;
 }
 
@@ -181,32 +144,11 @@ export interface ServiceAttendance {
   /** Most recent sampled values (for the summary row). */
   lastAttendance: number;
   lastOccupancy: number;
-  /**
-   * Set when two recordings were joined into this record WITHOUT putting the
-   * two on one start: by an archive import of another machine's recording (a
-   * baseline that is not a number, or two that could not both be right), or by
-   * a History merge (a baseline that is not a number, or either record carried
-   * this mark). A null baseline is not a reason: it is the raw frame, and the
-   * other side is converted to raw counts to join it. Its samples are then in more than one frame, and
-   * attendanceBaseline describes only some of them. A later import never
-   * aligns on such a record; it joins as it stands again, so importing twice
-   * changes nothing. Arrival counts are never moved out of it (see
-   * attendance-recorder.ts takeAfterStop). Absent on every record no such join
-   * touched, including all records written before this existed.
-   */
+  /** Set when an import or History merge leaves samples in more than one frame. Later imports skip alignment on these records. */
   attendanceUnaligned?: true;
 }
 
-/**
- * The channels that say a history record is gone from its store, so a page
- * listing it drops the row: a delete or merge in History (on another screen),
- * or the arrival-ramp record a go-back emptied. Events, not state, so they are
- * not hydrated: a page that opens later reads a list without the record. Their
- * own channels, not a frame on `attendance:history` or
- * `service-timeline:history`: those are hydrated, replayed to every late
- * subscriber as the current record, and every reader of them takes a payload
- * as a record.
- */
+/** Transient removal events use their own channels because history subscribers expect a record in every frame. */
 export const ATTENDANCE_REMOVED_CHANNEL = "attendance:removed";
 export const TIMELINE_REMOVED_CHANNEL = "service-timeline:removed";
 
@@ -215,13 +157,7 @@ export interface HistoryRecordRemoved {
   serviceKey: string;
 }
 
-/** A ServiceAttendance as a list page reads it
- *  (`GET /api/attendance/history?summary=1`): a finished record without its raw
- *  samples. Every figure a History row, the Trends chart or Home shows of one is
- *  a stored field, and the samples are about 97% of the bytes. A record still
- *  recording keeps them, since the arriving row reads its latest sample and
- *  `lastOccupancy` only moves in the service proper. Typed apart so a list page
- *  cannot read samples a finished record was never sent. */
+/** A finished record omits samples for list pages. An open record keeps them. */
 export type ServiceAttendanceSummary = Omit<ServiceAttendance, "samples"> & {
   samples?: AttendanceSample[];
 };
@@ -259,7 +195,7 @@ export interface ServiceTimelineItem {
    *  written before this was added; see rebuildTimelineRecord. */
   countedByOperator?: true;
   /** The recorded values an operator's time correction replaced. Set ONLY by
-   *  applyItemTimeEdits, never persisted: the store holds the raw item plus the
+   *  overlaidTimeline, never persisted: the store holds the raw item plus the
    *  record's `itemTimeEdits`, and this is how a read tells the UI which rows are
    *  edited and what they used to say. */
   editedFrom?: {

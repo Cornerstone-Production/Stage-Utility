@@ -111,6 +111,14 @@ export function isConsolePath(pathname: string, views: readonly View[] | undefin
   return consoleViewList(views).some((v) => pathname === consolePath(v.id));
 }
 
+/** `/servicecue/<service type>/<layout>` — the rundown itself, which paints a kiosk surface. */
+const RUNDOWN_PATH = /^\/servicecue\/[^/]+\/[^/]+$/;
+
+/** The router reports `/x/` with its slash for the page `/x`; one is forgiven. */
+function withoutTrailingSlash(pathname: string): string {
+  return pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+}
+
 /**
  * A route that draws its OWN full-bleed surface, edge to edge.
  *
@@ -126,10 +134,9 @@ export function isConsolePath(pathname: string, views: readonly View[] | undefin
  * what it asks.
  */
 export function isFullBleedPath(pathname: string, views: readonly View[] | undefined): boolean {
-  // `/servicecue/<service type>/<layout>` — the rundown itself, which paints a
-  // kiosk surface. NOT `/servicecue` or `/servicecue/presets`, which are ordinary
-  // pages and want the gutter.
-  if (/^\/servicecue\/[^/]+\/[^/]+$/.test(pathname)) return true;
+  // NOT `/servicecue` or `/servicecue/presets`, which are ordinary pages and
+  // want the gutter.
+  if (RUNDOWN_PATH.test(withoutTrailingSlash(pathname))) return true;
   return isConsolePath(pathname, views);
 }
 
@@ -168,14 +175,14 @@ export const SHARED_CHROMELESS_PATHS: ReadonlySet<string> = new Set(["/history",
  * slash is forgiven; `/history/manage` is a different path and is not.
  */
 export function isSharedChromelessPath(pathname: string): boolean {
-  const bare = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+  const bare = withoutTrailingSlash(pathname);
   if (SHARED_CHROMELESS_PATHS.has(bare)) return true;
   // ServiceCue's two VIEWER pages: the launcher and a rundown. Both are read on
   // a stage iPad or a producer's second screen, where the rail and the context
   // bar belong to the operator and not the reader. `/servicecue/presets` edits
   // layouts and stays an ordinary settings page, so only the exact launcher
   // path and the three-deep rundown path qualify.
-  if (bare === "/servicecue" || /^\/servicecue\/(?!presets$)[^/]+\/[^/]+$/.test(bare)) return true;
+  if (bare === "/servicecue" || RUNDOWN_PATH.test(bare)) return true;
   // One venue on the crew's stage plots (the list is in the set above): the link and QR code
   // handed out at load-in. /stageplots/manage (the app's own, with Edit) and the editor keep
   // the shell.

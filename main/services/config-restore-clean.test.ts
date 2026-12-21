@@ -69,6 +69,22 @@ describe("a restored view or screen name a rename would refuse", () => {
   });
 });
 
+describe("a restored NDI source the route would refuse", () => {
+  it("is fitted to one line of 256 characters, on one line, and the backup restores", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({
+      "views.json": [
+        { id: "v-1", name: "Wall", kind: "custom", createdAt: "", ndiSource: `CAM (A)\n${"s".repeat(2000)}` },
+        { id: "v-2", name: "Side", kind: "custom", createdAt: "", ndiSource: "CAM (B)" },
+      ],
+    }));
+    const views = await onDisk("views.json");
+    assert.equal(views[0].ndiSource, `CAM (A) ${"s".repeat(248)}`);
+    assert.equal(views[1].ndiSource, "CAM (B)");
+    assert.equal(said(lines).filter((l) => l.includes("NDI source")).length, 1, said(lines).join("\n"));
+  });
+});
+
 describe("a restored settings list of text", () => {
   it("drops an entry that is not text, and an id past the route's 64 characters, on one line, and the backup restores", async (t) => {
     const lines = captureConsole(t, "warn");

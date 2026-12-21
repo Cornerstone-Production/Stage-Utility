@@ -6,7 +6,7 @@ import { type RouteCtx, json, error, pcoReadFailed, queryFlag, queryNumber } fro
 import { stageController } from "../stage-controller.js";
 import { SERVER_VERSION } from "../server-version.js";
 import { UPCOMING_DEFAULT_DAYS, UPCOMING_MAX_DAYS } from "../upcoming-plans.js";
-import { isPcoId } from "../pco-path.js";
+import { isPcoId } from "../field-rules.js";
 
 export async function stateRoutes(c: RouteCtx): Promise<void> {
   const { res, pathname, url, method } = c;
