@@ -96,6 +96,10 @@ const subscribers = new Set<() => void>();
  */
 let readSeq = 0;
 let inFlightRead: { seq: number; planId: string } | null = null;
+/** How long a failed read waits before it is tried again: use-plan-items' pace. */
+const RETRY_AFTER_FAILURE_MS = 60_000;
+/** The pending retry of a failed read; cleared whenever any read starts. */
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * Which write is the newest FOR A GIVEN ROW, so an older answer cannot overwrite
@@ -153,6 +157,7 @@ const getSnapshot = (): Snapshot => snapshot;
 function ensure(planId: string | null): void {
   if (!planId || inFlightRead?.planId === planId) return;
   if (snapshot.data?.planId === planId && !snapshot.error) return;
+  clearTimeout(retryTimer);
   const seq = ++readSeq;
   inFlightRead = { seq, planId };
   invoke<PlanChecklistDTO>("checklist:get")
@@ -182,6 +187,12 @@ function ensure(planId: string | null): void {
       // the same way.
       console.warn("[plan-checklist] could not read the plan's notes", e);
       publish({ ...snapshot, error: errorMessage(e) });
+      // And tried again while anything is still showing it, as use-plan-items
+      // does: the mount-time retry above never fires for consumers that stay
+      // mounted, which is every wall.
+      retryTimer = setTimeout(() => {
+        if (subscribers.size > 0) ensure(planId);
+      }, RETRY_AFTER_FAILURE_MS);
     });
 }
 
@@ -226,6 +237,7 @@ export function __resetForTests(): void {
   snapshot = { data: null, pending: {}, error: null };
   subscribers.clear();
   inFlightRead = null;
+  clearTimeout(retryTimer);
   readSeq = 0;
   writeSeq.clear();
 }

@@ -320,3 +320,59 @@ describe("a failed read is not an empty plan", () => {
     assert.equal(document.querySelector('[data-error="object"]')?.textContent, "");
   });
 });
+
+describe("a failed read is tried again while its consumers stay mounted", () => {
+  /** setTimeout with the 60 s retry held back, so the test fires it by hand. Every
+   *  other delay (settled()'s 10 ms waits, React's own) runs for real. */
+  function holdRetryTimer() {
+    const realSetTimeout = globalThis.setTimeout;
+    const held: (() => void)[] = [];
+    globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms === 60_000) {
+        held.push(fn);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(fn, ms, ...rest);
+    }) as typeof setTimeout;
+    return { held, restore: () => void (globalThis.setTimeout = realSetTimeout) };
+  }
+
+  test("THE GUARD: a read that failed is retried, and the error clears when it answers", async () => {
+    // Retry-on-next-mount only helps a surface that mounts late. A wall that booted
+    // while Planning Center was unreachable stays mounted all week, so the error
+    // note sat on it until somebody reloaded the page.
+    const timers = holdRetryTimer();
+    try {
+      checklistFails = true;
+      render(React.createElement(Widget, { name: "object" }));
+      await settled();
+      assert.equal(checklistReads, 1);
+      assert.notEqual(document.querySelector('[data-error="object"]')?.textContent, "", "the failure never showed");
+      assert.equal(timers.held.length, 1, "no 60 s retry was scheduled after the failed read");
+
+      checklistFails = false;
+      await act(async () => timers.held[0]());
+      await settled();
+      assert.equal(checklistReads, 2, "the retry did not read");
+      assert.equal(document.querySelector('[data-error="object"]')?.textContent, "", "the error outlived a read that answered");
+      assert.equal(document.querySelectorAll('[data-row^="object:"]').length, 2, "the rows never arrived");
+    } finally {
+      timers.restore();
+    }
+  });
+
+  test("with nothing mounted any more, the retry reads nothing", async () => {
+    const timers = holdRetryTimer();
+    try {
+      checklistFails = true;
+      render(React.createElement(Widget, { name: "object" }));
+      await settled();
+      cleanup();
+      await act(async () => timers.held[0]());
+      await settled();
+      assert.equal(checklistReads, 1, "a retry read for a page nobody is showing");
+    } finally {
+      timers.restore();
+    }
+  });
+});

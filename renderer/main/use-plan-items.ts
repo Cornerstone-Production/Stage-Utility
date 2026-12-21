@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { invoke, onNotification } from "../lib/api";
+import { logReadFailure } from "../lib/client-log";
 
 export interface PlanItemsStatus {
   /** Kept across a failed refetch of the same plan, never another plan's. */
@@ -31,16 +32,26 @@ export function usePlanItemsStatus(enabled = true, retryMs = RETRY_AFTER_FAILURE
   const [answer, setAnswer] = useState<{ value: PlanItemsDTO | null; failed: boolean } | null>(null);
   const planRef = useRef<string | null | undefined>(undefined);
   const latest = useRef(0);
+  // Whether the current outage has been put on /log: the first failure says so,
+  // the retries every minute after it do not, and an answer ends the outage.
+  const outageLogged = useRef(false);
 
   const fetchItems = useCallback(() => {
     if (!enabled) return;
     const mine = ++latest.current;
     invoke<PlanItemsDTO>("pco:getPlanItems")
       .then((d) => {
-        if (mine === latest.current) setAnswer({ value: d, failed: false });
+        if (mine !== latest.current) return;
+        outageLogged.current = false;
+        setAnswer({ value: d, failed: false });
       })
-      .catch(() => {
-        if (mine === latest.current) setAnswer((prev) => ({ value: prev?.value ?? null, failed: true }));
+      .catch((err: unknown) => {
+        if (mine !== latest.current) return;
+        if (!outageLogged.current) {
+          outageLogged.current = true;
+          logReadFailure("plan-items", "the plan's rundown (retrying every minute)", err);
+        }
+        setAnswer((prev) => ({ value: prev?.value ?? null, failed: true }));
       });
   }, [enabled]);
 
