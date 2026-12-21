@@ -28,7 +28,14 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "Run with sudo — the device id and the service both live outside your home directory." >&2
   exit 1
 fi
-# Both are written into files that run or are read as root.
+# Written into files that run or are read as root. The launcher checks the server
+# address again each time it starts; this says so at the terminal instead.
+if [ -n "$SERVER" ]; then
+  case $SERVER in *://*) ;; *) SERVER="http://$SERVER" ;; esac
+  while [ "${SERVER%/}" != "$SERVER" ]; do SERVER="${SERVER%/}"; done
+  case $SERVER in http://*|https://*) ;; *) SERVER="" ;; esac
+  case ${SERVER#*://} in ''|:*|*:|*:*:*|*:*[!0-9]*|*:??????*|*[!A-Za-z0-9.:-]*) echo "STAGE_SERVER must be an http:// or https:// address with only a host and port" >&2; exit 1 ;; esac
+fi
 case $PORT in ''|*[!0-9]*) echo "STAGE_KIOSK_PORT must be a number" >&2; exit 1 ;; esac
 case ${STAGE_KIOSK_UID:-1000} in ''|*[!0-9]*) echo "STAGE_KIOSK_UID must be a number" >&2; exit 1 ;; esac
 
@@ -128,6 +135,7 @@ ID="\$(clean "\$(cat "\$STATE_DIR/device-id")")"
 # A url starting "--" would otherwise be a Chromium switch.
 server_url() {
   local u="\$1" re='^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?\$'
+  case \$u in *://*) ;; *) u="http://\$u" ;; esac
   while [ "\${u%/}" != "\$u" ]; do u="\${u%/}"; done
   [[ \$u =~ \$re ]] && printf '%s' "\$u"
 }

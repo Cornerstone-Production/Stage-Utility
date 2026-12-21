@@ -87,7 +87,7 @@ function boot(dir: string, answers: string[][], hostname = "kiosk-1"): Boot {
     `n="$(wc -l < "${probes}" | tr -d ' ')"`,
     `[ -f "${dir}/reply.$n" ] && cat "${dir}/reply.$n"`,
     // Out of answers: stop the loop rather than probe for ever.
-    `[ "$n" -gt ${answers.length + 2} ] && kill "$PPID"`,
+    `[ "$n" -gt ${answers.length + 2} ] && kill "$(cat "${dir}/pid")"`,
     "exit 0",
   ].join("\n"));
   shim("chromium-browser", `for a in "$@"; do printf '%s\\n' "$a"; done > "${dir}/argv"`);
@@ -95,7 +95,8 @@ function boot(dir: string, answers: string[][], hostname = "kiosk-1"): Boot {
   shim("hostname", `printf '%s\\n' '${hostname.replace(/'/g, "'\\''")}'`);
   const launcher = path.join(dir, "launcher");
   fs.writeFileSync(launcher, render(dir), { mode: 0o755 });
-  const r = spawnSync("bash", [launcher], {
+  // The launcher's pid is the shell's, as it execs, so the socat stub can end it.
+  const r = spawnSync("bash", ["-c", 'echo $$ > "$1/pid"; exec bash "$1/launcher"', "bash", dir], {
     encoding: "utf8", timeout: 30_000, env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
   });
   const read = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf8") : null);
@@ -195,6 +196,14 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
   it("uses a server file holding an address, trailing slash and all", () => {
     const dir = stateDir();
     fs.writeFileSync(path.join(dir, "server"), `${A}/\n`);
+    const b = boot(dir, []);
+    assert.equal(b.probes.length, 0);
+    assert.equal(target(b), ENROLL);
+  });
+
+  it("takes a server file with no scheme as http, as the Mac helper does", () => {
+    const dir = stateDir();
+    fs.writeFileSync(path.join(dir, "server"), `${A.replace("http://", "")}\n`);
     const b = boot(dir, []);
     assert.equal(b.probes.length, 0);
     assert.equal(target(b), ENROLL);
@@ -313,6 +322,32 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
       assert.equal(r.launcher, null);
     });
   }
+
+  it("writes STAGE_SERVER as an address the launcher takes, scheme added", () => {
+    const r = install(["pi:1000:1000"], { STAGE_SERVER: "192.0.2.10:8788/" });
+    assert.equal(r.status, 0, r.err);
+    assert.equal(fs.readFileSync(r.root + "/var/lib/stage-utility-display/server", "utf8"), "http://192.0.2.10:8788\n");
+  });
+
+  // The installer's sh check and the launcher's bash one are two copies of one rule,
+  // so each address is put to both and they must agree.
+  it("refuses at the terminal exactly the STAGE_SERVER values the launcher would refuse", () => {
+    const samples = [
+      "192.0.2.10:8788", "http://192.0.2.10:8788/", "https://stage.example", "--gpu-launcher=sh", "http://h/x",
+      "ftp://h", "http://h:1:2", "http://", "http://:80", "http://h:", "http://h:123456", "http://h:8a", "http://h\"",
+    ];
+    for (const v of samples) {
+      const dir = stateDir();
+      fs.writeFileSync(path.join(dir, "server"), `${v}\n`);
+      const launcherTakes = boot(dir, [[A_CLAIMED]]).probes.length === 0;
+      const r = install(["pi:1000:1000"], { STAGE_SERVER: v });
+      assert.equal(r.status === 0, launcherTakes, `${v}: installer exit ${r.status}, launcher ${launcherTakes ? "takes" : "refuses"} it`);
+      if (!launcherTakes) {
+        assert.match(r.err, /^STAGE_SERVER must be an http:\/\/ or https:\/\/ address with only a host and port$/m, v);
+        assert.equal(r.launcher, null, v);
+      }
+    }
+  });
 
   it("restarts the service, so a re-run replaces the launcher that is running", () => {
     const r = install(["pi:1000:1000"]);
