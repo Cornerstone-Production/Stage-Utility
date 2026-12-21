@@ -55,9 +55,19 @@ async function errorBody(res: Response): Promise<ErrorBody | null> {
   }
 }
 
-/** The Error a read that ran past REQUEST_TIMEOUT_MS becomes. */
-function timeoutError(path: string, cause: unknown): Error {
-  return new Error(`Request to ${path} timed out`, { cause });
+/** What a write that ran out of time must say beyond "timed out": the server may
+ *  have applied it, and retrying a create duplicates it. */
+export const WRITE_TIMEOUT_NOTE = "The server did not answer in time; it may have applied this, so reload and check before trying again.";
+
+/** The Error a request that ran past its time becomes. A read says only that it timed
+ *  out; a write also says it may have gone through. */
+function timeoutError(path: string, cause: unknown, write = false): Error {
+  return new Error(`Request to ${path} timed out${write ? `. ${WRITE_TIMEOUT_NOTE}` : ""}`, { cause });
+}
+
+/** Does `init` make a write? Anything but a GET. */
+function isWrite(init?: RequestInit): boolean {
+  return init?.method !== undefined && init.method !== "GET";
 }
 
 /** Did this request fail by running out of time, as opposed to being answered or refused? */
@@ -67,7 +77,10 @@ export function isTimeoutError(err: unknown): boolean {
 
 /** The Error a non-2xx answer becomes, from its status and parsed body. */
 function httpError(status: number, statusText: string, body: ErrorBody | null): ApiError {
-  const err = new Error(typeof body?.error === "string" ? body.error : statusText) as ApiError;
+  // HTTP/2 and some proxies send no reason phrase, and a non-JSON body carries no
+  // message either: the status is all there is, and a blank toast says nothing.
+  const reason = typeof body?.error === "string" && body.error !== "" ? body.error : statusText;
+  const err = new Error(reason || `HTTP ${status}`) as ApiError;
   err.status = status;
   if (typeof body?.code === "string") err.code = body.code;
   if (body && typeof body === "object") err.body = body;
@@ -273,7 +286,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   // stops every read on its way from being joined, before AND after it lands.
   const share = init === undefined ? SHARED_READ_PATHS.get(path) : undefined;
   if (share) return sharedGet<T>(path, share);
-  if (init?.method !== undefined && init.method !== "GET") return asWrite(() => sendAsAsked<T>(path, init));
+  if (isWrite(init)) return asWrite(() => sendAsAsked<T>(path, init));
   return sendAsAsked<T>(path, init);
 }
 
@@ -283,7 +296,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
  * save is always sent after the save. EVERY write goes through here, including
  * the one that cannot use apiFetch (cues:call).
  */
-async function asWrite<T>(send: () => Promise<T>): Promise<T> {
+export async function asWrite<T>(send: () => Promise<T>): Promise<T> {
   sharedReader.invalidate();
   try {
     return await send();
@@ -320,6 +333,8 @@ function listenForPageLeave(): void {
   leaveListenersOn = window;
   window.addEventListener("pagehide", () => {
     pageLeaving = true;
+    // Tell the shared worker this tab's port is going, so it stops sending to it.
+    try { sseWorker?.port.postMessage({ type: "bye" }); } catch { /* it may already be gone */ }
     // Every flusher runs even if one throws; the first failure is rethrown after,
     // so it still reaches the console and window.onerror rather than being eaten.
     let first: unknown;
@@ -399,13 +414,42 @@ export async function fetchWithin(
   }
 }
 
-async function sendAsAsked<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetchWithin(path, { ...whileLeaving(path, init), headers: { "Content-Type": "application/json", ...init?.headers } }, REQUEST_TIMEOUT_MS);
+/**
+ * Read a response body under the request's timeout. The signal that bounds the fetch
+ * also aborts a body still arriving, and that surfaces as a bare DOMException that
+ * isTimeoutError misses: it becomes the request's timeout Error, like the fetch's own.
+ */
+export async function bodyWithin<R>(read: () => Promise<R>, onTimeout: (cause: unknown) => Error): Promise<R> {
+  try {
+    return await read();
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") throw onTimeout(err);
+    throw err;
+  }
+}
+
+/**
+ * Send one request and read its answer, throwing the Error a refusal or a timeout becomes.
+ *
+ * `as` is the shape of a good answer: JSON (the default), text, or `answer`, for a
+ * route whose refusals are answers too (cues:call: a 409 says why in its body). An
+ * `answer` is the body with `status` added, whatever the status, unless the body is
+ * not JSON at all (a proxy's HTML 502), which is a failure like any other.
+ */
+async function sendAsAsked<T>(path: string, init?: RequestInit, as: "json" | "text" | "answer" = "json"): Promise<T> {
+  const onTimeout = (cause: unknown) => timeoutError(path, cause, isWrite(init));
+  const res = await fetchWithin(path, { ...whileLeaving(path, init), headers: { "Content-Type": "application/json", ...init?.headers } }, REQUEST_TIMEOUT_MS, onTimeout);
   // Carry the status and any machine-readable `code` on the Error. Callers that
   // only interpolate the message are unaffected, but one that has to tell a
   // conflict from a failure (a 409 is a choice, not an error) now can.
-  if (!res.ok) throw httpError(res.status, res.statusText, await errorBody(res));
-  return res.json() as Promise<T>;
+  if (!res.ok) {
+    const body = await bodyWithin(() => errorBody(res), onTimeout);
+    if (as === "answer" && body !== null) return { ...body, status: res.status } as T;
+    throw httpError(res.status, res.statusText, body);
+  }
+  if (as === "text") return bodyWithin(() => res.text(), onTimeout) as Promise<T>;
+  const body = await bodyWithin(() => res.json(), onTimeout);
+  return (as === "answer" ? { ...body, status: res.status } : body) as T;
 }
 
 /** How long a download may take: a config with every stored image, read on a Raspberry Pi. */
@@ -1889,27 +1933,12 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     // reads all three; throwing on a 409 would turn "not allowed during a
     // service" into a generic failure toast. So not post(), which throws.
     case "cues:call":
-      return asWrite(async () => {
-        const res = await fetch(`/api/cues/${encodeURIComponent(String(p.name))}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: "{}",
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        });
-        const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        return { ...body, status: res.status } as T;
-      });
+      return asWrite(() => sendAsAsked<T>(`/api/cues/${encodeURIComponent(String(p.name))}`, { method: "POST", body: "{}" }, "answer"));
     case "cues:mintToken": return post("/api/cues/tokens", params);
     case "cues:revokeToken": return del(`/api/cues/tokens/${encodeURIComponent(String(p.id))}`);
-    // YAML, not JSON — the one text response in this file, so it cannot go
-    // through apiFetch's res.json().
-    case "cues:homeAssistantYaml": {
-      const res = await fetch("/api/cues/home-assistant.yaml", {
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      if (!res.ok) throw new Error(`Could not build the Home Assistant config (HTTP ${res.status})`);
-      return { yaml: await res.text() } as T;
-    }
+    // YAML, not JSON — the one text response in this file.
+    case "cues:homeAssistantYaml":
+      return { yaml: await sendAsAsked<string>("/api/cues/home-assistant.yaml", undefined, "text") } as T;
     case "rosstalk:targets": return apiFetch("/api/rosstalk/targets");
     case "rosstalk:addTarget": return post("/api/rosstalk/targets", params);
     case "rosstalk:updateTarget": return patch(`/api/rosstalk/targets/${encodeURIComponent((params as { id: string }).id)}`, (params as { patch: unknown }).patch);
@@ -2460,9 +2489,9 @@ function ensureWorker(): boolean {
     };
     sseWorker.port.start();
     startWorkerHeartbeat();
-    addEventListener("pagehide", () => {
-      try { sseWorker?.port.postMessage({ type: "bye" }); } catch { /* ignore */ }
-    });
+    // Once per page, not per worker: a retry builds a worker again, and the one
+    // listener says bye to whichever is current.
+    listenForPageLeave();
     return true;
   } catch (err) {
     console.warn("[api] SharedWorker SSE unavailable — falling back to direct EventSource", err);
@@ -2638,6 +2667,9 @@ function ensureEventSource(): EventSource {
   // (REMOVAL_CHANNELS); the reporter asks for them beside the channel they clear.
   for (const channel of [...HYDRATED_CHANNELS, ...REMOVAL_CHANNELS.keys()]) {
     eventSource.addEventListener(channel, (e: MessageEvent) => {
+      // A channel with a reader's wire listener is cached by that frame's fanOut:
+      // parsing it here as well was a second parse and cache of every frame.
+      if (sseListeners.some((l) => l.channel === channel)) return;
       try {
         cacheFrame(channel, JSON.parse(e.data));
         noteContent(channel, Date.now());
