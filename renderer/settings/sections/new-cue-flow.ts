@@ -158,6 +158,8 @@ function draftIssues(d: CueDraft, registry: Registry): RuleIssue[] {
       action: d.action,
     },
     specLookupFor(registry),
+    // A time window the server would refuse holds the step, as a required field does.
+    { conditionValues: true },
   );
 }
 

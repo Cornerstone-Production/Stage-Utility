@@ -53,3 +53,24 @@ test("a scan that starts shows nothing while nothing has been heard", async () =
     f.restore();
   }
 });
+
+test("a device whose id is an Object.prototype member still lists", async () => {
+  // data.matches[id] read Object's constructor for "constructor", and calling
+  // .map on a function threw while rendering: the whole page went blank.
+  const heard = {
+    scanning: false,
+    seen: [{ id: "constructor", macs: ["02:00:00:00:00:77"], hostname: "wall-pi", os: "Linux", ip: "192.0.2.60", firstSeen: 1, lastSeen: 1 }],
+    matches: {},
+    bound: [],
+  };
+  const f = stubFetchWithLog(() => ok(heard));
+  try {
+    const { screen } = await import("@testing-library/react");
+    render(React.createElement(UnclaimedScreens, { outputs: [], onSetUpNew: () => {} }));
+    await settle();
+    await settle();
+    assert.ok(screen.queryByText(/wall-pi/), "the device did not list");
+  } finally {
+    f.restore();
+  }
+});

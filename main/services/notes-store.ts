@@ -14,6 +14,7 @@
 // original.
 
 import { DataStore } from "./data-store.js";
+import { isWireKey } from "./field-rules.js";
 import { asObject, checked, restoredAround } from "./restore-check.js";
 import { readNotes, type NotesContent } from "../types/notes.js";
 
@@ -36,23 +37,8 @@ type NotesFile = Record<string, NotesContent>;
  * anything else is rejected rather than sanitised, because a "cleaned" id would
  * silently write to the wrong key.
  */
-const SAFE_OBJECT_ID = /^[A-Za-z0-9_-]{1,64}$/;
-
-/**
- * Names that are letters and underscores — and so pass the pattern above — but
- * are never legitimate object ids and are exactly what an attacker reaches for.
- *
- * The pattern alone is NOT enough, which is the trap: "__proto__" is made
- * entirely of characters the allowlist permits.
- */
-const FORBIDDEN_IDS = new Set(["__proto__", "constructor", "prototype"]);
-
-function isSafeObjectId(objectId: string): boolean {
-  return SAFE_OBJECT_ID.test(objectId) && !FORBIDDEN_IDS.has(objectId);
-}
-
 function assertSafeObjectId(objectId: string): void {
-  if (!isSafeObjectId(objectId)) throw new Error(`notes: refusing an unsafe object id "${objectId.slice(0, 32)}"`);
+  if (!isWireKey(objectId)) throw new Error(`notes: refusing an unsafe object id "${(objectId as string).slice(0, 32)}"`);
 }
 
 /**
@@ -64,7 +50,7 @@ function assertSafeObjectId(objectId: string): void {
 const restoreCheck = checked((raw) => {
   const out = new Map<string, NotesContent>();
   for (const [objectId, content] of Object.entries(asObject(raw, "the notes"))) {
-    if (!isSafeObjectId(objectId)) {
+    if (!isWireKey(objectId)) {
       restoredAround("notes", "a notes entry's object id", objectId, "not an object id; the entry left out");
       continue;
     }

@@ -669,6 +669,26 @@ test("a failed import logs the outcome of the rollback, scrubbed", async (t) => 
   assert.match(line, /still full/);
 });
 
+test("an import whose feed write and password restore both fail rejects with the write's error and logs the passwords lost", async (t) => {
+  const box = await add(PULL);
+  const warns = captureConsole(t, "warn");
+  const restore = failNthSetSecret(1);
+  t.mock.method(videoFeedsStore, "update", async () => {
+    throw new Error("feeds disk full");
+  });
+  try {
+    const otherCamera = bundleOf([{ id: box, name: "BOX", source: { ...PULL.source, url: "rtsp://192.0.2.99:554/box" } }]);
+    await assert.rejects(apply({ bundle: otherCamera }), /feeds disk full/);
+  } finally {
+    restore();
+    t.mock.restoreAll();
+  }
+  assert.ok(
+    warns.some((l) => l.startsWith("[video-import]") && l.includes("disk full")),
+    `the passwords the failed import lost must be logged; saw ${JSON.stringify(warns)}`,
+  );
+});
+
 // The ffmpeg path is a fact about one machine and lives in its own store, so the
 // feeds export has no way to name it; an import reads only the fields it knows.
 // This holds both so a later change that merges a file into the stores fails here.

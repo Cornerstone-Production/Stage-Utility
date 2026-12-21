@@ -52,6 +52,16 @@ function escapeChar(c: string): string {
 }
 
 /**
+ * `text` with every character CONTROL matches written as a visible escape (`\n`,
+ * `\x1b`), and nothing else changed: no cut, and a backslash stays a backslash,
+ * so text already escaped passes through as it is. log-buffer runs every record
+ * through this, so no console call can forge a second line.
+ */
+export function escapeControl(text: string): string {
+  return text.replace(CONTROL, (c) => (c.length === 2 ? c : escapeChar(c)));
+}
+
+/**
  * A single-line, length-bounded rendering of `value`, safe to interpolate into
  * a log message.
  *
@@ -71,8 +81,7 @@ export function scrub(value: unknown, max = MAX): string {
     }
   }
 
-  const escaped = text
-    .replace(CONTROL, (c) => (c.length === 2 ? c : escapeChar(c)))
+  const escaped = escapeControl(text)
     // A no-op at runtime: the pass above has already turned every newline into
     // the two characters backslash-n, so there is nothing left for this to
     // remove. It is here because static analysis recognises exactly this shape
@@ -99,15 +108,9 @@ export function scrubCause(value: unknown): string {
 }
 
 /**
- * An error rendered for a log line: its stack when it has one, otherwise
- * whatever `scrub` makes of it.
- *
- * `console.error("[x] failed:", err)` hands log-buffer a raw Error, and
- * log-buffer renders `err.stack` — every line of which becomes its own record
- * on `/log`, with the provider's or the device's own text in the first one.
- * `scrub(err)` closes that by returning only `err.message`, which throws the
- * stack away; this keeps the stack and escapes it instead, so the one line that
- * reaches `/log` still says where the failure came from.
+ * An error rendered for a log line: its stack, cut to MAX_ERROR, when it has
+ * one, otherwise whatever `scrub` makes of it. `scrub(err)` keeps only
+ * `err.message`; this keeps where the failure came from.
  */
 export function scrubError(value: unknown, max = MAX_ERROR): string {
   if (value instanceof Error && typeof value.stack === "string") return scrub(value.stack, max);

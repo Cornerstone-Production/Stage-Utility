@@ -29,9 +29,9 @@ export function MultiSelect({
 }: {
   /**
    * What this picker is FOR. Required, and the type checker is the enforcement:
-   * every visible label in this app is a <span> — FieldLabel is one, and so is
-   * the inline text beside a trigger — so nothing associates a caption with this
-   * control, and the trigger's only text is a SUMMARY that changes with the
+   * a Field names its one form control after its FieldLabel (see field.tsx), but
+   * leaves a button alone and this trigger is a button, so nothing else associates
+   * a caption with it, and its only text is a SUMMARY that changes with the
    * selection. Two of these sat side by side reading "None, button" and "None,
    * button", which names neither and tells them apart not at all.
    *
@@ -121,9 +121,9 @@ export function MultiSelect({
             <span className="text-caption2 text-gray-9">{chosen.length} of {options.length}</span>
             <div className="flex items-center gap-3 text-caption2">
               {allowAll && (
-                <button className="text-accent hover:text-accent-hover" onClick={() => onChange(options.map((o) => o.value))}>All</button>
+                <button type="button" className="text-accent hover:text-accent-hover" onClick={() => onChange(options.map((o) => o.value))}>All</button>
               )}
-              <button className="text-gray-10 hover:text-gray-12" onClick={() => onChange([])}>None</button>
+              <button type="button" className="text-gray-10 hover:text-gray-12" onClick={() => onChange([])}>None</button>
             </div>
           </div>
           <div className="flex flex-col gap-0.5 p-1 max-h-[min(20rem,var(--radix-popover-content-available-height))] overflow-y-auto">
@@ -132,6 +132,9 @@ export function MultiSelect({
               return (
                 <button
                   key={o.value}
+                  type="button"
+                  // Which rows are chosen is otherwise only a tick's opacity.
+                  aria-pressed={on}
                   onClick={() => toggle(o.value)}
                   className={cn(
                     "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-footnote text-fg outline-none",

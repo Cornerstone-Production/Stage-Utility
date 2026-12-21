@@ -281,14 +281,14 @@ test("with the Video feeds switch off nothing is probed and nothing is claimed",
 
   // Switched on while the page is open: asked at once.
   h.enabled = true;
-  scheduler.switchChanged();
+  scheduler.feedsChanged();
   await settle();
   assert.equal(h.asked.length, 1);
   assert.equal(scheduler.current().feeds.a?.state, "ready");
 
   // And off again: what was learned is withdrawn.
   h.enabled = false;
-  scheduler.switchChanged();
+  scheduler.feedsChanged();
   await settle();
   assert.deepEqual(scheduler.current().feeds, {});
   assert.equal(h.asked.length, 1);
@@ -369,6 +369,25 @@ test("a round that cannot load the feeds is reported to the owner, and the timer
   h.tick!();
   await settle();
   assert.equal(scheduler.current().feeds.a?.state, "ready", "the next tick recovers");
+});
+
+test("a round with one feed's password unreadable is not idle until the other feeds are answered", async () => {
+  let release!: (r: ProbeResult) => void;
+  const { h, scheduler, subscribe } = harness([pull("a", "rtsp://192.0.2.1/a"), pull("b", "rtsp://192.0.2.2/b")]);
+  h.passwords = { get: (id: string) => { if (id === "a") throw new Error("secrets unreadable"); return undefined; } } as unknown as Map<string, string>;
+  h.answers.set("rtsp://192.0.2.2/b", () => new Promise<ProbeResult>((resolve) => (release = resolve)));
+  subscribe(true);
+  await settle();
+  let idle = false;
+  void scheduler.whenIdle().then(() => (idle = true));
+  await settle();
+  assert.equal(idle, false, "the round read as idle while feed b's probe was still open");
+  assert.equal(h.roundErrors.length, 0, "the round reported its failure before the other feeds finished");
+  release({ state: "ready" });
+  await settle();
+  assert.equal(idle, true);
+  assert.equal(scheduler.current().feeds.b?.state, "ready");
+  assert.match(String(h.roundErrors[0]), /secrets unreadable/);
 });
 
 test("a tick while the last round is still running does not start a second one", async () => {

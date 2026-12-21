@@ -21,7 +21,8 @@ $Files = @(
   'scripts/kiosk/install-windows.ps1',
   'scripts/kiosk/kiosk-update-windows.ps1',
   'scripts/kiosk/kiosk-windows.ps1',
-  'scripts/lint-powershell.ps1'
+  'scripts/lint-powershell.ps1',
+  'scripts/test-windows-acl.ps1'
 )
 
 # Tracked PowerShell not linted yet, one per line. Each fails the analyzer today

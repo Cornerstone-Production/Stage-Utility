@@ -134,3 +134,11 @@ describe("a stored value this build does not know", () => {
     assert.equal(s.showTitle, LYRICS_DEFAULTS.showTitle);
   });
 });
+
+describe("a group named after an Object.prototype member", () => {
+  test("is shortened like any unknown name, not to a function", () => {
+    // KNOWN_SHORT["constructor"] was Object's constructor, so the tag read as its source text.
+    assert.equal(shortGroupName("constructor"), "CON");
+    assert.equal(shortGroupName("toString"), "TOS");
+  });
+});

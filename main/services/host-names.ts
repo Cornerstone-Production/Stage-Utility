@@ -70,7 +70,8 @@ export interface HostNamesView {
   dismissed: SeenName[];
 }
 
-export type HostNamesResult = { ok: true } | { ok: false; error: string };
+/** `lockout`: refused because the change would stop answering the name the request arrived by (a 409). */
+export type HostNamesResult = { ok: true } | { ok: false; error: string; lockout?: true };
 
 /** The most names remembered as seen. Past it the least established goes. */
 export const MAX_SEEN = 50;
@@ -218,6 +219,13 @@ export class HostNames {
     if (alwaysAnswered(name)) return true;
     if (this.config.accepted.some((a) => a.name === name)) return true;
     return this.automaticNames().some((a) => a.name === name);
+  }
+
+  /** Whether `currentHost`, the name a request arrived by, would stop being
+   *  answered once the list is exactly `listed`. Null (no Host) never is. */
+  private locksOut(currentHost: string | null, listed: ReadonlySet<string>): boolean {
+    if (!currentHost || alwaysAnswered(currentHost) || listed.has(currentHost)) return false;
+    return !this.automaticNames().some((a) => a.name === currentHost);
   }
 
   /** Whether a request by this Host is answered without the list: always
@@ -429,8 +437,9 @@ export class HostNames {
     // answers for stays listed: the entry is still there if that address changes.
     for (const a of this.config.accepted) if (automatic.has(a.name)) wanted.add(a.name);
     if (wanted.size > MAX_LISTED) return { ok: false, error: `The list holds at most ${MAX_LISTED} names; untick some.` };
-    if (currentHost && !alwaysAnswered(currentHost) && !automatic.has(currentHost) && !wanted.has(currentHost)) {
-      return { ok: false, error: `You are using this server as "${currentHost}": keep it on the list, or turning refusal on would lock you out.` };
+    if (this.locksOut(currentHost, wanted)) {
+      console.log(`[security] host names: refused to turn refusal on without "${scrub(currentHost)}": the request arrived by that name`);
+      return { ok: false, lockout: true, error: `You are using this server as "${currentHost}": keep it on the list, or turning refusal on would lock you out.` };
     }
     const at = new Date(this.now()).toISOString();
     const priorByName = new Map(this.config.accepted.map((a) => [a.name, a]));
@@ -472,14 +481,28 @@ export class HostNames {
     return { ok: true };
   }
 
-  remove(name: string): Promise<void> {
-    return this.changes.enqueue(() => this.applyRemove(name));
+  /**
+   * Take a name off the list. Refused, changing nothing, when refusal is on and
+   * `currentHost`, the name this request arrived by, would stop being answered.
+   */
+  remove(name: string, currentHost?: string | null): Promise<HostNamesResult> {
+    return this.changes.enqueue(() => this.applyRemove(name, currentHost ?? null));
   }
 
-  private async applyRemove(name: string): Promise<void> {
-    if (!this.config.accepted.some((a) => a.name === name)) return;
+  private async applyRemove(name: string, currentHost: string | null): Promise<HostNamesResult> {
+    if (!this.config.accepted.some((a) => a.name === name)) return { ok: true };
+    const left = new Set(this.config.accepted.filter((a) => a.name !== name).map((a) => a.name));
+    if (this.enforcing && this.locksOut(currentHost, left)) {
+      console.log(`[security] host names: refused to remove "${scrub(currentHost)}": the request arrived by that name and refusal is on`);
+      return {
+        ok: false,
+        lockout: true,
+        error: `You are using this server as "${currentHost}": removing it while refusal is on would lock you out. Remove it from the server's IP address, or turn refusal off first.`,
+      };
+    }
     await this.commit({ ...this.config, accepted: this.config.accepted.filter((a) => a.name !== name) });
     console.log(`[security] host name "${scrub(name)}" removed from the list by the operator`);
+    return { ok: true };
   }
 
   /** Mark a waiting name as not the operator's. Only a name that is waiting. */

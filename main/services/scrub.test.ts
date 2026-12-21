@@ -196,7 +196,7 @@ test("scrub escapes exactly what the lookbehind regex escaped", () => {
 
 test("hideAddresses hides exactly what the lookbehind regex hid", () => {
   const pieces = ["1", "0", "255", "a", "f", "g", "_", ":", "::", ".", "[", "]", "-", " ", "x", "10.0.0.5", ":8000", "local", ".local", ".lan", ".home.arpa", "fe80"];
-  for (const text of [...strings(2, pieces, 40_000, 8), "[::1]::2", "g::1.2.3.4", "x-a::1.local", " ::1", "a::1"]) {
+  for (const text of [...strings(2, pieces, 40_000, 8), "[::1]::2", "g::1.2.3.4", "x-a::1.local", " ::1", "a::1"]) { // hygiene-allow: a fixture for the address pattern, not a real host
     assert.equal(hideAddresses(text), text.replace(OLD_ADDRESS, "<address>"), JSON.stringify(text));
   }
 });

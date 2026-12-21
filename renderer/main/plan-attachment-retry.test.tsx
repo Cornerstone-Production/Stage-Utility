@@ -54,7 +54,7 @@ const PLOT = {
   config: { type: "plan-attachment", match: "stage plot", page: 1 },
 } as never;
 
-type Answer = "404" | "502" | "file";
+type Answer = "404" | "502" | "file" | "boom";
 /** The ETag every "file" answer carries; a test changes it to replace the file. */
 let etag: string | null = '"v1"';
 interface Call { url: string; init: RequestInit | undefined }
@@ -79,6 +79,7 @@ function scriptFetch(answer: (n: number) => Answer | "hang" | Promise<Answer>) {
         init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
       });
     }
+    if (a === "boom") throw new TypeError("boom");
     if (a === "file") return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/png", ...(etag ? { etag } : {}) } });
     return new Response("no", { status: a === "404" ? 404 : 502 });
   }) as typeof fetch;
@@ -161,15 +162,17 @@ describe("a plan attachment that fails to load", () => {
     assert.match(text(view), /Couldn.t load file/, "the failure was not shown while waiting to retry");
 
     let expected = 1;
+    assert.equal(f.logs.length, 1, "the first failure must be on /log at once, with its reason");
+    assert.match(f.logs[0], /HTTP 502/, "the log line must carry why the load failed");
     for (const gap of PLAN_ATTACHMENT_RETRY_MS) {
-      assert.equal(f.logs.length, 0, `logged before the fast retries were spent (request ${expected})`);
+      assert.equal(f.logs.length, 1, `logged again for the same reason (request ${expected})`);
       await tick(gap - 1);
       assert.equal(f.calls.length, expected, `retried before its ${gap}ms gap was up`);
       await tick(1);
       expected += 1;
       assert.equal(f.calls.length, expected, `did not retry after ${gap}ms`);
     }
-    assert.equal(f.logs.length, 1, "the display must say once, on /log, that the file is still failing");
+    assert.equal(f.logs.length, 1, "the display must say once, on /log, that the file is failing, not once per retry");
     assert.match(f.logs[0], /plan-file/);
     assert.match(f.logs[0], /stage plot/, "the log line must name the file");
 
@@ -201,6 +204,72 @@ describe("a plan attachment that fails to load", () => {
     await tick(PLAN_ATTACHMENT_RETRY_MS[0]);
     assert.equal(f.calls[0].init?.cache, undefined, "the first load must use the normal cache path");
     assert.equal(f.calls[1].init?.cache, "reload", "a retry must not be answered from the HTTP cache");
+  });
+});
+
+describe("why a load failed", () => {
+  test("a changed reason is logged, the same reason again is not", async () => {
+    const f = scriptFetch((n) => (n <= 2 ? "502" : n === 3 ? "boom" : "file"));
+    restore.push(f.restore);
+    draw();
+    await flush();
+    assert.equal(f.logs.length, 1);
+    assert.match(f.logs[0], /HTTP 502/);
+    await tick(PLAN_ATTACHMENT_RETRY_MS[0]);
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.logs.length, 1, "the same reason was logged again");
+    await tick(PLAN_ATTACHMENT_RETRY_MS[1]);
+    assert.equal(f.calls.length, 3);
+    assert.equal(f.logs.length, 2, "a new reason was not logged");
+    assert.match(f.logs[1], /boom/);
+  });
+
+  test("a timeout says so", async () => {
+    const f = scriptFetch((n) => (n === 1 ? "hang" : "file"));
+    restore.push(f.restore);
+    draw();
+    await flush();
+    await tick(PLAN_ATTACHMENT_FETCH_TIMEOUT_MS);
+    assert.equal(f.logs.length, 1);
+    assert.match(f.logs[0], /no answer/);
+  });
+});
+
+describe("a load nobody is waiting for", () => {
+  test("is aborted when the widget unmounts", async () => {
+    const f = scriptFetch(() => "hang");
+    restore.push(f.restore);
+    const view = draw();
+    await flush();
+    const signal = f.calls[0].init?.signal;
+    assert.ok(signal, "the request carried no signal");
+    assert.equal(signal.aborted, false);
+    view.unmount();
+    assert.equal(signal.aborted, true, "the download of an unmounted widget ran on");
+  });
+
+  test("is aborted when the plan changes", async () => {
+    const f = scriptFetch((n) => (n === 1 ? "hang" : "404"));
+    restore.push(f.restore);
+    const view = draw("plan-a");
+    await flush();
+    const signal = f.calls[0].init?.signal;
+    view.rerender(tree("plan-b"));
+    await flush();
+    assert.equal(signal?.aborted, true, "the old plan's download ran on after the plan changed");
+  });
+
+  test("is not rasterized when it lands after the abort", async () => {
+    let release!: () => void;
+    const held = new Promise<Answer>((resolve) => { release = () => resolve("file"); });
+    const f = scriptFetch((n) => (n === 1 ? held : "404"));
+    restore.push(f.restore);
+    const view = draw("plan-a");
+    await flush();
+    view.unmount();
+    release();
+    await flush();
+    assert.equal(decodes, 0, "a file nobody is waiting for was decoded");
   });
 });
 
@@ -347,7 +416,11 @@ describe("a plan attachment that is drawn", () => {
       assert.equal(drawn(view), PNG(0), "a failed or empty re-validation replaced the picture");
       assert.doesNotMatch(text(view), /Loading|Couldn.t load|No "stage plot"/);
     }
-    assert.equal(f.logs.length, 0, "a good picture with a failed re-validation is not an outage");
+    // The 502 is on /log once, with its reason; the 404 is an answer, not a failure;
+    // the fourth check finding the file is the recovery line.
+    assert.equal(f.logs.length, 2, "a failed re-validation must reach /log once, not stay silent");
+    assert.match(f.logs[0], /HTTP 502/);
+    assert.match(f.logs[1], /draws again/);
   });
 
   test("a file served without an ETag is not asked about again", async () => {

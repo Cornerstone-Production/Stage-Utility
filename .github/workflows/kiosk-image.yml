@@ -49,8 +49,17 @@ jobs:
             git curl bc gpg pigz arch-test
 
       - name: Fetch pi-gen
+        env:
+          # The tip of pi-gen's arm64 branch on 2026-11-30 ("Merge branch 'master'
+          # into arm64"). The image is built as root from this tree, so it is pinned
+          # like every action here, and moves only by a reviewed change to this line.
+          PI_GEN_SHA: ac7da68984dee90bee0e581a3dd2af067ec824bd
         run: |
-          git clone --depth 1 --branch arm64 https://github.com/RPi-Distro/pi-gen.git
+          set -euo pipefail
+          git init -q pi-gen
+          git -C pi-gen fetch -q --depth 1 https://github.com/RPi-Distro/pi-gen.git "$PI_GEN_SHA"
+          git -C pi-gen checkout -q FETCH_HEAD
+          test "$(git -C pi-gen rev-parse HEAD)" = "$PI_GEN_SHA"
           # stage3 is KEPT: it is what installs X and lightdm. Skipping it built
           # Lite, which has no X server and never activates graphical.target --
           # while the kiosk unit the installer writes is After=/WantedBy=

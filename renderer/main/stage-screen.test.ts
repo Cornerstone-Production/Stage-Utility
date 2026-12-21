@@ -117,6 +117,16 @@ describe("output state", () => {
     assert.equal(screen.k, "unrouted");
   });
 
+  // The address is the key: an unmatched path segment is looked up as it is, so a
+  // name every plain object inherits must read as no output, not as one.
+  test("an address naming a member every object inherits is unrouted, and in no group", () => {
+    for (const displayId of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+      const screen = resolveScreen(input({ state: stageState({ resolvedByOutput: {} }), displayId }));
+      assert.equal(screen.k, "unrouted", displayId);
+      assert.deepEqual(ownScreen({ state: stageState({ resolvedByOutput: {} }), displayId, previewViewId: null })?.groups, [], displayId);
+    }
+  });
+
   test("carries the lock through, and never locks a preview", () => {
     const locked = resolveScreen(input({
       state: stageState({ resolvedByOutput: { "display-1": resolvedOutput({ locked: true }) } }),

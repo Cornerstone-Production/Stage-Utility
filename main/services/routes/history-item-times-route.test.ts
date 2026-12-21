@@ -3,7 +3,7 @@
 // Driven through the REAL route with a REAL store on a temp data dir, because
 // the failure this has to rule out is a path through the pieces rather than a
 // piece: the store write, the overlay, the broadcast and the answer all have to
-// agree, and unit tests over applyItemTimeEdits cannot see a route that saves
+// agree, and unit tests over overlaidTimeline cannot see a route that saves
 // and then answers a raw record.
 //
 // The recorders are put live/idle by hand, as history-edit.test.ts does — the
@@ -246,7 +246,7 @@ describe("POST /api/history/item-times", () => {
     // THE case this whole design exists for. events.csv says 11:22 and always
     // will, so a correction written into the item would be thrown away here
     // without a word. Driven through BOTH real routes against a real archive
-    // file, not through applyItemTimeEdits: the pure function cannot see a
+    // file, not through overlaidTimeline: the pure function cannot see a
     // rebuild route that writes the rebuilt record and drops the overlay with it.
     const dir = serviceDirPath(KEY, "2026-09-17");
     await fs.mkdir(dir, { recursive: true });

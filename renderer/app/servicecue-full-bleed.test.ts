@@ -34,6 +34,13 @@ describe("which routes paint their own surface", () => {
     assert.equal(isFullBleedPath("/servicecue/youth-night/full", VIEWS), true);
   });
 
+  it("a rundown URL with the router's trailing slash is just as full-bleed", () => {
+    // The router reports `/servicecue/1/all/` with its slash; hidesChrome forgave it
+    // but this did not, so the chrome hid and the 16px band under the strip came back.
+    assert.equal(isFullBleedPath("/servicecue/weekend/audio/", VIEWS), true);
+    assert.equal(isFullBleedPath("/servicecue/presets/", VIEWS), false);
+  });
+
   it("and so does a console — the rule generalises rather than replacing it", () => {
     assert.equal(isFullBleedPath("/consoles/view-1", VIEWS), true);
     assert.equal(isConsolePath("/consoles/view-1", VIEWS), true);
