@@ -511,8 +511,9 @@ naming the check and giving the reason on the same line:
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'why')]
 ```
 
-`scripts/lint-shell.sh` rejects a `disable=` that names no `SCxxxx` check, and a
-`.shellcheckrc`. For zizmor, fix the workflow rather than adding a
+`scripts/lint-shell.sh` rejects a `disable=` that names no `SCxxxx` check (every
+`disable=` on a directive, not only the first), and a `.shellcheckrc`;
+`scripts/lint-powershell.ps1` rejects a suppression with no `Justification`. For zizmor, fix the workflow rather than adding a
 `# zizmor: ignore`.
 
 zizmor and the secret scan upload SARIF to code scanning, so their findings show
