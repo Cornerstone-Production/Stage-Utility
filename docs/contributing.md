@@ -839,6 +839,14 @@ difference.
   missing API on a dev server, delete it in the page:
   `Object.defineProperty(crypto, "randomUUID", { value: undefined })`.
 
+Displays also run in old embedded browsers, a Ross Ultritouch panel's among them.
+Nothing a panel can load (`index.html` for a display, `app.html` for
+`/servicecue`, and every chunk either reaches, shared modules from `main/`
+included) may use a regex lookbehind, `(?<=` or `(?<!`: an engine without one
+fails to parse the chunk and the page goes blank. Match the character and keep
+it, or test it in code. `scripts/check-display-bundle.ts` fails CI on one in the
+build.
+
 ## React state
 
 Do not mirror a prop or a server value into state with an effect:

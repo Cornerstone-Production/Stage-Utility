@@ -333,6 +333,7 @@ describe("ci.yml", () => {
     }
     assert.deepEqual(gates.sort(), [
       "checks / Build: app-build",
+      "checks / Display bundle has no lookbehind: app-build",
       "checks: checks",
       "test: test",
       "worker / Build the public page's bundle: worker-root",
