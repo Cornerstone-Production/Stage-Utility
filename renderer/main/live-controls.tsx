@@ -8,7 +8,8 @@ import { logFailure } from "../lib/report-failure";
 /**
  * Step PCO Live back or on. The one place that makes the call, so the console
  * widget (which reports a failure as a toast) and Home's tile (which reports it
- * on the tile) cannot drift apart. `onError` is the caller's way of saying it.
+ * on the tile) cannot drift apart. `onError` is the caller's way of saying it;
+ * the line on /log is said here, for both.
  */
 export function useLiveStep(onError: (message: string) => void) {
   const [busy, setBusy] = useState<"previous" | "next" | null>(null);
@@ -19,6 +20,7 @@ export function useLiveStep(onError: (message: string) => void) {
       await invoke(dir === "next" ? "pco:liveNext" : "pco:livePrevious");
     } catch (e) {
       onError(`PCO ${dir} failed: ${errorMessage(e)}`);
+      logFailure("live", `step PCO Live to the ${dir} item`, e);
     } finally {
       setBusy(null);
     }

@@ -65,16 +65,23 @@
            home indicator) dark instead of white. Neutral #0a0a0a (= --kiosk-bg),
            not the blue-tinted #080810. */
         background-color: #0a0a0a;
-        /* Use the DYNAMIC viewport for the whole chain so it matches the views'
-           h-[100dvh]. `100%`/`100vh` resolve to the LARGE viewport on iOS, which
-           is taller than the visible area when the toolbars show — that mismatch
-           left the parent's background peeking out below the view (empty space). */
         height: 100%;
-        height: 100dvh;
         margin: 0;
         overflow: hidden;
         overscroll-behavior: none;
         touch-action: manipulation;
+      }
+      /* Use the DYNAMIC viewport for the whole chain so it matches the views'
+         su-h-viewport. `100%`/`100vh` resolve to the LARGE viewport on iOS, which
+         is taller than the visible area when the toolbars show — that mismatch
+         left the parent's background peeking out below the view (empty space).
+         A rule of its own, behind @supports: the build keeps only the last of two
+         `height`s in one rule, and an old panel browser that cannot read 100dvh
+         keeps the 100% above. */
+      @supports (height: 100dvh) {
+        html, body, #root {
+          height: 100dvh;
+        }
       }
       /* The preview case the script above marks — the opposite of the rule
          above, and ONLY the opposite: nothing else about a preview's kiosk
