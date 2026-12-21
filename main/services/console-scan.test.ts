@@ -14,6 +14,7 @@ import {
   CONSOLE_LEVELS,
   consoleArguments,
   consoleCalls,
+  interpolations,
   isLiteralExpression,
   isScrubCall,
   logOffenders,
@@ -128,6 +129,25 @@ describe("logOffenders", () => {
       "",
     ].join("\n");
     assert.deepEqual(logOffenders(source), []);
+  });
+});
+
+describe("an interpolation must be wrapped whole by scrub", () => {
+  it("reports a scrub call with something concatenated onto it, or beside it in a ternary", () => {
+    const source = [
+      "console.log(`[x] ${scrub(a) + b}`);",
+      "console.log(`[x] ${scrub(a)} ${cond ? scrub(a) : b}`);",
+      "console.log(`[x] ${scrub(a + b)} ${scrubCause(e.message)}`);",
+      "",
+    ].join("\n");
+    assert.deepEqual(
+      logOffenders(source).map((o) => `${o.line} ${o.text}`),
+      ["1 ${scrub(a) + b}", "2 ${cond ? scrub(a) : b}"],
+    );
+  });
+
+  it("finds an interpolation whose expression holds a brace", () => {
+    assert.deepEqual(interpolations("(`a ${f({ x: 1 })} b ${scrub(c)}`)"), ["f({ x: 1 })", "scrub(c)"]);
   });
 });
 

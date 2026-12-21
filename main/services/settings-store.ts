@@ -5,6 +5,7 @@ import type { AutoUpdateSettings, BaptismAutoStart, BaptismMode, DisplayInfo, Ou
 import { NO_APP_ICON, type AppIconSettings } from "./app-icon.js";
 import { setAppTimeZone } from "./app-timezone.js";
 import { externalizeBrandingImages } from "./branding-image-store.js";
+import { DEFAULT_BAPTISM_AUTO_START } from "./baptism-autostart.js";
 import { DataStore } from "./data-store.js";
 import { ID_KINDS, initialFloor, isUsableFloor, MAX_ID_NUMBER, nextId, type IdKind } from "./id-allocator.js";
 import { scrub } from "./scrub.js";
@@ -124,7 +125,7 @@ export interface SettingsData extends AppIconSettings {
 export const DEFAULT_SETTINGS: SettingsData = {
   // Off until someone turns it on: a timer that starts itself unasked during a
   // service is worse than one that has to be started.
-  baptismAutoStart: { enabled: false, testimonyKeyword: "baptism stories" },
+  baptismAutoStart: { ...DEFAULT_BAPTISM_AUTO_START },
   baptismDefaultMode: "grouped",
   serviceTypeId: null,
   serviceTypeName: null,
@@ -229,6 +230,13 @@ export const settingsStore = {
     const clean = (await externalizeBrandingImages(partial as Record<string, unknown>)) as Partial<SettingsData>;
     // Patch inside the write queue so concurrent patches keep each other's fields.
     return syncTimeZone(await store.update((current) => ({ ...current, ...clean })));
+  },
+
+  /** One key changed from what is committed when `change` runs, in the write
+   *  queue, so a save of that key landing meanwhile is built on, not undone. */
+  async updateKey<K extends keyof SettingsData>(key: K, change: (current: SettingsData[K]) => SettingsData[K]): Promise<SettingsData[K]> {
+    const saved = syncTimeZone(await store.update((current) => ({ ...current, [key]: change(current[key]) })));
+    return saved[key];
   },
 
   /** Merge inside the write queue and return that merge so callers avoid a separate, racing read. */

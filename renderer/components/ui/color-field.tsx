@@ -60,7 +60,7 @@ import {
  */
 const SWATCHES: { value: string; label: string }[] = [
   { value: "#ffffff", label: "White" },
-  { value: "#9a9aa2", label: "Gray" },
+  { value: "#9b9b9b", label: "Gray" },
   { value: "#141414", label: "Near black" },
   { value: "#e5484d", label: "Red" },
   { value: "#ffc53d", label: "Amber" },

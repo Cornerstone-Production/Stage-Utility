@@ -138,6 +138,20 @@ describe("PVP actions verify rather than trusting a 200", () => {
     assert.deepEqual(posted, [], "an out-of-range opacity reached the wire");
   });
 
+  test("a MISSING opacity percent is refused, not read as 0%", async () => {
+    // Number("") and Number(null) are 0: the layer would go invisible and the
+    // action would report success.
+    for (const percent of [undefined, null, "", "  ", [], true]) {
+      const r = await run("pvp.set-layer-opacity", { layer: "Graphics", percent });
+      assert.equal(r.ok, false, `${JSON.stringify(percent)} was accepted`);
+    }
+    assert.match((await run("pvp.set-layer-opacity", { layer: "Graphics" })).detail, /no opacity percent/);
+    assert.deepEqual(posted, [], "a missing opacity reached the wire");
+    after = [layer({ opacity: 0 })];
+    assert.equal((await run("pvp.set-layer-opacity", { layer: "Graphics", percent: 0 })).ok, true, "a real 0 must still work");
+    assert.equal((await run("pvp.set-layer-opacity", { layer: "Graphics", percent: "0" })).ok, true);
+  });
+
   test("firing a cue succeeds when SOME layer picks it up", async () => {
     // The pre-image (from pvpDeps.readLayers) carries lastCueName "MAIN GRAPHIC"
     // on a layer holding m1, so a confirmation needs the cue to have MOVED.

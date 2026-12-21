@@ -1,0 +1,508 @@
+// What the updater decides on each install kind, pinned before it was split up.
+//
+// The check runs the git path or the packaged path on whether THIS directory is
+// a checkout (`git rev-parse --show-toplevel`), and the apply goes through the
+// strategy the install kind selects. The two questions are asked separately and
+// can disagree: a declared tarball inside a checkout checks as a checkout and
+// applies as a tarball. Every kind is driven both ways here, so a refactor that
+// asks one question for both changes a cell below.
+//
+// Per cell: the whole status a client reads after a check, the apply's refusal
+// or what it spawns (command, cwd, the env keys each script reads, and the
+// [updater] lines it logs), and what the poller decides once a script reports.
+// Nothing real runs: git, the releases API, the tap, the tag lookup, the pinned
+// line-end restore and the spawn are all stubs, and the data dir is a temp dir.
+// "docker" stands in for any install that is none of the three (it is not a
+// kind; it detects as unknown), and "dev" declares nothing, so the kind comes
+// from this checkout's own .git.
+
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { until } from "./fixtures/within.js";
+import { APP_ROOT } from "./app-root.js";
+
+const TMP = tempDataDir("stage-install-kinds-", { home: true });
+
+const { Updater } = await import("./updater.js");
+const { parseReleases } = await import("./update/release-check.js");
+const { platformAsset } = await import("./update/package-availability.js");
+const { BREW_PATHS } = await import("./update/homebrew-strategy.js");
+
+const asset = (tag: string) => {
+  const a = platformAsset(tag.replace(/^v/, ""), process.platform, process.arch);
+  return a ? [{ name: a }] : [];
+};
+
+const RELEASES = parseReleases([
+  { tag_name: "v1.10.0-beta.31", name: "v1.10.0-beta.31", draft: false, published_at: "2026-08-13T00:00:00Z", body: "## Fixed\n\n- **x** — the newest fix", assets: asset("v1.10.0-beta.31") },
+  { tag_name: "v1.10.0-beta.30", name: "v1.10.0-beta.30", draft: false, published_at: "2026-08-12T00:00:00Z", body: "## Fixed\n\n- **y** — an older fix", assets: asset("v1.10.0-beta.30") },
+]);
+
+/** git as a clean checkout on beta, one release behind; `dirty` makes status
+ *  answer, `noTags` makes the tag listing fail. */
+function checkoutGit(dirty: boolean, noTags = false) {
+  return async (args: string[]): Promise<string> => {
+    const a = args.join(" ");
+    if (noTags && a.startsWith("tag --list")) throw new Error("fatal: malformed object name origin/beta");
+    if (a === "rev-parse --show-toplevel") return APP_ROOT;
+    if (a === "rev-parse --abbrev-ref HEAD") return "beta";
+    if (a.startsWith("fetch")) return "";
+    if (a.startsWith("tag --list")) return "v1.10.0-beta.31\nv1.10.0-beta.30";
+    if (a.startsWith("describe")) return "v1.10.0-beta.30";
+    if (a === "rev-parse --short HEAD") return "abc1234";
+    if (a.startsWith("rev-parse --short")) return "def5678";
+    if (a === "show -s --format=%cI HEAD") return "2026-08-12T00:00:00Z";
+    if (a.startsWith("show -s")) return "2026-08-13T00:00:00Z";
+    if (a.startsWith("rev-list --count")) return "1";
+    if (a.startsWith("log")) return "fix(x): the newest fix";
+    if (a === "status --porcelain") return dirty ? " M main/services/updater.ts" : "";
+    throw new Error(`unexpected git call: git ${a}`);
+  };
+}
+
+/** git as a packaged install sees it: not a checkout, and nothing else works. */
+async function noRepoGit(args: string[]): Promise<string> {
+  if (args[0] === "rev-parse" && args[1] === "--show-toplevel") throw new Error("fatal: not a git repository");
+  throw new Error(`unexpected git call on a packaged install: git ${args.join(" ")}`);
+}
+
+type Kind = "git" | "tarball" | "homebrew" | "docker" | "dev";
+const KINDS: Kind[] = ["git", "tarball", "homebrew", "docker", "dev"];
+
+interface Spawned {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+}
+
+/** The env keys each script reads (scripts/update.sh and .ps1 for git,
+ *  install.sh and .ps1 for a tarball; the brew script reads none of them). An
+ *  unset key and an empty one read the same to every script (`${X:-}`,
+ *  `if ($env:X)`), so both are shown as "". */
+const READS: Record<string, string[]> = {
+  bash: [],
+  git: ["STAGE_UPDATE_BRANCH", "STAGE_UPDATE_CHECKOUT", "STAGE_UPDATE_DEFER_RESTART", "STAGE_UPDATE_TAG", "STAGE_UPDATE_TAG_COMMIT"],
+  tarball: ["STAGE_TRACK", "STAGE_UPDATE_DEFER_RESTART", "STAGE_UPDATE_MODE", "STAGE_VERSION"],
+  homebrew: [],
+};
+/** What every script is handed, whichever it is. */
+const PROTOCOL_KEYS = [
+  "STAGE_UPDATE_LIVE_LOG",
+  "STAGE_UPDATE_LOG",
+  "STAGE_UPDATE_NODE_DIR",
+  "STAGE_UPDATE_PROGRESS",
+  "STAGE_UPDATE_REPO",
+  "STAGE_UPDATE_RESTART_PENDING",
+  "STAGE_UPDATE_RESULT",
+  "STAGE_UPDATE_SERVER_PID",
+  "STAGE_UPDATE_SERVER_URL",
+];
+
+const norm = (s: string) => s.split(APP_ROOT).join("<root>").split(TMP).join("<data>").replace(process.platform, "<platform>");
+
+function updaterFor(checkout: boolean, opts: { dirty?: boolean; noTags?: boolean; spawned?: Spawned[] } = {}) {
+  const spawned = opts.spawned ?? [];
+  return new Updater({
+    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true) : noRepoGit,
+    fetchReleases: async () => RELEASES,
+    fetchTagCommit: async () => "a".repeat(40),
+    fetchTap: async () => new Response('class StageUtilityBeta < Formula\n  version "1.10.0-beta.31"\nend\n'),
+    version: () => "1.10.0-beta.30",
+    pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
+    stallMs: 60_000,
+    spawn: ((command: string, args: string[], o: { cwd: string; env: Record<string, string> }) => {
+      spawned.push({ command, args, cwd: o.cwd, env: o.env });
+      return { unref() {}, on() {}, once() {} };
+    }) as never,
+  });
+}
+
+/** The status every client reads, without what depends on the clock or the machine. */
+function statusOf(u: InstanceType<typeof Updater>): Record<string, unknown> {
+  const { lastCheckedAt: _at, selfRecovers, ...rest } = u.getStatus() as unknown as Record<string, unknown>;
+  assert.equal(typeof selfRecovers, "boolean");
+  return rest;
+}
+
+/** What an apply did: its refusal, or what it spawned and said. */
+async function applyOutcome(t: TestContext, act: () => Promise<unknown>, spawned: Spawned[]) {
+  const lines = captureConsole(t, "log", "warn");
+  try {
+    await act();
+  } catch (err) {
+    return { refused: (err as Error).message, said: lines.map(norm) };
+  }
+  assert.equal(spawned.length, 1, "one apply spawns once");
+  const [s] = spawned;
+  const strategy = /strategy=(\w+)/.exec(lines.join("\n"))?.[1] ?? "bash";
+  const env = Object.fromEntries(READS[strategy].map((k) => [k, s.env[k] ?? ""]));
+  for (const k of PROTOCOL_KEYS) assert.ok(s.env[k], `${k} reaches every script`);
+  return { command: norm(s.command), args: s.args.map(norm), cwd: norm(s.cwd), env, said: lines.map(norm) };
+}
+
+const brewPresent = BREW_PATHS.some((p) => fs.existsSync(p));
+let savedKind: string | undefined;
+
+function declare(kind: Kind): void {
+  if (kind === "dev") delete process.env.STAGE_UTILITY_INSTALL_KIND;
+  else process.env.STAGE_UTILITY_INSTALL_KIND = kind;
+}
+
+function clearRunFiles(): void {
+  for (const f of ["update-track", "update-result.json", "update-progress.json", "update-live.log", "update-restart-pending", "update-script.json"]) {
+    fs.rmSync(path.join(TMP, f), { force: true });
+  }
+}
+
+beforeEach(() => {
+  savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
+  clearRunFiles();
+});
+afterEach(() => {
+  if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
+  else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
+});
+
+// ---- the check -----------------------------------------------------------
+
+const CHECKOUT_STATUS = {
+  isGitRepo: true,
+  branch: "beta",
+  tracks: ["main", "beta"],
+  version: "1.10.0-beta.30",
+  currentSha: "abc1234",
+  currentDate: "2026-08-12T00:00:00Z",
+  behind: 1,
+  behindUserFacing: 1,
+  latestSha: "def5678",
+  latestDate: "2026-08-13T00:00:00Z",
+  changelog: ["x — the newest fix"],
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+  trackSource: "git",
+  currentTag: "v1.10.0-beta.30",
+  targetTag: "v1.10.0-beta.31",
+  releasesBehind: 1,
+  unreleasedCommits: 1,
+  tagBased: true,
+  changelogSections: [{ section: "Fixed", lines: ["x — the newest fix"], omitted: 0 }],
+  changelogIntro: null,
+};
+
+const PACKAGED_UNKNOWN_TRACK = {
+  isGitRepo: false,
+  branch: null,
+  tracks: ["main", "beta"],
+  version: "1.10.0-beta.30",
+  currentSha: null,
+  currentDate: null,
+  behind: 0,
+  behindUserFacing: 0,
+  latestSha: null,
+  latestDate: null,
+  changelog: [],
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: "Could not tell which update track this install follows, so there is nothing to compare against. Reinstall with the documented installer.",
+  trackSource: "unknown",
+};
+
+const updatable = { canUpdate: true, updateBlockedReason: null };
+const unrecognised = {
+  canUpdate: false,
+  updateBlockedReason:
+    'Could not tell how this copy was installed (detected "unknown"), so there is no safe way to update it in place. Update from the command line on the server.',
+};
+const brewState = brewPresent
+  ? updatable
+  : { canUpdate: false, updateBlockedReason: `Could not find brew. Looked in: ${BREW_PATHS.join(", ")}.` };
+
+const PACKAGED_STATUS = {
+  isGitRepo: false,
+  branch: "beta",
+  tracks: ["main", "beta"],
+  version: "1.10.0-beta.30",
+  currentSha: null,
+  currentDate: null,
+  behind: 1,
+  behindUserFacing: 1,
+  latestSha: null,
+  latestDate: "2026-08-13T00:00:00Z",
+  changelog: ["x — the newest fix"],
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+  trackSource: "version",
+  tagBased: true,
+  changelogSections: [{ section: "Fixed", lines: ["x — the newest fix"], omitted: 0 }],
+  changelogIntro: null,
+  currentTag: "v1.10.0-beta.30",
+  targetTag: "v1.10.0-beta.31",
+  releasesBehind: 1,
+  unreleasedCommits: 0,
+  awaitingPackage: null,
+};
+
+const CHECK: Record<`${Kind} ${"checkout" | "packaged"}`, Record<string, unknown>> = {
+  "git checkout": { ...CHECKOUT_STATUS, ...updatable },
+  "git packaged": { ...PACKAGED_UNKNOWN_TRACK, ...updatable },
+  "tarball checkout": { ...CHECKOUT_STATUS, ...updatable },
+  "tarball packaged": { ...PACKAGED_STATUS, ...updatable },
+  "homebrew checkout": { ...CHECKOUT_STATUS, ...brewState },
+  "homebrew packaged": { ...PACKAGED_STATUS, ...brewState },
+  "docker checkout": { ...CHECKOUT_STATUS, ...unrecognised },
+  "docker packaged": { ...PACKAGED_UNKNOWN_TRACK, ...unrecognised },
+  "dev checkout": { ...CHECKOUT_STATUS, ...updatable },
+  "dev packaged": { ...PACKAGED_UNKNOWN_TRACK, ...updatable },
+};
+
+describe("the check, per install kind and per checkout answer", () => {
+  for (const kind of KINDS) {
+    for (const checkout of [true, false]) {
+      const cell = `${kind} ${checkout ? "checkout" : "packaged"}` as const;
+      it(cell, async (t: TestContext) => {
+        captureConsole(t, "log", "warn");
+        declare(kind);
+        const u = updaterFor(checkout);
+        await u.checkForUpdate();
+        assert.deepEqual(statusOf(u), CHECK[cell]);
+      });
+    }
+  }
+});
+
+describe("the check where the cells above do not reach", () => {
+  it("a checkout whose tag listing fails follows its branch tip, without an error", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("git");
+    const u = updaterFor(true, { noTags: true });
+    await u.checkForUpdate();
+    const s = u.getStatus();
+    assert.deepEqual(
+      [s.error, s.tagBased, s.targetTag, s.currentTag, s.releasesBehind, s.behind],
+      [null, false, null, null, 0, 1],
+    );
+  });
+
+  // What the status tells the UI before an action that exits: whether a service
+  // manager brings the server back. With no supervisor in the environment, it is
+  // the install kind alone.
+  it("reports whether the server comes back by itself, per install kind", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const keys = ["INVOCATION_ID", "JOURNAL_STREAM", "XPC_SERVICE_NAME"];
+    const saved = keys.map((k) => process.env[k]);
+    t.after(() => keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i]))));
+    for (const k of keys) delete process.env[k];
+    const got = KINDS.map((kind) => {
+      declare(kind);
+      return `${kind} ${updaterFor(false).getStatus().selfRecovers}`;
+    });
+    assert.deepEqual(got, ["git false", "tarball true", "homebrew true", "docker false", "dev false"]);
+  });
+});
+
+// ---- the apply -----------------------------------------------------------
+
+const INSTALLER = "https://raw.githubusercontent.com/Cornerstone-Production/Stage-Utility/beta/install.sh";
+const GIT_SPAWN = { command: "bash", args: ["<root>/scripts/update.sh"], cwd: "<root>" };
+const TARBALL_SPAWN = { command: "bash", args: ["-c", `curl -fsSL ${INSTALLER} | bash`], cwd: "/" };
+const gitEnv = (over: Record<string, string> = {}) => ({
+  STAGE_UPDATE_BRANCH: "beta",
+  STAGE_UPDATE_CHECKOUT: "",
+  STAGE_UPDATE_DEFER_RESTART: "",
+  STAGE_UPDATE_TAG: "v1.10.0-beta.31",
+  STAGE_UPDATE_TAG_COMMIT: "a".repeat(40),
+  ...over,
+});
+const TARBALL_ENV = {
+  STAGE_TRACK: "beta",
+  STAGE_UPDATE_DEFER_RESTART: "",
+  STAGE_UPDATE_MODE: "swap",
+  STAGE_VERSION: "v1.10.0-beta.31",
+};
+const said = (kind: string, spawn: string, what = "applying update on beta", to = "v1.10.0-beta.31") => [
+  `[updater] ${what} — v1.10.0-beta.30 -> ${to} (1 commit)`,
+  `[updater] install kind=${kind} strategy=${kind} platform=<platform> root=<root>`,
+  `[updater] spawning ${spawn}`,
+];
+const GIT_SAID = said("git", "(cwd=<root>): bash <root>/scripts/update.sh");
+const TARBALL_SAID = said("tarball", `(cwd=/): bash -c curl -fsSL ${INSTALLER} | bash`);
+const NO_TRACK =
+  "Cannot tell which release track this install follows, so there is nothing safe to update to. Pick a track in Settings → Advanced, or re-run the installer with STAGE_TRACK set.";
+const NO_BREW = { refused: `Could not find brew. Looked in: ${BREW_PATHS.join(", ")}.`, said: [] };
+
+const APPLY: Record<`${Kind} ${"checkout" | "packaged"}`, unknown> = {
+  "git checkout": { ...GIT_SPAWN, env: gitEnv(), said: GIT_SAID },
+  "git packaged": { refused: NO_TRACK, said: [] },
+  "tarball checkout": { ...TARBALL_SPAWN, env: TARBALL_ENV, said: TARBALL_SAID },
+  "tarball packaged": { ...TARBALL_SPAWN, env: TARBALL_ENV, said: TARBALL_SAID },
+  // Asserted by shape below when brew is on this machine.
+  "homebrew checkout": brewPresent ? null : NO_BREW,
+  "homebrew packaged": brewPresent ? null : NO_BREW,
+  "docker checkout": { refused: unrecognised.updateBlockedReason, said: [] },
+  "docker packaged": { refused: unrecognised.updateBlockedReason, said: [] },
+  "dev checkout": { ...GIT_SPAWN, env: gitEnv(), said: GIT_SAID },
+  "dev packaged": { refused: NO_TRACK, said: [] },
+};
+
+describe("the apply after a check, per install kind and per checkout answer", () => {
+  for (const kind of KINDS) {
+    for (const checkout of [true, false]) {
+      const cell = `${kind} ${checkout ? "checkout" : "packaged"}` as const;
+      it(cell, async (t: TestContext) => {
+        captureConsole(t, "log", "warn");
+        declare(kind);
+        const spawned: Spawned[] = [];
+        const u = updaterFor(checkout, { spawned });
+        await u.checkForUpdate();
+        const got = await applyOutcome(t, () => u.applyUpdate(), spawned);
+        const want = APPLY[cell];
+        if (want === null) {
+          // Homebrew with brew on this machine: the brew script, from /.
+          const g = got as { command: string; args: string[]; cwd: string; env: object; said: string[] };
+          assert.equal(g.command, "bash");
+          assert.equal(g.cwd, "/");
+          assert.match(g.args[1], / upgrade stage-utility-beta;/);
+          assert.deepEqual(g.env, {});
+          assert.deepEqual(g.said.slice(0, 2), said("homebrew", "").slice(0, 2));
+        } else {
+          assert.deepEqual(got, want);
+        }
+      });
+    }
+  }
+
+  it("a deferred restart reaches the git script and the installer alike", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    for (const kind of ["git", "tarball"] as const) {
+      declare(kind);
+      const spawned: Spawned[] = [];
+      const u = updaterFor(kind === "git", { spawned });
+      await u.checkForUpdate();
+      await u.applyUpdate({ deferRestart: true });
+      assert.equal(spawned[0].env.STAGE_UPDATE_DEFER_RESTART, "1", kind);
+      clearRunFiles();
+    }
+  });
+
+  it("a dirty checkout refuses the update and the track switch, each in its own words", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("git");
+    const spawned: Spawned[] = [];
+    const u = updaterFor(true, { dirty: true, spawned });
+    await u.checkForUpdate();
+    await assert.rejects(u.applyUpdate(), { message: "Working tree has uncommitted changes; resolve them before updating." });
+    await assert.rejects(u.switchTrack("main"), { message: "Working tree has uncommitted changes; resolve them before switching tracks." });
+    await assert.rejects(u.switchTrack("nope"), { message: "Unknown update track: nope" });
+    assert.equal(spawned.length, 0);
+  });
+
+  it("an unrecognised install refuses a track switch before anything else", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("docker");
+    const u = updaterFor(false);
+    await assert.rejects(u.switchTrack("main"), { message: unrecognised.updateBlockedReason });
+  });
+
+  it("a track switch on a checkout checks out the other track's newest tag", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("git");
+    const spawned: Spawned[] = [];
+    const u = updaterFor(true, { spawned });
+    await u.checkForUpdate();
+    const got = await applyOutcome(t, () => u.switchTrack("main"), spawned);
+    assert.deepEqual(got, {
+      ...GIT_SPAWN,
+      env: gitEnv({ STAGE_UPDATE_BRANCH: "main", STAGE_UPDATE_CHECKOUT: "1", STAGE_UPDATE_TAG: "", STAGE_UPDATE_TAG_COMMIT: "" }),
+      said: said("git", "(cwd=<root>): bash <root>/scripts/update.sh", "switching to main", "def5678"),
+    });
+  });
+
+  it("a track switch whose tags cannot be listed goes unpinned, says so, and passes on no inherited tag", async (t: TestContext) => {
+    const saved = process.env.STAGE_UPDATE_TAG;
+    process.env.STAGE_UPDATE_TAG = "v9.9.9";
+    t.after(() => (saved === undefined ? delete process.env.STAGE_UPDATE_TAG : (process.env.STAGE_UPDATE_TAG = saved)));
+    captureConsole(t, "log", "warn");
+    declare("git");
+    const spawned: Spawned[] = [];
+    const u = updaterFor(true, { noTags: true, spawned });
+    const got = (await applyOutcome(t, () => u.switchTrack("main"), spawned)) as { env: Record<string, string>; said: string[] };
+    assert.equal(got.env.STAGE_UPDATE_TAG, "", "a tagless apply must not hand the script a tag the server inherited");
+    assert.equal(got.env.STAGE_UPDATE_BRANCH, "main");
+    assert.equal(got.env.STAGE_UPDATE_CHECKOUT, "1");
+    assert.match(got.said[0], /^\[updater\] could not resolve the newest release on main; applying unpinned — .*malformed object name/);
+  });
+
+  it("a track switch on a tarball install pins the newest published release on that track", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("tarball");
+    const spawned: Spawned[] = [];
+    const u = updaterFor(false, { spawned });
+    const got = (await applyOutcome(t, () => u.switchTrack("main"), spawned)) as { env: Record<string, string>; cwd: string };
+    assert.equal(got.cwd, "/");
+    assert.equal(got.env.STAGE_TRACK, "main");
+    assert.equal(got.env.STAGE_VERSION, "");
+  });
+});
+
+// ---- what the poller decides once the script reports -------------------------
+
+describe("the restart decision, once the script reports", () => {
+  async function started(t: TestContext) {
+    const lines = captureConsole(t, "log", "warn");
+    declare("tarball");
+    const u = updaterFor(false);
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    assert.equal(u.getStatus().phase, "updating");
+    const report = (ok: boolean) =>
+      fs.writeFileSync(
+        path.join(TMP, "update-result.json"),
+        JSON.stringify({ ok, finishedAt: new Date(Date.now() + 1000).toISOString(), log: ok ? "" : "npm ci failed" }),
+      );
+    return { u, lines, report };
+  }
+
+  it("a script that succeeded with no restart pending restarts into the new version", async (t: TestContext) => {
+    const { u, lines, report } = await started(t);
+    report(true);
+    await until(() => u.getStatus().step === "restarting", "the poller to read the result", 5000);
+    assert.equal(u.getStatus().phase, "updating");
+    assert.ok(lines.includes("[updater] build succeeded — restarting into the new version"), JSON.stringify(lines));
+  });
+
+  it("a deferred restart leaves the new build waiting for the operator", async (t: TestContext) => {
+    const { u, lines, report } = await started(t);
+    fs.writeFileSync(path.join(TMP, "update-restart-pending"), "now");
+    report(true);
+    await until(() => u.getStatus().phase === "idle", "the poller to read the result", 5000);
+    const s = u.getStatus();
+    assert.equal(s.step, null);
+    assert.equal(s.restartPending, true);
+    assert.ok(lines.includes("[updater] build applied — restart deferred until the operator takes it"), JSON.stringify(lines));
+  });
+
+  it("a failed script leaves the server running and says so", async (t: TestContext) => {
+    const { u, lines, report } = await started(t);
+    report(false);
+    await until(() => u.getStatus().phase === "idle", "the poller to read the result", 5000);
+    const s = u.getStatus();
+    assert.equal(s.step, null);
+    assert.equal(s.lastResult?.ok, false);
+    assert.equal(s.lastResult?.log, "npm ci failed");
+    assert.ok(lines.includes("[updater] update FAILED — server left running on the current version (see update.log)"), JSON.stringify(lines));
+  });
+});

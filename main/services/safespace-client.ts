@@ -31,13 +31,13 @@ const LIMIT_HEADER = "X-RateLimit-Limit";
 const REMAINING_HEADER = "X-RateLimit-Remaining";
 const RESET_HEADER = "X-RateLimit-Reset";
 
-/** A header as a finite non-negative number, or null. */
+/** A header as a finite non-negative decimal number, or null. Not Number(): it
+ *  reads "0x10" as 16 and "1e3" as 1000, and a header that is neither is not a quota. */
 function num(raw: string | null): number | null {
-  if (raw === null) return null;
-  const t = raw.trim();
-  if (t === "") return null;
+  const t = raw?.trim();
+  if (!t || !/^\d+(?:\.\d+)?$/.test(t)) return null;
   const n = Number(t);
-  return Number.isFinite(n) && n >= 0 ? n : null;
+  return Number.isFinite(n) ? n : null;
 }
 
 /** Numeric reset values use magnitude to distinguish epoch milliseconds, epoch seconds and relative seconds. */
@@ -128,9 +128,15 @@ export class SafeSpaceClient {
 
     this.observe(res.headers, now);
 
+    // Neither refusal reads its body, and an unread body holds the connection
+    // until it is collected.
+    if (!res.ok) await res.body?.cancel().catch(() => undefined);
+
     if (res.status === 429) {
       // Take the longer of Retry-After and any hold observe() already set from X-RateLimit-Reset.
-      const after = resetDelayMs(res.headers.get("retry-after"), now) ?? DEFAULT_RESET_MS;
+      // Retry-After is delta-seconds or a date, never the epoch-magnitude forms X-RateLimit-Reset
+      // may take, so it has its own reader.
+      const after = retryAfterMs(res.headers.get("retry-after"), now, MAX_HOLD_MS) ?? DEFAULT_RESET_MS;
       const wait = Math.max(after, this.holdUntil - now);
       this.holdUntil = now + wait;
       return {

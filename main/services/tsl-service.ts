@@ -10,7 +10,7 @@ import { clamp } from "./clamp.js";
 import * as net from "node:net";
 
 import type { PeopleCountDTO } from "../types/stage.js";
-import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
+import { ConnectionLifecycle, dialTarget, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { sensourceService } from "./sensource-service.js";
 import { scrubCause } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
@@ -67,9 +67,7 @@ function labelFor(feed: TslFeed, value: number | null): string {
   return `${feed.prefix ?? ""}${n}${feed.suffix ?? ""}`;
 }
 
-class TslService extends ConnectionLifecycle {
-  private host: string | null = null;
-  private port: number | null = null;
+class TslService extends ConnectionLifecycle<{ host: string; port: number }> {
   private feeds: TslFeed[] = [];
 
   private socket: net.Socket | null = null;
@@ -80,10 +78,6 @@ class TslService extends ConnectionLifecycle {
     super("tsl", "tsl:status");
   }
 
-  protected get configured(): boolean {
-    return !!this.host && !!this.port;
-  }
-
   /** Is a scoreboard connected and being fed people counts right now? Read by
    *  SenSource's poll gate, which otherwise counts only browsers. */
   isSending(): boolean {
@@ -91,11 +85,8 @@ class TslService extends ConnectionLifecycle {
   }
 
   configure(host: string, port: number, feeds: TslFeed[]): void {
-    this.host = host?.trim() || null;
-    this.port = port > 0 ? Math.floor(port) : null;
     this.feeds = feeds;
-    this.resetReport();
-    this.restart();
+    this.retarget(dialTarget(host, port));
   }
 
   /** Update only the feed list (e.g. when zones/mappings change). */
@@ -104,9 +95,12 @@ class TslService extends ConnectionLifecycle {
     if (this.connected) this.sendAll(sensourceService.getLatest());
   }
 
+  protected override get startNote(): string | null {
+    return this.target && `connecting ${this.target.host}:${this.target.port}`;
+  }
+
   override start(): void {
     if (this.running || !this.configured) return;
-    console.log(`[tsl] connecting ${this.host}:${this.port}`);
     super.start();
     if (!this.refreshTimer) {
       this.refreshTimer = setInterval(() => {
@@ -145,26 +139,26 @@ class TslService extends ConnectionLifecycle {
   }
 
   protected async connect(): Promise<void> {
-    if (!this.running || !this.host || !this.port) return;
+    const t = this.target;
+    if (!this.running || !t) return;
     // close checks current(run) because an old socket can close after restart.
     const run = this.run;
-    const sock = net.connect({ host: this.host, port: this.port });
+    const sock = net.connect({ host: t.host, port: t.port });
     this.socket = sock;
     sock.on("connect", () => {
       this.connected = true;
-      this.resetBackoff();
-      this.report("connected", `Sending to ${this.host}:${this.port}`);
+      this.reachable(`Sending to ${t.host}:${t.port}`);
       this.sendAll(sensourceService.getLatest());
     });
     sock.on("error", (err) => {
-      this.noteOutage(`${this.host}:${this.port} unreachable (${err.message})`);
-      this.report("error", `Can't reach ${this.host}:${this.port} — ${err.message}`);
+      this.noteOutage(`${t.host}:${t.port} unreachable (${err.message})`);
+      this.report("error", `Can't reach ${t.host}:${t.port} — ${err.message}`);
     });
     sock.on("close", () => {
       if (this.socket === sock) this.socket = null;
       if (!this.current(run)) return;
       this.connected = false;
-      this.scheduleReconnect();
+      this.scheduleReconnect(run);
     });
   }
 
