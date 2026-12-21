@@ -15,7 +15,7 @@ import { SHA256_FINGERPRINT } from "../../providers/wireless/tls-certificate.js"
 import { inRange } from "../clamp.js";
 import { PORT_RANGE, configPort } from "../integration-targets.js";
 import { METER_RATE_MS, integrationConfigProblem } from "../settings-rules.js";
-import { OSC_CONFIG_RULES, createdTargetName, parseTargetPatch, wrappedPatch } from "../target-list.js";
+import { OSC_CONFIG_RULES, WIRELESS_CONFIG_RULES, createdTargetName, parseTargetPatch, wrappedPatch } from "../target-list.js";
 import type { OscArg } from "../../types/osc.js";
 
 
@@ -96,7 +96,7 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       const id = wirelessConnMatch[1];
       const body = await readJsonObject(req);
       const rawPatch = wrappedPatch(body);
-      const patch = parseTargetPatch(rawPatch, { providerId: true, kept: wirelessManager.listConnections().find((c) => c.id === id) });
+      const patch = parseTargetPatch(rawPatch, { providerId: true, configRules: WIRELESS_CONFIG_RULES, openConfig: true, kept: wirelessManager.listConnections().find((c) => c.id === id) });
       json(res, await wirelessManager.updateConnection({ id, patch }));
       return;
     }

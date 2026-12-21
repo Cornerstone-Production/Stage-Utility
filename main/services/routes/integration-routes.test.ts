@@ -205,3 +205,22 @@ test("a trust for a Spectera connection that is not running is refused", async (
   assert.equal(out.status, 409);
   assert.match(String((out.json as { error: string }).error), /not running/);
 });
+
+// ── PATCH /api/wireless/connections/:id ──────────────────────────────────────
+
+test("a wireless host that is not one line of at most 253 characters is refused, and the provider's own fields are not", async () => {
+  const conn = (await wirelessManager.addConnection({ name: "Rack", providerId: "shure-ulxd" })).at(-1)!;
+  const path = `/api/wireless/connections/${conn.id}`;
+  for (const host of ["h".repeat(254), "a\nb"]) {
+    // The route lets the refusal throw; the dispatcher answers its status.
+    await assert.rejects(
+      callRoute(integrationRoutes, path, { method: "PATCH", body: { config: { host } } }),
+      (err: { status?: number }) => err.status === 400,
+      `host ${JSON.stringify(host).slice(0, 20)} was taken`,
+    );
+  }
+  const ok = await callRoute(integrationRoutes, path, { method: "PATCH", body: { config: { host: "192.0.2.20", port: 2202, channels: 2 } } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(wirelessManager.listConnections().find((c) => c.id === conn.id)?.config.host, "192.0.2.20");
+  await wirelessManager.removeConnection({ id: conn.id });
+});

@@ -125,6 +125,13 @@ export const ROSSTALK_CONFIG_RULES: Record<string, ConfigFieldRule> = {
   family: ["carbonite", "ultrix"],
 };
 
+/** The config field every wireless connection's provider declares the same way
+ *  (hostField). The rest of its config is the provider's own (parseTargetPatch's
+ *  openConfig). */
+export const WIRELESS_CONFIG_RULES: Record<string, ConfigFieldRule> = {
+  host: "string",
+};
+
 /** An OSC target's subscribe cadence in seconds, as its panel offers it. */
 export const OSC_SUBSCRIBE_SEC = { min: 1, max: 60 } as const;
 
@@ -169,7 +176,8 @@ export interface TargetPatch {
  * `configRules` is the shape of a `config`: OSC and RossTalk have a fixed set of
  * fields and refuse an unknown key or a wrong type. A wireless connection's
  * config is whatever its provider declares, and its secrets are folded (and
- * logged) by the manager, so it passes no rules and is only held to being an object.
+ * logged) by the manager, so it passes `openConfig`: the rules hold the fields they
+ * name (its host) and any other key is the provider's.
  * `kept` is the target as it is stored: a name or config text it already holds
  * saves back with the rest of an edit even where it is past a bound added since
  * (storedOr), so a panel that sends the whole config is not refused for a value
@@ -177,7 +185,12 @@ export interface TargetPatch {
  */
 export function parseTargetPatch(
   raw: Record<string, unknown>,
-  opts: { providerId?: boolean; configRules?: Record<string, ConfigFieldRule>; kept?: { name: string; config?: Record<string, unknown> } } = {},
+  opts: {
+    providerId?: boolean;
+    configRules?: Record<string, ConfigFieldRule>;
+    openConfig?: boolean;
+    kept?: { name: string; config?: Record<string, unknown> };
+  } = {},
 ): TargetPatch {
   const patch: TargetPatch = {};
   if (raw.name !== undefined) {
@@ -199,7 +212,10 @@ export function parseTargetPatch(
     if (rules) {
       for (const [key, value] of Object.entries(raw.config)) {
         const rule = Object.hasOwn(rules, key) ? rules[key] : undefined;
-        if (rule === undefined) throw new InvalidTargetPatchError(`config.${key} is not a setting of this target`);
+        if (rule === undefined) {
+          if (opts.openConfig) continue;
+          throw new InvalidTargetPatchError(`config.${key} is not a setting of this target`);
+        }
         if (!storedOr(value, opts.kept?.config?.[key], (v) => !violatesRule(v, rule))) throw new InvalidTargetPatchError(`config.${key} is not a valid ${ruleText(rule)}`);
       }
     }

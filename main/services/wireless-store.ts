@@ -5,6 +5,7 @@
 import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
 import { DataStore } from "./data-store.js";
 import { checked, optional, targetEntries } from "./restore-check.js";
+import { WIRELESS_CONFIG_RULES } from "./target-list.js";
 import { splitConfig } from "./wireless-credentials.js";
 
 export interface WirelessConnectionConfig {
@@ -35,7 +36,7 @@ export const wirelessStore = new DataStore<WirelessConnectionConfig[]>("wireless
   // restored as it is and loads as unreadable: nothing is sent to that base
   // station until a certificate is trusted.
   restoreCheck: checked((raw) =>
-    targetEntries(raw, "the wireless connections", "wireless").map((c, i) => {
+    targetEntries(raw, "the wireless connections", "wireless", WIRELESS_CONFIG_RULES).map((c, i) => {
       optional(c.providerId, "string", `wireless connection ${i + 1}'s provider`);
       const { tlsPin, ...rest } = c;
       const entry = { ...rest, config: splitConfig((c.config ?? {}) as Record<string, unknown>).safe };

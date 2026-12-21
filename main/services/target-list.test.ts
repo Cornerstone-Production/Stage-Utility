@@ -15,6 +15,7 @@ import {
   OSC_CONFIG_RULES,
   TARGET_NAME_MAX,
   TARGET_TEXT_MAX,
+  WIRELESS_CONFIG_RULES,
   createdTargetName,
   fitTargetEntry,
   newTargetName,
@@ -67,6 +68,15 @@ describe("a config text", () => {
     }
     assert.doesNotThrow(() => parseTargetPatch({ config: { host: "h".repeat(TARGET_TEXT_MAX), subscribeAddress: "" } }, { configRules: OSC_CONFIG_RULES }));
   });
+
+  test("a wireless connection's host is held the same way, and the rest of its config is its provider's", () => {
+    const wireless = { providerId: true, configRules: WIRELESS_CONFIG_RULES, openConfig: true };
+    for (const host of ["h".repeat(TARGET_TEXT_MAX + 1), "a\nb"]) {
+      assert.throws(() => parseTargetPatch({ config: { host } }, wireless), InvalidTargetPatchError, `host ${JSON.stringify(host).slice(0, 20)}`);
+    }
+    const config = { host: "192.168.1.120", port: 2202, channels: 4, password: "x" };
+    assert.deepEqual(parseTargetPatch({ config }, wireless).config, config, "a provider's own field was refused");
+  });
 });
 
 describe("a target read from a file", () => {
@@ -105,6 +115,7 @@ describe("each target store's restore", () => {
   const cases = [
     ["osc-targets.json", "the OSC targets", { port: 8000 }],
     ["rosstalk-targets.json", "the RossTalk targets", { port: 7788, family: "carbonite" }],
+    ["wireless-connections.json", "the wireless connections", { port: 2202 }],
   ] as const;
   for (const [file, list, rest] of cases) {
     test(`${file} drops a host that is not one short line, and says which list`, async (t) => {
