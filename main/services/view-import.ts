@@ -36,7 +36,7 @@ import { isSafeKey } from "./safe-key.js";
 import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
 import { walkLayoutObjects } from "./layout-walk.js";
-import { isLayoutShape, MAX_NDI_SOURCE, MAX_VIEW_NAME } from "../types/views.js";
+import { isLayoutShape, MAX_VIEW_NAME } from "../types/views.js";
 import type { PatchFile, Slot } from "../types/stage.js";
 import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
@@ -374,14 +374,6 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     takenNames.add(name);
     reportViews.push(name === v.name ? { id: v.id, name } : { id: v.id, name, renamedFrom: cutText(v.name, 200) });
     let next: View = { ...v, name };
-    // An NDI source is a stream name: one line of at most MAX_NDI_SOURCE, as a view save holds it.
-    // The file may carry any length, so it is fitted here and the cut is said, never refused.
-    if (typeof v.ndiSource === "string" && !isOneLine(v.ndiSource, MAX_NDI_SOURCE)) {
-      const ndiSource = fitOneLine(v.ndiSource, MAX_NDI_SOURCE) || null;
-      console.log(`[view-import] ${scrub(`"${name}"'s NDI source was ${cutText(JSON.stringify(v.ndiSource), 60)}; not one line of at most ${MAX_NDI_SOURCE} characters, imported as ${JSON.stringify(ndiSource)}`)}`);
-      skipped.push(`"${name}"'s NDI source was not one line of at most ${MAX_NDI_SOURCE} characters; it was cut to fit`);
-      next = { ...next, ndiSource };
-    }
     if (v.kind === "slots") {
       if (v.boardId !== undefined) next = { ...next, boardId: pointAt(v.boardId, `"${name}"`) };
     } else if (v.boardId !== undefined) {
