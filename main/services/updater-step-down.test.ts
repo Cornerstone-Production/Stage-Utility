@@ -41,10 +41,14 @@ const INSTALLED = `${MAJOR}.1.0-beta.3`;
 const BETA_NEXT = `v${MAJOR}.1.0-beta.4`;
 const STABLE = `v${MAJOR}.0.0`;
 
-const RELEASES = parseReleases([BETA_NEXT, `v${INSTALLED}`, STABLE].map((tag) => ({ tag_name: tag, name: tag, draft: false, published_at: "2026-12-01T00:00:00Z", body: "" })));
+/** A stable release from before signing began, as main's newest was when this shipped. */
+const UNSIGNED_STABLE = "v1.0.0";
 
-/** git as a clean checkout on beta, at INSTALLED, with STABLE the newest on main. */
-async function checkoutGit(args: string[]): Promise<string> {
+const releases = (stable: string) =>
+  parseReleases([BETA_NEXT, `v${INSTALLED}`, stable].map((tag) => ({ tag_name: tag, name: tag, draft: false, published_at: "2026-12-01T00:00:00Z", body: "" })));
+
+/** git as a clean checkout on beta, at INSTALLED, with `stable` the newest on main. */
+const checkoutGit = (STABLE: string) => async (args: string[]): Promise<string> => {
   const a = args.join(" ");
   if (a === "rev-parse --show-toplevel") return APP_ROOT;
   if (a === "rev-parse --abbrev-ref HEAD") return "beta";
@@ -58,16 +62,16 @@ async function checkoutGit(args: string[]): Promise<string> {
   if (a.startsWith("log")) return "fix(x): a fix";
   if (a === "status --porcelain") return "";
   throw new Error(`unexpected git call: git ${a}`);
-}
+};
 
 type Env = Record<string, string | undefined>;
 
 /** An updater whose every spawn is recorded and runs a script that fails at once, as
  *  a refused or broken update does, so the run ends and the next may start. */
-function updater(spawned: Env[]) {
+function updater(spawned: Env[], stable = STABLE) {
   return new Updater({
-    git: checkoutGit,
-    fetchReleases: async () => RELEASES,
+    git: checkoutGit(stable),
+    fetchReleases: async () => releases(stable),
     fetchTagCommit: async () => "a".repeat(40),
     version: () => INSTALLED,
     pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
@@ -133,6 +137,23 @@ afterEach(() => {
     if (saved[k] === undefined) delete process.env[k];
     else process.env[k] = saved[k];
   }
+});
+
+describe("a track switch to a track with no signed release", () => {
+  it("is refused before anything runs, saying there is no signed release on this track yet, and logged", async (t: TestContext) => {
+    const logs = captureConsole(t, "log", "warn");
+    const spawned: Env[] = [];
+    const u = updater(spawned, UNSIGNED_STABLE);
+    await u.checkForUpdate();
+    await assert.rejects(u.switchTrack("main"), (err: Error & { status?: number }) => {
+      assert.match(err.message, /^Cannot switch to main: no signed release on this track yet: the newest release on main is v1\.0\.0, older than v[\d.]+-beta\.\d+, the first with a signed manifest/);
+      assert.equal(err.status, 409);
+      return true;
+    });
+    assert.deepEqual(spawned, [], "no update script was started");
+    assert.equal(u.getStatus().phase, "idle");
+    assert.ok(logs.some((l) => /\[updater\] refused the switch to main: no signed release on this track yet/.test(l)), "a line /log shows");
+  });
 });
 
 describe("the track-switch permission", () => {

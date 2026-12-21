@@ -83,7 +83,11 @@ installed version from `HEAD:package.json`):
   it out, and its manifest is still checked: `[update] the track switch to main
   steps down from v1.32.0-beta.4 to v1.31.2, the newest release on main: allowed for
   this switch only`. A scheduled update, **Update now**, a retry and the first update
-  after a restart never may.
+  after a restart never may. A switch to a track whose newest release is from before
+  signing began is refused on a git install before anything runs, and the reason is
+  what **Switch track** shows: `Cannot switch to main: no signed release on this track
+  yet: …`, with the same on an `[updater]` line. It works again once that track
+  publishes a signed release.
 - **No release to check.** A track that has never released follows its branch tip,
   which nothing signs: `[update] following the tip of origin/beta, which has never
   released: unverified, since no signed release exists to check it against`. A track

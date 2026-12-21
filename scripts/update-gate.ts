@@ -38,12 +38,13 @@
 // git-strategy.ts blanks it), so the override reaches this only from a hand-run update.
 
 import { execFileSync } from "node:child_process";
-import { compareTags, isOnTrack, latestOnTrack, parseTag, type ParsedTag } from "../main/services/release-tags.ts";
+import { compareTags, FIRST_SIGNED, isOnTrack, latestOnTrack, parseTag, type ParsedTag } from "../main/services/release-tags.ts";
 import { isMain } from "./is-main.ts";
 import { shown } from "./update-log-text.ts";
 
-/** The first release that publishes a signed manifest. Every tag from here on is verified. */
-export const FIRST_SIGNED = "v1.31.0-beta.12";
+/** The first release that publishes a signed manifest, kept beside the version ordering
+ *  (main/services/release-tags.ts) so the updater's track switch reads the same one. */
+export { FIRST_SIGNED };
 
 /** Exit statuses, as the update scripts read them. */
 export const GO_VERIFY = 0;

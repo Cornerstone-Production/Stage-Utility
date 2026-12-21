@@ -44,9 +44,10 @@ import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
 
 import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
-import { latestOnTrack } from "./release-tags.js";
+import { compareTags, FIRST_SIGNED, latestOnTrack, parseTag, type ParsedTag } from "./release-tags.js";
+import { Refused } from "./refused.js";
 import { logUpdateEvent, updateLogPath } from "./update-log.js";
-import { scrubCause, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -450,6 +451,15 @@ export class Updater {
     }
 
     const tag = await this.targetTagFor(branch);
+    // A git checkout refuses a release from before signing began (scripts/update-gate.ts),
+    // so a switch to a track whose newest is one would only fail in the script, after
+    // this request has answered. Refused here, where the operator reads why.
+    const target = tag ? parseTag(tag) : null;
+    if (target && compareTags(target, parseTag(FIRST_SIGNED) as ParsedTag) < 0 && (await this.isCheckout())) {
+      const why = `no signed release on this track yet: the newest release on ${branch} is ${target.tag}, older than ${FIRST_SIGNED}, the first with a signed manifest, which this install checks every update against. It stays on its current track until ${branch} has a signed release.`;
+      logUpdateEvent(scrub(`refused the switch to ${branch}: ${why}`));
+      throw new Refused(`Cannot switch to ${branch}: ${why}`, 409);
+    }
     // The newest release on the chosen track, worked out here, may be older than
     // the one installed (beta to stable). This run, and only this run, may install
     // it; its signed manifest must still verify (scripts/update-gate.ts).

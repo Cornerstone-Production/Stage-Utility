@@ -17,6 +17,11 @@
 // That would hand every box a prerelease the moment a stable release shipped.
 // The comparator below implements semver precedence and is unit-tested.
 
+/** The first release that publishes a signed release-commit.txt. A git checkout
+ *  verifies every tag from here on and refuses any older one (scripts/update-gate.ts);
+ *  the updater refuses a track switch whose newest release is older. */
+export const FIRST_SIGNED = "v1.31.0-beta.12";
+
 /** A release tag, parsed. `pre` is empty for a stable release. */
 export interface ParsedTag {
   tag: string;
