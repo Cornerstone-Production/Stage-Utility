@@ -462,7 +462,9 @@ jobs:
           git commit -m "chore(release): v$V [skip ci]"
           git tag "v$V"
 
-          # Push the branch fast-forward only, then the tag. Never a force.
+          # The branch, fast-forward only, and the tag in one atomic push: both
+          # land or neither does. A bump on the branch with no tag would fail every
+          # later run at `npm version`, on a package.json already at this version.
           #
           # A rejection here means the branch moved while we were verifying:
           # something merged during the gate, which on beta, where merges queue
@@ -479,8 +481,7 @@ jobs:
           # Only that rejection stands down. A push that fails for any other
           # reason (a bad token, a protected branch, the network) is an error: it
           # must not read as "someone else will release this".
-          if out=$(git push "$REMOTE" "HEAD:${GITHUB_REF_NAME}" 2>&1); then
-            git push "$REMOTE" "v$V"
+          if out=$(git push --atomic "$REMOTE" "HEAD:${GITHUB_REF_NAME}" "v$V" 2>&1); then
             echo "pushed=true" >> "$GITHUB_OUTPUT"
             echo "bump=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           else
