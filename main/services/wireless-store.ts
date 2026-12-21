@@ -35,7 +35,7 @@ export const wirelessStore = new DataStore<WirelessConnectionConfig[]>("wireless
   // restored as it is and loads as unreadable: nothing is sent to that base
   // station until a certificate is trusted.
   restoreCheck: checked((raw) =>
-    targetEntries(raw, "the wireless connections").map((c, i) => {
+    targetEntries(raw, "the wireless connections", "wireless").map((c, i) => {
       optional(c.providerId, "string", `wireless connection ${i + 1}'s provider`);
       const { tlsPin, ...rest } = c;
       const entry = { ...rest, config: splitConfig((c.config ?? {}) as Record<string, unknown>).safe };

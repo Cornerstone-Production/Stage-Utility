@@ -8,7 +8,7 @@ import type { CertificateEvent, DeviceChannel, DeviceProvider, Failure, TrustOut
 import type { ConnectionState } from "../types/integrations.js";
 import { providerRegistry } from "../providers/registry.js";
 import { stageController } from "./stage-controller.js";
-import { scrubCause, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 /** The provider and settings a provider was connected with. */
 export interface ConnectedWith {
@@ -191,7 +191,7 @@ export class DeviceManager {
         this.entries.set(connectionId, { provider, connectionId, connectionName, ...connectedWith });
         conn.connection = provider.getConnectionState();
         Object.assign(conn, failureFields(provider.getConnectionFailure()));
-        console.log(`[device-manager] connected: ${connectionId} (${conn.name})`);
+        console.log(`[device-manager] connected: ${scrub(`${connectionId} (${conn.name})`)}`);
       } catch (err) {
         const msg = errorMessage(err);
         console.error("[device-manager] connect error for:", connectionId, scrubCause(msg));

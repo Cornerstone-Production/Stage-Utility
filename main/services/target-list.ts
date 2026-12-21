@@ -11,7 +11,13 @@
 import { Refused } from "./refused.js";
 import { inRange, type Range } from "./clamp.js";
 import { firstFreeNumbered } from "./first-free.js";
-import { isRecord } from "../types/is-record.js";
+import { fitOneLine, isOneLine, isRecord, storedOr } from "../types/is-record.js";
+
+/** The longest target name: one line, as a saved layout's or a group's name is. */
+export const TARGET_NAME_MAX = 80;
+
+/** The longest text a target's config holds (a host, an OSC address): a DNS name's longest. */
+export const TARGET_TEXT_MAX = 253;
 
 /** An id no entry in the list has: a 404. */
 export class UnknownTargetError extends Refused {
@@ -34,6 +40,29 @@ export function requireTarget<T extends { id: string }>(list: readonly T[], id: 
   const found = list.find((t) => t.id === id);
   if (!found) throw new UnknownTargetError(`${label}: unknown id ${id}`);
   return found;
+}
+
+/**
+ * A target's name as a write takes it: text, trimmed, with something in it and one
+ * line of at most TARGET_NAME_MAX characters, else an InvalidTargetPatchError (400).
+ * The one rule for a create, a PATCH and every list: a name reaches every panel
+ * and the log.
+ */
+export function targetName(v: unknown): string {
+  if (typeof v !== "string" || v.trim() === "") throw new InvalidTargetPatchError("name must be a non-empty string");
+  const name = v.trim();
+  if (!isOneLine(name, TARGET_NAME_MAX)) throw new InvalidTargetPatchError(`name must be one line of at most ${TARGET_NAME_MAX} characters`);
+  return name;
+}
+
+/**
+ * The name a create body gives, or undefined when it gives none: absent, or blank
+ * (newTargetName then numbers one). Anything else is held to targetName, so a name
+ * that is not text, or breaks its bounds, is a 400 rather than a silent default.
+ */
+export function createdTargetName(v: unknown): string | undefined {
+  if (v === undefined || (typeof v === "string" && v.trim() === "")) return undefined;
+  return targetName(v);
 }
 
 /**
@@ -78,7 +107,8 @@ export function withLiveState<T extends { id: string; connection: unknown; messa
 }
 
 /**
- * What a `config` field may hold: text (blank allowed: a cleared host), a port
+ * What a `config` field may hold: one line of text of at most TARGET_TEXT_MAX
+ * characters (blank allowed: a cleared host), a port
  * (an integer 1 to 65535), a positive number, a number in a range, or one of a
  * fixed set of words.
  */
@@ -107,12 +137,13 @@ export const OSC_CONFIG_RULES: Record<string, ConfigFieldRule> = {
 };
 
 function ruleText(rule: ConfigFieldRule): string {
+  if (rule === "string") return `one line of text of at most ${TARGET_TEXT_MAX} characters`;
   if (typeof rule === "string") return rule;
   return isRange(rule) ? `number from ${rule.min} to ${rule.max}` : rule.join(" or ");
 }
 
 function violatesRule(value: unknown, rule: ConfigFieldRule): boolean {
-  if (rule === "string") return typeof value !== "string";
+  if (rule === "string") return !isOneLine(value, TARGET_TEXT_MAX);
   if (rule === "port") return typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65535;
   if (rule === "positive") return typeof value !== "number" || !Number.isFinite(value) || value <= 0;
   if (isRange(rule)) return typeof value !== "number" || !inRange(rule, value);
@@ -139,17 +170,18 @@ export interface TargetPatch {
  * fields and refuse an unknown key or a wrong type. A wireless connection's
  * config is whatever its provider declares, and its secrets are folded (and
  * logged) by the manager, so it passes no rules and is only held to being an object.
+ * `kept` is the target as it is stored: a name or config text it already holds
+ * saves back with the rest of an edit even where it is past a bound added since
+ * (storedOr), so a panel that sends the whole config is not refused for a value
+ * it did not change.
  */
 export function parseTargetPatch(
   raw: Record<string, unknown>,
-  opts: { providerId?: boolean; configRules?: Record<string, ConfigFieldRule> } = {},
+  opts: { providerId?: boolean; configRules?: Record<string, ConfigFieldRule>; kept?: { name: string; config?: Record<string, unknown> } } = {},
 ): TargetPatch {
   const patch: TargetPatch = {};
   if (raw.name !== undefined) {
-    if (typeof raw.name !== "string" || raw.name.trim() === "") {
-      throw new InvalidTargetPatchError("name must be a non-empty string");
-    }
-    patch.name = raw.name.trim();
+    patch.name = typeof raw.name === "string" && raw.name.trim() === opts.kept?.name ? opts.kept.name : targetName(raw.name);
   }
   if (opts.providerId && raw.providerId !== undefined) {
     if (typeof raw.providerId !== "string" || raw.providerId === "") {
@@ -168,7 +200,7 @@ export function parseTargetPatch(
       for (const [key, value] of Object.entries(raw.config)) {
         const rule = Object.hasOwn(rules, key) ? rules[key] : undefined;
         if (rule === undefined) throw new InvalidTargetPatchError(`config.${key} is not a setting of this target`);
-        if (violatesRule(value, rule)) throw new InvalidTargetPatchError(`config.${key} is not a valid ${ruleText(rule)}`);
+        if (!storedOr(value, opts.kept?.config?.[key], (v) => !violatesRule(v, rule))) throw new InvalidTargetPatchError(`config.${key} is not a valid ${ruleText(rule)}`);
       }
     }
     patch.config = raw.config;
@@ -185,4 +217,39 @@ export function wrappedPatch(body: Record<string, unknown>): Record<string, unkn
   if (body.patch === undefined) return body;
   if (!isRecord(body.patch)) throw new InvalidTargetPatchError("patch must be an object");
   return body.patch;
+}
+
+/**
+ * `entry` (a target read from a file: a restore, a view import) made to fit what the
+ * routes take, never refused: a name that is not one line of at most TARGET_NAME_MAX
+ * is fitted (fallback: the id), and a config text (a rule of "string") that is not
+ * one line of at most TARGET_TEXT_MAX is dropped, so the target runs on its default.
+ * `say(what, value, outcome)` reports each change. Anything else is left as it
+ * is, for the caller's own checks.
+ */
+export function fitTargetEntry(
+  entry: Record<string, unknown>,
+  configRules: Record<string, ConfigFieldRule>,
+  say: (what: string, value: unknown, outcome: string) => void,
+): Record<string, unknown> {
+  const who = String(entry.id);
+  let out = entry;
+  if (typeof entry.name === "string" && !isOneLine(entry.name, TARGET_NAME_MAX)) {
+    const name = fitOneLine(entry.name, TARGET_NAME_MAX) || who;
+    say(`target ${who}'s name`, entry.name, `not one line of at most ${TARGET_NAME_MAX} characters; kept as "${name}"`);
+    out = { ...out, name };
+  }
+  if (isRecord(entry.config)) {
+    const config = { ...entry.config };
+    for (const [key, rule] of Object.entries(configRules)) {
+      if (rule !== "string" || !Object.hasOwn(config, key)) continue;
+      const v = config[key];
+      if (typeof v === "string" && !isOneLine(v, TARGET_TEXT_MAX)) {
+        say(`target ${who}'s ${key}`, v, `not one line of at most ${TARGET_TEXT_MAX} characters; dropped`);
+        delete config[key];
+        out = { ...out, config };
+      }
+    }
+  }
+  return out;
 }

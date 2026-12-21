@@ -30,7 +30,7 @@ import { layoutProblem } from "./servicecue-layout-shape.js";
 import { oscManager } from "./osc-manager.js";
 import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
-import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
+import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, fitTargetEntry, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
@@ -119,7 +119,8 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
   if (o.targets != null) {
     const targets = o.targets;
     if (!isRecord(targets)) throw new Error("import — targets is not an object");
-    if (Array.isArray(targets.osc)) targets.osc = targets.osc.map(holdSubscribeInterval);
+    if (Array.isArray(targets.osc)) targets.osc = targets.osc.map(holdSubscribeInterval).map((t) => fitImportedTarget(t, "OSC", OSC_CONFIG_RULES));
+    if (Array.isArray(targets.rosstalk)) targets.rosstalk = targets.rosstalk.map((t) => fitImportedTarget(t, "RossTalk", ROSSTALK_CONFIG_RULES));
     assertTargetList(targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
     assertTargetList(targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
   }
@@ -198,6 +199,14 @@ function holdSubscribeInterval(entry: unknown): unknown {
     }
   }
   return { ...entry, config };
+}
+
+/** A bundle's target made to fit what a target's own route takes (fitTargetEntry), one line saying each change. */
+function fitImportedTarget(entry: unknown, label: string, rules: Record<string, ConfigFieldRule>): unknown {
+  if (!isRecord(entry)) return entry;
+  return fitTargetEntry(entry, rules, (what, value, outcome) => {
+    console.log(`[view-import] ${scrub(`${label} ${what} was ${cutText(JSON.stringify(value) ?? "", 60)}; ${outcome}`)}`);
+  });
 }
 
 /**

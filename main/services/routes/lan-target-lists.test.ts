@@ -46,7 +46,7 @@ const KINDS: Kind[] = [
     base: "/api/rosstalk/targets",
     add: async () => (await rosstalkManager.addTarget({})).at(-1)!.id,
     read: (id) => rosstalkManager.listTargets().find((t) => t.id === id),
-    badConfigs: [{ host: 5 }, { port: "x" }, { port: 70000 }, { port: 1.5 }, { family: "bogus" }, { nope: 1 }],
+    badConfigs: [{ host: 5 }, { host: "a\nb" }, { host: "h".repeat(254) }, { port: "x" }, { port: 70000 }, { port: 1.5 }, { family: "bogus" }, { nope: 1 }],
     wrap: (p) => p,
   },
   {
@@ -55,7 +55,7 @@ const KINDS: Kind[] = [
     base: "/api/osc/targets",
     add: async () => (await oscManager.addTarget({})).at(-1)!.id,
     read: (id) => oscManager.listTargets().find((t) => t.id === id),
-    badConfigs: [{ host: 5 }, { port: "x" }, { port: 0 }, { subscribeIntervalSec: "x" }, { subscribeIntervalSec: -1 }, { subscribeIntervalSec: 3e6 }, { nope: 1 }],
+    badConfigs: [{ host: 5 }, { host: "a\nb" }, { host: "h".repeat(300_000) }, { subscribeAddress: "/x\ny" }, { port: "x" }, { port: 0 }, { subscribeIntervalSec: "x" }, { subscribeIntervalSec: -1 }, { subscribeIntervalSec: 3e6 }, { nope: 1 }],
     wrap: (p) => ({ patch: p }),
   },
   {
@@ -88,6 +88,23 @@ for (const k of KINDS) {
       assert.equal(await statusOf(k, `${k.base}/${id}`, "PATCH", k.wrap({ name })), 400, `name ${JSON.stringify(name)}`);
     }
     assert.equal(JSON.stringify(k.read(id)), before);
+  });
+
+  // One rule for a name, at the one place every list shares: a name reaches every panel and the log.
+  const BAD_NAMES = ["line1\nline2", "a\u0000b", "x".repeat(81), "x".repeat(1_000_000), "\u202eevil"];
+  test(`${k.name}: a name that is not one short line is refused with 400, on a PATCH and on a create, and nothing is stored`, async () => {
+    const id = await k.add();
+    const before = JSON.stringify(k.read(id));
+    for (const name of BAD_NAMES) {
+      assert.equal(await statusOf(k, `${k.base}/${id}`, "PATCH", k.wrap({ name })), 400, `PATCH name of ${name.length} characters`);
+    }
+    assert.equal(JSON.stringify(k.read(id)), before);
+    const known = new Set([k.read(id)!.name]);
+    for (const name of [...BAD_NAMES, 5, ["x"]]) {
+      assert.equal(await statusOf(k, k.base, "POST", { name }), 400, `create with name ${JSON.stringify(name)?.slice(0, 40)}`);
+    }
+    assert.ok(known.has(k.read(id)!.name));
+    assert.equal(await statusOf(k, k.base, "POST", { name: "x".repeat(80) }), 201, "a name of exactly 80 characters is taken");
   });
 
   test(`${k.name}: a config that is not an object is refused with 400 and nothing is stored`, async () => {

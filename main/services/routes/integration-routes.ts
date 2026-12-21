@@ -15,7 +15,7 @@ import { SHA256_FINGERPRINT } from "../../providers/wireless/tls-certificate.js"
 import { inRange } from "../clamp.js";
 import { PORT_RANGE, configPort } from "../integration-targets.js";
 import { METER_RATE_MS, integrationConfigProblem } from "../settings-rules.js";
-import { OSC_CONFIG_RULES, parseTargetPatch, wrappedPatch } from "../target-list.js";
+import { OSC_CONFIG_RULES, createdTargetName, parseTargetPatch, wrappedPatch } from "../target-list.js";
 import type { OscArg } from "../../types/osc.js";
 
 
@@ -83,7 +83,7 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/wireless/connections") {
       const body = await readJsonObject(req);
-      const name = typeof body.name === "string" ? body.name : undefined;
+      const name = createdTargetName(body.name);
       const providerId = typeof body.providerId === "string" ? body.providerId : undefined;
       const connections = await wirelessManager.addConnection({ name, providerId });
       json(res, connections, 201);
@@ -96,7 +96,7 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       const id = wirelessConnMatch[1];
       const body = await readJsonObject(req);
       const rawPatch = wrappedPatch(body);
-      const patch = parseTargetPatch(rawPatch, { providerId: true });
+      const patch = parseTargetPatch(rawPatch, { providerId: true, kept: wirelessManager.listConnections().find((c) => c.id === id) });
       json(res, await wirelessManager.updateConnection({ id, patch }));
       return;
     }
@@ -143,7 +143,7 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/osc/targets") {
       const body = await readJsonObject(req);
-      const name = typeof body.name === "string" ? body.name : undefined;
+      const name = createdTargetName(body.name);
       const targets = await oscManager.addTarget({ name });
       json(res, targets, 201);
       return;
@@ -191,7 +191,7 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       const id = oscTargetMatch[1];
       const body = await readJsonObject(req);
       const rawPatch = wrappedPatch(body);
-      const patch = parseTargetPatch(rawPatch, { configRules: OSC_CONFIG_RULES });
+      const patch = parseTargetPatch(rawPatch, { configRules: OSC_CONFIG_RULES, kept: oscManager.listTargets().find((t) => t.id === id) });
       const targets = await oscManager.updateTarget({ id, patch });
       json(res, targets);
       return;
