@@ -14,9 +14,9 @@ import { prodcomService } from "../prodcom-service.js";
 import { THUMBNAIL_QUALITY as PROPRESENTER_THUMBNAIL_QUALITY } from "../propresenter-service.js";
 import { photoSizeFor } from "../avatar-geometry.js";
 
-// Small FIFO cache of ProPresenter slide thumbnails, keyed by the per-slide
-// cache-bust token. Lets multiple displays showing the same slide share one
-// upstream fetch instead of each hitting ProPresenter.
+// Small FIFO cache of ProPresenter slide thumbnails, keyed by the upstream URL.
+// Lets multiple displays showing the same slide share one upstream fetch
+// instead of each hitting ProPresenter.
 const thumbnailCache = new Map<string, { buf: Buffer; contentType: string }>();
 
 /** The whole thumbnail request, connect to last byte. */
@@ -145,14 +145,17 @@ export async function proxyRoutes(c: RouteCtx): Promise<void> {
         res.end("ProPresenter not connected / no active slide");
         return;
       }
-      const cacheKey = url.searchParams.get("k") || `${target.uuid}:${target.index}`;
+      const path = `/v1/presentation/${encodeURIComponent(target.uuid)}/thumbnail/${target.index}?quality=${PROPRESENTER_THUMBNAIL_QUALITY}`;
+      // Keyed by what is fetched, never by the client's ?k=, which is only the
+      // browser's cache-bust: one sent with another slide's key stored this slide
+      // under it for every display that asked for that one.
+      const cacheKey = `${target.host}:${target.port}${path}`;
       const hit = thumbnailCache.get(cacheKey);
       if (hit) {
         res.writeHead(200, { "Content-Type": hit.contentType, "Cache-Control": "no-store" });
         res.end(hit.buf);
         return;
       }
-      const path = `/v1/presentation/${encodeURIComponent(target.uuid)}/thumbnail/${target.index}?quality=${PROPRESENTER_THUMBNAIL_QUALITY}`;
       let fetched: { buf: Buffer; contentType: string };
       try {
         fetched = await fetchThumbnail(target.host, target.port, path);

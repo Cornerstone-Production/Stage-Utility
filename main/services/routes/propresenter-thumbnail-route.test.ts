@@ -129,4 +129,27 @@ describe("the ProPresenter thumbnail proxy", () => {
       assert.ok(Date.now() - started < 8000);
     });
   });
+
+  describe("the cache", () => {
+    it("is keyed by the slide fetched, not by the client's ?k=", async () => {
+      // Slide 1 asked for under slide 2's key, then slide 2 shown: the key the
+      // displays use for slide 2 must not answer slide 1.
+      answer = (req, res) => {
+        res.writeHead(200, { "Content-Type": "image/jpeg" });
+        res.end(`slide-${/thumbnail\/(\d+)/.exec(req.url ?? "")?.[1]}`);
+      };
+      showing("deck", 1);
+      await callRoute(proxyRoutes, "/api/propresenter/thumbnail?k=deck::2");
+      showing("deck", 2);
+      const out = await callRoute(proxyRoutes, "/api/propresenter/thumbnail?k=deck::2");
+      assert.equal(out.body, "slide-2", "a thumbnail cached under a client's key answered for another slide");
+    });
+
+    it("still shares one fetch between displays showing the same slide", async () => {
+      showing("shared", 3);
+      await callRoute(proxyRoutes, "/api/propresenter/thumbnail?k=a");
+      await callRoute(proxyRoutes, "/api/propresenter/thumbnail?k=b");
+      assert.equal(seen.length, 1, "each display fetched the slide again");
+    });
+  });
 });
