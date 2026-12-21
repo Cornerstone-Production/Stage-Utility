@@ -37,7 +37,8 @@ On Linux it runs the display as the desktop account (uid 1000, or `STAGE_KIOSK_U
 failing that, the account that ran `sudo`) and starts Chromium on a page in the
 device's state folder, readable only by that account, which shows "Waiting for Stage
 Utility at" and the server's host and port until it answers, then opens it. The device's
-token is never on Chromium's command line or its error page. Running the installer
+token is never on Chromium's command line, and a server that is down when the
+display starts does not put it on Chromium's error page. Running the installer
 again keeps the device id and restarts the display on the new launcher.
 
 **3. Set it up.** Open **Screens**. A screen that has been heard and not set up
@@ -700,11 +701,11 @@ installer on the device.
 Where broadcast does not cross a VLAN, write the server address into a `server`
 file beside the device id and discovery is skipped.
 
-A Linux kiosk takes an address only as `http://` or `https://`, a host and an
-optional port, with nothing after it, and a server id only as letters, digits, `.`,
+A Linux kiosk takes an address only as `http://` or `https://` (none means
+`http://`), a host and an optional port, with nothing after it, and a server id only as letters, digits, `.`,
 `_` and `-`. It ignores a `server` file, or a discovery reply, that is not in that
 shape (anything on the network can send a reply), and says so in
-`journalctl -u stage-utility-kiosk`.
+`journalctl -u stage-utility-kiosk`. The installer refuses such a `STAGE_SERVER`.
 
 ## Reliability, honestly
 
