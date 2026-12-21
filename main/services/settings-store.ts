@@ -215,6 +215,13 @@ export const settingsStore = {
     return syncTimeZone(await store.update((current) => ({ ...current, ...clean })));
   },
 
+  /** One key changed from what is committed when `change` runs, in the write
+   *  queue, so a save of that key landing meanwhile is built on, not undone. */
+  async updateKey<K extends keyof SettingsData>(key: K, change: (current: SettingsData[K]) => SettingsData[K]): Promise<SettingsData[K]> {
+    const saved = syncTimeZone(await store.update((current) => ({ ...current, [key]: change(current[key]) })));
+    return saved[key];
+  },
+
   /** Merge inside the write queue and return that merge so callers avoid a separate, racing read. */
   async patchIntegrationConfig(
     id: string,

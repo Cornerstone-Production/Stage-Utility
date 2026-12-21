@@ -78,10 +78,20 @@ class BackupScheduler {
   }
 
   async setSchedule(partial: Partial<BackupSchedule>): Promise<BackupSchedule> {
-    const next = { ...(await this.getSchedule()), ...clampSchedule(partial) };
-    await settingsStore.patch({ backupSchedule: next });
+    const next = await this.patchSchedule(clampSchedule(partial));
     this.start(); // pick up a changed interval without waiting for the old one
     return next;
+  }
+
+  /**
+   * Merge `patch` into the schedule as it is when the write runs, not as it was
+   * read earlier: a run reads it before building an archive that can take
+   * minutes, and saving that copy back put a schedule changed meanwhile back
+   * the way it was (backups turned off came back on).
+   */
+  private async patchSchedule(patch: Partial<BackupSchedule>): Promise<BackupSchedule> {
+    const saved = await settingsStore.updateKey("backupSchedule", (current) => ({ ...DEFAULT_BACKUP_SCHEDULE, ...(current ?? {}), ...patch }));
+    return { ...DEFAULT_BACKUP_SCHEDULE, ...saved };
   }
 
   /** Where backups are written. Blank destination keeps them in the data dir. */
@@ -122,11 +132,12 @@ class BackupScheduler {
    *
    * `lastRunAt` advances only on success, so a failing destination — an unmounted
    * share, a full disk — is retried on the next tick instead of being silently
-   * skipped for a whole interval.
+   * skipped for a whole interval. A second call while one runs answers that
+   * run's result, not the schedule from before it.
    */
   async runNow(): Promise<BackupSchedule> {
     if (this.paused) throw configSnapshot.busy("backup");
-    if (this.running) return this.getSchedule();
+    if (this.running) return this.running;
     this.running = this.run();
     try {
       return await this.running;
@@ -175,7 +186,7 @@ class BackupScheduler {
       if (sched.includeArchive) await prune(dir, ARCHIVE_PREFIX, sched.keep, ".zip");
 
       console.log(`[backup] wrote ${scrub(at)} to ${scrub(dir)}`);
-      return this.persistResult(sched, { lastRunAt: new Date().toISOString(), lastError: null });
+      return this.patchSchedule({ lastRunAt: new Date().toISOString(), lastError: null });
     } catch (err) {
       // A restore began while this run was starting: refused whole, with nothing
       // saved, since saving lastError would write settings.json under the restore.
@@ -183,14 +194,8 @@ class BackupScheduler {
       const msg = errorMessage(err);
       console.error("[backup] failed:", scrubCause(msg));
       // Kept in settings and in every backup: no file named. The line above has the full text.
-      return this.persistResult(await this.getSchedule(), { lastError: replyText(msg) });
+      return this.patchSchedule({ lastError: replyText(msg) });
     }
-  }
-
-  private async persistResult(sched: BackupSchedule, patch: Partial<BackupSchedule>): Promise<BackupSchedule> {
-    const next = { ...sched, ...patch };
-    await settingsStore.patch({ backupSchedule: next });
-    return next;
   }
 }
 

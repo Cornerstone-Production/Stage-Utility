@@ -745,7 +745,9 @@ few and deleting the rest.
 Leaving the destination blank keeps them in the data directory, which does not
 survive a disk failure. Point it at a mounted network share and the copies land
 off the machine; the app only writes to a path, so anything the OS can mount
-works — SMB, NFS, an external disk — with no credentials stored here.
+works — SMB, NFS, an external disk — with no credentials stored here. The
+destination is an absolute path (`/mnt/nas/stage-backups`); a relative one is
+refused, since it would resolve against wherever the service was started.
 
 A failed run leaves the existing backups untouched and is retried on the next
 check rather than skipping an interval. A config file or uploaded image that is
