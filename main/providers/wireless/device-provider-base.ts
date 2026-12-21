@@ -86,6 +86,8 @@ export abstract class DeviceProviderBase {
   private connFailure: Failure | null = null;
   private failureShown: Failure | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  /** What the queued retry runs, so a test can run it early. */
+  private reconnectFn: (() => void) | null = null;
   private readonly intervals = new Map<string, NodeJS.Timeout>();
   private watchdog: NodeJS.Timeout | null = null;
   private readonly outages = new OutageLog();
@@ -154,14 +156,26 @@ export abstract class DeviceProviderBase {
   /** Queue `fn` after `rawMs`, clamped; a pending retry wins. Named apart from each driver's scheduleReconnect so an override cannot shadow it. */
   protected queueReconnect(rawMs: number, fn: () => void): void {
     if (this.reconnectTimer) return;
+    this.reconnectFn = fn;
     this.reconnectTimer = armTimeout(() => {
       this.reconnectTimer = null;
+      this.reconnectFn = null;
       fn();
     }, this.reconnectDelayMs(rawMs));
   }
 
   protected clearReconnect(): void {
     this.reconnectTimer = cleared(this.reconnectTimer);
+    this.reconnectFn = null;
+  }
+
+  /** Run the queued retry now instead of when its back-off ends. False when none is queued. */
+  retryNow(): boolean {
+    const fn = this.reconnectFn;
+    if (!fn) return false;
+    this.clearReconnect();
+    fn();
+    return true;
   }
 
   /** Is a retry already queued? */

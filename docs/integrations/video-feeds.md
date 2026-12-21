@@ -192,7 +192,7 @@ since nothing outside this machine ever reaches them:
 
 A server keeps at most 200 feeds: every feed rides each video state push and the
 relay's config, so an add or an import that would pass 200 is refused with the
-reason, and nothing changes. A pull or external address is at most 2,048 characters.
+reason, and nothing changes. A pull or external address is at most 2,048 characters. Spaces around an address, a pull feed's username or an embed reference are removed when it is saved.
 
 A feed is a name (up to 60 characters) and a source, `{id, name, source}`, and for a pull or push feed two audio settings (see [Listening to a feed's audio](#listening-to-a-feeds-audio)). The `id` is a slug of the
 name it was given when created and never changes, even across a rename — so

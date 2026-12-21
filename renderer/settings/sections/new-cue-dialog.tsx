@@ -72,6 +72,7 @@ import {
   stepIssues,
   stepsFor,
   suggestedName,
+  withKind,
   type CueDraft,
   type CueKind,
   type StepId,
@@ -235,7 +236,7 @@ export function NewCueDialog({
   const body = (() => {
     switch (step.id) {
       case "kind":
-        return <KindStep kind={draft.kind} onChoose={(kind) => patch({ kind })} />;
+        return <KindStep kind={draft.kind} onChoose={(kind) => setDraft((d) => withKind(d, kind))} />;
 
       case "trig":
         return (
@@ -396,6 +397,7 @@ export function NewCueDialog({
                 <SettingRow label="Cooldown (seconds)" help="Before it may fire again.">
                   <NumberInput
                     value={cooldownOf(draft)}
+                    aria-label="Cooldown (seconds)"
                     min={0}
                     max={86400}
                     onChange={(n) => patch({ cooldownSec: n })}
