@@ -33,8 +33,6 @@ const LOGGING_CALLS = new Set(["logFailure", "logReadFailure", "logToServer", "r
 
 /** Sorted, one file per line. Why each is here is in the report that added this. */
 const NOT_YET_LOGGING = [
-  "app/mic-slots/saved-layouts.tsx", // mic-slots is held by another branch
-  "app/mic-slots/use-mic-slots.ts", // mic-slots is held by another branch
   "settings/sections/advanced-section.tsx", // some catches toast with no log line; found when the scan went per toast
   "settings/sections/service-history-section.tsx", // some catches toast with no log line; found when the scan went per toast
 ];
