@@ -35,7 +35,37 @@ export function photoSizeFor(px: number): number | null {
   return null;
 }
 
+/**
+ * The largest side, in pixels, any photo is asked of PCO at.
+ *
+ * There is no single ceiling to raise it to: originals are whatever each person
+ * uploaded, measured here from 364×364 up to 1000×1000, with a couple that are not
+ * even square (716×1000, 1000×750). PCO will happily serve any geometry asked of
+ * it, upscaling past the original — so a bigger number costs bytes for everyone and
+ * only buys detail for whoever uploaded something larger. 1000 is where real
+ * originals top out in practice; if that changes, this is the one knob. The photo
+ * proxy refuses a geometry past it (see photoGeometry).
+ */
+export const AVATAR_MAX_PX = 1000;
+
 const GEOMETRY = /([?&]g=)(\d+)x(\d+)(%23|#)?/;
+
+/**
+ * The geometry `query` asks PCO for, written the one way this app writes it
+ * (`WxH`, then `%23` for a crop), or null when it carries none this app would
+ * ask for: none at all, a side of 0, or one past AVATAR_MAX_PX.
+ *
+ * `query` is a URL's text from its `?` on, so a crop flag that arrived as a bare
+ * `#` is still read as one.
+ */
+export function photoGeometry(query: string): string | null {
+  const m = GEOMETRY.exec(query);
+  if (!m) return null;
+  const w = Number(m[2]);
+  const h = Number(m[3]);
+  if (!(w >= 1 && w <= AVATAR_MAX_PX && h >= 1 && h <= AVATAR_MAX_PX)) return null;
+  return `${w}x${h}${m[4] ? "%23" : ""}`;
+}
 
 /** `url` with its PCO geometry set to `geometry`, replacing one or appending one. */
 export function setAvatarGeometry(url: string, geometry: string): string {
