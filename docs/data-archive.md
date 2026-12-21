@@ -50,9 +50,9 @@ Each file has one writer at a time. When the SPL record closes, the service's
 `manifest.json` is written and its writers are released once every row queued on
 them has landed. A record that reopened meanwhile keeps them. The attendance taper
 writes on after the close: its next row opens a fresh writer, once the old one is
-quiet. A manifest that cannot be written is said on an `[spl-recorder]` line; the
-rows are on disk regardless, and the next close of that service writes the
-manifest again.
+quiet. A manifest that cannot be written is said on an `[spl-recorder]` line. The
+rows are on disk regardless and nothing reads them through it; the folder keeps
+its older manifest, or none, until the service closes again or is merged.
 
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.

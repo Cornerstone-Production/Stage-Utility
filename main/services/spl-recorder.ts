@@ -256,7 +256,7 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
     // close again cannot land an older manifest over a newer one.
     this.archiveClosing = this.archiveClosing.then(() => this.closeArchive(ctx)).catch((err: unknown) => {
       console.error(
-        `[spl-recorder] could not write the archive manifest for ${scrub(ctx.serviceKey)} (${scrubCause(errorMessage(err))}); its rows are on disk, and the next close of it writes the manifest again`,
+        `[spl-recorder] could not write the archive manifest for ${scrub(ctx.serviceKey)} (${scrubCause(errorMessage(err))}); its rows are on disk and are read without it`,
       );
     });
   }
