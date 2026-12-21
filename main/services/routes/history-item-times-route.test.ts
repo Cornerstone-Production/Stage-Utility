@@ -417,3 +417,26 @@ describe("a time an edit stores", () => {
     assert.deepEqual([stored.startedAt, stored.endedAt], ["2026-09-17T20:10:00.000Z", WINDOW_END], "the window was stored as sent, not as the instant");
   });
 });
+
+// An edit of a service nothing was recorded for answered 200 having changed
+// nothing, so the history page said "Attendance recalculated" over no record.
+describe("an edit of a service with no recording", () => {
+  beforeEach(async () => {
+    idle();
+    await serviceTimelineStore.delete(KEY);
+    await seed();
+  });
+
+  it("answers 404 for the window, a recalculation and an item's counting", async () => {
+    const unknown = "st1:plan404:never";
+    const answers = {
+      window: (await post({ serviceKey: unknown, startedAt: WINDOW_START }, "/api/history/window")).status,
+      recalc: (await post({ serviceKey: unknown }, "/api/history/recalc")).status,
+      counted: (await post({ serviceKey: unknown, itemId: "vid-1", counted: false }, "/api/history/item-counted")).status,
+      countedUnknownItem: (await post({ serviceKey: KEY, itemId: "no-such-item", counted: false }, "/api/history/item-counted")).status,
+      recalcNoAttendance: (await post({ serviceKey: KEY }, "/api/history/recalc")).status,
+    };
+    assert.deepEqual(answers, { window: 404, recalc: 404, counted: 404, countedUnknownItem: 404, recalcNoAttendance: 404 });
+    assert.equal((await post({ serviceKey: KEY, itemId: "vid-1", counted: false }, "/api/history/item-counted")).status, 200, "a known item's counting still saves");
+  });
+});

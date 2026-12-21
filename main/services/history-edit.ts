@@ -16,6 +16,7 @@ import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./arch
 import { sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
 import { canonicalInstant } from "./field-rules.js";
+import { Refused } from "./refused.js";
 import { replyMessage } from "./reply-error.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { serviceTimelineStore } from "./service-timeline-store.js";
@@ -329,6 +330,8 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
 
   // After every refusal, before the first write (see forgetAll).
   forgetAll(serviceKey);
+  // After forgetAll's check too: a record a recorder holds unsaved is not in the stores yet.
+  if (!tl && !att && !spl) throw noRecord(serviceKey);
 
   if (tl) {
     logOrphanedItemTimeEdits(tl.serviceKey, "the new service window", orphaned);
@@ -347,14 +350,19 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   return trim;
 });
 
+/** An edit of a service nothing was recorded for: 404, rather than a 200 that changed nothing. */
+function noRecord(serviceKey: string, what = ""): Refused {
+  return new Refused(`No ${what}recording found for "${scrub(serviceKey)}".`, 404);
+}
+
 /** Overrides whether every run of this plan item counts toward the service timers. */
 export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<void> {
   await assertEditable("edited", serviceKey);
   forgetAll(serviceKey); // see editServiceWindow
   const tl = await serviceTimelineStore.get(serviceKey);
-  if (!tl) return;
+  if (!tl) throw noRecord(serviceKey);
   const hits = tl.items.filter((x) => x.itemId === itemId);
-  if (hits.length === 0) return;
+  if (hits.length === 0) throw new Refused(`No item "${scrub(itemId)}" in the recording of "${scrub(serviceKey)}".`, 404);
   // A rebuild uses countedByOperator to distinguish the override from recorder-set counted: false.
   for (const it of hits) {
     it.counted = counted;
@@ -498,7 +506,7 @@ export const recalcAttendance = oneEditAtATime(async function recalcAttendance(s
   await assertEditable("recalculated", serviceKey);
   forgetAll(serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
-  if (!att) return;
+  if (!att) throw noRecord(serviceKey, "attendance ");
   const skipped = recomputeAttendance(att);
   await attendanceStore.upsert(att);
   broadcast("attendance:history", att);
