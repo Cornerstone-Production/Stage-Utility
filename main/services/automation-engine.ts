@@ -1314,7 +1314,8 @@ class AutomationEngine {
     if (this.rules.some((r) => signalSetBy(r.action) === name)) return;
     try {
       if (await signalStore.remove(name)) {
-        console.log(`[automation] signal "${scrub(name)}" removed: no rule sets it now that "${scrub(before.name)}" ${after ? "was changed" : "is gone"}`);
+        if (after) console.log(`[automation] signal "${scrub(name)}" removed: no rule sets it now that "${scrub(before.name)}" was changed`);
+        else console.log(`[automation] signal "${scrub(name)}" removed: no rule sets it now that "${scrub(before.name)}" is gone`);
       }
     } catch (e) {
       // Not returned, as forgetOnce: the rule's change is saved and is what the caller
