@@ -67,7 +67,11 @@ export interface GateDecision {
   lines: string[];
 }
 
-/** Text from outside this script fitted to one short printable line for the log. */
+/** Text from outside this script fitted to one short printable line for the log.
+ *  Not main/services/scrub.ts: plain node runs this script (an install may not have
+ *  fetched its dependencies yet), and scrub.ts imports by `.js` specifiers that only
+ *  tsx resolves. Stricter than scrub(): an allowlist, so nothing but a tag's or a
+ *  branch's characters can reach the line. */
 function shown(text: string): string {
   return text.replace(/[^0-9A-Za-z._/+-]/g, "?").slice(0, 80);
 }

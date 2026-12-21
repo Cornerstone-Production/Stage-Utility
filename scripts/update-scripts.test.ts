@@ -246,6 +246,8 @@ interface Case {
   allowUnsigned?: boolean;
   /** Origin has a release tag older than the update, on the commit the checkout is on. */
   olderTagOnTrack?: boolean;
+  /** The installed release check cannot decide: it exits with this status and says nothing, as a crash or a node too old to run it does. */
+  brokenGate?: number;
   /** The run is expected to fail: exit non-zero with ok:false. */
   fails?: boolean;
   /** Restart for real: no auto-install deferral, a stand-in server pid to signal,
@@ -292,6 +294,7 @@ function runUpdate(
   for (const f of ["update-gate.ts", "release-manifest.sh"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
   write(repo, "main/services/release-tags.ts", fs.readFileSync(path.join(SCRIPTS, "..", "main", "services", "release-tags.ts"), "utf8"));
   write(repo, "scripts/kiosk/release-signing.pub.pem", KEY.publicPem);
+  if (c.brokenGate !== undefined) write(repo, "scripts/update-gate.ts", `process.exit(${c.brokenGate});\n`);
   write(repo, "package.json", `{"name":"x","version":"${c.installed ?? INSTALLED}","scripts":{}}\n`);
   write(repo, "package-lock.json", '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0"}}}\n');
   write(repo, "README.md", "first\n");
@@ -662,6 +665,15 @@ for (const [script, available] of SCRIPT_LIST) {
 
     test("with no release tag, a track that has releases refuses to follow its tip", () => {
       refused({ changes: ["renderer/app/x.tsx"], olderTagOnTrack: true }, new RegExp(`\\[update\\] no release tag was given, but main has releases \\(newest ${esc(OLDER_SIGNED)}\\) - refusing to follow its tip unverified; nothing was changed`));
+    });
+
+    test("a release check that cannot decide refuses, and says so, whatever it exits with", () => {
+      for (const status of [1, 2, 7]) {
+        refused({ ...next, brokenGate: status }, new RegExp(`\\[update\\] the release check \\(scripts/update-gate\\.ts\\) exited ${status} without deciding - refusing; nothing was changed`));
+      }
+      // A check that says go ahead still has the release verified.
+      const r = runUpdate(script, { ...next, brokenGate: 0 });
+      assert.match(r.log, /release-commit\.txt is signed by the installed release signing key/, "exit 0 still verifies the release");
     });
 
     test("with no release tag, a track that has never released follows its tip, and says it is unverified", () => {

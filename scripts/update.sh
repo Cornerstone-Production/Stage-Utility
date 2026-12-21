@@ -218,8 +218,14 @@ write_result() {
       fi
       ;;
     3) ;;
-    1) write_result false; exit 1 ;;
-    *) echo "[update] the release check (scripts/update-gate.ts) exited $GATE_RC - refusing; nothing was changed"; write_result false; exit 1 ;;
+    *)
+      # Its own refusal says why. Anything else (a node too old to run it, a crash)
+      # still refuses, and says so on a line /log shows.
+      if [ "$GATE_RC" != 1 ] || [[ $GATE != *"[update] "* ]]; then
+        echo "[update] the release check (scripts/update-gate.ts) exited $GATE_RC without deciding - refusing; nothing was changed"
+      fi
+      write_result false; exit 1
+      ;;
   esac
   TARGET="${TAG:-origin/$BRANCH}"
 

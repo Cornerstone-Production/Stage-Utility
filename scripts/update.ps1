@@ -238,11 +238,13 @@ try {
       "[update] $why - refusing $tag; nothing was changed" | Out-File -Append $log
       throw "release $tag refused"
     }
-  } elseif ($gateRc -eq 1) {
-    throw "release $tag refused"
   } elseif ($gateRc -ne 3) {
-    "[update] the release check (scripts/update-gate.ts) exited $gateRc - refusing; nothing was changed" | Out-File -Append $log
-    throw "release check failed"
+    # Its own refusal says why. Anything else (a node too old to run it, a crash)
+    # still refuses, and says so on a line /log shows.
+    if ($gateRc -ne 1 -or -not ($gate | Where-Object { "$_".StartsWith("[update] ") })) {
+      "[update] the release check (scripts/update-gate.ts) exited $gateRc without deciding - refusing; nothing was changed" | Out-File -Append $log
+    }
+    throw "release $tag refused"
   }
   $target = if ($tag) { $tag } else { "origin/$branch" }
 
