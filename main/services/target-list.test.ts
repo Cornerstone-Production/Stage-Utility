@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { targetEntries } from "./restore-check.js";
 import {
   InvalidTargetPatchError,
@@ -20,6 +21,9 @@ import {
   parseTargetPatch,
   targetName,
 } from "./target-list.js";
+
+// stores.js is imported by the restore tests below; nothing may reach the machine's data dir.
+tempDataDir("su-target-list-");
 
 describe("a target's name", () => {
   test("is trimmed text of one line of at most the cap", () => {
@@ -78,8 +82,8 @@ describe("a target read from a file", () => {
     assert.deepEqual(out[0]!.config, { port: 7000, subscribeAddress: "/ok" });
     assert.deepEqual(out[1], raw[1]);
     assert.equal(warns.length, 2, `one line per change: ${JSON.stringify(warns)}`);
-    assert.match(warns[0]!, /^\[config-snapshot\] restore: target a's name /);
-    assert.match(warns[1]!, /^\[config-snapshot\] restore: target a's host /);
+    assert.match(warns[0]!, /^\[config-snapshot\] restore: target a's name in the OSC targets was /);
+    assert.match(warns[1]!, /^\[config-snapshot\] restore: target a's host in the OSC targets was /);
     assert.ok(warns.every((w) => !w.includes("\n")));
   });
 
@@ -93,4 +97,28 @@ describe("a target read from a file", () => {
     const out = fitTargetEntry(entry, OSC_CONFIG_RULES, () => assert.fail("said something about a fitting entry"));
     assert.equal(out, entry);
   });
+});
+
+// Each store's own restore check, run as a restore runs it: the rules are passed
+// per store, and one that forgot its list's rules would restore any host at all.
+describe("each target store's restore", () => {
+  const cases = [
+    ["osc-targets.json", "the OSC targets", { port: 8000 }],
+    ["rosstalk-targets.json", "the RossTalk targets", { port: 7788, family: "carbonite" }],
+  ] as const;
+  for (const [file, list, rest] of cases) {
+    test(`${file} drops a host that is not one short line, and says which list`, async (t) => {
+      const warns = captureConsole(t, "warn");
+      const { restoreCheckFor } = await import("./stores.js");
+      const run = restoreCheckFor(file);
+      assert.ok(run, `${file} has no restore check`);
+      const entry = { id: "t1", name: "Rack", enabled: false, providerId: "none", config: { host: "a\nb", ...rest } };
+      const result = await run([entry]);
+      assert.ok(result.ok, `the restore was refused: ${JSON.stringify(result)}`);
+      const [out] = result.value as { config: Record<string, unknown> }[];
+      assert.deepEqual(out!.config, rest, `${file} restored a multi-line host`);
+      assert.equal(warns.length, 1, JSON.stringify(warns));
+      assert.ok(warns[0]!.startsWith(`[config-snapshot] restore: target t1's host in ${list} was `), warns[0]);
+    });
+  }
 });

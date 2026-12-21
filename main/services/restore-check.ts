@@ -217,6 +217,6 @@ export function targetEntries(raw: unknown, what: string, area: string, configRu
   return namedEntries(raw, what).map((t, i) => {
     optional(t.enabled, "boolean", `${what} entry ${i + 1}'s enabled`);
     asObject(t.config ?? {}, `${what} entry ${i + 1}'s config`);
-    return fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, field, value, outcome));
+    return fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, `${field} in ${what}`, value, outcome));
   });
 }
