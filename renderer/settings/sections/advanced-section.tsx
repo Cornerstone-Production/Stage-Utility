@@ -150,7 +150,7 @@ export type ShowRow = (id: AdvancedSettingId) => boolean;
 const SHOW_ALL: ShowRow = () => true;
 
 /** What a call that restarts the server answers: why it could not arrange its own relaunch, if it could not. */
-/** `leftOut`: a restore's sentence for each view it left out whole (restartResponse). */
+/** `leftOut`: a restore's sentence naming the views it left out whole (restartResponse). */
 type RestartAnswer = { relaunchFailure?: string; leftOut?: string[] };
 
 const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -955,12 +955,13 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["config:listSnapshots"] });
 
   /** Say a restore was accepted: as an error when the server could not arrange its own
-   *  relaunch. What it left out, if anything, on one error toast of its own. */
+   *  relaunch. What it left out, if anything, on one error toast of its own that stays
+   *  until dismissed: the server restarts under it, and it must not be missed. */
   function toastRestored(answer: RestartAnswer | undefined) {
     const message = restartOutcome(selfRecovers, "Restored.", answer?.relaunchFailure);
     if (answer?.relaunchFailure) toast.error(message);
     else toast.success(message);
-    if (answer?.leftOut?.length) toast.error(answer.leftOut.join(" "));
+    if (answer?.leftOut?.length) toast.error(answer.leftOut.join(" "), { sticky: true });
   }
 
   async function download() {

@@ -575,9 +575,14 @@ are the exception: one bad field in them never refuses the restore.
   names each such view, by name and id, with the field and what a restore would
   do with it, on one line: `[config-snapshot] backup carries views.json as it
   is; a restore of it would clean or leave out: …`. A restore's reply names
-  each view it left out, and **Settings → Advanced → Data** shows it after
-  Restore or Recall: `Left out view "<name>": this version does not know its
-  kind. It is still in the backup file.`
+  the views it left out in one sentence, and **Settings → Advanced → Data**
+  shows it after Restore or Recall on a toast that stays until dismissed (its
+  X, or F8 then Escape): `Left out view "<name>": this version does not know
+  its kind. It is still in the backup file.` for one; for several, `Left out 7
+  views this version does not know: "A", "B", "C", "D", "E" and 2 more. They
+  are still in the backup file.` (the first five named, the rest counted, and
+  `cannot use` in place of `does not know` when any was left out for another
+  reason, such as an id twice).
   An import refuses such a view rather than storing it.
 - **Settings lists of text.** The service-type allowlist, the sound-level
   metrics and the plan-note categories and teams are held to their save bounds

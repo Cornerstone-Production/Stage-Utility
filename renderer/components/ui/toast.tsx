@@ -1,6 +1,7 @@
 // Toast system — module-level store + Radix UI Toast renderer.
 // Usage: toast.success("msg")  /  toast.error("msg")
 //        toast.info("msg", { action: { label: "Undo", onSelect } })
+//        toast.error("msg", { sticky: true })  — stays until dismissed
 
 import * as React from "react";
 import { Toast as ToastPrimitive } from "radix-ui";
@@ -20,6 +21,15 @@ interface ToastEntry {
   type: "success" | "error" | "info";
   message: string;
   action?: ToastAction;
+  /** Stays until the operator dismisses it: no countdown, never dropped to make
+   *  room, and not closed by an Escape meant for something else. */
+  sticky?: boolean;
+}
+
+/** What a toast may carry beyond its message. */
+interface ToastOptions {
+  action?: ToastAction;
+  sticky?: boolean;
 }
 
 type Listener = () => void;
@@ -56,9 +66,13 @@ export function __resetToastsForTests(): void {
   notify();
 }
 
-function addToast(type: ToastEntry["type"], message: string, opts?: { action?: ToastAction }): string {
+function addToast(type: ToastEntry["type"], message: string, opts?: ToastOptions): string {
+  // The same message while a sticky toast already shows it is that toast: kept
+  // as it is, not remounted, so a screen reader announces it once.
+  const shown = _toasts.find((t) => t.sticky && t.type === type && t.message === message);
+  if (shown) return shown.id;
   const id = String(_nextId++);
-  const entry: ToastEntry = { id, type, message, action: opts?.action };
+  const entry: ToastEntry = { id, type, message, action: opts?.action, sticky: opts?.sticky };
   // The same message again while its toast is still up REPLACES it: the old one
   // goes, and the new one takes the newest place with a fresh id, so it remounts and
   // its countdown starts over. Writes that confirm themselves ("Branding updated.")
@@ -68,12 +82,20 @@ function addToast(type: ToastEntry["type"], message: string, opts?: { action?: T
   const kept = opts?.action
     ? _toasts
     : _toasts.filter((t) => !(t.type === type && t.message === message && !t.action));
-  _toasts = [...kept, entry].slice(-MAX_HELD);
+  _toasts = capHeld([...kept, entry]);
   notify();
   return id;
   // No timer of our own: the countdown is Radix's (the `duration` on the Root
   // below), which stops while the pointer is over the toasts or focus is in them.
   // A timer here ran on regardless and took an Undo out from under the pointer.
+}
+
+/** The newest MAX_HELD toasts, sticky ones first in line to stay: one waits for
+ *  the operator, so a burst of others must not drop it unread. */
+function capHeld(toasts: ToastEntry[]): ToastEntry[] {
+  if (toasts.length <= MAX_HELD) return toasts;
+  let drop = toasts.length - MAX_HELD;
+  return toasts.filter((t) => t.sticky || drop-- <= 0);
 }
 
 function removeToast(id: string) {
@@ -83,7 +105,8 @@ function removeToast(id: string) {
 
 export const toast = {
   success: (message: string): void => void addToast("success", message),
-  error: (message: string): void => void addToast("error", message),
+  /** `sticky`: stays until dismissed, for what must not be missed. */
+  error: (message: string, opts?: { sticky?: boolean }): void => void addToast("error", message, opts),
   info: (message: string, opts?: { action?: ToastAction }): void => void addToast("info", message, opts),
   /** An info toast carrying an action, returning its id for `dismiss`. */
   withAction: (message: string, action: ToastAction): string => addToast("info", message, { action }),
@@ -93,6 +116,12 @@ export const toast = {
 
 // ── Toaster component ─────────────────────────────────────────────────────────
 
+/** Keep a sticky toast open on an Escape pressed outside every toast. */
+function keepUnlessFocused(event: KeyboardEvent) {
+  const inToast = event.target instanceof Element && event.target.closest("[data-su-toast]");
+  if (!inToast) event.preventDefault();
+}
+
 export function Toaster() {
   const toasts = React.useSyncExternalStore(subscribe, snapshot);
 
@@ -101,11 +130,16 @@ export function Toaster() {
       {toasts.map((t) => (
         <ToastPrimitive.Root
           key={t.id}
+          data-su-toast=""
           open
-          duration={t.action ? SHOW_WITH_ACTION_MS : SHOW_MS}
+          duration={t.sticky ? Infinity : t.action ? SHOW_WITH_ACTION_MS : SHOW_MS}
           onOpenChange={(open) => {
             if (!open) removeToast(t.id);
           }}
+          // Radix closes every toast on an Escape pressed anywhere. A sticky one
+          // closes only on an Escape pressed with focus in it (F8, then Escape)
+          // or on its X.
+          onEscapeKeyDown={t.sticky ? keepUnlessFocused : undefined}
           className={cn(
             "flex items-center gap-2 rounded-lg border px-4 py-3 shadow-lg",
             "bg-popover border-line-strong text-fg backdrop-blur-xl",
