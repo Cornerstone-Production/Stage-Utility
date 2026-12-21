@@ -292,7 +292,9 @@ describe("the commit a checkout's update is checked against", () => {
   it("spawns the script with the options the survival check spawns its stand-in with", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     await applyWith(async () => "a".repeat(40));
-    for (const [key, value] of Object.entries(UPDATE_SCRIPT_SPAWN)) assert.equal(spawned[key], value, key);
+    // Exactly: an option added beside them at the spawn (shell, uid) is one the survival check does not run.
+    const { cwd: _cwd, env: _env, ...options } = spawned;
+    assert.deepEqual(options, { ...UPDATE_SCRIPT_SPAWN });
   });
 
   it("goes ahead unchecked when GitHub cannot say, and logs why", async (t: TestContext) => {
