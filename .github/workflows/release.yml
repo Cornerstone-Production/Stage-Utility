@@ -1048,9 +1048,8 @@ jobs:
           ARCHES: arm64 x86_64
         run: |
           set -euo pipefail
-          ARCHIVES=$(find dist -maxdepth 1 -name '*.tar.gz' -exec basename {} \;)
           PRESENT=$(gh release view "v$V" --json assets --jq '.assets[].name')
-          export ARCHIVES PRESENT
+          export PRESENT
           node --no-warnings scripts/release-assets.ts
 
       - name: Update the Homebrew tap
