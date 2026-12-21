@@ -763,15 +763,16 @@ code: the module exists and exports every name in its Call column.
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
 | `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
-| `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
+| `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store; `stageWrite` for a writer that must stage several files before replacing any | `WriteQueue`, `KeyedQueue`, `atomicWrite`, `stageWrite` |
 | `main/types/css-color.ts` | Is this text a color the app stores, and what is it as numbers? (the picker and the server read one grammar) | `parseColor`, `isColorText` |
 | `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
 | `renderer/lib/age-label.ts` | How long ago, in words | `ageLabel`, `formatAge` |
-| `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push | `applyReplyUnlessPushed` |
+| `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push; a fetch with its timeout armed and read, for a request whose reply is not JSON (`fetchWithin`) | `applyReplyUnlessPushed`, `fetchWithin` |
 | `renderer/lib/app-zone.ts` | Which zone a page answers "what day is it" in | `appZoneOf` |
 | `renderer/lib/clipboard.ts` | Copying to the clipboard | `copyText` (returns whether it worked), `copyWithToast` |
 | `renderer/lib/clock-format.ts` | A time or date of an instant shown in the browser, in the app's zone and hour cycle | `formatClock`, `formatDate`, `formatDateTime` (`viewerZone()` to choose the page's own machine) |
+| `renderer/lib/download.ts` | Saving a file from the browser; a file the server answers as an attachment, fetched so a refusal is a toast (`fetchDownload` in `renderer/lib/api.ts`) | `downloadBlob`, `downloadJson`, `fileSlug` |
 | `renderer/lib/keyboard-target.ts` | Should a key press run a shortcut? | `isTypingTarget`, `modalOpen`, `isMod` |
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |

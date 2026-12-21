@@ -31,6 +31,9 @@ const { serviceCueLayoutsStore } = await import("./servicecue-layouts-store.js")
 const { serviceCueRolesStore } = await import("./servicecue-roles-store.js");
 const { viewsStore } = await import("./views-store.js");
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { applyViewBundle } = await import("./view-import.js");
 const { stageController } = await import("./stage-controller.js");
 const { buildViewBundle } = await import("./view-export.js");

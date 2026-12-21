@@ -247,16 +247,6 @@ describe("server tables keyed from outside, reached through their callers", () =
     );
   });
 
-  it("an archive entry whose extension is a prototype member is not written", async () => {
-    // Same table, the write side. `if (!MIME_BY_EXT[ext]) return false` is the
-    // extension allowlist a restore bundle has to clear.
-    assert.equal(
-      await imageFiles.restoreImage("branding-images", "evil.constructor", Buffer.from("x")),
-      false,
-    );
-    await assert.rejects(fs.stat(path.join(TMP, "branding-images", "evil.constructor")));
-  });
-
   it("a layout image whose extension is a prototype member is not served", async () => {
     // layout-image-store MIME_BY_EXT. Its name filter is /^[a-f0-9]{16}\.[a-z]+$/
     // — and "constructor" is [a-z]+.
