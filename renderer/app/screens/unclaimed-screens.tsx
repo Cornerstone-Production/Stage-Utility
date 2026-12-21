@@ -13,6 +13,7 @@
 
 import { useEffect, useState } from "react";
 import { errorMessage } from "@main/services/errors";
+import { uid } from "@main/services/uid";
 
 import { invoke } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
@@ -31,8 +32,10 @@ import type { Output } from "@main/types/views";
 import type { PanelDevice } from "../../settings/sections/screen-settings-panel";
 
 /** The page holds a scan open while it is on screen — work gated on somebody
- *  actually looking, which is the house rule applied to a UDP socket. */
-const HOLDER = "screens-page";
+ *  actually looking, which is the house rule applied to a UDP socket. Each mount
+ *  holds its own (the server keeps one per holder): a shared name let one tab's
+ *  leaving close the scan another tab was still using. */
+const holderId = () => uid("screens-page");
 
 /** Said beside a device the banner no longer names, so a device that is missing
  *  from the banner is not a device that went missing. */
@@ -59,11 +62,12 @@ export function UnclaimedScreens({
   const error = actionError ?? scanError ?? data.error?.message ?? null;
 
   useEffect(() => {
+    const holder = holderId();
     let cancelled = false;
     // Unanswered, this section stays empty, which reads exactly like a network
     // with nothing on it — so a failed scan goes on screen and to /log.
     const scan = () =>
-      invoke("devices:scan", { holder: HOLDER })
+      invoke("devices:scan", { holder })
         .then(() => {
           if (!cancelled) setScanError(null);
         })
@@ -79,7 +83,7 @@ export function UnclaimedScreens({
       cancelled = true;
       clearInterval(keepAlive);
       // Nobody is left to tell, and the scan expires on its own regardless.
-      void invoke("devices:scan", { holder: HOLDER, stop: true }).catch((err: unknown) =>
+      void invoke("devices:scan", { holder, stop: true }).catch((err: unknown) =>
         logToServer("screens", `the device scan could not be stopped, it will expire on its own: ${errorMessage(err)}`),
       );
     };

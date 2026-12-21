@@ -6,6 +6,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { captureClientLog } from "../../../test-log-capture.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -84,4 +85,17 @@ test("a push that lands while refresh() is out beats the read it overtook", asyn
   release();
   await act(async () => void (await pending));
   assert.equal(container.textContent, "b:2", "the overtaken read put back an older list");
+});
+
+test("a re-read that fails after the snooze saved is named on /log, and does not fail the snooze", async () => {
+  const { thenRefresh } = await import("./use-home-snoozes.js");
+  const log = captureClientLog();
+  try {
+    await thenRefresh(Promise.resolve(), () => Promise.reject(new Error("wifi blip")));
+    await eventually(() => assert.equal(log.lines.length, 1, JSON.stringify(log.lines)));
+  } finally {
+    log.restore();
+  }
+  assert.equal(log.lines[0].tag, "home");
+  assert.match(log.lines[0].message, /saved, but re-reading the snoozes failed.*wifi blip/);
 });
