@@ -253,6 +253,8 @@ interface Case {
   /** Then origin force-moves that tag off the branch's history, as an origin that lies
    *  can, so after the fetch the branch has no release tags to show. */
   tagMovedOffTrack?: boolean;
+  /** A release tag on a commit the checkout's commit is built on: a rollback target. */
+  tagOnAncestor?: string;
   /** The installed release check cannot decide: it exits with this status and says nothing, as a crash or a node too old to run it does. */
   brokenGate?: number;
   /** The run is expected to fail: exit non-zero with ok:false. */
@@ -283,13 +285,21 @@ interface Release {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   c: Case,
-): { calls: string[]; curlCalls: string[]; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; curlCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
   git(dir, "init", "-q", "--bare", "-b", "main", origin);
   git(dir, "clone", "-q", origin, repo);
   git(repo, "checkout", "-q", "-b", "main");
+  let ancestor: string | null = null;
+  if (c.tagOnAncestor) {
+    write(repo, "README.md", "zero\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "zero");
+    git(repo, "tag", c.tagOnAncestor);
+    ancestor = git(repo, "rev-parse", "HEAD").trim();
+  }
 
   // What the scripts call from the checkout, and a manifest that never changes.
   for (const f of ["manifest-changed.ts", "build-inputs.ts", "is-main.ts"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
@@ -308,6 +318,7 @@ function runUpdate(
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "first");
   git(repo, "push", "-q", "origin", "main");
+  if (c.tagOnAncestor) git(repo, "push", "-q", "origin", c.tagOnAncestor);
   if (c.olderTagOnTrack) {
     git(repo, "tag", OLDER_SIGNED);
     git(repo, "push", "-q", "origin", OLDER_SIGNED);
@@ -408,6 +419,7 @@ function runUpdate(
   return {
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
     curlCalls: fs.existsSync(curlCalls) ? fs.readFileSync(curlCalls, "utf8").trim().split("\n") : [],
+    ancestor,
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
     builtRev: fs.existsSync(builtRev) ? fs.readFileSync(builtRev, "utf8").trim() : null,
     updateLog: fs.readFileSync(path.join(dir, "update.log"), "utf8"),
@@ -655,6 +667,17 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.match(r.log, new RegExp(`\\[update\\] ${esc(OLDER_SIGNED)} is older than the installed v${esc(INSTALLED)}: allowed because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`));
       assert.match(r.log, /release-commit\.txt is signed by the installed release signing key/);
       refused({ changes: ["renderer/app/x.tsx"], tag: { name: OLDER_SIGNED, pushed: true }, allowUnsigned: true, release: { key: "other" } }, /does not verify against the installed release signing key - refusing/);
+    });
+
+    test("a rollback to an older release the checkout is built on moves it there only as a checkout, and never reports a move that did not happen", () => {
+      const rollback = { changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: false }, tagOnAncestor: UNSIGNED_ERA, allowUnsigned: true };
+      // A fast-forward to an ancestor succeeds and moves nothing.
+      const r = refused(rollback, new RegExp(`\\[update\\] the checkout is not at release ${esc(UNSIGNED_ERA)} after the move \\(a fast-forward cannot go back to an older release; STAGE_UPDATE_CHECKOUT=1 moves it\\) - refusing`));
+      assert.doesNotMatch(r.log, /nothing was changed/);
+      // The documented rollback, with STAGE_UPDATE_CHECKOUT=1, lands on the tag.
+      const done = runUpdate(script, { ...rollback, trackSwitch: true });
+      assert.equal(done.head, done.ancestor);
+      assert.match(done.log, new RegExp(`\\[update\\] now on release ${esc(UNSIGNED_ERA)}`));
     });
 
     test("a track switch steps down to the release it was given, checks its signature, and names both versions", () => {

@@ -239,7 +239,15 @@ write_result() {
     echo "[update] git merge --ff-only $TARGET"
     git merge --ff-only "$TARGET" || { echo "[update] git merge failed (diverged or offline)"; write_result false; exit 1; }
   fi
-  [ -n "$TAG" ] && echo "[update] now on release $TAG"
+  # A fast-forward to an older tag (an ancestor) succeeds and moves nothing, so the
+  # move is judged by where HEAD is, never by the command's status.
+  if [ -n "$TAG" ]; then
+    if [ "$(git rev-parse HEAD 2>/dev/null)" != "$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")" ]; then
+      echo "[update] the checkout is not at release $TAG after the move (a fast-forward cannot go back to an older release; STAGE_UPDATE_CHECKOUT=1 moves it) - refusing"
+      write_result false; exit 1
+    fi
+    echo "[update] now on release $TAG"
+  fi
   # Decide what's actually needed. The backend runs via tsx (no build), so a
   # backend-only update just needs a restart. Reinstall only when the lockfile
   # changed; rebuild only when renderer/build inputs changed. Default to doing the

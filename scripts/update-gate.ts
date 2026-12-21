@@ -106,7 +106,7 @@ export function decide(i: GateInput): GateDecision {
     if (!i.allowUnsigned) {
       return refuse(
         `${target.tag} is older than ${FIRST_SIGNED}, the first release with a signed manifest - refusing a rollback to code that cannot be verified. ` +
-          "To roll back on purpose, run scripts/update.sh by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1",
+          "To roll back on purpose, run scripts/update.sh by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1 and STAGE_UPDATE_CHECKOUT=1",
       );
     }
     return {
