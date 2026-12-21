@@ -1064,7 +1064,12 @@ class IntegrationManager {
           return { ok: false, message: "Host and Port are required" };
         }
         const secrets = await secretsStore.getSecrets("obs");
-        return this.reportTest("obs", await obsService.test(host, port, secrets.password ?? null));
+        const result = this.reportTest("obs", await obsService.test(host, port, secrets.password ?? null));
+        // A stand-down tells the operator to save or test to try again: a Test
+        // that passes starts the connection, or the row would read connected
+        // over a link nobody is holding.
+        if (result.ok && state.enabled) obsService.resume();
+        return result;
       }
 
       if (id === "reaper") {
