@@ -81,6 +81,9 @@ class OscManager {
   private readonly feedback = new Map<string, number | string | boolean>();
   /** Said once while the map is full: see MAX_FEEDBACK_KEYS. Cleared when a removal makes room. */
   private warnedFeedbackFull = false;
+  /** Targets whose keepalive send is failing, with why. Survives reapply(), which
+   *  re-fires the keepalive and would otherwise paint "connected" over it. */
+  private readonly keepaliveDown = new Map<string, string>();
   private subTimers = new Map<string, ReturnType<typeof setInterval>>();
   private readonly feedbackThrottle = trailing(FEEDBACK_THROTTLE_MS, () => {
     const settle = this.settleBroadcast; // before the broadcast: a re-entrant schedule makes a new one
@@ -227,16 +230,53 @@ class OscManager {
         // Sending is a different socket and does not depend on the feedback
         // bind below, so the keepalive runs regardless of whether it succeeded.
         this.startSubscribe(t, host, port);
-        if (this.feedbackBindError) {
-          t.connection = "error";
-          t.message = `feedback port ${this.feedbackPort} unavailable (${this.feedbackBindError}) — sending still works`;
-        } else {
-          t.connection = "connected";
-          t.message = null;
-        }
+        this.applyUpState(t);
       }
     }
+    // An outage belongs to a target that is on, in the list, and still sending a keepalive.
+    for (const id of [...this.keepaliveDown.keys()]) {
+      if (!this.targets.some((t) => t.id === id && t.enabled && t.config.subscribeAddress)) this.keepaliveDown.delete(id);
+    }
     this.startResolving();
+    this.broadcastTargets();
+  }
+
+  /** The state of an enabled target with an address: a failing keepalive and a
+   *  feedback port that would not bind each say so; otherwise it is ready. */
+  private applyUpState(t: OscTarget): void {
+    const down = this.keepaliveDown.get(t.id);
+    if (down !== undefined) {
+      t.connection = "error";
+      t.message = down;
+    } else if (this.feedbackBindError) {
+      t.connection = "error";
+      t.message = `feedback port ${this.feedbackPort} unavailable (${this.feedbackBindError}) — sending still works`;
+    } else {
+      t.connection = "connected";
+      t.message = null;
+    }
+  }
+
+  /** The keepalive send for `id` failed: the target is down until one succeeds. */
+  private keepaliveFailed(id: string, err: unknown): void {
+    const t = this.targets.find((c) => c.id === id);
+    if (!t?.enabled) return;
+    const reason = `the keepalive could not be sent: ${scrubCause(errorMessage(err))}`;
+    if (this.keepaliveDown.get(id) === reason) return;
+    // One line per outage, not per interval: the cause can change between sends.
+    if (!this.keepaliveDown.has(id)) console.warn(`[osc] target "${scrub(t.name)}" is down: ${reason}; said once until it recovers`);
+    this.keepaliveDown.set(id, reason);
+    this.applyUpState(t);
+    this.broadcastTargets();
+  }
+
+  /** A keepalive send for `id` went out: if it was down, it is up again. */
+  private keepaliveSucceeded(id: string): void {
+    if (!this.keepaliveDown.delete(id)) return;
+    const t = this.targets.find((c) => c.id === id);
+    if (!t?.enabled) return;
+    console.log(`[osc] target "${scrub(t.name)}" is reachable again: its keepalive was sent`);
+    this.applyUpState(t);
     this.broadcastTargets();
   }
 
@@ -384,7 +424,11 @@ class OscManager {
     const addr = t.config.subscribeAddress;
     if (!addr) return;
     const intervalMs = Math.max(1, Math.floor(t.config.subscribeIntervalSec ?? 9)) * 1000;
-    const fire = () => void this.sendRaw(host, port, encodeMessage(addr, [])).catch(() => {});
+    const fire = () =>
+      void this.sendRaw(host, port, encodeMessage(addr, [])).then(
+        () => this.keepaliveSucceeded(t.id),
+        (err: unknown) => this.keepaliveFailed(t.id, err),
+      );
     fire();
     this.subTimers.set(t.id, armInterval(fire, intervalMs, { ...SUBSCRIBE_INTERVAL_MS, what: "[osc] subscribe" }));
   }

@@ -17,7 +17,12 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   the manager encodes and sends it over one shared UDP socket. A target that is
   switched off is sent nothing: the request fails with `osc:send — target
   "<name>" is switched off`, and an automation rule sending to it records that as its
-  failure. Switching a target off also stops its subscribe keepalive. **Test**
+  failure. Switching a target off also stops its subscribe keepalive. A
+  keepalive that cannot be sent (no route to the host, a hostname that stops
+  resolving) marks the target **error** with the reason, with one `[osc]` line
+  per outage, and the next keepalive that goes out marks it connected again with
+  a second line. UDP cannot tell you the device heard it: this catches a send
+  that failed, not one that was lost. **Test**
   still sends its one probe to a target that is off, so an address can be checked
   before it is switched on. A new target is made switched on.
 

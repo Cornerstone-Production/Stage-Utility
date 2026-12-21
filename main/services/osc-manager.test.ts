@@ -88,6 +88,44 @@ describe("a send with an argument that cannot be encoded", () => {
   });
 });
 
+describe("a keepalive that cannot be sent", () => {
+  const DOWN = "33333333-3333-4333-8333-333333333333";
+  const flush = async () => {
+    for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  test("marks the target down, says so once per outage, and brings it back on the next success", async (t) => {
+    const warned = captureConsole(t, "warn");
+    const logged = captureConsole(t, "log");
+    (oscManager as unknown as { ensureSendSocket: () => void }).ensureSendSocket();
+    const sock = (oscManager as unknown as { sendSocket: dgram.Socket }).sendSocket;
+    let failing = true;
+    t.mock.method(sock, "send", ((_buf: Buffer, _port: number, _host: string, cb: (err: Error | null) => void) => {
+      cb(failing ? new Error("send ENETUNREACH") : null);
+    }) as never);
+    await setTargets([{ id: DOWN, name: "Keepalive desk", enabled: true, config: { host: IP_HOST, port: 8000, subscribeAddress: "/xremote", subscribeIntervalSec: 1 } }] as never);
+    await flush();
+    const state = () => oscManager.listTargets().find((x) => x.id === DOWN);
+    assert.equal(state()?.connection, "error", "a dead target still reads connected");
+    assert.match(state()?.message ?? "", /keepalive could not be sent.*ENETUNREACH/);
+    const said = () => warned.filter((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("is down")).length;
+    assert.equal(said(), 1, warned.join("|"));
+
+    // An edit re-fires the keepalive: the outage is neither hidden nor said again.
+    oscManager.reapply();
+    await flush();
+    assert.equal(state()?.connection, "error", "a reapply painted connected over the outage");
+    assert.equal(said(), 1, "the outage was said again");
+
+    failing = false;
+    oscManager.reapply();
+    await flush();
+    assert.equal(state()?.connection, "connected");
+    assert.equal(state()?.message, null);
+    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("reachable again")), logged.join("|"));
+  });
+});
+
 describe("the feedback map is bounded", () => {
   const held = () => Object.keys(values()).length;
   const CAP = 4096;
