@@ -890,6 +890,11 @@ network that has answered this output's probes since its loads began failing, or
 broadcast probe refused), a second line says
 where to turn it on. The helper's log has one line per run of failures, with the error.
 
+**What an output talks to.** Health posts, which carry the output's token, and the
+read of the server's screens never follow a redirect: a `3xx` is the answer, and the
+log says the post was refused with that status. Each request gives up after 10 s in
+all.
+
 **Replacing an output's token.** If an output's token has been seen (an older helper
 showed it on air in Chromium's error page), give that output a new one: quit the
 helper from its window, run

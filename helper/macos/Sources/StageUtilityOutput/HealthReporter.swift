@@ -11,10 +11,11 @@ struct HealthReply {
 
 enum HealthReporter {
   /// Post one sample and say what came back. What an answer means is
-  /// `HealthOutcome.from(status:)`, decided in the core library.
+  /// `HealthOutcome.from(status:)`, decided in the core library. Through
+  /// `ServerSession`, which never follows a redirect with the token.
   static func post(_ request: URLRequest) async -> HealthReply {
     do {
-      let (data, response) = try await URLSession.shared.data(for: request)
+      let (data, response) = try await ServerSession.shared.data(for: request)
       guard let http = response as? HTTPURLResponse else { return HealthReply(outcome: .rejected(0)) }
       let outcome = HealthOutcome.from(status: http.statusCode)
       return HealthReply(outcome: outcome, enabled: outcome == .accepted ? OutputSwitch.answer(in: data) : nil)
@@ -31,7 +32,7 @@ enum HealthReporter {
     }
     var request = URLRequest(url: url, timeoutInterval: 5)
     request.cachePolicy = .reloadIgnoringLocalCacheData
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await ServerSession.shared.data(for: request)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     return try ScreenList.parse(status: status, body: data).get()
   }
