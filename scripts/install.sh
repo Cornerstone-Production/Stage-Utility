@@ -100,22 +100,12 @@ if [[ "${NODE_MAJOR}" -lt "${MIN_NODE_MAJOR}" ]]; then
 fi
 log "Node $(node -v) at ${NODE_BIN} — OK"
 
-# ── 2. Stop existing server (free the port before rebuilding) ─────────────────
 log "Repo: ${REPO_ROOT}"
 cd "${REPO_ROOT}"
-if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
-  log "Stopping ${SERVICE_NAME} service..."
-  systemctl stop "${SERVICE_NAME}"
-fi
-# Also kill any stray process holding the port (e.g. a manual server start).
-STRAY_PID="$(lsof -ti :${PORT} 2>/dev/null || true)"
-if [[ -n "${STRAY_PID}" ]]; then
-  warn "Killing stray process on port ${PORT} (PID ${STRAY_PID})..."
-  kill "${STRAY_PID}" 2>/dev/null || true
-  sleep 1
-fi
 
-# ── 3. Build ──────────────────────────────────────────────────────────────────
+# ── 2. Build ──────────────────────────────────────────────────────────────────
+# With the running server left up: a failed install leaves the displays on the
+# build they had. It is stopped in step 4, once the new build exists.
 log "Installing dependencies (npm ci --include=dev)..."
 # --include=dev so build tooling (vite, etc., in devDependencies) is installed
 # even if this runs in an environment with NODE_ENV=production preset.
@@ -123,7 +113,7 @@ npm ci --include=dev
 log "Building the web UI (npm run build)..."
 npm run build
 
-# ── 3b. Repo ownership ────────────────────────────────────────────────────────
+# ── 2b. Repo ownership ────────────────────────────────────────────────────────
 # `npm ci` / `npm run build` above ran as root (this script needs root for the
 # systemd unit), leaving node_modules/ and build/ root-owned. The in-app updater
 # runs as the SERVICE_USER and must be able to `git pull`, `npm ci`, and
@@ -135,10 +125,10 @@ if [[ "$(id -u)" -eq 0 ]] && id "${SERVICE_USER}" >/dev/null 2>&1; then
     warn "Could not chown ${REPO_ROOT} to ${SERVICE_USER}; in-app updates may fail with EACCES."
 fi
 
-# ── 3c. ffmpeg (optional) ─────────────────────────────────────────────────────
+# ── 2c. ffmpeg (optional) ─────────────────────────────────────────────────────
 install_ffmpeg
 
-# ── 4. Data directory ─────────────────────────────────────────────────────────
+# ── 3. Data directory ─────────────────────────────────────────────────────────
 log "Data directory: ${DATA_DIR} (owner: ${SERVICE_USER})"
 mkdir -p "${DATA_DIR}"
 if id "${SERVICE_USER}" >/dev/null 2>&1; then
@@ -146,6 +136,31 @@ if id "${SERVICE_USER}" >/dev/null 2>&1; then
     warn "Could not chown ${DATA_DIR} to ${SERVICE_USER} (run with sudo?). Continuing."
 else
   warn "User '${SERVICE_USER}' does not exist; skipping chown. Pass --user <name> for a real user."
+fi
+
+# ── 4. Stop the existing server (free the port for the new one) ───────────────
+# Started again on any failure from here until the restart below, so an install
+# that stops partway does not leave the service down.
+STOPPED=""
+start_previous() {
+  local status=$?
+  if [[ -n "${STOPPED}" && "${status}" -ne 0 ]]; then
+    warn "Install failed after stopping ${SERVICE_NAME}; starting it again on the build it had."
+    systemctl start "${SERVICE_NAME}" || warn "Could not start ${SERVICE_NAME}. Run: systemctl start ${SERVICE_NAME}"
+  fi
+}
+trap start_previous EXIT
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+  log "Stopping ${SERVICE_NAME} service..."
+  systemctl stop "${SERVICE_NAME}"
+  STOPPED=1
+fi
+# Also kill any stray process holding the port (e.g. a manual server start).
+STRAY_PID="$(lsof -ti :${PORT} 2>/dev/null || true)"
+if [[ -n "${STRAY_PID}" ]]; then
+  warn "Killing stray process on port ${PORT} (PID ${STRAY_PID})..."
+  kill "${STRAY_PID}" 2>/dev/null || true
+  sleep 1
 fi
 
 # ── 5. systemd service ────────────────────────────────────────────────────────
@@ -207,6 +222,7 @@ else
   exit 1
 fi
 systemctl restart "${SERVICE_NAME}"
+STOPPED=""
 
 sleep 1
 systemctl --no-pager --lines=0 status "${SERVICE_NAME}" || true
