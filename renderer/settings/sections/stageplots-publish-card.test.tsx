@@ -244,14 +244,15 @@ describe("the landing page switch", () => {
 });
 
 describe("the Publish card, published", () => {
-  test("shows when it was last published, in the app's zone, and the link cut short with the whole of it on hover", async () => {
+  test("shows when it was last published, in the app's zone, and the link cut short, with the secret nowhere in the card", async () => {
     VENUE.publish = published();
     await mount();
     assert.equal(screen.getByTestId("publish-pill").textContent, "Published");
     assert.match(text(), /Last publishedThu 12 Nov, 14:32/);
     assert.equal(screen.getByTestId("publish-link").textContent, `plots.example.workers.dev/stageplots/${shortSecret(SECRET)}`);
     assert.equal(shortSecret(SECRET), "AAAAAA…AAAE");
-    assert.equal(screen.getByTestId("publish-link").parentElement!.getAttribute("title"), `plots.example.workers.dev/stageplots/${SECRET}`);
+    // Hovering the short form must not reveal the whole secret.
+    assert.equal(document.body.innerHTML.includes(SECRET), false, "the full secret is in the card");
     assert.equal(screen.queryByRole("alert"), null);
   });
 
