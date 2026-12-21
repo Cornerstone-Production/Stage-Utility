@@ -51,8 +51,8 @@ import {
   type Flagged,
 } from "./archive-check.js";
 import { atomicWrite } from "../write-queue.js";
-import { assertSaved } from "../history-edit.js";
-import { repairArrivedRecords } from "../reconcile-records.js";
+import { assertSaved, heldByRecorder } from "../history-edit.js";
+import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
 import {
   mergeAttendanceRecord,
@@ -135,6 +135,14 @@ export interface ImportResult {
    */
   gapsRepaired: string[];
   gapRepairFailed: string | null;
+  /**
+   * Imported services whose records came still open (exported mid-service),
+   * closed at their last witness as the boot reconcile closes an orphan, unless
+   * a recorder here is writing them. `openCloseFailed` holds the reason when
+   * the close could not finish; the next start closes what is left.
+   */
+  openRecordsClosed: string[];
+  openCloseFailed: string | null;
 }
 
 /** serviceKey → date + a human label, for everything this box knows about. The three
@@ -680,6 +688,30 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     console.warn(`[archive] import: could not repair the boot-close gaps of the imported records: ${scrubCause(gapRepairFailed)}`);
   }
 
+  // A record exported while open would read as live in History until the next
+  // start closed it. After the repair, as at boot: the repair reads a record
+  // this close leaves with no length as a gap it cannot measure.
+  const openRecordsClosed = new Set<string>();
+  let openCloseFailed: string | null = null;
+  try {
+    const { closed, failed } = await closeOpenRecords({ only: touchedKeys, held: heldByRecorder });
+    for (const c of closed) {
+      openRecordsClosed.add(c.serviceKey);
+      console.log(
+        `[history] import: closed the open ${scrub(c.store)} record of ${scrub(c.serviceKey)} at ${scrub(c.endedAt)}, ` +
+          (c.measured ? "the last in-service people count" : "the latest stamp it holds"),
+      );
+    }
+    for (const f of failed) {
+      console.warn(`[history] import: could not close the open ${scrub(f.store)} record of ${scrub(f.serviceKey)}, so the next start closes it: ${scrubCause(f.reason)}`);
+    }
+    if (failed.length > 0) openCloseFailed = `could not save ${failed.length} closed record(s): ${failed[0]!.reason}`;
+  } catch (err) {
+    // A store that could not be listed: nothing was closed.
+    openCloseFailed = errorMessage(err);
+    console.warn(`[history] import: could not close the open records it brought in, so the next start closes them: ${scrubCause(openCloseFailed)}`);
+  }
+
   return {
     added,
     skipped,
@@ -693,5 +725,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     gapsRepaired,
     // Read by the browser (archive-routes.ts), so no path of the server's; the log above keeps it.
     gapRepairFailed: gapRepairFailed && replyText(gapRepairFailed),
+    openRecordsClosed: [...openRecordsClosed],
+    openCloseFailed: openCloseFailed && replyText(openCloseFailed),
   };
 }

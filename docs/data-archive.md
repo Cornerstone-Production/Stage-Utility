@@ -115,6 +115,12 @@ the same item — those combine correctly only across disjoint time, and two mac
 watching one service overlap almost entirely. The raw samples are merged, so the
 figures can be recomputed properly.
 
+A record exported while its service was still recording arrives open. The import
+closes it as the server closes an orphan at startup: at the last moment its own
+stamps or an in-service people count show the service running, never at the time
+of the import. A service a recorder on this server is writing is left open. Each
+close is a `[history]` line.
+
 Importing the same archive twice changes nothing. Every file is read and validated
 before anything is written, so a corrupt archive cannot leave a half-imported year.
 
