@@ -41,7 +41,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * A layouts server. Each save is held until `release()` (or for `delayMs`), then judged
  * against what the server holds at that moment, as the real one does.
  */
-function fakeServer(initial: ServiceCueLayout[], opts: { delayMs?: number } = {}) {
+function fakeServer(initial: ServiceCueLayout[], opts: { delayMs?: number; refuse?: (post: number) => boolean } = {}) {
   let stored = prepareLayoutsSave(initial, []);
   const posts: ServiceCueLayout[][] = [];
   const held: (() => void)[] = [];
@@ -51,6 +51,7 @@ function fakeServer(initial: ServiceCueLayout[], opts: { delayMs?: number } = {}
       posts.push(body.layouts);
       if (opts.delayMs !== undefined) await sleep(opts.delayMs);
       else await new Promise<void>((r) => held.push(r));
+      if (opts.refuse?.(posts.length)) return reply(500, { error: "disk full" });
       try {
         stored = prepareLayoutsSave(body.layouts, stored);
       } catch (err) {
@@ -238,6 +239,50 @@ test("an edit that throws is refused, and the edit queued behind it still saves"
     assert.deepEqual(outcomes, [{ ok: false, error: "a bug in an edit" }, { ok: true }], "the queue stopped at the edit that threw");
     assert.deepEqual(serverNames(server.stored()), ["Audio", "Lights"]);
     assert.deepEqual(result.current.list.map((l) => l.name), ["Audio", "Lights"]);
+  } finally {
+    server.restore();
+  }
+});
+
+test("New layout announces the name that was saved, not the one drawn when it was clicked", async () => {
+  // The first add is refused, so the second is saved as "Layout 2" although the page drew
+  // it as "Layout 3" (after the first) when it was clicked.
+  const server = fakeServer([{ id: "svl1", name: "Layout 1", order: 0, columnRoles: [] }], { refuse: (n) => n === 1 });
+  const said = () => document.querySelector("[data-announcer]")?.textContent ?? "";
+  try {
+    await mount();
+    const add = () => fireEvent.click(screen.getAllByRole("button", { name: /New layout/ })[0]);
+    add();
+    await eventually(() => assert.equal(server.posts.length, 1));
+    add();
+    await server.release(); // refused
+    await eventually(() => assert.equal(server.posts.length, 2));
+    await server.release(); // saved
+    await eventually(() => assert.deepEqual(serverNames(server.stored()), ["Layout 1", "Layout 2"]));
+    await eventually(() => assert.match(said(), /Added Layout 2\./), 2000);
+    assert.doesNotMatch(said(), /Layout 3/, "announced a layout name the server never held");
+  } finally {
+    server.restore();
+  }
+});
+
+test("Duplicate announces the name that was saved, not the one drawn when it was clicked", async () => {
+  // The first copy is refused, so the second is saved as "Layout 1 copy" although the
+  // page drew it as "Layout 1 copy 2" when it was clicked.
+  const server = fakeServer([{ id: "svl1", name: "Layout 1", order: 0, columnRoles: [] }], { refuse: (n) => n === 1 });
+  const said = () => document.querySelector("[data-announcer]")?.textContent ?? "";
+  try {
+    await mount();
+    await openCard("Layout 1");
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate Layout 1" }));
+    await eventually(() => assert.equal(server.posts.length, 1));
+    await openCard("Layout 1");
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate Layout 1" }));
+    await server.release(); // refused
+    await eventually(() => assert.equal(server.posts.length, 2));
+    await server.release(); // saved
+    await eventually(() => assert.deepEqual(serverNames(server.stored()), ["Layout 1", "Layout 1 copy"]));
+    await eventually(() => assert.match(said(), /Duplicated as Layout 1 copy\./), 2000);
   } finally {
     server.restore();
   }
