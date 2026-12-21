@@ -109,6 +109,10 @@ describe("useMessageGroups", () => {
     // And said on /log: a screen that cannot read the messages is otherwise a
     // screen that silently never shows an alert.
     await eventually(() => assert.ok(toLog.length > 0, "the failure never reached /log"));
-    assert.deepEqual(toLog, [{ tag: "messages", message: "could not read the stage messages: network down" }]);
+    // The read says it in its own words, and the status channel names the channel beside it.
+    assert.deepEqual(toLog, [
+      { tag: "messages", message: "could not read the stage messages: network down" },
+      { tag: "status-channel", message: "could not read the messages:state channel: network down" },
+    ]);
   });
 });
