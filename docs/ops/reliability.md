@@ -25,7 +25,8 @@ Built for a room full of always-on screens.
   rewrite your whole history, and one that cannot be saved does not stop the next
   from recording: see
   [When a recorded service cannot be saved](#when-a-recorded-service-cannot-be-saved).
-- **Disk caches are pruned.** Photos and plan attachments go by age and size, and
+- **Disk caches are pruned.** Photos and plan attachments go by age and size, the
+  photo cache's size and file count also as each photo is written, and
   the Mac output helper's downloads (`cache/output-helper/`) are cut back to the
   running version. Images are served immutable so a screen fetches each one once.
 - **Updates skip what they can** — no reinstall unless dependencies changed, no
