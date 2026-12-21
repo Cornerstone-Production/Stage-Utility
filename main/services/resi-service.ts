@@ -3,7 +3,7 @@
 // /encoders/status?wide=true supplies live state. Join /events on encoderId for names and start times.
 // The join may fail without taking down the encoder status.
 
-import { errorMessage } from "./errors.js";
+import { CredentialsRejectedError, errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
 import type { StreamStatusDTO } from "../types/stage.js";
 import { StatusIntegration } from "./integration-base.js";
@@ -255,7 +255,7 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     const res = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     if (!res.ok) {
       // 401 usually means wrong credentials, not a changed shape.
-      if (res.status === 401) throw new Error("Resi rejected the username or password");
+      if (res.status === 401) throw new CredentialsRejectedError("Resi rejected the username or password");
       throw new Error(`Resi returned HTTP ${res.status}`);
     }
     // Never res.json(): its error would quote the answer, and fetchToken reads a token through here.
@@ -388,9 +388,13 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
 
       this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
     } catch (err) {
-      // A rejected token is dropped so the next attempt re-authenticates; a replaced run's failure keeps the new run's.
+      // A replaced run's failure keeps the new run's state.
       if (this.current(run)) {
-        this.token = null;
+        // Only a refused token is dropped: a timeout or a 5xx keeps it, so a retry does not send the password again.
+        if (err instanceof CredentialsRejectedError) {
+          this.token = null;
+          this.tokenExpiresAt = 0;
+        }
         // What happened while it could not see is unknown: a stream that starts now was not watched starting.
         this.sawOffAir = false;
       }

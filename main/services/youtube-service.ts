@@ -2,7 +2,7 @@
 // The chosen endpoints cost 1–2 quota units per poll. search.list has its own 100-call limit.
 // A quota 403 backs polling off for 30 minutes.
 
-import { errorMessage } from "./errors.js";
+import { CredentialsRejectedError, errorMessage } from "./errors.js";
 import type { YouTubeStatusDTO } from "../types/stage.js";
 import { StatusIntegration } from "./integration-base.js";
 import { parseJsonResponse } from "./parse-json.js";
@@ -243,9 +243,10 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
         this.quotaSpent = true;
         throw new Error("YouTube's daily API quota is spent — it resets at midnight Pacific");
       }
-      if (res.status === 400 || res.status === 403) {
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
         const hint = apiKey ? "check the API key and channel" : "check the OAuth client, its scope and the refresh token";
-        throw new Error(`YouTube rejected the request (HTTP ${res.status}${googleReason(text)}) — ${hint}`);
+        const message = `YouTube rejected the request (HTTP ${res.status}${googleReason(text)}) — ${hint}`;
+        throw res.status === 401 ? new CredentialsRejectedError(message) : new Error(message);
       }
       throw new Error(`YouTube returned HTTP ${res.status}`);
     }
@@ -390,8 +391,11 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       this.emitIfChanged({ connected: true, ...seen });
       this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
     } catch (err) {
-      // A refused token is worth dropping so the next attempt re-exchanges; a replaced run's failure keeps the new run's.
-      if (this.current(run)) this.accessToken = null;
+      // Only a refused token is dropped, so a timeout or a 5xx does not cost a refresh exchange per retry; a replaced run's failure keeps the new run's.
+      if (this.current(run) && err instanceof CredentialsRejectedError) {
+        this.accessToken = null;
+        this.accessExpiresAt = 0;
+      }
       const msg = errorMessage(err);
       // Quota is not a connection problem: wait it out rather than re-asking every 3 seconds.
       this.failAttempt(run, `${msg} — backing off quietly`, msg, this.quotaSpent ? QUOTA_BACKOFF_MS : undefined);
