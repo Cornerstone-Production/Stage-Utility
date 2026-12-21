@@ -1294,8 +1294,8 @@ export class ProdComService extends ConnectionLifecycle {
       this.wsEnvelopeLogged = true;
       console.log(
         `[prodcom] websocket transcript frames carry the entry ` +
-          `${found.at === null ? "at the top level" : `under "${scrub(found.at)}"`}` +
-          `${type ? ` (type=${scrub(type)})` : ""}`,
+          `${scrub(found.at === null ? "at the top level" : `under "${found.at}"`)}` +
+          `${scrub(type ? ` (type=${type})` : "")}`,
       );
     }
     // Even a non-speech entry proves delivery. Record its id here so REST does not count it as missed.

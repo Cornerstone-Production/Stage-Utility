@@ -382,13 +382,13 @@ export class MachineUpdates {
           else console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): updated its launcher; it takes effect at the next sign-in`);
           break;
         case "failed":
-          console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): the update${mac ? ` to ${scrub(t)}` : ""} failed${scrub(why)}; it is not tried again until someone asks from Screens`);
+          console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): the update${scrub(mac ? ` to ${t}` : "")} failed${scrub(why)}; it is not tried again until someone asks from Screens`);
           break;
         case "no-session":
           console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): an update is due, but nobody is logged in at the Mac to start and check the new helper; it waits for a login`);
           break;
         case "retrying":
-          console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): the update${mac ? ` to ${scrub(t)}` : ""} did not finish${scrub(why)}; it is tried again later`);
+          console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): the update${scrub(mac ? ` to ${t}` : "")} did not finish${scrub(why)}; it is tried again later`);
           break;
         case "not-running":
           console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): an update is due, but the helper was quit at the Mac; it updates once it runs again`);

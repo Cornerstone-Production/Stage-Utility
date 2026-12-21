@@ -2078,7 +2078,7 @@ export class StageController {
       if (orphaned.length > 0) {
         console.log(
           `[stage-controller] ${scrub(orphaned.length)} view(s) referenced a deleted ServiceCue layout — ` +
-            `cleared to all columns: ${orphaned.map((v) => scrub(v.name)).join(", ")}`,
+            `cleared to all columns: ${scrub(orphaned.map((v) => v.name).join(", "), 600)}`,
         );
         const views = this.state.views.map((v) =>
           v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId) ? { ...v, serviceCueLayoutId: null } : v,
@@ -2147,10 +2147,10 @@ export class StageController {
     });
     if (added.length === 0) {
       // Said, because "Make a role for each" doing nothing is otherwise silent.
-      console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: ${cats.length ? `all ${scrub(cats.length)} of its categories are in a role` : "Planning Center listed no categories for it"}`);
+      console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: ${scrub(cats.length ? `all ${cats.length} of its categories are in a role` : "Planning Center listed no categories for it")}`);
       return next;
     }
-    console.log(`[servicecue] made ${scrub(added.length)} role(s) for service type ${scrub(serviceTypeId)}: ${added.map((r) => scrub(r.name)).join(", ")}`);
+    console.log(`[servicecue] made ${scrub(added.length)} role(s) for service type ${scrub(serviceTypeId)}: ${scrub(added.map((r) => r.name).join(", "), 600)}`);
     this.broadcast();
     return next;
   }
@@ -5385,7 +5385,7 @@ export class StageController {
   private logRoleFlip(screen: string, nowControlSurface: boolean, viewName: string | undefined): void {
     console.log(
       `[screens] "${scrub(screen)}" is now ${scrub(nowControlSurface ? "a control surface" : "read-only")} ` +
-        `(${viewName === undefined ? "shows nothing" : `shows "${scrub(viewName)}"`})`,
+        `(${scrub(viewName === undefined ? "shows nothing" : `shows "${viewName}"`)})`,
     );
   }
 

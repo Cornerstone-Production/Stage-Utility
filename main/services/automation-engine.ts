@@ -567,7 +567,7 @@ class AutomationEngine {
     });
     const cue = calledCueName(next.trigger);
     console.log(
-      `[automation] rule added "${scrub(next.name)}" (${scrub(next.id)})${cue ? ` as cue "${scrub(cue)}"` : ""}` +
+      `[automation] rule added "${scrub(next.name)}" (${scrub(next.id)})${scrub(cue ? ` as cue "${cue}"` : "")}` +
         (next.ownedBy ? ` for button ${scrub(next.ownedBy.objectId)} on view ${scrub(next.ownedBy.viewId)}` : ""),
     );
     this.rulesChanged();
@@ -621,7 +621,7 @@ class AutomationEngine {
     const cueAfter = calledCueName(r.trigger);
     if (cueBefore && cueBefore !== cueAfter) {
       console.log(
-        `[automation] cue "${scrub(cueBefore)}" ${cueAfter ? `is now "${scrub(cueAfter)}"` : "is no longer a cue"} (rule "${scrub(r.name)}")`,
+        `[automation] cue "${scrub(cueBefore)}" ${scrub(cueAfter ? `is now "${cueAfter}"` : "is no longer a cue")} (rule "${scrub(r.name)}")`,
       );
     }
     this.rulesChanged();
