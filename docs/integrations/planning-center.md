@@ -183,6 +183,16 @@ A response that is a web page, JSON or XML rather than an image (a captive
 portal, a proxy's error page) is refused on a `[photo-cache]` line and never
 cached, so the next request asks again.
 
+The proxy fetches and files one form of each URL: `https`, the host, the path,
+and a `g` of 1 to 1000 pixels a side. Any other query parameter, a fragment, a
+port or user info is dropped, and a geometry outside that range is dropped too,
+which asks for the original. The cache holds at most 250 MB and 5,000 files at
+the moment each photo is written, not only at the daily prune: a photo that
+would pass either cap first removes the oldest files to 90% of it. Reaching a
+cap is said once on a `[photo-cache]` line, with a reminder while it continues;
+many new photos at once there can mean something on the network is asking
+`/photos` for made-up URLs.
+
 ## Plan files
 
 The Plan file widget and the editor's file picker read the plan's

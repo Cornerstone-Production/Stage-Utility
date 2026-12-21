@@ -414,6 +414,10 @@ describe("an update script from before a restart", () => {
     mine.push(pid);
     let gone = false;
     sleeper.once("exit", () => (gone = true));
+    // A real update deletes the result file before it spawns, so the only result an
+    // adopted script can meet is its own. Clear the one an earlier test left: compared
+    // to the second, a result stamped in this same second would read as this run's.
+    fs.rmSync(resultFile(), { force: true });
     fs.writeFileSync(path.join(TMP, "update-live.log"), "[update] said before the restart\n");
     fs.writeFileSync(record, JSON.stringify({ pid, bootAt: BOOT }));
 

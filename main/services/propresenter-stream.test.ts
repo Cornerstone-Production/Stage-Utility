@@ -185,6 +185,11 @@ let holdVersion = false;
 let heldVersion: http.ServerResponse[] = [];
 /** Delay on `/v1/playlist/<uuid>`, so a case can hold a real request in flight. */
 let playlistDelayMs = 0;
+/** Hold every `/v1/playlist/<uuid>` answer until releasePlaylist(), so a case
+ *  decides exactly when the read lands rather than racing a delay. */
+let holdPlaylist = false;
+/** The playlist answers currently parked. */
+let heldPlaylist: (() => void)[] = [];
 /** When each `/v1/playlist/<uuid>` read reached the stub — the back-off's own
  *  deadlines, measured rather than written by the test. */
 let playlistReadAt: number[] = [];
@@ -197,6 +202,13 @@ function releaseVersion(): void {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ host_description: "ProPresenter 21.3", api_version: "v1" }));
   }
+}
+
+/** Answer every parked playlist read. */
+function releasePlaylist(): void {
+  const parked = heldPlaylist;
+  heldPlaylist = [];
+  for (const answer of parked) answer();
 }
 
 /** Push a chunk to every held stream. */
@@ -293,7 +305,8 @@ before(async () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify(PLAYLIST_ITEMS));
       };
-      if (playlistDelayMs) setTimeout(answer, playlistDelayMs);
+      if (holdPlaylist) heldPlaylist.push(answer);
+      else if (playlistDelayMs) setTimeout(answer, playlistDelayMs);
       else answer();
       return;
     }
@@ -376,6 +389,7 @@ interface Reachable {
   scheduleIn(ms: number): void;
   connect(): Promise<void>;
   running: boolean;
+  publishAgain: boolean;
 }
 /** The private fields a case needs to reach. Reaching in beats exporting a
  *  test-only setter: every one of these is an implementation detail. */
@@ -432,6 +446,8 @@ afterEach(() => {
   subscribeStatus = 200;
   playlistStatus = 200;
   playlistDelayMs = 0;
+  holdPlaylist = false;
+  releasePlaylist();
   heartbeatOn = true;
   burstOn = true;
   stallSubscribe = false;
@@ -754,6 +770,44 @@ describe("a stream that has died without saying so", () => {
     } finally {
       delete (propresenterService as unknown as Record<string, unknown>).reconnectBaseMs;
     }
+  });
+
+  it("a listener that throws during a failed connect is logged once, and the retries go on", async () => {
+    // GUARD. connect()'s catch drops the panel to OFFLINE, which runs the
+    // manager's emit listener. One that throws there escaped through the base
+    // class's fire-and-forget connect as an unhandled rejection, which ends the
+    // process, and skipped the retry the catch was about to queue.
+    const escaped: unknown[] = [];
+    const onEscape = (reason: unknown): void => void escaped.push(reason);
+    process.on("unhandledRejection", onEscape);
+    const svc = propresenterService as unknown as { onEmitCb: (() => void) | null };
+    const before = svc.onEmitCb;
+    Object.defineProperty(propresenterService, "reconnectBaseMs", { get: () => 30, configurable: true });
+    try {
+      await withoutRetryClamp(async () => {
+        await streaming();
+        await until(() => status().connected, "the burst to publish");
+        propresenterService.setEmitListener(() => {
+          throw new Error("listener boom");
+        });
+        versionFailures = 1000; // every re-dial's probe fails, so connect()'s catch runs
+        const probes = (): number => seen.filter((l) => l === "GET /version").length;
+        const probesBefore = probes();
+        for (const s of streams) s.end();
+        await until(() => probes() >= probesBefore + 3, "the re-dials to keep coming after the throw", 4000);
+      });
+    } finally {
+      svc.onEmitCb = before;
+      delete (propresenterService as unknown as Record<string, unknown>).reconnectBaseMs;
+      process.off("unhandledRejection", onEscape);
+    }
+
+    assert.deepEqual(escaped.map(String), [], "a throw out of connect()'s failure handling escaped as an unhandled rejection");
+    assert.deepEqual(
+      loggedMatching(/connection attempt failed before it started/),
+      ["[propresenter] the connection attempt failed before it started (listener boom) — backing off quietly"],
+      "the throw was not said exactly once on the integration's tagged line",
+    );
   });
 
   it("a peer that accepts the connection and never answers does not wedge it", async () => {
@@ -1143,6 +1197,100 @@ describe("one run, one publish at a time", () => {
     );
   });
 
+  it("publishes the NEW run's frame when a restart lands inside the playlist read", async () => {
+    // GUARD. The old run is parked in publish(), on the playlist read. A restart
+    // (stop then start, as the manager does on a repoint) dials again, and the
+    // new stream's frames arrive while that read is still out: the publisher is
+    // busy, so they queue a re-run. When the old read lands, its publish is
+    // stale and returns without emitting. Ending the loop there because the run
+    // it STARTED for is gone drops the re-run with it, and the new machine's
+    // displays stay on OFFLINE until the next slide or timer frame.
+    holdPlaylist = true;
+    burstOn = false;
+    heartbeatOn = false;
+    await streaming();
+    push(frame(WIRE.playlist, PLAYLIST_FRAME)); // the change -> one playlist read, parked
+    await until(() => heldPlaylist.length === 1, "the playlist read to park on the stub");
+
+    propresenterService.stop();
+    propresenterService.start();
+    await until(() => subscribes().length === 2 && streams.length === 1, "the new run's stream");
+    push(frame(WIRE.slide, { current: { text: "new machine", notes: "" }, next: null }));
+    await until(() => inner(propresenterService).publishAgain, "the new frame to queue behind the busy publisher");
+
+    releasePlaylist(); // the old run's read lands, stale
+    await sleep(PUBLISH_SETTLE_MS * 3);
+
+    assert.equal(
+      status().currentSlideText,
+      "new machine",
+      "the new run's frame was queued behind the old run's playlist read and then " +
+        "dropped with it: the displays stay blank until the next slide",
+    );
+  });
+
+  it("a re-run the old stream queued does not publish the new run's empty frames", async () => {
+    // GUARD. The other half of the case above: a re-run queued by the stream
+    // being LEFT must die with it. Carried across the restart, it publishes the
+    // new run's frames before its stream has sent any, which is a connected
+    // payload with nothing in it over the OFFLINE that stop() just published.
+    holdPlaylist = true;
+    burstOn = false;
+    heartbeatOn = false;
+    await streaming();
+    push(frame(WIRE.playlist, PLAYLIST_FRAME)); // the change -> one playlist read, parked
+    await until(() => heldPlaylist.length === 1, "the playlist read to park on the stub");
+    push(frame(WIRE.slide, SLIDE_FRAME)); // queues a re-run behind it
+    await until(() => inner(propresenterService).publishAgain, "the old frame to queue behind the busy publisher");
+
+    propresenterService.stop();
+    propresenterService.start();
+    await until(() => subscribes().length === 2 && streams.length === 1, "the new run's stream");
+    published = [];
+    releasePlaylist(); // the old run's read lands, stale
+    await sleep(PUBLISH_SETTLE_MS * 3);
+
+    assert.deepEqual(
+      published,
+      [],
+      "a re-run queued by the old stream survived the restart and published the new run before its stream said anything",
+    );
+  });
+
+  it("a publish that throws is logged once, and never escapes as an unhandled rejection", async () => {
+    // GUARD. The coalescing timer fires publishSerially() with nothing to catch
+    // what it returns, so a throw anywhere in publish (here: the emit listener the
+    // manager attaches) was an unhandled rejection, which ends the process.
+    const escaped: unknown[] = [];
+    const onEscape = (reason: unknown): void => void escaped.push(reason);
+    process.on("unhandledRejection", onEscape);
+    const svc = propresenterService as unknown as { onEmitCb: (() => void) | null };
+    const before = svc.onEmitCb;
+    propresenterService.setEmitListener(() => {
+      throw new Error("listener boom");
+    });
+    try {
+      burstOn = false;
+      heartbeatOn = false;
+      await streaming();
+      for (let i = 0; i < 3; i++) {
+        push(frame(WIRE.slide, { current: { text: `throwing ${i}`, notes: "" }, next: null }));
+        await until(() => status().currentSlideText === `throwing ${i}`, `frame ${i} to publish`);
+        await sleep(PUBLISH_SETTLE_MS);
+      }
+    } finally {
+      svc.onEmitCb = before;
+      process.off("unhandledRejection", onEscape);
+    }
+
+    assert.deepEqual(escaped.map(String), [], "a throwing publish escaped as an unhandled rejection");
+    assert.deepEqual(
+      loggedMatching(/publishing status frames:/),
+      ["[propresenter] publishing status frames: listener boom"],
+      "the failure was not logged on a tagged line exactly once across three frames",
+    );
+  });
+
   it("collapses a slide advance into ONE frame, never the mismatched half of one", async () => {
     // A slide advance is status/slide AND presentation/slide_index, sent as two
     // frames. Publishing between them broadcasts the new words against the
@@ -1292,6 +1440,29 @@ describe("the presentation document against the reader's buffer cap", () => {
 });
 
 // ── The playlist that cannot be read ─────────────────────────────────────────
+
+describe("a playlist identifier", () => {
+  it("goes into the request path encoded, never as path or query syntax", async () => {
+    // GUARD. The identifier comes off the wire; a `/` or `?` in it, interpolated
+    // raw, asks ProPresenter for a different resource than the playlist named.
+    const odd = "a/b?c";
+    burstOn = false;
+    heartbeatOn = false;
+    await streaming();
+    push(
+      frame(WIRE.playlist, {
+        ...PLAYLIST_FRAME,
+        presentation: { ...PLAYLIST_FRAME.presentation, playlist: { uuid: odd, name: "Odd", index: 0 } },
+      }),
+    );
+    await until(() => playlistReadAt.length === 1, "the playlist read to reach the stub");
+    assert.deepEqual(
+      seen.filter((l) => l.startsWith("GET /v1/playlist/") && l !== "GET /v1/playlist/active"),
+      ["GET /v1/playlist/a%2Fb%3Fc"],
+      "the playlist identifier went into the path unencoded",
+    );
+  });
+});
 
 describe("a playlist the API refuses", () => {
   /** Every `/v1/playlist/<uuid>` read — NOT `/v1/playlist/active`, which is a frame. */

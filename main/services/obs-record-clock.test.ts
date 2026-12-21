@@ -172,11 +172,10 @@ describe("a running recording", () => {
     assert.ok(published <= readsNow, `${published} frame(s) for ${readsNow} read(s) — a re-anchor published more than once`);
   });
 
-  test("asks OBS nothing at all while it is idle", async () => {
-    // The old poll ran on a timer regardless and returned early on the snapshot,
-    // which cost nothing on the wire — but the keepalive is a request, so an
-    // idle OBS must be skipped before it is sent, not after.
-    setKeepalive(300);
+  test("asks an idle OBS nothing between keepalives", async () => {
+    // An idle link is read once per keepalive, which is what tells a live OBS
+    // from one that vanished without a close (obs-lifecycle.test.ts). Between
+    // keepalives it is asked nothing: no poll hides under the idle state.
     obsService.configure("127.0.0.1", fake.port, null);
     await waitForConnected();
 
@@ -186,7 +185,7 @@ describe("a running recording", () => {
     assert.equal(
       recordReads() - readsAtStart,
       0,
-      "asked an idle OBS for the record status; nothing is recording, so there is no anchor to refresh",
+      "asked an idle OBS for the record status between keepalives — the record status is being polled",
     );
   });
 });
@@ -280,7 +279,7 @@ describe("a paused recording", () => {
 });
 
 describe("a stopped recording", () => {
-  test("drops the anchor and stops asking", async () => {
+  test("drops the anchor and stops re-anchoring", async () => {
     setKeepalive(300);
     obsService.configure("127.0.0.1", fake.port, null);
     await waitForConnected();
@@ -291,12 +290,16 @@ describe("a stopped recording", () => {
     await until(() => obsService.getLatest().recordAnchorMs === null, "the stop to drop the anchor");
 
     assert.equal(obsService.getLatest().recordAnchorMs, null, "a stale anchor survived the stop");
+    // The stop's own record read may still be out; a frame it causes is the stop settling.
+    await sleep(100);
+    const framesAtStop = frames.length;
     const readsAtStop = recordReads();
     await sleep(1200);
+    assert.ok(recordReads() > readsAtStop, "the keepalive stopped reading OBS, so a dead link would go unnoticed");
     assert.equal(
-      recordReads() - readsAtStop,
+      frames.length - framesAtStop,
       0,
-      "kept asking for the record status after the recording stopped",
+      "kept publishing a record anchor after the recording stopped",
     );
   });
 

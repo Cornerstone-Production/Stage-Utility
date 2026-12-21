@@ -1072,6 +1072,10 @@ resolve**. `stage` is whatever you named the connection in Companion.
 **Use letters, digits and underscores in a signal name.** The name becomes part of
 a Companion variable id, and anything else may not resolve.
 
+A signal lasts as long as a rule sets it. Deleting the rule, or saving it to set
+another signal or none, removes the signal unless another rule still sets it, and
+says so on an `[automation]` line.
+
 ### Worked example: routing talkback
 
 Production marks the talkback vocalist in Planning Center by adding a marker to

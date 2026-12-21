@@ -8,7 +8,7 @@
 // the lane is derived from the rows.
 //
 // PURE, like rebuildBaptismSessions: no disk, no store. It walks the same rows in
-// the same order (rowsByTime) with the same reading of every cell (cellNumber),
+// the same order (baptismPresses) with the same reading of every cell (cellNumber),
 // and tracks SPANS where the replay tracks durations. What ties the two together
 // is baptism-lane-roundtrip.test.ts: for every person the store recorded, their
 // spans sum to their testimonyMs and baptizeMs.
@@ -120,10 +120,9 @@
 // baptism-lane-roundtrip.test.ts drives the fallback through a restored record;
 // the older fixtures are in baptism-lane.test.ts.
 
-import { BAPTISM_RAW_EVENTS, type BaptismMode, type BaptismRawEvent } from "../../types/stage.js";
+import type { BaptismMode } from "../../types/stage.js";
 import { scrub } from "../scrub.js";
-import { rowsByTime } from "./archive-rows.js";
-import { cellNumber, type BaptismRow } from "./rebuild-baptism.js";
+import { baptismPresses, cellNumber, rawEvent, type BaptismRow } from "./rebuild-baptism.js";
 
 /** One run of one clock, in real time. Gaps between spans are time nobody was
  *  timed for. */
@@ -137,15 +136,6 @@ export interface BaptismSpan {
 }
 
 type SpanKind = BaptismSpan["kind"];
-
-const RAW_EVENTS: ReadonlySet<string> = new Set(BAPTISM_RAW_EVENTS);
-
-/** The row's event, or null for a name this version never writes — a torn last
- *  line, say. Narrowed to BaptismRawEvent so the switch below is exhaustive: an
- *  event added to BAPTISM_RAW_EVENTS fails `tsc` here until the lane handles it. */
-function rawEvent(v: string | undefined): BaptismRawEvent | null {
-  return v !== undefined && RAW_EVENTS.has(v) ? (v as BaptismRawEvent) : null;
-}
 
 /** The session being walked: its spans so far, and the timer state the rules
  *  above turn on. */
@@ -214,7 +204,7 @@ class LaneSession {
  * span had to be left out (a boundary whose timestamp could not be read).
  */
 export function baptismLaneSpans(rows: BaptismRow[], serviceKey = ""): BaptismSpan[] {
-  const ordered = rowsByTime(rows);
+  const ordered = baptismPresses(rows);
   const out: BaptismSpan[] = [];
   let session: LaneSession | null = null;
 

@@ -19,6 +19,10 @@ import { Updater } from "./updater.js";
 import { APP_ROOT } from "./app-root.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { parseReleases, type ReleaseInfo } from "./update/release-check.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// A real data directory is never resolved by a test: see app-paths.ts.
+tempDataDir("updater-waits-");
 
 const release = (tag: string, body = `## Fixed\n\n- **x** — notes for ${tag}`): ReleaseInfo =>
   parseReleases([{ tag_name: tag, name: tag, draft: false, published_at: "2026-10-28T00:00:00Z", body, assets: [] }])[0];
