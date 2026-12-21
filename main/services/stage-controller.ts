@@ -4117,14 +4117,14 @@ export class StageController {
    *  channel label. Persisted + broadcast so kiosks recolor live. */
   async setCaptionChannelColor(channel: string, color: string | null): Promise<StageState> {
     const key = channel.trim();
+    // The route holds both to their rules (a channel name, a hex color or null); these
+    // are for a caller that did not, and refuse rather than answer ok having saved nothing.
     // A restore refuses these keys, so a save must never write one.
-    if (!key || !isSafeKey(key)) return this.state;
+    if (!key || !isSafeKey(key)) throw new Refused("a caption channel needs a name");
+    if (color !== null && !CAPTION_COLOR.test(color.trim())) throw new Refused("a caption color is a hex color, or null to go back to automatic");
     const colors = new Map(Object.entries(this.state.captionChannelColors));
-    if (color && CAPTION_COLOR.test(color.trim())) {
-      colors.set(key, normalizeCaptionColor(color));
-    } else {
-      colors.delete(key); // null/invalid → revert to auto
-    }
+    if (color !== null) colors.set(key, normalizeCaptionColor(color));
+    else colors.delete(key);
     const next = Object.fromEntries(colors);
     await this.commitSetting({ captionChannelColors: next });
     this.broadcast();

@@ -166,16 +166,21 @@ const iconMap =
     return v;
   };
 
-/** setCaptionChannelColor: a channel name and CAPTION_COLOR, stored with its `#`. */
+/**
+ * setCaptionChannelColor: a channel name and CAPTION_COLOR, stored with its `#`. A pick
+ * that is neither (a key that reaches the prototype chain, a value that is not a hex color)
+ * is dropped and said, as the reader would leave it out, never refusing the backup.
+ */
 const captionColors: KeyCheck = (v, k) => {
   const map = asObject(v, k);
-  safeKeys(map, k);
-  return Object.fromEntries(
-    Object.entries(map).map(([channel, c]) => {
-      if (typeof c !== "string" || !CAPTION_COLOR.test(c.trim())) refuse(`${k}.${channel} must be a hex color`);
-      return [channel, normalizeCaptionColor(c)];
-    }),
-  );
+  const kept = Object.entries(map).flatMap(([channel, c]): [string, string][] => {
+    if (!isSafeKey(channel) || typeof c !== "string" || !CAPTION_COLOR.test(c.trim())) {
+      restoredAround("settings", `${k}.${channel}`, c, "not a hex color for a channel name this app keeps; dropped, so the channel is automatic");
+      return [];
+    }
+    return [[channel, normalizeCaptionColor(c)]];
+  });
+  return Object.fromEntries(kept);
 };
 
 /** Every other screen's address. */

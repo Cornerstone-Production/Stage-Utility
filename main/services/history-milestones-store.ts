@@ -22,7 +22,9 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { DataStore } from "./data-store.js";
-import { asArray, asObject, checked, optional, refuse, textOrNull } from "./restore-check.js";
+import { asArray, checked, restoredAround } from "./restore-check.js";
+import { isWireId } from "./field-rules.js";
+import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { isCalendarDate } from "./calendar-date.js";
 import { MAX_LABEL_LENGTH } from "./history-milestone-limits.js";
 import { errorMessage } from "./errors.js";
@@ -41,20 +43,43 @@ export interface HistoryMilestone {
 }
 
 /**
- * A restored file: every row held to milestoneProblem, the rules `save`
- * applies. The service type is not checked against the recorded history, which
- * a restore onto another box does not carry.
+ * A restored file, restored around rather than refused: a row's label that is not one
+ * line (milestoneProblem's rule) is read as one, and an id `save` would not mint is
+ * dropped for the reader to derive one, each on a [config-snapshot] line. A row the
+ * reader cannot draw (no date, a blank label) stays in the file for it to skip, and
+ * is named. Only a file that is not a list is refused. The service type is not
+ * checked against the recorded history, which a restore onto another box does not
+ * carry.
  */
-const restoreCheck = checked((raw) => {
-  asArray(raw, "the milestones").forEach((entry, i) => {
-    const row = asObject(entry, `milestone ${i + 1}`);
-    optional(row.id, "string", `milestone ${i + 1}'s id`);
-    textOrNull(row.serviceTypeId, `milestone ${i + 1}'s service type`);
+const restoreCheck = checked((raw) =>
+  asArray(raw, "the milestones").map((entry, i) => {
+    if (!isRecord(entry)) return entry;
+    const row = fitMilestone(entry, `milestone ${i + 1}`);
     const problem = milestoneProblem(row, null);
-    if (problem) refuse(`milestone ${i + 1}: ${problem}`);
-  });
-  return raw;
-});
+    if (problem) restoredAround("history", `milestone ${i + 1}`, entry.label, `${problem}; kept as it is, for the reader to skip`);
+    return row;
+  }),
+);
+
+/**
+ * `row` with what a save would refuse for its label or id made to fit, never refused:
+ * a label becomes one line (line breaks and the like a space), an id that is not a
+ * wire id is dropped. Said on a [config-snapshot] line, as a restore says it.
+ */
+function fitMilestone(row: Record<string, unknown>, who: string): Record<string, unknown> {
+  let out = row;
+  if (typeof row.label === "string" && row.label.trim() !== "" && !isOneLine(row.label.trim(), row.label.trim().length)) {
+    const label = fitOneLine(row.label, MAX_LABEL_LENGTH) || row.label;
+    restoredAround("history", `${who}'s label`, row.label, `not one line; kept as "${label}"`);
+    out = { ...out, label };
+  }
+  if (row.id !== undefined && row.id !== "" && !isWireId(row.id)) {
+    restoredAround("history", `${who}'s id`, row.id, "not an id this app mints; dropped, so the reader derives one");
+    const { id: _dropped, ...rest } = out;
+    out = rest;
+  }
+  return out;
+}
 
 /**
  * `unknown[]`, not `HistoryMilestone[]`: what goes to disk is every milestone
@@ -73,7 +98,7 @@ export { MAX_LABEL_LENGTH };
  * refuses a row for.
  */
 function milestoneProblem(
-  input: { date?: unknown; label?: unknown; serviceTypeId?: unknown },
+  input: { id?: unknown; date?: unknown; label?: unknown; serviceTypeId?: unknown },
   knownTypeIds: readonly string[] | null,
 ): string | null {
   if (!isCalendarDate(input.date)) return `"${String(input.date)}" is not a date (YYYY-MM-DD)`;
@@ -82,6 +107,8 @@ function milestoneProblem(
   if (label.length > MAX_LABEL_LENGTH) {
     return `a milestone label is at most ${MAX_LABEL_LENGTH} characters (this one is ${label.length})`;
   }
+  if (!isOneLine(label, MAX_LABEL_LENGTH)) return "a milestone label is one line, with no line break or control character";
+  if (input.id && !isWireId(input.id)) return "a milestone id is 1 to 64 letters, digits, - or _";
   const serviceTypeId = typeof input.serviceTypeId === "string" && input.serviceTypeId ? input.serviceTypeId : null;
   if (serviceTypeId && knownTypeIds && !knownTypeIds.includes(serviceTypeId)) {
     return `no service type "${serviceTypeId}" has a recorded service to mark`;
@@ -128,9 +155,10 @@ export function partitionMilestones(raw: unknown): {
       continue;
     }
     valid.push({
-      id: typeof r.id === "string" && r.id ? r.id : idFor(r, seen),
+      id: isWireId(r.id) ? r.id : idFor(r, seen),
       date: r.date,
-      label,
+      // One line, as a save holds it: a row from before that rule is drawn read as one.
+      label: fitOneLine(label, label.length),
       serviceTypeId: typeof r.serviceTypeId === "string" && r.serviceTypeId ? r.serviceTypeId : null,
     });
   }

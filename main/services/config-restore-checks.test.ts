@@ -136,13 +136,15 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "baptism-triggers.json": { value: { "plan-1": "item-1" }, says: "plan-1" },
   // Only a file that is not an object: an item that is not text is dropped (config-restore-clean.test.ts).
   "bar-config.json": { value: ["clock"], says: "must be an object" },
-  "history-milestones.json": { value: [{ id: "m1", date: "soon", label: "Launch" }], says: "date" },
+  // Only a file that is not a list: a row that cannot be drawn is kept for the reader to skip (config-restore-clean.test.ts).
+  "history-milestones.json": { value: { m1: { date: "2026-01-04", label: "Launch" } }, says: "must be a list" },
   "host-names.json": { value: { accepted: [{ name: "192.0.2.1", source: "added" }], dismissed: [] }, says: "192.0.2.1" },
   "kiosk-devices.json": { value: [{ id: "", token: "", outputId: "1", macs: [] }], says: "device id" },
   // Only a file that is not a list: a bad entry is left out (config-restore-clean.test.ts).
   "layout-groups.json": { value: { g1: { name: "Header" } }, says: "must be a list" },
   "layout-templates.json": { value: { t1: { name: "Blank" } }, says: "must be a list" },
-  "messaging.json": { value: { version: 2, groups: [], quickMessages: [42], quickReplies: [] }, says: "quick message" },
+  // Only a file that is not an object: an entry that breaks a rule is left out when read (config-restore-clean.test.ts).
+  "messaging.json": { value: ["Go"], says: "must be an object" },
   // Only a file that is not an object: a bad entry or field is cleaned (config-restore-clean.test.ts).
   "notes.json": { value: [{ text: "x" }], says: "must be an object" },
   "osc-targets.json": { value: [{ id: "o1", name: "Board", enabled: "yes", config: {} }], says: "enabled" },
