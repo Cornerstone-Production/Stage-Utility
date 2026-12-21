@@ -36,7 +36,8 @@ export const ARCHIVE_PLATFORMS = [
 export function expectedAssets({ version, helper, arches }: { version: string; helper: boolean; arches: string[] }): string[] {
   const archives = ARCHIVE_PLATFORMS.map((p) => `stage-utility-${version}-${p}.tar.gz`);
   const zips = helper ? arches.map((a) => `StageUtilityOutput-${a}.zip`) : [];
-  return [...archives, "kiosk-windows.ps1.sig", ...zips.flatMap((z) => [z, `${z}.sig`])].sort();
+  // release-commit.txt is the manifest a git install checks before it moves to the tag.
+  return [...archives, "kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig", ...zips.flatMap((z) => [z, `${z}.sig`])].sort();
 }
 
 /** The expected assets the release does not have. */

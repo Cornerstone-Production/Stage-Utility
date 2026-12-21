@@ -13,18 +13,19 @@ import { ARCHIVE_PLATFORMS, expectedAssets, missingAssets, missingLine } from ".
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `stage-utility-1.29.1-beta.5-${p}.tar.gz`);
 const EXPECTED = expectedAssets({ version: "1.29.1-beta.5", helper: true, arches: ["arm64", "x86_64"] });
-// v1.29.1-beta.5 as published: the x86_64 build never got a runner, and arm64's zip was dropped with it.
-const BETA_5 = [...ARCHIVES, "kiosk-windows.ps1.sig"];
+/** The signed payloads every release carries: the launcher's signature, and the manifest a git install checks with its own. */
+const SIGNED = ["kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig"];
+// v1.29.1-beta.5's assets, with the manifest it predates: the x86_64 build never got a runner, and arm64's zip was dropped with it.
+const BETA_5 = [...ARCHIVES, ...SIGNED];
 const HELPER = ["StageUtilityOutput-arm64.zip", "StageUtilityOutput-arm64.zip.sig", "StageUtilityOutput-x86_64.zip", "StageUtilityOutput-x86_64.zip.sig"];
 
 describe("expectedAssets", () => {
-  it("is the archives, the launcher's signature, and each architecture's zip with its signature", () => {
-    assert.deepEqual(EXPECTED, [...HELPER, "kiosk-windows.ps1.sig", ...ARCHIVES].sort());
-    assert.equal(EXPECTED.length, 10);
+  it("is the archives, the launcher's signature, the release manifest with its signature, and each architecture's zip with its signature", () => {
+    assert.deepEqual(EXPECTED, [...HELPER, ...SIGNED, ...ARCHIVES].sort());
   });
 
   it("leaves the helper out of a tree that does not build it", () => {
-    assert.deepEqual(expectedAssets({ version: "1.29.1-beta.5", helper: false, arches: ["arm64", "x86_64"] }), [...ARCHIVES, "kiosk-windows.ps1.sig"].sort());
+    assert.deepEqual(expectedAssets({ version: "1.29.1-beta.5", helper: false, arches: ["arm64", "x86_64"] }), [...ARCHIVES, ...SIGNED].sort());
   });
 
   it("names an archive for every platform build-artifacts.sh builds, exactly", () => {
@@ -106,15 +107,15 @@ describe("the release workflow's missing-assets step", () => {
   it("names a platform whose archive was never built, though dist/ and the release agree", () => {
     const linuxArm = "stage-utility-1.29.1-beta.5-linux-arm64.tar.gz";
     const built = ARCHIVES.filter((a) => a !== linuxArm);
-    const r = runStep(built, [...built, "kiosk-windows.ps1.sig"]);
+    const r = runStep(built, [...built, ...SIGNED]);
     assert.equal(r.status, 0, r.out);
     assert.equal(r.missing, `missing=${linuxArm}\n`, r.out);
   });
 
   it("finds nothing missing on a complete release", () => {
-    const r = runStep(ARCHIVES, [...ARCHIVES, "kiosk-windows.ps1.sig"]);
+    const r = runStep(ARCHIVES, [...ARCHIVES, ...SIGNED]);
     assert.equal(r.status, 0, r.out);
     assert.equal(r.missing, "missing=\n", r.out);
-    assert.match(r.out, /\[release\] v1\.29\.1-beta\.5 has all 6 assets/);
+    assert.match(r.out, /\[release\] v1\.29\.1-beta\.5 has all 8 assets/);
   });
 });

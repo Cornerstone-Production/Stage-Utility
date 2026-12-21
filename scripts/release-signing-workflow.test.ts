@@ -25,6 +25,8 @@ import { pushedTag } from "./release-tag-test-helpers.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
 const SCRIPT = path.join(HERE, "sign-release-assets.sh");
+const MANIFEST = path.join(HERE, "release-manifest.sh");
+const DRY_RUN = path.join(HERE, "release-signing-dry-run.sh");
 const WORKFLOW = path.join(REPO, ".github", "workflows", "release.yml");
 
 interface Step {
@@ -156,6 +158,40 @@ describe("sign-release-assets.sh", () => {
   });
 });
 
+describe("release-manifest.sh", () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+  const manifest = (bytes: string) => payload("release-commit.txt", bytes);
+  const check = (file: string, bytes: string, tag = "v1.2.3", commit = SHA) =>
+    spawnSync("bash", [MANIFEST, "check", file, payload("release-commit.txt.sig", KEY.sign(bytes)), KEY.publicFile(), tag, commit], { encoding: "utf8" });
+
+  it("writes one line, the tag and the full commit, and refuses anything else", () => {
+    const r = spawnSync("bash", [MANIFEST, "write", "1.2.3-beta.4", SHA], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, `v1.2.3-beta.4 ${SHA}\n`);
+    for (const [version, commit] of [["v1.2.3", SHA], ["1.2.3 x", SHA], ["1.2.3", SHA.slice(0, 12)], ["1.2.3", SHA.toUpperCase()]]) {
+      assert.equal(spawnSync("bash", [MANIFEST, "write", version, commit], { encoding: "utf8" }).status, 1, `${version} ${commit}`);
+    }
+  });
+
+  it("accepts the signed line for the tag and commit, and refuses a signed manifest that says anything more", () => {
+    const line = `v1.2.3 ${SHA}\n`;
+    assert.equal(check(manifest(line), line).status, 0);
+    // Signed, so only the parse can refuse these: a second line, a trailing blank line, no newline.
+    for (const bytes of [`${line}v9.9.9 ${SHA}\n`, `${line}\n`, line.trimEnd()]) {
+      const r = check(manifest(bytes), bytes);
+      assert.equal(r.status, 1, JSON.stringify(bytes));
+      assert.match(r.stdout, /^the signed manifest names '.*', not v1\.2\.3 at 0123456789abcdef0123456789abcdef01234567$/m);
+    }
+  });
+
+  it("refuses a manifest whose signature is not the installed key's, and never reads it", () => {
+    const line = `v1.2.3 ${SHA}\n`;
+    const r = spawnSync("bash", [MANIFEST, "check", manifest(line), payload("release-commit.txt.sig", OTHER_KEY.sign(line)), KEY.publicFile(), "v1.2.3", SHA], { encoding: "utf8" });
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, "release-commit.txt.sig does not verify against the installed release signing key\n");
+  });
+});
+
 describe("release.yml", () => {
   const release = jobs["release"].steps ?? [];
   const sign = jobs["sign"]?.steps ?? [];
@@ -216,7 +252,8 @@ describe("release.yml", () => {
       .map((l) => l.trim())
       .filter((l) => l && !l.startsWith("#"))
       .map((l) => l.split(/[\s(=]/)[0]);
-    assert.deepEqual([...new Set(commands)].sort(), ["git", "if", "mkdir", "payloads", "scripts/sign-release-assets.sh", "set"]);
+    assert.deepEqual([...new Set(commands)].sort(), ["echo", "exit", "fi", "git", "if", "mkdir", "payloads", "scripts/release-manifest.sh", "scripts/sign-release-assets.sh", "set"]);
+    assert.equal(signStep?.env?.["COMMIT"], "${{ needs.release.outputs.commit }}", "the manifest names the commit the release job tagged");
     const checkout = sign.find((s) => s.uses?.startsWith("actions/checkout@"));
     assert.equal(checkout?.with?.["ref"], "v${{ needs.release.outputs.version }}");
     assert.equal(checkout?.with?.["persist-credentials"], false);
@@ -230,12 +267,22 @@ describe("release.yml", () => {
     for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "v"], ["tag", "v1.2.3"]]) assert.equal(g(args).status, 0, args.join(" "));
   }
 
+  /** The signing and manifest scripts where the checkout has them. */
+  function scriptsInTree(): void {
+    fs.mkdirSync(path.join(tree, "scripts"), { recursive: true });
+    for (const [from, name] of [[SCRIPT, "sign-release-assets.sh"], [MANIFEST, "release-manifest.sh"]]) {
+      fs.copyFileSync(from, path.join(tree, "scripts", name));
+      fs.chmodSync(path.join(tree, "scripts", name), 0o755);
+    }
+  }
+
+  /** The commit v1.2.3 is at in `tree`. */
+  const taggedCommit = () => spawnSync("git", ["rev-parse", "v1.2.3^{commit}"], { cwd: tree, encoding: "utf8" }).stdout.trim();
+
   /** A step's shell, run in `tree` with the signing script where the checkout has it. */
   function runStep(step: Step, env: Record<string, string>) {
-    fs.mkdirSync(path.join(tree, "scripts"), { recursive: true });
-    fs.copyFileSync(SCRIPT, path.join(tree, "scripts", "sign-release-assets.sh"));
-    fs.chmodSync(path.join(tree, "scripts", "sign-release-assets.sh"), 0o755);
-    return run(["-c", step.run!], { V: "1.2.3", RUNNER_TEMP: tmp, ...env });
+    scriptsInTree();
+    return run(["-c", step.run!], { V: "1.2.3", RUNNER_TEMP: tmp, COMMIT: taggedCommit(), ...env });
   }
 
   const signStep = sign.find((s) => s.name === "Sign the update payloads");
@@ -254,7 +301,7 @@ describe("release.yml", () => {
     payload("helper-dist/StageUtilityOutput-x86_64.zip", "x86");
     const r = runStep(signStep, { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["StageUtilityOutput-arm64.zip.sig", "StageUtilityOutput-x86_64.zip.sig", "kiosk-windows.ps1.sig"]);
+    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["StageUtilityOutput-arm64.zip.sig", "StageUtilityOutput-x86_64.zip.sig", "kiosk-windows.ps1.sig", "release-commit.txt.sig"]);
     assert.ok(crypto.verify("sha256", LAUNCHER, KEY.publicPem, fs.readFileSync(path.join(tree, "sig-dist", "kiosk-windows.ps1.sig"))), "the tagged launcher's signature");
     assert.ok(crypto.verify("sha256", Buffer.from("arm"), KEY.publicPem, fs.readFileSync(path.join(tree, "sig-dist", "StageUtilityOutput-arm64.zip.sig"))));
   });
@@ -263,11 +310,45 @@ describe("release.yml", () => {
     tagged(LAUNCHER);
     const r = runStep(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")), ["kiosk-windows.ps1.sig"]);
+    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["kiosk-windows.ps1.sig", "release-commit.txt.sig"]);
     fs.rmSync(path.join(tree, "sig-dist"), { recursive: true });
     const missing = runStep(signStep!, {});
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /the RELEASE_SIGNING_KEY secret is not set/);
+  });
+
+  it("signs a manifest naming the tag and the commit the release job tagged, which a git install checks byte for byte", () => {
+    tagged(LAUNCHER);
+    const r = runStep(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const manifest = fs.readFileSync(path.join(tree, "payloads", "release-commit.txt"), "utf8");
+    assert.equal(manifest, `v1.2.3 ${taggedCommit()}\n`);
+    const sig = path.join(tree, "sig-dist", "release-commit.txt.sig");
+    assert.ok(crypto.verify("sha256", Buffer.from(manifest), KEY.publicPem, fs.readFileSync(sig)));
+    // What update.sh runs on it, with the installed key.
+    const check = spawnSync("bash", [MANIFEST, "check", path.join(tree, "payloads", "release-commit.txt"), sig, KEY.publicFile(), "v1.2.3", taggedCommit()], { encoding: "utf8" });
+    assert.equal(check.status, 0, check.stdout + check.stderr);
+  });
+
+  it("signs no manifest for a tag that moved since the release job pushed it", () => {
+    tagged(LAUNCHER);
+    const r = runStep(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem, COMMIT: "b".repeat(40) });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr + r.stdout, /::error title=Release signing::v1\.2\.3 is not at b{40}, the commit the release job tagged, so its manifest is not signed\./);
+    assert.ok(!fs.existsSync(path.join(tree, "sig-dist")), "nothing is signed");
+  });
+
+  it("runs the signing dry run in the gate, before anything is tagged, and the dry run passes", () => {
+    const gate = jobs["verify-checks"]?.steps ?? [];
+    const dry = gate.find((s) => s.run?.trim() === "scripts/release-signing-dry-run.sh");
+    assert.ok(dry, "the gate does not run scripts/release-signing-dry-run.sh");
+    assert.equal(dry.env, undefined, "the dry run is given nothing: no secret, no key");
+    const r = spawnSync("bash", [DRY_RUN], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", TMPDIR: tmp } });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    for (const refused of ["a manifest changed after signing", "a signature checked against another key", "a manifest for another tag", "a manifest for another commit"]) {
+      assert.match(r.stdout, new RegExp(`^refused, ${refused}: `, "m"));
+    }
+    assert.deepEqual(fs.readdirSync(tmp), [], "the throwaway keys are removed");
   });
 
   it("hands its signatures to the artifacts job, which waits for it and fetches them only from a sign job that succeeded", () => {
@@ -289,6 +370,7 @@ describe("release.yml", () => {
       fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >>"$GH_LOG"; done\n', { mode: 0o755 });
       fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
       tagged(LAUNCHER);
+      scriptsInTree();
       // The workspace differs from the tag: the set must verify against the tag's.
       fs.writeFileSync(path.join(tree, "scripts", "kiosk", "kiosk-windows.ps1"), "Write-Output 'changed after the tag'\r\n");
       payload("dist/stage-utility-1.2.3-linux-x64.tar.gz", "x");
@@ -302,33 +384,49 @@ describe("release.yml", () => {
         env: { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tmp, COMMIT: commit },
       });
       const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-      return { status: r.status, err: r.stderr + r.stdout, attached: args.filter((a) => /^(dist|helper-dist|sig-dist)\//.test(a)).sort() };
+      return { status: r.status, err: r.stderr + r.stdout, attached: args.map((a) => a.replace(`${tmp}/`, "$RUNNER_TEMP/")).filter((a) => /^(dist|helper-dist|sig-dist|\$RUNNER_TEMP)\//.test(a)).sort() };
     } finally {
       fs.rmSync(bin, { recursive: true, force: true });
     }
   }
   const sigOf = (name: string, bytes: Buffer | string, key = KEY) => payload(`sig-dist/${name}.sig`, key.sign(bytes));
-  const UNSIGNED = /::error title=Release signing::v1\.2\.3 is published WITHOUT signatures: (.+)\. Every Mac helper and Windows kiosk refuses an unsigned update/;
+  const UNSIGNED = /::error title=Release signing::v1\.2\.3 is published WITHOUT signatures: (.+)\. Every Mac helper, Windows kiosk and git install refuses an unsigned update/;
+  /** The manifest the sign job signs for the tree runCreate tags. */
+  const manifestOf = () => `v1.2.3 ${taggedCommit()}\n`;
 
   it("attaches a whole set that verifies to the one release-create call", () => {
     const r = runCreate(() => {
       payload("helper-dist/StageUtilityOutput-arm64.zip", "a");
       sigOf("StageUtilityOutput-arm64.zip", "a");
       sigOf("kiosk-windows.ps1", LAUNCHER);
+      sigOf("release-commit.txt", manifestOf());
     });
     assert.equal(r.status, 0, r.err);
     assert.doesNotMatch(r.err, /WITHOUT signatures/);
-    assert.deepEqual(r.attached, ["dist/stage-utility-1.2.3-linux-x64.tar.gz", "helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/kiosk-windows.ps1.sig"]);
+    assert.deepEqual(r.attached, ["$RUNNER_TEMP/payloads/release-commit.txt", "dist/stage-utility-1.2.3-linux-x64.tar.gz", "helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig"]);
+    assert.equal(fs.readFileSync(path.join(tmp, "payloads", "release-commit.txt"), "utf8"), manifestOf(), "the manifest attached is the line the sign job signed");
   });
 
   for (const [label, populate, why] of [
-    ["no signatures, as after a sign job that failed", () => payload("helper-dist/StageUtilityOutput-arm64.zip", "a"), /the sign job left 0 signature\(s\) for 2 payload\(s\)/],
+    ["no signatures, as after a sign job that failed", () => payload("helper-dist/StageUtilityOutput-arm64.zip", "a"), /the sign job left 0 signature\(s\) for 3 payload\(s\)/],
     ["a set missing the helper's", () => {
       payload("helper-dist/StageUtilityOutput-arm64.zip", "a");
       sigOf("kiosk-windows.ps1", LAUNCHER);
-    }, /left 1 signature\(s\) for 2 payload\(s\)/],
-    ["a signature by another key", () => sigOf("kiosk-windows.ps1", LAUNCHER, OTHER_KEY), /sig-dist\/kiosk-windows\.ps1\.sig is missing or does not verify/],
-    ["a signature of other bytes", () => sigOf("kiosk-windows.ps1", "Write-Output 'not the tagged one'\n"), /does not verify/],
+      sigOf("release-commit.txt", manifestOf());
+    }, /left 2 signature\(s\) for 3 payload\(s\)/],
+    ["a set missing the manifest's", () => sigOf("kiosk-windows.ps1", LAUNCHER), /left 1 signature\(s\) for 2 payload\(s\)/],
+    ["a signature by another key", () => {
+      sigOf("kiosk-windows.ps1", LAUNCHER, OTHER_KEY);
+      sigOf("release-commit.txt", manifestOf());
+    }, /sig-dist\/kiosk-windows\.ps1\.sig is missing or does not verify/],
+    ["a signature of other bytes", () => {
+      sigOf("kiosk-windows.ps1", "Write-Output 'not the tagged one'\n");
+      sigOf("release-commit.txt", manifestOf());
+    }, /does not verify/],
+    ["a manifest signature over another commit", () => {
+      sigOf("kiosk-windows.ps1", LAUNCHER);
+      sigOf("release-commit.txt", `v1.2.3 ${"c".repeat(40)}\n`);
+    }, /sig-dist\/release-commit\.txt\.sig is missing or does not verify/],
   ] as const) {
     it(`still publishes the archives, with no signature attached and an error, for ${label}`, () => {
       const r = runCreate(populate);
@@ -336,7 +434,7 @@ describe("release.yml", () => {
       assert.match(r.err, UNSIGNED);
       assert.match(UNSIGNED.exec(r.err)?.[1] ?? "", why);
       assert.ok(r.attached.includes("dist/stage-utility-1.2.3-linux-x64.tar.gz"), "the archives are published");
-      assert.deepEqual(r.attached.filter((a) => a.startsWith("sig-dist/")), [], "no partial or mismatched set is attached");
+      assert.deepEqual(r.attached.filter((a) => a.startsWith("sig-dist/") || a.startsWith("$RUNNER_TEMP/")), [], "no partial or mismatched set is attached, and no manifest without it");
     });
   }
 });

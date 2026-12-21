@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# A release manifest, signed and checked end to end with a key made for this run.
+#
+#   scripts/release-signing-dry-run.sh
+#
+# Writes a manifest the way the release workflow's sign job does
+# (scripts/release-manifest.sh write), signs it the way that job does
+# (scripts/sign-release-assets.sh, with this run's key standing in for the
+# RELEASE_SIGNING_KEY secret and its public half for the committed one), and checks
+# it the way a git install does (scripts/release-manifest.sh check). Then it
+# tampers with the manifest, checks against another key, another tag and another
+# commit, and requires each to be refused. Exit 0 only when the genuine manifest
+# passes and every tampered one is refused.
+#
+# The release workflow's gate runs this before a release is tagged, and
+# scripts/release-signing-workflow.test.ts runs it on every pull request. It holds
+# no secret and touches no real key.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+chmod 700 "$work"
+
+fail() {
+  echo "::error title=Release signing dry run::$*" >&2
+  exit 1
+}
+
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$work/key.pem" 2>/dev/null || fail "could not make a throwaway key"
+openssl pkey -in "$work/key.pem" -pubout -out "$work/pub.pem" 2>/dev/null || fail "could not take the throwaway key's public half"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$work/other.pem" 2>/dev/null || fail "could not make a second throwaway key"
+openssl pkey -in "$work/other.pem" -pubout -out "$work/other.pub.pem" 2>/dev/null || fail "could not take the second key's public half"
+
+version=1.2.3-beta.4
+commit=0123456789abcdef0123456789abcdef01234567
+"$here/release-manifest.sh" write "$version" "$commit" >"$work/release-commit.txt"
+RELEASE_SIGNING_KEY="$(cat "$work/key.pem")" SIGN_TEST_PUBLIC_KEY="$work/pub.pem" \
+  "$here/sign-release-assets.sh" "$work/sig" "$work/release-commit.txt" >/dev/null ||
+  fail "sign-release-assets.sh could not sign the manifest"
+sig="$work/sig/release-commit.txt.sig"
+
+check() { # manifest key tag commit
+  "$here/release-manifest.sh" check "$1" "$sig" "$2" "$3" "$4"
+}
+
+said="$(check "$work/release-commit.txt" "$work/pub.pem" "v$version" "$commit")" ||
+  fail "the genuine manifest was refused: $said"
+echo "accepted: $said"
+
+refused() { # label manifest key tag commit
+  local label="$1"
+  shift
+  if said="$(check "$@")"; then
+    fail "$label was accepted: $said"
+  fi
+  echo "refused, $label: $said"
+}
+
+sed 's/0123/0124/' "$work/release-commit.txt" >"$work/tampered.txt"
+refused "a manifest changed after signing" "$work/tampered.txt" "$work/pub.pem" "v$version" "0124456789abcdef0123456789abcdef01234567"
+printf 'v%s %s\n\n' "$version" "$commit" >"$work/longer.txt"
+refused "a manifest with a line added after signing" "$work/longer.txt" "$work/pub.pem" "v$version" "$commit"
+refused "a signature checked against another key" "$work/release-commit.txt" "$work/other.pub.pem" "v$version" "$commit"
+refused "a manifest for another tag" "$work/release-commit.txt" "$work/pub.pem" "v1.2.3-beta.5" "$commit"
+refused "a manifest for another commit" "$work/release-commit.txt" "$work/pub.pem" "v$version" "fedcba9876543210fedcba9876543210fedcba98"
+echo "release signing dry run: the signed manifest verifies, and every tampered one is refused"

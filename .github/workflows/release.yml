@@ -125,6 +125,11 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      # The release manifest a git install checks before it moves to a tag, signed
+      # and checked with a key made for this run, and refused once tampered with.
+      # No secret, no npm: it runs the shell the sign job and update.sh run.
+      - name: Signing dry run
+        run: scripts/release-signing-dry-run.sh
       - name: Lint, type-check, build
         run: |
           set -euo pipefail
@@ -707,7 +712,9 @@ jobs:
   #
   # A job of its own so the signing key is in a job that installs and runs
   # nothing from npm: it checks out the tag, signs the Windows launcher as the
-  # tagged blob (`git show`, not the workspace) and the helper's zips from the
+  # tagged blob (`git show`, not the workspace), the release manifest a git
+  # install checks (release-commit.txt: the tag and the commit the release job
+  # tagged, scripts/release-manifest.sh) and the helper's zips from the
   # helper job's artifact, verifies each against the committed public key
   # (scripts/sign-release-assets.sh), and hands the .sig files on as an
   # artifact. Only its signing step is given RELEASE_SIGNING_KEY. A failure here
@@ -747,13 +754,21 @@ jobs:
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           V: ${{ needs.release.outputs.version }}
+          COMMIT: ${{ needs.release.outputs.commit }}
         run: |
           set -euo pipefail
           mkdir -p payloads
           # The bytes in the tag, which is what every server's checkout of it has
           # (.gitattributes pins them).
           git show "v$V:scripts/kiosk/kiosk-windows.ps1" > payloads/kiosk-windows.ps1
-          payloads=(payloads/kiosk-windows.ps1)
+          # The commit the release job tagged, not whatever the tag names now: a
+          # tag moved since is refused here rather than signed.
+          if [ "$(git rev-parse "v$V^{commit}")" != "$COMMIT" ]; then
+            echo "::error title=Release signing::v$V is not at $COMMIT, the commit the release job tagged, so its manifest is not signed."
+            exit 1
+          fi
+          scripts/release-manifest.sh write "$V" "$COMMIT" > payloads/release-commit.txt
+          payloads=(payloads/kiosk-windows.ps1 payloads/release-commit.txt)
           if [ -d helper-dist ]; then payloads+=(helper-dist/StageUtilityOutput-*.zip); fi
           scripts/sign-release-assets.sh sig-dist "${payloads[@]}"
 
@@ -977,7 +992,7 @@ jobs:
           # A set that is missing one or does not verify is not attached, and
           # neither is no set: the release is still published, since the tag is
           # out, and machines hold the update until a signed release.
-          want=("kiosk-windows.ps1")
+          want=("kiosk-windows.ps1" "release-commit.txt")
           if [ -d helper-dist ]; then
             for zip in helper-dist/StageUtilityOutput-*.zip; do want+=("$(basename "$zip")"); done
           fi
@@ -987,6 +1002,12 @@ jobs:
           if ! git show "v$V:scripts/kiosk/kiosk-windows.ps1" > "$RUNNER_TEMP/payloads/kiosk-windows.ps1"; then
             signed=false
             why="the launcher could not be read from v$V to check its signature"
+          fi
+          # The manifest is written again here, from the commit the release job
+          # tagged, and the sign job's signature must hold for these bytes.
+          if ! scripts/release-manifest.sh write "$V" "${COMMIT:-}" > "$RUNNER_TEMP/payloads/release-commit.txt"; then
+            signed=false
+            why="the release manifest could not be written for v$V at '${COMMIT:-}'"
           fi
           shopt -s nullglob
           sigs=(sig-dist/*.sig)
@@ -998,7 +1019,7 @@ jobs:
           if [ "$signed" = true ]; then
             for name in "${want[@]}"; do
               file="helper-dist/$name"
-              if [ "$name" = kiosk-windows.ps1 ]; then file="$RUNNER_TEMP/payloads/$name"; fi
+              case "$name" in kiosk-windows.ps1 | release-commit.txt) file="$RUNNER_TEMP/payloads/$name" ;; esac
               if ! openssl dgst -sha256 -verify scripts/kiosk/release-signing.pub.pem -signature "sig-dist/$name.sig" "$file" >/dev/null 2>&1; then
                 signed=false
                 why="sig-dist/$name.sig is missing or does not verify against scripts/kiosk/release-signing.pub.pem"
@@ -1007,9 +1028,9 @@ jobs:
             done
           fi
           if [ "$signed" = true ]; then
-            assets+=("${sigs[@]}")
+            assets+=("${sigs[@]}" "$RUNNER_TEMP/payloads/release-commit.txt")
           else
-            echo "::error title=Release signing::v$V is published WITHOUT signatures: $why. Every Mac helper and Windows kiosk refuses an unsigned update, so they stay on the version they have until a signed release."
+            echo "::error title=Release signing::v$V is published WITHOUT signatures: $why. Every Mac helper, Windows kiosk and git install refuses an unsigned update, so they stay on the version they have until a signed release."
           fi
           # Releases here are immutable: whatever commit the tag is at when the
           # release is created, the release is locked to for good. So the tag is
