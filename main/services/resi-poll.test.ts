@@ -8,12 +8,12 @@ import { afterEach, beforeEach, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-utility-resi-poll-");
-// Read when the module loads, so it is set before the import.
-process.env.RESI_DEBUG = "1";
 
 const { resiService } = await import("./resi-service.js");
 
 const inner = resiService as unknown as { connect(): Promise<void>; clearReconnect(): void };
+
+const ENCODER = { uuid: "enc-1", status: "stopped" };
 
 function answer(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -90,4 +90,24 @@ test("a 401 drops the token: the next attempt signs in again", async () => {
   const paths = fakeResi(() => answer({ error: "unauthorized" }, 401));
   await poll(1);
   assert.equal(signIns(paths), 2, "a token Resi refused was sent again on the retry");
+});
+
+test("an encoder status that is not a list is a failed read, not zero encoders", async () => {
+  fakeResi(() => answer({ message: "moved" }));
+  await poll(0);
+  assert.equal(resiService.getLatest().connected, false, "a 200 that is not a list read as Connected with no encoders");
+  assert.ok(
+    lines.some((l) => l.includes("status unavailable") && l.includes("not a list")),
+    `no [resi] line said the encoder status was unreadable:\n${lines.join("\n")}`,
+  );
+});
+
+test("a broadcast list that is not a list is said once, like any failed join", async () => {
+  fakeResi(() => answer([ENCODER]), () => answer({ message: "moved" }));
+  await poll(0);
+  assert.equal(resiService.getLatest().connected, true, "the join is allowed to fail without taking the readout down");
+  assert.ok(
+    lines.some((l) => l.includes("broadcast list unavailable") && l.includes("not a list")),
+    `no [resi] line said the broadcast list was unreadable:\n${lines.join("\n")}`,
+  );
 });

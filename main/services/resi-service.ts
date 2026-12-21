@@ -309,20 +309,21 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     return customerId;
   }
 
-  private async fetchEncoderStatus(token: string, customerId: string): Promise<ResiEncoder[]> {
-    const list = await this.json<ResiEncoder[]>(
-      `${API}/customers/${encodeURIComponent(customerId)}/encoders/status?wide=true`,
-      { headers: { Authorization: `X-Bearer ${token}` } },
-    );
-    return Array.isArray(list) ? list : [];
+  /** One of the customer's lists. A 200 that is not a list (an error object, a changed shape) is a failed read, not an empty one. */
+  private async customerList<T>(token: string, customerId: string, path: string, what: string): Promise<T[]> {
+    const list = await this.json<unknown>(`${API}/customers/${encodeURIComponent(customerId)}/${path}`, {
+      headers: { Authorization: `X-Bearer ${token}` },
+    });
+    if (!Array.isArray(list)) throw new Error(`Resi's ${what} was not a list`);
+    return list as T[];
   }
 
-  private async fetchEvents(token: string, customerId: string): Promise<ResiEvent[]> {
-    const list = await this.json<ResiEvent[]>(
-      `${API}/customers/${encodeURIComponent(customerId)}/events`,
-      { headers: { Authorization: `X-Bearer ${token}` } },
-    );
-    return Array.isArray(list) ? list : [];
+  private fetchEncoderStatus(token: string, customerId: string): Promise<ResiEncoder[]> {
+    return this.customerList(token, customerId, "encoders/status?wide=true", "encoder status");
+  }
+
+  private fetchEvents(token: string, customerId: string): Promise<ResiEvent[]> {
+    return this.customerList(token, customerId, "events", "broadcast list");
   }
 
   /**
