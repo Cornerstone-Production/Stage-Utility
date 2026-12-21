@@ -245,19 +245,21 @@ function Enable-KioskTask {
   }
 }
 
-# $Dir owned by Administrators, inheriting nothing, and $Grants only. Never through
-# a state that inherits: /reset would let ProgramData's ACEs in (Users may read,
-# and create files) until the next call, so inheritance goes and the grants come
-# in one call, and then every other explicit ACE, which /inheritance:r leaves, is
-# removed. /L: on a link, the link itself, never what it points to.
-function Lock-Folder([string]$Dir, [string[]]$Grants) {
+# $Dir owned by Administrators, and its whole DACL replaced in one step by $Aces
+# (SDDL ACE strings), protected so it inherits nothing. One step: /reset would let
+# ProgramData's ACEs in (Users may read, and create files) until the next call, and
+# /inheritance:r with /grant:r leaves other explicit ACEs, conditional ones
+# included, which /remove does not reach. icacls /restore sets the DACL as
+# written, from a file in this account's own temp folder. /L: on a link, the link
+# itself, never what it points to.
+function Lock-Folder([string]$Dir, [string[]]$Aces) {
   Invoke-AclCommand -Arguments @($Dir, '/setowner', "*$AdminsSid", '/L', '/Q')
-  Invoke-AclCommand -Arguments (@($Dir, '/inheritance:r', '/grant:r') + $Grants + @('/L', '/Q'))
-  $keep = @($Grants | ForEach-Object { ($_ -split ':')[0].TrimStart('*') })
-  $others = @((Get-Acl -LiteralPath $Dir).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
-    ForEach-Object { $_.IdentityReference.Value } | Where-Object { $_ -notin $keep } | Sort-Object -Unique)
-  foreach ($sid in $others) {
-    Invoke-AclCommand -Arguments @($Dir, '/remove', "*$sid", '/L', '/Q')
+  $aclFile = [IO.Path]::GetTempFileName()
+  try {
+    [IO.File]::WriteAllText($aclFile, ((Split-Path -Leaf $Dir) + "`r`nD:P" + ($Aces -join '') + "`r`n"), [Text.Encoding]::Unicode)
+    Invoke-AclCommand -Arguments @((Split-Path -Parent $Dir), '/restore', $aclFile, '/L', '/Q')
+  } finally {
+    Remove-Item -LiteralPath $aclFile -Force
   }
 }
 
@@ -318,7 +320,7 @@ function Protect-StateDir {
     # everything in it all along, and as its owner could change any ACL put on
     # it, so locking it would prove nothing.
     if ($asideWasAdmins) {
-      Lock-Folder -Dir $aside -Grants @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
+      Lock-Folder -Dir $aside -Aces @("(A;OICI;FA;;;$SystemSid)", "(A;OICI;FA;;;$AdminsSid)")
     } else {
       Write-Output "    the old state folder was made by another account, which could read everything in it, so it is left as it is and its token is not kept"
     }
@@ -327,10 +329,12 @@ function Protect-StateDir {
   $fresh = -not (Test-Path -LiteralPath $StateDir)
   # Without -Force: a folder somebody made in the moment since the move is an error.
   if ($fresh) { New-Item -ItemType Directory -Path $StateDir | Out-Null }
-  $grants = @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
-  # Installed as SYSTEM, say by a management tool, there is no other account to name.
-  if ($KioskSid -notin @($SystemSid, $AdminsSid)) { $grants += "*${KioskSid}:(OI)(CI)RX" }
-  Lock-Folder -Dir $StateDir -Grants $grants
+  # Full control for SYSTEM and Administrators, and read and execute (0x1200a9) for
+  # the account installing; installed as SYSTEM, say by a management tool, there is
+  # no other account to name.
+  $aces = @("(A;OICI;FA;;;$SystemSid)", "(A;OICI;FA;;;$AdminsSid)")
+  if ($KioskSid -notin @($SystemSid, $AdminsSid)) { $aces += "(A;OICI;0x1200a9;;;$KioskSid)" }
+  Lock-Folder -Dir $StateDir -Aces $aces
   # Anything that appeared between making the folder and locking it was not ours.
   if ($fresh -and @(Get-ChildItem -LiteralPath $StateDir -Force).Count -gt 0) {
     throw "something was created in $StateDir while it was being made. Look at it, remove the folder, and run this again."
