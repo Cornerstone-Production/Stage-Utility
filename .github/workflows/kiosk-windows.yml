@@ -19,6 +19,8 @@ on:
       - "scripts/kiosk/**"
       - "scripts/test-windows-acl.ps1"
       - ".github/workflows/kiosk-windows.yml"
+  push:
+    branches: [fix/windows-kiosk-state-acl-v2]
   workflow_dispatch:
 
 permissions:

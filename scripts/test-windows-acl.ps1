@@ -13,44 +13,47 @@
 # result with Get-Acl:
 #
 #   A. a state folder another account created first, with a launcher and a token
-#      planted in it: the installer moves it aside and starts a locked one, and
-#      keeps neither
+#      planted in it: the installer moves it aside and starts a locked one, keeps
+#      neither, and leaves the folder moved aside to the account that owns it
 #   B. a first install: %ProgramData%\StageUtility is SYSTEM, Administrators and
 #      the installing account (read only), and nothing else; Program Files is
 #      writable by administrators only
-#   C. a reinstall over a folder an older installer left: it is moved aside, the
-#      device id and token are copied into a locked one byte for byte, bound-to
+#   C. a reinstall over a folder an older installer left: it is moved aside and
+#      locked to SYSTEM and Administrators, the device id and token are copied into
+#      a locked one byte for byte and the token removed from the old one, bound-to
 #      moves to the account's own folder
 #   D. the SYSTEM updater task replaces the launcher, and the new one has the
 #      folder's ACL rather than the one it was staged under
 #   E. the updater refuses to write into a state folder a standard user can write
 #   F. the installer, run again as that refusal says, moves the opened folder
-#      aside and keeps the device's id and token
+#      aside, locks it (E's explicit Users ACE gone) and keeps the id and token
 #   I. a reinstall over a folder that is still locked keeps it where it is
 #   G. the launcher, under Windows PowerShell, exits 1 and logs without a token
 #   H. a server address and a token a standard user planted in a folder an
 #      administrator made are not used
 #   L. links: a state folder that is itself a junction is refused; a junction and
 #      a symbolic link inside one are moved aside, never followed
-#
-#   C also checks the folder moved aside is locked to SYSTEM and Administrators,
-#      since it still holds the token, and the old browser profile's history
-#   N. an old folder swapped for a junction after it is moved aside is refused
+#   N. an old folder swapped for a junction the moment it is moved aside is
+#      refused, nothing is read through it, and the logon task is enabled again
 #   P. a protected, administrator-owned folder that lets another account read it,
-#      or carries a conditional ACE, is not taken as locked: it is moved aside
-#   K. the updater refuses a state folder with a conditional ACE, which .NET's
-#      GetAccessRules does not list
+#      or carries a conditional ACE, is not taken as locked: it is moved aside and
+#      locked, explicit ACEs and all
+#   K. the updater refuses a state folder with a conditional ACE
+#   Q. a bound-to another account owns is not carried over
+#   R. a move that fails (a file held open in the old folder) enables the logon
+#      task again
 #
-# -InstallerPath runs another installer (the CI job runs case L against the one
-# from before the folder was locked, to show it red); -Only runs the cases whose
-# letters it names.
+# -InstallerPath runs another installer; -Mutation runs it with one guard cut out
+# (see $Mutations), to show the cases that guard it fail; -Only runs the cases
+# whose letters it names.
+#
 # The release signing key is made here, in memory, for this run: only its public
 # half is written, for the installer to fetch. Every failure is collected and
 # printed, and the script exits 1 if there was any.
 #
 # Plain ASCII with no byte-order mark, and it runs under Windows PowerShell 5.1, as
 # the installer does. See scripts/lint-powershell.ps1.
-param([int]$Port = 18788, [string]$InstallerPath = '', [string]$UpdaterPath = '', [string[]]$Only = @())
+param([int]$Port = 18788, [string]$InstallerPath = '', [string]$UpdaterPath = '', [string]$Mutation = '', [string[]]$Only = @())
 
 $ErrorActionPreference = 'Stop'
 
@@ -70,6 +73,21 @@ $Served    = Join-Path ([IO.Path]::GetTempPath()) ('kiosk-acl-' + [guid]::NewGui
 $Failures  = New-Object 'System.Collections.Generic.List[string]'
 if (-not $InstallerPath) { $InstallerPath = Join-Path $Kiosk 'install-windows.ps1' }
 $Cases = @($Only)
+# Each guard, and the lines that are it: cut out, the cases named after it fail.
+$Mutations = @{
+  'no-link-check'   = '(?m)^[ \t]*Assert-NotLink \$\w+\r?\n'                    # N
+  'no-owner-check'  = '(?m)^.*-notin \$Owners\) \{ return .* \}\r?\n'           # Q
+  'no-task-enable'  = '(?m)^[ \t]*Enable-KioskTask\r?\n'                          # N, R
+  'no-aside-lock'   = '(?m)^[ \t]*Lock-Folder -Dir \$aside .*\r?\n'              # C, F, P
+}
+if ($Mutation) {
+  if (-not $Mutations.ContainsKey($Mutation)) { throw "no mutation $Mutation; one of $($Mutations.Keys -join ', ')" }
+  $text = [IO.File]::ReadAllText($InstallerPath)
+  $cut = [regex]::Replace($text, $Mutations[$Mutation], '')
+  if ($cut -eq $text) { throw "mutation $Mutation cut nothing from $InstallerPath" }
+  $InstallerPath = Join-Path ([IO.Path]::GetTempPath()) ("install-$Mutation-" + [guid]::NewGuid().ToString('N') + '.ps1')
+  [IO.File]::WriteAllText($InstallerPath, $cut)
+}
 if (-not $UpdaterPath) { $UpdaterPath = Join-Path $Kiosk 'kiosk-update-windows.ps1' }
 # A device id and token in the shapes the installer makes them, and a server id
 # in the shape a server's is.
@@ -206,8 +224,8 @@ function Clear-KioskInstall {
   }
 }
 
-# Set $Path's DACL from SDDL with Win32's own parser: .NET's ACL classes cannot
-# write a conditional (callback) ACE, which is the point of the cases that use it.
+# Set $Path's DACL from SDDL with Win32's own parser, which takes a conditional
+# (callback) ACE as written.
 function Write-SddlDacl([string]$Path, [string]$Sddl) {
   if (-not ('KioskAclTest.Native' -as [type])) {
     Add-Type -Namespace KioskAclTest -Name Native -MemberDefinition @'
@@ -244,6 +262,25 @@ function Get-OtherAccount([string]$Path) {
   $acl = Get-Acl -LiteralPath $Path
   return @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } |
     Where-Object { $_ -notin @($System, $Admins, $TrustedInstaller) } | Sort-Object -Unique)
+}
+
+# The folder a run moved aside that was not there before it.
+function Get-NewAsideFolder([string[]]$Before) {
+  return @(Get-AsideFolder | Where-Object { $_.FullName -notin $Before })
+}
+
+# A folder moved aside from an administrator's state folder: owned by
+# Administrators, inheriting nothing, no ACE for anyone but SYSTEM and
+# Administrators on it or on what is left in it, explicit or inherited, and no
+# token, which lives in the state folder alone.
+function Test-AsideLocked([string]$Dir, [string]$Label) {
+  Test-That ((Get-OwnerSid $Dir) -eq $Admins) "${Label}: the folder moved aside is owned by Administrators ($(Get-OwnerSid $Dir))"
+  Test-That ((Get-Acl -LiteralPath $Dir).AreAccessRulesProtected) "${Label}: the folder moved aside inherits nothing"
+  foreach ($item in @(@(Get-Item -LiteralPath $Dir -Force) + @(Get-ChildItem -LiteralPath $Dir -Force))) {
+    $others = (Get-OtherAccount $item.FullName) -join ', '
+    Test-That (-not $others) "${Label}: $($item.FullName) has no ACE but SYSTEM's and Administrators' (also: [$others])"
+  }
+  Test-That (-not (Test-Path -LiteralPath (Join-Path $Dir 'token'))) "${Label}: no token is left in the folder moved aside"
 }
 
 function Read-Text([string]$Path) {
@@ -359,6 +396,9 @@ try {
       $aside = @(Get-AsideFolder)
       Test-That ($aside.Count -eq 1) "the old folder was moved aside ($($aside.Count) StageUtility.old-* folders)"
       if ($aside.Count -eq 1) {
+        Test-That ((Get-OwnerSid $aside[0].FullName) -ne $Admins) 'the folder moved aside is left to the account that made it, which could read it all along'
+      }
+      if ($aside.Count -eq 1) {
         Test-That ((Read-Text (Join-Path $aside[0].FullName 'kiosk.ps1')) -eq "Write-Output 'planted'") 'what was planted is in the folder moved aside'
       }
       Test-That ((Read-Text $launcher) -ne "Write-Output 'planted'") 'the planted launcher is not the one installed'
@@ -415,15 +455,8 @@ try {
     $aside = @(Get-AsideFolder)
     Test-That ($aside.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $aside[0].FullName 'browser\Default\Preferences'))) 'the old folder, browser profile and all, was moved aside'
     if ($aside.Count -eq 1) {
-      # It still holds the token, and the old browser profile's history holds the
-      # enroll URL with it: nobody but SYSTEM and Administrators may read it now.
-      $old = $aside[0].FullName
-      Test-That ((Get-OwnerSid $old) -eq $Admins) "the folder moved aside is owned by Administrators ($(Get-OwnerSid $old))"
-      Test-That ((Get-Acl -LiteralPath $old).AreAccessRulesProtected) 'the folder moved aside inherits nothing'
-      foreach ($path in @($old, (Join-Path $old 'token'), (Join-Path $old 'browser\Default\Preferences'))) {
-        $others = (Get-OtherAccount $path) -join ', '
-        Test-That (-not $others) "${path}: no account but SYSTEM and Administrators (also: [$others])"
-      }
+      Test-AsideLocked -Dir $aside[0].FullName -Label 'C'
+      Test-That (Test-Path -LiteralPath (Join-Path $aside[0].FullName 'device-id')) 'C: the device id stays in the folder moved aside'
     }
     Test-Locked $StateDir
     foreach ($name in @('device-id', 'token', 'kiosk.ps1')) { Test-Locked (Join-Path $StateDir $name) }
@@ -454,11 +487,14 @@ try {
 
   # -- F. The installer locks the folder E left open ---------------------------
   Invoke-Case 'F. the installer, run again as the refusal says, moves the opened folder aside' {
-    $before = @(Get-AsideFolder).Count
+    $before = @(Get-AsideFolder | ForEach-Object { $_.FullName })
     $run = Invoke-Installer
     Disable-KioskTask
     Test-That ($run.Exit -eq 0) "the reinstall succeeds (exit $($run.Exit))"
-    Test-That (@(Get-AsideFolder).Count -eq $before + 1) 'the opened folder was moved aside'
+    $new = @(Get-NewAsideFolder $before)
+    Test-That ($new.Count -eq 1) 'the opened folder was moved aside'
+    # E's grant to Users is an explicit ACE: it must go too.
+    if ($new.Count -eq 1) { Test-AsideLocked -Dir $new[0].FullName -Label 'F' }
     Test-That ((Read-Text (Join-Path $StateDir 'device-id')) -eq $ValidId) 'the device id is kept'
     Test-That ((Read-Text (Join-Path $StateDir 'token')) -eq $ValidToken) 'the token is kept'
     Test-Locked $StateDir
@@ -587,6 +623,9 @@ function Move-StateDirAside([string]$From, [string]$To) {
 try { Protect-StateDir | Out-Null; 'NOT REFUSED' } catch { "REFUSED: $($_.Exception.Message)" }
 '@
     [IO.File]::WriteAllText($probe, (($lines[0..($upTo - 1)] -join "`n") + "`n" + $swap + "`n"))
+    # A logon task for Close-KioskBrowser to disable, and the refusal to enable again.
+    Register-ScheduledTask -TaskName 'StageUtilityKiosk' -Action (New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0') `
+      -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
     try {
       $ErrorActionPreference = 'Continue'
       $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $probe 2>&1 | Out-String
@@ -594,6 +633,7 @@ try { Protect-StateDir | Out-Null; 'NOT REFUSED' } catch { "REFUSED: $($_.Except
       Write-Output $out
       Test-That ($out -match 'REFUSED: .*\(a link\)') 'the installer refuses to read from a folder moved aside that is now a link'
       Test-That ((Read-Text (Join-Path $StateDir 'token')) -ne $ValidToken) 'nothing was carried over through it'
+      Test-That ((Get-ScheduledTask -TaskName 'StageUtilityKiosk').State -ne 'Disabled') 'the logon task is enabled again'
     } finally {
       Remove-Item -LiteralPath $probe -Force
       Clear-KioskInstall
@@ -606,13 +646,17 @@ try { Protect-StateDir | Out-Null; 'NOT REFUSED' } catch { "REFUSED: $($_.Except
       Clear-KioskInstall
       New-Item -ItemType Directory -Path $StateDir | Out-Null
       [IO.File]::WriteAllText((Join-Path $StateDir 'device-id'), $ValidId)
+      [IO.File]::WriteAllText((Join-Path $StateDir 'token'), $ValidToken)
       Invoke-AclCommand -Arguments @($StateDir, '/setowner', "*$Admins", '/Q')
       Write-SddlDacl -Path $StateDir -Sddl (Get-LockedSddl $extra)
       Write-Output ((Get-Acl -LiteralPath $StateDir).GetSecurityDescriptorSddlForm('Access'))
       $run = Invoke-Installer
       Disable-KioskTask
       Test-That ($run.Exit -eq 0) "${extra}: the installer succeeds (exit $($run.Exit))"
-      Test-That (@(Get-AsideFolder).Count -eq 1) "${extra}: the folder was not taken as locked, and was moved aside"
+      $aside = @(Get-AsideFolder)
+      Test-That ($aside.Count -eq 1) "${extra}: the folder was not taken as locked, and was moved aside"
+      if ($aside.Count -eq 1) { Test-AsideLocked -Dir $aside[0].FullName -Label "P $extra" }
+      Test-That ((Read-Text (Join-Path $StateDir 'token')) -eq $ValidToken) "${extra}: the token is kept"
       Test-That ((Get-Acl -LiteralPath $StateDir).GetSecurityDescriptorSddlForm('Access') -notmatch 'BU\)|\(XA;') "${extra}: the state folder no longer carries it"
     }
     Clear-KioskInstall
@@ -633,6 +677,49 @@ try { Protect-StateDir | Out-Null; 'NOT REFUSED' } catch { "REFUSED: $($_.Except
     Test-That ($status.state -eq 'failed') "the updater refused (state $($status.state): $($status.detail))"
     Test-That ([Convert]::ToBase64String([IO.File]::ReadAllBytes($launcher)) -eq [Convert]::ToBase64String($Original)) 'kiosk.ps1 is unchanged'
     Clear-KioskInstall
+  }
+
+  # -- Q. A bound-to another account owns ------------------------------------------
+  Invoke-Case 'Q. a bound-to another account owns is not carried over' {
+    Clear-KioskInstall
+    Add-HostileUser
+    try {
+      New-Item -ItemType Directory -Path $StateDir | Out-Null
+      [IO.File]::WriteAllText((Join-Path $StateDir 'device-id'), $ValidId)
+      $planted = Join-Path $StateDir 'bound-to'
+      [IO.File]::WriteAllText($planted, $ValidBound)
+      Invoke-AclCommand -Arguments @($planted, '/setowner', $Hostile, '/Q')
+      $run = Invoke-Installer
+      Disable-KioskTask
+      Test-That ($run.Exit -eq 0) "the installer succeeds (exit $($run.Exit))"
+      Test-That (-not (Test-Path -LiteralPath (Join-Path $LocalDir 'bound-to'))) "the planted bound-to is not in $LocalDir"
+    } finally {
+      Clear-KioskInstall
+      Remove-LocalUser -Name $Hostile
+    }
+  }
+
+  # -- R. A move that fails ----------------------------------------------------------
+  Invoke-Case 'R. a move that fails enables the logon task again' {
+    Clear-KioskInstall
+    $run = Invoke-Installer
+    Test-That ($run.Exit -eq 0) "a first install succeeds (exit $($run.Exit))"
+    # Not locked any more, so the next install moves it aside; and a file in it held
+    # open, as a running kiosk browser holds its profile, so the move fails.
+    Invoke-AclCommand -Arguments @($StateDir, '/grant', '*S-1-5-32-545:(OI)(CI)RX', '/Q')
+    Enable-ScheduledTask -TaskName 'StageUtilityKiosk' | Out-Null
+    $held = [IO.File]::Open((Join-Path $StateDir 'device-id'), 'Open', 'Read', 'None')
+    try {
+      $run = Invoke-Installer
+      Write-Output $run.Output
+      Test-That ($run.Exit -ne 0) "the install stops (exit $($run.Exit))"
+      Test-That ($run.Output -match 'could\s+not\s+move') 'it says it could not move the folder'
+      Test-That ((Get-ScheduledTask -TaskName 'StageUtilityKiosk').State -ne 'Disabled') 'the logon task is enabled again'
+      Test-That (Test-Path -LiteralPath $launcher) 'the old install is where it was'
+    } finally {
+      $held.Dispose()
+      Clear-KioskInstall
+    }
   }
 } finally {
   Clear-KioskInstall
