@@ -288,6 +288,13 @@ reload the page onto the new assets (guarded so only one fires):
 (`log-buffer.ts`, last 10,000 lines). It's LAN-open by default; set
 `STAGE_UTILITY_LOG_TOKEN` to require `?token=…`.
 
+Every `console.log`, `info`, `warn` and `error` call is one line, on `/log`, in `server.log` and on the server's
+own stdout alike. A control character in what was logged (a newline, a carriage
+return, a terminal escape) is written as a visible escape such as `\n` or
+`\x1b`, so a device name or a plan title cannot forge a line, and a stack trace
+reads as one line with `\n` between its frames. Arguments are joined with a
+space and an object is written as JSON; a `%s` is never substituted.
+
 `/logs` is an alias: it redirects to `/log`, carrying the query string across, so
 a token typed against either spelling works. `/log` is the canonical URL and is
 what the app itself links to. Both are reserved, so neither can be taken as a

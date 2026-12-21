@@ -1,19 +1,5 @@
-// log-persist.ts — keeps the /log history across restarts.
-//
-// The ring buffer in log-buffer.ts is memory only, so every restart — an update,
-// a crash, a power cut, `systemctl restart` — erased the record of what led up to
-// it. That is exactly the window you want to read afterwards.
-//
-// Lines are appended to a size-capped file and the tail is replayed into the ring
-// buffer at startup. Two things keep it cheap:
-//
-//   Writes are batched. Patching console.* means this sits behind every log call
-//   in the app, and an fs.appendFileSync per line would put a synchronous disk
-//   write on the hot path — including inside the 1 Hz recorder loops. Lines are
-//   queued and flushed on a timer instead.
-//
-//   The file is hard-capped and trimmed at a line boundary, so it cannot grow
-//   without limit however long the server runs.
+// log-persist.ts — mirrors /log to a size-capped server.log and replays its tail
+// on boot. Writes are batched off the hot path (console.* is patched).
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -42,10 +28,7 @@ export function serverLogPath(): string {
   return path.join(getUserDataPath(), "server.log");
 }
 
-/** Queue one line. Never throws, never touches the disk on the caller's thread.
- *
- *  Takes a StoredLogLine, not a LogLine: the seq is per-process and deliberately
- *  not written, so accepting the narrower shape says so in the signature. */
+/** Queue only; seq is per-process and not written. */
 export function persistLogLine(line: StoredLogLine): void {
   // A tab-separated head keeps the parse on replay unambiguous even when the
   // message itself contains spaces or colons. Backslashes are escaped as well as
