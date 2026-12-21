@@ -130,6 +130,7 @@ describe("how the scripts are started", () => {
       "package.json test:affected: node scripts/affected-tests.ts",
       "publish/servicecue/package.json deploy: node scripts/deploy.ts",
       "scripts/build-artifacts.sh: node --import tsx scripts/servicecue-bundle.ts",
+      "scripts/build-artifacts.sh: node scripts/build-inputs.ts",
       "scripts/build-artifacts.sh: node scripts/bundle-server.ts",
       "scripts/build-artifacts.sh: node scripts/stage-native-modules.ts",
       "scripts/release-level.sh: node --no-warnings scripts/release-overrides.ts",
