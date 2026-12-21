@@ -9,6 +9,9 @@
 //  - THE PICKER'S OWN SAVE IS NOT A CONFLICT. The server's bind moves the layout's
 //    revision, so an editor opened before it is told it changed elsewhere; the editor that
 //    picked moves its own revision past that bind, and only when the bind is all that changed.
+//  - SAVE WAITS FOR EVERY BUTTON'S WRITE, not only the one on screen. Selecting another
+//    Button while the first one's write was out left Save waiting on the second alone, and
+//    the layout was stored with the first unbound.
 //  - A REFUSED WRITE STORES NOTHING. The operator was told the Button is not bound, and a
 //    Save that stored it anyway would read as saved.
 //
@@ -62,7 +65,7 @@ const VIEW = {
 } as unknown as View;
 
 /** `opened`: mount the saved view's editor at this revision, recording the revision each Save sends. */
-async function mount(serveOpts: Parameters<typeof serve>[0] = {}, opened?: number) {
+async function mount(serveOpts: Parameters<typeof serve>[0] = {}, opened?: number, view: View = VIEW) {
   const server = serve({
     ...serveOpts,
     extra: (url) => (url.includes("/api/layout-groups") ? reply(200, []) : undefined),
@@ -83,7 +86,7 @@ async function mount(serveOpts: Parameters<typeof serve>[0] = {}, opened?: numbe
           React.createElement(Toaster),
           opened === undefined
             ? React.createElement(LayoutEditor, {
-                view: VIEW,
+                view,
                 templates: [],
                 startEditing: true,
                 onSave: async (layout: { objects: LayoutObject[] }) => {
@@ -143,6 +146,29 @@ test("Save inside a typed field's delay waits for it, and stores the Button boun
   await eventually(() => assert.equal(saved.length, 1));
   assert.equal(server.posts.length, 1, "the typed field was never written");
   assert.match(cueOf(saved[0]!), /^btn_go/, "the layout was stored with the Button unbound");
+});
+
+test("Save waits for the write of a Button no longer selected, and stores it bound", async () => {
+  let release: () => void = () => {};
+  const hold = new Promise<void>((r) => (release = r));
+  const second = { id: "o2", x: 0.5, y: 0.5, w: 0.3, h: 0.3, z: 0, config: { type: "cue-button", cue: "", label: "Second" }, style: {} };
+  const view = { ...VIEW, layout: { ...VIEW.layout!, objects: [...VIEW.layout!.objects, second] } } as unknown as View;
+  const { server, saved } = await mount({ hold }, undefined, view);
+  await typeAMessage();
+  // Select the second Button: the first one's typed field is written as its inspector goes.
+  const rows = screen.getAllByRole("button").filter((b) => b.getAttribute("draggable") === "true" && !b.getAttribute("aria-label"));
+  assert.equal(rows.length, 2);
+  // typeAMessage took the first row.
+  fireEvent.click(rows[1]!);
+  await eventually(() => assert.equal((screen.getByLabelText("Label") as HTMLInputElement).value, "Second"));
+  await eventually(() => assert.equal(server.posts.length, 1, "the first Button's typed field was never written"));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  assert.equal(saved.length, 0, "Save stored the layout with the first Button's write still out");
+  release();
+  await eventually(() => assert.equal(saved.length, 1));
+  assert.match(cueOf(saved[0]!), /^btn_go/, "the layout was stored with the first Button unbound");
 });
 
 test("Save stores nothing when the command could not be written", async () => {

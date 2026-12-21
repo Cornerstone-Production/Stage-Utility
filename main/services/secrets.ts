@@ -16,18 +16,8 @@ import { DEPLOY_SECRET_SLOT, PUBLISH_SECRET_SLOT } from "./secret-slots.js";
 
 type SecretsBlob = Record<string, Record<string, string>>;
 
-/**
- * An empty blob with NO PROTOTYPE.
- *
- * The keys are integration ids, and those arrive on HTTP bodies — so this is the
- * same hazard as any externally-keyed table (see main/types/extern-keyed.ts),
- * plus one that is specific to a store: on an ordinary object
- * `blob["__proto__"] = { token: "..." }` does not add a property at all, it
- * REPLACES the object's prototype. JSON.stringify then writes `{}` and the
- * credential is gone, while `getSecrets("__proto__")` goes on answering with it
- * out of the prototype chain — a value the cache claims and the file does not
- * hold, which is the whole thing this file has to stop.
- */
+/** HTTP keys need a prototype-free blob. A plain object's `__proto__` setter
+ *  can leave a credential readable from memory but absent from the saved file. */
 const emptyBlob = (): SecretsBlob => externKeyed({} as SecretsBlob);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -150,9 +140,7 @@ class SecretsStore {
 
   private async load(): Promise<SecretsBlob> {
     if (this.cache !== null) return this.cache;
-    // Callers arrive concurrently (wireless-manager hydrates every connection
-    // through Promise.all), and without this each one decrypts separately and
-    // logs its own copy of any failure.
+    // Concurrent callers share one decrypt.
     if (!this.loading) {
       this.loading = this.loadOnce().finally(() => {
         this.loading = null;
@@ -173,13 +161,8 @@ class SecretsStore {
         this.cache = emptyBlob();
         return this.cache;
       }
-      // Anything else — EACCES after a restore changed ownership, EIO on a dying
-      // card, EPERM on a data dir mounted late — means a file we could not read,
-      // NOT the absence of secrets, and quite possibly a good one. Rejecting here
-      // once stopped the appliance booting (getSecrets is awaited inside
-      // integrationManager.init(), a top-level await). So: secrets read as unset,
-      // and a save is refused, never renaming or writing the file, so fixing the
-      // permissions and restarting recovers everything in place.
+      // An unreadable file may still be intact. Read secrets as unset, refuse saves
+      // and leave the file in place for recovery.
       const code = (err as NodeJS.ErrnoException)?.code ?? "error";
       this.unavailable = new SecretsUnavailable(
         filePath,
@@ -196,11 +179,8 @@ class SecretsStore {
     try {
       text = (await backend.isAvailable()) ? await backend.decrypt(raw) : raw.toString("utf-8");
     } catch (err) {
-      // The file exists and did not decrypt. A key that is wrong or unusable and
-      // damaged ciphertext look the same here, and in the key cases the file is
-      // intact and the right key recovers everything. So nothing is written while
-      // it exists: secrets read as unset and a save fails with the reason
-      // (writeBlob), never setting the file aside or writing it under this key.
+      // A bad key and damaged ciphertext look alike. Read as unset and refuse saves
+      // while the file is there so the right key can still recover it.
       if (err instanceof EncryptionKeyUnavailable) {
         // The key itself said why on [encryption] at boot.
         this.unavailable = err;
@@ -229,8 +209,6 @@ class SecretsStore {
     if (!isRecord(parsed)) {
       return this.giveUp(`secrets.bin decrypts but is not a JSON object (it holds ${Array.isArray(parsed) ? "a list" : kindOf(parsed)})`);
     }
-    // externKeyed, not a bare parse: a top-level "__proto__" or "constructor"
-    // key in a hand-edited file would otherwise be reachable by inheritance.
     this.cache = externKeyed(parsed as SecretsBlob);
     reportNonText(this.cache);
     return this.cache;
@@ -254,9 +232,7 @@ class SecretsStore {
     if (this.unavailable) throw this.unavailable;
     const backend = getEncryptionBackend();
     const filePath = await this.getFilePath();
-    // Encrypted before anything on disk is touched: a key that cannot be used
-    // (EncryptionKeyUnavailable) fails the save here, with secrets.bin where it
-    // was, so fixing the key recovers every credential in place.
+    // Encrypt before touching disk so an unusable key leaves the existing file in place.
     const json = JSON.stringify(blob);
     const body = (await backend.isAvailable())
       ? await backend.encrypt(json)
@@ -287,42 +263,16 @@ class SecretsStore {
   }
 
   /**
-   * Apply `mutate` and save — CACHE LAST, and inside the write queue.
-   *
-   * The order is the whole point. This used to mutate the cached blob and then
-   * persist, with nothing to undo the mutation when the persist threw: a save
-   * onto a read-only data directory answered EACCES, and every read until the
-   * next restart went on reporting the value that had never reached disk. That
-   * is the repository's own "a failed save read as saved" failure.
-   *
-   * A rollback is NOT the fix, and this is why it is written this way instead.
-   * The whole file is re-encrypted per save and the queue only serialises the
-   * WRITES, so with the mutation outside the queue two callers interleave:
-   *
-   *   A mutates its slot, B mutates its slot, A's write runs (carrying BOTH
-   *   changes) and fails. A restores its own slot — and takes B's change out of
-   *   the cache with it, though B has not failed. B's write then runs over the
-   *   rolled-back blob and B is lost from the file too, silently.
-   *
-   * Mutating INSIDE the queue removes the interleaving instead of trying to
-   * unwind it. Each caller builds its next blob from the cache as it stands when
-   * its turn comes — so it already contains every earlier committed change — and
-   * the cache only moves once the bytes are down. A failure leaves the cache
-   * byte-for-byte what a fresh load from disk would give, and is RETHROWN so the
-   * caller can tell a save that landed from one that did not.
-   *
-   * `mutate` returns null to write nothing: a read-modify-write that finds
-   * nothing to change (see updateSecret).
+   * Mutate inside the queue so one save cannot undo a concurrent save.
+   * Update the cache only after the write succeeds. A failed save leaves the cache intact and rethrows.
+   * A null result from `mutate` skips the write.
    */
   private async commit(mutate: (blob: SecretsBlob) => string[] | null): Promise<void> {
     // Outside the queue: the decrypt has nothing to serialise against, and
     // loadOnce already shares one in-flight read between concurrent callers.
     await this.load();
     return this.writes.enqueue(async () => {
-      // A deep copy, so no mutator can edit a cached slot in place.
-      // Re-read rather than `?? {}` if the cache is somehow gone by the time our
-      // turn comes: starting from empty here would write a blob with every other
-      // credential missing, which is the one outcome worse than not saving.
+      // Reload a missing cache and clone it so a mutator cannot change the cached slots.
       const base = this.cache ?? (await this.load());
       const next = externKeyed(structuredClone(base));
       const dropped = mutate(next);
@@ -420,17 +370,37 @@ class SecretsStore {
     await this.commit((blob) => putSlot(blob, integrationId, secrets));
   }
 
-  /**
-   * Replace several slots' text in one write (see putSlot).
-   *
-   * The whole blob is re-encrypted and rewritten on every save, so a caller with
-   * N things to store must not call setSecrets N times — wireless did, once per
-   * connection, on every edit and on the boot migration. On a Pi's SD card that
-   * is a visible stall on the request path, and it widens the window for any
-   * concurrent write.
-   */
+  /** Replace several slots in one write because each save re-encrypts the whole file. */
   async setManySecrets(entries: Record<string, Record<string, string>>): Promise<void> {
     await this.commit((blob) => Object.entries(entries).flatMap(([id, secrets]) => putSlot(blob, id, secrets)));
+  }
+
+  /**
+   * Fill each field that holds nothing, in one write, and leave alone any that holds
+   * something: decided per field on the blob as the write queue holds it, so a
+   * credential saved since the caller last read is never written over, and a slot
+   * with one field saved keeps it while its other fields come back. For a restore
+   * putting back the credentials it cleared. Returns, by slot, the fields left
+   * alone (a slot with none is absent). Same contract as setSecret.
+   */
+  async fillEmptySlots(entries: Record<string, Record<string, string>>): Promise<Map<string, string[]>> {
+    const kept = new Map<string, string[]>();
+    await this.commit((blob) => {
+      kept.clear();
+      let wrote = false;
+      const notes: string[] = [];
+      for (const [id, secrets] of Object.entries(entries)) {
+        const slot = textOf((blob as Record<string, unknown>)[id]);
+        const left = Object.entries(secrets).filter(([k]) => typeof slot[k] === "string");
+        const fill = Object.entries(secrets).filter(([k]) => typeof slot[k] !== "string");
+        if (left.length > 0) kept.set(id, left.map(([k]) => k));
+        if (fill.length === 0) continue;
+        wrote = true;
+        notes.push(...putSlot(blob, id, { ...slot, ...Object.fromEntries(fill) }));
+      }
+      return wrote ? notes : null;
+    });
+    return kept;
   }
 
   /** Same contract as setSecret: a slot is gone from memory only once it is gone

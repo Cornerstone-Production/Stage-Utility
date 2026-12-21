@@ -2,7 +2,7 @@
 import { errorMessage } from "./errors.js";
 import type { SplMetricsDTO } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";
-import { StatusIntegration } from "./integration-base.js";
+import { dialTarget, StatusIntegration } from "./integration-base.js";
 import {
   ModernSmaartAdapter,
   STREAM_IDLE_MS,
@@ -32,23 +32,16 @@ const STALL_LINES: Record<SplStreamStall, string> = {
 
 /** The one reading of the settings, so Test connection and the live connection
  *  dial the same host and send the same password. */
-function normalise(host: string, port: number, password: string | null) {
-  return {
-    host: host?.trim() || null,
-    port: port > 0 ? Math.floor(port) : null,
-    password: password?.trim() || null,
-  };
+function smaartTarget(host: string, port: number, password: string | null): { host: string; port: number; password: string | null } | null {
+  const at = dialTarget(host, port);
+  return at && { ...at, password: password?.trim() || null };
 }
 
 function meterId(deviceName: string, channelName: string): string {
   return `${deviceName}::${channelName}`;
 }
 
-class SmaartService extends StatusIntegration<SplMetricsDTO> {
-  private host: string | null = null;
-  private port: number | null = null;
-  private password: string | null = null;
-
+class SmaartService extends StatusIntegration<SplMetricsDTO, { host: string; port: number; password: string | null }> {
   private adapter: SmaartAdapter | null = null;
   private streamClosers: (() => void)[] = [];
   /** Meters still to send their first reading since the last connect. The
@@ -64,20 +57,12 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
     super("smaart", "spl:metrics", OFFLINE);
   }
 
-  protected get configured(): boolean {
-    return !!this.host && !!this.port;
-  }
-
   configure(host: string, port: number, password: string | null): void {
-    ({ host: this.host, port: this.port, password: this.password } = normalise(host, port, password));
-    this.resetReport();
-    this.restart();
+    this.retarget(smaartTarget(host, port, password));
   }
 
-  override start(): void {
-    if (this.running || !this.configured) return;
-    console.log(`[smaart] connecting ${this.host}:${this.port}`);
-    super.start();
+  protected override get startNote(): string | null {
+    return this.target && `connecting ${this.target.host}:${this.target.port}`;
   }
 
   protected override teardown(): void {
@@ -92,8 +77,8 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
     port: number,
     password: string | null,
   ): Promise<{ ok: boolean; message?: string }> {
-    const target = normalise(host, port, password);
-    if (!target.host || !target.port) return { ok: false, message: "Host and Port are required" };
+    const target = smaartTarget(host, port, password);
+    if (!target) return { ok: false, message: "Host and Port are required" };
     const adapter = smaartDeps.adapter(target.host, target.port);
     try {
       await adapter.connect({ password: target.password });
@@ -112,12 +97,13 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
   }
 
   protected async connect(): Promise<void> {
-    if (!this.running || !this.host || !this.port) return;
+    const t = this.target;
+    if (!this.running || !t) return;
     const run = this.run;
-    const adapter = smaartDeps.adapter(this.host, this.port);
+    const adapter = smaartDeps.adapter(t.host, t.port);
     this.adapter = adapter;
     try {
-      await adapter.connect({ password: this.password });
+      await adapter.connect({ password: t.password });
       const inputs = await adapter.listInputs();
       // The run, not `running`: a reconfigure restarts inside these awaits.
       if (!this.current(run)) {
@@ -138,10 +124,7 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
       this.unread = new Set(Object.keys(meters));
       this.openStreams(adapter, inputs);
       if (inputs.length === 0) this.resetBackoff();
-      this.report(
-        "connected",
-        `Connected to ${adapter.serverInfo?.applicationName ?? "Smaart"} — ${inputs.length} input(s)`,
-      );
+      this.report("connected", `Connected to ${adapter.serverInfo?.applicationName ?? "Smaart"} — ${inputs.length} input(s)`);
       this.publish(this.last, true);
     } catch (err) {
       // teardown() closes the old adapter on a reconfigure, so its read rejects here: not the new host's failure.
@@ -149,16 +132,13 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
         adapter.close();
         return;
       }
-      const msg = errorMessage(err);
-      this.noteOutage(`${this.host}:${this.port} unreachable (${msg}) — backing off quietly`);
-      this.report("error", `Can't reach ${this.host}:${this.port} — ${msg}`);
       // Let go of the adapter before closing it so its stream close reads as superseded, not a second drop.
       if (this.adapter === adapter) this.adapter = null;
       // The adapter's close is the control socket's; streams already open are ours to close.
       this.teardownStreams();
       adapter.close();
-      this.goOffline();
-      this.scheduleReconnect();
+      const msg = errorMessage(err);
+      this.failAttempt(run, `${t.host}:${t.port} unreachable (${msg}) — backing off quietly`, `Can't reach ${t.host}:${t.port} — ${msg}`);
     }
   }
 
@@ -196,20 +176,17 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
         },
       },
     };
-    this.scheduleBroadcast();
+    this.throttle.schedule();
   }
 
   /** A stream dropped — if we're still meant to be running, reconnect the lot. */
   private onStreamClose(adapter: SmaartAdapter, stall?: SplStreamStall): void {
     if (!this.running || this.adapter !== adapter) return;
-    if (stall) this.noteOutage(STALL_LINES[stall], `stall:${stall}`);
-    else this.noteOutage("stream closed — reconnecting");
+    const line = stall ? STALL_LINES[stall] : "stream closed — reconnecting";
     this.teardownStreams();
-    if (this.adapter === adapter) this.adapter = null;
+    this.adapter = null;
     adapter.close();
-    this.report("error", stall ? "Smaart stream stalled — reconnecting" : "Smaart stream dropped — reconnecting");
-    this.goOffline();
-    this.scheduleReconnect();
+    this.failAttempt(this.run, line, stall ? "Smaart stream stalled — reconnecting" : "Smaart stream dropped — reconnecting");
   }
 
   private teardownStreams(): void {
@@ -220,10 +197,6 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
         /* ignore */
       }
     }
-  }
-
-  private scheduleBroadcast(): void {
-    this.throttle.schedule();
   }
 
   protected override emit(snapshot: SplMetricsDTO): void {

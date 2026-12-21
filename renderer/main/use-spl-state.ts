@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
 
-import { invoke, onNotification } from "../lib/api";
+import { invoke } from "../lib/api";
+import { logReadFailure } from "../lib/client-log";
 import { useStatusChannel, type StatusChannelResult } from "./use-status-channel";
 
 /**
@@ -26,33 +27,16 @@ export function useSplState(enabled = true): SplMetricsDTO | null {
   return useSplStatus(enabled).value;
 }
 
+const readSplHistory = () => invoke<ServiceSplHistory | null>("spl:getHistoryCurrent");
+const onSplHistoryReadFailure = (err: unknown) => logReadFailure("spl", "the in-progress SPL recording", err);
+
 /**
  * The in-progress per-item SPL recording for the live service, pushed on the
  * "spl:history" channel. Hydrates once on mount then stays live. null when
  * nothing is recording.
  */
 export function useSplHistory(): ServiceSplHistory | null {
-  const [history, setHistory] = useState<ServiceSplHistory | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    invoke<ServiceSplHistory | null>("spl:getHistoryCurrent")
-      .then((h) => {
-        if (!cancelled && h) setHistory(h);
-      })
-      .catch(() => {
-        /* nothing recording yet — ignore */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    return onNotification("spl:history", (p) => setHistory(p as ServiceSplHistory | null));
-  }, []);
-
-  return history;
+  return useStatusChannel<ServiceSplHistory>(readSplHistory, "spl:history", true, { onReadFailure: onSplHistoryReadFailure }).value;
 }
 
 /**
@@ -68,7 +52,9 @@ export function resolveSplValue(
   if (!spl || !spl.connected) return null;
   const ids = Object.keys(spl.meters);
   if (ids.length === 0) return null;
-  const id = meterId && spl.meters[meterId] ? meterId : ids[0];
+  // hasOwn: `meterId` comes off a saved layout object, and `spl.meters["constructor"]`
+  // is truthy on any parsed object, which sent Object.keys(undefined-metrics) into a throw.
+  const id = meterId && Object.hasOwn(spl.meters, meterId) ? meterId : ids[0];
   const meter = spl.meters[id];
   if (!meter) return null;
 

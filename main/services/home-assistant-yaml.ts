@@ -89,21 +89,72 @@ interface Pair {
 const SENSOR_ENTITY = "sensor.stage_utility_cues";
 
 /**
+ * Every character YAML 1.1 will not take raw: the C0 and C1 controls (VT, ESC,
+ * DEL, NEL…), the Unicode line and paragraph separators, a byte-order mark and
+ * the two non-characters. PyYAML, which Home Assistant parses with, refuses the
+ * whole file on any of them, so one stray ESC pasted into a `says` cost every
+ * cue, not one name.
+ */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g;
+
+/** One such character as YAML's own escape, which a double-quoted scalar reads back exactly. */
+function escapeChar(ch: string): string {
+  if (ch === "\n") return "\\n";
+  if (ch === "\r") return "\\r";
+  if (ch === "\t") return "\\t";
+  const code = ch.charCodeAt(0);
+  return code <= 0xff
+    ? `\\x${code.toString(16).padStart(2, "0")}`
+    : `\\u${code.toString(16).padStart(4, "0")}`;
+}
+
+/**
  * YAML double-quoted scalar.
  *
- * A double-quoted YAML scalar cannot contain a literal newline, tab or carriage
- * return and stay one scalar: a `says` typed with a line break in it broke the
- * whole document, so Home Assistant lost every cue rather than one friendly
- * name. They go in as YAML's own escapes, which a double-quoted scalar reads back
- * exactly.
+ * A double-quoted YAML scalar cannot contain a literal line break and stay one
+ * scalar, nor any other control character at all, so each goes in as an escape.
  */
 function q(text: string): string {
-  return `"${text
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t")}"`;
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(UNPRINTABLE, escapeChar)}"`;
+}
+
+/**
+ * Text for a `#` comment. A line break would end the comment and the rest would
+ * be read as YAML, so every unprintable character is written out as its escape.
+ */
+function comment(text: string): string {
+  return text.replace(UNPRINTABLE, escapeChar);
+}
+
+/**
+ * A key or plain value built from a cue name: bare when it is the lower_snake
+ * a cue name is meant to be, quoted otherwise. A name is validated when a rule
+ * is saved but a loaded or restored file is kept as it is, so a bare scalar
+ * built from one can carry anything.
+ */
+function scalar(text: string): string {
+  return /^[A-Za-z0-9_.]+$/.test(text) ? text : q(text);
+}
+
+/**
+ * A Jinja string literal. The state template is a quoted YAML scalar holding a
+ * Jinja expression, and a pair base reaches it inside single quotes.
+ */
+function jinjaString(text: string): string {
+  return `'${text.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}
+
+/**
+ * A template switch's `name`. Home Assistant's template integration reads `name`
+ * as a template, so a `says` of "Lights {{ 1 }}" would be rendered rather than
+ * shown, and `{% … %}` would be executed. Text with a Jinja delimiter in it is
+ * wrapped in `{% raw %}`; what cannot be allowed through is an `endraw` of its own,
+ * which would end the wrapper early.
+ */
+function templateName(text: string): string {
+  if (!/\{[{%#]/.test(text)) return text;
+  return `{% raw %}${text.replace(/\{%([-+]?\s*endraw)/g, "{ %$1")}{% endraw %}`;
 }
 
 /**
@@ -117,7 +168,7 @@ function q(text: string): string {
  * Assistant has to strip before it can read it as a boolean.
  */
 function attrOf(base: string): string {
-  return `(state_attr('${SENSOR_ENTITY}', '${base}') or {})`;
+  return `(state_attr('${SENSOR_ENTITY}', ${jinjaString(base)}) or {})`;
 }
 
 /**
@@ -257,7 +308,7 @@ export function homeAssistantYaml(rules: Rule[], baseUrl: string): string {
     // would put a second command on one cue and leave Home Assistant with two
     // names for one thing forever.
     if (cue.formerNames.length > 0) {
-      const was = cue.formerNames.map((n) => `su_${n}`).join(", ");
+      const was = cue.formerNames.map((n) => comment(`su_${n}`)).join(", ");
       lines.push(
         cue.formerNames.length === 1
           ? `  # renamed from ${was}; the old rest_command keeps working until you re-paste`
@@ -265,7 +316,7 @@ export function homeAssistantYaml(rules: Rule[], baseUrl: string): string {
       );
     }
     lines.push(
-      `  su_${cue.name}:`,
+      `  ${scalar(`su_${cue.name}`)}:`,
       `    url: ${q(`${base}/api/cues/${cue.name}`)}`,
       "    method: post",
       "    headers:",
@@ -367,7 +418,7 @@ export function homeAssistantYaml(rules: Rule[], baseUrl: string): string {
         console.warn(`[cues] pair ${scrub(p.base)} presses one button with no state variable`);
       }
       lines.push(
-        `      - name: ${q(spoken.get(`switch:${p.base}`) ?? p.friendly)}`,
+        `      - name: ${q(templateName(spoken.get(`switch:${p.base}`) ?? p.friendly))}`,
         // Prefixed, so the id survives YAML 1.1: a pair based `no` or `on` would
         // otherwise be a bare boolean. It is also what lets Home Assistant keep
         // a rename — the entity is tracked by this, not by the name.
@@ -406,13 +457,13 @@ export function homeAssistantYaml(rules: Rule[], baseUrl: string): string {
         // docs/integrations/companion.md#the-settle-window.
         ...(p.binding
           ? [
-              `        state: "{{ ${attrOf(p.base)}.get('commanded', ${attrOf(p.base)}.get('state')) == 'on' }}"`,
+              `        state: ${q(`{{ ${attrOf(p.base)}.get('commanded', ${attrOf(p.base)}.get('state')) == 'on' }}`)}`,
             ]
           : ["        optimistic: true"]),
         "        turn_on:",
-        `          action: rest_command.su_${p.on}`,
+        `          action: ${scalar(`rest_command.su_${p.on}`)}`,
         "        turn_off:",
-        `          action: rest_command.su_${p.off}`,
+        `          action: ${scalar(`rest_command.su_${p.off}`)}`,
       );
     }
   }
@@ -427,7 +478,7 @@ export function homeAssistantYaml(rules: Rule[], baseUrl: string): string {
         `  ${q(cue.name)}:`,
         `    alias: ${q(spoken.get(`script:${cue.name}`) ?? cue.friendly)}`,
         "    sequence:",
-        `      - action: rest_command.su_${cue.name}`,
+        `      - action: ${scalar(`rest_command.su_${cue.name}`)}`,
       );
     }
   }

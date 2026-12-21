@@ -13,9 +13,9 @@ follows the live or next Planning Center plan on its own.
 
 - **Top row** — a tab per sheet, an underline marking the active one, and **+** to
   add a sheet. The active tab carries a **⋯** menu with **Rename** (edits the tab in
-  place; Enter keeps the name, Escape abandons it) and **Delete sheet…** (asks first,
-  and is unavailable on the last sheet). At the right: **Import**, **Export** and
-  **Print**.
+  place; Enter keeps the name, Escape abandons it, and a name another sheet has is
+  refused) and **Delete sheet…** (asks first, and is unavailable on the last
+  sheet). At the right: **Import**, **Export** and **Print**.
 - **Second row** — **Inputs / Outputs**; **Editing**, which picks the Default patch,
   This week or a variant; **By rack / By device**; and the **Ripple** switch, which
   is shown in By rack only. On the Default patch the row offers **New variant**. With
@@ -34,6 +34,12 @@ follows the live or next Planning Center plan on its own.
 An unsaved-changes banner with **Save** and **Discard** floats at the top while the
 draft differs from the saved patch. Leaving the editor then (a sidebar link, Back,
 or closing the tab) asks first.
+
+Save sends the whole patch, so it is refused when another window has saved the patch
+since this one loaded it, rather than putting back what that window changed. The
+editor asks: **Reload theirs** loads the saved patch and discards your changes;
+**Keep mine** leaves your changes on screen, unsaved, and the next Save replaces
+theirs.
 
 ## Sheets
 
@@ -160,7 +166,10 @@ you filled from.
 — `B-1`, `S11`, and so on.
 
 **Import** accepts CSV and Excel with column mapping, for bringing in an existing
-spreadsheet.
+spreadsheet. A row's channel must be one whole number on the chosen rack, from 1 to
+its last channel; label text around it (`Ch 3`, `#3`) is fine. A row whose channel
+is anything else (`1-2`, `1.5`, past the rack's last channel) is flagged before
+**Apply import** and left out.
 
 ## Export and print
 

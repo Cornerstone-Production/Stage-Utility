@@ -51,8 +51,9 @@ function lastStableTag(): string | null {
 }
 
 function commitFiles(sha: string): string[] {
-  return git(["show", "--name-only", "--format=", sha])
-    .split("\n")
+  // -z: git quotes a non-ASCII or special file name unless the list is NUL-separated.
+  return git(["show", "--name-only", "-z", "--format=", sha])
+    .split("\0")
     .filter(Boolean);
 }
 

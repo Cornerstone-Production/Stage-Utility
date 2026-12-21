@@ -19,6 +19,7 @@ const teardown = installRenderDom();
 const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
 const React = await import("react");
 const { HistoryMilestonesPanel } = await import("./history-milestones-panel.js");
+const { MAX_LABEL_LENGTH } = await import("@main/services/history-milestone-limits");
 const { TooltipProvider } = await import("../../components/ui/index.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -26,10 +27,15 @@ afterEach(() => cleanup());
 
 const SAVED = [{ id: "m1", date: "2026-09-20", label: "Moved to two services", serviceTypeId: null }];
 
+let savePosts = 0;
+
 function stubFetch(listFails: boolean, typesFail = false) {
   return stubFetchWithLog((url, init) => {
     if (url === "/api/history/milestones") {
-      if ((init?.method ?? "GET") === "POST") return ok(SAVED);
+      if ((init?.method ?? "GET") === "POST") {
+        savePosts += 1;
+        return ok(SAVED);
+      }
       if (listFails) throw new TypeError("fetch failed");
       return ok([]);
     }
@@ -100,6 +106,37 @@ test("control: an empty list says there are none yet, with no alert", async () =
     assert.equal(!!screen.queryByText(/No milestones yet/i), true);
     assert.equal(alerts(), "");
     assert.deepEqual(f.logs, []);
+  } finally {
+    f.restore();
+  }
+});
+
+test("two Enters in one tick save one milestone", async () => {
+  savePosts = 0;
+  const f = stubFetch(false);
+  try {
+    await mount();
+    fireEvent.change(screen.getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
+    const input = screen.getByLabelText("Milestone label");
+    fireEvent.change(input, { target: { value: "Moved to two services" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await settle();
+    await settle();
+    assert.equal(savePosts, 1, "a second Enter while the save was in flight posted again");
+  } finally {
+    f.restore();
+  }
+});
+
+test("the label field carries the server's length cap", async () => {
+  const f = stubFetch(false);
+  try {
+    await mount();
+    assert.equal(
+      (screen.getByLabelText("Milestone label") as HTMLInputElement).maxLength,
+      MAX_LABEL_LENGTH,
+    );
   } finally {
     f.restore();
   }

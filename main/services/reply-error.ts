@@ -5,16 +5,6 @@
 // settings.json.1234.tmp'`. A reply says what failed, in words, and never names a
 // file on the server; the full error goes to the log.
 //
-// Two jobs:
-//  - replyMessage(err): a thrown value. A filesystem error (EACCES, ENOSPC, ...) is
-//    replaced by an authored sentence; anything else is the app's own message,
-//    cleaned by replyText. Logs the full text when it changed anything.
-//  - replyText(text): a message already in hand, whoever wrote it. Stack frames and
-//    file paths come out of it; a message that names none comes back unchanged.
-//    `error()` in routes/context.ts runs every reply through it, so a route that
-//    wraps a filesystem failure into its own sentence ("could not convert the
-//    background: EACCES ... '/path'") is covered whatever it calls.
-//
 // Not covered, on purpose: an address the operator typed (a device that refused a
 // connection) stays in the reply, since the Test buttons exist to say it.
 

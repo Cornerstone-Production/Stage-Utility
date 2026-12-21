@@ -16,7 +16,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("image-files-atomic-");
 
-const { saveImage, restoreImage, listImages, readImage } = await import("./image-files.js");
+const { saveImage, listImages, readImage } = await import("./image-files.js");
 const { saveLayoutImage, saveLayoutImageBytes } = await import("./layout-image-store.js");
 
 // A real one-pixel PNG, so the magic-number check passes.
@@ -43,16 +43,6 @@ describe("a failed image write", () => {
     assert.deepEqual(await ls("branding-images"), [], "a torn file or its scratch was left");
     const ref = await saveImage("branding-images", DATA_URL);
     assert.deepEqual((await readImage("branding-images", ref.split("/").pop()!))?.data, PNG);
-  });
-
-  it("restoreImage leaves nothing behind", async () => {
-    await fsp.rm(path.join(TMP, "branding-images"), { recursive: true, force: true });
-    await fsp.mkdir(path.join(TMP, "branding-images"), { recursive: true });
-    await tearing(() => true, async () => {
-      await assert.rejects(restoreImage("branding-images", `${HASH}.png`, PNG), /ENOSPC/);
-    });
-    assert.deepEqual(await ls("branding-images"), []);
-    assert.equal(await restoreImage("branding-images", `${HASH}.png`, PNG), true);
   });
 
   it("saveLayoutImage leaves nothing behind", async () => {

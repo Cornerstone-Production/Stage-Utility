@@ -26,6 +26,8 @@ cd "$ROOT"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT"
+# An archive or checksum list left by an earlier run would be hashed into SHA256SUMS below.
+rm -f "$OUT"/stage-utility-*.tar.gz "$OUT"/SHA256SUMS
 
 # platform:node-dist-name:archive-ext-of-the-node-download
 PLATFORMS=(
@@ -44,12 +46,22 @@ node scripts/bundle-server.ts
 # one that is missing here is made by the command that fails.
 [ -f build/servicecue/deploy.json ] || node --import tsx scripts/servicecue-bundle.ts
 [ -f build/servicecue/deploy.json ] || { echo "build/servicecue/deploy.json missing" >&2; exit 1; }
+# Present is not current: a build left from an earlier checkout would ship under this
+# VERSION. Nothing records the commit a build came from, so compare times: no file a
+# build reads may be newer than what it produced.
+if stale="$(node scripts/build-inputs.ts --newer-than build/renderer build/servicecue)"; then :; else
+  echo "the build is older than its inputs - run npm run build first:" >&2
+  printf '%s\n' "$stale" | sed -n 1,10p >&2
+  exit 1
+fi
 
-# One checksum file from nodejs.org covers every download below, so fetch it once
-# and verify each runtime against it. An unverified runtime is the last thing that
-# should end up inside something people install.
-echo "==> fetching Node ${NODE_VERSION} checksums"
-curl -fsSL -o "$WORK/SHASUMS256.txt" "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"
+# One signed checksum list from nodejs.org covers every download below. Its signature is
+# checked against the release keys pinned in the repo, so the hashes are the Node team's
+# and not merely whatever the download host served beside the archive. An unverified
+# runtime is the last thing that should end up inside something people install.
+echo "==> fetching and verifying Node ${NODE_VERSION} checksums"
+curl -fsSL -o "$WORK/SHASUMS256.txt.asc" "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt.asc"
+scripts/verify-node-checksums.sh "$WORK/SHASUMS256.txt.asc" "$WORK/SHASUMS256.txt"
 
 for entry in "${PLATFORMS[@]}"; do
   IFS=: read -r plat dist ext <<<"$entry"

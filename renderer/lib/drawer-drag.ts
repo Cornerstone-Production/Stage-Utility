@@ -26,6 +26,8 @@
 // solution for one drawer, one axis and two resting states.
 
 import * as React from "react";
+import { errorMessage } from "@main/services/errors";
+import { logToServer } from "./client-log";
 import { prefersReducedMotion } from "./reduced-motion";
 
 /** Fling speed, px/ms, that closes the drawer whatever the distance travelled.
@@ -421,9 +423,9 @@ export function useDrawerDrag(onClose: () => void): DrawerDragHandlers {
         // it is REPORTED, because the failure this actually catches is
         // NotFoundError — the pointer is no longer active — and a drawer that
         // "sometimes lets go" is otherwise silent.
-        console.warn(
-          `[drawer-drag] pointer capture refused for pointer ${g.pointerId}; the drag will drop if the pointer leaves the drawer`,
-          err,
+        logToServer(
+          "drawer-drag",
+          `pointer capture refused for pointer ${g.pointerId}; the drag will drop if the pointer leaves the drawer: ${errorMessage(err)}`,
         );
       }
       el.style.willChange = "transform";

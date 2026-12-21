@@ -25,8 +25,15 @@ export function updateLogPath(): string {
   return path.join(getUserDataPath(), "update.log");
 }
 
+/** An update lifecycle line, on the console (captured live in /log) and in
+ *  update.log, which survives the post-update restart. */
+export function logUpdateEvent(msg: string): void {
+  console.log(`[updater] ${msg}`);
+  appendUpdateLog(`[updater] ${msg}`);
+}
+
 /** Append one timestamped line, then trim the file back under the cap. Never throws. */
-export function appendUpdateLog(line: string): void {
+function appendUpdateLog(line: string): void {
   try {
     fs.appendFileSync(updateLogPath(), `${new Date().toISOString()} ${line}\n`);
     trimUpdateLog();

@@ -343,6 +343,30 @@ describe("a crash loop at boot backs off", () => {
     assert.deepEqual([...first.exited, ...second.exited, ...ordinary.exited], [1, 1, 0], "each exits with its code");
   });
 
+  // A config restore holds its lock until the process exits: a throw out of the
+  // kick that skipped the exit left a server refusing every restore and backup.
+  it("exitForRestart still exits when the kick cannot be spawned, and says why", async () => {
+    const exited: number[] = [];
+    const warned: string[] = [];
+    const prep = exitForRestart(0, 0, {
+      kind: "homebrew",
+      appRoot: BETA_KEG,
+      platform: "darwin",
+      env: { XPC_SERVICE_NAME: "homebrew.mxcl.stage-utility-beta" },
+      probe: () => "not-loaded",
+      spawn: () => {
+        throw new Error("spawn E2BIG");
+      },
+      log: { log: () => {}, error: () => {} },
+      warn: { warn: (m: string) => void warned.push(m) },
+      exit: (c) => void exited.push(c),
+    });
+    assert.match(prep.failure ?? "", /the relaunch could not be arranged \(spawn E2BIG\)/);
+    assert.match(warned.join("\n"), /^\[relaunch\] the relaunch could not be arranged \(spawn E2BIG\); exiting anyway/m);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(exited, [0], "the exit is armed whatever the kick did");
+  });
+
   it("the kick's sleep is the step's delay", () => {
     const spawned: string[] = [];
     scheduleRelaunch({

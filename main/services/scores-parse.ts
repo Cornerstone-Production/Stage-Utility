@@ -10,32 +10,13 @@ import type {
   SportKind,
 } from "../types/scores.js";
 import { leagueById } from "../types/scores.js";
-import { isRecord } from "../types/is-record.js";
+import { arr, asRecord as obj, numLoose as num, strFilled as str } from "../types/json-read.js";
 
 /** A JSON object we have not proved anything about yet. */
 type Obj = Record<string, unknown>;
 
-function obj(v: unknown): Obj | null {
-  return isRecord(v) ? v : null;
-}
-function arr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-function str(v: unknown): string | null {
-  return typeof v === "string" && v !== "" ? v : null;
-}
 function bool(v: unknown): boolean {
   return v === true;
-}
-
-/** ESPN sends whole numbers as strings on some endpoints and numbers on others. */
-function num(v: unknown): number | null {
-  if (typeof v === "number") return Number.isFinite(v) ? v : null;
-  if (typeof v === "string" && v.trim() !== "") {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
 }
 
 /** ESPN sends colours as bare six-digit hex with no leading #. */

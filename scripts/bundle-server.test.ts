@@ -4,11 +4,17 @@
 // install would fail. Builds the real bundle in memory and reads its metafile.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, test } from "node:test";
 
 import { build } from "esbuild";
 
-import { EXTERNAL_PACKAGES, bundleOptions } from "./bundle-server.ts";
+import { EXTERNAL_PACKAGES, bundleOptions, smokeBundle } from "./bundle-server.ts";
+
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "bundle-server-test-"));
+after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 test("the server bundle has no sharp inputs, and imports sharp at run time", async () => {
   const result = await build({ ...bundleOptions("build/server.mjs"), write: false, metafile: true, logLevel: "silent" });
@@ -18,4 +24,25 @@ test("the server bundle has no sharp inputs, and imports sharp at run time", asy
   const imports = Object.values(result.metafile.outputs).flatMap((o) => o.imports.filter((i) => i.external).map((i) => i.path));
   assert.ok(imports.includes("sharp"), `sharp is not an external import of the bundle: ${JSON.stringify(imports.filter((i) => !i.startsWith("node:")))}`);
   assert.deepEqual(EXTERNAL_PACKAGES, ["sharp"]);
+});
+
+// The release step runs the bundle it just built (smokeBundle). A bundle that dropped the
+// server is a valid file: the check this replaced looked for the text "createServer" and
+// "STAGE_UTILITY_DATA" and 100 KB, and the stand-ins below carry all three.
+const STAND_IN_PADDING = `// createServer STAGE_UTILITY_DATA ${"x".repeat(150_000)}\n`;
+
+test("the real bundle starts, listens and answers /api/version as its own process", async () => {
+  const outfile = path.join(scratch, "real", "server.mjs");
+  await build({ ...bundleOptions(outfile), logLevel: "silent" });
+  assert.equal(typeof (await smokeBundle(outfile)), "string");
+});
+
+test("a bundle that is big and names the server but does not run it is refused", async () => {
+  const exits = path.join(scratch, "exits.mjs");
+  fs.writeFileSync(exits, `${STAND_IN_PADDING}console.log("no server here");\n`);
+  await assert.rejects(smokeBundle(exits), /exited 0 before it answered:\n.*no server here/s);
+
+  const idles = path.join(scratch, "idles.mjs");
+  fs.writeFileSync(idles, `${STAND_IN_PADDING}setInterval(() => {}, 1000);\n`);
+  await assert.rejects(smokeBundle(idles, 600), /did not answer \/api\/version within 600 ms/);
 });

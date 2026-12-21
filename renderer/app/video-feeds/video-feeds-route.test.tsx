@@ -31,7 +31,7 @@ const teardown = installRenderDom();
 
 const { render, screen, cleanup, fireEvent, within, act } = await import("@testing-library/react");
 const React = await import("react");
-const { ConfirmHost } = await import("../../components/ui/index.js");
+const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
 const { VideoFeedsRoute } = await import("./video-feeds-route.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { COPIED_LABEL_MS } = await import("./feed-editor.js");
@@ -104,6 +104,12 @@ function pushFeed(overrides: Partial<VideoFeedView> = {}): VideoFeedView {
     status: { state: "waiting" },
     ...overrides,
   };
+}
+
+/** The push editor hides the stored password until Show password is pressed; a test that reads the real value presses it first. */
+async function showPassword(): Promise<void> {
+  fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Show password" })));
+  await settle();
 }
 
 const TEST_PORTS = DEFAULT_VIDEO_PORTS;
@@ -274,7 +280,8 @@ function stubGlobals(state: VideoState, opts: FetchStubOptions = {}) {
  *  test run has none of these warnings either. */
 function mount() {
   const rootRoute = createRootRoute({
-    component: () => React.createElement(React.Fragment, null, React.createElement(VideoFeedsRoute), React.createElement(ConfirmHost)),
+    component: () =>
+      React.createElement(TooltipProvider, null, React.createElement(VideoFeedsRoute), React.createElement(ConfirmHost)),
   });
   const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ["/"] }) });
   return render(React.createElement(RouterProvider, { router } as never));
@@ -1015,6 +1022,7 @@ test("a push feed's segmented control, address and password load, and New passwo
     assert.equal(srtButton.getAttribute("aria-pressed"), "true", "expected SRT pressed for this feed's saved protocol");
 
     assert.ok(await eventually(() => screen.getByText("The password is part of the address. Anything that pushes without it is refused.")));
+    await showPassword();
     const addressInput = screen.getByLabelText("Paste this into the device") as HTMLInputElement;
     assert.ok(addressInput.value.includes("testpw"), addressInput.value);
     const passwordInput = screen.getByLabelText("Password") as HTMLInputElement;
@@ -1031,6 +1039,125 @@ test("a push feed's segmented control, address and password load, and New passwo
 
     const rotateCall = g.calls.find((c) => c.method === "POST" && /\/push\/new-password$/.test(c.url));
     assert.ok(rotateCall, "expected a video:newPushPassword POST");
+  } finally {
+    g.restore();
+  }
+});
+
+// What these four cover, and what they cannot: the stored push password is
+// hidden until Show password is pressed, in its own field AND inside the SRT
+// address. They read input values (what the operator would see in the field),
+// since the real value must not be in the DOM while hidden. The mask's look
+// (mono face, spacing in the side pane) is a stylesheet matter jsdom does not
+// load; it was checked in a browser instead.
+const MASKED_ADDRESS = "srt://192.168.1.50:8890?streamid=publish:feed-push:video:••••••••";
+
+function stubClipboard(): { written: string[]; restore: () => void } {
+  const written: string[] = [];
+  Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
+  Object.defineProperty(navigator, "clipboard", {
+    value: {
+      writeText: async (t: string) => {
+        written.push(t);
+      },
+    },
+    configurable: true,
+  });
+  return {
+    written,
+    restore() {
+      delete (window as { isSecureContext?: unknown }).isSecureContext;
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    },
+  };
+}
+
+test("a push feed's password is masked by default, in its own field and inside the SRT address, and never in the DOM", async () => {
+  const g = stubGlobals({ ...makeState([pushFeed()]), kinds: ALL_KINDS });
+  try {
+    const { container } = mount();
+    await pageReady();
+    await eventually(() => screen.getByRole("button", { name: "Show password" }));
+
+    assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "••••••••");
+    assert.equal((screen.getByLabelText("Paste this into the device") as HTMLInputElement).value, MASKED_ADDRESS);
+    assert.equal(screen.getByRole("button", { name: "Show password" }).getAttribute("aria-pressed"), "false");
+    const everyInputValue = [...container.querySelectorAll("input")].map((i) => (i as HTMLInputElement).value).join("\n");
+    assert.ok(!everyInputValue.includes("testpw"), "the real password is in an input while hidden");
+    assert.ok(!(document.body.textContent ?? "").includes("testpw"), "the real password is in the page text while hidden");
+  } finally {
+    g.restore();
+  }
+});
+
+test("Show password reveals the password and the address, Hide password masks them again", async () => {
+  const g = stubGlobals({ ...makeState([pushFeed()]), kinds: ALL_KINDS });
+  try {
+    mount();
+    await pageReady();
+    await showPassword();
+
+    assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "testpw");
+    assert.equal(
+      (screen.getByLabelText("Paste this into the device") as HTMLInputElement).value,
+      "srt://192.168.1.50:8890?streamid=publish:feed-push:video:testpw",
+    );
+    const hide = screen.getByRole("button", { name: "Hide password" });
+    assert.equal(hide.getAttribute("aria-pressed"), "true");
+
+    fireEvent.click(hide);
+    await settle();
+    assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "••••••••");
+    assert.equal((screen.getByLabelText("Paste this into the device") as HTMLInputElement).value, MASKED_ADDRESS);
+  } finally {
+    g.restore();
+  }
+});
+
+test("Copy and Copy password put the REAL address and password on the clipboard while both stay masked", async () => {
+  const clip = stubClipboard();
+  const g = stubGlobals({ ...makeState([pushFeed()]), kinds: ALL_KINDS });
+  try {
+    mount();
+    await pageReady();
+    await eventually(() => screen.getByRole("button", { name: "Show password" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await settle();
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Copy password" }));
+    await settle();
+    await settle();
+
+    assert.deepEqual(clip.written, ["srt://192.168.1.50:8890?streamid=publish:feed-push:video:testpw", "testpw"]);
+    assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "••••••••", "copying must not reveal the password");
+    assert.equal((screen.getByLabelText("Paste this into the device") as HTMLInputElement).value, MASKED_ADDRESS);
+  } finally {
+    g.restore();
+    clip.restore();
+  }
+});
+
+test("the password is hidden again when the editor closes or another feed is opened", async () => {
+  const g = stubGlobals({ ...makeState([pushFeed(), pushFeed({ id: "feed-push-2", name: "Lobby PTZ" })]), kinds: ALL_KINDS });
+  try {
+    const first = mount();
+    await pageReady();
+    await showPassword();
+    assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "testpw");
+
+    fireEvent.click(screen.getByText("Lobby PTZ"));
+    await settle();
+    await eventually(() => screen.getByRole("button", { name: "Show password" }));
+    assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "••••••••", "another feed opened with the password still shown");
+
+    await showPassword();
+    first.unmount();
+    cleanup();
+    mount();
+    await pageReady();
+    await eventually(() => screen.getByRole("button", { name: "Show password" }));
+    assert.equal((screen.getByLabelText("Password") as HTMLInputElement).value, "••••••••", "the editor reopened with the password still shown");
   } finally {
     g.restore();
   }
@@ -1236,6 +1363,7 @@ test("a failed rotation keeps the address and password fields visible, shows the
     mount();
     await pageReady();
 
+    await showPassword();
     const before = (await eventually(() => screen.getByLabelText("Paste this into the device"))) as HTMLInputElement;
     assert.ok(before.value.includes("testpw"));
 
@@ -1335,6 +1463,7 @@ test("a stale preview response landing late must not clobber a newer one — a r
     await settle();
     await settle();
     await eventually(() => assert.ok((screen.getByLabelText("Paste this into the device") as HTMLInputElement).value, "the address never loaded"));
+    await showPassword();
     let password = screen.getByLabelText("Password") as HTMLInputElement;
     assert.equal(password.value, "whippw");
 
@@ -1434,6 +1563,7 @@ test("New password during an unsaved preview re-fetches the address for the prot
     await settle();
     await settle();
     await eventually(() => assert.ok((screen.getByLabelText("Paste this into the device") as HTMLInputElement).value, "the address never loaded"));
+    await showPassword();
     let password = screen.getByLabelText("Password") as HTMLInputElement;
     assert.equal(password.value, "oldpw", "sanity: the preview shows the OLD password before any rotation");
 

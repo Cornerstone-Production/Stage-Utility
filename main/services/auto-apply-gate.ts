@@ -1,15 +1,6 @@
-// auto-apply-gate.ts — whether the server installs an update on its own right now.
-//
-// Held by a service under way or a service state not known (service-activity.ts
-// restartLock; an unknown state holds at most 30 minutes, unknownHolds), and by the
-// service window (service-window.ts) even when Planning Center reports nothing live.
-//
-// A scheduled hour declined for either stays OWED: it applies at the first check
-// with neither, not at the next scheduled hour, so a schedule that always falls in
-// a window is not lost silently. The operator's Update now is not this gate.
-//
-// Pure: stage-controller.ts gathers the inputs; migrateAutoUpdate lives here so its
-// tests call the real one.
+// A scheduled update held for a service window or a live service stays owed and
+// applies at the first clear check. Outside a window, a Planning Center outage
+// alone cannot hold it indefinitely. The operator's Update now uses its own gate.
 
 import type { AutoUpdateSettings } from "../types/stage.js";
 import { isUpdateMode } from "../types/state.js";

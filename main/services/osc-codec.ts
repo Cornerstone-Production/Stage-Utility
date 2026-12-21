@@ -8,6 +8,7 @@
 // recursively. Pure functions — no sockets — so they're trivially unit-testable.
 
 import type { OscArg } from "../types/osc.js";
+import { scrub } from "./scrub.js";
 
 /** A decoded OSC message: address + primitive argument values. */
 export interface OscMessage {
@@ -28,23 +29,50 @@ function encodeString(s: string): Buffer {
   return out;
 }
 
-/** Encode one OSC message to a Buffer ready to send over UDP. */
+const INT32_MIN = -(2 ** 31);
+const INT32_MAX = 2 ** 31 - 1;
+const FLOAT32_MAX = 3.4028234663852886e38;
+
+/**
+ * The number an `i` or `f` argument carries, or a throw saying why not.
+ *
+ * `| 0` wrapped 2147483648 to -2147483648 and `|| 0` turned NaN into 0, so a
+ * device was sent a value nobody configured. A missing value (undefined, null,
+ * blank text) is refused for the same reason `Number("")` is 0. A fractional `i`
+ * is refused too: truncating it sends a different number than the one asked for.
+ */
+function numberArg(arg: OscArg, index: number, { integer }: { integer: boolean }): number {
+  const given: unknown = arg.value;
+  const blank = given === undefined || given === null || (typeof given === "string" && given.trim() === "");
+  const n = blank || typeof given === "boolean" ? NaN : Number(given);
+  const where = `OSC argument ${index + 1} (${arg.type})`;
+  if (!Number.isFinite(n)) throw new Error(`${where} needs a number, not ${blank ? "nothing" : `"${scrub(given, 40)}"`}`);
+  if (integer) {
+    if (!Number.isInteger(n)) throw new Error(`${where} must be a whole number, not ${n}`);
+    if (n < INT32_MIN || n > INT32_MAX) throw new Error(`${where} must be from ${INT32_MIN} to ${INT32_MAX}, not ${n}`);
+  } else if (Math.abs(n) > FLOAT32_MAX) {
+    throw new Error(`${where} is too large for a 32-bit float: ${n}`);
+  }
+  return n;
+}
+
+/** Encode one OSC message to a Buffer ready to send over UDP. Throws on an argument that cannot be sent as given. */
 export function encodeMessage(address: string, args: OscArg[] = []): Buffer {
   let tags = ",";
   const argBufs: Buffer[] = [];
-  for (const arg of args) {
+  for (const [index, arg] of args.entries()) {
     switch (arg.type) {
       case "i": {
         tags += "i";
         const b = Buffer.alloc(4);
-        b.writeInt32BE(Number(arg.value) | 0, 0); // `| 0` coerces to a signed int32
+        b.writeInt32BE(numberArg(arg, index, { integer: true }), 0);
         argBufs.push(b);
         break;
       }
       case "f": {
         tags += "f";
         const b = Buffer.alloc(4);
-        b.writeFloatBE(Number(arg.value) || 0, 0);
+        b.writeFloatBE(numberArg(arg, index, { integer: false }), 0);
         argBufs.push(b);
         break;
       }
@@ -78,9 +106,10 @@ const BUNDLE_PREFIX = Buffer.from("#bundle\0", "ascii");
 
 /**
  * Decode an OSC packet (a single message OR a #bundle) into a flat list of
- * messages. Malformed input yields an empty list rather than throwing.
+ * messages. Malformed input yields an empty list rather than throwing; the
+ * caller that knows who sent it passes `onError` to hear why.
  */
-export function decodePacket(buf: Buffer): OscMessage[] {
+export function decodePacket(buf: Buffer, onError?: (err: unknown) => void): OscMessage[] {
   try {
     if (buf.length >= 8 && buf.subarray(0, 8).equals(BUNDLE_PREFIX)) {
       const out: OscMessage[] = [];
@@ -89,13 +118,14 @@ export function decodePacket(buf: Buffer): OscMessage[] {
         const size = buf.readInt32BE(p);
         p += 4;
         if (size <= 0 || p + size > buf.length) break;
-        out.push(...decodePacket(buf.subarray(p, p + size)));
+        out.push(...decodePacket(buf.subarray(p, p + size), onError));
         p += size;
       }
       return out;
     }
     return [decodeMessage(buf)].filter((m): m is OscMessage => m !== null);
-  } catch {
+  } catch (err) {
+    onError?.(err);
     return [];
   }
 }

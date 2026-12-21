@@ -24,6 +24,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { DataStore } from "./data-store.js";
 import { asArray, asObject, checked, optional, refuse, textOrNull } from "./restore-check.js";
 import { isCalendarDate } from "./calendar-date.js";
+import { MAX_LABEL_LENGTH } from "./history-milestone-limits.js";
 import { errorMessage } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
@@ -63,16 +64,7 @@ const restoreCheck = checked((raw) => {
  */
 const store = new DataStore<unknown[]>("history-milestones.json", [], "config", { restoreCheck });
 
-/**
- * How long a label may be.
- *
- * It is drawn under a chart axis, where the room between two marks is tens of
- * pixels — `fitLabel` truncates anything longer and the full text lives in the
- * hover and the aria-label. Sixty characters is already far more than fits; past
- * that the entry is a paragraph somebody will only ever read in Settings, and
- * the field is the wrong place for it.
- */
-export const MAX_LABEL_LENGTH = 60;
+export { MAX_LABEL_LENGTH };
 
 /**
  * Why a milestone cannot be saved, or null: a calendar date, a label that is

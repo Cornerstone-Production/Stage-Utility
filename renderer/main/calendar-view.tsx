@@ -25,6 +25,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertCircleIcon, CalendarDaysIcon, ChevronLeftIcon, ChevronRightIcon, Loader2Icon } from "lucide-react";
 
 import { invoke, onNotification } from "../lib/api";
+import { logReadFailure } from "../lib/client-log";
 import { formatClock } from "../lib/clock-format";
 import { cn } from "../lib/cn";
 import { contrastRatio, formatColor, parseColor } from "../components/ui/color-math";
@@ -544,26 +545,20 @@ function Notice({ children, spinner }: { children: React.ReactNode; spinner: boo
 const IDLE_RESET_MS = 10 * 60_000;
 
 /**
- * "YYYY-MM", `offset` months from now, in the grid's zone.
+ * "YYYY-MM", `offset` months from the month the server's live grid shows.
  *
- * The zone comes from the live grid the server sent. Before that arrives there
- * is nothing to page from — the chevrons have no month to be relative to — so
- * the browser's own zone is the only available answer and is used as one. The
- * server re-derives the offset in the APP zone from whatever key it receives, so
- * a disagreement here can only ever be about which month the client ASKED for,
- * never about which month it is served.
+ * Read off the grid, never off a clock. The live grid is the CURRENT month in the
+ * app zone, built on the server; its in-month squares name it. Asking the page's
+ * own clock instead let a LAN Pi with no NTP, or a browser set to another zone,
+ * decide which month "+1" means. Null before the grid arrives, when there is
+ * nothing to page from. Date.UTC normalises month -1 or 12 into the neighbouring
+ * year, so no wrap-around case is written by hand.
  */
-function monthKeyFor(offset: number, zone: string | undefined): string {
-  const now = new Date();
-  const parts = new Intl.DateTimeFormat("en-US", {
-    ...(zone ? { timeZone: zone } : {}),
-    year: "numeric",
-    month: "2-digit",
-  }).formatToParts(now);
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
-  // Date.UTC normalises month -1 or 12 into the neighbouring year, so no
-  // wrap-around case is written by hand.
-  const d = new Date(Date.UTC(get("year"), get("month") - 1 + offset, 1));
+function monthKeyFor(offset: number, live: CalendarGrid): string | null {
+  const first = live.days.find((d) => d.inMonth)?.date;
+  const [year, month] = first?.split("-").map(Number) ?? [];
+  if (!year || !month) return null;
+  const d = new Date(Date.UTC(year, month - 1 + offset, 1));
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
 }
 
@@ -581,12 +576,15 @@ function monthKeyFor(offset: number, zone: string | undefined): string {
  * replayed, but that snapshot cannot contain a calendar view created since the
  * page loaded — and this hook's whole job is one specific view id.
  */
-export function CalendarView({
-  viewId,
-  pcoConfigured,
-  interactive = false,
-  nowMs,
-}: {
+export function CalendarView(props: CalendarViewProps) {
+  // Keyed by view: the grids, the paged month, the offset and both failure flags
+  // are all facts about ONE view. A view change (the operator re-routes a screen,
+  // or edits the layout object's view) used to leave the old view's grid on
+  // screen until the new one answered, and the new view inheriting its paging.
+  return <CalendarViewBody key={props.viewId ?? ""} {...props} />;
+}
+
+interface CalendarViewProps {
   viewId: string | null;
   /** From the stage state the caller already holds. Required for the reason
    *  CalendarMonth's copy is. */
@@ -605,7 +603,14 @@ export function CalendarView({
    * a LAN with no NTP.
    */
   nowMs?: number;
-}) {
+}
+
+function CalendarViewBody({
+  viewId,
+  pcoConfigured,
+  interactive = false,
+  nowMs,
+}: CalendarViewProps) {
   /** The month pushed on the channel. Always the CURRENT one. */
   const [liveGrid, setLiveGrid] = useState<CalendarGrid | null>(null);
   /**
@@ -725,8 +730,10 @@ export function CalendarView({
         // nothing loading. The paged read below already treats the two the same.
         setLiveFailed(!g);
         if (g) setLiveGrid(g);
+        else logReadFailure("calendar", "the calendar", new Error("the server answered with no grid"));
       },
-      () => {
+      (err: unknown) => {
+        if (!cancelled) logReadFailure("calendar", "the calendar", err);
         // REPORTED, not swallowed: a calendar that quietly empties itself is the
         // absence nobody reports. CalendarMonth keeps the last good month on
         // screen under the notice rather than blanking it. Not raised over a live
@@ -763,8 +770,8 @@ export function CalendarView({
   // on the 31st must not have its "+1" quietly mean a different month than it did
   // when the operator clicked. null on the current month, which is never fetched.
   const wantedKey = useMemo(
-    () => (shown === 0 ? null : monthKeyFor(shown, liveGrid?.zone)),
-    [shown, liveGrid?.zone],
+    () => (shown === 0 || !liveGrid ? null : monthKeyFor(shown, liveGrid)),
+    [shown, liveGrid],
   );
 
   // Derived, not cleared: a grid for a month we are no longer showing is simply
@@ -791,9 +798,11 @@ export function CalendarView({
           // operator has already paged past cannot land on the screen.
           setPaged(g ? { key: wantedKey, grid: g } : null);
           setPagedFailed(!g);
+          if (!g) logReadFailure("calendar", `the calendar for ${wantedKey}`, new Error("the server answered with no grid"));
         },
-        () => {
+        (err: unknown) => {
           if (cancelled) return;
+          logReadFailure("calendar", `the calendar for ${wantedKey}`, err);
           // Blanked ON PURPOSE, unlike the live month. The operator asked a
           // specific question; leaving the previous month on screen under a
           // notice would look like the answer to it.

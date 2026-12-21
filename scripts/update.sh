@@ -279,7 +279,10 @@ fi
 if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ] || [ -n "$RESTART_HELD" ]; then
   write_result true
   if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ]; then
-    date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
+    # The marker is how the app learns a restart is pending; without it the update
+    # is applied but nothing says so. Log the failure, and carry on: the build is done.
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null ||
+      echo "[update] could not write the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING; the app will not show that a restart is waiting" >>"$LOG" 2>&1
   fi
   [ -n "$RESTART_HELD" ] || echo "[update] build applied; restart deferred (auto-install mode)" >>"$LOG" 2>&1
   exit 0

@@ -24,7 +24,7 @@ extern "C" {
 
 /// Bumped whenever the table below changes shape. The app refuses a host built
 /// for another version rather than calling through a mismatched table.
-#define SU_CEF_API_VERSION 2
+#define SU_CEF_API_VERSION 3
 
 /// One browser: a page in a window (a display output) or in no window at all (a
 /// card output). Opaque.
@@ -52,6 +52,12 @@ typedef struct su_browser_events {
   /// A windowless browser drew a frame. `io_surface` is an IOSurfaceRef, valid only
   /// until this returns: copy or blit it here. Never called for a windowed browser.
   void (*painted)(void* context, void* io_surface);
+  /// The main frame is about to go to `url`: the app's own load, a navigation the
+  /// page started, or a server redirect (`is_redirect`). Return false to cancel it;
+  /// a cancelled navigation then reports `failed` with ERR_ABORTED. Called for every
+  /// main-frame navigation, including the first; a browser whose table has none, or
+  /// that is closing, goes nowhere. Must not call `load` from inside.
+  bool (*navigating)(void* context, const char* url, bool is_redirect);
 } su_browser_events;
 
 typedef struct su_cef_settings {

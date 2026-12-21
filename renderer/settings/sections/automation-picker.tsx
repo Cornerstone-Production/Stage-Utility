@@ -110,9 +110,14 @@ export function pickerHeadings(entries: readonly Entry[]): { name: string; count
  * Several helps run to a paragraph (a recorder's, a macro's); a row that cut
  * that off mid-clause read worse than one that stopped at the end of the first
  * thought. The whole text stays on the row as its tooltip.
+ *
+ * Found as the stop and the space after it, kept up to the stop, not with a
+ * lookbehind: /servicecue loads this chunk on a panel whose browser cannot
+ * parse one (scripts/check-display-bundle.ts).
  */
 export function oneLine(help: string): string {
-  return help.split(/(?<=[.!?])\s+(?=[A-Z])/)[0] ?? help;
+  const end = /[.!?]\s+(?=[A-Z])/.exec(help);
+  return end ? help.slice(0, end.index + 1) : help;
 }
 
 /** What a search matches: the name and the one-line description, in any case. */

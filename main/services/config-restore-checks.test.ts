@@ -17,6 +17,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const TMP = tempDataDir("stage-restore-checks-", { home: true });
 
 const { configSnapshot, configFiles, RestoreRefusedError } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { DEFAULT_VIDEO_PORTS } = await import("../types/video.js");
 const { secretsStore } = await import("./secrets.js");
 const { wirelessSecretSlot } = await import("./wireless-credentials.js");
@@ -154,7 +157,8 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "servicecue-config.json": { value: ["123"], says: "object" },
   // Only a file that is not a list: a bad field in one layout restores around it.
   "servicecue-layouts.json": { value: { layouts: [] }, says: "list" },
-  "servicecue-publish.json": { value: { enabled: true, url: "http://cue.example.org" }, says: "https" },
+  // Only a file that is not an object: a bad field restores as publishing off (config-restore-clean.test.ts).
+  "servicecue-publish.json": { value: ["https://cue.example.org"], says: "must be an object" },
   "servicecue-roles.json": { value: { roles: [] }, says: "list" },
   "settings.json": { value: { ...(GOOD["settings.json"] as object), accentColor: "red" }, says: "accentColor" },
   "sidebar-config.json": {
@@ -243,6 +247,8 @@ describe("config restore checks", () => {
     // Load already treats any of these as unreadable and persist writes them back,
     // so every backup of that box carries one: refusing it refused the whole bundle.
     for (const pin of [{ certPem: 42 }, { certPem: "x" }, null, "garbage"]) {
+      // Each stands for a restore after a restart: the landed one holds the lock until the process exits.
+      configSnapshot.resetRestoreLockForTests();
       const wrong = [{ id: "w1", name: "Rack", providerId: "sennheiser-spectera", enabled: false, config: {}, tlsPin: pin }];
       const out = await configSnapshot.apply(bundleOf({ "wireless-connections.json": wrong })).then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
       assert.equal(out, "applied", `a pin of ${JSON.stringify(pin)} made the backup unrestorable`);
@@ -446,12 +452,13 @@ describe("config restore checks", () => {
     assert.deepEqual(await readOnDisk("automation-rules.json"), [ok]);
   });
 
-  test("refuses a cooldown or once-per-service that is not a number or a boolean, naming it", async () => {
+  test("refuses a cooldown, once-per-service or confirm that is not a number or a boolean, naming it", async () => {
     const rule = (GOOD["automation-rules.json"] as Record<string, unknown>[])[0];
     const refused = (over: Record<string, unknown>) => configSnapshot.apply(bundleOf({ "automation-rules.json": [{ ...rule, ...over }] }));
     await assert.rejects(() => refused({ cooldownSec: "600" }), /rule 1's cooldownSec must be a number/);
     await assert.rejects(() => refused({ cooldownSec: -1 }), /rule 1's cooldownSec must be a number of seconds, 0 or more/);
     await assert.rejects(() => refused({ oncePerService: "false" }), /rule 1's oncePerService must be true or false/);
+    await assert.rejects(() => refused({ confirmRequired: "yes" }), /rule 1's confirmRequired must be true or false/);
   });
 
   test("refuses ids that would reach the prototype, and a binding to no screen", async () => {

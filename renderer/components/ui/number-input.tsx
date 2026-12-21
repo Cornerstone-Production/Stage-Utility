@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
+import { useLatestRef } from "@renderer/lib/use-latest-ref";
 import { MinusIcon, PlusIcon } from "lucide-react";
 import { cn } from "../../lib/cn";
 
@@ -13,8 +14,9 @@ export interface NumberInputProps {
    *  what every caller passing a plain number has always seen. */
   value: number | null;
   onChange: (value: number) => void;
-  /** Fired on a "settled" value — blur or a stepper click — for commit-on-blur
-   *  callers (onChange still fires live for dirty-tracking). */
+  /** Fired on a "settled" value — blur, or a stepper's release (once per press,
+   *  however long it was held) — for commit-on-blur callers (onChange still
+   *  fires live for dirty-tracking, every step of a held stepper included). */
   onCommit?: (value: number) => void;
   /**
    * Let this field be EMPTY, and hear about it when it is.
@@ -53,16 +55,24 @@ export interface NumberInputProps {
   disabled?: boolean;
 }
 
+/** The whole text as a number, or NaN. "12abc" is not 12, and "1,5" is not 1:
+ *  a comma is refused rather than read as a decimal point, because in a port or
+ *  a millisecond field "1,000" is a thousands separator. */
+function parseTyped(raw: string): number {
+  return /^\s*[-+]?(\d+\.?\d*|\.\d+)\s*$/.test(raw) ? Number(raw) : Number.NaN;
+}
+
 /** How long a stepper must be held before it starts repeating. */
 export const STEPPER_REPEAT_DELAY_MS = 400;
 /** How often it repeats once it does. */
 export const STEPPER_REPEAT_INTERVAL_MS = 80;
 
 /**
- * Themed number field used across settings. Commits live on every change and on
- * each stepper click (so dirty-tracking fires), selects-all on focus, can be
- * cleared while typing, and replaces the browser's native up/down spinners with
- * styled chevron steppers that match the app.
+ * Themed number field used across settings. Reports live on every change and on
+ * each stepper step (so dirty-tracking fires), commits once a stepper press is
+ * released, selects-all on focus, can be cleared while typing, and replaces the
+ * browser's native up/down spinners with styled chevron steppers that match the
+ * app.
  *
  * Pass {@link NumberInputProps.onUnset} for a field where BLANK is a real
  * setting rather than a missing one; without it the field behaves exactly as it
@@ -119,9 +129,13 @@ export function NumberInput({
    *  in.
    *
    *  A stepper press deliberately does NOT set it: `bumpOnce` has already called
-   *  `onChange` and `onCommit` with the stepped value, and a blur that committed
-   *  it again would be writing the same number twice. */
+   *  `onChange`, and the press's release `onCommit`, with the stepped value, and a
+   *  blur that committed it again would be writing the same number twice. */
   const edited = React.useRef(false);
+  /** The value when this visit's first keystroke landed: what junk left in the
+   *  box goes back to, since the keystrokes before it ("12" of "12abc") have
+   *  already been reported live. */
+  const visitStart = React.useRef<number | null>(value);
 
   useResyncOn([value, editing], () => {
     if (!editing) setText(display(value));
@@ -134,6 +148,7 @@ export function NumberInput({
   };
 
   function commitText(raw: string) {
+    if (!edited.current) visitStart.current = value;
     edited.current = true;
     setText(raw);
     if (raw.trim() === "") {
@@ -150,7 +165,7 @@ export function NumberInput({
       onUnset?.();
       return;
     }
-    const n = Number.parseFloat(raw);
+    const n = parseTyped(raw);
     if (!Number.isFinite(n)) return;
     onChange(clamp(n));
   }
@@ -165,6 +180,11 @@ export function NumberInput({
   // press always steps from wherever the field actually is, including a value
   // that changed out from under it between presses.
   const heldValue = React.useRef<number | null>(value);
+  /** Whether the press in progress has stepped and not yet committed. */
+  const pending = React.useRef(false);
+  // The handlers of the latest render: a held press's interval is a closure
+  // taken at press-start, and would otherwise call that render's handlers.
+  const latest = useLatestRef({ onChange, onCommit });
 
   function bumpOnce(dir: 1 | -1) {
     const base = heldValue.current;
@@ -208,8 +228,8 @@ export function NumberInput({
         ? clamp(Number((base + dir * step).toFixed(6)))
         : clamp(onUnset ? 0 : Number((dir * step).toFixed(6)));
     heldValue.current = next;
-    onChange(next);
-    onCommit?.(next);
+    pending.current = true;
+    latest.current.onChange(next);
     setText(String(next));
   }
 
@@ -230,6 +250,15 @@ export function NumberInput({
     repeat.current.interval = null;
   }
 
+  /** The press is over (up, cancel, or the pointer left): commit where it landed,
+   *  once, however many steps it took. Up then leave commits once, not twice. */
+  function release() {
+    stopRepeat();
+    if (!pending.current || typeof heldValue.current !== "number") return;
+    pending.current = false;
+    latest.current.onCommit?.(heldValue.current);
+  }
+
   function startRepeat(dir: 1 | -1) {
     heldValue.current = value;
     bumpOnce(dir);
@@ -240,7 +269,8 @@ export function NumberInput({
 
   // A press abandoned by unmount (the setting it steps disappears mid-hold —
   // a service ends, a panel closes) must not go on calling a now-stale
-  // `onChange` into the void.
+  // `onChange` into the void, and commits nothing: the setting it was
+  // stepping has gone.
   React.useEffect(() => stopRepeat, []);
 
   return (
@@ -303,7 +333,7 @@ export function NumberInput({
             return;
           }
           const typed = text.trim();
-          const n = Number.parseFloat(typed);
+          const n = parseTyped(typed);
           if (typed !== "" && Number.isFinite(n)) {
             const clamped = clamp(n);
             setText(String(clamped));
@@ -317,17 +347,21 @@ export function NumberInput({
           // was never set to committed that 0, clamped up to `min`, for nothing
           // more than a click in and a click out.
           //
-          // JUNK ("abc") is not an answer, so it reverts to whatever the value
-          // is — and where that value is itself absent, reverting IS going back
-          // to empty. Only the second clause makes that true; without it a typo
-          // on a blank field would have committed 0 by the branch below.
-          if (onUnset && (typed === "" || value == null)) {
+          // JUNK ("abc", "12abc", "1,000") is not an answer, so it reverts to
+          // the value the visit started with — and where that value was itself
+          // absent, reverting IS going back to empty. Only the second clause
+          // makes that true; without it a typo on a blank field would have
+          // committed 0 by the branch below.
+          const start = visitStart.current;
+          if (onUnset && (typed === "" || start == null)) {
             onUnset();
             setText("");
             return;
           }
-          setText(display(value));
-          onCommit?.(asNumber(value));
+          const back = Number.isFinite(start) ? start : value;
+          setText(display(back));
+          if (back !== value && typeof back === "number") onChange(back);
+          onCommit?.(asNumber(back));
         }}
         onChange={(e) => commitText(e.target.value)}
         // `placeholder:text-gray-a8` is the themed Input's own placeholder
@@ -360,9 +394,9 @@ export function NumberInput({
             if (e.button !== 0 || !e.isPrimary || disabled) return;
             startRepeat(-1);
           }}
-          onPointerUp={stopRepeat}
-          onPointerCancel={stopRepeat}
-          onPointerLeave={stopRepeat}
+          onPointerUp={release}
+          onPointerCancel={release}
+          onPointerLeave={release}
           className="touch-target-y flex w-6 items-center justify-center text-fg-subtle transition-colors hover:bg-fill-hover hover:text-fg active:text-accent disabled:opacity-50"
         >
           <MinusIcon className="size-3.5" />
@@ -377,9 +411,9 @@ export function NumberInput({
             if (e.button !== 0 || !e.isPrimary || disabled) return;
             startRepeat(1);
           }}
-          onPointerUp={stopRepeat}
-          onPointerCancel={stopRepeat}
-          onPointerLeave={stopRepeat}
+          onPointerUp={release}
+          onPointerCancel={release}
+          onPointerLeave={release}
           // `rounded-r-md` — see the wrapper's own comment on why it lost
           // `overflow-hidden`: this button now owns the row's top-right and
           // bottom-right corners for real, rather than being clipped into

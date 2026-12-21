@@ -16,7 +16,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { captureClientLog } from "../test-log-capture.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -91,6 +92,17 @@ describe("useStatusChannel failed", () => {
     assert.equal(seen.failed, false, "a live push is an answer");
   });
 
+  test("a failed read names its channel on /log", async () => {
+    const log = captureClientLog();
+    try {
+      mount(() => Promise.reject(new Error("timeout")), "obs:status");
+      await settle();
+      await eventually(() => assert.deepEqual(log.lines, [{ tag: "status-channel", message: "could not read the obs:status channel: timeout" }]));
+    } finally {
+      log.restore();
+    }
+  });
+
   test("onReadFailure is told why the read failed, so a caller can say it on /log", async () => {
     const told: string[] = [];
     // Memoised as every caller's is; the callback need not be.
@@ -99,9 +111,17 @@ describe("useStatusChannel failed", () => {
       useStatusChannel<Dto>(read, "obs:status", true, { onReadFailure: (err) => told.push((err as Error).message) });
       return React.createElement("output");
     }
-    render(React.createElement(Probe));
-    await settle();
+    // One line per failure: the generic [status-channel] line is for a caller with no
+    // logger of its own, so this one's failure must not be said twice.
+    const log = captureClientLog();
+    try {
+      render(React.createElement(Probe));
+      await settle();
+    } finally {
+      log.restore();
+    }
     assert.deepEqual(told, ["timeout"]);
+    assert.deepEqual(log.lines, [], "the generic line was written beside the caller's own");
   });
 
   test("a read that succeeds is not failed", async () => {
