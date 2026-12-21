@@ -95,3 +95,12 @@ test("a numeric-0 target merged with a no-baseline source ends in the raw frame"
     assert.deepEqual(aligned.samples.map((s) => s.attendance), [500, 520, 540]);
   }
 });
+
+test("a reading that is not a number is carried as is, not coerced by the re-base", () => {
+  // Recorders write numbers; a hand edit or an old restore can leave text.
+  // `-=` turned "7" into 2 and moved it into the frame as if it were a count.
+  const att = record(100, [5, "7", 9]);
+  recomputeAttendance(att);
+  assert.deepEqual(att.samples.map((s) => s.attendance), [0, "7", 4]);
+  assert.equal(att.attendanceBaseline, 105);
+});

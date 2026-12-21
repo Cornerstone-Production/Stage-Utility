@@ -64,7 +64,7 @@ import {
   parseLearning,
 } from "@main/services/companion-state-learn";
 import { hasServiceGuard, SERVICE_GUARD_CONDITION_ID, withServiceGuard } from "@main/services/service-guard";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { HandIcon, PlayIcon, PlusIcon, Trash2Icon } from "lucide-react";
 
@@ -209,14 +209,6 @@ function parseRows(value: string | number | undefined): [string, string][] {
   }
 }
 
-/**
- * A two-column table stored as a JSON object string.
- *
- * Exists for values that must be typed EXACTLY as some other system spells them —
- * a Dante channel name may carry a numeric prefix or be renamed at will, so nothing
- * can generate it and nothing here validates it. The operator reads it off the
- * other system and types it; the point is that they can see what they typed.
- */
 /** The message under a field that needs setup — a shared shape so every
  *  ParamField variant renders it identically. */
 function FieldIssue({ message }: { message: string }) {
@@ -233,6 +225,49 @@ function invalidClass(base: string, invalid: boolean | undefined): string {
   return invalid ? `${base} border-danger-9` : base;
 }
 
+/** Where a KeyValueField says it is holding rows back (two with the same key), so
+ *  the dialog around it can refuse to save. A host without one still gets the
+ *  flag on the row, and keeps the last value that could be saved. */
+export const HeldRowsContext = createContext<((field: string, held: boolean) => void) | null>(null);
+
+/** How many fields under a host are holding rows back, and the `report` its
+ *  HeldRowsContext provider hands them. */
+export function useHeldRows(): { held: number; report: (field: string, held: boolean) => void } {
+  const [fields, setFields] = useState<ReadonlySet<string>>(() => new Set());
+  const report = useCallback((field: string, held: boolean) => {
+    setFields((prev) => {
+      if (prev.has(field) === held) return prev;
+      const next = new Set(prev);
+      if (held) next.add(field);
+      else next.delete(field);
+      return next;
+    });
+  }, []);
+  return { held: fields.size, report };
+}
+
+/** The trimmed keys that more than one row holds: what the server, which trims
+ *  keys, would read as one row. */
+function repeatedKeys(rows: [string, string][]): Set<string> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const [k] of rows) {
+    const key = k.trim();
+    if (key === "") continue;
+    if (seen.has(key)) repeated.add(key);
+    seen.add(key);
+  }
+  return repeated;
+}
+
+/**
+ * A two-column table stored as a JSON object string.
+ *
+ * Exists for values that must be typed EXACTLY as some other system spells them —
+ * a Dante channel name may carry a numeric prefix or be renamed at will, so nothing
+ * can generate it and nothing here validates it. The operator reads it off the
+ * other system and types it; the point is that they can see what they typed.
+ */
 function KeyValueField({
   spec,
   value,
@@ -263,6 +298,8 @@ function KeyValueField({
   // What we last sent up, so an echo of our own write does not clobber a blank row
   // the operator is still filling in.
   const lastWritten = useRef<string | null>(null);
+  const reportHeld = useContext(HeldRowsContext);
+  const field = useId();
 
   useEffect(() => {
     const incoming = String(value ?? "");
@@ -272,6 +309,9 @@ function KeyValueField({
 
   const write = (next: [string, string][]) => {
     setRows(next);
+    // Two rows with one key are one entry in an object: nothing is written until
+    // they differ, so what is saved is never fewer rows than the screen shows.
+    if (repeatedKeys(next).size > 0) return;
     // Blank keys are dropped on the way out only — they stay visible while typing.
     const json = JSON.stringify(Object.fromEntries(next.filter(([k]) => k.trim() !== "")));
     lastWritten.current = json;
@@ -280,8 +320,21 @@ function KeyValueField({
 
   // LIVE, against the rows still being typed — not against `value`, which
   // never carries a blank key at all (see the doc comment on `issue` above).
+  // A repeated key is shown at once, not after Save: nothing is being written
+  // while it stands, and the operator needs to know why.
   const blankKeyRow = attempted && rows.length > 0 && rows.some(([k]) => k.trim() === "");
-  const rowIssue = blankKeyRow ? `Every row needs a ${(spec.keyLabel ?? "key").toLowerCase()} name` : attempted ? (issue ?? null) : null;
+  const repeated = repeatedKeys(rows);
+  // From the rows, not from write(): a stored table can already collide once
+  // trimmed ("01 Vox" and "01 Vox ").
+  const held = repeated.size > 0;
+  useEffect(() => {
+    reportHeld?.(field, held);
+    return () => reportHeld?.(field, false);
+  }, [reportHeld, field, held]);
+  const keyLabel = (spec.keyLabel ?? "key").toLowerCase();
+  const rowIssue = held
+    ? `Each row needs a different ${keyLabel}`
+    : blankKeyRow ? `Every row needs a ${keyLabel} name` : attempted ? (issue ?? null) : null;
 
   return (
     <div className="flex flex-col gap-1.5 py-1">
@@ -291,7 +344,7 @@ function KeyValueField({
       </span>
       <div className="flex flex-col gap-1">
         {rows.map(([k, v], i) => {
-          const keyBad = blankKeyRow && k.trim() === "";
+          const keyBad = (blankKeyRow && k.trim() === "") || repeated.has(k.trim());
           return (
             <div key={i} className="flex items-center gap-1.5">
               <Input
@@ -1634,30 +1687,23 @@ export function RuleEditorDialog({
   const [onDraft, setOnDraft] = useState<Rule>(isPair ? target.pair.on : target.rule);
   const [offDraft, setOffDraft] = useState<Rule | null>(isPair ? target.pair.off : null);
   /**
-   * The rules the drafts were SEEDED from, frozen at open.
+   * Each half as this dialog last saw it on the server: the rule at open, then
+   * what each save wrote. The difference between a draft and this is what the
+   * operator changed — see `changesOnly` — and it is also "what does this save do
+   * to the cue", so a cue an earlier save already renamed or removed is not
+   * announced again.
    *
-   * `target` is re-resolved from the live query on every render, so it moves
-   * when the server writes; this does not. The difference between the two is
-   * what somebody else changed while this dialog was open, and the difference
-   * between a draft and this is what the operator changed — see `changesOnly`.
-   * Read while drawing too (which cue a conversion is leaving), which is why it is
-   * state and not a ref.
-   *
-   * Initialised once and never set: the dialog is keyed `${kind}:${id}` upstream,
-   * which does NOT change when the rule's contents change, and a dependency on
-   * `target` would reseed it on every server write, throwing away the edit in
-   * progress. That is what the editor this replaced did.
+   * Moved only by this dialog's own saves, never by `target`: the dialog is keyed
+   * `${kind}:${id}` upstream, which does NOT change when the rule's contents
+   * change, and following `target` would reseed it on every server write,
+   * throwing away the edit in progress. Left at open after a save that stays
+   * open, a field edited A to B, saved, then back to A would read as unchanged,
+   * and the server would keep B while the box read A.
    */
-  const [seed] = useState<{ on: Rule; off: Rule | null }>(() => ({
+  const [seed, setSeed] = useState<{ on: Rule; off: Rule | null }>(() => ({
     on: isPair ? target.pair.on : target.rule,
     off: isPair ? target.pair.off : null,
   }));
-  // The ON rule as the server holds it for the purpose of "what does this save do
-  // to the cue": the seed until a save lands with the dialog still open (a rule saved
-  // turned off over an issue), the draft that save wrote after. `seed` stays frozen
-  // for the diff; this one moves, so a cue the first save already removed is not
-  // announced as going away again, nor the banner kept saying it will.
-  const [savedOn, setSavedOn] = useState<Rule>(seed.on);
   // The trigger the last conversion took out of the draft, so converting back
   // restores it as it was, edits and all. See rule-conversion.ts.
   const leftBehind = useRef<SetAside | null>(null);
@@ -1682,11 +1728,11 @@ export function RuleEditorDialog({
   // open), so a command renamed by a save the dialog stayed open over is not
   // announced as being renamed again. A pair is not renamed from here: a Button
   // stores the pair's base, which a half's name does not change on its own.
-  const cueFrom = isPair ? "" : calledCueName(savedOn.trigger);
+  const cueFrom = isPair ? "" : calledCueName(seed.on.trigger);
   const cueTo = isPair ? "" : calledCueName(onDraft.trigger);
   // The names a Button may hold for it: its own and its former names, the same set the
   // Used on chips use, so the dialog and the row never disagree about where it is used.
-  const fromNames = isPair ? [] : namesFor({ rule: savedOn });
+  const fromNames = isPair ? [] : namesFor({ rule: seed.on });
   const places = usesOf(usage, isPair ? namesFor({ pair: target.pair }) : fromNames);
   /** The name is being changed: Save will point each of `places` at the new one. */
   const renaming = cueFrom !== "" && cueTo !== "" && cueFrom !== cueTo;
@@ -1705,9 +1751,18 @@ export function RuleEditorDialog({
   // Recomputed on every keystroke, which is what "fields re-check live after
   // the first press" needs — this is a pure walk of a handful of params, not
   // a network call.
-  const onIssues = useMemo(() => ruleIssues(onDraft, lookup), [onDraft, lookup]);
-  const offIssues = useMemo(() => (offDraft ? ruleIssues(offDraft, lookup) : []), [offDraft, lookup]);
+  // With the condition values the server refuses outright marked `refused`, so a
+  // field says so before Save sends a write that would be refused whole.
+  const onIssues = useMemo(() => ruleIssues(onDraft, lookup, { conditionValues: true }), [onDraft, lookup]);
+  const offIssues = useMemo(
+    () => (offDraft ? ruleIssues(offDraft, lookup, { conditionValues: true }) : []),
+    [offDraft, lookup],
+  );
   const totalIssues = onIssues.length + offIssues.length;
+  // Fields Save cannot send as they stand, which it refuses rather than saving
+  // the rule turned off: those, and a table with two rows under one key.
+  const { held, report: reportHeld } = useHeldRows();
+  const refused = held + [...onIssues, ...offIssues].filter((i) => i.refused).length;
   // Matches the save() gate exactly: a save only turns a half back on when
   // its OWN switch reads on. "All set. Save to turn it back on." is a lie for
   // a half whose switch is off — nothing is about to turn back on for it — so
@@ -1721,6 +1776,8 @@ export function RuleEditorDialog({
     ? { text: "Pick a trigger to finish making this automatic.", danger: false }
     : !attempted
     ? null
+    : refused > 0
+      ? { text: `${fieldsNeedAttention(refused)}. Fix ${refused === 1 ? "it" : "them"} to save.`, danger: true }
     : totalIssues > 0
       ? { text: `${fieldsNeedAttention(totalIssues)}. Saved turned off: it runs once these are fixed.`, danger: true }
       : onWillReenable || offWillReenable
@@ -1731,6 +1788,10 @@ export function RuleEditorDialog({
   const onParams = onDraft.trigger.params;
   const editingOff = half === "off" && offDraft !== null;
   const selected = editingOff ? offDraft! : onDraft;
+  // Test runs the rule the server holds, so while the selected half differs from
+  // it, Test would fire the old version at real equipment. It waits for a save.
+  // A held table (see KeyValueField) is an unsaved edit the draft cannot carry.
+  const unsavedTest = held > 0 || !sameJson(selected, editingOff ? seed.off : seed.on);
   const setSelected = (next: Rule) => (editingOff ? setOffDraft(next) : setOnDraft(next));
 
   // ── The pair's own settings, read as the server reads them ──────────────────
@@ -1837,6 +1898,7 @@ export function RuleEditorDialog({
 
   async function save() {
     setAttempted(true);
+    if (refused > 0) return;
     // What this save does to a cue's callers, asked BEFORE anything is written: a
     // cue that stops being one takes its URL, its console buttons and any Home
     // Assistant entity with it, and a rule that becomes a shown cue gives Home
@@ -1844,14 +1906,14 @@ export function RuleEditorDialog({
     // Not asked for anything else — the editor has always saved a rename without
     // a word, and this is only the conversions' question.
     if (!isPair) {
-      const impact = homeImpact(savedOn, onHalfPatch());
+      const impact = homeImpact(seed.on, onHalfPatch());
       if (impact && !(await confirm(impactQuestion(impact)))) return;
     }
     setBusy(true);
     // Which half is being written, so a refusal says which — the server's
     // message is about a cue name and does not say which of the two it came
     // from, and "that name is already taken" on a pair is half an answer.
-    let writing = isPair ? "Turn on" : "";
+    let writing = { id: onDraft.id, half: isPair ? "Turn on" : "" };
     try {
       // ON FIRST. It is where the pair's settings live, so a failure on the off
       // half leaves the pair's own settings saved rather than a rules file
@@ -1861,7 +1923,8 @@ export function RuleEditorDialog({
       // nothing in it: the ordering is the guarantee, and an empty patch is a
       // no-op the server already handles.
       const liveOn = isPair ? target.pair.on : target.rule;
-      const onPatch = changesOnly(seed.on, onHalfPatch(), liveOn);
+      const writtenOn = onHalfPatch();
+      const onPatch = changesOnly(seed.on, writtenOn, liveOn);
       // A PREVIOUS save turned this off over issues that are now fixed, AND
       // the switch in front of the operator still reads on: ask for it back
       // on explicitly. Without this, the patch may carry no `enabled` key at
@@ -1880,6 +1943,14 @@ export function RuleEditorDialog({
         id: onDraft.id,
         patch: onPatch,
       });
+      // A pair's seed is its draft, not the patch: the patch also moves the pair's
+      // settings off the OFF half, and a seed holding that would read as an edit.
+      // Each half moves as soon as its own write lands, so an OFF half refused
+      // below leaves the ON half's seed where the server now is. A single rule's
+      // draft takes what was written with it (a rename's old name, now a former
+      // name): a seed holding a key the draft lacks reads as a reset.
+      setSeed((s) => ({ ...s, on: isPair ? onDraft : writtenOn }));
+      if (!isPair) setOnDraft(writtenOn);
       let anyIssues = onResult.issues.length > 0;
       // The command is renamed. Now the Buttons that named it follow, through the
       // views API, one screen at a time. A screen that refuses is named in the
@@ -1909,7 +1980,7 @@ export function RuleEditorDialog({
         }
       }
       if (offDraft && seed.off) {
-        writing = "Turn off";
+        writing = { id: offDraft.id, half: "Turn off" };
         const liveOff = isPair ? target.pair.off : seed.off;
         const offPatch = changesOnly(seed.off, offHalfPatch(offDraft), liveOff);
         if (forcedOff && offIssues.length === 0 && offDraft.enabled) offPatch.enabled = true;
@@ -1917,6 +1988,7 @@ export function RuleEditorDialog({
           id: offDraft.id,
           patch: offPatch,
         });
+        setSeed((s) => ({ ...s, off: offDraft }));
         anyIssues = anyIssues || offResult.issues.length > 0;
       }
       // The server is authoritative on whether this saved clean — see
@@ -1926,23 +1998,15 @@ export function RuleEditorDialog({
       // open, turned off, waiting to be fixed.
       if (anyIssues) setForcedOff(true);
       // Open over a refusal as well as over an issue, and with the saved name as the one now held.
-      if (anyIssues || refusedScreens > 0) {
-        if (!isPair) {
-          // The draft takes what was written (the old name, now a former name) so the open dialog shows it.
-          const written = onHalfPatch();
-          setSavedOn(written);
-          setOnDraft(written);
-        }
-      } else {
-        onClose();
-      }
+      if (!anyIssues && refusedScreens === 0) onClose();
     } catch (e) {
       // Two distinct refusals land here: the server refuses a duplicate or
       // malformed cue name with a 400, and refuses a bare "turn it on" over a
       // rule that still has issues with a 409 — both read the same way, the
       // dialog stays open with both drafts intact rather than closing on
       // something that did not save.
-      toast.error(writing ? `${writing}: ${errorMessage(e)}` : errorMessage(e));
+      toast.error(writing.half ? `${writing.half}: ${errorMessage(e)}` : errorMessage(e));
+      logFailure("automation", "save a rule", e, writing.id);
     } finally {
       setBusy(false);
       // Whatever happened. A pair whose ON half saved and whose OFF half was
@@ -1981,7 +2045,7 @@ export function RuleEditorDialog({
       else toast.success(`Test fire: ${r.detail}`);
     } catch (e) {
       toast.error(errorMessage(e));
-      logFailure("automation", "test fire a rule", e, onDraft.id);
+      logFailure("automation", "test fire a rule", e, selected.id);
     }
   }
 
@@ -2015,16 +2079,26 @@ export function RuleEditorDialog({
     );
     if (!ok) return;
     setBusy(true);
+    // Which half is being deleted, so a failure says which. The server answers a
+    // delete of an id it no longer has with the list, so a retry over a half
+    // already gone is safe.
+    let removing = { id: onDraft.id, half: isPair ? "Turn on" : "" };
     try {
       await invoke("automation:removeRule", { id: onDraft.id });
-      if (offDraft) await invoke("automation:removeRule", { id: offDraft.id });
-      onChanged();
+      if (offDraft) {
+        removing = { id: offDraft.id, half: "Turn off" };
+        await invoke("automation:removeRule", { id: offDraft.id });
+      }
       onClose();
     } catch (e) {
-      toast.error(errorMessage(e));
-      logFailure("automation", "remove a rule", e, onDraft.id);
+      const survivor = isPair && removing.id === offDraft?.id ? ` ${target.pair.onName} was deleted; ${target.pair.offName} is still there.` : "";
+      toast.error(`${removing.half ? `${removing.half}: ` : ""}${errorMessage(e)}${survivor}`);
+      logFailure("automation", "remove a rule", e, removing.id);
     } finally {
       setBusy(false);
+      // Whatever happened: a pair whose ON half is gone and whose OFF half failed
+      // has changed, and the list has to show the half that is left.
+      onChanged();
     }
   }
 
@@ -2065,7 +2139,7 @@ export function RuleEditorDialog({
           )}
           {/* The screens whose Buttons name this command: what a rename follows
               and what Make it automatic would leave reading Not set. */}
-          {(isPair || savedOn.trigger.id === CALL_TRIGGER_ID) && <UsedOn uses={usage ? places : null} />}
+          {(isPair || seed.on.trigger.id === CALL_TRIGGER_ID) && <UsedOn uses={usage ? places : null} />}
         </DialogHeader>
 
         {/* The BODY scrolls, not the page behind it: the editor is taller than
@@ -2134,33 +2208,35 @@ export function RuleEditorDialog({
             </div>
           )}
 
-          <RuleEditorBody
-            // One body per half. Keyed by the rule id so switching halves
-            // remounts it — a field that kept the other half's uncommitted
-            // KeyValueField rows would save them onto the wrong cue.
-            key={selected.id}
-            draft={selected}
-            setDraft={(next) => setSelected(next)}
-            registry={registry}
-            optionSources={optionSources}
-            customVariables={customVariables}
-            appSources={appSources}
-            pvpLayers={pvpLayers}
-            inferredSource={inferredFor(selected)}
-            pairBase={isPair ? target.pair.base : null}
-            pairIsToggle={isPair ? target.toggle : false}
-            pairFieldsElsewhere={isPair}
-            issues={editingOff ? offIssues : onIssues}
-            attempted={attempted}
-            // A pair's halves are neither kind: its editor is unchanged.
-            onMakeAutomatic={isPair ? undefined : () => convert(makeAutomatic)}
-            onMakeManual={isPair ? undefined : () => convert((d, s, aside) => makeManual(d, s, cueNamesTaken, aside))}
-            leavingCue={
-              !isPair && savedOn.trigger.id === CALL_TRIGGER_ID && onDraft.trigger.id !== CALL_TRIGGER_ID
-                ? String(savedOn.trigger.params.name ?? "")
-                : null
-            }
-          />
+          <HeldRowsContext.Provider value={reportHeld}>
+            <RuleEditorBody
+              // One body per half. Keyed by the rule id so switching halves
+              // remounts it — a field that kept the other half's uncommitted
+              // KeyValueField rows would save them onto the wrong cue.
+              key={selected.id}
+              draft={selected}
+              setDraft={(next) => setSelected(next)}
+              registry={registry}
+              optionSources={optionSources}
+              customVariables={customVariables}
+              appSources={appSources}
+              pvpLayers={pvpLayers}
+              inferredSource={inferredFor(selected)}
+              pairBase={isPair ? target.pair.base : null}
+              pairIsToggle={isPair ? target.toggle : false}
+              pairFieldsElsewhere={isPair}
+              issues={editingOff ? offIssues : onIssues}
+              attempted={attempted}
+              // A pair's halves are neither kind: its editor is unchanged.
+              onMakeAutomatic={isPair ? undefined : () => convert(makeAutomatic)}
+              onMakeManual={isPair ? undefined : () => convert((d, s, aside) => makeManual(d, s, cueNamesTaken, aside))}
+              leavingCue={
+                !isPair && seed.on.trigger.id === CALL_TRIGGER_ID && onDraft.trigger.id !== CALL_TRIGGER_ID
+                  ? String(seed.on.trigger.params.name ?? "")
+                  : null
+              }
+            />
+          </HeldRowsContext.Provider>
         </div>
 
         {/* Outside the scrolling body, so a rename's consequences are on screen
@@ -2168,15 +2244,22 @@ export function RuleEditorDialog({
             still there after Save. Nothing is drawn when no Button names the command. */}
         {(renaming || leaving || repointed) && (
           <div className="flex flex-col gap-2 pb-2">
-            {renaming && <CueRenameNotice kind="rename" from={cueFrom} places={places} homeAssistant={homeEntity(savedOn) !== null} />}
-            {leaving && <CueRenameNotice kind="automatic" places={places} homeAssistant={homeEntity(savedOn) !== null} />}
+            {renaming && <CueRenameNotice kind="rename" from={cueFrom} places={places} homeAssistant={homeEntity(seed.on) !== null} />}
+            {leaving && <CueRenameNotice kind="automatic" places={places} homeAssistant={homeEntity(seed.on) !== null} />}
             {repointed && <RepointRefusals from={repointed.from} to={repointed.to} results={repointed.results} readError={repointed.readError} />}
           </div>
         )}
 
         <DialogFooter className="justify-between">
           <span className="flex shrink-0 items-center gap-2">
-            <Button variant="transparent" size="small" onClick={() => void testFire()} aria-label="Test fire">
+            <Button
+              variant="transparent"
+              size="small"
+              onClick={() => void testFire()}
+              aria-label="Test fire"
+              disabled={unsavedTest}
+              tooltip={unsavedTest ? "Save to test the changes" : undefined}
+            >
               <PlayIcon className="size-3.5" /> {isPair ? `Test ${halfLabel}` : "Test"}
             </Button>
             <Button variant="transparent" size="small" aria-label="Delete rule" onClick={() => void remove()} disabled={busy}>

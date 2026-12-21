@@ -38,7 +38,8 @@ export function resolveOscActive(
   const direct = targetId ? osc.values[`${targetId}::${bind.address}`] : undefined;
   const value = direct !== undefined ? direct : osc.values[`*::${bind.address}`];
   if (value === undefined) return false;
-  if (bind.equals === undefined) return Boolean(value) && value !== 0;
+  // Blank is any truthy; an older build saved a cleared field as "".
+  if (bind.equals === undefined || bind.equals === "") return Boolean(value) && value !== 0;
   // Loose compare so "1" from a string-typed reply still matches a numeric 1.
   return String(value) === String(bind.equals);
 }

@@ -166,6 +166,32 @@ describe("a Timer's source", () => {
     assert.equal(withTimerSource(timer({ source: "service", caption: "" }), "propresenter").caption, "");
   });
 
+  test("a source this build does not know reads as the service, and switching from it works", () => {
+    // From a hand-edited views.json, an import or a newer build: the server keeps
+    // whatever the file holds. "constructor" is a name every plain object has.
+    for (const source of ["bogus", "constructor", "__proto__"]) {
+      assert.equal(timerSource(timer({ source })), "service", source);
+      assert.deepEqual(withTimerSource(timer({ source }), "baptism"), { type: "timer", source: "baptism", caption: "Baptisms" }, source);
+    }
+  });
+
+  test("an unknown source is said on /log once, not on every render", async () => {
+    const sent: { tag: string; message: string }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)) as { tag: string; message: string });
+      return new Response("{}");
+    }) as typeof fetch;
+    try {
+      for (let i = 0; i < 3; i++) timerSource(timer({ source: "a-source-from-elsewhere" }));
+      const lines = sent.filter((l) => l.message.includes("a-source-from-elsewhere"));
+      assert.equal(lines.length, 1, JSON.stringify(sent));
+      assert.equal(lines[0].tag, "layout");
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
   test("the table agrees with itself: only the service lacks a default caption, only baptism does not warn", () => {
     assert.deepEqual(Object.entries(TIMER_SOURCE_INFO).filter(([, i]) => i.caption === undefined).map(([k]) => k), ["service"]);
     assert.deepEqual(Object.entries(TIMER_SOURCE_INFO).filter(([, i]) => !i.warns).map(([k]) => k), ["baptism"]);

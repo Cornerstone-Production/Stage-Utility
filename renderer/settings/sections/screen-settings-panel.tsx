@@ -378,7 +378,7 @@ function OutputDeviceSection({ output, device, online, health, reported, update,
           onClick={async () => {
             setBusy(true);
             try {
-              await releaseDevice(device.id, output.name);
+              await releaseDevice(device.id, output.name, device.hostname || device.label || "this device");
             } finally {
               setBusy(false);
             }

@@ -7,7 +7,6 @@
 
 import { DEVICE_OUTPUT_KINDS, type DeviceOutput, type DiscoveryProbe, type DiscoveryReply } from "../types/kiosk.js";
 import { isRecord } from "../types/is-record.js";
-import { sameJson } from "./canonical-json.js";
 import { UNSAFE_TEXT } from "../types/is-record.js";
 
 /** Marks our datagrams so we ignore whatever else is on the port. */
@@ -19,7 +18,7 @@ const VERSION = 1;
 /** Bounds on untrusted input: truncating beats letting a broadcast decide our memory. */
 export const MAX_STR = 128;
 export const MAX_MACS = 8;
-/** A DeckLink port reports a few dozen modes at most, and the datagram cap above
+/** A DeckLink port reports a few dozen modes at most, and the datagram cap below
  *  would refuse a probe long before this many fit. Bounded anyway: the Map this
  *  lands in lives for as long as the device is heard. */
 export const MAX_MODES = 24;
@@ -65,11 +64,6 @@ function decodeOutput(v: unknown): DeviceOutput | undefined {
   if (!kind || !name || !port) return undefined;
   const modes = strList(o.modes, MAX_MODES, MAX_MODE_LEN);
   return modes.length > 0 ? { kind, name, port, modes } : { kind, name, port };
-}
-
-/** Do two reports describe the same output? */
-export function sameOutput(a: DeviceOutput | undefined, b: DeviceOutput | undefined): boolean {
-  return sameJson(a, b);
 }
 
 /** Parse a probe, or null when the datagram is not one. Never throws. */

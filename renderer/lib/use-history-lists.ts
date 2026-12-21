@@ -74,10 +74,6 @@ export interface HistoryLists {
   /** Read the timeline records again. A failure empties the list, as the first
    *  read's does. */
   reload: () => void;
-  /** Read the attendance summaries again. A failure keeps the list as it is and
-   *  says so on the log: this runs after an optimistic edit the page has
-   *  already drawn, which an empty list would undo. */
-  reloadAttendance: () => void;
 }
 
 const REMOVED = Symbol("removed");
@@ -99,11 +95,10 @@ function useLiveList<T extends { serviceKey: string }>(
   set: Dispatch<SetStateAction<T[] | null>>;
   /** Start a read: pushes from now until a read is answered are kept for it. */
   begin: () => number;
-  /** Install a read's answer (or keep the list, for a failure that should not
-   *  empty it), with every push kept since the first unanswered `begin` laid
-   *  over it. False, and nothing installed, for a read a newer one superseded
+  /** Install a read's answer (null, for a failure, empties the list), with
+   *  every push kept since the first unanswered `begin` laid over it. False, and nothing installed, for a read a newer one superseded
    *  or that outlived the page. */
-  answer: (read: number, rows: T[] | null | "keep") => boolean;
+  answer: (read: number, rows: T[] | null) => boolean;
 } {
   const [value, set] = useState<T[] | null>(() => seed ?? null);
   const reads = useRef(0);
@@ -144,14 +139,11 @@ function useLiveList<T extends { serviceKey: string }>(
     reads.current += 1;
     return reads.current;
   }, []);
-  const answer = useCallback((read: number, rows: T[] | null | "keep") => {
+  const answer = useCallback((read: number, rows: T[] | null) => {
     if (read !== reads.current) return false;
     const late = [...(pushed.current?.entries() ?? [])];
     pushed.current = null;
-    set((prev) => {
-      const base = rows === "keep" ? (prev ?? []) : (rows ?? []);
-      return late.reduce<T[]>((acc, [key, rec]) => applyPush(acc, key, rec), base);
-    });
+    set(late.reduce<T[]>((acc, [key, rec]) => applyPush(acc, key, rec), rows ?? []));
     return true;
   }, []);
   return { value, set, begin, answer };
@@ -185,25 +177,17 @@ export function useHistoryLists(opts: { spl: boolean; seed?: HistoryListsSeed })
   }, [beginTl, answerTl, fail, clear]);
 
   const { begin: beginAtt, answer: answerAtt } = attendance;
-  const readAttendance = useCallback(
-    (onFailure: "empty" | "keep") => {
-      const read = beginAtt();
-      invoke<ServiceAttendanceSummary[]>("attendance:listSummaries")
-        .then((a) => {
-          if (answerAtt(read, a)) clear("attendance");
-        })
-        .catch((err: unknown) => {
-          if (answerAtt(read, onFailure === "keep" ? "keep" : null)) fail("attendance", "the attendance history", err);
-        });
-    },
-    [beginAtt, answerAtt, fail, clear],
-  );
-  const reloadAttendance = useCallback(() => readAttendance("keep"), [readAttendance]);
-
   useEffect(() => {
     reload();
-    readAttendance("empty");
-  }, [reload, readAttendance]);
+    const read = beginAtt();
+    invoke<ServiceAttendanceSummary[]>("attendance:listSummaries")
+      .then((a) => {
+        if (answerAtt(read, a)) clear("attendance");
+      })
+      .catch((err: unknown) => {
+        if (answerAtt(read, null)) fail("attendance", "the attendance history", err);
+      });
+  }, [reload, beginAtt, answerAtt, fail, clear]);
 
   const { begin: beginSpl, answer: answerSpl } = splSummary;
   useEffect(() => {
@@ -234,6 +218,5 @@ export function useHistoryLists(opts: { spl: boolean; seed?: HistoryListsSeed })
     splSettled: splSummary.value != null,
     failed,
     reload,
-    reloadAttendance,
   };
 }

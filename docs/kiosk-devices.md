@@ -33,6 +33,13 @@ On a Mac the same command installs the [Mac output helper](#installing-the-mac-o
 instead of a browser. For a Mac the helper cannot run on, `-s -- --browser` after
 `sh` installs a Chrome kiosk instead. On Windows it installs a launcher that follows
 the server's version on its own: see [The Windows kiosk's launcher](#the-windows-kiosks-launcher).
+On Linux it runs the display as the desktop account (uid 1000, or `STAGE_KIOSK_UID`;
+failing that, the account that ran `sudo`, or `pi` when it was run from a root shell) and starts Chromium on a page in the
+device's state folder, readable only by that account, which shows "Waiting for Stage
+Utility at" and the server's host and port until it answers, then opens it. The device's
+token is never on Chromium's command line, and a server that is down when the
+display starts does not put it on Chromium's error page. Running the installer
+again keeps the device id and restarts the display on the new launcher.
 
 **3. Set it up.** Open **Screens**. A screen that has been heard and not set up
 is named in a banner at the top of the page, with **Set up** beside it, and again
@@ -374,16 +381,81 @@ release signing key it installs beside it (`release-signing.pub.xml`) is refused
 it is a 3072-bit RSA key. A key already there is kept, and held to the same check: one
 that fails it leaves the updater uninstalled, with a warning naming
 `STAGE_REPLACE_SIGNING_KEY`. The scheduled task `StageUtilityKiosk`
-runs it at every sign-in and every minute; it finds the server and opens the
-browser on the device's `/enroll` address. The discovery port is in the `port` file
-beside it (`STAGE_KIOSK_PORT` at install, 8789 by default).
+runs it at every sign-in and every minute, as the account that ran the installer;
+it finds the server and opens the browser on the device's `/enroll` address. The
+discovery port is in the `port` file beside it (`STAGE_KIOSK_PORT` at install, 8789
+by default). A launcher with no `device-id` or `token` opens nothing: it logs why
+and exits 1, so Task Scheduler shows the task failed.
+
+**Who can read and write what.** `%PROGRAMDATA%\StageUtility` holds the token and
+the launcher the logon task runs, so the installer makes it before reading or
+writing anything in it: owned by Administrators, inheriting nothing, full control
+for SYSTEM and Administrators, and read for the account installing, which the
+launcher runs as (under UAC that account's Administrators membership does not
+count for the task, so it is named). No other account can read the token or add a
+file. Program Files, where the updater, its key and `update-from` live, is
+writable by administrators only, as Windows sets it.
+
+A state folder that is already locked that way is kept where it is. Any other (an
+older installer's, which let any user add files and links, one another account
+made first, one whose ACL was changed) is moved aside whole, to
+`%PROGRAMDATA%\StageUtility.old-<id>`, and a new, locked one is made in its place;
+the installer says where it moved it. Before the move it stops the kiosk browser
+running from that folder and disables the logon task; however the installer ends,
+it enables that task again. A move that fails leaves the old install where it was,
+so the screen comes back on it, and the installer says what to close before running
+it again; a failure after the move leaves the screen dark until the installer runs
+to the end. Only the `device-id` and `token` are carried over, and only as plain
+files an administrator wrote, in the shapes the installer writes them (a GUID, and
+48 hex characters), and the `token` only from a folder SYSTEM or Administrators
+owned. Otherwise a new one is made, and the run ends with a warning,
+`THIS SCREEN HAS A NEW TOKEN`: release the screen and set it up again (below). A `bound-to` holding a server
+id, written by the account installing or an administrator, moves to the launcher's
+own folder. Nothing else in the old folder is read: not a launcher, not a `server`
+address (a PC pinned with `STAGE_SERVER` is pinned again by setting it for the
+reinstall), not a link. The folder moved aside still holds what the old browser
+profile's history kept, the `/enroll` address with the token in it, so before
+anything is read from it, when SYSTEM or Administrators owned it, it is locked to
+them: owned by Administrators, inheriting nothing, and every other ACE removed,
+explicit ones included, so what is in it loses what it inherited. The new state
+folder is locked the same way. A folder already there is relocked in one step, so it
+never passes through a moment of inheriting from `%PROGRAMDATA%`, which lets every
+user read and create files. A new folder inherits for the moment between its creation
+and its lock, while it is still empty and holds no token. The `token` in it is
+deleted once it is carried over. A folder moved aside that turns out to be a link
+is refused, `(a link)`. One another account made is left as it is: that account
+could read everything in it all along, and as its owner could undo any lock, so
+its token is not carried over. The folder moved aside is not
+used again, and once the screen works it can be deleted. A state folder that is
+itself a link is refused, with the message `(a link)`, and nothing is changed:
+remove the link and run the installer again.
+
+**An upgraded PC keeps a token others could read.** Before the folder was locked,
+every local account could read the token, so on a PC upgraded from such an install
+the token it keeps is one other local users may already have, and the server
+accepts it until the screen is released. To replace it: delete
+`%PROGRAMDATA%\StageUtility\token` in an elevated PowerShell and run the installer
+again, which makes a new one. A PC whose old state folder another account made gets
+a new token on the reinstall without this, and says so. Either way the server still
+holds the old token, so the screen shows the holding screen. **Release** the screen
+in its Screen settings, which drops the old token, then set it up again when the PC
+appears under *Not set up yet*: the server pins the token the PC showed since the
+release. Until the release, the old token still opens the screen.
+
+The launcher writes only to its account's own `%LOCALAPPDATA%\StageUtility`: the
+server binding (`bound-to`), the browser profile (`browser`) and its log,
+`kiosk.log`, one `[kiosk]` line for each failure or decision, never one a minute
+for a launch that worked, kept under 256 KB with one older file beside it. A
+launcher put in place by an older install's updater, before the installer has
+been run again, reads `bound-to` from the state folder while its own folder has
+none.
 
 **Where it downloads from.** The address in `STAGE_DOWNLOAD_FROM` if set, else
 `STAGE_SERVER` (which also pins the PC to that server, as on a Mac), else the one the
 server stamped into the installer when it served it, else the `server` file of an
 earlier install. An installer saved and run by hand has no stamped address:
-`$env:STAGE_DOWNLOAD_FROM = 'http://<server>'` first. With none, it changes nothing
-and says so.
+`$env:STAGE_DOWNLOAD_FROM = 'http://<server>'` first. With none, it stops and says
+so, after making the state folder (and moving an old one aside, as above).
 
 **Keeping it on the server's version.** The installer also puts
 `kiosk-update-windows.ps1` in `%PROGRAMFILES%\StageUtility\kiosk-update.ps1` (only an
@@ -396,8 +468,11 @@ replace it, it downloads `kiosk-windows.ps1` to a temporary file in
 the release's [signature](#signed-updates) of it, `kiosk-windows.ps1.sig`, against the
 key the installer left beside the updater, checks that it parses, and moves it over
 `kiosk.ps1`. Nothing restarts: the new launcher
-runs at the next sign-in, or the next time the browser exits. The installer stages
-its own downloads in the same folder, never in `%PROGRAMDATA%`, where any user can
+runs at the next sign-in, or the next time the browser exits. Before it downloads
+anything it checks that only SYSTEM and Administrators own or can write the state
+folder and `kiosk.ps1`, and after the move it gives `kiosk.ps1` the folder's ACL
+rather than the one it was staged under. The installer stages its own downloads in
+the same folder, never in `%PROGRAMDATA%`, where an older install let any user
 create files. Any failure leaves `kiosk.ps1` as it was. The switch *Update Mac output
 helpers and Windows kiosks with this server* (Settings > Advanced > Updates) holds
 it, and **Update now** overrides that. Service times do not, since a file replaced
@@ -408,7 +483,7 @@ How a failure is held depends on whether it would happen again:
 | Failure | Reported as | Then |
 |---|---|---|
 | The download of the launcher or its signature fails or times out, or the server has no signature to give (`signature missing`) | `retrying`, with the reason | Not downloaded again for 30 minutes, then 1, 2, 4 and at most 6 hours between tries while it keeps failing; the wait starts over on success or a new launcher. The PC still checks in every five minutes, so it stays listed |
-| The SHA-256 does not match, the signature does not verify (`signature invalid`), no readable key is installed (`signature not checked`), the download does not parse, the server named no SHA-256, or `kiosk.ps1` is a link | `failed` | The server does not offer that launcher again until someone presses **Try again** in Screen settings > Device |
+| The SHA-256 does not match, the signature does not verify (`signature invalid`), no readable key is installed (`signature not checked`), the download does not parse, the server named no SHA-256, `kiosk.ps1` is a link, or the state folder or `kiosk.ps1` is owned or writable by an account other than SYSTEM and Administrators (`not replaced: … run the installer again to lock it`; a folder whose ACL was changed after install) | `failed` | The server does not offer that launcher again until someone presses **Try again** in Screen settings > Device |
 
 A launcher updated more than a day ago is reported as `idle` again, so Screens stops
 saying it takes effect at the next sign-in.
@@ -417,13 +492,15 @@ The server it asks is the address in `update-from`, beside the updater in Progra
 Files. The installer writes it from the address it downloaded from, which is
 `STAGE_SERVER` when that pins the PC, so a pinned PC asks its pinned server. The
 updater does not read the `server` file in `%PROGRAMDATA%`: it runs as SYSTEM, and
-that folder is writable by any user. What it last did is `status.json` beside the
+an older install's folder is writable by any user. What it last did is `status.json` beside the
 updater, and its log, `kiosk-update.log` beside it, says each decision when it
 changes, `[helper-update]`-tagged, as the server's `/log` does, including whether the
 launcher's signature was valid. A PC installed before 1.27.0 has no updater and a
 launcher written by the installer; run the installer once more to get both. An
 updater installed before signed updates checks the digest only and has no key: run the
-installer once more for both.
+installer once more for both. An install from before the state folder was locked
+keeps that folder's old ACL, and its updater, which predates the check, keeps
+replacing the launcher in it: run the installer once more to lock it.
 
 **Removing it**, in an elevated PowerShell. The updater first, so it does not put the
 launcher back:
@@ -433,7 +510,15 @@ Unregister-ScheduledTask -TaskName StageUtilityKioskUpdate -Confirm:$false
 Remove-Item -Recurse -Force "$env:ProgramFiles\StageUtility"
 Unregister-ScheduledTask -TaskName StageUtilityKiosk -Confirm:$false
 Remove-Item -Force "$env:ProgramData\StageUtility\kiosk.ps1", "$env:ProgramData\StageUtility\port"
+Get-ChildItem $env:ProgramData -Directory -Filter 'StageUtility.old-*' | ForEach-Object { cmd /c rmdir /s /q $_.FullName }
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\StageUtility"
 ```
+
+The `StageUtility.old-*` line removes old state folders a reinstall moved aside;
+`rmdir` removes a link in one without following it, as `Remove-Item -Recurse` in
+Windows PowerShell may not.
+The last line is the launcher's own folder, for the account the kiosk ran as: run
+it as that account.
 
 That leaves the PC's `device-id` and `token` in `%PROGRAMDATA%\StageUtility`: with them
 kept, installing again keeps the PC's binding, and removing them makes it a new device
@@ -640,7 +725,9 @@ found by both.
   Advanced row and the Network tab, and logged once on `[kiosk-responder]`.
 - While one is heard, the check repeats every 60 seconds. An address clears after
   two checks in a row go unanswered, so within about two minutes of the other
-  server changing its id or going away. With none heard, nothing repeats: two
+  server changing its id or going away. A check that could not be sent (a
+  server that booted before its network had an address, say) is tried again
+  every 60 seconds until one goes out. Otherwise, with none heard, nothing repeats: two
   servers that are both already running when they first meet (a laptop install
   joining the network, say) are found when either next starts.
 - **New server id…**, in the alert on that row, gives this server a new id, after
@@ -693,6 +780,18 @@ installer on the device.
 
 Where broadcast does not cross a VLAN, write the server address into a `server`
 file beside the device id and discovery is skipped.
+
+A Linux kiosk takes an address only as `http://` or `https://` (none means
+`http://`), a host and an optional port, with nothing after it. The host is an IPv4
+address of four 0-255 octets with no leading zeros, or a name of letters, digits, `.`
+and `-` that does not end in `.` and whose last part is not a number or `0x`
+followed by hex digits. The port is 1 to 65535 and not one the browser blocks (the
+[Fetch standard's bad ports](https://fetch.spec.whatwg.org/#port-blocking), such as
+22 or 6000). A server id is only letters, digits, `.`, `_` and `-`. The kiosk
+ignores a `server` file, or a discovery reply, that is not in that shape, and says so in `journalctl -u stage-utility-kiosk`; the installer
+refuses such a `STAGE_SERVER`. This is a check on form only. It does not tell a Stage
+Utility server's reply from one sent by any other host on the network, which a
+well-formed reply can still come from.
 
 ## Reliability, honestly
 

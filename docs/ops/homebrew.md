@@ -77,7 +77,8 @@ anything is listening.
 ### `scripts/stage-upgrade`
 
 The repo ships a script that does all of the above, recovers from both failures,
-and polls until the server answers rather than trusting brew:
+and polls until the server answers as the version brew just installed rather than
+trusting brew:
 
 ```bash
 scripts/stage-upgrade                 # beta track
@@ -85,8 +86,10 @@ scripts/stage-upgrade stage-utility   # stable track
 ```
 
 Copy it somewhere on your `PATH` to use it by name. It exits non-zero and names
-what to check if the server never comes back, and it leaves the service alone if
-`brew upgrade` itself fails. Set `STAGE_UTILITY_PORT` if you do not serve on 8788.
+what to check if the server never comes back, or comes back reporting another
+version (an old process still on the port). It leaves the service alone if
+`brew upgrade` itself fails, and exits non-zero if `brew services list` fails,
+since the upgrade may have stopped the service. Set `STAGE_UTILITY_PORT` if you do not serve on 8788.
 
 On Linux, `brew services` uses systemd and the two launchd recovery steps are
 skipped; the upgrade, restart and health check work the same.

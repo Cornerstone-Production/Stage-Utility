@@ -40,16 +40,7 @@ export function pullSource(url: string, username: string, password: string | und
 
   if (username === "" && !password) return url;
 
-  // The URL setters below silently no-op when the URL "cannot have a
-  // username/password" — true only when its host is empty (per the WHATWG
-  // URL spec; not actually scheme-specific for any of the four schemes
-  // this ever sees). Every rtsp/rtsps/http/https URL a feed can carry has
-  // already been through `new URL()` in feed-input.ts, which requires a
-  // host to parse at all — so this is a defensive fallback, not a reachable
-  // one, and the scheme is left with no credentials rather than silently
-  // dropping a password nobody can see was dropped.
-  if (parsed.host === "") return url;
-
+  // An address with no host has no userinfo; the setters below then change nothing.
   parsed.username = encodePercent(username);
   if (password !== undefined) parsed.password = encodePercent(password);
   return parsed.toString();

@@ -340,7 +340,7 @@ export function mergeTimelineRecord(mine: TimelineRecord, theirs: TimelineRecord
     for (const edit of rec.itemTimeEdits ?? []) {
       const item = (rec.items ?? []).find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
       // Two corrections for one run cannot both apply; the last wins, as
-      // applyItemTimeEdits does, rather than the first silently shadowing it.
+      // overlaidTimeline does, rather than the first silently shadowing it.
       if (item) bound.set(item, edit);
     }
   };

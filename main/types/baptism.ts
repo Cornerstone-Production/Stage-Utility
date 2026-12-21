@@ -15,7 +15,8 @@ export type BaptismPhase = "idle" | "testimony" | "baptism";
 
 /** "per-person": testimony→baptism for each person in turn. "grouped": time every
  *  testimony first, then every baptism (a separate testimony section + baptism section). */
-export type BaptismMode = "per-person" | "grouped";
+export const BAPTISM_MODES = ["per-person", "grouped"] as const;
+export type BaptismMode = (typeof BAPTISM_MODES)[number];
 
 export interface BaptismPerson {
   /** Testimony duration (ms). */

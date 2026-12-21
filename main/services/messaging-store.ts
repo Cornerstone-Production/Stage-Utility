@@ -1,17 +1,12 @@
 // messaging-store.ts — the groups, quick messages and quick replies an operator
 // sets up for stage messages.
 //
-// Operator config, so "config": somebody typed these, one at a time, and losing
-// them to a reinstall is losing their work. Being config is also what puts the
-// file in every backup — the snapshot allowlist is derived from the
-// classification. The messages themselves are the opposite, an observation of
-// one day, and live in messages-store.ts.
+// "config" because operators typed it: losing it to a reinstall is losing their work
+// (messages themselves are runtime, in messages-store.ts).
 //
-// Group ids are generated HERE and nowhere else. A screen's `Output.groups`
-// names them, so they are permanent: renaming a group changes its `name` and
-// nothing that points at it. An id off the wire is checked against GROUP_ID and
-// then against the groups that exist, and is never used as a property name —
-// every lookup below goes through a Map.
+// Group ids are issued here only, and an id off the wire goes through GROUP_ID and a
+// Map, never a property name. A screen's `Output.groups` names them, so renaming a
+// group changes `name` only.
 
 import { randomBytes } from "node:crypto";
 
@@ -66,11 +61,9 @@ function copyOf(config: MessagingConfig): MessagingConfig {
 
 // ── The rules, once ───────────────────────────────────────────────────────
 //
-// Each checks ONE entry and throws MessageRefused naming what is wrong with it.
-// A PUT lets the first one propagate; reading the file catches it per entry and
-// leaves that entry out, so /log says the same thing the operator would have been
-// told. They only read the sets they are given: the caller adds an entry's name
-// and id once every check on it has passed, so a refused entry claims nothing.
+// Each checks ONE entry and throws MessageRefused. A PUT lets it propagate; reading
+// the file catches it per entry and leaves that entry out. They only read the sets
+// given: the caller adds an entry's name and id once every check has passed.
 
 /** A group's name, against the lower-cased names the groups before it hold. */
 function checkedGroupName(raw: unknown, seen: ReadonlySet<string>): string {
@@ -104,16 +97,9 @@ function attempt<T>(check: () => T): { value: T } | { why: string } {
 }
 
 /**
- * Read what a file held, total: it runs on whatever `messaging.json` contains,
- * including a hand edit or a restore from a build with other limits.
- *
- * An entry that breaks a rule is left out of the live config and named on /log
- * with the rule it broke, not repaired into something the operator did not write.
- * The file keeps it until the next save.
- *
- * Sets `readClean` only when the file gave the groups back whole: an object whose
- * `groups` is a list, with no entry left out. Anything else, and a file that was
- * missing or would not parse (which never reaches here), leaves it false.
+ * Read what a file held, total: it runs on whatever messaging.json contains. A bad
+ * entry is left out and named on /log, never repaired; the file keeps it until the
+ * next save. Sets `readClean` only when the groups came back whole.
  */
 function readFile(parsed: unknown): MessagingConfig {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -130,13 +116,7 @@ function readFile(parsed: unknown): MessagingConfig {
   return config;
 }
 
-/**
- * A restored messaging.json: refused if any entry breaks a rule readFile would
- * leave it out for — the same rules PUT /api/messaging applies to each group,
- * quick message and quick reply. Not validate() itself, which also demands the
- * version the page read the config at: a restore replaces the config, it does
- * not edit one.
- */
+/** A restored file is refused if any entry breaks a rule readFile would leave it out for. Not validate(): a restore replaces, it does not edit, so no version check. */
 const restoreCheck = checked((parsed) => {
   const { skipped } = readEntries(asObject(parsed, "the messaging config"));
   if (skipped.length > 0) refuse(`messaging: ${skipped[0]}`);
@@ -200,27 +180,17 @@ function readEntries(raw: Record<string, unknown>): { config: MessagingConfig; s
   return { config: out, skipped };
 }
 
-/**
- * Whether the config in memory is what messaging.json held, whole: the file was
- * there, parsed, and gave the groups back with nothing left out; or a save in this
- * process has since put a valid config on disk. False after a file that is
- * missing, would not parse, was not an object, or lost entries. Set by readFile,
- * which a missing or unparseable file never reaches.
- */
+/** Whether memory holds what messaging.json held, whole, or a valid config since saved. Set by readFile. */
 let readClean = false;
 
 const store = new DataStore<MessagingConfig>("messaging.json", defaults(), "config", { normalize: readFile, restoreCheck });
 
-/**
- * What get() answers, synchronously. DataStore holds the truth and serialises the
- * writes; this is the copy the rest of the app can read without awaiting. It is
- * set when a replace lands, so a write that fails never shows.
- */
+/** What get() answers synchronously. Set when a replace lands, so a failed write never shows. */
 let mirror: MessagingConfig | null = null;
 
 function adopt(config: MessagingConfig): void {
   mirror = copyOf(config);
-  // The operator's own save, validated: whatever the file was before, this is it.
+  // An operator's validated save: whatever the file was before, this is it.
   readClean = true;
 }
 
@@ -238,22 +208,16 @@ function asList(value: unknown, field: string, max: number): unknown[] {
 }
 
 /**
- * The strict reading of a body, for PUT. Throws MessageRefused naming the
- * first thing wrong, or MessagingConflict when it was built from another version;
- * returns the config to store.
- *
- * `current` is the config as it stands: a group in the body that carries an id
- * must be one of its groups. Ids are the server's to hand out, so a well-formed id
- * nobody issued is refused rather than taken — otherwise a stale page could
- * bring a deleted group back under its old id.
+ * The strict reading of a body, for PUT: throws MessageRefused naming the first
+ * thing wrong, or MessagingConflict when built from another version. An id nobody
+ * issued is refused, or a stale page could bring a deleted group back.
  */
 function validate(input: unknown, current: MessagingConfig): MessagingConfig {
   if (input === null || typeof input !== "object" || Array.isArray(input)) {
     throw new MessageRefused("body must be { version, groups, quickMessages, quickReplies }");
   }
   const body = input as Record<string, unknown>;
-  // First, before any other rule: a body built from an older config is stale
-  // whatever else is wrong with it, and "reload" is the answer that helps.
+  // First: a stale body is stale whatever else is wrong with it, and "reload" helps.
   if (typeof body.version !== "number") {
     throw new MessageRefused("version (number) is required: send the version the config was read at");
   }
@@ -294,11 +258,7 @@ export const messagingStore = {
     if (!mirror) mirror = copyOf(await store.load());
   },
 
-  /**
-   * Whether the config was read whole from disk (or has been saved since). A caller
-   * about to DELETE something because the config does not mention it asks this
-   * first: a config that fell back to its defaults mentions nothing.
-   */
+  /** Whether the config was read whole (or saved since). Ask before DELETING something the config does not mention: defaults mention nothing. */
   readCleanly(): boolean {
     return readClean;
   },
@@ -310,29 +270,16 @@ export const messagingStore = {
     mirror = copyOf(await store.reload());
   },
 
-  /**
-   * The config as loaded. A copy, so a caller cannot edit what the next reader
-   * sees. Before `init()` has run this is the defaults — callers that decide
-   * something from it (send, assigning a screen to a group) `init()` first.
-   */
+  /** The config as loaded, a copy. Before init() this is the defaults, so callers that decide from it init() first. */
   get(): MessagingConfig {
     return copyOf(mirror ?? defaults());
   },
 
   /**
-   * Replace the whole config. Returns what is now stored, the groups that are
-   * gone, and whether anything `messages:state` carries (the groups, names
-   * included, or either quick list) differs from what was there, so the caller
-   * can take the groups off the screens that had them and say so to the ones
-   * that draw them.
-   *
-   * Refuses with MessageRefused when a rule is broken, and with MessagingConflict
-   * when the body's `version` is not the stored one. Runs through the store's own
-   * update(), which serialises writes and does not let a write that failed stay
-   * in memory: a save that cannot reach the disk (a full SD card) throws to the
-   * caller and leaves what was there, instead of a config every reader calls
-   * saved that the next restart loses. Which groups are gone is decided inside
-   * that serialised step, against the config this write replaces.
+   * Replace the whole config: the stored config, the groups gone, and whether
+   * anything `messages:state` carries changed. Refuses with MessageRefused or
+   * MessagingConflict. Validated and diffed inside store.update, so a failed write
+   * never shows.
    */
   async replace(input: unknown): Promise<{ config: MessagingConfig; removed: MessageGroup[]; stateChanged: boolean }> {
     let removed: MessageGroup[] = [];
@@ -341,8 +288,7 @@ export const messagingStore = {
       const next = validate(input, current);
       const kept = new Set(next.groups.map((g) => g.id));
       removed = current.groups.filter((g) => !kept.has(g.id));
-      // The three things the channel carries, not `version`: a save that changed
-      // nothing a screen draws sends no frame.
+      // Not `version`: a save that changed nothing a screen draws sends no frame.
       stateChanged =
         JSON.stringify([current.groups, current.quickMessages, current.quickReplies]) !==
         JSON.stringify([next.groups, next.quickMessages, next.quickReplies]);
