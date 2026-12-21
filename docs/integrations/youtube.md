@@ -51,9 +51,9 @@ means nothing to find, and this mode is the only one that can see them.
    channel's Google account, enter the code, and allow read-only access.
 6. Within a few seconds the row reads **Connected**, with the channel's name,
    and the integration goes green. The token is saved and then checked against
-   YouTube straight away; if that check fails, the row says why above
-   **Connected**, the integration shows the error, and Reconnect and Disconnect
-   stay available.
+   YouTube straight away. Whenever the integration is in error with a token on
+   file, that check failing or a revoke later, the row shows the error above
+   **Connected**, and Reconnect and Disconnect stay available.
 
 A **Web application** or **Desktop app** OAuth client cannot do this — Google
 answers `invalid_client` or `unauthorized_client`, and the row says so, naming

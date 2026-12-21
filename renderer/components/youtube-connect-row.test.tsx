@@ -122,9 +122,9 @@ describe("the four states", () => {
     });
   });
 
-  test("connected over a failed check: the server's sentence, and still Reconnect / Disconnect", async () => {
-    installFetch(() => ({ status: "connected", channelTitle: "Grace Church", message: "Token has been expired or revoked." }));
-    const { container } = await mount();
+  test("connected over a failing integration: the card's error, and still Reconnect / Disconnect", async () => {
+    installFetch(() => ({ status: "connected", channelTitle: "Grace Church" }));
+    const { container } = await mount({ problem: "Token has been expired or revoked." });
     await eventually(() => {
       const text = container.textContent ?? "";
       assert.match(text, /Token has been expired or revoked\./);

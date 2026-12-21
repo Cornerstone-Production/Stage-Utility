@@ -73,11 +73,7 @@ function installFakes(deviceCodeBody: unknown = {
     cleared++;
     connected = false;
   };
-  youtubeConnectDeps.connectionInfo = async () => ({
-    connected,
-    channelTitle: connected ? "A Church" : null,
-    problem: null,
-  });
+  youtubeConnectDeps.connectionInfo = async () => ({ connected, channelTitle: connected ? "A Church" : null });
 }
 
 before(async () => {
@@ -185,9 +181,10 @@ describe("GET /api/integrations/youtube/connect", () => {
 describe("a device flow whose first check fails", () => {
   test("is not reported as a plain Connected", async (t) => {
     // GUARD. saveYouTubeConnection ran test("youtube") and threw the answer
-    // away, so a token Google issued but YouTube then refused read "Connected —
-    // <channel>" on the connect row and "approved" in /log. Through the real
-    // saver and the real storage read: the bug is in how they compose.
+    // away, so a token Google issued but YouTube then refused read "approved"
+    // in /log. Through the real saver: the bug is in how it and the flow
+    // compose. (The connect row reads the card's live error itself; see
+    // youtube-connect-row.test.tsx.)
     const warnings = captureConsole(t, "warn");
     await seed({ mode: "oauth", clientId: "saved-client-id", clientSecret: "saved-client-secret", refreshToken: "" });
     let poll: (() => void) | null = null;
@@ -220,14 +217,15 @@ describe("a device flow whose first check fails", () => {
     await callRoute(integrationRoutes, "/api/integrations/youtube/connect", { method: "POST" });
     assert.ok(poll, "the attempt scheduled no poll");
     (poll as () => void)();
-    let reply: { status: string; message?: string } = { status: "pending" };
+    let reply: { status: string } = { status: "pending" };
     await until(async () => {
       reply = (await callRoute(integrationRoutes, "/api/integrations/youtube/connect")).json as typeof reply;
       return reply.status !== "pending";
     }, "the attempt to finish");
 
     assert.equal(reply.status, "connected", "the token is on file, so the row keeps Reconnect and Disconnect");
-    assert.match(reply.message ?? "", /expired or revoked/, `the failed first check was not in the reply: ${JSON.stringify(reply)}`);
+    const row = integrationManager.getStates().find((x) => x.id === "youtube");
+    assert.equal(row?.connection, "error", "the card does not carry the failed check");
     assert.ok(
       warnings.some((w) => w.includes("[youtube] connect:") && w.includes("first check failed")),
       `/log said nothing about the failed check:\n${warnings.join("\n")}`,

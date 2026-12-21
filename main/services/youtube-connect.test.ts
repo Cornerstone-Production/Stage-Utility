@@ -31,11 +31,7 @@ let requests: { url: string; body: string }[] = [];
 let handlers: Record<string, () => { status: number; body: unknown }> = {};
 let saved: { refreshToken: string; channelTitle: string }[] = [];
 let cleared = 0;
-let storedConnection: { connected: boolean; channelTitle: string | null; problem: string | null } = {
-  connected: false,
-  channelTitle: null,
-  problem: null,
-};
+let storedConnection: { connected: boolean; channelTitle: string | null } = { connected: false, channelTitle: null };
 
 function installFakes(): void {
   youtubeConnectDeps.now = () => clock;
@@ -60,12 +56,12 @@ function installFakes(): void {
   }) as typeof fetch;
   youtubeConnectDeps.saveConnection = async (refreshToken, channelTitle) => {
     saved.push({ refreshToken, channelTitle });
-    storedConnection = { connected: true, channelTitle: channelTitle || null, problem: null };
+    storedConnection = { connected: true, channelTitle: channelTitle || null };
     return { ok: true };
   };
   youtubeConnectDeps.clearConnection = async () => {
     cleared++;
-    storedConnection = { connected: false, channelTitle: null, problem: null };
+    storedConnection = { connected: false, channelTitle: null };
   };
   youtubeConnectDeps.connectionInfo = async () => storedConnection;
 }
@@ -79,7 +75,7 @@ afterEach(() => {
   handlers = {};
   saved = [];
   cleared = 0;
-  storedConnection = { connected: false, channelTitle: null, problem: null };
+  storedConnection = { connected: false, channelTitle: null };
 });
 
 /** Let every pending microtask settle. */
@@ -517,7 +513,7 @@ describe("status", () => {
     // A token then arrives some other way — the "Paste a token instead"
     // disclosure, which writes straight through integration-manager and never
     // touches this module at all.
-    storedConnection = { connected: true, channelTitle: "Grace Church", problem: null };
+    storedConnection = { connected: true, channelTitle: "Grace Church" };
 
     assert.deepEqual(await status(), { status: "connected", channelTitle: "Grace Church" });
   });

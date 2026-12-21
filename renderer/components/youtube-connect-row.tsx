@@ -22,7 +22,7 @@ import { Button, Input } from "./ui";
 type ConnectStatus =
   | { status: "idle" }
   | { status: "pending"; userCode: string; verificationUrl: string; expiresAt: number }
-  | { status: "connected"; channelTitle?: string | null; message?: string }
+  | { status: "connected"; channelTitle?: string | null }
   | { status: "error"; message: string };
 
 const POLL_MS = 2000;
@@ -33,6 +33,11 @@ interface YouTubeConnectRowProps {
    *  them — either way there is nothing yet for Connect to use. */
   disabled: boolean;
   disabledHint: string;
+  /** The integration's current error, from the card's live state, or null. A
+   *  token on file can still be refused (the check right after Connect, or a
+   *  revoke later), and a bare "Connected" over that is what the operator must
+   *  not read. */
+  problem?: string | null;
   /** The raw `refreshToken` field, so the disclosure below can still edit a
    *  hand-pasted token without a schema change. */
   rawValue: unknown;
@@ -50,6 +55,7 @@ function formatCountdown(expiresAt: number, now: number): string {
 export function YouTubeConnectRow({
   disabled,
   disabledHint,
+  problem = null,
   rawValue,
   onRawChange,
   pollMs = POLL_MS,
@@ -122,10 +128,9 @@ export function YouTubeConnectRow({
         </div>
       )}
 
-      {state.status === "connected" && state.message && (
-        // The token is on file, so Reconnect and Disconnect stay; the check that
-        // followed it failed, and that is what the operator needs to read.
-        <span className="text-body text-red-10">{state.message}</span>
+      {state.status === "connected" && problem && (
+        // The token is on file, so Reconnect and Disconnect stay.
+        <span className="text-body text-red-10">{problem}</span>
       )}
 
       {state.status === "connected" && (

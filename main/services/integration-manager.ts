@@ -1532,18 +1532,14 @@ class IntegrationManager {
   /**
    * Whether a refresh token is on file right now, and the channel title beside
    * it — read from storage rather than from youtube-connect's own memory, so a
-   * token pasted by hand into the disclosure also reads as connected. `problem`
-   * is the row's error while it has one, so a token on file that does not work
-   * is not shown as a plain "Connected".
+   * token pasted by hand into the disclosure also reads as connected.
    */
-  async getYouTubeConnectionInfo(): Promise<{ connected: boolean; channelTitle: string | null; problem: string | null }> {
+  async getYouTubeConnectionInfo(): Promise<{ connected: boolean; channelTitle: string | null }> {
     const secrets = await secretsStore.getSecrets("youtube");
-    const state = this.states.get("youtube");
-    const cfg = state?.config ?? {};
+    const cfg = this.states.get("youtube")?.config ?? {};
     return {
       connected: hasSecretValue(secrets.refreshToken),
       channelTitle: typeof cfg.channelTitle === "string" && cfg.channelTitle ? cfg.channelTitle : null,
-      problem: state?.connection === "error" ? (state.message ?? "YouTube is not answering") : null,
     };
   }
 

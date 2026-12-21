@@ -35,8 +35,8 @@ export const youtubeConnectDeps: {
   saveConnection: (refreshToken: string, channelTitle: string) => Promise<{ ok: boolean; message?: string }>;
   /** Clears the stored refresh token and channel title, and stops the poll. */
   clearConnection: () => Promise<void>;
-  /** Whether a refresh token is on file now, read from storage rather than this module's memory (a pasted token can land without this module), and the integration's error while it has one. */
-  connectionInfo: () => Promise<{ connected: boolean; channelTitle: string | null; problem: string | null }>;
+  /** Whether a refresh token is on file now, read from storage rather than this module's memory (a pasted token can land without this module). */
+  connectionInfo: () => Promise<{ connected: boolean; channelTitle: string | null }>;
 } = {
   now: () => Date.now(),
   fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
@@ -263,9 +263,7 @@ export async function status(): Promise<ConnectStatus> {
   }
   // Check storage first because a token can be pasted without going through the device flow.
   const info = await youtubeConnectDeps.connectionInfo();
-  if (info.connected) {
-    return { status: "connected", channelTitle: info.channelTitle, ...(info.problem ? { message: info.problem } : {}) };
-  }
+  if (info.connected) return { status: "connected", channelTitle: info.channelTitle };
   if (lastError) return { status: "error", message: lastError };
   return { status: "idle" };
 }
