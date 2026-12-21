@@ -84,6 +84,17 @@ export function rowsByTime<T extends ArchiveRow>(rows: T[]): T[] {
   return keyed.map((k) => k.row);
 }
 
+/**
+ * A raw row's `at`, or null when it cannot be read as a time. Every rebuild
+ * checks a stamp here before it goes into a record: taken as it was, an
+ * unreadable one (a torn line, two lines glued together) became an item's start
+ * or end, or a baptism session's finish, and every reader of that record then
+ * placed it nowhere.
+ */
+export function readableStamp(at: string | undefined): string | null {
+  return at !== undefined && Number.isFinite(Date.parse(at)) ? at : null;
+}
+
 /** The rolled filenames actually present for one source, in roll order. Throws
  *  a StoreReadError when the directory is there and cannot be listed: a merge
  *  removes what this names, so it must not answer "none". */

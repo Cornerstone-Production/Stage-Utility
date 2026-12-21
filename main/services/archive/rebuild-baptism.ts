@@ -36,7 +36,7 @@
 
 import { BAPTISM_RAW_EVENTS, baptismSessionId, type BaptismMode, type BaptismRawEvent, type BaptismPerson, type BaptismSession } from "../../types/stage.js";
 import { scrub } from "../scrub.js";
-import { readArchiveRows, rowsByTime, type ArchiveRow } from "./archive-rows.js";
+import { readArchiveRows, readableStamp, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 import { serviceDirPath } from "./archive-paths.js";
 
 /** One row of `baptism.csv`, as readArchiveRows hands it back. */
@@ -147,7 +147,7 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
 
       // No readable stamp, no startedAt, no id: dropped rather than logged under
       // `bap-NaN`, which every rebuild would mint again as a duplicate.
-      if (!Number.isFinite(Date.parse(at))) {
+      if (readableStamp(at) === null) {
         skips.unreadableStart += 1;
         open = null;
         continue;
@@ -248,6 +248,9 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
         const session: BaptismSession = {
           id: baptismSessionId(open.startedAt),
           startedAt: open.startedAt,
+          // As the row has it, even unreadable: planBaptismRebuild (history-edit.ts)
+          // counts such a session `invalid` and neither adds it nor lets it
+          // change a stored one. A finish time put in its place would be added.
           finishedAt: at,
           // A COPY: a later undo must not reach back into a session this row
           // already logged, because undo() does not rewrite the store either.
