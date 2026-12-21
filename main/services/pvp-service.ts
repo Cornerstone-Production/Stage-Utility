@@ -150,6 +150,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     this.successors = null;
     this.playlistsReadAtMs = 0;
     this.playlistErrorLogged = false;
+    this.loggedDuplicateNames = "";
   }
 
   /** The token is never logged, here or anywhere. */
@@ -229,6 +230,8 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     // Stamped before the read so a failing endpoint retries on the cooldown, not every poll.
     this.playlistsReadAtMs = Date.now();
     const got = await this.loadSuccessors(t);
+    // The target can change mid-read: neither the old machine's tree nor its failure belongs to the new one.
+    if (!this.current(run)) return;
     if ("error" in got) {
       if (!this.playlistErrorLogged) {
         this.playlistErrorLogged = true;
@@ -237,8 +240,6 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
       }
       return;
     }
-    // The target can change mid-read: a tree from the old machine must not be cached against the new one.
-    if (!this.current(run)) return;
     this.playlistErrorLogged = false;
     this.successors = got.successors;
   }
