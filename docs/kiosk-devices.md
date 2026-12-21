@@ -382,7 +382,9 @@ it is a 3072-bit RSA key. A key already there is kept, and held to the same chec
 that fails it leaves the updater uninstalled, with a warning naming
 `STAGE_REPLACE_SIGNING_KEY`. The scheduled task `StageUtilityKiosk`
 runs it at every sign-in and every minute, as the account that ran the installer;
-it finds the server and opens the browser on the device's `/enroll` address. The
+it finds the server and opens the browser on the device's `/enroll` address, by way
+of a start page in its own folder, so the token is on no command line (see
+[Discovery](#discovery) for what it takes as a server). The
 discovery port is in the `port` file beside it (`STAGE_KIOSK_PORT` at install, 8789
 by default). A launcher with no `device-id` or `token` opens nothing: it logs why
 and exits 1, so Task Scheduler shows the task failed.
@@ -448,7 +450,9 @@ appears under *Not set up yet*: the server pins the token the PC showed since th
 release. Until the release, the old token still opens the screen.
 
 The launcher writes only to its account's own `%LOCALAPPDATA%\StageUtility`: the
-server binding (`bound-to`), the browser profile (`browser`) and its log,
+server binding (`bound-to`), the browser profile (`browser`), the start page the
+browser opens (`start.html`, which holds the `/enroll` address with the token, so
+that the browser's command line does not) and its log,
 `kiosk.log`, one `[kiosk]` line for each failure or decision, never one a minute
 for a launch that worked, kept under 256 KB with one older file beside it. A
 launcher put in place by an older install's updater, before the installer has
@@ -798,7 +802,11 @@ followed by hex digits. The port is 1 to 65535 and not one the browser blocks (t
 [Fetch standard's bad ports](https://fetch.spec.whatwg.org/#port-blocking), such as
 22 or 6000). A server id is only letters, digits, `.`, `_` and `-`. The kiosk
 ignores a `server` file, or a discovery reply, that is not in that shape, and says so in `journalctl -u stage-utility-kiosk`; the installer
-refuses such a `STAGE_SERVER`. This is a check on form only. It does not tell a Stage
+refuses such a `STAGE_SERVER`. A Windows kiosk holds a `server` file and every
+reply to the same rules, and says so in its `kiosk.log`; it also ignores a `server`
+file that SYSTEM or Administrators do not own, or that is a link (an
+administrator writes it, so one anybody else wrote could point the screen, and its
+token, at a server of theirs), and finds the server by discovery instead. This is a check on form only. It does not tell a Stage
 Utility server's reply from one sent by any other host on the network, which a
 well-formed reply can still come from.
 
