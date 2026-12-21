@@ -19,7 +19,7 @@ import { HOME_VIEW_ID } from "@main/services/home-view";
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/views";
 
 import { Button, DialogContent, DialogFooter, DialogHeader, DialogRoot, DialogTitle, Input } from "../../components/ui";
-import { ButtonPresses, type CueButtonConfig, type PressSettle } from "../../editor/button-presses";
+import { ButtonPresses, PressSettles, type CueButtonConfig } from "../../editor/button-presses";
 import { useCueLive } from "../../main/use-cue-live";
 
 /** The Button config of a card, or null when it is not a Button. */
@@ -49,7 +49,7 @@ export function ButtonPressSheet({
     draftNow.current = next;
     setDraftState(next);
   };
-  const settle = useRef<PressSettle | null>(null);
+  const [settles] = useState(() => new PressSettles());
   const [saving, setSaving] = useState(false);
   const cues = useCueLive(true);
   return (
@@ -76,7 +76,7 @@ export function ButtonPressSheet({
             onConfig={(next) => setDraft(next as CueButtonConfig)}
             // Home saves the whole tile without a revision, so the draft takes the command too.
             onBound={(cue) => cue !== null && setDraft({ ...draftNow.current, cue })}
-            settleRef={settle}
+            settles={settles}
             draftObjects={cards}
           />
         </div>
@@ -91,7 +91,7 @@ export function ButtonPressSheet({
               setSaving(true);
               // A write that failed has left the tile unbound, and its reason is on the sheet:
               // stay open with it rather than store a tile the operator was told is not bound.
-              const failed = await settle.current?.();
+              const failed = await settles.settle();
               if (failed) {
                 setSaving(false);
                 return;
