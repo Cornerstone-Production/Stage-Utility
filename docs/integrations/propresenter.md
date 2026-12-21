@@ -34,6 +34,10 @@ playlist the API refuses — it answers 404 for a Planning Center linked playlis
 — is retried on a back-off (30 s, doubling to 10 minutes) rather than on every
 frame, and everything else on the panel is unaffected.
 
+Every one-off request (`/version`, a playlist, the macro list) has 4 s for its
+whole answer and at most 4 MB of it, follows no redirect, and fails on anything
+outside 2xx (a 3xx included).
+
 A ProPresenter that refuses `status/updates` is treated as an outage: the card
 shows the error, the log names the HTTP status, and the subscription is retried
 on the usual back-off. There is no polling fallback, so a version too old for the

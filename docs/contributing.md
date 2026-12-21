@@ -728,7 +728,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
 | `main/services/cached-read.ts` | One read shared while it is out and kept for a while, that an invalidate stops any read already out from filling | `CachedRead` |
 | `main/services/canonical-json.ts` | Do two records say the same thing? | `canonicalJson`, `sameJson` |
-| `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout | `readCapped`, `streamToPart`, `downloadWatchdog` |
+| `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout; a GET to a device on the LAN, under a cap and one deadline for the whole answer | `readCapped`, `streamToPart`, `downloadWatchdog`, `httpGetText` |
 | `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |
 | `main/services/companion-export.ts` | Which style layers a Companion key draws | `enabledLayers` |
 | `main/services/cue-name.ts` | A cue name from typed words | `deriveCueName` |
