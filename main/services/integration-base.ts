@@ -7,7 +7,9 @@ import {
   channelHasSubscribers,
   channelInDemand,
 } from "./broadcaster.js";
+import { errorMessage } from "./errors.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
+import { scrubCause } from "./scrub.js";
 import { serviceWindow } from "./service-window.js";
 import { armTimeout, backoffMs, cleared } from "./timers.js";
 
@@ -37,6 +39,8 @@ export abstract class ConnectionLifecycle {
    * noteOutage. One run at a time, under one key; a kind per distinct line.
    */
   private readonly connectionOutages = new OutageLog();
+  /** Fire-and-forget work that threw, keyed by what it was: see settle(). */
+  private readonly backgroundFailures = new OutageLog();
   /** Re-asks whether a recovery has held, for an integration whose success is
    *  a single event (a socket that connects and stays up). See noteHealthy. */
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -108,6 +112,7 @@ export abstract class ConnectionLifecycle {
     // credentials is true of the new ones, and a run carried across would
     // swallow the first line of the next outage.
     this.connectionOutages.forget();
+    this.backgroundFailures.forget();
     this.connectionOutages.settleAfter(this.outageSettleMs);
     this.begin();
   }
@@ -115,11 +120,43 @@ export abstract class ConnectionLifecycle {
   /**
    * Take the first attempt. Split out of start() for the one subclass whose
    * cadence is not this class's timer: SenSource drives its poll through a
-   * Ticker (see ticker.ts), and a bare `void this.connect()` here would run a
+   * Ticker (see ticker.ts), and a bare connect attempt here would run a
    * poll the ticker knows nothing about and so never re-arms.
    */
   protected begin(): void {
-    void this.connect();
+    this.attempt();
+  }
+
+  /**
+   * One connect(), started with nothing awaiting it. connect() handles its own
+   * failures, but a throw out of that handling (a status or connection listener
+   * that throws while it reports the failure) would escape as an unhandled
+   * rejection and end the process, and would skip the retry the handler was
+   * about to queue. So: said once on this integration's line, and the retry is
+   * queued here, unless the run has been replaced meanwhile.
+   */
+  private attempt(): void {
+    const run = this.runId;
+    this.connect().catch((err: unknown) => {
+      this.sayBackgroundFailure("connection attempt", err);
+      if (this.current(run)) this.scheduleReconnect();
+    });
+  }
+
+  /**
+   * Run `task` with nothing awaiting it: a timer tick or an event handler that
+   * has no caller to hand a failure to. A rejection is said once per distinct
+   * reason on this integration's line, as `<what> failed: <reason>`, instead of
+   * escaping as an unhandled rejection.
+   */
+  protected settle(task: Promise<unknown>, what: string): void {
+    task.catch((err: unknown) => this.sayBackgroundFailure(what, err));
+  }
+
+  private sayBackgroundFailure(what: string, err: unknown): void {
+    const reason = scrubCause(errorMessage(err));
+    const said = this.backgroundFailures.fail(what, reason, Date.now());
+    if (said.log) console.warn(`[${this.log}] ${what} failed: ${reason}${said.note}`);
   }
 
   stop(): void {
@@ -291,7 +328,7 @@ export abstract class ConnectionLifecycle {
   protected scheduleIn(delayMs: number): void {
     if (!this.running) return;
     this.clearReconnect();
-    this.reconnectTimer = armTimeout(() => void this.connect(), delayMs);
+    this.reconnectTimer = armTimeout(() => this.attempt(), delayMs);
     if (this.unrefReconnect) this.reconnectTimer.unref();
   }
 

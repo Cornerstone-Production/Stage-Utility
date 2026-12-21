@@ -539,7 +539,7 @@ export class ProdComService extends ConnectionLifecycle {
     this.clearSilenceCheck();
     this.silenceTimer = armTimeout(() => {
       this.silenceTimer = null;
-      void this.runSilenceCheck();
+      this.settle(this.runSilenceCheck(), "silence check");
     }, this.wsSilenceCheckMs);
     this.silenceTimer.unref?.();
   }
@@ -1100,7 +1100,7 @@ export class ProdComService extends ConnectionLifecycle {
         return;
       }
       // Node hides the HTTP status when the upgrade fails, so probe the same URL over HTTP.
-      void this.probeThenGiveUp(host, port, ev.reason || `closed before open (code ${ev.code})`);
+      this.settle(this.probeThenGiveUp(host, port, ev.reason || `closed before open (code ${ev.code})`), "refused-upgrade probe");
     };
   }
 
@@ -1740,9 +1740,12 @@ export class ProdComService extends ConnectionLifecycle {
     this.channelRefreshInFlight = true;
     // Stamp first, or a failing box is re-asked on every line.
     this.channelsFetchedAt = this.now();
-    void this.refreshChannelMetadata(host, port).finally(() => {
-      this.channelRefreshInFlight = false;
-    });
+    this.settle(
+      this.refreshChannelMetadata(host, port).finally(() => {
+        this.channelRefreshInFlight = false;
+      }),
+      "channel refresh",
+    );
   }
 
   /** Pages run oldest first. Narrow with whole-second since (milliseconds are ignored) and follow hasMore. */

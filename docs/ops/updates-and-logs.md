@@ -350,6 +350,13 @@ and YouTube over the internet) log an outage on one rule:
 - Starting an integration again, which saving its settings does, starts a fresh
   outage, so the first failure after a save is logged again. ProPresenter is
   started again only when its host or port changes.
+- A connection attempt that throws out of its own failure handling (a
+  listener that fails while the outage is being reported) is logged as
+  `[obs] connection attempt failed: <reason>`, once per distinct reason with
+  the same 15-minute reminder, and the next attempt is still queued. Background
+  work an integration starts without waiting for it (ProdCom's silence check,
+  refused-upgrade probe and channel refresh) says a failure the same way:
+  `[prodcom] channel refresh failed: <reason>`.
 
 ### Log tags
 

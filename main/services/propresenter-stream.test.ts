@@ -890,6 +890,44 @@ describe("a stream that has died without saying so", () => {
     }
   });
 
+  it("a listener that throws during a failed connect is logged once, and the retries go on", async () => {
+    // GUARD. connect()'s catch drops the panel to OFFLINE, which runs the
+    // manager's emit listener. One that throws there escaped through the base
+    // class's fire-and-forget connect as an unhandled rejection, which ends the
+    // process, and skipped the retry the catch was about to queue.
+    const escaped: unknown[] = [];
+    const onEscape = (reason: unknown): void => void escaped.push(reason);
+    process.on("unhandledRejection", onEscape);
+    const svc = propresenterService as unknown as { onEmitCb: (() => void) | null };
+    const before = svc.onEmitCb;
+    Object.defineProperty(propresenterService, "reconnectBaseMs", { get: () => 30, configurable: true });
+    try {
+      await withoutRetryClamp(async () => {
+        await streaming();
+        await until(() => status().connected, "the burst to publish");
+        propresenterService.setEmitListener(() => {
+          throw new Error("listener boom");
+        });
+        versionFailures = 1000; // every re-dial's probe fails, so connect()'s catch runs
+        const probes = (): number => seen.filter((l) => l === "GET /version").length;
+        const probesBefore = probes();
+        for (const s of streams) s.end();
+        await until(() => probes() >= probesBefore + 3, "the re-dials to keep coming after the throw", 4000);
+      });
+    } finally {
+      svc.onEmitCb = before;
+      delete (propresenterService as unknown as Record<string, unknown>).reconnectBaseMs;
+      process.off("unhandledRejection", onEscape);
+    }
+
+    assert.deepEqual(escaped.map(String), [], "a throw out of connect()'s failure handling escaped as an unhandled rejection");
+    assert.deepEqual(
+      loggedMatching(/connection attempt failed/),
+      ["[propresenter] connection attempt failed: listener boom"],
+      "the throw was not said exactly once on the integration's tagged line",
+    );
+  });
+
   it("a peer that accepts the connection and never answers does not wedge it", async () => {
     // No response headers, ever — a machine mid-crash, or a proxy that connected
     // upstream and stalled. Without a deadline on the HEADERS the subscribe
