@@ -276,6 +276,25 @@ describe("importing a bundle", () => {
     assert.equal(oscManager.listTargets().find((x) => x.id === made.id)?.enabled, false, "a target exported switched off arrived on");
   });
 
+  test("an OSC and a RossTalk target past a route's bounds import fitted, not refused, each change said", async (t) => {
+    // A file from a release before the bounds: fitted as a restore fits it, so the
+    // view still lands. Refused, the whole import is lost for one long name.
+    const logged = captureConsole(t, "log");
+    const longName = `Front\n${"x".repeat(300)}`;
+    await applyViewBundle(bundle({
+      targets: {
+        osc: [{ id: "osc-long", name: longName, enabled: false, config: { host: "192.168.1.50", port: 8000 } }],
+        rosstalk: [{ id: "rt-long", name: "Switcher", enabled: false, config: { host: "a\nb", port: 7788, family: "carbonite" } }],
+      },
+    }));
+    const osc = (await oscStore.load()).find((x) => x.id === "osc-long");
+    assert.ok(osc && osc.name.length <= 80 && !osc.name.includes("\n"), `the OSC name was not fitted: ${JSON.stringify(osc?.name)?.slice(0, 40)}`);
+    const rt = (await rosstalkTargets.load()).find((x) => x.id === "rt-long");
+    assert.deepEqual(rt?.config, { port: 7788, family: "carbonite" }, "the RossTalk target kept a multi-line host");
+    const lines = logged.filter((l) => l.startsWith("[view-import]") && /OSC target osc-long's name|RossTalk target rt-long's host/.test(l));
+    assert.equal(lines.length, 2, `one line per change: ${JSON.stringify(logged)}`);
+  });
+
   test("a target that is not here is added", async () => {
     const report = await applyViewBundle(bundle({
       targets: { osc: [{ id: "osc-b", name: "Lighting", enabled: true, config: { host: "192.168.1.50", port: 8000 } }], rosstalk: [] },
