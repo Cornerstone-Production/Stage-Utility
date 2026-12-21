@@ -24,11 +24,7 @@ import { useResyncOn } from "../lib/use-resync-on";
 
 /** The channels a recorder broadcasts the record it is writing on, and the read
  *  of the record it holds now. */
-const RECORDER_READ = {
-  "attendance:history": "attendance:getHistoryCurrent",
-  "spl:history": "spl:getHistoryCurrent",
-} as const;
-export type RecorderChannel = keyof typeof RECORDER_READ;
+export type RecorderChannel = "attendance:history" | "spl:history";
 
 interface RecordLike {
   serviceKey: string;
@@ -76,7 +72,8 @@ export function useRecordLive(channel: RecorderChannel, record: RecordLike): boo
     // Subscribed before the read is sent, so a push that answers more recently
     // than the read is kept: the read fills only an answer nothing has given yet.
     const off = onNotification(channel, (p) => setOpenKey((prev) => nextOpenKey(prev, p)));
-    invoke<unknown>(RECORDER_READ[channel])
+    // Written as a ternary of literals so the channel scan can read what is sent.
+    invoke<unknown>(channel === "spl:history" ? "spl:getHistoryCurrent" : "attendance:getHistoryCurrent")
       .then((current) => {
         if (!cancelled) setOpenKey((prev) => (prev === undefined ? openKeyOf(current) : prev));
       })
