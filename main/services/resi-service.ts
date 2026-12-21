@@ -3,7 +3,7 @@
 // /encoders/status?wide=true supplies live state. Join /events on encoderId for names and start times.
 // The join may fail without taking down the encoder status.
 
-import { errorMessage } from "./errors.js";
+import { CredentialsRejectedError, errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
 import type { StreamStatusDTO } from "../types/stage.js";
 import { StatusIntegration } from "./integration-base.js";
@@ -162,9 +162,6 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
   private tokenExpiresAt = 0;
   private customerId: string | null = null;
 
-  /** RESI_DEBUG: whether the one-off payload dump has already gone out. */
-  private loggedShape = false;
-
   /** Encoder id -> name, for the sub-line. Built from the /events join. */
   private names = new Map<string, string>();
 
@@ -223,11 +220,6 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       const { token } = await this.fetchToken(username, password);
       const customerId = await this.fetchCustomerId(token);
       const encoders = await this.fetchEncoderStatus(token, customerId);
-      if (RESI_DEBUG && encoders[0] && !this.loggedShape) {
-        this.loggedShape = true;
-        // One encoder, once: for identifying a field, not watching one.
-        console.log(`[resi] encoder payload shape: ${scrub(JSON.stringify(encoders[0]))}`);
-      }
       const live = encoders.filter(encoderIsLive).length;
       return {
         ok: true,
@@ -238,24 +230,11 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     }
   }
 
-  /** Encoders to choose from, for the picker. Throws so the caller can report. The join is fetched fresh here so the picker names them. */
-  async listEncoders(): Promise<{ id: string; name: string }[]> {
-    const token = await this.ensureToken();
-    const customerId = await this.ensureCustomerId(token);
-    const [list, events] = await Promise.all([
-      this.fetchEncoderStatus(token, customerId),
-      // A picker that names most encoders beats one that errors because the join blinked.
-      this.fetchEvents(token, customerId).catch(() => [] as ResiEvent[]),
-    ]);
-    const named = encoderNamesFrom(events);
-    return list.map((e) => ({ id: e.uuid, name: e.name || named.get(e.uuid) || e.uuid }));
-  }
-
   private async json<T>(url: string, init: RequestInit): Promise<T> {
     const res = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     if (!res.ok) {
       // 401 usually means wrong credentials, not a changed shape.
-      if (res.status === 401) throw new Error("Resi rejected the username or password");
+      if (res.status === 401) throw new CredentialsRejectedError("Resi rejected the username or password");
       throw new Error(`Resi returned HTTP ${res.status}`);
     }
     // Never res.json(): its error would quote the answer, and fetchToken reads a token through here.
@@ -309,20 +288,21 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     return customerId;
   }
 
-  private async fetchEncoderStatus(token: string, customerId: string): Promise<ResiEncoder[]> {
-    const list = await this.json<ResiEncoder[]>(
-      `${API}/customers/${encodeURIComponent(customerId)}/encoders/status?wide=true`,
-      { headers: { Authorization: `X-Bearer ${token}` } },
-    );
-    return Array.isArray(list) ? list : [];
+  /** One of the customer's lists. A 200 that is not a list (an error object, a changed shape) is a failed read, not an empty one. */
+  private async customerList<T>(token: string, customerId: string, path: string, what: string): Promise<T[]> {
+    const list = await this.json<unknown>(`${API}/customers/${encodeURIComponent(customerId)}/${path}`, {
+      headers: { Authorization: `X-Bearer ${token}` },
+    });
+    if (!Array.isArray(list)) throw new Error(`Resi's ${what} was not a list`);
+    return list as T[];
   }
 
-  private async fetchEvents(token: string, customerId: string): Promise<ResiEvent[]> {
-    const list = await this.json<ResiEvent[]>(
-      `${API}/customers/${encodeURIComponent(customerId)}/events`,
-      { headers: { Authorization: `X-Bearer ${token}` } },
-    );
-    return Array.isArray(list) ? list : [];
+  private fetchEncoderStatus(token: string, customerId: string): Promise<ResiEncoder[]> {
+    return this.customerList(token, customerId, "encoders/status?wide=true", "encoder status");
+  }
+
+  private fetchEvents(token: string, customerId: string): Promise<ResiEvent[]> {
+    return this.customerList(token, customerId, "events", "broadcast list");
   }
 
   /**
@@ -377,7 +357,11 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       const watched = selectedEncoders(all, this.encoderIds);
       const live = watched.filter(encoderIsLive);
 
-      if (!this.last.connected) this.reachable(`Connected to Resi — watching ${watched.length || "all"} encoder(s)`);
+      if (!this.last.connected) {
+        this.reachable(`Connected to Resi — watching ${watched.length || "all"} encoder(s)`);
+        // One encoder, once per connection: for identifying a field, not watching one.
+        if (RESI_DEBUG && all[0]) console.log(`[resi] encoder payload shape: ${scrub(JSON.stringify(all[0]))}`);
+      }
 
       this.emitIfChanged({
         connected: true,
@@ -388,9 +372,13 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
 
       this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
     } catch (err) {
-      // A rejected token is dropped so the next attempt re-authenticates; a replaced run's failure keeps the new run's.
+      // A replaced run's failure keeps the new run's state.
       if (this.current(run)) {
-        this.token = null;
+        // Only a refused token is dropped: a timeout or a 5xx keeps it, so a retry does not send the password again.
+        if (err instanceof CredentialsRejectedError) {
+          this.token = null;
+          this.tokenExpiresAt = 0;
+        }
         // What happened while it could not see is unknown: a stream that starts now was not watched starting.
         this.sawOffAir = false;
       }
