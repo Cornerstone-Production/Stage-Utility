@@ -586,7 +586,7 @@ final class AppModel: ObservableObject {
     for (server, outputs) in byServer {
       Task { @MainActor in
         do {
-          let screens = try await HealthReporter.screens(server: server)
+          let screens = try await HealthReporter.shared.screens(server: server)
           for rt in outputs { self.applyScreen(rt, from: screens) }
         } catch {
           // The text, not the error value: it carries addresses and task ids that differ
@@ -672,7 +672,7 @@ final class AppModel: ObservableObject {
       let request = HealthPost.request(server: server, deviceId: deviceId(rt), token: token, body: body)
     else { return }
     Task { @MainActor in
-      let reply = await HealthReporter.post(request)
+      let reply = await HealthReporter.shared.post(request)
       self.healthResult(key, rt, reply.outcome)
       self.switchAnswered(key, rt, reply, ticket: ticket)
     }

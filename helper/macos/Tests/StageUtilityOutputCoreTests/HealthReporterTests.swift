@@ -36,7 +36,7 @@ final class RedirectingStub: URLProtocol, @unchecked Sendable {
 
 /// A health post carries the output's secret in `x-device-token`. A server, or
 /// whatever answers at its address, that redirects must not get the post sent on.
-@Suite(.serialized) struct ServerSessionTests {
+@Suite(.serialized) struct HealthReporterTests {
   func post() -> URLRequest {
     HealthPost.request(server: "http://server.test", deviceId: "mac.disp", token: "secret", body: Data("{}".utf8))!
   }
@@ -51,18 +51,26 @@ final class RedirectingStub: URLProtocol, @unchecked Sendable {
     #expect(RedirectingStub.lock.withLock { RedirectingStub.hostsAsked } == ["server.test", "elsewhere.test"])
   }
 
-  @Test func aRedirectIsTheAnswerNotFollowed() async throws {
+  /// The real post, through the reporter the app uses: the 302 is the answer, and
+  /// the second host is never asked.
+  @Test func aRedirectIsTheAnswerNotFollowed() async {
     RedirectingStub.lock.withLock { RedirectingStub.hostsAsked = [] }
-    let session = ServerSession.make(protocolClasses: [RedirectingStub.self])
-    let (_, response) = try await session.data(for: post())
-    let status = try #require((response as? HTTPURLResponse)?.statusCode)
-    #expect(HealthOutcome.from(status: status) == .rejected(302))
+    let reply = await HealthReporter(protocolClasses: [RedirectingStub.self]).post(post())
+    #expect(reply.outcome == .rejected(302))
+    #expect(RedirectingStub.lock.withLock { RedirectingStub.hostsAsked } == ["server.test"])
+  }
+
+  @Test func theScreensReadDoesNotFollowOneEither() async {
+    RedirectingStub.lock.withLock { RedirectingStub.hostsAsked = [] }
+    await #expect(throws: (any Error).self) {
+      try await HealthReporter(protocolClasses: [RedirectingStub.self]).screens(server: "http://server.test")
+    }
     #expect(RedirectingStub.lock.withLock { RedirectingStub.hostsAsked } == ["server.test"])
   }
 
   @Test func theWholeRequestIsBounded() {
-    let config = ServerSession.make().configuration
-    #expect(config.timeoutIntervalForResource == ServerSession.resourceTimeout)
+    let config = HealthReporter.shared.session.configuration
+    #expect(config.timeoutIntervalForResource == HealthReporter.resourceTimeout)
     #expect(config.waitsForConnectivity == false)
   }
 }

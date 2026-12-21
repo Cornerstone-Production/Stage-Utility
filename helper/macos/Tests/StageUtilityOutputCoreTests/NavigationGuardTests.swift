@@ -34,6 +34,17 @@ import Testing
     #expect(g.decide("https://example.org/") == .refuse(log: false))
   }
 
+  /// A page looping over one site's pages, or through many sites, is said a
+  /// bounded number of times.
+  @Test func aLoopingPageCannotFillTheLog() {
+    var g = NavigationGuard()
+    g.appLoads(enroll)
+    let sameSite = (1...100).filter { g.decide("https://example.org/?n=\($0)") == .refuse(log: true) }.count
+    #expect(sameSite == 1)
+    let manySites = (1...100).filter { g.decide("https://h\($0).example.org/") == .refuse(log: true) }.count
+    #expect(manySites == NavigationGuard.maxSaid - 1)
+  }
+
   @Test func theAppsOwnPagesAreAllowed() {
     var g = NavigationGuard()
     #expect(g.decide("about:blank") == .allow)

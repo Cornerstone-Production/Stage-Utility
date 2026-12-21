@@ -234,7 +234,19 @@ the output still appears under *Not set up yet* in a multi-output Mac. If the ho
 not resolve to an IPv4 address the helper says so once in the log. The address has to
 be the root of the server (`192.0.2.10:8788`): the server's redirects and assets start
 with `/`, so one with a path is refused, in the window and the log, with the address to
-use, and discovery runs as if there were no file.
+use, and discovery runs as if there were no file. So is one that is not `http://` or
+`https://`, or whose host is not letters, digits, dots and hyphens (no user name, no
+IPv6 literal, an IPv4 address of four 0-255 octets) or whose port is not 1 to 65535
+(`EnrollURL.check`). While there is a file, only datagrams from its host's address are
+read: an answer from any other address cannot bind or release the output or name its
+server, and is logged once per search as `not the server file's host`.
+
+**What a reply may say.** A reply's `url` is held to the same rule as the `server`
+file, and its `serverId` to 1 to 128 letters, digits, `.`, `_` and `-` (the server
+mints a UUID), refused rather than cut: the id goes into every later probe. Anything
+else is not a reply. The probe socket reads at most 32 datagrams each time it wakes
+the main thread, and logs the first datagram that is not a reply, then counts the rest
+until a reply is believed.
 
 A page that fails to load is retried after 2, 4, 8, 16 and then 30 s. After three
 failures in a row, or three failed health posts, discovery runs again, because the
@@ -262,6 +274,13 @@ go on every 30 s, so the line can appear from the second or third retry), or eve
 broadcast probe having been refused. A server switched off on the same subnet gives the same
 error and neither holds, so it gets the first line only. The retries go on underneath;
 the screen goes when the page loads.
+
+**Only the server's own pages.** The browser host asks the app before every
+main-frame navigation (`navigating` in `stage_cef_host.h`, CEF's `OnBeforeBrowse`),
+and the app allows the origin of the address it last loaded, its own `data:` pages and
+`about:blank` (`NavigationGuard`). A page that moves itself anywhere else stays where
+it was; a server redirect anywhere else is a failed load, retried like any other. Each
+refused site is logged once (`[cef] … cancelled …`), up to 16 per server address.
 
 **Only the server it is bound to.** Once a server says an output is set up there
 (`claimed: true`), the output keeps that server's id as `boundTo`, sends it in every
@@ -300,7 +319,9 @@ then it will not follow another server.
 
 Every 10 s, an output that is showing a set-up screen posts (and one that is switched off but set up posts that it is off: [The switch](#the-switch))
 `{ at, dropped, enabled, fps, latencyMs, repeated }` to `/api/devices/<id>/health` with its token in the
-`x-device-token` header. A display's fps is its display link's tick rate; `repeated`
+`x-device-token` header. Health posts and the read of `/api/outputs` never follow a
+redirect (a `3xx` is a refused post) and give up after 10 s in all
+(`HealthReporter`). A display's fps is its display link's tick rate; `repeated`
 and `dropped` are 0. A card output's come from the shim's scheduler (`CardCounters`),
 the same for a DeckLink port and a virtual one: fps is frames sent per second, repeats
 included; `repeated` the percent of them that carried the previous picture again because

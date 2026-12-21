@@ -12,8 +12,9 @@ import Foundation
 public struct NavigationGuard: Equatable {
   public enum Decision: Equatable {
     case allow
-    /// Cancelled. `log` the first time this address is refused while the origin
-    /// stays the same, so a page or a retry looping on it cannot fill the log.
+    /// Cancelled. `log` the first time an address's origin is refused while the
+    /// allowed origin stays the same, up to `maxSaid` of them, so a page or a retry
+    /// looping cannot fill the log.
     case refuse(log: Bool)
   }
 
@@ -35,7 +36,19 @@ public struct NavigationGuard: Equatable {
   /// A main-frame navigation to `url`, as Chromium reports it.
   public mutating func decide(_ url: String) -> Decision {
     if allows(url) { return .allow }
-    return .refuse(log: refused.insert(url).inserted)
+    guard refused.count < Self.maxSaid else { return .refuse(log: false) }
+    return .refuse(log: refused.insert(Self.originText(url)).inserted)
+  }
+
+  /// The most refused origins said per allowed origin: a page cycling through
+  /// addresses cannot fill the log, or this set.
+  public static let maxSaid = 16
+
+  /// What a refusal is said once for: scheme, host and port, so a page looping
+  /// over one site's paths or queries is one line.
+  private static func originText(_ url: String) -> String {
+    guard let u = URL(string: url), let scheme = u.scheme?.lowercased() else { return String(url.prefix(64)) }
+    return "\(scheme)://\(u.host?.lowercased() ?? "")\(u.port.map { ":\($0)" } ?? "")"
   }
 
   public func allows(_ url: String) -> Bool {

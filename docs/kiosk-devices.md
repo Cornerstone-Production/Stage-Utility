@@ -702,8 +702,10 @@ With a `server` file, the helper reads answers only from that file's host: one f
 any other address cannot bind or release the output or name its server, and the log
 says `ignored an answer from <address>, which is not the server file's host` once per
 search. A datagram that is not a reply is logged once, and the rest are counted until
-the server next answers. The `server` file is held to the same address rule, and one
-that fails it is refused with the reason in the helper's window.
+the server next answers. The `server` file is held to the same address rule: one
+that fails it (a host with `_`, an IPv6 literal, a scheme other than http or https) is
+refused with the reason in the helper's window and log, and discovery runs as if there
+were no file.
 
 ## Reliability, honestly
 
@@ -899,7 +901,7 @@ An output's page goes only to its server's address (scheme, host and port) and t
 helper's own pages. A page that moves itself anywhere else (a link, `location=`, a
 meta refresh) stays where it was, and a redirect to anywhere else counts as a failed
 load: the output shows "Can't reach" and tries its server again. Either way the log
-has `[cef] <output>: cancelled … an output goes only to its server`, once per address.
+has `[cef] <output>: cancelled … an output goes only to its server`, once per site.
 A server served over `http://` that redirects to `https://` is another address, so
 point the helper at the address that answers.
 
