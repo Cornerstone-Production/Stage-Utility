@@ -232,3 +232,19 @@ describe("the follow-ProdCom switch", () => {
     );
   });
 });
+
+describe("a channel named after an Object.prototype member", () => {
+  test("has no saved pick: no Reset button, an automatic swatch", async () => {
+    // ProdCom's channel names are text off the LAN. `saved["constructor"]` read
+    // Object's constructor, so the row showed Reset and a non-string colour.
+    CHANNELS.push({ id: "CH-X", name: "constructor", color: "#00f900" });
+    try {
+      await openPanel();
+      await eventually(() => assert.ok(screen.queryByText("constructor"), "the channel was not listed"));
+      assert.equal(screen.queryByLabelText("Reset constructor to automatic color"), null, "a prototype member counted as a saved pick");
+      assert.match(screen.getByLabelText("Color for constructor").getAttribute("style") ?? "", /color|background/);
+    } finally {
+      CHANNELS.pop();
+    }
+  });
+});

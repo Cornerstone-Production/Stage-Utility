@@ -10,19 +10,13 @@
 // shift, which is the kind nobody reports because the event is simply on the
 // wrong square.
 
-/**
- * How often the server re-reads Planning Center for the current month.
- *
- * ONE number, here, because two of them drifted. The broadcaster's timer and the
- * calendar client's own cache were both written as three minutes, independently
- * — and a cache entry is stamped when the read COMPLETES, so the tick three
- * minutes later was always a few hundred milliseconds inside the entry and was
- * served it. The real interval between reads of Planning Center was six minutes,
- * while two files and the docs said three.
- *
- * So the cache TTL is DERIVED from this (see TTL_EVENTS_MS in
- * pco-calendar-service.ts) rather than written out again beside it.
- */
+import { isRecord } from "./is-record.js";
+
+/** How often the server re-reads Planning Center: one read for the building,
+ *  however many walls show it. The calendar client's cache TTL (TTL_EVENTS_MS)
+ *  derives from it: written out separately, both were three minutes, and a cache
+ *  entry stamped when its read completed outlived the next tick, so the real
+ *  interval was six. */
 export const CALENDAR_REFRESH_MS = 3 * 60_000;
 
 /**
@@ -130,6 +124,9 @@ export interface CalendarGrid {
   unplaceable: number;
 }
 
+/** The calendar:grid frame: each calendar view's grid, by view id. */
+export type CalendarGridFrame = Record<string, CalendarGrid>;
+
 /**
  * One calendar or tag an operator has chosen, as stored on a View.
  *
@@ -161,24 +158,8 @@ export interface CalendarTagDTO {
   groupName: string;
 }
 
-/**
- * An untrusted body value that is a list of `{ id, name }` strings. Shared by
- * PATCH /api/views/:id and a config restore of views.json.
- *
- * A type PREDICATE, so the narrowing it performs is the thing handed on. The
- * first draft returned a bare boolean and needed a second function to rebuild
- * the list past a cast — two passes over the same value where one does, and the
- * cast was the part that asserted rather than proved.
- */
+/** An untrusted body value that is a list of `{ id, name }` strings. Shared by
+ *  PATCH /api/views/:id and a config restore of views.json. */
 export function isSelectionList(v: unknown): v is CalendarSelection[] {
-  return (
-    Array.isArray(v) &&
-    v.every(
-      (e) =>
-        typeof e === "object" &&
-        e !== null &&
-        typeof (e as { id?: unknown }).id === "string" &&
-        typeof (e as { name?: unknown }).name === "string",
-    )
-  );
+  return Array.isArray(v) && v.every((e) => isRecord(e) && typeof e.id === "string" && typeof e.name === "string");
 }

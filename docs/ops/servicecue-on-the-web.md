@@ -17,7 +17,10 @@ How it works is in [ServiceCue publishing protocol](../reference/servicecue-publ
   the plan switcher (from the last 7 days through the next 60 days, so last week's
   rundowns stay public for up to 7 days), the live item, whether the service has passed its
   SERVICE END header, the countdown and the clock, and the whole rundown
-  of every plan that is published. **Every note on a published plan is public**, in
+  of every plan that is published. A service type whose next plan is further out than
+  60 days opens on no rundown until that plan comes into the switcher's window. After
+  this server starts, a type's own rundown is kept on the page only once it has been read
+  again: while that read fails, the page says the service has not been sent yet. **Every note on a published plan is public**, in
   every column: audio and band notes, lighting and video cues, and whatever else is
   written in a plan's item notes. Do not publish a plan whose notes you would not put
   on a poster in the lobby.
@@ -597,6 +600,8 @@ about eight hundred such tab-days a day.
 
 A tab that cannot open its socket reads the Worker's heartbeat every minute and its
 docs every 10 minutes, about 2,000 requests a day for as long as it stays open.
+A socket still connecting after 15 seconds is closed and tried again on the same backoff, and the
+page logs `[public-live] the live connection was lost (it did not open in time)` to the browser console once per streak.
 
 A flood that used the allowance up would stop the public page until 00:00 UTC (the
 files it loads from Cloudflare's static service are not counted, so they keep loading)

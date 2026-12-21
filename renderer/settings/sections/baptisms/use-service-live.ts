@@ -5,7 +5,7 @@
 // targeting its own serviceKey rather than the page's current target,
 // without repeating the entire hook.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { errorMessage } from "@main/services/errors";
 import { invoke, onNotification } from "../../../lib/api";
@@ -106,15 +106,24 @@ export function useServiceLive(serviceKey: string | null): LiveCheck {
     if (targetRef.current === key) setAnswer({ key, status: next });
   }, [targetRef]);
 
+  /** Ask, then accept the answer only if no newer ask (or markLive) began
+   *  meanwhile: two asks for the SAME key can resolve out of order, and a
+   *  stale answer must not replace the fresh one that gates Rebuild. */
+  const latestAsk = useRef(0);
+  const askAndAccept = useCallback(async (key: string): Promise<LiveStatus> => {
+    const n = ++latestAsk.current;
+    const next = await ask(key);
+    if (n === latestAsk.current) accept(key, next);
+    return next;
+  }, [ask, accept]);
+
   const status: LiveStatus = serviceKey == null ? "not-live" : answer.key === serviceKey ? answer.status : "checking";
 
   useEffect(() => {
     if (!serviceKey) return;
     let cancelled = false;
     const run = () => {
-      ask(serviceKey).then((next) => {
-        if (!cancelled) accept(serviceKey, next);
-      });
+      void askAndAccept(serviceKey);
     };
     run();
     const off = onNotification("service-timeline:history", (_payload, replayed) => {
@@ -124,7 +133,7 @@ export function useServiceLive(serviceKey: string | null): LiveCheck {
       cancelled = true;
       off();
     };
-  }, [serviceKey, ask, accept]);
+  }, [serviceKey, askAndAccept]);
 
   // The slow backstop — see this hook's own comment. Cleared (not merely a
   // no-op) the moment the answer is "not live": a service that ended does
@@ -133,21 +142,21 @@ export function useServiceLive(serviceKey: string | null): LiveCheck {
   useEffect(() => {
     if (!serviceKey || status === "not-live") return;
     const id = setInterval(() => {
-      ask(serviceKey).then((next) => accept(serviceKey, next));
+      void askAndAccept(serviceKey);
     }, LIVE_RECHECK_MS);
     return () => clearInterval(id);
-  }, [serviceKey, status, ask, accept]);
+  }, [serviceKey, status, askAndAccept]);
 
   return {
     status,
     recheck: async () => {
       if (!serviceKey) return "not-live";
-      const next = await ask(serviceKey);
-      accept(serviceKey, next);
-      return next;
+      return askAndAccept(serviceKey);
     },
     markLive: () => {
-      if (serviceKey) accept(serviceKey, "live");
+      if (!serviceKey) return;
+      latestAsk.current++;
+      accept(serviceKey, "live");
     },
   };
 }

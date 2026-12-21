@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { withoutComments } from "../source-comments.js";
 
 // Every settings section used to be reachable because settings-view.tsx rendered
 // all twelve in one switch. Routing replaced that switch, and a section that no
@@ -56,20 +57,12 @@ function appSources(): string {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (/\.tsx?$/.test(entry.name) && !entry.name.endsWith(".test.ts") && !entry.name.endsWith(".test.tsx")) {
-        all += stripComments(readFileSync(full, "utf8"));
+        all += withoutComments(readFileSync(full, "utf8"));
       }
     }
   };
   walk(APP_DIR);
   return all;
-}
-
-/** Remove /* block *\/ and // line comments. Deliberately simple. */
-function stripComments(src: string): string {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/^\s*\/\/.*$/gm, " ")
-    .replace(/\s\/\/[^\n"'`]*$/gm, " ");
 }
 
 describe("every settings section is still reachable", () => {
@@ -112,7 +105,7 @@ describe("every settings section is still reachable", () => {
     // The bug this test itself had. Without stripping, a comment reading
     // "rather than ViewsSection" satisfied the scan while ViewsSection was
     // reachable from nowhere.
-    const stripped = stripComments(`
+    const stripped = withoutComments(`
       // renders ViewDetail rather than GhostSection
       /* GhostSection is not used here */
       const x = 1; // trailing mention of GhostSection
@@ -128,7 +121,7 @@ describe("every settings section is still reachable", () => {
     // sanitization looks for -- a real bug when it guards a host, noise here,
     // and indistinguishable to a scanner. A plain sentinel proves the same thing:
     // that string CONTENTS survive comment stripping.
-    const stripped = stripComments('import { RealSection } from "./x";\nconst u = "keep-me-intact-42";');
+    const stripped = withoutComments('import { RealSection } from "./x";\nconst u = "keep-me-intact-42";');
     assert.ok(/\bRealSection\b/.test(stripped), "real identifiers must survive");
     assert.ok(stripped.includes("keep-me-intact-42"), "string contents must survive");
   });

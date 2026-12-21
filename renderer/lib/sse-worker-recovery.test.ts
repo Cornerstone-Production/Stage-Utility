@@ -133,3 +133,49 @@ test("going back onto the worker drops a cached frame nobody in the tab reads", 
   assert.deepEqual(late, [], "a reader joining after the tab went back onto the worker was handed the direct stream's stale frame");
   off();
 });
+
+// Every tab on every display retries together after a restart, so the waits are jittered
+// (withJitter: never longer than the base, so a cap holds). Math.random is stubbed to
+// pick the draw.
+test("the worker retry is not the bare 30 s, and never later than it", (t) => {
+  t.mock.method(Math, "random", () => 0.999_999);
+  onNotification("stage:state", () => {});
+  __sseFallback.abandon("no pong");
+  const direct = sources.at(-1)!;
+  mock.timers.tick(FIRST_RETRY_MS / 2 - 1);
+  assert.notEqual(direct.readyState, FakeEventSource.CLOSED, "precondition: recovered before the jittered wait");
+  mock.timers.tick(1 + 1); // the shortest jittered wait is 15001 ms
+  assert.equal(direct.readyState, FakeEventSource.CLOSED, "the retry still waited the bare 30 s, so every tab retries in lockstep");
+});
+
+test("the direct stream's reconnect is jittered below the bare delay, and its cap holds", (t) => {
+  // Opted out of the worker, so its retry timer cannot recover the tab mid-test.
+  localStorage.setItem("stage:sharedSse", "0");
+  t.after(() => localStorage.removeItem("stage:sharedSse"));
+  t.mock.method(Math, "random", () => 0.999_999);
+  onNotification("stage:state", () => {});
+  __sseFallback.abandon("no pong");
+  const reopened = (): FakeEventSource => {
+    const es = sources.at(-1)!;
+    es.readyState = FakeEventSource.CLOSED;
+    es.onerror?.();
+    return es;
+  };
+  const closed = reopened();
+  mock.timers.tick(499);
+  assert.equal(sources.at(-1), closed, "precondition: reopened before the shortest jittered wait");
+  mock.timers.tick(2); // the shortest jittered 1 s wait is 501 ms
+  assert.notEqual(sources.at(-1), closed, "the reconnect still waited the bare 1 s, so every display reconnects in lockstep");
+
+  // No jitter: the doubling stops at 30 s and not a tick later.
+  t.mock.method(Math, "random", () => 0);
+  for (let i = 0; i < 8; i++) {
+    reopened();
+    mock.timers.tick(30_000);
+  }
+  const last = reopened();
+  mock.timers.tick(29_999);
+  assert.equal(sources.at(-1), last, "the backoff outgrew its 30 s cap");
+  mock.timers.tick(1);
+  assert.notEqual(sources.at(-1), last, "the reconnect never came at the cap");
+});

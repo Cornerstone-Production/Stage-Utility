@@ -1,13 +1,7 @@
 // log-page.ts — the self-contained /log viewer.
 //
-// No framework and no build step, served as one string, so it still works when
-// the renderer bundle is missing or half-deployed — which is exactly the state
-// you are in when you need it. It lived inside remote-server.ts; it is here so
-// the route that serves it and the logic it runs can both be tested.
-//
-// The one piece with real logic — day boundaries and backwards time jumps — is
-// NOT written in this template. It is decorateLogLines from log-rows.ts, inlined
-// verbatim by toString(), so the browser runs the function the tests run.
+// Self-contained, no build: works when the renderer bundle is missing. decorateLogLines
+// is inlined via toString() so the browser runs the tested function.
 
 import { decorateLogLines } from "./log-rows.js";
 
@@ -24,12 +18,7 @@ function inlineJson(value: unknown): string {
 /**
  * Render the viewer.
  *
- * @param timeZone the APP time zone (app-timezone.ts). Every timestamp on the
- *   page is drawn in it and the header says which it is. The page used to render
- *   in the VIEWER's browser zone — a fix for having printed raw UTC, but it
- *   traded one unlabelled zone for another: an operator reading the log from
- *   somewhere else, or a laptop that never got the building's zone, compares
- *   timestamps against a service that happened in the building.
+ * @param timeZone the APP zone (app-timezone.ts); the header names it.
  */
 export function renderLogPage(timeZone: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stage Utility — Server log</title>
@@ -97,27 +86,19 @@ var levelEl = document.getElementById('level');
 var tagEl = document.getElementById('tag');
 var autoEl = document.getElementById('auto');
 
-/* Raw lines, oldest first, and the highest seq the server has handed us.
-   The poll asks for what is NEWER than that, so a steady-state tick moves a few
-   hundred bytes instead of the whole buffer. */
+/* Raw lines, oldest first; since is the highest seq seen, so a poll fetches only newer ones. */
 var lines = [];
 var since = null;
 var rows = [];
-/* What the current filters match, in full — copy and download hand this over, so
-   filtering to errors and pressing copy gives the errors rather than all 10,000
-   lines. Not the same as what is DRAWN, which is capped. */
+/* Everything the filters match: copy and download use this, not the capped drawn set. */
 var shownRows = [];
 var knownTags = [];
-/* Rendering every row into innerHTML is the expensive half, and nobody reads
-   10,000 lines at once. Filtering still runs over all of them. */
+/* Drawing is the expensive half; filtering still runs over all rows. */
 var MAX_DRAWN = 2000;
-/* Matches the server's ring buffer, so a long-lived tab cannot outgrow it. */
+/* Matches the server's ring buffer. */
 var MAX_HELD = 10000;
 
-/* Quotes as well as angle brackets. Not everything here lands in a text node:
-   an integration's message goes into a title="…" and a source tag into a
-   value="…", and both are built from log lines, which are full of outside data
-   by definition. Escaping only &<> leaves a quote free to close the attribute. */
+/* Quotes too: messages land in title= and value= attributes. */
 function esc(s){ return String(s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 
 function uptime(sec){
@@ -142,9 +123,7 @@ function drawChecks(c){
     html += '<span class="chip s-' + esc(it.state) + '" title="' + esc(it.detail || '') + '">'
          +  '<span class="dot"></span><b>' + esc(it.label) + '</b> ' + esc(it.state === 'ok' ? 'connected' : it.state) + '</span>';
   }
-  /* PCO quota, from the rate headers PCO puts on every response. Absent until PCO
-     has answered once — an unconfigured integration has no headroom to report and
-     a made-up number on a diagnostics page is worse than no chip. */
+  /* Absent until PCO has answered once: no made-up number. */
   if (c.pcoRate) {
     var r = c.pcoRate;
     var win = r.periodSec > 0 ? r.periodSec + 's' : 'window';
@@ -194,16 +173,12 @@ function render(){
   var lastDay = null;
   for (var k = 0; k < drawn.length; k++) {
     var row = drawn[k];
-    /* Compare against what was actually DRAWN above, not row.newDay: filtering
-       can drop the row that opened a day, and a date heading that never appears
-       is how a page of timestamps stops meaning anything. */
+    /* Compare against what was DRAWN: filtering can drop the row that opened a day. */
     if (row.day && row.day !== lastDay) {
       out.push('<div class="day">' + esc(row.day) + '</div>');
       lastDay = row.day;
     }
-    /* Independent of the date heading, not an else: a jump that also crosses a
-       date shows a heading with an EARLIER date on it, which is the one case
-       most likely to be read as the page being broken. */
+    /* Not an else: a jump across a date shows an earlier date heading. */
     if (row.backwards) {
       out.push('<div class="jump">\\u2191 earlier than the line above — replayed from before a restart</div>');
     }
@@ -243,9 +218,7 @@ function load(){
 
 function plainText(){
   var out = [];
-  /* Full ISO-style date on every line, not just at the headings: pasted into a
-     ticket the headings are gone, and a bare HH:MM:SS is the thing that makes a
-     replayed block look like a clock fault. */
+  /* A full date on every line: pasted into a ticket the headings are gone. */
   for (var i = 0; i < shownRows.length; i++) {
     out.push(shownRows[i].day + ' ' + shownRows[i].time + '  ' + shownRows[i].level + '  ' + shownRows[i].msg);
   }
@@ -277,8 +250,7 @@ function selectFallback(text){
 }
 function flash(msg){
   noteEl.textContent = msg;
-  /* Restore by re-rendering, not by putting back the text that was there: a poll
-     can land in the meantime and the saved string would be a stale count. */
+  /* Re-render rather than restore the old text: a poll may have landed. */
   setTimeout(function(){ if (noteEl.textContent === msg) render(); }, 1500);
 }
 

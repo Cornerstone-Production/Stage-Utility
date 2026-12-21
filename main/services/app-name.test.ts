@@ -31,3 +31,19 @@ test("a restore keeps a longer name from a backup taken before the limit", async
   assert.ok(result.ok, "a backup with a long app name was refused whole");
   assert.equal((result.value as { appName?: string }).appName, long);
 });
+
+test("a name that is not one line is refused and changes nothing", async () => {
+  assert.equal((await post("Before")).status, 200);
+  for (const name of ["Line one\nLine two", "A\rB", "A\tB", "A‮B", "A B"]) {
+    const res = await post(name);
+    assert.equal(res.status, 400, `${JSON.stringify(name)} was saved`);
+    assert.deepEqual(res.json, { error: "the app name must be one line of text" });
+  }
+  assert.equal(stageController.getState().appName, "Before");
+  assert.equal((await post("  Spaced at the ends  ")).status, 200, "space at either end is trimmed, not refused");
+});
+
+test("a restore keeps a name that is not one line, as it does a long one", async () => {
+  const result = await settingsRestoreCheck({ appName: "Line one\nLine two" });
+  assert.ok(result.ok, "a backup with a two-line app name was refused whole");
+});

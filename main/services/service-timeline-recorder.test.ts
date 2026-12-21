@@ -34,7 +34,7 @@ type Held = {
   current: Rec | null;
   lastItemId: string | null;
   nextSequence: number;
-  openItem(live: Record<string, unknown>): void;
+  openItem(live: Record<string, unknown>, record: Rec): void;
   finalizePrevItem(): void;
 };
 
@@ -85,7 +85,7 @@ describe("service-timeline-recorder: leftover PCO item does not backdate the rec
     // BENEDICTION had been live since Thursday night — more than two days
     // before this record opened.
     const THURSDAY_LIVE_START = "2026-09-04T01:43:18.000Z";
-    rec.openItem(baseLive({ liveStartAt: THURSDAY_LIVE_START }));
+    rec.openItem(baseLive({ liveStartAt: THURSDAY_LIVE_START }), rec.current!);
 
     const item = rec.current!.items[0]!;
     // The guard this proves: without the clamp, item.startedAt would be
@@ -104,7 +104,7 @@ describe("service-timeline-recorder: leftover PCO item does not backdate the rec
 
   it("leaves an item that went live within the same-service gap unchanged", () => {
     const thirtySecondsEarlier = new Date(Date.parse(RECORD_STARTED_AT) - 30_000).toISOString();
-    rec.openItem(baseLive({ liveStartAt: thirtySecondsEarlier }));
+    rec.openItem(baseLive({ liveStartAt: thirtySecondsEarlier }), rec.current!);
 
     const item = rec.current!.items[0]!;
     assert.equal(item.startedAt, thirtySecondsEarlier, "PCO's own start should be kept");
@@ -149,7 +149,7 @@ describe("service-timeline-recorder: a re-run item gets its own entry", () => {
   it("pushes a new entry when the same item goes live again long after its last run", () => {
     rec.current!.items = [firstRun("2026-09-18T23:32:03.000Z")];
     // The second service's Doors, 1h 11m after the first run closed.
-    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: "2026-09-19T00:43:15.000Z" }));
+    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: "2026-09-19T00:43:15.000Z" }), rec.current!);
 
     assert.equal(rec.current!.items.length, 2, "the re-run reopened the first run instead of starting its own entry");
     const first = rec.current!.items[0]!;
@@ -167,7 +167,7 @@ describe("service-timeline-recorder: a re-run item gets its own entry", () => {
   it("reopens on a genuine step back, within the gap", () => {
     rec.current!.items = [firstRun("2026-09-18T23:32:03.000Z")];
     // The operator jumps back to Doors fifty seconds after leaving it.
-    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: "2026-09-18T23:32:53.000Z" }));
+    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: "2026-09-18T23:32:53.000Z" }), rec.current!);
 
     assert.equal(rec.current!.items.length, 1, "a step back started a duplicate entry");
     assert.equal(rec.current!.items[0]!.endedAt, null);
@@ -177,7 +177,7 @@ describe("service-timeline-recorder: a re-run item gets its own entry", () => {
 
   it("reopens an entry that was never closed, rather than duplicating it", () => {
     rec.current!.items = [firstRun(null)];
-    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: "2026-09-19T02:00:00.000Z" }));
+    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: "2026-09-19T02:00:00.000Z" }), rec.current!);
     assert.equal(rec.current!.items.length, 1, "an open entry was duplicated");
   });
 
@@ -188,7 +188,7 @@ describe("service-timeline-recorder: a re-run item gets its own entry", () => {
     const wentLiveInPco = "2026-09-18T23:23:46.000Z";
     // The box was down for half an hour; the entry closed when it went.
     rec.current!.items = [firstRun("2026-09-18T23:30:00.000Z")];
-    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: wentLiveInPco }));
+    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: wentLiveInPco }), rec.current!);
 
     assert.equal(rec.current!.items.length, 1, "a restart split an item that never stopped in PCO");
     assert.equal(rec.current!.items[0]!.endedAt, null, "the run must be open again");
@@ -197,7 +197,7 @@ describe("service-timeline-recorder: a re-run item gets its own entry", () => {
 
   it("finalizePrevItem closes the LAST run of an id, not the first", () => {
     rec.current!.items = [firstRun("2026-09-18T23:32:03.000Z")];
-    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: "2026-09-19T00:43:15.000Z" }));
+    rec.openItem(baseLive({ currentItemId: "doors", label: "Doors", liveStartAt: "2026-09-19T00:43:15.000Z" }), rec.current!);
     rec.lastItemId = "doors";
     rec.finalizePrevItem();
 

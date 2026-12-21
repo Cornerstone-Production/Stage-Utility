@@ -35,6 +35,8 @@ import { logReadFailure } from "../../lib/client-log";
 import { DataArchivePanel } from "./data-archive-panel";
 import { SERVER_ID_FLASH, ServerIdStatus } from "./server-id-field";
 import { HostNamesCard } from "./host-names-card";
+import { listLoadState, useLogLoadFailure } from "../../components/integration-row-list";
+import { useSavedState } from "../../lib/use-resync-on";
 import { HistoryMilestonesPanel } from "./history-milestones-panel";
 import { WhatsNewButton } from "./whats-new";
 import { GuardedButton } from "./guarded-button";
@@ -770,27 +772,33 @@ async function boundScreens(): Promise<number | null> {
 // archive, since "did my backups run" should have one answer, not two.
 function AutoBackupPanel() {
   const queryClient = useQueryClient();
-  const { data: sched } = useQuery({
+  const schedule = useQuery({
     queryKey: ["backup:schedule"],
     queryFn: () => invoke<BackupSchedule>("backup:getSchedule"),
     staleTime: 10_000,
   });
+  const sched = schedule.data;
+  useLogLoadFailure("backup", "the backup schedule", schedule.error);
   const [busy, setBusy] = useState(false);
-  const [dest, setDest] = useState("");
   const stored = sched?.destination ?? "";
-  const [lastDest, setLastDest] = useState(stored);
-  if (stored !== lastDest) {
-    setLastDest(stored);
-    setDest(stored);
-  }
+  const [dest, setDest] = useSavedState(stored);
 
-  async function patch(partial: Partial<BackupSchedule>) {
-    try {
-      const next = await invoke<BackupSchedule>("backup:setSchedule", partial);
-      queryClient.setQueryData(["backup:schedule"], next);
-    } catch (e) {
-      toast.error(`Couldn't save: ${errorMessage(e)}`);
-    }
+  // This schedule has no push to put right a save that reached the server out of
+  // order, so saves go out one at a time, in the order made: the server and the
+  // last answer painted both end on the newest. The numeric fields save when
+  // settled (blur or a stepper), not per keystroke: every save restarts the
+  // scheduler, and the "1" of a "14" typed into Every could run a backup early.
+  const saves = useRef(Promise.resolve());
+  function patch(partial: Partial<BackupSchedule>): Promise<void> {
+    saves.current = saves.current.then(async () => {
+      try {
+        const next = await invoke<BackupSchedule>("backup:setSchedule", partial);
+        queryClient.setQueryData(["backup:schedule"], next);
+      } catch (e) {
+        toast.error(`Couldn't save: ${errorMessage(e)}`);
+      }
+    });
+    return saves.current;
   }
 
   async function runNow() {
@@ -807,7 +815,24 @@ function AutoBackupPanel() {
     }
   }
 
-  if (!sched) return null;
+  if (!sched) {
+    // A schedule that could not be read is not one that is unset: say so where the
+    // control would be, rather than drawing no backup setting at all.
+    if (!schedule.error) return null;
+    return (
+      <FieldSet flat data-setting-id="auto-backups">
+        <div className="px-4">
+          {listLoadState({
+            loading: schedule.isFetching,
+            error: schedule.error,
+            hasRows: false,
+            onRetry: () => void schedule.refetch(),
+            noun: "the automatic backup schedule",
+          })}
+        </div>
+      </FieldSet>
+    );
+  }
 
   const text = settingText("auto-backups");
   return (
@@ -838,7 +863,8 @@ function AutoBackupPanel() {
                 <FieldDescription>1 = daily, 7 = weekly, 30 = monthly.</FieldDescription>
               </FieldContent>
               <NumberInput value={sched.intervalDays} min={1} max={365} className="w-28"
-                onChange={(v) => { if (v !== sched.intervalDays) void patch({ intervalDays: Math.round(v) }); }}
+                onChange={() => {}}
+                onCommit={(v) => { if (v !== sched.intervalDays) void patch({ intervalDays: Math.round(v) }); }}
                 aria-label="Backup interval (days)" />
             </Field>
 
@@ -848,7 +874,8 @@ function AutoBackupPanel() {
                 <FieldDescription>How many of each to keep. Older ones are deleted.</FieldDescription>
               </FieldContent>
               <NumberInput value={sched.keep} min={1} max={100} className="w-28"
-                onChange={(v) => { if (v !== sched.keep) void patch({ keep: Math.round(v) }); }}
+                onChange={() => {}}
+                onCommit={(v) => { if (v !== sched.keep) void patch({ keep: Math.round(v) }); }}
                 aria-label="How many backups to keep" />
             </Field>
 
@@ -908,11 +935,12 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   // Read here rather than threaded down: the warning belongs beside the button
   // that causes it, and this is the same query the update panel already polls.
   const selfRecovers = useUpdateStatus().data?.selfRecovers;
-  const { data: snapshots } = useQuery({
+  const { data: snapshots, error: snapshotsError, isFetching: snapshotsFetching, refetch: refetchSnapshots } = useQuery({
     queryKey: ["config:listSnapshots"],
     queryFn: () => invoke<SnapshotMeta[]>("config:listSnapshots"),
     retry: 1,
   });
+  useLogLoadFailure("config-snapshot", "the saved snapshots", snapshotsError);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -1070,9 +1098,18 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
                 </div>
               ))}
             </div>
-          ) : (
+          ) : snapshotsError ? (
+            // A list that could not be read is not an empty one.
+            listLoadState({
+              loading: snapshotsFetching,
+              error: snapshotsError,
+              hasRows: false,
+              onRetry: () => void refetchSnapshots(),
+              noun: "the saved snapshots",
+            })
+          ) : snapshots ? (
             <p className="mt-2 text-caption2 text-gray-9">No saved snapshots yet.</p>
-          )}
+          ) : null}
         </Field>
       </FieldGroup>
     </FieldSet>
@@ -1103,9 +1140,11 @@ function TimezoneField({
     // zones we can name rather than rendering an empty picker.
     const f = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf;
     const all = typeof f === "function" ? f("timeZone") : [];
-    if (all.length) return all;
     const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return Array.from(new Set([hostTimezone, browser, "UTC"].filter(Boolean)));
+    // The stored zone is always offered: the server took it, and a browser's
+    // list can lack one (most omit "UTC"), which drew it as "not found".
+    const listed = all.length ? all : [hostTimezone, browser, "UTC"];
+    return Array.from(new Set([...listed, timezone].filter((z): z is string => Boolean(z))));
   })();
 
   const effective = timezone ?? hostTimezone;
@@ -1323,8 +1362,9 @@ export function AdvancedSection({
   /** Called when the operator picks a tab, which the URL then hands back as `tab`. Without it the page keeps its own tab, starting at `tab`. */
   onTabChange?: (tab: AdvancedPageTab) => void;
 }) {
-  // Local field state so typing doesn't fight the live store; commit on blur.
-  const [publicUrl, setPublicUrl] = useState(stageState.publicUrl ?? "");
+  // A draft committed on blur, that follows the stored address whenever it changes
+  // (the server's normalized form after a save, a restore, another operator's save).
+  const [publicUrl, setPublicUrl] = useSavedState(stageState.publicUrl ?? "");
   const customize = useCustomize();
   // Bulky and rarely needed — collapsed by default, expanded with a plain
   // inline text button rather than a Collapsible.

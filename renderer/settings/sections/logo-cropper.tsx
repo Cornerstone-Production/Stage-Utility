@@ -168,7 +168,11 @@ export function LogoCropper({ src, initial, monochrome = false, noun = "logo", s
     canvas.width = output;
     canvas.height = output;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) {
+      logToServer("branding", "the crop editor could not get a canvas to draw the crop on");
+      setLoadError("Could not prepare the image. Try again, or use another browser.");
+      return;
+    }
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, -offset.x / scale, -offset.y / scale, sSize, sSize, 0, 0, output, output);
