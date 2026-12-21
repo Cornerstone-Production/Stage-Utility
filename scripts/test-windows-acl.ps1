@@ -33,7 +33,7 @@
 #      administrator made are not used
 #   L. links: a state folder that is itself a junction is refused; a junction and
 #      a symbolic link inside one are moved aside, never followed
-#   N. an old folder swapped for a junction the moment it is moved aside is
+#   N. an old folder swapped for a link the moment it is moved aside is
 #      refused, nothing is read through it, what it points to keeps its owner and
 #      ACL, and the logon task is enabled again
 #   P. a protected, administrator-owned folder that lets another account read it,
@@ -84,7 +84,7 @@ $Mutations = @{
   'no-owner-check'  = '(?m)^.*-notin \$Owners\) \{ return .* \}\r?\n'           # Q
   'no-task-enable'  = '(?m)^[ \t]*Enable-KioskTask\r?\n'                          # N, R, S
   'no-link-flag'    = "'/L', "                                                    # N
-  'no-acl-remove'   = '(?m)^[ \t]*Invoke-AclCommand -Arguments @\(\$Dir, ''/remove''.*\r?\n'   # F, P
+  'no-dacl-restore' = '(?m)^[ \t]*Invoke-AclCommand -Arguments @\(\(Split-Path -Parent \$Dir\), ''/restore''.*\r?\n'   # C, F, P
   'no-aside-lock'   = '(?m)^[ \t]*Lock-Folder -Dir \$aside .*\r?\n'              # C, F, P
 }
 if ($Mutation) {
@@ -621,7 +621,8 @@ try {
     $ownerBefore = Get-OwnerSid $outside
     $aclBefore = (Get-AceList $outside) -join '; '
     # The whole installer, with its move made the moment an attacker swaps the moved
-    # folder for a junction to that folder.
+    # folder for a link to that folder: a directory symbolic link, which icacls
+    # follows unless told /L (it does not follow a junction either way).
     $lines = [IO.File]::ReadAllLines($InstallerPath)
     $upTo = [Array]::FindIndex($lines, [Predicate[string]] { param($l) $l.StartsWith('$isAdmin = ') })
     if ($upTo -lt 1) { throw "no `$isAdmin line in $InstallerPath to put the swap before" }
@@ -630,7 +631,7 @@ try {
 function Move-StateDirAside([string]$From, [string]$To) {
   [IO.Directory]::Move($From, $To)
   [IO.Directory]::Move($To, "$To-real")
-  & cmd.exe /c mklink /J "$To" "OUTSIDE" | Out-Null
+  & cmd.exe /c mklink /D "$To" "OUTSIDE" | Out-Null
 }
 '@
     $swap = $swap.Replace('OUTSIDE', $outside)

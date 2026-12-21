@@ -74,9 +74,9 @@ jobs:
         run: |
           & ./scripts/test-windows-acl.ps1 -Mutation no-aside-lock -Only C,D,E,F,P
           exit $LASTEXITCODE
-      - name: Cases C,D,E,F,P without no-acl-remove
+      - name: Cases C,D,E,F,P without no-dacl-restore
         if: always()
         shell: powershell
         run: |
-          & ./scripts/test-windows-acl.ps1 -Mutation no-acl-remove -Only C,D,E,F,P
+          & ./scripts/test-windows-acl.ps1 -Mutation no-dacl-restore -Only C,D,E,F,P
           exit $LASTEXITCODE
