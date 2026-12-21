@@ -30,11 +30,29 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 # Written into files that run or are read as root. The launcher checks the server
 # address again each time it starts; this says so at the terminal instead.
+# A port is 1-65535, and a host whose last label is a number is an IPv4 address
+# of four 0-255 octets, because a browser refuses anything else.
+ipv4_ok() {
+  case $1 in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  set -f; _ifs=$IFS; IFS=.
+  # shellcheck disable=SC2086 # split on the dots, on purpose
+  set -- $1
+  IFS=$_ifs; set +f
+  [ $# -eq 4 ] || return 1
+  for o; do
+    case $o in ????*|0?*) return 1 ;; esac
+    [ "$o" -le 255 ] || return 1
+  done
+}
 if [ -n "$SERVER" ]; then
   case $SERVER in *://*) ;; *) SERVER="http://$SERVER" ;; esac
   while [ "${SERVER%/}" != "$SERVER" ]; do SERVER="${SERVER%/}"; done
   case $SERVER in http://*|https://*) ;; *) SERVER="" ;; esac
-  case ${SERVER#*://} in ''|:*|*:|*:*:*|*:*[!0-9]*|*:??????*|*[!A-Za-z0-9.:-]*) echo "STAGE_SERVER must be an http:// or https:// address with only a host and port" >&2; exit 1 ;; esac
+  _hp=${SERVER#*://} _host=${SERVER#*://}; _host=${_host%%:*}; _port=${_hp#"$_host"}; _port=${_port#:}
+  case $_hp in ''|:*|*:|*:*:*|*:*[!0-9]*|*:??????*|*[!A-Za-z0-9.:-]*) _hp="" ;; esac
+  if [ -n "$_port" ] && [ -n "$_hp" ] && { [ "$_port" -lt 1 ] || [ "$_port" -gt 65535 ]; }; then _hp=""; fi
+  case ${_host##*.} in ''|*[!0-9]*) ;; *) ipv4_ok "$_host" || _hp="" ;; esac
+  [ -n "$_hp" ] || { echo "STAGE_SERVER must be an http:// or https:// address with only a host and port" >&2; exit 1; }
 fi
 case $PORT in ''|*[!0-9]*) echo "STAGE_KIOSK_PORT must be a number" >&2; exit 1 ;; esac
 case ${STAGE_KIOSK_UID:-1000} in ''|*[!0-9]*) echo "STAGE_KIOSK_UID must be a number" >&2; exit 1 ;; esac
@@ -64,6 +82,14 @@ echo "    kiosk user: $KIOSK_USER (uid $KIOSK_UID)"
 # Created under umask 077, so the token is never readable by anyone else, not
 # even for the moment before the chmod below.
 umask 077
+# Root writes and chmods files in a folder the kiosk user owns, so a symlink there
+# could point root at any file on the machine.
+for f in "$STATE_DIR" "$STATE_DIR/device-id" "$STATE_DIR/token" "$STATE_DIR/server"; do
+  if [ -L "$f" ]; then
+    echo "$f is a symbolic link, which the installer will not write through. Remove it and run the installer again." >&2
+    exit 1
+  fi
+done
 mkdir -p "$STATE_DIR"
 if [ ! -f "$STATE_DIR/device-id" ]; then
   if [ -r /proc/sys/kernel/random/uuid ]; then
@@ -134,10 +160,17 @@ ID="\$(clean "\$(cat "\$STATE_DIR/device-id")")"
 # shapes a server sends (http://<lan ip>:<port>, a UUID) or the reply is not used.
 # A url starting "--" would otherwise be a Chromium switch.
 server_url() {
-  local u="\$1" re='^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?\$'
+  local u="\$1" re='^https?://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?\$' host port
+  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
   case \$u in *://*) ;; *) u="http://\$u" ;; esac
   while [ "\${u%/}" != "\$u" ]; do u="\${u%/}"; done
-  [[ \$u =~ \$re ]] && printf '%s' "\$u"
+  [[ \$u =~ \$re ]] || return 1
+  host="\${BASH_REMATCH[1]}" port="\${BASH_REMATCH[3]}"
+  # A port is 1-65535, and a host whose last label is a number is an IPv4
+  # address of four 0-255 octets, because a browser refuses anything else.
+  if [ -n "\$port" ] && { [ "\$((10#\$port))" -lt 1 ] || [ "\$((10#\$port))" -gt 65535 ]; }; then return 1; fi
+  if [[ \${host##*.} =~ ^[0-9]+\$ ]] && ! [[ \$host =~ ^\$o\\.\$o\\.\$o\\.\$o\$ ]]; then return 1; fi
+  printf '%s' "\$u"
 }
 server_id() {
   local re='^[A-Za-z0-9._-]{1,128}\$'
@@ -284,14 +317,14 @@ START="\$STATE_DIR/start.html"
 <style>html,body{height:100%;margin:0;background:#000;color:#777;font:2vw sans-serif;display:flex;align-items:center;justify-content:center}</style>
 <p id="m"></p>
 <script>
-var server = "\$URL", target = "\$TARGET";
+var server = "\$URL", host = "\${URL#*://}", target = "\$TARGET";
 function go() {
   var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 5000);
   fetch(server + "/api/version", { mode: "no-cors", cache: "no-store", signal: ctl.signal })
     .then(function () { location.replace(target); })
     .catch(function () {
       clearTimeout(t);
-      document.getElementById("m").textContent = "Waiting for Stage Utility at " + new URL(server).host;
+      document.getElementById("m").textContent = "Waiting for Stage Utility at " + host;
       setTimeout(go, 3000);
     });
 }

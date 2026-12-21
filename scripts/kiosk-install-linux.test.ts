@@ -23,6 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as vm from "node:vm";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = path.join(ROOT, "scripts/kiosk/install-linux.sh");
@@ -116,12 +117,43 @@ function page(b: Boot): string {
   return b.argv[at + 1];
 }
 
-/** Where the start page sends Chromium once the server answers. */
-function target(b: Boot): string {
-  const file = fileURLToPath(page(b));
-  const m = /^var server = "([^"]*)", target = "([^"]*)";$/m.exec(fs.readFileSync(file, "utf8"));
-  assert.ok(m, "the start page names no target");
-  return m[2];
+/** The start page's own values: the server it waits for, the host it names while
+ *  waiting, and where it sends Chromium once the server answers. */
+function start(b: Boot): { server: string; host: string; target: string } {
+  const html = fs.readFileSync(fileURLToPath(page(b)), "utf8");
+  const m = /^var server = "([^"]*)", host = "([^"]*)", target = "([^"]*)";$/m.exec(html);
+  assert.ok(m, "the start page names no server, host and target");
+  return { server: m[1], host: m[2], target: m[3] };
+}
+const target = (b: Boot): string => start(b).target;
+
+/** Run the start page's script with the server down: what it says, and whether it
+ *  schedules another try. Chromium is not here, so fetch is a stub that fails. */
+async function whileDown(b: Boot): Promise<{ text: string; retries: number[] }> {
+  const html = fs.readFileSync(fileURLToPath(page(b)), "utf8");
+  const code = /<script>([\s\S]*)<\/script>/.exec(html)?.[1];
+  assert.ok(code, "the start page has no script");
+  const el = { textContent: "" };
+  const retries: number[] = [];
+  const errors: unknown[] = [];
+  const ctx = {
+    URL, AbortController,
+    fetch: () => Promise.reject(new TypeError("Failed to fetch")),
+    setTimeout: (_f: unknown, ms: number) => { retries.push(ms); return 0; },
+    clearTimeout: () => undefined,
+    document: { getElementById: () => el },
+    location: { replace: () => assert.fail("navigated with the server down") },
+  };
+  const onRejection = (e: unknown) => errors.push(e);
+  process.on("unhandledRejection", onRejection);
+  try {
+    vm.runInNewContext(code, ctx);
+    await new Promise((r) => setTimeout(r, 20));
+  } finally {
+    process.off("unhandledRejection", onRejection);
+  }
+  assert.deepEqual(errors.map(String), [], "the start page threw while the server was down");
+  return { text: el.textContent, retries: retries.filter((ms) => ms === 3000) };
 }
 
 describe("the install-linux.sh launcher, against replies from anything on the LAN", () => {
@@ -134,7 +166,11 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
   });
 
   it("refuses a url with a path, a query or a quote, and keeps one with only a trailing slash", () => {
-    for (const url of [`${A}/x`, `${A}?a=b`, `${A}"`, "file:///etc/passwd", `javascript:alert(1)`]) {
+    for (const url of [
+      `${A}/x`, `${A}?a=b`, `${A}"`, "file:///etc/passwd", `javascript:alert(1)`,
+      // Addresses a browser refuses, so the start page could never wait on them.
+      "http://999.1.1.1", "http://192.168.1.500", "http://192.168.1.50:99999", "http://192.0.2.10:0",
+    ]) {
       const b = boot(stateDir(), [[reply({ url })], [A_CLAIMED]]);
       assert.equal(b.log, IGNORED, url);
       assert.equal(b.probes.length, 2, url);
@@ -152,6 +188,29 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
     assert.equal(fs.statSync(start).mode & 0o777, 0o600);
     assert.equal(target(b), ENROLL);
   });
+
+  it("puts only cleaned token text in the start page, so a quote in the token file cannot end its string", () => {
+    const dir = stateDir();
+    fs.writeFileSync(path.join(dir, "token"), 'ffff"ffff');
+    assert.equal(target(boot(dir, [[A_CLAIMED]])), `${A}/enroll?device=dev-1&token=ffffffff`);
+  });
+
+  it("names the server's host and port while it waits, and tries again", async () => {
+    const b = boot(stateDir(), [[A_CLAIMED]]);
+    assert.equal(start(b).host, "192.0.2.10:8788");
+    assert.deepEqual(await whileDown(b), { text: "Waiting for Stage Utility at 192.0.2.10:8788", retries: [3000] });
+  });
+
+  // Both once passed the shell's check, and the page's own `new URL` threw on them
+  // inside its retry handler: a black screen that never tried again.
+  for (const server of ["http://192.168.1.500", "http://192.168.1.50:99999"]) {
+    it(`never shows a page that stops retrying, given a server file of ${server}`, async () => {
+      const dir = stateDir();
+      fs.writeFileSync(path.join(dir, "server"), `${server}\n`);
+      const down = await whileDown(boot(dir, [[A_CLAIMED]]));
+      assert.deepEqual(down.retries, [3000]);
+    });
+  }
 
   it("puts nothing between the switches and the page that could be read as a switch", () => {
     const b = boot(stateDir(), [[A_CLAIMED]]);
@@ -241,7 +300,7 @@ const SYSTEM_PATHS = [
 
 /** Run the installer as root would, with `users` ("name:uid:gid") as the only
  *  accounts, every system path under a scratch root and every system tool stubbed. */
-function install(users: string[], env: Record<string, string> = {}): Install {
+function install(users: string[], env: Record<string, string> = {}, prepare?: (root: string) => void): Install {
   const root = fs.mkdtempSync(path.join(TMP, "root-"));
   let script = fs.readFileSync(SCRIPT, "utf8");
   for (const p of SYSTEM_PATHS) {
@@ -251,6 +310,7 @@ function install(users: string[], env: Record<string, string> = {}): Install {
   }
   const file = path.join(root, "install-linux.sh");
   fs.writeFileSync(file, script);
+  prepare?.(root);
   const bin = path.join(root, "stub-bin");
   fs.mkdirSync(bin);
   const shim = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -306,6 +366,33 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
     assert.match(r.unit ?? "", /^User=1234$/m);
   });
 
+  for (const name of ["", "device-id", "token", "server"]) {
+    it(`refuses to write through a symlink at the state folder${name ? `'s ${name}` : ""}`, () => {
+      let outside = "";
+      const r = install(["pi:1000:1000"], { STAGE_SERVER: "http://192.0.2.10:8788" }, (root) => {
+        const state = root + "/var/lib/stage-utility-display";
+        outside = path.join(root, "outside");
+        fs.mkdirSync(outside);
+        fs.writeFileSync(path.join(outside, "victim"), "root's own file\n", { mode: 0o600 });
+        if (name) {
+          fs.mkdirSync(state);
+          fs.writeFileSync(path.join(state, "device-id"), "dev-1");
+          fs.writeFileSync(path.join(state, "token"), "f".repeat(8));
+          fs.rmSync(path.join(state, name), { force: true });
+          fs.symlinkSync(path.join(outside, "victim"), path.join(state, name));
+        } else {
+          fs.symlinkSync(outside, state);
+        }
+      });
+      assert.notEqual(r.status, 0);
+      assert.match(r.err, /is a symbolic link, which the installer will not write through\. Remove it and run the installer again\.$/m);
+      assert.equal(fs.readFileSync(path.join(outside, "victim"), "utf8"), "root's own file\n");
+      assert.equal(mode(path.join(outside, "victim")), 0o600);
+      assert.deepEqual(fs.readdirSync(outside), ["victim"]);
+      assert.equal(r.launcher, null);
+    });
+  }
+
   it("refuses, writing nothing, when there is no user to run the display as", () => {
     const r = install([]);
     assert.notEqual(r.status, 0);
@@ -335,6 +422,8 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
     const samples = [
       "192.0.2.10:8788", "http://192.0.2.10:8788/", "https://stage.example", "--gpu-launcher=sh", "http://h/x",
       "ftp://h", "http://h:1:2", "http://", "http://:80", "http://h:", "http://h:123456", "http://h:8a", "http://h\"",
+      "http://192.168.1.500", "http://192.168.1.50:99999", "http://h:0", "http://999.1.1.1", "http://192.168.1.50:65535",
+      "http://010.1.1.1", "http://1.2.3", "http://a.5", "http://stage-2.example:1",
     ];
     for (const v of samples) {
       const dir = stateDir();
