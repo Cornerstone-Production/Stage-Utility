@@ -148,7 +148,7 @@ import Testing
   }
 
   @Test func nameDefaultsToTheServerId() {
-    let r = DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s-1","url":"http://h:1"}"#))
+    let r = DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s-1","url":"http://h:2"}"#))
     #expect(r?.name == "s-1")
   }
 
@@ -158,9 +158,9 @@ import Testing
     // A probe, which is what another helper's broadcast looks like.
     #expect(DiscoveryReply.parse(data(#"{"stageUtility":"discover","v":1,"id":"x"}"#)) == nil)
     // Wrong version.
-    #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":2,"serverId":"s","url":"http://h:1"}"#)) == nil)
+    #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":2,"serverId":"s","url":"http://h:2"}"#)) == nil)
     // Missing pieces.
-    #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"url":"http://h:1"}"#)) == nil)
+    #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"url":"http://h:2"}"#)) == nil)
     #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s"}"#)) == nil)
   }
 
@@ -174,21 +174,85 @@ import Testing
 
   /// The helper refuses a prefixed server, so a reply naming one is not used.
   @Test func refusesAUrlWithAPath() {
-    #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s","url":"http://h:1/su"}"#)) == nil)
-    #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s","url":"http://h:1/"}"#)) != nil)
+    #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s","url":"http://h:2/su"}"#)) == nil)
+    #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s","url":"http://h:2/"}"#)) != nil)
   }
 
   @Test func replyLengthsCountUtf16Units() {
     // 130 emoji is 260 units: over the 128 cap on a name, so cut at 128 units.
     let name = String(repeating: "\u{1F600}", count: 130)
-    let r = DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s","name":"\#(name)","url":"http://h:1"}"#))
+    let r = DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s","name":"\#(name)","url":"http://h:2"}"#))
     #expect(r?.name.utf16.count == 128)
   }
 
   @Test func refusesAnOversizedDatagramOrUrl() {
     let long = "http://h/" + String(repeating: "a", count: 600)
     #expect(DiscoveryReply.parse(data(#"{"stageUtility":"server","v":1,"serverId":"s","url":"\#(long)"}"#)) == nil)
-    let big = #"{"stageUtility":"server","v":1,"serverId":"s","url":"http://h:1","pad":"\#(String(repeating: "x", count: 3000))"}"#
+    let big = #"{"stageUtility":"server","v":1,"serverId":"s","url":"http://h:2","pad":"\#(String(repeating: "x", count: 3000))"}"#
     #expect(DiscoveryReply.parse(data(big)) == nil)
+  }
+}
+
+/// Anything on the LAN can answer a probe. A reply's url is loaded in a browser and
+/// its serverId goes into every later probe, so both are held to what a server sends.
+@Suite struct ReplyShapeTests {
+  func reply(url: String, serverId: String = "3f2b1c9e-0d4a-4e7b-9a51-6c2d8e4f1a07") -> DiscoveryReply? {
+    let body: [String: Any] = ["stageUtility": "server", "v": 1, "serverId": serverId, "url": url]
+    return DiscoveryReply.parse(try! JSONSerialization.data(withJSONObject: body))
+  }
+
+  @Test func takesTheAddressesAServerAdvertises() {
+    for url in ["http://192.0.2.10:8788", "http://192.0.2.10", "https://su.example", "http://booth.local:2", "http://h:65535"] {
+      #expect(reply(url: url) != nil, "refused \(url)")
+    }
+  }
+
+  @Test func refusesAPortOutsideOneTo65535() {
+    for url in ["http://192.0.2.10:0", "http://192.0.2.10:65536", "http://192.0.2.10:99999", "http://192.0.2.10:", "http://h:8a"] {
+      #expect(reply(url: url) == nil, "accepted \(url)")
+    }
+  }
+
+  @Test func refusesAHostABrowserWouldNotOpen() {
+    for url in [
+      "http://user:pw@192.0.2.10:8788", "http://[::1]:8788", "http://h.:2", "http://.h:2", "http://a..b:2",
+      "http://300.1.1.1:2", "http://1.2.3:2", "http://01.2.3.4:2", "http://0x7f:2", "http://h_x:2", "http://--disable-x",
+    ] {
+      #expect(reply(url: url) == nil, "accepted \(url)")
+    }
+  }
+
+  @Test func takesAServerIdOfTheServersShape() {
+    #expect(reply(url: "http://h:2", serverId: "3f2b1c9e-0d4a-4e7b-9a51-6c2d8e4f1a07")?.serverId == "3f2b1c9e-0d4a-4e7b-9a51-6c2d8e4f1a07")
+    #expect(reply(url: "http://h:2", serverId: "s.1_x-2") != nil)
+  }
+
+  /// A quote or a newline in the id would break the JSON of the next probe, or forge a
+  /// log line; a long one would be cut, which is a different id.
+  @Test func refusesAServerIdOfAnyOtherShape() {
+    for id in ["x\"", "a b", "line\nbreak", "é", "", String(repeating: "a", count: 129)] {
+      #expect(reply(url: "http://h:2", serverId: id) == nil, "accepted \(id.debugDescription)")
+    }
+    #expect(reply(url: "http://h:2", serverId: String(repeating: "a", count: 128)) != nil)
+  }
+}
+
+@Suite struct ReplyNameTests {
+  func name(_ n: String) -> String? {
+    let body: [String: Any] = ["stageUtility": "server", "v": 1, "serverId": "s", "url": "http://h:2", "name": n]
+    return DiscoveryReply.parse(try! JSONSerialization.data(withJSONObject: body))?.name
+  }
+
+  /// The name goes into the window and the log: no newline to forge a line, no bidi
+  /// override to reorder one.
+  @Test func controlAndFormatCharactersAreStripped() {
+    #expect(name("Main\nnotice: forged") == "Mainnotice: forged")
+    #expect(name("Booth\u{202E}gnp.exe") == "Boothgnp.exe")
+    #expect(name("a\u{200B}b\u{0007}c") == "abc")
+    #expect(name("Stage Utility · Hall") == "Stage Utility · Hall")
+  }
+
+  @Test func aNameOfNothingButThemFallsBackToTheId() {
+    #expect(name("\u{202E}\n") == "s")
   }
 }

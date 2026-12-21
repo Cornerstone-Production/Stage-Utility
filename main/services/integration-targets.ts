@@ -3,10 +3,13 @@
 import type { CredentialTarget } from "./credential-target.js";
 import type { IntegrationId } from "./integration-ids.js";
 
-/** A saved number, stored as a number or as typed text. NaN when unset, blank or not a number. */
+/** The ports a TCP or UDP socket can use. */
+export const PORT_RANGE = { min: 1, max: 65535 } as const;
+
+/** A saved number, stored as a number or as typed text. NaN when unset, blank or not a number: "4455abc" is not 4455. */
 export function configNumber(raw: unknown): number {
   if (typeof raw === "number") return raw;
-  if (typeof raw === "string" && raw.trim()) return parseInt(raw, 10);
+  if (typeof raw === "string" && /^\s*[-+]?\d+(\.\d+)?\s*$/.test(raw)) return Number(raw);
   return NaN;
 }
 
@@ -16,12 +19,18 @@ export function positiveConfigNumber(raw: unknown): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+/** A saved port: a whole number from 1 to 65535, as a number or typed digits. Null otherwise. */
+export function configPort(raw: unknown): number | null {
+  const n = configNumber(raw);
+  return Number.isInteger(n) && n >= PORT_RANGE.min && n <= PORT_RANGE.max ? n : null;
+}
+
 export function hostPortOf(
   cfg: Record<string, unknown>,
   defaultPort: number | null,
 ): { host: string | null; port: number | null } {
   const host = typeof cfg.host === "string" && cfg.host.trim() ? cfg.host.trim() : null;
-  return { host, port: positiveConfigNumber(cfg.port) ?? (host ? defaultPort : null) };
+  return { host, port: configPort(cfg.port) ?? (host ? defaultPort : null) };
 }
 
 /** obs-websocket's standard port. */

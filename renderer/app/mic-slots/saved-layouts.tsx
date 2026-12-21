@@ -33,10 +33,10 @@ import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
 import { WriteQueue } from "@main/services/serial-queue";
 import { isRecord } from "@main/types/is-record";
-import { reportFailure } from "../../lib/report-failure";
+import { logFailure, reportFailure } from "../../lib/report-failure";
 import { usePointerSensors } from "../drag-parts";
 import { QUERY_KEYS, useSlotPresets } from "../queries";
-import { downloadJson, fileSlug } from "./download";
+import { downloadJson, fileSlug } from "../../lib/download";
 import { slotCount } from "./board-model";
 import { freshSlotId } from "./slot-factory";
 import type { MicSlots } from "./use-mic-slots";
@@ -305,6 +305,7 @@ export function SavedLayouts({
       parsed = JSON.parse(await file.text());
     } catch (err) {
       toast.error(`Couldn't read that file: ${errorMessage(err)}`);
+      logFailure("mic-slots", "read the layout file", err);
       return;
     }
     // Any JSON parses: `null`, a number or a string is not a layout either.

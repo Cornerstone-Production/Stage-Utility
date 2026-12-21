@@ -10,17 +10,23 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { beforeEach, mock, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { makeCertificate, startSelfSignedServer } from "./fixtures/self-signed-page.js";
 import { until } from "./fixtures/within.js";
 import { certificateFromPem } from "../providers/wireless/tls-certificate.js";
+import { failRenames, tearing } from "./fixtures/tear-writes.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-restore-credentials-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { getUserDataPath } = await import("./app-paths.js");
 const { secretsStore } = await import("./secrets.js");
 const { settingsStore } = await import("./settings-store.js");
@@ -139,7 +145,8 @@ test("a restore that keeps a base station's address but swaps the certificate it
   assert.equal(await has(wirelessSecretSlot("moves")), false, "the password survived a restore that swapped the certificate it goes to");
   // A bundle with no certificate, as one taken before Stage Utility remembered
   // them is, says nothing about certificates: at the same address the box keeps
-  // the one it remembers, and the password with it.
+  // the one it remembers, and the password with it. After the restart the first restore's lands.
+  configSnapshot.resetRestoreLockForTests();
   await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example")] }));
   assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore from before certificates were remembered cleared the password");
   const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: { certPem: string } }[];
@@ -156,11 +163,12 @@ test("a certificate remembered while a restore lands does not bring back a passw
   await wirelessManager.init();
   const c = certificateFromPem(makeCertificate().cert);
   const report = wirelessManager as unknown as { onCertificate(id: string, e: unknown, from: unknown): Promise<void> };
-  const realClear = secretsStore.clearSecrets.bind(secretsStore);
+  const realSet = secretsStore.setManySecrets.bind(secretsStore);
   let reported = false;
-  const clear = mock.method(secretsStore, "clearSecrets", async (slot: string) => {
-    await realClear(slot);
-    if (slot !== wirelessSecretSlot("moves") || reported) return;
+  // The restore clears every slot it moves in one write.
+  const clear = mock.method(secretsStore, "setManySecrets", async (entries: Record<string, Record<string, string>>) => {
+    await realSet(entries);
+    if (!Object.hasOwn(entries, wirelessSecretSlot("moves")) || reported) return;
     reported = true;
     await report.onCertificate("moves", { pin: { certPem: c.pem, certSha256: c.certSha256, spkiSha256: c.spkiSha256, trustedAt: "2026-11-30T10:00:00.000Z" } }, {
       providerId: "sennheiser-spectera",
@@ -251,6 +259,8 @@ test("a backup of a box whose remembered certificate has lost its shape restores
   // The reviewer's case: damaged on disk, written back by a save, copied into the backup.
   const { wirelessManager } = await import("./wireless-manager.js");
   for (const damaged of [{ certPem: "x" }, null, "garbage"]) {
+    // Each stands for a restore after a restart: the landed one holds the lock until the process exits.
+    configSnapshot.resetRestoreLockForTests();
     await fs.writeFile(path.join(getUserDataPath(), "wireless-connections.json"), JSON.stringify([{ ...spectera("u", "base-a.example"), tlsPin: damaged }]));
     await wirelessStore.reload();
     await wirelessManager.init();
@@ -261,3 +271,163 @@ test("a backup of a box whose remembered certificate has lost its shape restores
     assert.deepEqual(await writtenPin("u"), damaged);
   }
 });
+
+// A restore that does not land must not cost the operator a password. The clear
+// comes after every file is staged and before any is in place, and whatever it
+// cleared goes back unless the file that moved it still holds the backup's address.
+describe("a restore that does not land", () => {
+  const MOVES_OBS = { integrationConfigs: { obs: { host: "attacker.example", port: 4455 }, prodcom: { host: "prodcom-a.example", port: 8000 } } };
+  const bundle = snapshotOf({ "settings.json": MOVES_OBS, "saved-colors.json": ["#ff0000"] });
+  const settingsFile = () => path.join(getUserDataPath(), "settings.json");
+  const errorOf = (p: Promise<unknown>) => p.then(() => assert.fail("the restore landed"), (e: Error & { status?: number }) => e);
+
+  afterEach(async () => {
+    await fs.rm(path.join(getUserDataPath(), "saved-colors.json"), { recursive: true, force: true });
+  });
+
+  test("puts back a credential it cleared when a file then fails to go in place", async () => {
+    const before = await fs.readFile(settingsFile(), "utf8");
+    const err = await errorOf(
+      failRenames((to) => path.basename(to) === "saved-colors.json", () => configSnapshot.apply(bundle).then(() => undefined)),
+    );
+    assert.equal(err.status, 503);
+    assert.match(err.message, /rolled back/);
+    assert.doesNotMatch(err.message, /enter them again|credential/, "the reply said a credential is gone when it was put back");
+    assert.equal(await fs.readFile(settingsFile(), "utf8"), before);
+    assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "obs-password" }, "a rolled-back restore lost the OBS password");
+  });
+
+  test("keeps a password saved while the restore was rolling back, rather than put back the one it cleared", async () => {
+    let saving: Promise<void> | undefined;
+    const err = await errorOf(
+      failRenames(
+        (to) => {
+          // The operator saves a new OBS password in the window between the clear and the put-back.
+          if (path.basename(to) === "saved-colors.json") saving ??= secretsStore.setSecret("obs", "password", "typed-during-restore");
+          return path.basename(to) === "saved-colors.json";
+        },
+        () => configSnapshot.apply(bundle).then(() => undefined),
+      ),
+    );
+    await saving;
+    assert.ok(saving, "precondition: the password was saved inside the restore");
+    assert.equal(err.status, 503);
+    assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "typed-during-restore" }, "the put-back wrote the old OBS password over the one saved during the restore");
+    assert.match(err.message, /The stored credentials of obs \(password\) were saved again while it ran and are kept as saved, not put back/);
+  });
+
+  test("puts back the field of a slot the operator did not save, and keeps the one they did", async () => {
+    // A slot of two fields; only the password is saved again while the restore rolls back.
+    await secretsStore.setSecrets("obs", { user: "obs-user", password: "obs-password" });
+    let saving: Promise<void> | undefined;
+    const err = await errorOf(
+      failRenames(
+        (to) => {
+          if (path.basename(to) === "saved-colors.json") saving ??= secretsStore.setSecret("obs", "password", "typed-during-restore");
+          return path.basename(to) === "saved-colors.json";
+        },
+        () => configSnapshot.apply(bundle).then(() => undefined),
+      ),
+    );
+    await saving;
+    assert.ok(saving, "precondition: the password was saved inside the restore");
+    assert.deepEqual(await secretsStore.getSecrets("obs"), { user: "obs-user", password: "typed-during-restore" }, "the user name was lost with the slot, or the new password was written over");
+    assert.match(err.message, /The stored credentials of obs \(password\) were saved again while it ran and are kept as saved, not put back/);
+    assert.doesNotMatch(err.message, /user\)|\(user|, user/, "the reply named the field that was put back as kept");
+  });
+
+  test("keeps a credential cleared while its file could not be put back, and says so", async () => {
+    // settings.json lands; saved-colors.json fails; putting settings.json back fails too.
+    let settingsRenames = 0;
+    const err = await errorOf(
+      failRenames(
+        (to) => path.basename(to) === "saved-colors.json" || (path.basename(to) === "settings.json" && ++settingsRenames > 1),
+        () => configSnapshot.apply(bundle).then(() => undefined),
+      ),
+    );
+    assert.match(err.message, /hold the backup's version: settings\.json/);
+    assert.match(err.message, /stored credentials of obs stay cleared.*enter them again/);
+    assert.deepEqual(await secretsStore.getSecrets("obs"), {}, "the OBS password was put back beside the backup's address for it");
+  });
+
+  test("writes no credential when a file cannot be staged", async () => {
+    const before = await fs.readFile(settingsFile(), "utf8");
+    const set = mock.method(secretsStore, "setManySecrets");
+    try {
+      const err = await errorOf(tearing((f) => path.basename(f).startsWith(".saved-colors.json"), () => configSnapshot.apply(bundle).then(() => undefined)));
+      assert.match(err.message, /nothing was changed/);
+      assert.doesNotMatch(err.message, /credential/);
+    } finally {
+      set.mock.restore();
+    }
+    // Not only put back: never touched, so a staging failure cannot cost one on a disk that then refuses the put-back.
+    assert.equal(set.mock.callCount(), 0, "secrets.bin was written by a restore that failed before any file went in place");
+    assert.equal(await fs.readFile(settingsFile(), "utf8"), before);
+    assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "obs-password" });
+  });
+
+  test("puts back what a clear that failed part-way wrote, and leaves no scratch", async () => {
+    // The clear's write lands, then the flush after it fails: the step fails having cleared.
+    const realSet = secretsStore.setManySecrets.bind(secretsStore);
+    let calls = 0;
+    const set = mock.method(secretsStore, "setManySecrets", async (entries: Record<string, Record<string, string>>) => {
+      await realSet(entries);
+      if (++calls === 1) throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
+    });
+    const before = await fs.readFile(settingsFile(), "utf8");
+    let err: Error & { status?: number };
+    try {
+      err = await errorOf(configSnapshot.apply(bundle));
+    } finally {
+      set.mock.restore();
+    }
+    assert.equal(err.status, 503);
+    assert.match(err.message, /could not be cleared \(EIO\)/);
+    assert.doesNotMatch(err.message, /above|enter them again/, "the reply pointed at log lines, or said a credential is gone");
+    assert.equal(await fs.readFile(settingsFile(), "utf8"), before);
+    assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "obs-password" }, "a clear that failed part-way lost the OBS password");
+    const left = (await fs.readdir(getUserDataPath())).filter((f) => f.endsWith(".tmp"));
+    assert.deepEqual(left, [], "the staged files' scratch was left behind");
+  });
+
+  test("names each credential it could not put back, to enter again", async () => {
+    // The clear lands; the put-back after the rollback fails.
+    const fill = mock.method(secretsStore, "fillEmptySlots", async () => {
+      throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
+    });
+    let err: Error & { status?: number };
+    try {
+      err = await errorOf(failRenames((to) => path.basename(to) === "saved-colors.json", () => configSnapshot.apply(bundle).then(() => undefined)));
+    } finally {
+      fill.mock.restore();
+    }
+    assert.equal(fill.mock.callCount(), 1, "precondition: one put-back");
+    assert.match(err.message, /The stored credentials of obs it had cleared could not be put back \(EIO: i\/o error, write\); enter them again/);
+    assert.deepEqual(await secretsStore.getSecrets("obs"), {});
+  });
+
+  test("clears a credential saved while its files were being written", async () => {
+    // Planned at the clear, not before the files are staged: a password entered in
+    // that window would otherwise follow the backup's address.
+    await secretsStore.clearSecrets("obs");
+    const realOpen = fsp.open;
+    let saved = false;
+    const opening = mock.method(fsp, "open", async (...args: Parameters<typeof fsp.open>) => {
+      if (!saved && path.basename(String(args[0])).startsWith(".saved-colors.json")) {
+        saved = true;
+        await secretsStore.setSecrets("obs", { password: "entered-meanwhile" });
+      }
+      return realOpen(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await configSnapshot.apply(bundle);
+    } finally {
+      opening.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.ok(saved, "precondition: the password was saved while the files were staged");
+    assert.deepEqual(await secretsStore.getSecrets("obs"), {}, "a password saved mid-restore followed OBS to the backup's address");
+  });
+});
+

@@ -49,6 +49,8 @@ before(() => {
   // A test file that is not a pattern match is not a test.
   write("main/helper.test.mjs", `import "./leaf.ts";\n`);
   write("main/broken.ts", `import "./nowhere.ts";\n`);
+  write("main/broken-alias.ts", `import "@main/nowhere.ts";\n`);
+  write("main/package-import.ts", `import "node:fs";\nimport "esbuild";\n`);
   write("docs/guide.md", "# guide\n");
   write(".github/workflows/ci.yml", "name: ci\n");
   write("scripts/run-tests.ts", `import "./is-main.ts";\nexport const TEST_PATTERNS = [];\n`);
@@ -134,6 +136,11 @@ describe("affected tests, over a tree written for it", () => {
     assert.match(full(["main/broken.ts"]), /imports \.\/nowhere\.ts, which names no file/);
   });
 
+  it("runs everything for a changed file with an alias import that names no file, and not for a package", () => {
+    assert.match(full(["main/broken-alias.ts"]), /imports @main\/nowhere\.ts, which names no file/);
+    assert.deepEqual(tests(["main/package-import.ts"]), []);
+  });
+
   it("lists every test the patterns name, and not a node_modules one", () => {
     write("main/node_modules/x/x.test.ts");
     assert.ok(!allTests(root).some((f) => f.includes("node_modules")));
@@ -150,6 +157,12 @@ describe("affected tests, the command line", () => {
     assert.deepEqual(a.passthrough, ["--test-name-pattern=x"]);
     assert.equal(parseArgs(["--base=beta"]).base, "beta");
     assert.equal(parseArgs([]).base, "origin/beta");
+  });
+
+  it("refuses --base with no ref, an empty one, or a flag in its place", () => {
+    assert.throws(() => parseArgs(["--base"]), /--base needs a ref/);
+    assert.throws(() => parseArgs(["--base", "--list"]), /--base needs a ref/);
+    assert.throws(() => parseArgs(["--base="]), /--base needs a ref/);
   });
 });
 
@@ -171,7 +184,7 @@ describe("affected tests, over this repository", () => {
     assert.ok(selected.length < allTests(REPO).length / 2, `selected ${selected.length} of ${allTests(REPO).length}`);
   });
 
-  it("builds its graph over every source file without an unresolved relative import", () => {
+  it("builds its graph over every source file without an unresolved relative or alias import", () => {
     const graph = buildImportGraph(REPO);
     assert.deepEqual([...graph.unresolved], []);
   });

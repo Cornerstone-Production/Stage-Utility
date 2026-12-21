@@ -29,7 +29,7 @@ const teardown = installRenderDom();
 const { render, screen, cleanup, fireEvent, within, act } = await import("@testing-library/react");
 const React = await import("react");
 const { PatchSection } = await import("./patch-section.js");
-const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
+const { ConfirmHost, Toaster, TooltipProvider } = await import("../../components/ui/index.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(async () => {
@@ -94,7 +94,7 @@ function stubServer() {
 }
 
 async function mount(): Promise<void> {
-  await mountInAct(render, React.createElement(TooltipProvider, null, React.createElement(PatchSection), React.createElement(ConfirmHost)));
+  await mountInAct(render, React.createElement(TooltipProvider, null, React.createElement(PatchSection), React.createElement(ConfirmHost), React.createElement(Toaster)));
   await eventually(() => assert.equal(!!screen.queryByRole("tab", { name: "Analog" }), true, "the patch loaded"));
   await settle();
 }
@@ -389,6 +389,24 @@ describe("sheet tab menu", () => {
       assert.equal(!!screen.queryByRole("tab", { name: "Analog" }), true);
       assert.equal(screen.queryAllByLabelText("Sheet name").length, 0, "the input is gone");
       assert.equal(hasText("Unsaved changes"), false, "a blank rename is not an edit");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a name another sheet has is refused: the old name stays, it says why, and nothing is edited", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      await openMenu(menuTrigger());
+      await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "Rename" })); });
+      const input = await eventually(() => screen.getByLabelText("Sheet name") as HTMLInputElement);
+      await type(input, " Dante ");
+      await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+      assert.equal(screen.queryAllByRole("tab", { name: "Dante" }).length, 1, "two sheets are now named Dante");
+      assert.equal(!!screen.queryByRole("tab", { name: "Analog" }), true);
+      assert.equal(hasText("Unsaved changes"), false, "a refused rename is not an edit");
+      await eventually(() => assert.equal(hasText(/A sheet is already named "Dante"/), true, "the refusal said nothing"));
     } finally {
       f.restore();
     }

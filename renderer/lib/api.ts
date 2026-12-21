@@ -379,23 +379,49 @@ function whileLeaving(path: string, init?: RequestInit): RequestInit | undefined
   return { ...init, keepalive: true };
 }
 
-async function sendAsAsked<T>(path: string, init?: RequestInit): Promise<T> {
-  let res: Response;
+/**
+ * fetch `path`, giving up after `timeoutMs` unless `init` brings a signal of its own.
+ * The one place a request's timeout is armed and read: running out of time rejects
+ * with `onTimeout`'s Error (by default "Request to <path> timed out", which
+ * isTimeoutError recognises), any other failure as it came.
+ */
+export async function fetchWithin(
+  path: string,
+  init: RequestInit,
+  timeoutMs: number,
+  onTimeout: (cause: unknown) => Error = (cause) => timeoutError(path, cause),
+): Promise<Response> {
   try {
-    res = await fetch(path, {
-      ...whileLeaving(path, init),
-      headers: { "Content-Type": "application/json", ...init?.headers },
-      signal: init?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    return await fetch(path, { ...init, signal: init.signal ?? AbortSignal.timeout(timeoutMs) });
   } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") throw timeoutError(path, err);
+    if (err instanceof DOMException && err.name === "TimeoutError") throw onTimeout(err);
     throw err;
   }
+}
+
+async function sendAsAsked<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetchWithin(path, { ...whileLeaving(path, init), headers: { "Content-Type": "application/json", ...init?.headers } }, REQUEST_TIMEOUT_MS);
   // Carry the status and any machine-readable `code` on the Error. Callers that
   // only interpolate the message are unaffected, but one that has to tell a
   // conflict from a failure (a 409 is a choice, not an error) now can.
   if (!res.ok) throw httpError(res.status, res.statusText, await errorBody(res));
   return res.json() as Promise<T>;
+}
+
+/** How long a download may take: a config with every stored image, read on a Raspberry Pi. */
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+
+/**
+ * GET a file the server answers as an attachment: its bytes and the name its
+ * Content-Disposition gives (`fallback` when there is none). A refusal throws the
+ * same Error any other request does, with the reply's text, rather than navigating
+ * to the route and showing its JSON in place of the page.
+ */
+export async function fetchDownload(path: string, fallback: string): Promise<{ filename: string; blob: Blob }> {
+  const res = await fetchWithin(path, {}, DOWNLOAD_TIMEOUT_MS);
+  if (!res.ok) throw httpError(res.status, res.statusText, await errorBody(res));
+  const named = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
+  return { filename: named?.[1] ?? fallback, blob: await res.blob() };
 }
 
 function sendJson<T>(method: "POST" | "PATCH" | "PUT", path: string, body: unknown, keepalive?: boolean): Promise<T> {
@@ -902,7 +928,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return apiFetch<T>("/api/patch");
 
     case "patch:save":
-      return post<T>("/api/patch", { file: p.file });
+      return post<T>("/api/patch", { file: p.file, base: p.base });
 
     case "patch:parseXlsx":
       return post<T>("/api/patch/parse-xlsx", { xlsx: p.xlsx });

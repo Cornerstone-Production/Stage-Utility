@@ -1,16 +1,6 @@
-// The /api/events heartbeat, shared by the server that sends it and the pages that
-// read it.
-//
-// The server writes one to every open stream every SSE_HEARTBEAT_MS. Writing it is
-// what reaps a half-open or stalled client on the server's side. It is a NAMED
-// event rather than an SSE comment so a page can see it too: EventSource surfaces
-// no comments, and a server that has stopped sending (frozen, or a connection that
-// went quiet without closing) otherwise looks, to a page, exactly like a quiet
-// afternoon. A page that has heard nothing at all, heartbeat included, for
-// SSE_SILENCE_MS takes its stream as not delivering (renderer/lib/api.ts and the
-// shared worker). Every other reader of /api/events subscribes to the channels it
-// wants by name and ignores this one: the Companion module, the Home Assistant
-// integration, and the pages' own channel listeners.
+// The /api/events heartbeat is a named event because EventSource hides comments.
+// That lets a page distinguish a quiet stream from a stalled one. Writing the
+// heartbeat also reaps half-open clients.
 
 /** How often the server writes a heartbeat to each open stream. */
 export const SSE_HEARTBEAT_MS = 20_000;

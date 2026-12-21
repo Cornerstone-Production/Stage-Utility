@@ -13,6 +13,7 @@
 
 import { randomUUID } from "node:crypto";
 import { formatBytes } from "./bytes-format.js";
+import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -20,7 +21,7 @@ import { pkgVersion } from "./app-version.js";
 
 import { getUserDataPath } from "./app-paths.js";
 import { BRANDING_IMAGE_DIR } from "./branding-image-store.js";
-import { listImages, readImage, restoreImage, storedImageProblem, type ContentRule } from "./image-files.js";
+import { imageDir, listImages, readImage, storedImageProblem, type ContentRule } from "./image-files.js";
 import { LAYOUT_IMAGE_DIR, LAYOUT_IMAGE_RULE } from "./layout-image-store.js";
 import {
   STAGEPLOT_IMAGE_DIR,
@@ -28,22 +29,22 @@ import {
   STAGEPLOT_ORIGINAL_DIR,
   listStagePlotOriginals,
   readStagePlotOriginal,
-  restoreStagePlotOriginal,
   storedOriginalProblem,
 } from "./stageplots-files.js";
 import { configFilenames, renamedStores, restoreCheckFor, storesOfClass } from "./stores.js";
-import { initialFloor, type IdKind } from "./id-allocator.js";
+import { idNumberTooLarge, initialFloor, isUsableFloor, MAX_ID_NUMBER, type IdKind } from "./id-allocator.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { plural } from "./plural.js";
 import { mergeRestoredStagePlots, type LiveStagePlots, type RestoreMode } from "./stageplots-doc.js";
 import { isStagePlotsSecret } from "../types/servicecue-publish.js";
 import type { StagePlotsDoc } from "../types/stageplots.js";
 import { isRecord } from "../types/is-record.js";
-import { atomicWrite } from "./write-queue.js";
+import { atomicWrite, stageWrite, type StagedWrite } from "./write-queue.js";
 import { checkingStoredFile } from "./restore-check.js";
+import type { CredentialClear } from "./restore-credentials.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
-import { errorMessage, isNotFound } from "./errors.js";
+import { errnoCode, errorMessage, isNotFound } from "./errors.js";
 import { parseJson } from "./parse-json.js";
 
 /**
@@ -151,6 +152,175 @@ export class RestoreRefusedError extends Error {
   }
 }
 
+/** A restore that failed while writing. Says what it put back, and anything it
+ *  could not. A disk that refuses a write is not a bug in the server: 503. */
+export class RestoreFailedError extends Error {
+  readonly status = 503;
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "RestoreFailedError";
+  }
+}
+
+/** A restore or backup refused because a restore is landing: 409, try again
+ *  once it is over (a restore that lands restarts the server). */
+export class RestoreBusyError extends Error {
+  readonly status = 409;
+  constructor(message: string) {
+    super(message);
+    this.name = "RestoreBusyError";
+  }
+}
+
+/** One file a restore writes: its name as a message says it, where it goes, what it holds. */
+interface PlannedWrite {
+  name: string;
+  dest: string;
+  data: string | Buffer;
+}
+
+/** What is at `dest` now, byte for byte, or null for nothing. Anything but a
+ *  file (a directory) throws, so it fails before anything is written rather than
+ *  as a rename half-way through. */
+async function bytesAt(dest: string): Promise<Buffer | null> {
+  const notAFile = (code: string) => Object.assign(new Error(`${path.basename(dest)} is not a file`), { code });
+  let handle: fs.FileHandle;
+  try {
+    // One handle for the check and the read; O_NOFOLLOW refuses a link as lstat did.
+    handle = await fs.open(dest, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch (err) {
+    if (isNotFound(err)) return null;
+    if (errnoCode(err) === "ELOOP") throw notAFile("not a file");
+    throw err;
+  }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw notAFile(stat.isDirectory() ? "EISDIR" : "not a file");
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+const codeOf = (err: unknown) => errnoCode(err) ?? errorMessage(err);
+
+/** Whether `now` is `data`: null (no file) is only ever null. */
+const holds = (now: Buffer | null, data: Buffer | string | null) =>
+  now === null || data === null ? now === data : now.equals(typeof data === "string" ? Buffer.from(data) : data);
+
+/** How landAll failed: whether `beforeCommit` had run, the sentence for the
+ *  operator, and the files it could not show hold what they held before (the
+ *  backup's, unread, or another writer's). */
+interface LandFailure {
+  ranBeforeCommit: boolean;
+  said: string;
+  cause: unknown;
+  heldBack: ReadonlySet<string>;
+}
+
+/**
+ * Land every write or none. A write whose file already holds its bytes is
+ * dropped, so it costs no disk. Each other is staged (written and flushed beside
+ * its target) before any target is replaced, and `beforeCommit` runs between the
+ * two; a failure up to there removes the scratch and changes no file. A rename
+ * that then fails puts back the exact prior bytes of every file already replaced,
+ * and removes every file the restore created. Returns null when every write
+ * landed, or what failed and what was put back, each step said on
+ * [config-snapshot].
+ */
+async function landAll(writes: readonly PlannedWrite[], beforeCommit: () => Promise<void>): Promise<LandFailure | null> {
+  const failed = (ranBeforeCommit: boolean, said: string, cause: unknown, heldBack: ReadonlySet<string> = new Set()): LandFailure => {
+    console.error(`[config-snapshot] ${scrub(said, 800)}`);
+    return { ranBeforeCommit, said, cause, heldBack };
+  };
+  const todo: PlannedWrite[] = [];
+  const prior: (Buffer | null)[] = [];
+  const staged: StagedWrite[] = [];
+  const discardAll = () => Promise.all(staged.map((s) => s.discard()));
+  let step = "";
+  try {
+    for (const w of writes) {
+      step = `${w.name} could not be read before it was replaced`;
+      const was = await bytesAt(w.dest);
+      if (holds(was, w.data)) continue;
+      todo.push(w);
+      prior.push(was);
+    }
+    for (const w of todo) {
+      step = `${w.name} could not be written`;
+      await fs.mkdir(path.dirname(w.dest), { recursive: true });
+      staged.push(await stageWrite(w.dest, w.data));
+    }
+  } catch (err) {
+    await discardAll();
+    return failed(false, `The restore failed and nothing was changed: ${step} (${codeOf(err)}).`, err);
+  }
+  try {
+    await beforeCommit();
+  } catch (err) {
+    await discardAll();
+    return failed(true, `The restore failed and no config file was changed: the stored credentials it would move could not be cleared (${codeOf(err)}).`, err);
+  }
+  let i = 0;
+  try {
+    for (; i < staged.length; i++) await staged[i]!.commit();
+    return null;
+  } catch (err) {
+    await discardAll();
+    // Up to and including the one that failed: its rename may have landed before
+    // the directory flush threw.
+    const undone = await rollBack(todo.slice(0, i + 1), prior);
+    return failed(true, `The restore failed and was rolled back: ${todo[i]!.name} could not be put in place (${codeOf(err)}); ${undone.said}.`, err, undone.heldBack);
+  }
+}
+
+/**
+ * Put back what a failed landing replaced, newest first. A file is put back only
+ * while it holds what the restore wrote: one that holds its prior bytes is done,
+ * and one that holds anything else was written by something else meanwhile and
+ * is left as that write made it. A file whose put-back fails is named by what it
+ * holds afterwards, read back, never by what was meant: on a card failing EIO the
+ * rename can land and the flush after it fail.
+ */
+async function rollBack(landed: readonly PlannedWrite[], prior: readonly (Buffer | null)[]): Promise<{ said: string; heldBack: Set<string> }> {
+  const backups: string[] = [];
+  const unflushed: string[] = [];
+  const others: string[] = [];
+  const unread: string[] = [];
+  const heldBack = new Set<string>();
+  for (let j = landed.length - 1; j >= 0; j--) {
+    const w = landed[j]!;
+    const was = prior[j] ?? null;
+    const now = await bytesAt(w.dest).catch((err: unknown) => codeOf(err));
+    if (typeof now !== "string" && holds(now, was)) continue;
+    if (typeof now === "string" || !holds(now, w.data)) {
+      (typeof now === "string" ? unread : others).push(typeof now === "string" ? `${w.name} (${now})` : w.name);
+      heldBack.add(w.name);
+      continue;
+    }
+    try {
+      if (was === null) await fs.rm(w.dest, { force: true });
+      else await atomicWrite(w.dest, was);
+    } catch (undoErr) {
+      const named = `${w.name} (${codeOf(undoErr)})`;
+      const after = await bytesAt(w.dest).catch(() => undefined);
+      if (after !== undefined && holds(after, was)) {
+        unflushed.push(named);
+        continue;
+      }
+      (after !== undefined && holds(after, w.data) ? backups : unread).push(named);
+      heldBack.add(w.name);
+    }
+  }
+  const said = [
+    backups.length > 0 && `these could not be put back and hold the backup's version: ${backups.join(", ")}; restore this backup again to finish it, or an older one to go back`,
+    unflushed.length > 0 && `these were put back, but the disk did not confirm the write: ${unflushed.join(", ")}; a power cut before the next save could leave the backup's version in them`,
+    others.length > 0 && `these were changed by something else while the restore ran, and are left as that change made them: ${others.join(", ")}`,
+    unread.length > 0 && `these could not be read back, so what they hold is not known: ${unread.join(", ")}`,
+  ].filter((part): part is string => typeof part === "string");
+  const rest = said.length > 0 ? "every other file it had replaced" : "every file it had replaced";
+  return { said: [...said, `${rest} was put back as it was, and every file it had created removed`].join("; "), heldBack };
+}
 /** An image a restore writes, already checked. */
 interface RestoredImage {
   dir: string;
@@ -464,12 +634,13 @@ export function takesConfigId(configId: string | null, ownId: string | null, rep
  * but writes the config's screens: a device bound to display-2 here would
  * otherwise show the config's display-2, whatever that is, and say nothing. Each
  * released device probes as not set up here (decideProbe rule 3) and shows under
- * Not set up yet, to be set up again. Each is named on [config-snapshot].
+ * Not set up yet, to be set up again. Each is named on [config-snapshot] once the
+ * restore lands (onLanding).
  *
  * Bindings that cannot be read are left as they are and said so: releasing means
  * writing over the file, and a file nobody can read is not one to overwrite.
  */
-async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>): Promise<void> {
+async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>, onLanding: string[]): Promise<void> {
   let raw: string;
   try {
     raw = await fs.readFile(path.join(getUserDataPath(), BINDINGS_FILE), "utf8");
@@ -490,7 +661,7 @@ async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>): Pr
   if (bound.length === 0) return;
   for (const d of bound as { id?: unknown; label?: unknown; outputId?: unknown }[]) {
     const label = typeof d?.label === "string" && d.label ? ` ("${scrub(d.label)}")` : "";
-    console.log(
+    onLanding.push(
       `[config-snapshot] restore: released ${scrub(String(d?.id))}${label} from screen ${scrub(String(d?.outputId))}: this server's screens are now the config's, so set it up again from Screens`,
     );
   }
@@ -498,14 +669,14 @@ async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>): Pr
 }
 
 /** settings.json as a restore writes it: id floors merged, server id decided, and
- *  the decision said on [config-snapshot] whenever the two ids differ. */
-function restoredSettings(contents: object, live: LiveSettings, files: Record<string, unknown>, take: boolean): unknown {
+ *  the decision said on [config-snapshot] once it lands, whenever the two ids differ. */
+function restoredSettings(contents: object, live: LiveSettings, files: Record<string, unknown>, take: boolean, onLanding: string[]): unknown {
   const merged = mergeIdFloors(contents, live.idFloors, files) as Record<string, unknown>;
   const configId = serverIdIn(contents);
   const serverId = take ? configId : live.serverId;
   if (configId !== null && configId !== live.serverId) {
     const own = scrub(live.serverId ?? "none");
-    console.log(
+    onLanding.push(
       take
         ? `[config-snapshot] restore: took the config's server id ${scrub(configId)} in place of ${own}, as its replacement; screens set up on that server follow this one`
         : `[config-snapshot] restore: kept this server's id ${own}; the config's ${scrub(configId)} stays with the server it came from`,
@@ -547,9 +718,12 @@ function restoredSettings(contents: object, live: LiveSettings, files: Record<st
  */
 function mergeIdFloors(contents: object, live: Record<string, unknown> | null, files: Record<string, unknown>): unknown {
   const incoming = (contents as FloorsOnly).idFloors ?? {};
-  // Views are their own file; outputs live in the settings.json being written.
+  // Views are their own file; outputs live in the settings.json being written,
+  // already checked: its check refuses a screen numbered past what Add can count
+  // on from. `files` is the bundle as it came, not as checked: a view the check
+  // leaves out for its number (idNumberTooLarge) must not raise the floor either.
   const restoredIds: Record<IdKind, string[]> = {
-    view: idsIn(files["views.json"]),
+    view: idsIn(files["views.json"]).filter((id) => !idNumberTooLarge("view", id)),
     output: idsIn((contents as { outputs?: unknown }).outputs),
   };
 
@@ -557,12 +731,13 @@ function mergeIdFloors(contents: object, live: Record<string, unknown> | null, f
    * A floor is a number or it is nothing.
    *
    * The value comes out of a snapshot file — hand-edited, corrupted or hostile —
-   * and validate() checks only `kind` and `files`. Anything else is dropped to 0
+   * and validate() checks only `kind` and `files`. A whole number up to
+   * MAX_ID_NUMBER, so the allocator can count on from it. Anything else is dropped to 0
    * and SAID SO below rather than coerced: falling back to the collision walk
    * gives an id nothing else is using, where a coerced floor would hand out one
    * that is.
    */
-  const asNumber = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const asNumber = (v: unknown): number => (isUsableFloor(v) ? v : 0);
   // A Map, and Object.fromEntries at the end: the keys are snapshot-controlled,
   // and this way nothing is ever written to a computed property name.
   const merged = new Map<string, number>();
@@ -581,10 +756,6 @@ function mergeIdFloors(contents: object, live: Record<string, unknown> | null, f
     // `"idFloors": {"view": 3, "constructor": 1}` made this branch true, handed
     // initialFloor Object.prototype.constructor, and threw
     // "TypeError: function is not iterable" out of nextId's `new Set(...)`.
-    // writeSnapshot writes one file at a time, so views.json was already on disk
-    // when the loop died: a half-restored box, with views referencing output ids
-    // the un-restored settings.json does not have. routes/context.ts:60 carries
-    // the same note for the same reason.
     const fromRestored = Object.hasOwn(restoredIds, kind)
       ? initialFloor(kind as IdKind, restoredIds[kind as IdKind])
       : 0;
@@ -597,7 +768,7 @@ function mergeIdFloors(contents: object, live: Record<string, unknown> | null, f
   if (ignored.length > 0) {
     console.warn(
       `[config-snapshot] ignored ${ignored.length} id floor(s) the snapshot could not supply — ` +
-        `not a number, or not a usable name: ${scrub(ignored.join(", "))}. ` +
+        `not a whole number from 0 to ${MAX_ID_NUMBER}, or not a usable name: ${scrub(ignored.join(", "))}. ` +
         "Ids for those kinds fall back to the collision walk.",
     );
   }
@@ -631,8 +802,21 @@ async function pauseBackgroundWriters(): Promise<() => void> {
     // A target or rule list saving a removal whose own save failed, set off by any write landing.
     ["the target and rule lists", () => import("./saved-list.js").then((m) => m.pauseOwedSaves())],
   ] as const;
+  // The backup scheduler first, alone: a run's last step saves settings.json from the
+  // store's cache, over the restored file, so none may start until the restore is over.
+  // One already in flight refuses the restore (409) before anything else is paused: its
+  // destination may be a share whose write never returns, and waiting on it held the
+  // poller and every display paused until a restart.
+  const { backupScheduler } = await import("./backup-scheduler.js");
+  let resumeBackups: () => void;
+  try {
+    resumeBackups = backupScheduler.pause();
+  } catch (err) {
+    console.warn(`[config-snapshot] restore refused: ${scrub(errorMessage(err), 300)}`);
+    throw err;
+  }
   const settled = await Promise.allSettled(writers.map(([, pause]) => pause()));
-  const undos = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  const undos = [resumeBackups, ...settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []))];
   const resume = () => {
     for (const undo of undos) undo();
   };
@@ -658,10 +842,10 @@ class ConfigSnapshotService {
   }
 
   /**
-   * Read + parse a config store file, or undefined if it is absent or does not
-   * parse. A file that is there and cannot be read throws: left out, it made a
-   * backup that reported success without the operator's work in it, and the
-   * scheduler then pruned the older copies that still had it.
+   * Read + parse a config store file, or undefined if it is absent. A file that
+   * is there and cannot be read, or does not parse, throws naming it: left out,
+   * it made a backup that reported success without the operator's work in it,
+   * and the scheduler then pruned the older copies that still had it.
    */
   private async readFile(name: string): Promise<unknown | undefined> {
     let raw: string;
@@ -672,9 +856,10 @@ class ConfigSnapshotService {
       throw new StoreReadError(name, err, "could not be read for the backup");
     }
     try {
-      return JSON.parse(raw);
-    } catch {
-      return undefined;
+      // parseJson: the failure says where in the file, never its text.
+      return parseJson(raw, name);
+    } catch (err) {
+      throw new StoreReadError(name, err, "does not parse, so the backup cannot carry it");
     }
   }
 
@@ -698,8 +883,35 @@ class ConfigSnapshotService {
     return out;
   }
 
-  /** Build a snapshot of the live config (secrets excluded). */
-  async build(name?: string): Promise<ConfigSnapshot> {
+  /**
+   * Where a restore stands. "landing" is set before apply's first await, so a
+   * second one is refused. "landed" is never cleared: the files are in place and
+   * the process exits ~1.2s later to read them, and a restore or backup inside
+   * that window would be cut off part-way by the exit or read the files under
+   * stores whose caches still hold the old ones. exitForRestart always arms the
+   * exit, so nothing keeps it held past this process.
+   */
+  private restore: "idle" | "landing" | "landed" = "idle";
+  /** Backups being read, which a restore lets finish before it writes. */
+  private readonly building = new Set<Promise<unknown>>();
+
+  /**
+   * Build a snapshot of the live config (secrets excluded). Refused while a
+   * restore is landing: read mid-way, it would hold some files from before the
+   * restore and some from after, and a backup that reports success is kept.
+   */
+  build(name?: string): Promise<ConfigSnapshot> {
+    if (this.restore !== "idle") return Promise.reject(this.busy("backup"));
+    const run = this.buildNow(name);
+    this.building.add(run);
+    void run.then(
+      () => this.building.delete(run),
+      () => this.building.delete(run),
+    );
+    return run;
+  }
+
+  private async buildNow(name?: string): Promise<ConfigSnapshot> {
     // A keyed store classified "config" would be read by its legacy filename and
     // capture the stale pre-split document instead of the per-service files —
     // a backup that succeeds and is mostly empty. Refuse rather than write it.
@@ -711,7 +923,13 @@ class ConfigSnapshotService {
     }
     const files: Record<string, unknown> = {};
     for (const f of configFiles()) {
-      const v = await this.readFile(f);
+      let v: unknown;
+      try {
+        v = await this.readFile(f);
+      } catch (err) {
+        console.warn(`[config-snapshot] backup refused, nothing written: ${scrubCause(errorMessage(err))}`);
+        throw err;
+      }
       if (v !== undefined) files[f] = redactForExport(f, v);
     }
     const images = await this.readFiles(IMAGE_SOURCES);
@@ -743,10 +961,55 @@ class ConfigSnapshotService {
 
   /**
    * Write a snapshot's config files and images back to the data dir, once every
-   * one of them has passed its check (see checkBundle). Returns what was
-   * applied. Caller restarts to apply.
+   * one of them has passed its check (see checkBundle): all of them, or none
+   * (landAll). Returns what was applied. Caller restarts to apply.
    */
   async apply(bundle: unknown, opts: RestoreOptions = KEEP_OWN_ID): Promise<string[]> {
+    // One at a time, refused rather than queued: a restore that lands restarts the
+    // server, and one rolled back over another's files would put back bytes that
+    // are no longer what is there.
+    if (this.restore !== "idle") {
+      console.warn(`[config-snapshot] restore refused: ${this.restore === "landed" ? "another restore has landed and the server is restarting" : "another restore is landing"}`);
+      throw this.busy("restore");
+    }
+    this.restore = "landing";
+    try {
+      const applied = await this.applyNow(bundle, opts);
+      this.restore = "landed";
+      return applied;
+    } catch (err) {
+      this.restore = "idle";
+      throw err;
+    }
+  }
+
+  /**
+   * Why a restore or a backup is refused while one restore is under way: the
+   * one text for the import, the recall, the download, a saved snapshot and
+   * Back up now. Only meaningful while one is.
+   */
+  busy(what: "restore" | "backup"): RestoreBusyError {
+    const landed = this.restore === "landed";
+    if (what === "restore") {
+      return new RestoreBusyError(
+        landed
+          ? "A config restore has landed and the server is restarting to apply it; nothing was changed. Try again once it is back."
+          : "Another config restore is landing; nothing was changed. Try again once it is over.",
+      );
+    }
+    return new RestoreBusyError(
+      landed
+        ? "No backup is taken while the server restarts to apply a config restore; take it once it is back."
+        : "No backup is taken while a config restore is landing; take it once the server has restarted.",
+    );
+  }
+
+  /** Clear a restore that landed, which in a running server only the exit does. */
+  resetRestoreLockForTests(): void {
+    this.restore = "idle";
+  }
+
+  private async applyNow(bundle: unknown, opts: RestoreOptions): Promise<string[]> {
     this.validate(bundle);
     // Not while saved secrets cannot be read: see secretsStore.restoreRefusal().
     // First, before the field checks clamp or drop anything: this refuses the
@@ -769,6 +1032,8 @@ class ConfigSnapshotService {
     // at its source rather than trying to win it.
     const resumeBackgroundWriters = await pauseBackgroundWriters();
     try {
+      // A backup that began before this restore finishes reading first.
+      await Promise.allSettled([...this.building]);
       const applied = await this.writeSnapshot(bundle, checked, opts);
       console.log(`[config-snapshot] restore accepted: ${scrub(applied.join(", "), 600)}`);
       return applied;
@@ -916,18 +1181,20 @@ class ConfigSnapshotService {
       try {
         value = await this.readFile(name);
       } catch (err) {
-        // Returned with the rest, not swallowed: the store's own load says the
-        // same on [data-store] and refuses saves to it.
-        failures.push(`${name}: ${errorMessage(err)}`);
+        // Returned with the rest, not swallowed: the store's own load says what
+        // it does with the file on [data-store]. Until then no backup can be taken.
+        const failure = `${name}: ${errorMessage(err)}`;
+        console.warn(`[config-snapshot] ${scrubCause(failure)} -- no backup can be taken until it is fixed; the store's own line says how it is used`);
+        failures.push(failure);
         continue;
       }
       if (value === undefined || value === null) continue;
       // Its per-field lines are the store's own, not a restore's: see restoredAround.
       const result = await checkingStoredFile(() => this.runCheck(name, value));
-      if (!result.ok) failures.push(`${name}: ${result.reason}`);
-    }
-    for (const f of failures) {
-      console.warn(`[config-snapshot] ${scrub(f, 400)} -- a save would refuse this; left on disk as it is, and the store's own line says how it is used`);
+      if (result.ok) continue;
+      const failure = `${name}: ${result.reason}`;
+      console.warn(`[config-snapshot] ${scrub(failure, 400)} -- a save would refuse this; left on disk as it is, and the store's own line says how it is used`);
+      failures.push(failure);
     }
     return failures;
   }
@@ -936,6 +1203,10 @@ class ConfigSnapshotService {
   private async writeSnapshot(bundle: ConfigSnapshot, checked: CheckedBundle, opts: RestoreOptions): Promise<string[]> {
     const applied: string[] = [];
     const toRestore = new Map(checked.files);
+    // What the restore changes beyond its files (screens released, the server id
+    // taken, stage plots links unpublished), said once it has landed: a restore
+    // rolled back changed none of it.
+    const onLanding: string[] = [];
     // Read once, before anything is written, because two files depend on it:
     // settings.json takes its server id from it, and the screen bindings follow
     // whichever id that turns out to be.
@@ -947,13 +1218,20 @@ class ConfigSnapshotService {
       // names: never this one's. And once the config's screens replace this
       // server's, its own bindings point at screen ids (display-N, counters that
       // collide across servers) that are now somebody else's screens.
-      toRestore.delete(BINDINGS_FILE);
-      if (configSettings) await releaseBindings(toRestore);
+      if (toRestore.delete(BINDINGS_FILE)) {
+        const why = !configSettings
+          ? "it carries no settings.json, so no screens to bind them to"
+          : serverIdIn(configSettings) === null
+            ? "its settings.json names no server id, so they are bound to no server this one can be"
+            : "they are bound to the server it was saved on, and this server kept its own id";
+        console.warn(`[config-snapshot] restore: the backup's screen bindings (${BINDINGS_FILE}) were not restored: ${why}`);
+      }
+      if (configSettings) await releaseBindings(toRestore, onLanding);
     } else if (live && serverIdIn(configSettings) !== live.serverId && !toRestore.has(BINDINGS_FILE)) {
       // Taken from another server that never set up a device: there are no
       // bindings of its to write, but its screens still replace this server's,
       // so this server's bindings name screens that are no longer theirs.
-      await releaseBindings(toRestore);
+      await releaseBindings(toRestore, onLanding);
     }
     // Published stage plots: merged with the live file this restore replaces, so no link that
     // may be live on a page is left unknown and none that was revoked comes back
@@ -969,40 +1247,48 @@ class ConfigSnapshotService {
       });
       toRestore.set(STAGEPLOTS_FILE, merged.doc);
       if (merged.unpublished > 0 || merged.queued > 0) {
-        console.log(
+        onLanding.push(
           `[config-snapshot] restore: ${plural(merged.unpublished, "stage plots venue comes", "stage plots venues come")} back unpublished and ${plural(merged.queued, "link is", "links are")} queued for removal from its page, so none is left live and unknown`,
         );
       }
     }
-    // A bundle carries addresses and no secrets, so a stored credential would
-    // follow whatever address it names. Cleared before anything is written: a
-    // write that then fails costs the operator a password typed again, where
-    // the other order could send one to an address it was never entered for.
     // Imported lazily for the reason pauseBackgroundWriters is.
-    const { clearCredentialsARestoreMoves, keepRememberedCertificates } = await import("./restore-credentials.js");
+    const { clearCredentials, credentialsARestoreMoves, keepRememberedCertificates, putBackCredentials, sayCleared } = await import("./restore-credentials.js");
     if (toRestore.has(WIRELESS_FILE)) toRestore.set(WIRELESS_FILE, (await keepRememberedCertificates(toRestore.get(WIRELESS_FILE))) as object);
-    await clearCredentialsARestoreMoves(toRestore);
+    // Every write, its final bytes decided before any is made. Atomic each, for the
+    // reason data-store.ts spells out (a torn settings.json boots as defaults), and
+    // all or none: see landAll.
+    const writes: PlannedWrite[] = [];
     for (const [name, contents] of toRestore) {
-      const dest = path.join(getUserDataPath(), name);
       const toWrite =
         name === "settings.json" && typeof contents === "object" && !Array.isArray(contents)
-          ? restoredSettings(contents, live!, bundle.files, take)
+          ? restoredSettings(contents, live!, bundle.files, take, onLanding)
           : contents;
-      // Atomic, for the reason data-store.ts spells out: a plain writeFile
-      // truncates in place, so a power cut here leaves a short settings.json that
-      // the next boot cannot parse, quarantines, and replaces with defaults —
-      // losing the settings the operator restored this bundle to recover.
-      await atomicWrite(dest, JSON.stringify(toWrite, null, 2));
-      applied.push(name);
+      writes.push({ name, dest: path.join(getUserDataPath(), name), data: JSON.stringify(toWrite, null, 2) });
     }
-    // Uploaded images, under the content-hashed names checkImages confirmed.
-    for (const { dir, file, bytes } of checked.images) {
-      if (await restoreImage(dir, file, bytes)) applied.push(`${dir}/${file}`);
+    // Uploaded images and originals, under the content-hashed names checkBundle confirmed.
+    for (const { dir, file, bytes } of [...checked.images, ...checked.originals]) {
+      writes.push({ name: `${dir}/${file}`, dest: path.join(imageDir(dir), file), data: bytes });
     }
-    for (const { dir, file, bytes } of checked.originals) {
-      await restoreStagePlotOriginal(file, bytes);
-      applied.push(`${dir}/${file}`);
+    // A bundle carries addresses and no secrets, so a stored credential would
+    // follow whatever address it names. Cleared once every file is staged and
+    // before any is in place, where the other order could send one to an address
+    // it was never entered for. A restore that then does not land puts each back,
+    // unless its file was left holding the backup's address (putBackCredentials).
+    // Planned at the clear, not before staging: a credential saved while the files
+    // were written is cleared with the rest, and what goes back is what was there.
+    let clears: CredentialClear[] = [];
+    const failure = await landAll(writes, async () => {
+      clears = await credentialsARestoreMoves(toRestore);
+      await clearCredentials(clears);
+    });
+    if (failure) {
+      const credentials = failure.ranBeforeCommit ? await putBackCredentials(clears, failure.heldBack) : "";
+      throw new RestoreFailedError(credentials ? `${failure.said} ${credentials}.` : failure.said, { cause: failure.cause });
     }
+    for (const line of onLanding) console.log(line);
+    for (const c of clears) sayCleared(c);
+    applied.push(...writes.map((w) => w.name));
     return applied;
   }
 
@@ -1031,17 +1317,40 @@ class ConfigSnapshotService {
     }
   }
 
+  /** Saved snapshot files list() has said it skips, so a page load does not say it again. */
+  private readonly skipsSaid = new Set<string>();
+
+  /**
+   * Every saved snapshot that can be read. One that cannot (a read error, text
+   * that does not parse, no creation date) is left out of the list and said on
+   * [config-snapshot] once while it stays that way, never deleted: it may be the
+   * operator's only copy. A folder that cannot be listed still throws.
+   */
   async list(): Promise<SnapshotMeta[]> {
     const entries = await this.snapshotFiles();
     const out: SnapshotMeta[] = [];
+    const skipped = new Set<string>();
+    const skip = (file: string, why: string) => {
+      skipped.add(file);
+      if (this.skipsSaid.has(file)) return;
+      this.skipsSaid.add(file);
+      console.warn(`[config-snapshot] saved snapshot ${scrub(file)} is not listed: ${why}. It is left in the snapshots folder as it is`);
+    };
     for (const file of entries) {
+      let b: unknown;
       try {
-        const b = JSON.parse(await fs.readFile(path.join(this.snapshotsDir(), file), "utf8")) as ConfigSnapshot;
-        out.push(this.metaOf(file.replace(/\.json$/, ""), b));
-      } catch {
-        /* skip unreadable */
+        b = parseJson(await fs.readFile(path.join(this.snapshotsDir(), file), "utf8"), `snapshot ${file}`);
+      } catch (err) {
+        skip(file, scrubCause(errorMessage(err)));
+        continue;
       }
+      if (!isRecord(b) || typeof b.createdAt !== "string") {
+        skip(file, "it is not a saved snapshot (it has no creation date)");
+        continue;
+      }
+      out.push(this.metaOf(file.replace(/\.json$/, ""), b as unknown as ConfigSnapshot));
     }
+    for (const file of this.skipsSaid) if (!skipped.has(file)) this.skipsSaid.delete(file);
     return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
