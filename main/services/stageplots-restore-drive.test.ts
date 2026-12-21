@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { afterEach, describe, mock, test } from "node:test";
+import { afterEach, describe, mock, test, beforeEach } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -19,6 +19,9 @@ const { parsePublishUrl } = await import("./servicecue-publish-rules.js");
 const { stageplotsStore, checkStagePlotsDoc } = await import("./stageplots-store.js");
 const { StagePlotsPublisher } = await import("./stageplots-publish.js");
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
 const { stageplotsPublisher: instance } = await import("./stageplots-publish-instance.js");

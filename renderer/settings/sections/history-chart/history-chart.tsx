@@ -1327,10 +1327,19 @@ function useEasedValue(target: number, ms: number): number {
   // from there — a flick backwards on every step, which is what a stepping
   // animation looks like when you try to ease it after the fact.
   useLayoutEffect(() => {
-    if (!Number.isFinite(target)) return;
+    // Whenever there is no tween to run, drop any one in flight: the cleanup
+    // below has already cancelled its frame, so leaving `tween` set would pin
+    // the value mid-ease instead of at `target`.
+    if (!Number.isFinite(target)) {
+      setTween(null);
+      return;
+    }
     const from = fromRef.current;
     fromRef.current = target;
-    if (ms <= 0 || !Number.isFinite(from) || from === target || typeof requestAnimationFrame !== "function") return;
+    if (ms <= 0 || !Number.isFinite(from) || from === target || typeof requestAnimationFrame !== "function") {
+      setTween(null);
+      return;
+    }
     setTween(from);
     const start = Date.now();
     let raf = requestAnimationFrame(function tick() {

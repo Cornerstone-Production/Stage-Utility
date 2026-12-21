@@ -9,13 +9,49 @@
 # no settings file. A finding is fixed, or silenced where it stands with
 # [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSRuleName', '',
 # Justification = 'why')] on the function or param block that owns it; a
-# repo-wide exclusion is never the answer.
+# repo-wide exclusion is never the answer. The analyzer honours a suppression with no
+# Justification, so this script fails one itself: each SuppressMessageAttribute in a
+# linted file carries a non-empty Justification.
 #
 # The kiosk scripts are kept ASCII. PSUseBOMForUnicodeEncodedFile asks for a byte-order
 # mark on a file with other characters, but Windows PowerShell 5.1 reads a file
 # without one as ANSI, and a BOM on text fetched with `irm | iex` can break the
 # first line. ASCII needs neither.
+param(
+  # Print the suppressions in this one file that lack a Justification, one per line as
+  # "line: message", and exit without running the analyzer. scripts/lint-powershell.test.ts
+  # runs the rule over fixture files this way.
+  [string]$CheckSuppressionsIn
+)
+
 $ErrorActionPreference = 'Stop'
+
+function Get-UnjustifiedSuppression {
+  param([string]$Path)
+  $errors = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors)
+  if ($errors) { throw "$Path does not parse: $($errors[0].Message)" }
+  $attributes = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AttributeAst] }, $true)
+  foreach ($a in $attributes) {
+    if ($a.TypeName.FullName -notmatch '(^|\.)SuppressMessage(Attribute)?$') { continue }
+    $why = $a.NamedArguments | Where-Object { $_.ArgumentName -eq 'Justification' } | Select-Object -First 1
+    $text = if ($why -and $why.Argument -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $why.Argument.Value } else { '' }
+    if ([string]::IsNullOrWhiteSpace($text)) {
+      [pscustomobject]@{
+        ScriptPath = $Path
+        Line       = $a.Extent.StartLineNumber
+        Severity   = 'Error'
+        RuleName   = 'SuppressionNeedsJustification'
+        Message    = "A SuppressMessageAttribute must carry a non-empty Justification = 'why'"
+      }
+    }
+  }
+}
+
+if ($CheckSuppressionsIn) {
+  foreach ($f in @(Get-UnjustifiedSuppression -Path $CheckSuppressionsIn)) { Write-Output "$($f.Line): $($f.Message)" }
+  exit 0
+}
 
 $Files = @(
   'scripts/kiosk/install-windows.ps1',
@@ -52,6 +88,7 @@ foreach ($file in $Files) {
     throw "$file is not here: refusing to report a vacuous pass"
   }
   $findings += @(Invoke-ScriptAnalyzer -Path $path)
+  $findings += @(Get-UnjustifiedSuppression -Path $path)
 }
 
 Write-Output "PSScriptAnalyzer over $($Files.Count) scripts: $($findings.Count) findings"

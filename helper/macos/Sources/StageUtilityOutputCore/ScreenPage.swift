@@ -18,18 +18,10 @@ public enum ScreenPage: Equatable {
 
   public static func classify(committed url: URL?, server: String) -> ScreenPage {
     guard let url, let base = EnrollURL.normalise(server: server), let origin = URL(string: base),
-      sameOrigin(url, origin)
+      NavigationGuard.sameOrigin(url, origin)
     else { return .other }
     guard let first = url.path.split(separator: "/").first.map(String.init) else { return .other }
     return first == "enroll" ? .holding : .bound(outputRef: first)
-  }
-
-  private static func sameOrigin(_ a: URL, _ b: URL) -> Bool {
-    guard let sa = a.scheme?.lowercased(), let sb = b.scheme?.lowercased(), sa == sb,
-      let ha = a.host?.lowercased(), let hb = b.host?.lowercased(), ha == hb
-    else { return false }
-    let defaultPort = sa == "https" ? 443 : 80
-    return (a.port ?? defaultPort) == (b.port ?? defaultPort)
   }
 
   public var isBound: Bool {

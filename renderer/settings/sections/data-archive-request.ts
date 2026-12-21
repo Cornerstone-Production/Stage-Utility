@@ -7,6 +7,8 @@
 // status BEFORE the body (a proxy's HTML 502 is not JSON and used to surface as
 // "Unexpected token <"), and bound the wait so `busy` ends.
 
+import { fetchWithin } from "../../lib/api";
+
 /** An archive can be large, and a Pi writes slowly; but not for ever. */
 const ARCHIVE_TIMEOUT_MS = 300_000;
 
@@ -15,15 +17,9 @@ export async function postArchive<T>(
   body: ArrayBuffer,
   { headers, failure, timeoutMs = ARCHIVE_TIMEOUT_MS }: { headers?: Record<string, string>; failure: string; timeoutMs?: number },
 ): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(path, { method: "POST", headers, body, signal: AbortSignal.timeout(timeoutMs) });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") {
-      throw new Error(`${failure} The server did not answer in time; it may still be working, so reload and check before trying again.`, { cause: err });
-    }
-    throw err;
-  }
+  const res = await fetchWithin(path, { method: "POST", headers, body }, timeoutMs, (cause) =>
+    new Error(`${failure} The server did not answer in time; it may still be working, so reload and check before trying again.`, { cause }),
+  );
   // The routes answer JSON on their own errors; a proxy or a crash does not.
   const parsed: unknown = await res.json().catch(() => null);
   if (!res.ok) {

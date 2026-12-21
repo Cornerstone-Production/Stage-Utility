@@ -20,7 +20,7 @@ import { parse } from "yaml";
 
 import { TEST_INPUTS, WORKER_TESTS, isDocs, readListing, scope, workerTests } from "./ci-scope.ts";
 import { type Entry, type Event, listChanged } from "./changed-files-test-helpers.js";
-import { TEST_PATTERNS, TSX_PRELOAD, runnerArgs } from "./run-tests.ts";
+import { TEST_PATTERNS, TSX_PRELOAD, isTestFile, runnerArgs } from "./run-tests.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
@@ -113,7 +113,12 @@ describe("ci-scope.ts", () => {
 
   it("skips only the app build for a change to test files", () => {
     assert.deepEqual(pr("main/services/changelog.test.ts"), { kind: "test", ...TESTS });
-    assert.deepEqual(pr("renderer/app/a.test.tsx", "scripts/b.test.ts", "scripts/kiosk/c.test.mjs", "README.md"), { kind: "test", ...TESTS });
+    assert.deepEqual(pr("renderer/app/a.test.tsx", "scripts/b.test.ts", "README.md"), { kind: "test", ...TESTS });
+    // One definition of a test file with run-tests.ts: a .test.mjs is run by no shard, so it is code here.
+    for (const f of ["scripts/kiosk/c.test.mjs", "scripts/c.test.js"]) {
+      assert.equal(isTestFile(f), false, f);
+      assert.deepEqual(pr("main/services/changelog.test.ts", f), { kind: "full", ...EVERYTHING }, f);
+    }
     // Support code a test imports is code: it may be imported by the app too.
     for (const f of ["main/services/fixtures/publish-receiver.ts", "scripts/changed-files-test-helpers.ts", "main/a.test.ts.bak", "main/test.ts"]) {
       assert.deepEqual(pr("main/services/changelog.test.ts", f), { kind: "full", ...EVERYTHING }, f);
@@ -270,6 +275,14 @@ describe("run-tests.ts", () => {
     assert.deepEqual(runnerArgs([], "P").slice(0, 7), ["--import", TSX_PRELOAD, "--import", "P", "--test", "--test-timeout=120000", "--test-concurrency=3"]);
   });
 
+  it("refuses a .test.mjs instead of running it by name or skipping it", () => {
+    assert.throws(() => runnerArgs(["scripts/kiosk/c.test.mjs"], "P"), /c\.test\.mjs is not a test file this suite runs/);
+    assert.throws(() => runnerArgs(["a.test.ts", "b.test.js"], "P"), /b\.test\.js is not a test file/);
+    const r = spawnSync(process.execPath, [path.join(ROOT, "scripts/run-tests.ts"), "scripts/kiosk/c.test.mjs"], { cwd: ROOT, encoding: "utf8" });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /c\.test\.mjs is not a test file this suite runs/);
+  });
+
   it("compiles into a tsx cache in this checkout, and leaves a test's temporary directory where it was", () => {
     const cache = path.join(ROOT, "node_modules", ".cache", "tsx");
     const since = Date.now() - 1000;
@@ -333,6 +346,7 @@ describe("ci.yml", () => {
     }
     assert.deepEqual(gates.sort(), [
       "checks / Build: app-build",
+      "checks / Display bundle has no lookbehind: app-build",
       "checks: checks",
       "test: test",
       "worker / Build the public page's bundle: worker-root",

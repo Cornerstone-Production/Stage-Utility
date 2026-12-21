@@ -215,7 +215,10 @@ describe("the console editor's save", () => {
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Save & close" })));
     await eventually(() => assert.match(document.body.textContent ?? "", /may have been deleted/, "the operator was told nothing"));
     await settle();
-    assert.equal((document.body.textContent ?? "").match(/may have been deleted/g)?.length, 1, "one failed save was toasted more than once");
+    // Toasts, not body text: for a second after a toast opens, Radix holds a copy
+    // of its text in a hidden live region for screen readers.
+    const toasts = [...document.querySelectorAll("li")].filter((li) => /may have been deleted/.test(li.textContent ?? ""));
+    assert.equal(toasts.length, 1, "one failed save was toasted more than once");
     assert.ok(screen.queryByRole("button", { name: "Save & close" }), "the dialog closed, and the editor with it, on a save that failed");
   });
 });

@@ -22,7 +22,7 @@ interface ToastEntry {
   action?: ToastAction;
 }
 
-type Listener = (toasts: ToastEntry[]) => void;
+type Listener = () => void;
 
 /** How long a toast is shown. One that carries a button is given time to be read
  *  and reached for. */
@@ -37,7 +37,23 @@ let _listeners: Listener[] = [];
 let _nextId = 1;
 
 function notify() {
-  for (const l of _listeners) l([..._toasts]);
+  for (const l of _listeners) l();
+}
+
+/** The Toaster reads the store as it is, so a toast fired before it mounted (a boot-time failure) shows on mount. */
+function subscribe(listener: Listener): () => void {
+  _listeners.push(listener);
+  return () => {
+    _listeners = _listeners.filter((l) => l !== listener);
+  };
+}
+
+const snapshot = () => _toasts;
+
+/** Tests only: empty the store, since a Toaster now shows what an earlier test left in it. */
+export function __resetToastsForTests(): void {
+  _toasts = [];
+  notify();
 }
 
 function addToast(type: ToastEntry["type"], message: string, opts?: { action?: ToastAction }): string {
@@ -78,14 +94,7 @@ export const toast = {
 // ── Toaster component ─────────────────────────────────────────────────────────
 
 export function Toaster() {
-  const [toasts, setToasts] = React.useState<ToastEntry[]>([]);
-
-  React.useEffect(() => {
-    _listeners.push(setToasts);
-    return () => {
-      _listeners = _listeners.filter((l) => l !== setToasts);
-    };
-  }, []);
+  const toasts = React.useSyncExternalStore(subscribe, snapshot);
 
   return (
     <ToastPrimitive.Provider swipeDirection="right">
@@ -126,7 +135,7 @@ export function Toaster() {
             </ToastPrimitive.Action>
           )}
           <ToastPrimitive.Close asChild>
-            <button className="touch-target ml-1 rounded p-0.5 text-gray-9 hover:text-fg transition-colors">
+            <button type="button" aria-label="Dismiss" className="touch-target ml-1 rounded p-0.5 text-gray-9 hover:text-fg transition-colors">
               <XIcon className="size-3.5" />
             </button>
           </ToastPrimitive.Close>

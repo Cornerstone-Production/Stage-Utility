@@ -13,9 +13,8 @@
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/views";
 import type { CuesLive } from "../main/use-cue-live";
 import { cueEntry } from "../main/use-cue-live";
-import type { MutableRefObject } from "react";
 
-import { ButtonPresses, type CueButtonConfig, type PressSettle } from "./button-presses";
+import { ButtonPresses, type CueButtonConfig, type PressSettles } from "./button-presses";
 import { RowSwitch, RowText } from "./inspector-rows";
 
 export type ButtonConfig = CueButtonConfig;
@@ -36,7 +35,7 @@ export function ButtonInspector({
   viewName,
   objectId,
   draftObjects,
-  settleRef,
+  settles,
   onConfig,
   onBound,
 }: {
@@ -51,7 +50,7 @@ export function ButtonInspector({
   /** The layout being edited, as drafted: see ButtonPresses. */
   draftObjects: readonly LayoutObject[];
   /** Filled with the wait a host's Save does first: see ButtonPresses. */
-  settleRef?: MutableRefObject<PressSettle | null>;
+  settles?: PressSettles;
   onConfig: (c: LayoutObjectConfig) => void;
   /** See ButtonPresses. */
   onBound: (cue: string | null, layoutRev: number | undefined) => void;
@@ -66,7 +65,7 @@ export function ButtonInspector({
         placeholder={name ?? "What it presses"}
         onChange={(v) => onConfig({ ...c, label: v })}
       />
-      <ButtonPresses owner={{ viewId, objectId }} where={viewName} c={c} cues={cues} onConfig={onConfig} onBound={onBound} settleRef={settleRef} draftObjects={draftObjects} />
+      <ButtonPresses owner={{ viewId, objectId }} where={viewName} c={c} cues={cues} onConfig={onConfig} onBound={onBound} settles={settles} draftObjects={draftObjects} />
       {hasDeviceLine(cues, c.cue) && (
         <RowSwitch
           label="Show device"

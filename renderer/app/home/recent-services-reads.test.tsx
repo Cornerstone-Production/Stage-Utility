@@ -49,13 +49,14 @@ function stubFetch(failing: Read[], attendance: ServiceAttendance[] = []) {
   });
 }
 
-const card = (showSpl: boolean) =>
+const card = (showSpl: boolean, inPanel = false) =>
   React.createElement(
     RouterContextProvider as never,
     { router },
     React.createElement(RecentServicesCard, {
       state: { serviceTypeId: "st-1", serviceTypeName: "Weekend" } as StageState,
       showSpl,
+      inPanel,
     }),
   );
 
@@ -146,6 +147,29 @@ test("control: every read loads, the card draws its figures with no alert", asyn
     assert.equal(alerts(), "");
     assert.deepEqual(f.logs, []);
   } finally {
+    f.restore();
+  }
+});
+
+test("an opened panel says it is loading, not that nothing is recorded, until History answers", async () => {
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const f = stubFetchWithLog(async (url) => {
+    if (url.includes("/api/service-timeline")) {
+      await held;
+      return ok([]);
+    }
+    return ok(url.includes("/api/attendance/history") || url.includes("/api/spl/summary") ? [] : {});
+  });
+  try {
+    render(card(false, true));
+    await settle();
+    assert.equal(!!screen.queryByText("No services recorded yet."), false, "said nothing is recorded before the read answered");
+    assert.equal(!!screen.queryByText("Loading recent services."), true);
+    answer();
+    await eventually(() => assert.equal(!!screen.queryByText("No services recorded yet."), true));
+  } finally {
+    answer();
     f.restore();
   }
 });

@@ -40,6 +40,7 @@ import {
   uniqueIds,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
+import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
 import { isWireKey } from "./field-rules.js";
 import { scrub } from "./scrub.js";
 import type { Range } from "./clamp.js";
@@ -202,6 +203,7 @@ const outputs: KeyCheck = (v, k) => {
     const what = `screen "${typeof o.name === "string" ? o.name.slice(0, 40) : i + 1}"`;
     required(o.id, "string", `${what}'s id`);
     if (!isWireKey(o.id)) refuse(`${what}'s id is not allowed`);
+    if (idNumberTooLarge("output", o.id as string)) refuse(`${what}'s id is numbered past ${MAX_ID_NUMBER}, which adding a screen cannot count on from`);
     // Fitted, never refused: a name a save would not take is restored as one it would.
     const name = restoredName("settings", `${what}'s name`, o.name, o.id as string);
     optional(o.slug, "string", `${what}'s address`);
@@ -245,6 +247,10 @@ const displays: KeyCheck = (v, k) => {
     const d = asObject(entry, what);
     required(d.id, "string", `${what}'s id`);
     if (!isSafeKey(d.id as string)) refuse(`${what}'s id is not allowed`);
+    // It becomes a screen's id and a view's: held to both bounds.
+    if (idNumberTooLarge("output", d.id as string) || idNumberTooLarge("view", d.id as string)) {
+      refuse(`${what}'s id is numbered past ${MAX_ID_NUMBER}, which adding a screen or view cannot count on from`);
+    }
     required(d.name, "string", `${what}'s name`);
     if (d.kind !== undefined && !isDisplayKind(d.kind)) refuse(`${what} has a kind this app does not have`);
     textOrNull(d.ndiSource, `${what}'s NDI source`);
@@ -393,7 +399,8 @@ const timezone: KeyCheck = (v, k) => {
 };
 
 /** The id high-water marks: mergeIdFloors in config-snapshot reads each one
- *  and drops, with a log line, any that is not a number. */
+ *  and drops, with a log line, any that is not a whole number up to
+ *  MAX_ID_NUMBER (isUsableFloor). */
 const idFloors: KeyCheck = (v, k) => asObject(v, k);
 
 const SERVER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

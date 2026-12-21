@@ -5,6 +5,7 @@
 // store, no I/O.
 
 import { clamp, inRange, type Range } from "./clamp.js";
+import { PORT_RANGE, configPort } from "./integration-targets.js";
 import { isSafeKey } from "./safe-key.js";
 
 /** A `#rrggbb` colour, either case. */
@@ -131,9 +132,24 @@ function refreshMinutes(v: unknown): number {
   return typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : NaN;
 }
 
-/** Why an integration's config cannot be saved, or null. Only Planning
- *  Center's refreshIntervalMin is held to a range; unset (null or "") runs at 60. */
+/** A port field that is set must be a whole number from 1 to 65535. Unset (null or "") is allowed. */
+function portProblem(field: string, v: unknown): string | null {
+  if (v === undefined || v === null || v === "") return null;
+  return configPort(v) === null ? `${field} must be a whole number from ${PORT_RANGE.min} to ${PORT_RANGE.max}` : null;
+}
+
+/** Why an integration's config cannot be saved, or null. Planning Center's
+ *  refreshIntervalMin is held to a range (unset, null or "", runs at 60); any
+ *  `port`, and each ProPresenter instance's, to a real port number. */
 export function integrationConfigProblem(id: string, config: Record<string, unknown>): string | null {
+  const port = portProblem("port", config.port);
+  if (port) return port;
+  if (id === "propresenter" && Array.isArray(config.instances)) {
+    for (const [i, inst] of config.instances.entries()) {
+      const p = inst && typeof inst === "object" ? portProblem(`instances[${i}].port`, (inst as Record<string, unknown>).port) : null;
+      if (p) return p;
+    }
+  }
   if (id !== "planning-center" || !Object.hasOwn(config, "refreshIntervalMin")) return null;
   const v = config.refreshIntervalMin;
   if (v === null || v === "") return null;

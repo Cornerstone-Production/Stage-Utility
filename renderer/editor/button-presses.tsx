@@ -15,7 +15,7 @@
 // The Label and Show device rows are the host's: this draws the choice and what
 // it saved as, nothing else.
 
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { calledCueName } from "@main/services/cue-aliases";
@@ -51,6 +51,25 @@ import {
  */
 export type PressSettle = () => Promise<string | null>;
 
+/**
+ * The writes a host's Buttons have out. Every ButtonPresses the host shows joins, and one that
+ * has gone from the screen (another object selected) stays until its last write has landed: the
+ * host's Save waits on all of them, not only the Button on screen, or a Save made after
+ * selecting another Button stored the first without its command.
+ */
+export class PressSettles {
+  private readonly all = new Set<PressSettle>();
+  join(settle: PressSettle): () => void {
+    this.all.add(settle);
+    return () => this.all.delete(settle);
+  }
+  /** Resolves once every write has landed, to why the first that failed did, or null. */
+  async settle(): Promise<string | null> {
+    const failed = await Promise.all([...this.all].map((s) => s()));
+    return failed.find((f) => f !== null) ?? null;
+  }
+}
+
 export type CueButtonConfig = Extract<LayoutObjectConfig, { type: "cue-button" }>;
 
 const PRESSES: readonly { value: PressKind; label: string }[] = [
@@ -72,7 +91,7 @@ export function ButtonPresses({
   cues,
   onConfig,
   onBound,
-  settleRef,
+  settles,
   draftObjects,
 }: {
   owner: PressOwner;
@@ -90,14 +109,14 @@ export function ButtonPresses({
    */
   onBound: (cue: string | null, layoutRev: number | undefined) => void;
   /**
-   * Filled with a function that resolves once every write this control has started, or is
-   * about to start for a typed field, has landed and bound the Button, to why the last one
-   * failed (null when it did not). A host that stores the Button on its own Save (Home's
-   * sheet, the layout editor) waits on it first: a Save that raced a pick stored the Button
-   * without its command and left the command with no Button, and a Save after a failed write
-   * stored a Button the operator had been told was not bound.
+   * Joined with a wait that resolves once every write this control has started, or is about to
+   * start for a typed field, has landed and bound the Button, to why the last one failed (null
+   * when it did not). A host that stores the Button on its own Save (Home's sheet, the layout
+   * editor) waits on it first: a Save that raced a pick stored the Button without its command
+   * and left the command with no Button, and a Save after a failed write stored a Button the
+   * operator had been told was not bound.
    */
-  settleRef?: MutableRefObject<PressSettle | null>;
+  settles?: PressSettles;
   /**
    * The objects of the layout being edited, as drafted and not yet saved. A Button duplicated
    * here and not yet saved presses the same command and is in no stored view, so the write
@@ -163,15 +182,22 @@ export function ButtonPresses({
     p.send();
   }
 
-  // Re-pointed every render, because flushPending reads refs and the closures above are new each time.
+  // Everything the wait reads is a ref, so the one joined on mount stays current. Unmounted, it
+  // stays joined until its last write has landed, the typed field the pane sends as it goes
+  // included: that is queued in this same unmount, so it is read a tick later.
   useEffect(() => {
-    if (!settleRef) return;
-    settleRef.current = async () => {
-      flushPending();
+    if (!settles) return;
+    const leave = settles.join(async () => {
+      const p = pending.current;
+      if (p) {
+        clearTimeout(p.timer);
+        p.send();
+      }
       await queue.current;
       return failure.current;
-    };
-  });
+    });
+    return () => queueMicrotask(() => void queue.current.then(leave));
+  }, [settles]);
 
   /** Write the Button's own command; the server binds the stored Button, and the host its draft. */
   function commit(target: PressTarget): Promise<void> {

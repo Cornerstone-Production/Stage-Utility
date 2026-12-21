@@ -409,7 +409,7 @@ lists. A PR that touches only documentation (Markdown, anywhere; an image or any
 file under `docs/` is not) runs none of them, and `build` passes. Documentation the test suite reads is
 not documentation for this: the release notes and their overrides, the integration
 pages, `docs/contributing.md` and `docs/reference/widgets.md` (`TEST_INPUTS` in the
-script). A PR that touches only test files (`*.test.ts`, `.tsx`, `.mjs`) and
+script). A PR that touches only test files (`*.test.ts`, `.tsx`) and
 documentation skips the app build, and runs lint, type-check, the audit, every test
 shard and the Worker's job. A PR that touches only `publish/servicecue/` and
 documentation runs the Worker's job alone, which then also lints the package, runs the
@@ -513,8 +513,9 @@ naming the check and giving the reason on the same line:
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'why')]
 ```
 
-`scripts/lint-shell.sh` rejects a `disable=` that names no `SCxxxx` check, and a
-`.shellcheckrc`. For zizmor, fix the workflow rather than adding a
+`scripts/lint-shell.sh` rejects a `disable=` that names no `SCxxxx` check (every
+`disable=` on a directive, not only the first), and a `.shellcheckrc`;
+`scripts/lint-powershell.ps1` rejects a suppression with no `Justification`. For zizmor, fix the workflow rather than adding a
 `# zizmor: ignore`.
 
 zizmor and the secret scan upload SARIF to code scanning, so their findings show
@@ -763,15 +764,16 @@ code: the module exists and exports every name in its Call column.
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
 | `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
-| `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
+| `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store; `stageWrite` for a writer that must stage several files before replacing any | `WriteQueue`, `KeyedQueue`, `atomicWrite`, `stageWrite` |
 | `main/types/css-color.ts` | Is this text a color the app stores, and what is it as numbers? (the picker and the server read one grammar) | `parseColor`, `isColorText` |
 | `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
 | `renderer/lib/age-label.ts` | How long ago, in words | `ageLabel`, `formatAge` |
-| `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push | `applyReplyUnlessPushed` |
+| `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push; a fetch with its timeout armed and read, for a request whose reply is not JSON (`fetchWithin`) | `applyReplyUnlessPushed`, `fetchWithin` |
 | `renderer/lib/app-zone.ts` | Which zone a page answers "what day is it" in | `appZoneOf` |
 | `renderer/lib/clipboard.ts` | Copying to the clipboard | `copyText` (returns whether it worked), `copyWithToast` |
 | `renderer/lib/clock-format.ts` | A time or date of an instant shown in the browser, in the app's zone and hour cycle | `formatClock`, `formatDate`, `formatDateTime` (`viewerZone()` to choose the page's own machine) |
+| `renderer/lib/download.ts` | Saving a file from the browser; a file the server answers as an attachment, fetched so a refusal is a toast (`fetchDownload` in `renderer/lib/api.ts`) | `downloadBlob`, `downloadJson`, `fileSlug` |
 | `renderer/lib/keyboard-target.ts` | Should a key press run a shortcut? | `isTypingTarget`, `modalOpen`, `isMod` |
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
@@ -837,6 +839,14 @@ difference.
 - Check UI work at the machine's LAN address, not `localhost`. To simulate a
   missing API on a dev server, delete it in the page:
   `Object.defineProperty(crypto, "randomUUID", { value: undefined })`.
+
+Displays also run in old embedded browsers, a Ross Ultritouch panel's among them.
+Nothing a panel can load (`index.html` for a display, `app.html` for
+`/servicecue`, and every chunk either reaches, shared modules from `main/`
+included) may use a regex lookbehind, `(?<=` or `(?<!`: an engine without one
+fails to parse the chunk and the page goes blank. Match the character and keep
+it, or test it in code. `scripts/check-display-bundle.ts` fails CI on one in the
+build.
 
 ## React state
 

@@ -23,7 +23,8 @@
 // things around a screen is a grid engine nobody can check.
 
 import type { HomeCardSize, LayoutObject } from "@main/types/views";
-import { COLUMNS, SIZES, sizeOf } from "./home-cards";
+import { uid } from "@main/services/uid";
+import { COLUMNS, SIZES, addCard, setSize, sizeOf } from "./home-cards";
 
 /** One card's footprint. `col`/`row` are 1-based, like CSS grid lines. */
 export interface Box {
@@ -235,4 +236,21 @@ export function placeNewCard(cards: readonly LayoutObject[], id: string): Layout
   const others = cards.filter((o) => o.id !== id);
   const row = rowsNeeded(boxesOf(others), 1);
   return cards.map((o) => (o.id === id ? { ...o, home: { ...o.home, col: 1, row } } : o));
+}
+
+/**
+ * An id for a new card, never handed out before. Counting the list repeated an
+ * id once a card was removed, so Remove on one of the pair removed both; and an
+ * id reused after its card is gone would hand the new card a removed Button's
+ * command, which is kept owned by its id (main/services/button-ownership.ts).
+ * Made once per click, outside the edit, because the save queue runs an edit
+ * more than once.
+ */
+export const newCardId = (type: string): string => uid(`home-${type}`);
+
+/** Add widget: a card of `type` at `size`, below everything on a page that has
+ *  been arranged rather than into the first free cell, which is often a gap
+ *  somebody left on purpose. */
+export function addNewCard(cards: readonly LayoutObject[], type: string, size: HomeCardSize, id: string): LayoutObject[] {
+  return placeNewCard(setSize(addCard(cards, type, id), id, size), id);
 }

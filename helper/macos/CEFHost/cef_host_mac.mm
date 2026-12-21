@@ -227,6 +227,17 @@ class Client : public CefClient,
   }
 
   // CefRequestHandler
+  // Every main-frame navigation, the app's own and redirects included, is the
+  // app's to allow (NavigationGuard in the Swift core): an output goes only to its
+  // server and the app's own data: pages. A subframe is the page's business.
+  bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool,
+                      bool is_redirect) override {
+    if (!frame->IsMain()) return false;
+    if (detached_ || !events_.navigating) return true;
+    std::string url = request->GetURL().ToString();
+    return !events_.navigating(events_.context, url.c_str(), is_redirect);
+  }
+
   void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus status, int error_code,
                                  const CefString& error_string) override {
     if (detached_ || !events_.process_gone) return;

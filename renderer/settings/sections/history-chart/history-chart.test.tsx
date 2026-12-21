@@ -566,6 +566,27 @@ describe("the live x domain", () => {
   });
 });
 
+describe("an ease interrupted by the end of live", () => {
+  // `useEasedValue` used to cancel its frame on a dependency change and, when
+  // the new ms was 0 (the record closed, or reduced motion), return without
+  // clearing the mid-ease value, pinning the domain edge there for good.
+  const MIN2 = 60_000;
+  const pts = (n: number) => Array.from({ length: n }, (_, i) => ({ t: T0 + i * MIN2, v: 100 + i }));
+  const edge = () => (document.querySelector("svg[role=img]") as SVGSVGElement).getAttribute("data-domain-end") ?? "";
+
+  test("going not-live mid-ease settles on the target, not the mid-tween value", async () => {
+    const props = { nowMs: T0 + 12 * MIN2, series: [series({ points: pts(13) })] };
+    const view = render(chart({ ...props, live: true }));
+    view.rerender(chart({ ...props, nowMs: T0 + 25 * MIN2, series: [series({ points: pts(26) })], live: true }));
+    // Mid-ease now. The record closes before the 600ms ease finishes.
+    view.rerender(chart({ ...props, nowMs: T0 + 25 * MIN2, series: [series({ points: pts(26) })], live: false }));
+    const settled = edge();
+    view.unmount();
+    render(chart({ ...props, nowMs: T0 + 25 * MIN2, series: [series({ points: pts(26) })], live: false }));
+    assert.equal(settled, edge(), "the domain edge stayed at a mid-ease value after live ended");
+  });
+});
+
 describe("measuring its own width", () => {
   test("a chart that mounts EMPTY still observes its host", async () => {
     // The width effect runs once, on mount, and returns early when the host is
