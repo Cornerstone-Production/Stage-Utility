@@ -65,6 +65,10 @@ On every SSE (re)connect the app primes itself from REST, in this order:
   ProdCom marks sensitive (see [Sensitive keywords](#sensitive-keywords))
 - `GET /api/v1/transcript?since=…&limit=200&offset=…` for the transcript so far
 
+Each of these reads, and **Test connection**, has 4 s for its whole answer and
+at most 4 MB of it; past either, or on a connection that breaks mid-answer, the
+read fails and says why.
+
 That transcript endpoint is paginated, mandatorily so, and ascending from the
 oldest entry the box still holds — often several days back. `since` narrows it to
 the same four-hour horizon the buffer keeps, and the app walks every page

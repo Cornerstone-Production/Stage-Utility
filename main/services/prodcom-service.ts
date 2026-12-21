@@ -14,12 +14,16 @@ import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
 import { armTimeout, cleared, clearedInterval, trailing } from "./timers.js";
 import { createSseReader, keepSocketAlive, parseSseBlock, SSE_MAX_BUFFER, type SseEvent } from "./sse-reader.js";
 import { asRecord, strNonBlank } from "../types/json-read.js";
+import { HttpStatusError, httpGetText } from "./capped-download.js";
 
 const RECONNECT_MS = 4000;
 /** Cap for one raw frame under `PRODCOM_DEBUG=1`; scrub()'s default 200 would cut a frame short. */
 const RAW_FRAME_LOG_MAX = 10_000;
 /** Half-open TCP can go quiet without emitting an error. WebSocket has its own heartbeat. */
 const SOCKET_KEEPALIVE_MS = 30_000;
+
+/** One REST read, connect to last byte. */
+const REQUEST_TIMEOUT_MS = 4000;
 
 /** Backstop only because the SSE endpoint sends no keepalive. */
 const STREAM_IDLE_MS = 15 * 60_000;
@@ -369,6 +373,10 @@ export class ProdComService extends ConnectionLifecycle {
   }
   protected get probeDeadlineMs(): number {
     return PROBE_DEADLINE_MS;
+  }
+  /** A REST read, whole. */
+  protected get requestTimeoutMs(): number {
+    return REQUEST_TIMEOUT_MS;
   }
 
   /** Test seam: whether the fallback's WebSocket retry is currently armed. */
@@ -962,42 +970,17 @@ export class ProdComService extends ConnectionLifecycle {
 
   /** "Test connection": hits `/api/v1/status`, which answers at once and names the version and channel count. */
   async test(host: string, port: number, apiKey: string | null): Promise<{ ok: boolean; message?: string }> {
-    return new Promise((resolve) => {
-      const req = http.get(
-        {
-          host,
-          port,
-          path: "/api/v1/status",
-          headers: { ...this.authHeaders(apiKey), Accept: "application/json" },
-          timeout: 4000,
-        },
-        (res) => {
-          const code = res.statusCode ?? 0;
-          if (code < 200 || code >= 300) {
-            res.destroy();
-            resolve({ ok: false, message: `ProdCom returned HTTP ${code}` });
-            return;
-          }
-          let body = "";
-          res.setEncoding("utf8");
-          res.on("data", (c: string) => (body += c));
-          res.on("end", () => {
-            const data = asRecord(asRecord(safeJson(body))?.["data"]);
-            const version = data ? str(data, "version") : null;
-            const count = data && typeof data["channelCount"] === "number" ? data["channelCount"] : null;
-            const detail = [version && `ProdCom ${version}`, count != null && `${count} channels`]
-              .filter(Boolean)
-              .join(", ");
-            resolve({
-              ok: true,
-              message: detail ? `${detail} at ${host}:${port}` : `Connected to ProdCom at ${host}:${port}`,
-            });
-          });
-        },
-      );
-      req.on("timeout", () => req.destroy(new Error("timeout")));
-      req.on("error", (e) => resolve({ ok: false, message: e.message }));
-    });
+    let body: string;
+    try {
+      body = await this.getJson(host, port, "/api/v1/status", apiKey);
+    } catch (e) {
+      return { ok: false, message: e instanceof HttpStatusError ? `ProdCom returned ${e.message}` : errorMessage(e) };
+    }
+    const data = asRecord(asRecord(safeJson(body))?.["data"]);
+    const version = data ? str(data, "version") : null;
+    const count = data && typeof data["channelCount"] === "number" ? data["channelCount"] : null;
+    const detail = [version && `ProdCom ${version}`, count != null && `${count} channels`].filter(Boolean).join(", ");
+    return { ok: true, message: detail ? `${detail} at ${host}:${port}` : `Connected to ProdCom at ${host}:${port}` };
   }
 
   /** bearerAuth is the only declared scheme. Callers set their own Accept header. */
@@ -1786,26 +1769,13 @@ export class ProdComService extends ConnectionLifecycle {
   }
 
   /** One GET, resolving the body or rejecting with a reason the caller can log. */
-  private getJson(host: string, port: number, path: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const req = http.get(
-        { host, port, path, headers: { ...this.authHeaders(this.apiKey), Accept: "application/json" }, timeout: 4000 },
-        (res) => {
-          const code = res.statusCode ?? 0;
-          if (code < 200 || code >= 300) {
-            res.resume();
-            reject(new Error(`HTTP ${code}`));
-            return;
-          }
-          let body = "";
-          res.setEncoding("utf8");
-          res.on("data", (c: string) => (body += c));
-          res.on("end", () => resolve(body));
-          res.on("error", (e) => reject(e));
-        },
-      );
-      req.on("timeout", () => req.destroy(new Error("timeout")));
-      req.on("error", reject);
+  private getJson(host: string, port: number, path: string, apiKey = this.apiKey): Promise<string> {
+    return httpGetText({
+      host,
+      port,
+      path,
+      headers: { ...this.authHeaders(apiKey), Accept: "application/json" },
+      timeoutMs: this.requestTimeoutMs,
     });
   }
 

@@ -33,6 +33,9 @@ playlist the API refuses — it answers 404 for a Planning Center linked playlis
 — is retried on a back-off (30 s, doubling to 10 minutes) rather than on every
 frame, and everything else on the panel is unaffected.
 
+Every one-off request (`/version`, a playlist, the macro list) has 4 s for its
+whole answer and at most 4 MB of it, and fails on anything outside 2xx.
+
 If a ProPresenter refuses `status/updates`, the service falls back to polling
 the same endpoints as REST reads, at the configured poll interval, and says so
 in the log. The fallback lasts for the rest of the run: the subscription is

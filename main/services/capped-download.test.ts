@@ -6,11 +6,13 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 
-import { commitPart, downloadWatchdog, readCapped, sha256OfFile, streamToPart } from "./capped-download.js";
+import { HttpStatusError, commitPart, downloadWatchdog, httpGetText, readCapped, sha256OfFile, streamToPart } from "./capped-download.js";
 
 let dir: string;
 beforeEach(async () => {
@@ -215,5 +217,58 @@ describe("downloadWatchdog", () => {
     assert.equal(live.size, 0);
     await settle(80);
     assert.ok(!w.signal.aborted);
+  });
+});
+
+/** A local server answering every request with `handle`, closed when the test ends. */
+async function lanPeer(t: TestContext, handle: http.RequestListener): Promise<number> {
+  const server = http.createServer(handle);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return (server.address() as AddressInfo).port;
+}
+const get = (port: number, extra: { timeoutMs?: number; maxBytes?: number } = {}) =>
+  httpGetText({ host: "127.0.0.1", port, path: "/", timeoutMs: extra.timeoutMs ?? 2000, maxBytes: extra.maxBytes });
+
+// Each case carries its own test timeout: the bug they pin is a request that never settles.
+describe("httpGetText", () => {
+  it("resolves a 2xx body as text", { timeout: 5000 }, async (t) => {
+    const port = await lanPeer(t, (_req, res) => res.end('{"ok":true}'));
+    assert.equal(await get(port), '{"ok":true}');
+  });
+
+  it("rejects outside 2xx with the status", { timeout: 5000 }, async (t) => {
+    const port = await lanPeer(t, (_req, res) => {
+      res.statusCode = 401;
+      res.end("no");
+    });
+    await assert.rejects(get(port), (e) => e instanceof HttpStatusError && e.status === 401);
+  });
+
+  it("gives up on a peer that keeps trickling, at the whole-request deadline", { timeout: 5000 }, async (t) => {
+    let timer: NodeJS.Timeout | undefined;
+    t.after(() => clearInterval(timer));
+    const port = await lanPeer(t, (_req, res) => {
+      res.writeHead(200);
+      timer = setInterval(() => res.write(" "), 20);
+    });
+    await assert.rejects(get(port, { timeoutMs: 300 }), /no answer within 0.3 s/);
+  });
+
+  it("refuses a body past the cap", { timeout: 5000 }, async (t) => {
+    const port = await lanPeer(t, (_req, res) => res.end("x".repeat(5000)));
+    await assert.rejects(get(port, { maxBytes: 1000 }), /answer over/);
+  });
+
+  it("rejects when the connection resets mid-body", { timeout: 5000 }, async (t) => {
+    const port = await lanPeer(t, (_req, res) => {
+      res.writeHead(200, { "Content-Length": "100" });
+      res.write("partial");
+      setTimeout(() => res.socket?.destroy(), 20);
+    });
+    await assert.rejects(get(port, { timeoutMs: 3000 }), (e) => !/no answer within/.test(String(e)));
   });
 });
