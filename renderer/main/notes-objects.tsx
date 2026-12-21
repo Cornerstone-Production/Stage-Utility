@@ -27,20 +27,23 @@ function useSavedContent(objectId: string, all: Record<string, NotesContent> | u
   const server = all?.[objectId];
   const [local, setLocal] = useState<NotesContent | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  /** From the keystroke until the save it schedules has settled. */
-  const pending = useRef(false);
+  /** Every keystroke's number, and the newest one a settled save carried. Equal
+   *  when nothing typed is still waiting or in flight: a save that settles while
+   *  later typing waits behind it does not count that typing as saved. */
+  const typed = useRef(0);
+  const settled = useRef(0);
 
   // Follow the server unless this operator is mid-edit, or a save FAILED —
   // otherwise a broadcast triggered by their own save would yank the cursor
   // back, and a failed save would silently replace what they wrote with the
   // older server copy.
   useEffect(() => {
-    if (!pending.current && !saveError) setLocal(null);
+    if (settled.current === typed.current && !saveError) setLocal(null);
   }, [server, saveError]);
 
   // The object id travels with the content: the commit runs after the render that
   // scheduled it, and must write to the object the text was typed into.
-  const commit = useTrailingCommit<{ objectId: string; content: NotesContent }>((next) => {
+  const commit = useTrailingCommit<{ objectId: string; content: NotesContent; keystroke: number }>(({ keystroke, ...next }) => {
     // The catch REPORTS rather than swallowing. api.ts throws and does not
     // toast, so an empty catch here would lose the operator's typing in
     // silence — "it looked saved until the next restart" is precisely the
@@ -56,13 +59,12 @@ function useSavedContent(objectId: string, all: Record<string, NotesContent> | u
         setSaveError(errorMessage(e));
         reportFailure("notes", "save that note", e);
       })
-      .finally(() => { pending.current = false; });
+      .finally(() => { settled.current = Math.max(settled.current, keystroke); });
   }, SAVE_DEBOUNCE_MS);
 
   function save(next: NotesContent) {
     setLocal(next);
-    pending.current = true;
-    commit({ objectId, content: next });
+    commit({ objectId, content: next, keystroke: ++typed.current });
   }
 
   // Read through readNotes: content stored before the server checked it (text

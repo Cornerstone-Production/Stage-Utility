@@ -312,6 +312,16 @@ describe("answering from a console", () => {
     assert.ok((c.textContent ?? "").includes("No quick replies are set up"), c.textContent ?? "");
   });
 
+  test("the same reply twice is two buttons, and React is not handed one key for both", (t) => {
+    // Keyed by the text alone, React warned of a duplicate key and could keep or
+    // drop the wrong button when the list changed.
+    const errors: string[] = [];
+    t.mock.method(console, "error", (...args: unknown[]) => void errors.push(args.map(String).join(" ")));
+    const c = mount({ state: stateOf([msg(1, [GREEN])], ["Copy", "Copy", "Need 2 min"]), interactive: true });
+    assert.deepEqual(buttons(c), ["Copy", "Copy", "Need 2 min"]);
+    assert.deepEqual(errors.filter((e) => /same key/.test(e)), [], "two answer buttons share a key");
+  });
+
   test("pressing one sends the reply with this widget's id and screen, for the message it answers", async () => {
     requests.length = 0;
     replyStatus = 201;

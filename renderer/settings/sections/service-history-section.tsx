@@ -13,6 +13,7 @@ import { ClockIcon, ChevronRightIcon, DownloadIcon, DropletIcon } from "lucide-r
 
 import { applyReplyUnlessPushed, invoke, onNotification, type ApiError } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
+import { logFailure } from "../../lib/report-failure";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { useHistoryLists } from "../../lib/use-history-lists";
 import { useServerNow } from "@renderer/lib/server-clock";
@@ -1213,6 +1214,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         setAttList((prev) => (prev.some((a) => a.serviceKey === key) ? prev : [...prev, att]));
       }
       toast.error(`Couldn't delete that recording: ${errorMessage(e)}`);
+      logFailure("history", "delete a recording", e, key);
     } finally {
       for (const off of offs) off();
     }
@@ -1382,6 +1384,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           return;
         }
         toast.error(`Couldn't update times: ${errorMessage(e)}`);
+        logFailure("history", "update times", e);
       }
     }
     async function recalc() {
@@ -1393,6 +1396,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // Say why: a service still recording, or one whose record could not be
         // saved yet, is refused with a reason the operator can act on.
         toast.error(`Recalculate failed: ${errorMessage(e)}`);
+        logFailure("history", "recalculate attendance", e);
       }
     }
     async function rebuildFromRaw() {
@@ -1417,6 +1421,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // Say why. The most likely refusal — the service is still recording —
         // is one the operator can act on.
         toast.error(`Rebuild failed: ${errorMessage(e)}`);
+        logFailure("history", "rebuild history", e);
       }
     }
     async function doResetPacing() {
@@ -1431,6 +1436,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // Broadcasts service-timeline:history → detail refreshes via the SSE handler.
       } catch (e) {
         toast.error(`Couldn't reset pacing: ${errorMessage(e)}`);
+        logFailure("history", "reset pacing", e);
       }
     }
     // Other same-day recordings this one could merge into (fix a mis-split service).
@@ -1468,6 +1474,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         toast.success("Merged");
       } catch (e) {
         toast.error(`Merge failed: ${errorMessage(e)}`);
+        logFailure("history", "merge services", e);
       }
     }
     /** An item stamp as its field shows it: seconds, unlike the service window
@@ -1570,6 +1577,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           toast.success(done);
         } catch (e) {
           toast.error(`${failed}: ${errorMessage(e)}`);
+          logFailure("history", "set an item's times", e, it.itemId);
         }
       });
     }
@@ -1598,6 +1606,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           await invoke("history:setItemCounted", { serviceKey: det.serviceKey, itemId: item.itemId, counted });
         } catch (e) {
           toast.error(`Couldn't update: ${errorMessage(e)}`);
+          logFailure("history", "set an item counted", e, item.itemId);
         }
       });
     }

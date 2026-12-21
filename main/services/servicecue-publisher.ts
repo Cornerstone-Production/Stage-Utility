@@ -293,6 +293,8 @@ export class ServiceCuePublisher {
   /** Why publishing could not start, when it was asked to: there is no run to say. */
   private configProblem: PublishProblem | null = null;
   private run: Run | null = null;
+  /** Counts stop() calls. An apply asked for before one does not start a run when its turn and its reads come after it. */
+  private stops = 0;
   private listening = false;
   /** Has this process ever had a request accepted by a page? If not, there is nothing out there for it to drop. */
   private everSent = false;
@@ -368,10 +370,11 @@ export class ServiceCuePublisher {
    * it answered comes back so the card can say so if it could not.
    */
   apply(opts: { dropCopy?: boolean } = {}): Promise<{ dropped?: DropResult }> {
-    return this.applying.enqueue(() => this.applyNow(opts));
+    const stops = this.stops;
+    return this.applying.enqueue(() => this.applyNow(opts, stops));
   }
 
-  private async applyNow(opts: { dropCopy?: boolean }): Promise<{ dropped?: DropResult }> {
+  private async applyNow(opts: { dropCopy?: boolean }, stops: number): Promise<{ dropped?: DropResult }> {
     const was = this.run?.target ?? null;
     const wasRunning = this.run !== null;
     this.halt();
@@ -403,6 +406,7 @@ export class ServiceCuePublisher {
 
     // Moving to another page leaves the old one holding its last rundown, and only this process knows the token that can clear it.
     const dropped = was && was.origin !== target.origin ? await this.dropOldCopy(was) : undefined;
+    if (this.stops !== stops) return dropped ? { dropped } : {};
     this.begin({ origin: target.origin, token: target.token });
     return dropped ? { dropped } : {};
   }
@@ -416,6 +420,7 @@ export class ServiceCuePublisher {
 
   /** Shutdown: stop cleanly. The page keeps what it holds; a restart is not a reason to blank it. */
   stop(): void {
+    this.stops++;
     this.halt();
   }
 

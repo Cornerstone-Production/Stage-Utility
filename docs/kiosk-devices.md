@@ -138,7 +138,9 @@ network; a refusal for that says so. If neither works, it installs nothing and s
 answered.
 A server that has not cached the zip yet sends nothing until it has all of it, so the
 installer waits on a server for up to 2 hours 10 minutes. A download from GitHub is given
-up on after a minute below 1 KB/s, with the same overall limit.
+up on after a minute below 1 KB/s, with the same overall limit. Every download follows
+at most five redirects, and only to `https://`: a redirect to plain `http://` fails
+the download.
 
 | Request | |
 |---|---|
@@ -806,9 +808,14 @@ refuses such a `STAGE_SERVER`. A Windows kiosk holds a `server` file and every
 reply to the same rules, and says so in its `kiosk.log`; it also ignores a `server`
 file that SYSTEM or Administrators do not own, or that is a link (an
 administrator writes it, so one anybody else wrote could point the screen, and its
-token, at a server of theirs), and finds the server by discovery instead. This is a check on form only. It does not tell a Stage
-Utility server's reply from one sent by any other host on the network, which a
-well-formed reply can still come from.
+token, at a server of theirs), and finds the server by discovery instead.
+A Mac's `--browser` kiosk holds a discovery reply to
+the same rules, and skips a reply that fails them on one network without missing a
+server answering on the next. It says so in the system log, which
+`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'` reads. It does not
+check its `server` file or a `STAGE_SERVER`. This is a check on form only. It does not
+tell a Stage Utility server's reply from one sent by any other host on the network,
+which a well-formed reply can still come from.
 
 Anything on the network can answer a probe, so the Mac output helper holds every
 answer to what a server sends. An answer whose `url` is not `http://` or `https://`

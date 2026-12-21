@@ -36,6 +36,15 @@ export function isUsableFloor(v: unknown): v is number {
   return Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= MAX_ID_NUMBER;
 }
 
+/**
+ * The next id, and the floor to save after it.
+ *
+ * Counts on only from what it can count on from: a floor that is not isUsableFloor
+ * (text from a hand edit, NaN, 2^53) is read as none, and an existing id numbered
+ * past MAX_ID_NUMBER is still never reissued but is not counted on from. Either
+ * one taken as it was made `n++` stop changing n, or never equal an id, and the
+ * walk below never ended: the server hung on the second Add.
+ */
 export function nextId(
   prefix: string,
   existingIds: readonly string[],
@@ -44,8 +53,8 @@ export function nextId(
   const used = new Set(existingIds);
   const highest = existingIds
     .map((id) => idNumber(prefix, id))
-    .filter((n) => Number.isFinite(n));
-  let n = Math.max(floor, highest.length > 0 ? Math.max(...highest) + 1 : 1);
+    .filter((n) => Number.isFinite(n) && n <= MAX_ID_NUMBER);
+  let n = Math.max(isUsableFloor(floor) ? floor : 0, highest.length > 0 ? Math.max(...highest) + 1 : 1);
   while (used.has(`${prefix}-${n}`)) n++;
   return { id: `${prefix}-${n}`, nextFloor: n + 1 };
 }

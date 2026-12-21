@@ -45,6 +45,7 @@ import { Segmented } from "../../editor/inspector-rows";
 import { invoke } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { logReadFailure } from "../../lib/client-log";
+import { useLatestRef } from "../../lib/use-latest-ref";
 import { VideoObject } from "../../main/video/video-object";
 import { bFramesSentence, isObsWhipFeed } from "./b-frames-copy";
 import { SIDE_PANE } from "./side-pane";
@@ -260,13 +261,13 @@ function draftAddress(d: Draft): string {
 function draftSource(d: Draft): VideoSource {
   switch (d.kind) {
     case "pull":
-      return { kind: "pull", url: d.pullUrl, username: d.pullUsername };
+      return { kind: "pull", url: d.pullUrl.trim(), username: d.pullUsername.trim() };
     case "push":
       return { kind: "push", protocol: d.pushProtocol };
     case "embed":
-      return { kind: "embed", player: d.embedPlayer, ref: d.embedRef };
+      return { kind: "embed", player: d.embedPlayer, ref: d.embedRef.trim() };
     case "external":
-      return { kind: "external", url: d.externalUrl };
+      return { kind: "external", url: d.externalUrl.trim() };
   }
 }
 
@@ -301,7 +302,7 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
     // The server answers an empty address with a bare "invalid" and accepts a
     // scheme-only one ("rtsp://") as a feed that can never play; the empty
     // field used to be pre-filled with that scheme, so both are caught here.
-    if ((source.kind === "pull" || source.kind === "external") && /^([a-z][a-z0-9+.-]*:\/\/)?$/i.test(source.url.trim())) {
+    if ((source.kind === "pull" || source.kind === "external") && /^([a-z][a-z0-9+.-]*:\/\/)?$/i.test(source.url)) {
       setError("Enter the address, including what comes after the scheme (for example rtsp://192.0.2.10/stream)");
       return;
     }
@@ -690,27 +691,35 @@ function PushAddressFields({ feedId, protocol, relayRunning }: { feedId: string;
     selectOnReveal.current = false;
     addressRef.current?.select();
   }, [revealed]);
-  /** Every request this component makes — a preview
-   *  load() or a rotation — takes a ticket, and a response is applied only
-   *  if its own ticket is still the newest one issued. Without this, two
-   *  requests in flight together apply in WHATEVER ORDER THEY RESOLVE, not
-   *  the order they were ISSUED in: flipping the segmented control to
-   *  preview a protocol, then clicking New password before that preview's
-   *  own GET has returned, could have the (fast) rotation land first and
-   *  then the (slower) STALE preview overwrite it right back — showing an
-   *  address the rotation had already replaced. */
-  const requestSeq = useRef(0);
+  /** The password on screen is whichever answer is newest AND not older than a
+   *  rotation. Three counters say so:
+   *  - `loadSeq`: preview reads. A read answers only if no newer read has begun,
+   *    so flipping the protocol twice cannot paint the first answer last.
+   *  - `rotationSeq`: rotations. Only the newest one's answer, report or
+   *    failure is shown; an older one that lands late is ignored.
+   *  - `dataEpoch`: bumped when a rotation starts and when the newest one
+   *    settles. A read that began before either may have been served before the
+   *    new password existed, so it is dropped, and the rotation's own settle
+   *    puts the fresh value on screen (its answer, or a re-read). Without it a
+   *    read begun mid-rotation landed last and showed the revoked password with
+   *    no error. */
+  const loadSeq = useRef(0);
+  const rotationSeq = useRef(0);
+  const dataEpoch = useRef(0);
+  const currentProtocol = useLatestRef(protocol);
 
   const load = useCallback(() => {
-    const seq = ++requestSeq.current;
+    const seq = ++loadSeq.current;
+    const epoch = dataEpoch.current;
+    const current = () => seq === loadSeq.current && epoch === dataEpoch.current;
     return invoke<PushAddress>("video:pushAddress", { id: feedId, protocol }).then(
       (r) => {
-        if (seq !== requestSeq.current) return; // superseded by a newer request — drop it
+        if (!current()) return;
         setData(r);
         setLoadError(null);
       },
       (err: unknown) => {
-        if (seq !== requestSeq.current) return;
+        if (!current()) return;
         logReadFailure("video", "the push address", err);
         setLoadError("Couldn't read the push address.");
       },
@@ -720,43 +729,44 @@ function PushAddressFields({ feedId, protocol, relayRunning }: { feedId: string;
   useEffect(() => {
     void load();
   }, [load]);
+  // A rotation outlives the render that started it, so its re-read must use the
+  // protocol the control shows when it lands, not the one at the click.
+  const latestLoad = useLatestRef(load);
 
   async function handleNewPassword() {
     setRotating(true);
-    const seq = ++requestSeq.current;
+    const seq = ++rotationSeq.current;
+    dataEpoch.current++;
+    // Settling: the newest rotation ends the epoch it began, so a read that
+    // overlapped it is dropped. Returns false for a rotation a newer one replaced.
+    const finish = () => {
+      if (seq !== rotationSeq.current) return false;
+      dataEpoch.current++;
+      setRotating(false);
+      return true;
+    };
     try {
       const r = await invoke<PushAddress & RotationResult>("video:newPushPassword", { id: feedId });
-      // The rotation's own report — what happened to whoever was
-      // publishing — describes THIS call, never "whatever the control
-      // currently shows," so it must never be dropped just because the
-      // control was flipped to a different protocol while the request was
-      // in flight. Only the DATA a later request
-      // could already have replaced is gated by the counter below.
+      if (!finish()) return;
+      // What happened to whoever was publishing describes THIS call, so it
+      // shows whatever the control is previewing by now.
       setRotation({ applied: r.applied, kicked: r.kicked });
       setRotationError(null);
       setCopyHint(null);
-      if (seq !== requestSeq.current) return; // a newer request already owns the data shown now
-      if (protocol === r.protocol) {
-        // The control is showing the feed's own saved protocol — r's own
-        // answer already IS that protocol's fresh address; no second round
-        // trip needed.
+      // r answers for the feed's SAVED protocol. If the control still shows
+      // that one it is the fresh address already; if the operator flipped to a
+      // different, unsaved one, re-read that preview now the password has moved.
+      if (currentProtocol.current === r.protocol) {
         setData({ protocol: r.protocol, address: r.address, password: r.password });
+        setLoadError(null);
       } else {
-        // The control is previewing a DIFFERENT, unsaved protocol. Showing
-        // r's own (saved-protocol) address here would show an address for a
-        // protocol the control does not even have selected, so the control
-        // and the address field would stop matching. Re-preview the protocol the control shows, now with the
-        // fresh password. Safe to land out of order: the request counter
-        // above drops it if a newer request has since started.
-        void load();
+        void latestLoad.current();
       }
     } catch (err) {
-      // Same reasoning as above: a rotation failure IS the report worth
-      // showing, regardless of what is being previewed by the time it
-      // arrives.
+      if (!finish()) return;
       setRotationError(errorMessage(err));
-    } finally {
-      setRotating(false);
+      // Whether the password moved is not known: re-read what the relay holds.
+      void latestLoad.current();
     }
   }
 

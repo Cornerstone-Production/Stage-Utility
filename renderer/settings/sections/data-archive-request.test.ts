@@ -40,3 +40,34 @@ describe("postArchive", () => {
     assert.deepEqual(await postArchive("/api/archive/import", BYTES, { failure: "x" }), { added: [] });
   });
 });
+
+describe("postArchive, further", () => {
+  test("a body that stalls after the headers is a timeout, not 'not readable'", { timeout: 3000 }, async () => {
+    mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: () => new Promise((_r, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason))),
+    }));
+    await assert.rejects(
+      postArchive("/api/archive/import", BYTES, { failure: "Import failed.", timeoutMs: 20 }),
+      (e: Error) => /Import failed\. The server did not answer in time/.test(e.message),
+    );
+  });
+
+  test("it is a write: a shared read sent before it is not joined by one sent after", async () => {
+    const { invoke } = await import("../../lib/api.js");
+    let reads = 0;
+    const waiting: Array<() => void> = [];
+    mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Promise.resolve(Response.json({ added: [] }));
+      if (url === "/api/pco/live") reads++;
+      return new Promise((resolve) => waiting.push(() => resolve(Response.json({ mode: "none" }))));
+    });
+    const before = invoke("pco:getLive");
+    await postArchive("/api/archive/import", BYTES, { failure: "x" });
+    const after = invoke("pco:getLive");
+    for (const w of waiting.splice(0)) w();
+    await Promise.all([before, after]);
+    assert.equal(reads, 2, "a read sent after the import joined one sent before it");
+  });
+});

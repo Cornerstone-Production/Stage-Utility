@@ -41,7 +41,7 @@ export async function saveLayoutTemplate(name: string, layout: LayoutDTO): Promi
     layout: cloneLayout(layout),
     createdAt: new Date().toISOString(),
   };
-  console.log(`[stage-controller] saveLayoutTemplate "${scrub(tpl.name)}" (${tpl.layout.objects.length} objects)`);
+  console.log(`[layout-library] saveLayoutTemplate "${scrub(tpl.name)}" (${scrub(tpl.layout.objects.length)} objects)`);
   return layoutTemplatesStore.update((list) => [...list, tpl]);
 }
 
@@ -55,13 +55,13 @@ export async function updateLayoutTemplate(id: string, patch: { name?: string; l
         : t,
     );
   });
-  console.log(`[stage-controller] updateLayoutTemplate ${scrub(id)}`);
+  console.log(`[layout-library] updateLayoutTemplate ${scrub(id)}`);
   return updated;
 }
 
 export async function deleteLayoutTemplate(id: string): Promise<LayoutTemplate[]> {
   const list = await layoutTemplatesStore.update((list) => without(list, id, "saved layout"));
-  console.log(`[stage-controller] deleteLayoutTemplate ${scrub(id)}`);
+  console.log(`[layout-library] deleteLayoutTemplate ${scrub(id)}`);
   return list;
 }
 
@@ -81,12 +81,12 @@ export async function saveLayoutGroup(name: string, object: LayoutObject): Promi
     object: cloneLayoutObject(object), // fresh ids so the library copy is isolated
     createdAt: new Date().toISOString(),
   };
-  console.log(`[stage-controller] saveLayoutGroup "${scrub(group.name)}" (${scrub((group.object.children?.length ?? 0))} children)`);
+  console.log(`[layout-library] saveLayoutGroup "${scrub(group.name)}" (${scrub((group.object.children?.length ?? 0))} children)`);
   return layoutGroupsStore.update((list) => [...list, group]);
 }
 
 export async function deleteLayoutGroup(id: string): Promise<LayoutGroup[]> {
   const list = await layoutGroupsStore.update((list) => without(list, id, "saved group"));
-  console.log(`[stage-controller] deleteLayoutGroup ${scrub(id)}`);
+  console.log(`[layout-library] deleteLayoutGroup ${scrub(id)}`);
   return list;
 }

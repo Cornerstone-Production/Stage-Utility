@@ -82,7 +82,7 @@ describe("the Ross TSL feeds panel", () => {
 });
 
 describe("the ProPresenter instances panel", () => {
-  test("a new instance is born with a free name, port 1025 and poll 500, and Save sends it", async () => {
+  test("a new instance is born with a free name, and port 1025, and Save sends it", async () => {
     await mountProp([{ id: "i1", name: "Auditorium 2", host: "192.0.2.40", port: 1025 }]);
     fireEvent.click(button("Add instance"));
     await settle();
@@ -90,14 +90,14 @@ describe("the ProPresenter instances panel", () => {
     await settle();
     const rows = savedBody("propresenter")!.config.instances as Record<string, unknown>[];
     assert.deepEqual(rows.map(({ id: _id, ...rest }) => rest), [
-      { name: "Auditorium 2", host: "192.0.2.40", port: 1025, pollMs: 500 },
-      { name: "Auditorium 3", host: "", port: 1025, pollMs: 500 },
+      { name: "Auditorium 2", host: "192.0.2.40", port: 1025 },
+      { name: "Auditorium 3", host: "", port: 1025 },
     ]);
     assert.match(text(), /ProPresenter instances saved\./);
   });
 
   test("a row never saved says Not saved, and a saved one has the live badge slot", async () => {
-    await mountProp([{ id: "i1", name: "Overflow", host: "192.0.2.40", port: 1025, pollMs: 500 }]);
+    await mountProp([{ id: "i1", name: "Overflow", host: "192.0.2.40", port: 1025 }]);
     fireEvent.click(button("Add instance"));
     await settle();
     assert.equal((text().match(/Not saved/g) ?? []).length, 2, "the saved row has no live status yet and the new one is unsaved");
@@ -107,7 +107,7 @@ describe("the ProPresenter instances panel", () => {
 describe("a refused Save", () => {
   for (const panel of [
     { name: "feeds", tag: "ross-tsl", logTag: "tsl", save: "Save feeds", mount: (cb: () => void) => mountTsl([{ id: "f1", metric: "attendance", zoneId: null, displayIndex: 0 }], cb) },
-    { name: "instances", tag: "propresenter", logTag: "propresenter", save: "Save instances", mount: (cb: () => void) => mountProp([{ id: "i1", name: "A", host: "h", port: 1025, pollMs: 500 }], cb) },
+    { name: "instances", tag: "propresenter", logTag: "propresenter", save: "Save instances", mount: (cb: () => void) => mountProp([{ id: "i1", name: "A", host: "h", port: 1025 }], cb) },
   ]) {
     test(`on the ${panel.name} panel toasts the reason, hands up no state, and leaves the button usable`, async () => {
       const g = globalThis as unknown as { fetch: typeof fetch };
