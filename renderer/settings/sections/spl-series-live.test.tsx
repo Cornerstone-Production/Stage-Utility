@@ -24,6 +24,7 @@ const { act, render, cleanup, screen } = await import("@testing-library/react");
 const React = await import("react");
 const { SplDetailOnPage } = await import("../../test-fixtures/spl-detail.js");
 const { unmountAndTeardown } = await import("../../test-dom.js");
+const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
@@ -113,6 +114,8 @@ function routed(series: (key: string) => { status: number; body?: unknown }): Ro
     releaseNewest: () => pending.pop()?.(),
     fetch: (async (input: string) => {
       const url = String(input);
+      // The recorder's own record: the service these tests mount, live.
+      if (url.includes("/api/spl/history/current")) return { ok: true, status: 200, json: async () => record(KEY, { live: true }) };
       if (!url.includes("/series")) return { ok: true, status: 200, json: async () => ({ metrics: [] }) };
       const key = decodeURIComponent(/history\/([^/]+)\/series/.exec(url)?.[1] ?? "");
       asks.push(key);
@@ -153,6 +156,9 @@ beforeEach(async () => {
   localStorage.clear();
   localStorage.setItem("spl:visibleMetrics", JSON.stringify(["LAeq 1"]));
   KEY = `svc${++keyN}:1:1`;
+  // The last test's broadcast would otherwise be replayed to this one's chart as
+  // the record the recorder is writing, and its record would not be live.
+  __resetReplayCacheForTests();
   await pinPageClock(T0 + 30 * MIN);
 });
 afterEach(cleanup);
@@ -346,8 +352,11 @@ describe("the live refetch", () => {
       );
       await settle();
       await eventually(() => assert.ok(r.asksFor(KEY) >= 1, "the series was never asked for"));
+      // Closed: an edit in History broadcasts its record on this channel. An OPEN
+      // record for another service is the recorder moving on, which ends this
+      // one's live view (open-record-axis.test.tsx).
       await act(async () => {
-        FakeEventSource.last?.push("spl:history", record("other:9:9", { live: true }));
+        FakeEventSource.last?.push("spl:history", record("other:9:9"));
       });
       await settle();
       assert.equal(r.asksFor(KEY), 1, `asks=${JSON.stringify(r.asks)}`);
