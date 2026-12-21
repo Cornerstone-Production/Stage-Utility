@@ -67,12 +67,15 @@ describe("scripts/lint-powershell.ps1 suppressions", { skip: hasPwsh ? false : "
     tmp((repo) => {
       const git = (...a: string[]) => spawnSync("git", a, { cwd: repo, encoding: "utf8" });
       git("init", "-q");
-      const files = ["scripts/kiosk/install-windows.ps1", "scripts/kiosk/kiosk-update-windows.ps1", "scripts/kiosk/kiosk-windows.ps1"];
+      // The script's own list, so a file added to it later is stubbed here without this test changing.
+      const listed = /\$Files = @\(([^)]*)\)/.exec(fs.readFileSync(SCRIPT, "utf8"))?.[1] ?? "";
+      const files = [...listed.matchAll(/'([^']+\.ps1)'/g)].map((m) => m[1] ?? "");
+      assert.ok(files.includes("scripts/kiosk/kiosk-windows.ps1"), `read the script's file list: ${files.join(", ")}`);
       for (const f of files) {
         fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
         fs.writeFileSync(path.join(repo, f), "# stub\n");
       }
-      fs.writeFileSync(path.join(repo, files[2] ?? ""), suppress("'PSAvoidUsingWriteHost', ''"));
+      fs.writeFileSync(path.join(repo, "scripts/kiosk/kiosk-windows.ps1"), suppress("'PSAvoidUsingWriteHost', ''"));
       fs.copyFileSync(SCRIPT, path.join(repo, "scripts", "lint-powershell.ps1"));
       git("add", "scripts");
       const r = spawnSync("pwsh", ["-NoProfile", "-File", "scripts/lint-powershell.ps1"], { cwd: repo, encoding: "utf8" });
