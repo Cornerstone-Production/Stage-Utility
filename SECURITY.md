@@ -30,7 +30,9 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   the same trust domain as the service user.
 
   **What this protects against:** plaintext credentials in config files, accidental commits,
-  and config-snapshot exports (secrets are excluded from export/import). Encryption-at-rest is
+  and config-snapshot exports (credentials are excluded from export/import; the one secret an
+  export carries is each published stage plot venue's link, so anyone holding an export can
+  open those plots, see [Where your data lives](docs/ops/reliability.md#where-your-data-lives)). Encryption-at-rest is
   *not* a defense against an attacker who already has filesystem read access as the service
   user — anyone with both the key and `secrets.bin` can decrypt. That case is not solvable by
   app-level crypto for an unattended service; see OS-level hardening below.
