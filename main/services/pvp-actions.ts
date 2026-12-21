@@ -5,6 +5,7 @@ import type { ActionDef, ActionResult } from "../types/automation.js";
 import { findPvpLayer, hasContent, type PvpLayerDTO } from "../types/pvp.js";
 import { pvpService } from "./pvp-service.js";
 import { externKeyed } from "../types/extern-keyed.js";
+import { scrub } from "./scrub.js";
 
 const ok = (detail: string): ActionResult => ({ ok: true, detail });
 const fail = (detail: string): ActionResult => ({ ok: false, detail });
@@ -195,7 +196,7 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
           given === undefined || given === null || given === ""
             ? "no opacity percent configured"
             : `opacity must be between 0 and 100, not "${String(given)}"`;
-        console.warn(`[pvp] set-layer-opacity refused: ${reason}`);
+        console.warn(`[pvp] set-layer-opacity refused: ${scrub(reason)}`);
         return fail(reason);
       }
       const r = await resolveLayer(params);
