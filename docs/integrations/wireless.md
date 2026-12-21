@@ -75,6 +75,9 @@ meter rate is set once and applies to all wireless gear; it defaults to 1000 ms,
 from 100 ms to 60 000 ms (one minute), and changing it reconnects every connection. A
 rate saved past a minute before that ceiling existed is left in the settings and run at
 one minute, with a `[wireless]` line on `/log` at start-up, until it is set again.
+A Sennheiser EW-DX receiver is the exception to what the rate means: its telemetry is
+a 15-second subscription renewed on a timer, so it renews every 10 s at any meter rate
+of 10 s or more, and at the meter rate below that.
 
 **On a layout:** add object → wireless:
 - **Wireless summary** — online count (`online/total`), the lowest battery %, and
@@ -228,7 +231,10 @@ A receiver that drops is retried with a growing back-off, clamped to the service
 window — so gear nobody is looking at is not polled hard all week. Opening the
 Wireless Gear panel overrides that: while you are watching, retries stay brisk
 regardless of the window, so a pack you are waiting on comes back promptly rather
-than on the dormant schedule.
+than on the dormant schedule. A retry already queued on the dormant schedule is
+pulled forward the same way when the panel opens, to what it would have waited had
+it been queued then, and `/log` says so (`[<driver>] a retry queued for later is now
+due in 0s: the wireless panel is open`). Closing the panel never pushes one out.
 
 A device that goes away without closing its connection is noticed rather than
 left reading its last figures. Shure links send a heartbeat every minute on top

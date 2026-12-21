@@ -88,6 +88,11 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
   /** Sent once when the socket is ready — static queries + initial subscriptions. */
   protected abstract onConnected(): void;
 
+  /** How often onPoll runs. The meter rate, unless a subclass needs it faster. */
+  protected pollIntervalMs(): number {
+    return this.meterRateMs;
+  }
+
   /** Sent on every poll tick — subscription renewals and/or metering queries. */
   protected abstract onPoll(): void;
 
@@ -193,7 +198,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
     this.stopLinkTimers();
     // Liveness probe: a GET on the device name is harmless and universally answered.
     this.every("ping", PING_INTERVAL_MS, () => this.send({ device: { name: null } }));
-    this.every("poll", this.meterRateMs, () => this.onPoll());
+    this.every("poll", this.pollIntervalMs(), () => this.onPoll());
     this.armSilenceWatchdog();
     // Prime immediately.
     this.send({ device: { name: null } });
