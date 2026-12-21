@@ -18,7 +18,8 @@ import { APP_ROOT } from "./app-root.js";
 export function pkgVersion(root: string = APP_ROOT): string {
   try {
     const v = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
-    if (v) return v;
+    // A string: {"version": 1} is a manifest with no usable version, not "1".
+    if (typeof v === "string" && v) return v;
   } catch {
     // no manifest — packaged install
   }

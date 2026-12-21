@@ -125,3 +125,21 @@ describe("the pending target, for listeners that mount late", () => {
     assert.equal(pendingFlashTarget(), null, "an abandoned search must not stay pending");
   });
 });
+
+describe("an id that is not a CSS-safe string", () => {
+  // Output ids are server-made ("screen-3") and a restore refuses any that is not
+  // [A-Za-z0-9_-], so none reaches this today. The lookup must not depend on that:
+  // a quote or a backslash in a selector string throws inside the animation frame,
+  // where nothing catches it and `pending` stays set.
+  test("is still found and highlighted", async () => {
+    const id = 'screen-"quoted\\back]';
+    const el = document.createElement("div");
+    el.setAttribute("data-flash-id", id);
+    document.body.appendChild(el);
+    flashTarget(id);
+    await afterFrames();
+    assert.ok(el.classList.contains(FLASH_CLASS), "an id with a quote or a backslash was never found");
+    assert.equal(pendingFlashTarget(), null);
+    el.remove();
+  });
+});

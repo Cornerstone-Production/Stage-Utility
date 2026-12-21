@@ -175,3 +175,38 @@ test("a failed run stores a sentence in lastError, not the error's own text nami
   assert.ok(!after.lastError.includes(dataDir), `lastError names the data folder: ${after.lastError}`);
   assert.equal(after.lastRunAt, null, "a failed run must not advance lastRunAt");
 });
+
+// ── A run and the schedule beside it ───────────────────────────────────────
+
+test("a schedule change made while a backup runs is kept, and a second Back up now answers that run", async (t) => {
+  const { backupScheduler } = await import("./backup-scheduler.js");
+  const { configSnapshot } = await import("./config-snapshot.js");
+  await backupScheduler.setSchedule({ enabled: false, includeArchive: false, keep: 10, destination: path.join(dataDir, "held-run") });
+  backupScheduler.stop();
+
+  // Hold the run inside its build, where a real archive spends minutes.
+  let building!: () => void;
+  const started = new Promise<void>((r) => (building = r));
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const build = configSnapshot.build.bind(configSnapshot);
+  t.mock.method(configSnapshot, "build", async (name?: string) => {
+    building();
+    await held;
+    return build(name);
+  });
+
+  const first = backupScheduler.runNow();
+  await started;
+  await backupScheduler.setSchedule({ keep: 3 });
+  backupScheduler.stop();
+  const second = backupScheduler.runNow();
+  release();
+  const [ran, again] = await Promise.all([first, second]);
+
+  assert.equal(ran.lastError, null, `the run failed: ${ran.lastError}`);
+  assert.equal((await backupScheduler.getSchedule()).keep, 3, "the run saved the schedule it read before the change back over it");
+  assert.equal(ran.keep, 3);
+  assert.ok(again.lastRunAt, "a second Back up now answered the schedule from before the run");
+  assert.deepEqual(again, ran);
+});
