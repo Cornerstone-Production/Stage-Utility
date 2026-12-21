@@ -1470,7 +1470,7 @@ TOKEN="\$(cat "\$STATE_DIR/token" 2>/dev/null || true)"
 BOUND_FILE="\$STATE_DIR/bound-to"
 
 # A LaunchAgent's stderr goes nowhere, so each line also goes to the system log,
-# where \`log show --predicate 'eventMessage CONTAINS "[kiosk]"'\` finds it.
+# where \`/usr/bin/log show --predicate 'eventMessage CONTAINS "[kiosk]"'\` finds it.
 say() {
   echo "\$1" >&2
   logger -t stage-utility-kiosk "\$1" 2>/dev/null || true
