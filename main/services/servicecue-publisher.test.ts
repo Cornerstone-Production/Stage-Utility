@@ -823,14 +823,26 @@ describe("starting and stopping", () => {
     h.page.respond = (req) => (req.method === "GET" ? "hang" : { status: 204 });
     await h.pub.start();
     await waitFor(() => h.page.requests.length === 1, "the first request", 3000);
-    const started = performance.now();
-    h.pub.stop();
-    assert.ok(performance.now() - started < 100, "stop() waited on the network");
-    // The request the page was sitting on is cut, not left to run out its ten seconds.
-    await waitFor(() => h.page.dropped === 1, "the request in flight to be cut", 2000);
-    const made = h.page.requests.length;
-    await sleep(150);
-    assert.equal(h.page.requests.length, made, "something was sent after stop()");
+    // Counted where this process hands a request to the network, not at the page: the page
+    // counts whatever reaches its port, and another test file's client dialing a port it
+    // once had can reach it.
+    const sent: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      sent.push(`${init?.method ?? "GET"} ${String(input instanceof Request ? input.url : input)}`);
+      return real(input, init);
+    }) as typeof fetch;
+    try {
+      const started = performance.now();
+      h.pub.stop();
+      assert.ok(performance.now() - started < 100, "stop() waited on the network");
+      // The request the page was sitting on is cut, not left to run out its ten seconds.
+      await waitFor(() => h.page.dropped === 1, "the request in flight to be cut", 2000);
+      await sleep(150); // seven heartbeats' worth
+    } finally {
+      globalThis.fetch = real;
+    }
+    assert.deepEqual(sent, [], "something was sent after stop()");
   });
 
   for (const when of ["before the start's turn comes", "while the start reads the settings"] as const) {
