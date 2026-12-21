@@ -545,6 +545,10 @@ and saved layouts, the views, the screens' names, the settings lists of text, th
 notes, the saved colors, the saved layout and group libraries and the context bar
 are the exception: one bad field in them never refuses the restore.
 
+- **Settings maps.** One bad entry in the icon colors, icon glyphs, caption
+  channel colors, integration switches or integration configs is dropped, with one
+  `[config-snapshot]` line naming the field and the stored value. Only a wrong
+  type for the map itself refuses the restore.
 - **Mic slots.** A slot, a slot list, a plan's slot exception or a board entry that
   no reader can use is kept as stored for the reader to skip. A slot board's blank
   name is restored as its id and any other cut to one line of 80 characters, and
