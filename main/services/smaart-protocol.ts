@@ -24,6 +24,7 @@
 
 import { clamp } from "./clamp.js";
 import { toError } from "./errors.js";
+import { scrub } from "./scrub.js";
 
 /** Flattened SPL metric values keyed exactly as Smaart names them. */
 export interface SplMetrics {
@@ -129,6 +130,8 @@ export class ModernSmaartAdapter implements SmaartAdapter {
   private control: WebSocket | null = null;
   private seq = 1;
   private pending: Pending[] = [];
+  /** An unmatched reply is said once per control connection, not once per frame. */
+  private strayLogged = false;
 
   constructor(
     private readonly host: string,
@@ -167,6 +170,7 @@ export class ModernSmaartAdapter implements SmaartAdapter {
       const outcome = await this.negotiate(ws);
       if (outcome.kind === "root") {
         this.control = ws;
+        this.strayLogged = false;
         this.attachSteadyHandlers(ws);
         this.apiVersion = path.replace(/\D/g, "") || "?";
         this.serverInfo = {
@@ -273,12 +277,19 @@ export class ModernSmaartAdapter implements SmaartAdapter {
     } catch {
       return;
     }
-    // Prefer correlating by sequenceNumber; fall back to FIFO (the server does
-    // not always echo it, and we keep request volume low + serialized).
+    // Correlate by sequenceNumber. FIFO only for a frame that carries none (the
+    // server does not always echo it, and requests are few and serialized): a
+    // number that matches nothing is a late reply to a request that timed out,
+    // and must not resolve the next one.
     const echoed = num(msg.sequenceNumber);
-    let idx = echoed != null ? this.pending.findIndex((p) => p.seq === echoed) : -1;
-    if (idx === -1 && this.pending.length) idx = 0;
-    if (idx === -1) return;
+    const idx = echoed === null ? (this.pending.length ? 0 : -1) : this.pending.findIndex((p) => p.seq === echoed);
+    if (idx === -1) {
+      if (echoed !== null && !this.strayLogged) {
+        this.strayLogged = true;
+        console.warn(`[smaart] dropped a reply to no pending request (sequence ${scrub(echoed)}); further ones go unlogged`);
+      }
+      return;
+    }
     const [p] = this.pending.splice(idx, 1);
     clearTimeout(p.timer);
     p.resolve(msg);
