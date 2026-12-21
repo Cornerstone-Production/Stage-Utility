@@ -139,5 +139,8 @@ export interface DeviceProvider {
    *  driver with no silence watchdog of its own has this: for the others a
    *  "connected" state is already recent proof. */
   check?(timeoutMs: number): Promise<Failure | null>;
+  /** Run a queued reconnect now rather than when its back-off ends; false when
+   *  none is queued. A test uses it so a fixed fault reads as fixed. */
+  retryNow?(): boolean;
   getConnectionState(): ConnectionState;
 }

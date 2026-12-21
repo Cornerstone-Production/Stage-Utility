@@ -45,8 +45,8 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
   // reconnect to a device that still refuses the command says so again.
   private rejectionLogged = false;
   private enabled = false;
-  /** Tests waiting for the next thing the device sends. */
-  private readonly answerWaiters = new Set<() => void>();
+  /** Tests waiting for the next thing the device sends, or for the link to end. */
+  private readonly answerWaiters = new Set<(failure: Failure | null) => void>();
   private cfg: ShureConfig = { host: "", port: 2202, channels: 1, meterRateMs: 1000 };
 
   protected get meterRateMs(): number {
@@ -77,6 +77,12 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     this.destroySocket();
     this.setState("disconnected");
     this.markAllChannelsOffline();
+    this.settleChecks(unreachable("receiver"));
+  }
+
+  /** Answer every waiting test: null when the device spoke, else why the link ended. */
+  private settleChecks(failure: Failure | null): void {
+    for (const settle of [...this.answerWaiters]) settle(failure);
   }
 
   async listChannels(): Promise<DeviceChannel[]> {
@@ -105,7 +111,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
         clearTimeout(timer);
         resolve(failure);
       };
-      const answered = () => done(null);
+      const answered = done;
       const timer = armTimeout(() => done(NO_ANSWER), timeoutMs);
       this.answerWaiters.add(answered);
       this.send(this.heartbeatCommand());
@@ -360,6 +366,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
       // A close that follows a failure keeps the error and its reason; the
       // retry's "connecting" is what replaces it.
       if (this.getConnectionState() !== "error") this.setState("disconnected");
+      this.settleChecks(this.getConnectionFailure() ?? unreachable("receiver"));
       if (this.enabled) {
         this.scheduleReconnect();
       }
@@ -370,7 +377,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
 
   private handleData(chunk: string): void {
     this.reportWorking();
-    for (const answered of [...this.answerWaiters]) answered();
+    this.settleChecks(null);
     this.receiveBuffer += chunk;
 
     // Messages are delimited by `>`. Split on it; last segment is a partial frame.

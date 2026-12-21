@@ -90,6 +90,8 @@ export class DeviceManager {
   async check(connId: string, timeoutMs: number): Promise<{ ok: boolean; message: string } | null> {
     const provider = this.entries.get(connId)?.provider;
     if (!provider) return null;
+    // A fault the operator just fixed should not wait out the back-off to show it.
+    if (provider.getConnectionState() === "error") provider.retryNow?.();
     let waited = 0;
     while (provider.getConnectionState() === "connecting" && waited < timeoutMs) {
       await new Promise((resolve) => setTimeout(resolve, CHECK_POLL_MS));

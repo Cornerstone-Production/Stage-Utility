@@ -60,6 +60,8 @@ describe("Test connection on a Shure receiver", () => {
   it("fails, with the reason, when the receiver refuses the connection", async (t) => {
     const { id, sock, lines } = await shureOn(t);
     sock.emit("error", Object.assign(new Error("connect ECONNREFUSED 192.0.2.10:2202"), { code: "ECONNREFUSED" }));
+    // Asked before the socket's close queues a retry, so there is none to run
+    // early and the failure is reported as it stands.
     const outcome = await wirelessManager.testConnection({ id });
     assert.equal(outcome.ok, false, `Test read green for a receiver that refused the connection: ${JSON.stringify(outcome)}`);
     assert.match(outcome.message ?? "", /Can't reach the receiver/);
@@ -108,6 +110,37 @@ describe("Test connection on a Shure receiver", () => {
   });
 });
 
+describe("Test connection after a failure", () => {
+  it("retries at once, so a receiver that is back reads as back", async (t) => {
+    const { id, sock } = await shureOn(t);
+    // Before the failure, so the retry it queues is on the mock clock.
+    mock.timers.enable({ apis: ["setTimeout"] });
+    sock.emit("error", Object.assign(new Error("connect ECONNREFUSED 192.0.2.10:2202"), { code: "ECONNREFUSED" }));
+    await settle();
+    const pending = wirelessManager.testConnection({ id });
+    await settle();
+    assert.equal(sockets.length, 2, "Test waited out the back-off instead of retrying, and reported the old failure");
+    sockets[1].emit("connect");
+    mock.timers.tick(250);
+    await settle();
+    sockets[1].emit("data", "< REP 1 METER_RATE 01000 >");
+    assert.deepEqual(await pending, { ok: true, message: "Connected" });
+  });
+
+  it("a link that drops while the test waits reports why, without waiting out the timeout", async (t) => {
+    const { id, sock } = await shureOn(t);
+    sock.emit("connect");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const pending = wirelessManager.testConnection({ id });
+    await settle();
+    sock.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+    await settle();
+    const outcome = await Promise.race([pending, settle().then(() => "still waiting")]);
+    assert.notEqual(outcome, "still waiting", "the test went on waiting for an answer on a socket that had closed");
+    assert.match((outcome as { message: string }).message, /Can't reach the receiver/);
+  });
+});
+
 describe("Test connection on a connection that is off", () => {
   it("says to turn it on, and dials nothing", async (t) => {
     captureConsole(t, "log", "warn", "error");
@@ -115,8 +148,10 @@ describe("Test connection on a connection that is off", () => {
     const views = await wirelessManager.addConnection({ name: "Spare", providerId: "shure-ulxd" });
     const id = views[views.length - 1].id;
     t.after(() => wirelessManager.removeConnection({ id }));
+    // An address, so a test that dialled would have somewhere to dial.
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "192.0.2.11", port: 2202, channels: 1 } } });
     const outcome = await wirelessManager.testConnection({ id });
     assert.deepEqual(outcome, { ok: false, message: "The connection is off · turn it on to test it" });
-    assert.equal(sockets.length, 0);
+    assert.equal(sockets.length, 0, "a test dialled a connection that is off");
   });
 });

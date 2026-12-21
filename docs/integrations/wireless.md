@@ -79,8 +79,9 @@ TCP Port, and Number of Channels (Number of Bays for an SBC charger: two per
 SBC220, up to four linked behind one IP) → enable it → **Test connection**.
 
 **Test connection** asks the running connection, never opening a second one to
-the device. It waits up to 12 s for a connect in progress, then fails with the
-card's reason if the connection is in error. A connected Shure is sent a
+the device. A connection in error retries at once rather than when its back-off
+ends, so a fault just fixed reads as fixed. The test waits up to 12 s for a
+connect in progress, then fails with the card's reason if it is still in error. A connected Shure is sent a
 read-only `GET` on its open socket and passes only if the device answers; the
 Sennheiser drivers pass on their connected state, which their own silence checks
 keep current (8 s for an EW-DX or EW G4, about 20 s for a Spectera). A connection that is off is not dialled:
