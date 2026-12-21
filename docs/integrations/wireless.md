@@ -43,6 +43,12 @@ setting reconnects it with the new settings, so its readings drop for a moment;
 `/log` records `[device-manager] reconnecting changed connection: <id>`. A rename
 does not reconnect, and neither does a blank field saved where none was set.
 
+A driver whose connect fails is stopped at once, so nothing it opened keeps
+running, and the connection reads *Connection failed* with the reason. Once a
+driver is replaced or stopped, anything it still reports is ignored; the first
+such report logs `[device-manager] <id>: ignoring updates from a driver that was
+replaced or stopped`.
+
 State broadcasts on the `wireless:connections-changed` SSE channel (connection
 list + runtime status). Charger bays are pushed on `wireless:chargers` whenever a
 bay's reading changes (see [Network traffic](../ops/network-traffic.md)), and are
