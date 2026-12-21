@@ -10,6 +10,9 @@ import { providerRegistry } from "../providers/registry.js";
 import { stageController } from "./stage-controller.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 
+/** How often a test looks again at a connection that is still connecting. */
+const CHECK_POLL_MS = 250;
+
 /** The provider and settings a provider was connected with. */
 export interface ConnectedWith {
   providerId: string;
@@ -77,6 +80,28 @@ export class DeviceManager {
     const provider = this.entries.get(connId)?.provider;
     if (!provider?.trustPresented) return { ok: false, reason: "The connection is not running. Turn it on first." };
     return provider.trustPresented(sha256);
+  }
+
+  /**
+   * Test a running connection: wait out a connect in flight, then ask the
+   * driver, on its own connection, whether the device answers. Null when the
+   * connection is not running; a test never opens a second session to a device.
+   */
+  async check(connId: string, timeoutMs: number): Promise<{ ok: boolean; message: string } | null> {
+    const provider = this.entries.get(connId)?.provider;
+    if (!provider) return null;
+    let waited = 0;
+    while (provider.getConnectionState() === "connecting" && waited < timeoutMs) {
+      await new Promise((resolve) => setTimeout(resolve, CHECK_POLL_MS));
+      waited += CHECK_POLL_MS;
+    }
+    const state = provider.getConnectionState();
+    if (state !== "connected") {
+      const said = provider.getConnectionFailure()?.detail;
+      return { ok: false, message: said ?? (state === "connecting" ? `Still connecting after ${timeoutMs / 1000} s` : "Not connected") };
+    }
+    const failure = (await provider.check?.(Math.max(timeoutMs - waited, CHECK_POLL_MS))) ?? null;
+    return failure ? { ok: false, message: failure.detail } : { ok: true, message: "Connected" };
   }
 
   /** Set the global metering interval. Takes effect for connections opened after this. */

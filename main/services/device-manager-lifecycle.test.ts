@@ -64,7 +64,7 @@ class FakeProvider implements DeviceProvider {
 }
 
 function conn(host: string): WirelessConnection {
-  return { id: "w1", name: "Rack", providerId: "fake", enabled: true, config: { host } } as WirelessConnection;
+  return { id: "w1", name: "Rack", providerId: "fake", enabled: true, config: { host }, connection: "disconnected", message: null };
 }
 
 /** A manager whose registry hands out `providers` in turn, recording what reaches the stage. */

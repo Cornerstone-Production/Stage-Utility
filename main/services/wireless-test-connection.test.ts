@@ -1,0 +1,122 @@
+// Test connection asks the device, and says what it found.
+//
+// It returned ok: true for every connection with a driver, without asking
+// anything, so Test read green for a receiver that was switched off. It now
+// asks the running driver: a connection still connecting is waited out, one
+// in error reports its reason, and a connected Shure receiver is sent a
+// read-only GET on the socket already open and must answer it.
+//
+// Real path: wirelessManager.testConnection on a connection added and turned on
+// through the manager, with a real Shure driver. Only net.Socket's connect() is
+// stubbed, so nothing is dialled; each case emits what the receiver would.
+
+import assert from "node:assert/strict";
+import * as net from "node:net";
+import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
+
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+tempDataDir("wireless-test-connection-");
+const { wirelessManager } = await import("./wireless-manager.js");
+
+let sockets: net.Socket[] = [];
+let written: string[] = [];
+
+beforeEach(() => {
+  sockets = [];
+  written = [];
+  mock.method(net.Socket.prototype, "connect", function (this: net.Socket) {
+    sockets.push(this);
+    // On this socket only: the test runner reports over a socket of its own.
+    mock.method(this, "write", (chunk: string) => {
+      written.push(String(chunk).trim());
+      return true;
+    });
+    return this;
+  });
+});
+afterEach(() => {
+  mock.timers.reset();
+  mock.restoreAll();
+});
+
+/** A Shure connection, saved and turned on; returns its id and the driver's socket. */
+async function shureOn(t: TestContext): Promise<{ id: string; sock: net.Socket; lines: string[] }> {
+  const lines = captureConsole(t, "log", "warn", "error");
+  await wirelessManager.init();
+  const views = await wirelessManager.addConnection({ name: "Rack", providerId: "shure-ulxd" });
+  const id = views[views.length - 1].id;
+  t.after(() => wirelessManager.removeConnection({ id }));
+  await wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "192.0.2.10", port: 2202, channels: 1 } } });
+  assert.equal(sockets.length, 1, "turning the connection on opened no socket, so this case proves nothing");
+  return { id, sock: sockets[0], lines };
+}
+
+/** Let the test's awaits run up to the point where it waits on a timer or the device. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+describe("Test connection on a Shure receiver", () => {
+  it("fails, with the reason, when the receiver refuses the connection", async (t) => {
+    const { id, sock, lines } = await shureOn(t);
+    sock.emit("error", Object.assign(new Error("connect ECONNREFUSED 192.0.2.10:2202"), { code: "ECONNREFUSED" }));
+    const outcome = await wirelessManager.testConnection({ id });
+    assert.equal(outcome.ok, false, `Test read green for a receiver that refused the connection: ${JSON.stringify(outcome)}`);
+    assert.match(outcome.message ?? "", /Can't reach the receiver/);
+    assert.ok(
+      lines.some((l) => l.startsWith("[wireless] test of Rack failed: Can't reach the receiver")),
+      `a failed test left no line in /log. Saw: ${JSON.stringify(lines)}`,
+    );
+  });
+
+  it("passes when the receiver answers the question on the open socket", async (t) => {
+    const { id, sock } = await shureOn(t);
+    sock.emit("connect");
+    written.length = 0;
+    const pending = wirelessManager.testConnection({ id });
+    await settle();
+    sock.emit("data", "< REP 1 METER_RATE 01000 >");
+    assert.deepEqual(await pending, { ok: true, message: "Connected" });
+    assert.deepEqual(written, ["< GET 1 METER_RATE >"], "a test wrote something other than one read-only GET");
+    assert.equal(sockets.length, 1, "a test opened a second session to the receiver");
+  });
+
+  it("fails when a connected receiver does not answer, and stops waiting", async (t) => {
+    const { id, sock } = await shureOn(t);
+    sock.emit("connect");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const pending = wirelessManager.testConnection({ id });
+    await settle();
+    mock.timers.tick(12_000);
+    const outcome = await pending;
+    assert.equal(outcome.ok, false, "Test read green for a receiver that never answered");
+    assert.match(outcome.message ?? "", /did not answer/);
+  });
+
+  it("waits out a connect in flight and reports how it ended", async (t) => {
+    const { id, sock } = await shureOn(t);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const pending = wirelessManager.testConnection({ id });
+    await settle();
+    mock.timers.tick(250);
+    await settle();
+    sock.emit("error", Object.assign(new Error("connect EHOSTUNREACH 192.0.2.10:2202"), { code: "EHOSTUNREACH" }));
+    mock.timers.tick(250);
+    const outcome = await pending;
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.message ?? "", /Can't reach the receiver/);
+  });
+});
+
+describe("Test connection on a connection that is off", () => {
+  it("says to turn it on, and dials nothing", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await wirelessManager.init();
+    const views = await wirelessManager.addConnection({ name: "Spare", providerId: "shure-ulxd" });
+    const id = views[views.length - 1].id;
+    t.after(() => wirelessManager.removeConnection({ id }));
+    const outcome = await wirelessManager.testConnection({ id });
+    assert.deepEqual(outcome, { ok: false, message: "The connection is off · turn it on to test it" });
+    assert.equal(sockets.length, 0);
+  });
+});
