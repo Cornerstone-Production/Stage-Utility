@@ -61,6 +61,17 @@ describe("bar-config.json fields the bar does not read", () => {
     assert.deepEqual(file.newer, { a: 1 }, "a field this build does not know was dropped");
   });
 
+  test("a save of that set that fails leaves it in the file through the next save of the other", async () => {
+    const { tearing } = await import("./fixtures/tear-writes.js");
+    await tearing((f) => f.includes("bar-config.json"), async () => {
+      await assert.rejects(barConfigStore.set({ mobileItems: ["live-timer"] }));
+    });
+    await barConfigStore.set({ items: ["clock"] });
+    const file = onDisk("bar-config.json");
+    assert.equal(file.mobileItems, "spacer", "the failed phone save's replacement of the set landed with the desktop save after it");
+    assert.deepEqual(file.items, ["clock"]);
+  });
+
   test("a save of that set replaces it", async () => {
     await barConfigStore.set({ mobileItems: ["clock"] });
     const file = onDisk("bar-config.json");

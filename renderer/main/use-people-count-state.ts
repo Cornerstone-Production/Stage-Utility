@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { invoke, onNotification } from "../lib/api";
+import { invoke } from "../lib/api";
+import { logReadFailure } from "../lib/client-log";
 import { useStatusChannel } from "./use-status-channel";
 
 /**
@@ -32,8 +33,9 @@ export function useServiceAvgOccupancy(enabled: boolean): number | null {
         const mean = finished.reduce((a, s) => a + s.peakOccupancy, 0) / finished.length;
         setAvg(Math.round(mean));
       })
-      .catch(() => {
-        /* ignore */
+      .catch((err: unknown) => {
+        // Not a claim of "no services": the figure just stays blank. Say why on /log.
+        if (!cancelled) logReadFailure("attendance", "the average service occupancy", err);
       });
     return () => {
       cancelled = true;
@@ -42,35 +44,26 @@ export function useServiceAvgOccupancy(enabled: boolean): number | null {
   return avg;
 }
 
+const onRecordReadFailure = (err: unknown) => logReadFailure("attendance", "the in-progress service record", err);
+const readCurrentRecord = () => invoke<ServiceAttendance | null>("attendance:getHistoryCurrent");
+
+/** The in-progress attendance record: hydrates from `attendance:getHistoryCurrent`
+ *  on mount, then stays live on the "attendance:history" channel (the recorder
+ *  broadcasts the open record each tick). null when nothing has been recorded.
+ *  The one hydrate behind the three per-service hooks below, through
+ *  useStatusChannel so a late read can never overwrite a newer push. */
+function useLiveServiceRecord(enabled: boolean): ServiceAttendance | null {
+  return useStatusChannel<ServiceAttendance>(readCurrentRecord, "attendance:history", enabled, {
+    onReadFailure: onRecordReadFailure,
+  }).value;
+}
+
 /** Lowest in-room occupancy during the current (or most recent) live service —
- *  the service "floor". Mirrors the in-progress attendance record: hydrates from
- *  `attendance:getHistoryCurrent` on mount, then stays live on the
- *  "attendance:history" channel (the recorder broadcasts the open record each
- *  tick). Returns null when nothing has been recorded yet. Fetched only when
- *  `enabled`. Note: 0 is a real value (the room emptied mid-service), so it's
- *  preserved — only null/undefined map to "no data". */
+ *  the service "floor". Returns null when nothing has been recorded yet. Fetched
+ *  only when `enabled`. Note: 0 is a real value (the room emptied mid-service),
+ *  so it's preserved — only null/undefined map to "no data". */
 export function useLiveServiceLow(enabled: boolean): number | null {
-  const [low, setLow] = useState<number | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    invoke<ServiceAttendance | null>("attendance:getHistoryCurrent")
-      .then((rec) => {
-        if (!cancelled) setLow(rec?.minOccupancy ?? null);
-      })
-      .catch(() => {
-        /* ignore */
-      });
-    const off = onNotification("attendance:history", (p) => {
-      const rec = p as ServiceAttendance | null;
-      setLow(rec?.minOccupancy ?? null);
-    });
-    return () => {
-      cancelled = true;
-      off();
-    };
-  }, [enabled]);
-  return low;
+  return useLiveServiceRecord(enabled)?.minOccupancy ?? null;
 }
 
 /** Per-service attendance for the current (or most-recent) live service — the count
@@ -78,27 +71,7 @@ export function useLiveServiceLow(enabled: boolean): number | null {
  *  plan starts from 0 (vs. the day-total `attendance` metric). From the in-progress
  *  attendance record's per-service `lastAttendance`. null when nothing's recording. */
 export function useLiveServiceAttendance(enabled: boolean): number | null {
-  const [val, setVal] = useState<number | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    invoke<ServiceAttendance | null>("attendance:getHistoryCurrent")
-      .then((rec) => {
-        if (!cancelled) setVal(rec?.lastAttendance ?? null);
-      })
-      .catch(() => {
-        /* ignore */
-      });
-    const off = onNotification("attendance:history", (p) => {
-      const rec = p as ServiceAttendance | null;
-      setVal(rec?.lastAttendance ?? null);
-    });
-    return () => {
-      cancelled = true;
-      off();
-    };
-  }, [enabled]);
-  return val;
+  return useLiveServiceRecord(enabled)?.lastAttendance ?? null;
 }
 
 export type PeopleMetric =
@@ -148,29 +121,8 @@ export function resolvePeopleValue(
 export function useLiveServicePeaks(
   enabled: boolean,
 ): { occupancy: number | null; attendance: number | null } {
-  const [val, setVal] = useState<{ occupancy: number | null; attendance: number | null }>({
-    occupancy: null,
-    attendance: null,
-  });
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    const take = (rec: ServiceAttendance | null) => ({
-      occupancy: rec?.peakOccupancy ?? null,
-      attendance: rec?.peakAttendance ?? null,
-    });
-    invoke<ServiceAttendance | null>("attendance:getHistoryCurrent")
-      .then((rec) => {
-        if (!cancelled) setVal(take(rec));
-      })
-      .catch(() => {
-        /* ignore */
-      });
-    const off = onNotification("attendance:history", (p) => setVal(take(p as ServiceAttendance | null)));
-    return () => {
-      cancelled = true;
-      off();
-    };
-  }, [enabled]);
-  return val;
+  const rec = useLiveServiceRecord(enabled);
+  const occupancy = rec?.peakOccupancy ?? null;
+  const attendance = rec?.peakAttendance ?? null;
+  return useMemo(() => ({ occupancy, attendance }), [occupancy, attendance]);
 }

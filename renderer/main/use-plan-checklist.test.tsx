@@ -18,7 +18,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+import { captureClientLog } from "../test-log-capture.js";
 
 const teardown = installDom();
 
@@ -303,8 +304,12 @@ describe("a failed read is not an empty plan", () => {
     // legitimately has nothing on it. The operator was then told to choose plan
     // notes they had already chosen.
     checklistFails = true;
+    const log = captureClientLog();
     render(React.createElement(Widget, { name: "object" }));
     await settled();
+    log.restore();
+    // The same failure is on /log, where the operator debugging it reads.
+    await eventually(() => assert.ok(log.lines.some((l) => l.tag === "plan-checklist" && l.message === "could not read the plan's notes: planning center unreachable"), `not on /log: ${JSON.stringify(log.lines)}`));
 
     const shown = document.querySelector('[data-error="object"]')?.textContent ?? "";
     assert.notEqual(shown, "", "a failed read looked exactly like a plan with no notes on it");

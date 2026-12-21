@@ -540,7 +540,7 @@ image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused.
 
-The ServiceCue layouts, landing page settings and category roles, the mic slots
+The ServiceCue layouts, landing page settings, category roles and publishing settings, the mic slots
 and saved layouts, the views, the screens' names, the settings lists of text, the
 notes, the saved colors, the saved layout and group libraries and the context bar
 are the exception: one bad field in them never refuses the restore.
@@ -575,6 +575,8 @@ are the exception: one bad field in them never refuses the restore.
   `{id, text, done}`, is dropped and the rest of that note kept; an entry whose
   key is not an object id is left out.
 - **Saved colors.** An entry that is not a color the picker reads is dropped.
+- **Baptism auto-start.** A rule that is not whole (a true or false `enabled` and a text
+  keyword) is left out, so it runs at its default, off; a keyword is cut to 80 characters.
 - **Layout library.** A saved custom layout whose layout is not one, or a saved
   group whose object is not an object, or either with no text id, is left out; a
   name that is not text is restored as the id.
@@ -586,6 +588,10 @@ are the exception: one bad field in them never refuses the restore.
   role with no id or name), restored as empty (service type ids or members that are
   not a list), or kept as stored for the reader to skip (a layout whose columns are
   not a list).
+- **ServiceCue publishing.** A page address a save would refuse, or one that is not
+  text, restores as publishing off with no address; a switch that is not true or false
+  restores as off, keeping a good address; on with no address restores as off. A
+  restore never turns publishing on from a value it could not check.
 
 Each is named, with the value it held, on a `[config-snapshot]` line, and every
 other part of the backup restores. Only a file that is not that store's file at
@@ -745,7 +751,9 @@ few and deleting the rest.
 Leaving the destination blank keeps them in the data directory, which does not
 survive a disk failure. Point it at a mounted network share and the copies land
 off the machine; the app only writes to a path, so anything the OS can mount
-works — SMB, NFS, an external disk — with no credentials stored here.
+works — SMB, NFS, an external disk — with no credentials stored here. The
+destination is an absolute path (`/mnt/nas/stage-backups`); a relative one is
+refused, since it would resolve against wherever the service was started.
 
 A failed run leaves the existing backups untouched and is retried on the next
 check rather than skipping an interval. A config file or uploaded image that is

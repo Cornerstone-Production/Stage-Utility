@@ -22,7 +22,7 @@
 
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
-import { after, afterEach, beforeEach, describe, it, test } from "node:test";
+import { after, afterEach, beforeEach, describe, it, mock, test } from "node:test";
 
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import type { CalendarEventDTO, CalendarGrid } from "@main/types/calendar";
@@ -33,7 +33,7 @@ const teardown = installDom();
 // the navigation suite at the bottom reads what it asked for. The stub also keeps
 // a stray call from settling after teardown and failing the whole FILE while
 // every test in it passes.
-let sent: { url: string; method: string }[] = [];
+let sent: { url: string; method: string; body?: string }[] = [];
 /** Set to fail any request whose URL carries a `month=` — a paged month 502ing
  *  while the live channel is perfectly healthy, which is the real case. */
 let failPagedMonths = false;
@@ -45,8 +45,16 @@ let liveGridIsNull = false;
  *  by the ordering test and answered by hand through `answerLiveGrid`. */
 let holdLiveGrid = false;
 let answerLiveGrid: ((body: unknown) => void) | null = null;
+/** A per-view answer for the LIVE read (not a paged month), consulted first. May
+ *  return a promise that never settles, or throw to fail the read. */
+const perView = new Map<string, () => unknown>();
 (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
-  sent.push({ url, method: init?.method ?? "GET" });
+  sent.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : undefined });
+  const asked = new URL(url, "http://x").searchParams.get("viewId");
+  if (asked && perView.has(asked) && url.includes("/api/pco/calendar") && !url.includes("month=")) {
+    const body = await perView.get(asked)!();
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+  }
   if (holdLiveGrid && url.includes("/api/pco/calendar") && !url.includes("month=")) {
     return new Promise((res) => {
       answerLiveGrid = (body: unknown) =>
@@ -136,6 +144,7 @@ beforeEach(() => {
   liveGridIsNull = false;
   holdLiveGrid = false;
   answerLiveGrid = null;
+  perView.clear();
 });
 afterEach(async () => {
   cleanup();
@@ -906,5 +915,76 @@ describe("paging is per screen, and the current month stays live", () => {
     const calls = sent.filter((r) => r.url.includes("/api/pco/calendar"));
     assert.equal(calls.length, 1, `expected one hydrate, saw ${JSON.stringify(calls.map((c) => c.url))}`);
     assert.ok(!calls[0].url.includes("month="), `the current month was fetched as a paged month: ${calls[0].url}`);
+  });
+});
+
+describe("a view change and the clock", () => {
+  const mounted = async () => {
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+    }
+  };
+  const pastDebounce = async () => {
+    for (let i = 0; i < 8; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 60));
+      });
+    }
+  };
+
+  it("does not keep the OLD view's grid on screen while the new view loads", async () => {
+    // liveGrid and the paged month were state of one view and nothing tied them to
+    // it: re-routing a screen to another calendar view left the first view's events
+    // showing until the second answered (or for ever, if it never did).
+    perView.set("v-old", () => grid({ "2026-08-12": [event("old", "2026-08-12T15:00:00Z", "2026-08-12T16:00:00Z")] }));
+    perView.set("v-new", () => new Promise(() => {}));
+    const el = (id: string) => React.createElement(CalendarView, { viewId: id, pcoConfigured: true, interactive: true });
+    const { rerender } = render(el("v-old"));
+    await mounted();
+    assert.ok(screen.queryByText("Event old"), "the first view never drew");
+
+    rerender(el("v-new"));
+    await mounted();
+    // ok(=== null), never equal(): node:assert inspects a live DOM node to build its message.
+    assert.ok(screen.queryByText("Event old") === null, "the previous view's grid is still on screen under the new view");
+  });
+
+  it("asks for a paged month relative to the SERVER's month, not the browser clock", async () => {
+    // The page's clock is a LAN Pi's or a laptop in another zone. Here it is in
+    // March 2027 while the server's live grid is August 2026: one press of Next
+    // must ask for 2026-09.
+    mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-03-15T18:00:00Z") });
+    try {
+      render(React.createElement(CalendarView, { viewId: "v-1", pcoConfigured: true, interactive: true }));
+      await mounted();
+      fireEvent.click(screen.getByRole("button", { name: /next month/i }));
+      await pastDebounce();
+      const paged = sent.filter((r) => r.url.includes("month="));
+      assert.equal(paged.length, 1, JSON.stringify(paged));
+      assert.ok(paged[0].url.includes("month=2026-09"), `asked for ${paged[0].url}`);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("puts a failed live read and a failed paged read on /log", async () => {
+    perView.set("v-down", () => {
+      throw new TypeError("fetch failed");
+    });
+    render(React.createElement(CalendarView, { viewId: "v-down", pcoConfigured: true, interactive: true }));
+    await mounted();
+    const lines = () => sent.filter((r) => r.url.includes("/api/log/client")).map((r) => JSON.parse(r.body ?? "{}") as { tag: string; message: string });
+    assert.ok(lines().some((l) => l.tag === "calendar" && /could not read the calendar:/.test(l.message)), JSON.stringify(lines()));
+
+    cleanup();
+    sent = [];
+    failPagedMonths = true;
+    render(React.createElement(CalendarView, { viewId: "v-1", pcoConfigured: true, interactive: true }));
+    await mounted();
+    fireEvent.click(screen.getByRole("button", { name: /next month/i }));
+    await pastDebounce();
+    assert.ok(lines().some((l) => l.tag === "calendar" && /calendar for 2026-09/.test(l.message)), JSON.stringify(lines()));
   });
 });
