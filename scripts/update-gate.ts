@@ -83,13 +83,9 @@ export function decide(i: GateInput): GateDecision {
   if (i.tag === "") {
     if (!installed) return refuse(`no release tag was given and the installed version could not be read from HEAD:package.json - refusing to follow the tip of ${branch} unverified`);
     // Read from the installed tree, not the fetch, so an origin cannot talk it down.
-    if (compareTags(installed, first) >= 0) {
-      if (i.allowUnsigned) {
-        return {
-          status: GO_UNVERIFIED,
-          lines: [`[update] following the tip of origin/${branch} UNVERIFIED over the signed ${installed.tag}, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`],
-        };
-      }
+    // The override lifts this refusal alone: the track must still have no releases.
+    const signedBox = compareTags(installed, first) >= 0;
+    if (signedBox && !i.allowUnsigned) {
       return refuse(
         `no release tag was given, but the installed ${installed.tag} is a signed release - refusing to follow the tip of ${branch} unverified ` +
           "(to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1)",
@@ -99,7 +95,14 @@ export function decide(i: GateInput): GateDecision {
     if (tags === null) return refuse(`no release tag was given and the release tags on ${branch} could not be listed - refusing to follow its tip unverified`);
     const newest = latestOnTrack(tags, i.branch);
     if (newest) return refuse(`no release tag was given, but ${branch} has releases (newest ${shown(newest.tag)}) - refusing to follow its tip unverified`);
-    return { status: GO_UNVERIFIED, lines: [`[update] following the tip of origin/${branch}, which has never released: unverified, since no signed release exists to check it against`] };
+    return {
+      status: GO_UNVERIFIED,
+      lines: [
+        signedBox
+          ? `[update] following the tip of origin/${branch} UNVERIFIED over the signed ${installed.tag}, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`
+          : `[update] following the tip of origin/${branch}, which has never released: unverified, since no signed release exists to check it against`,
+      ],
+    };
   }
 
   const target = parseTag(i.tag);

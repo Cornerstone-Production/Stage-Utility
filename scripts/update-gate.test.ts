@@ -44,6 +44,10 @@ describe("update-gate decide", () => {
     ["no tag, on a box running a signed release, whatever the fetched tags say", { tag: "", trackTags: () => [] }, /no release tag was given, but the installed v[\d.]+ is a signed release - refusing to follow the tip of main unverified \(to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1\); nothing was changed$/],
     ["no tag, on a box running the first signed release", { tag: "", installed: FIRST_SIGNED.slice(1), trackTags: () => [] }, /is a signed release - refusing to follow the tip/],
     ["no tag, when the installed version cannot be read", { tag: "", installed: null, trackTags: () => [] }, /no release tag was given and the installed version could not be read/],
+    // The override lifts the signed-box refusal alone: a forgotten STAGE_UPDATE_TAG on a
+    // hand-run rollback must not land a box on the tip of a track that releases.
+    ["no tag with the override, on a track that has releases", { tag: "", allowUnsigned: true, trackTags: () => [OLDER] }, /main has releases \(newest v[\d.]+\) - refusing to follow its tip/],
+    ["no tag with the override, when the track's tags cannot be listed", { tag: "", allowUnsigned: true, trackTags: () => null }, /could not be listed - refusing to follow its tip unverified/],
     ["a release older than the installed one", { tag: OLDER }, /is older than the installed v[\d.]+ - refusing a downgrade; nothing was changed$/],
     ["a step down outside a track switch", { tag: OLDER, stepDown: OLDER }, /\(a step down is allowed only on a track switch\)/],
     ["a step down to a release the switch was not given", { tag: OLDER, checkout: true, stepDown: `v${MAJOR}.0.1` }, /\(this track switch may step down only to v/],
