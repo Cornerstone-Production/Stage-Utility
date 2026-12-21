@@ -632,6 +632,11 @@ names imported services whose records a boot-time close had left half-closed,
 repaired by the boot repair's rule (see
 [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)),
 and `gapRepairFailed` is why it could not run or save, else `null`.
+`openRecordsClosed` names imported services whose records arrived still open
+(exported mid-service), closed at their last witness by the rule the boot
+reconcile closes an orphan with, unless a recorder on this server is writing
+that service; `openCloseFailed` is why the close could not finish, else `null`,
+and the next start closes what is left.
 `recordsFlagged` lists records and baptism sessions stored as they came
 although a field is not what the store keeps, each `{file, key, reason}`, and
 `samplesLeftOut` the attendance samples a merge left out because they were not

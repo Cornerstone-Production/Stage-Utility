@@ -272,9 +272,67 @@ async function openRecords<T extends { serviceKey: string; endedAt?: string | nu
   return open;
 }
 
-export async function reconcileOpenRecords(): Promise<void> {
+/** An open record closed by closeOpenRecords, and the end it was given. */
+export interface ClosedRecord {
+  serviceKey: string;
+  store: "attendance" | "spl" | "timeline";
+  endedAt: string;
+  /** True when an in-service people count saw the service run to that end. */
+  measured: boolean;
+}
+
+/**
+ * Close the open records no recorder is writing, at the end endFor gives them:
+ * the last moment their own stamps or an in-service people count show the
+ * service running, never "now". `only` limits it to those keys (an import's);
+ * a key `held` answers true for is left open, since a recorder here is writing
+ * it. Throws on the first save that fails, having closed what came before.
+ */
+export async function closeOpenRecords(
+  opts: { only?: ReadonlySet<string>; held?: (serviceKey: string) => boolean } = {},
+): Promise<ClosedRecord[]> {
   const attendance = await attendanceStore.list();
   const witness = inServiceWitness(attendance);
+  const wanted = (key: string) => (!opts.only || opts.only.has(key)) && !opts.held?.(key);
+  const closed: ClosedRecord[] = [];
+  const done = (store: ClosedRecord["store"], rec: { serviceKey: string }, end: { iso: string; measured: boolean }) =>
+    closed.push({ serviceKey: rec.serviceKey, store, endedAt: end.iso, measured: end.measured });
+
+  // Each open record is fetched with get(), which hands out a copy: list()
+  // answers the cached records, and closing one of those in place before a
+  // save that failed left it served as closed until the next restart.
+  for (const rec of await openRecords(attendanceStore, attendance.filter((r) => wanted(r.serviceKey)))) {
+    const end = endFor(rec, witness);
+    rec.endedAt = end.iso;
+    await attendanceStore.upsert(rec);
+    done("attendance", rec, end);
+  }
+  for (const rec of await openRecords(splHistoryStore, (await splHistoryStore.list()).filter((r) => wanted(r.serviceKey)))) {
+    const end = endFor(rec, witness);
+    stampItemEnds(itemsOf(rec), end.iso);
+    rec.endedAt = end.iso;
+    await splHistoryStore.upsert(rec);
+    done("spl", rec, end);
+  }
+  for (const rec of await openRecords(serviceTimelineStore, (await serviceTimelineStore.list()).filter((r) => wanted(r.serviceKey)))) {
+    const end = endFor(rec, witness);
+    if (end.measured) {
+      closeTimelineItems(itemsOf(rec), end.iso);
+    } else if (stampItemEnds(itemsOf(rec), end.iso) > 0) {
+      // Nothing saw the last item run past its own start, so its length is
+      // unknown, and stays null rather than reading as a two-second item.
+      console.log(
+        `[reconcile] ${scrub(rec.serviceKey)}: no in-service people count after the last item change, so that item is closed with no length`,
+      );
+    }
+    rec.endedAt = end.iso;
+    await serviceTimelineStore.upsert(rec);
+    done("timeline", rec, end);
+  }
+  return closed;
+}
+
+export async function reconcileOpenRecords(): Promise<void> {
   // Repair earlier closes first and defer any repair failure until open records are closed.
   let repairFailure: unknown = null;
   try {
@@ -288,39 +346,7 @@ export async function reconcileOpenRecords(): Promise<void> {
     console.log(`[reconcile] the repair of records an older version closed at boot failed, and runs again next boot: ${scrubCause(errorMessage(err))}`);
     repairFailure = err;
   }
-  let closed = 0;
-
-  // Each open record is fetched with get(), which hands out a copy: list()
-  // answers the cached records, and closing one of those in place before a
-  // save that failed left it served as closed until the next restart.
-  for (const rec of await openRecords(attendanceStore, attendance)) {
-    rec.endedAt = endFor(rec, witness).iso;
-    await attendanceStore.upsert(rec);
-    closed++;
-  }
-  for (const rec of await openRecords(splHistoryStore, await splHistoryStore.list())) {
-    const end = endFor(rec, witness);
-    stampItemEnds(itemsOf(rec), end.iso);
-    rec.endedAt = end.iso;
-    await splHistoryStore.upsert(rec);
-    closed++;
-  }
-  for (const rec of await openRecords(serviceTimelineStore, await serviceTimelineStore.list())) {
-    const end = endFor(rec, witness);
-    if (end.measured) {
-      closeTimelineItems(itemsOf(rec), end.iso);
-    } else if (stampItemEnds(itemsOf(rec), end.iso) > 0) {
-      // Nothing saw the last item run past its own start, so its length is
-      // unknown, and stays null rather than reading as a two-second item.
-      console.log(
-        `[reconcile] ${scrub(rec.serviceKey)}: no in-service people count after the last item change, so that item is closed with no length`,
-      );
-    }
-    rec.endedAt = end.iso;
-    await serviceTimelineStore.upsert(rec);
-    closed++;
-  }
-
+  const closed = (await closeOpenRecords()).length;
   if (closed > 0) console.log(`[reconcile] closed ${closed} orphaned open record(s) from a prior run`);
   if (repairFailure) throw repairFailure;
 }
