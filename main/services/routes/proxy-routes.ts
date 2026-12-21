@@ -3,7 +3,8 @@
 import { isNotFound } from "../errors.js";
 import { replyMessage } from "../reply-error.js";
 import * as fs from "fs/promises";
-import * as http from "http";
+
+import { HttpStatusError, httpGet } from "../capped-download.js";
 
 import { type RouteCtx, json, error } from "./context.js";
 import { logAuthed } from "./log-routes.js";
@@ -18,34 +19,22 @@ import { photoSizeFor } from "../avatar-geometry.js";
 // upstream fetch instead of each hitting ProPresenter.
 const thumbnailCache = new Map<string, { buf: Buffer; contentType: string }>();
 
-type Thumbnail = { buf: Buffer; contentType: string } | { error: string };
+/** The whole thumbnail request, connect to last byte. */
+const THUMBNAIL_TIMEOUT_MS = 5000;
+/** A slide thumbnail is a few hundred KB; this is headroom, not the expectation. */
+const THUMBNAIL_BYTES = 4 * 1024 * 1024;
+/** What a thumbnail may be served as: a raster image, never markup or SVG, which
+ *  would run as this app's origin. */
+const THUMBNAIL_TYPE = /^image\/(jpeg|png|webp|gif)$/;
 
-/** GET one thumbnail from ProPresenter, resolving only once the body is complete.
- *  Never rejects — the caller turns an `error` into a 502. */
-function fetchThumbnail(host: string, port: number, path: string): Promise<Thumbnail> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = (r: Thumbnail) => {
-      if (!settled) {
-        settled = true;
-        resolve(r);
-      }
-    };
-    const upstream = http.get({ host, port, path, timeout: 5000 }, (up) => {
-      if ((up.statusCode ?? 0) >= 400) {
-        up.resume();
-        done({ error: `HTTP ${up.statusCode}` });
-        return;
-      }
-      const contentType = up.headers["content-type"] ?? "image/jpeg";
-      const chunks: Buffer[] = [];
-      up.on("data", (c: Buffer) => chunks.push(c));
-      up.on("end", () => done({ buf: Buffer.concat(chunks), contentType }));
-      up.on("error", (e) => done({ error: e.message }));
-    });
-    upstream.on("timeout", () => upstream.destroy(new Error("timeout")));
-    upstream.on("error", (e) => done({ error: e.message }));
-  });
+/** One thumbnail from ProPresenter: a 200 carrying a raster image inside the cap
+ *  and the deadline, or a rejection saying why. */
+async function fetchThumbnail(host: string, port: number, path: string): Promise<{ buf: Buffer; contentType: string }> {
+  const got = await httpGet({ host, port, path, timeoutMs: THUMBNAIL_TIMEOUT_MS, maxBytes: THUMBNAIL_BYTES });
+  if (got.status !== 200) throw new HttpStatusError(got.status);
+  const contentType = got.headers["content-type"] ?? "image/jpeg";
+  if (!THUMBNAIL_TYPE.test(contentType.split(";")[0]!.trim().toLowerCase())) throw new Error(`not an image (${contentType})`);
+  return { buf: got.body, contentType };
 }
 
 export async function proxyRoutes(c: RouteCtx): Promise<void> {
@@ -164,10 +153,12 @@ export async function proxyRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       const path = `/v1/presentation/${encodeURIComponent(target.uuid)}/thumbnail/${target.index}?quality=${PROPRESENTER_THUMBNAIL_QUALITY}`;
-      const fetched = await fetchThumbnail(target.host, target.port, path);
-      if ("error" in fetched) {
+      let fetched: { buf: Buffer; contentType: string };
+      try {
+        fetched = await fetchThumbnail(target.host, target.port, path);
+      } catch (err) {
         res.writeHead(502);
-        res.end(`ProPresenter thumbnail error: ${fetched.error}`);
+        res.end(`ProPresenter thumbnail error: ${replyMessage(err)}`);
         return;
       }
       if (thumbnailCache.size >= 16) {

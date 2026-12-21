@@ -399,7 +399,7 @@ untouched by GET, by init, and by any write that does not go through this route
 **ProPresenter & ProdCom**
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/propresenter/thumbnail?k=…&i=…` | Live slide thumbnail (JPEG proxy; `k` cache-busts per slide, and `i` picks the ProPresenter instance, the primary when absent or `default`). Sixteen thumbnails are kept so screens showing one slide share a fetch. `503` when ProPresenter is not connected or has no active slide, `502` when it will not give the image; never cacheable (`no-store`) |
+| GET | `/api/propresenter/thumbnail?k=…&i=…` | Live slide thumbnail (JPEG proxy; `k` cache-busts per slide, and `i` picks the ProPresenter instance, the primary when absent or `default`). Sixteen thumbnails are kept so screens showing one slide share a fetch. `503` when ProPresenter is not connected or has no active slide, `502` when it will not give the image: anything but a `200` carrying a JPEG, PNG, WebP or GIF of at most 4 MB within 5 seconds; never cacheable (`no-store`) |
 | GET | `/api/propresenter/status` \| `/api/propresenter/instances` | Latest slide/timer state / every configured instance |
 | GET | `/api/prodcom/transcript` | Recent transcript buffer (backfill for a freshly-loaded Captions display). Text that matched a ProdCom keyword marked sensitive is already replaced with asterisks; such a line carries `redactions`, the number of hidden runs. Never gated — a display carries no token |
 | GET | `/api/prodcom/transcript/raw` | The same buffer with nothing hidden, for reviewing what a keyword covered up. Token-gated by `STAGE_UTILITY_LOG_TOKEN`, exactly like `/api/log`: unset means open, set means `?token=…` or a `401` |
