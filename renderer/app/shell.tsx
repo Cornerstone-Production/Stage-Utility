@@ -180,7 +180,7 @@ function ShellFrame() {
   // page reached by a plain URL).
   if (isSharedChromelessPage) {
     return (
-      <div className="h-[100dvh] overflow-hidden bg-bg">
+      <div className="su-h-viewport overflow-hidden bg-bg">
         {/* No UpdateNotices here: these pages are links handed to volunteers, and
             a volunteer's tab would spend the one update announcement and could
             dismiss the release dialog for every operator. */}
@@ -202,7 +202,7 @@ function ShellFrame() {
     //
     // No divider rules between the rail, the context bar and the content: the
     // surfaces already separate them, and 1px lines everywhere read as seams.
-    <div className="h-[100dvh] overflow-hidden bg-bg">
+    <div className="su-h-viewport overflow-hidden bg-bg">
       {/* Here rather than on Advanced: both notices are things you should hear
           about while doing something else. Advanced is where you go to ACT on an
           update, not where you find out there is one. */}

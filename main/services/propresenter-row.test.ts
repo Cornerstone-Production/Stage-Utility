@@ -149,13 +149,11 @@ describe("the ProPresenter row on the Integrations card", () => {
     // "Connecting to 192.168.x.x:1025" over a live stream until it next dropped.
     const streaming = await live();
 
-    // A save that changes only the FALLBACK poll interval — a number the stream
-    // path does not read.
+    // A save that keeps the target, here with only the name rewritten.
     await integrationManager.setConfig("propresenter", {
-      name: "Main",
+      name: "Main (saved again)",
       host: "127.0.0.1",
       port: String(port),
-      pollMs: "900",
     });
     await sleep(150);
 
@@ -164,7 +162,7 @@ describe("the ProPresenter row on the Integrations card", () => {
       { connection: "connected", message: streaming },
       "a settings save left the card reading as still connecting over a live stream",
     );
-    assert.equal(streams.length, 1, "the interval save dropped the stream");
+    assert.equal(streams.length, 1, "the save dropped the stream");
   });
 
   it("goes back to green after the operator switches it off and on", async () => {
@@ -184,6 +182,29 @@ describe("the ProPresenter row on the Integrations card", () => {
     await integrationManager.setEnabled("propresenter", true);
     await until(() => row().connection === "connected", "the row to leave Connecting");
     assert.deepEqual(row(), { connection: "connected", message: streaming });
+  });
+
+  it("a poll interval saved before polling was removed is kept, ignored, and reported once", async () => {
+    await live();
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.join(" "));
+    };
+    const removed = (): string[] => lines.filter((l) => l.includes("the polling fallback was removed"));
+    try {
+      const target = { name: "Main", host: "127.0.0.1", port: String(port) };
+      await integrationManager.setConfig("propresenter", target);
+      assert.deepEqual(removed(), [], "a config with no poll interval reported one");
+
+      await integrationManager.setConfig("propresenter", { ...target, pollMs: "900" });
+      await integrationManager.setConfig("propresenter", { ...target, pollMs: "900", name: "Again" });
+      assert.equal(removed().length, 1, `expected one line, got ${JSON.stringify(removed())}`);
+      assert.match(removed()[0], /^\[propresenter\] /);
+    } finally {
+      console.log = original;
+    }
+    assert.equal(states.get("propresenter")?.config.pollMs, "900", "the stored poll interval was deleted");
   });
 
   it("contacted nothing but the stub", () => {

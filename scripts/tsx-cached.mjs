@@ -17,10 +17,15 @@
 //
 // A .mjs, not .ts: TypeScript loaded ahead of tsx would turn off tsx's in-thread hooks.
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 
 const tmp = process.env["TMPDIR"];
-process.env["TMPDIR"] = path.join(import.meta.dirname, "..", "node_modules", ".cache", "tsx");
+const cacheParent = path.join(import.meta.dirname, "..", "node_modules", ".cache", "tsx");
+// tsx 4.23.16 keeps its cache in $TMPDIR/tsx-cache-<uid> and, when $TMPDIR itself is
+// missing, turns the cache off without a word; earlier versions created the path.
+fs.mkdirSync(cacheParent, { recursive: true });
+process.env["TMPDIR"] = cacheParent;
 try {
   await import("tsx");
 } finally {

@@ -239,10 +239,22 @@ export function tenMinuteDomainEnd(startMs: number, lastMs: number): number {
 }
 
 /** A domain shorter than this gets a tick every ten minutes; longer, every
- *  thirty. One rule, so the axis never carries forty labels or two. */
+ *  thirty, then every hour, then whole days, each step taken only once the one
+ *  before would carry more than MAX_TIME_TICKS. A service is ticked every ten or
+ *  thirty minutes; the wider steps are for a record that ran on for days. */
 export const TICK_FINE_DOMAIN_MS = 90 * 60_000;
 export const TICK_FINE_MS = 10 * 60_000;
 export const TICK_COARSE_MS = 30 * 60_000;
+const HOUR_MS = 60 * 60_000;
+/** The most ticks a time axis carries, whatever its span. */
+export const MAX_TIME_TICKS = 40;
+
+/** How many ticks `step` puts on a span at most: one per whole step, plus one. */
+const fits = (span: number, step: number) => Math.floor(span / step) + 1 <= MAX_TIME_TICKS;
+
+/** Whether `timeTicks` steps a domain this long in whole days, so its labels
+ *  should name dates rather than times. */
+export const ticksByDay = (span: number): boolean => !fits(span, HOUR_MS);
 
 /**
  * Where the time axis is labelled.
@@ -254,12 +266,41 @@ export const TICK_COARSE_MS = 30 * 60_000;
  * Whole- and half-hour zones land on :00/:30 as intended. The one zone this is
  * approximate in is a :45 offset (Nepal, the Chathams), where a ten-minute tick
  * reads :05/:15/… — still evenly spaced and still legible, just not round.
+ *
+ * A domain the hour step would give more than MAX_TIME_TICKS is stepped in whole
+ * civil days from midnight in the app's zone, as many as keep it under that. A
+ * record left open for months once ran to now with a tick every half hour: five
+ * thousand of them, and seconds to draw.
  */
-export function timeTicks(startMs: number, endMs: number): number[] {
+export function timeTicks(startMs: number, endMs: number, tz: TimeZone = displayTimeZone()): number[] {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return [];
-  const step = endMs - startMs < TICK_FINE_DOMAIN_MS ? TICK_FINE_MS : TICK_COARSE_MS;
+  const span = endMs - startMs;
+  if (ticksByDay(span)) {
+    // Counted rather than divided: a clock change makes a civil day 23 or 25
+    // hours, so the span alone can be one tick out.
+    let days = Math.max(1, Math.ceil(span / (24 * HOUR_MS) / MAX_TIME_TICKS));
+    let ticks = midnightTicks(startMs, endMs, days, tz);
+    while (ticks.length > MAX_TIME_TICKS) ticks = midnightTicks(startMs, endMs, ++days, tz);
+    return ticks;
+  }
+  const step = span < TICK_FINE_DOMAIN_MS ? TICK_FINE_MS : fits(span, TICK_COARSE_MS) ? TICK_COARSE_MS : HOUR_MS;
   const out: number[] = [];
   for (let t = Math.ceil(startMs / step) * step; t <= endMs; t += step) out.push(t);
+  return out;
+}
+
+/** Midnights in `tz` from the first at or after `startMs`, `stepDays` civil days
+ *  apart. Whole civil days: adding n * 24h to a midnight lands an hour off it
+ *  across a clock change, and the tick would drift an hour for the rest of the
+ *  axis. */
+function midnightTicks(startMs: number, endMs: number, stepDays: number, tz: TimeZone): number[] {
+  const out: number[] = [];
+  let key = zonedDateKey(startMs, tz);
+  if (startOfZonedDay(key, tz) < startMs) key = addDays(key, 1);
+  for (let at = startOfZonedDay(key, tz); at <= endMs; at = startOfZonedDay(key, tz)) {
+    out.push(at);
+    key = addDays(key, stepDays);
+  }
   return out;
 }
 
@@ -291,17 +332,7 @@ export function dateTicks(startMs: number, endMs: number, tz: TimeZone = display
       : weeks <= 60 ? 4
         : weeks <= 200 ? 13
           : 26;
-  const out: number[] = [];
-  // Start on the first midnight at or after the domain start, then step in
-  // whole CIVIL days: adding 7 * 24h to a midnight lands an hour off it across a
-  // clock change, and the tick would drift an hour for the rest of the axis.
-  let key = zonedDateKey(startMs, tz);
-  if (startOfZonedDay(key, tz) < startMs) key = addDays(key, 1);
-  for (let at = startOfZonedDay(key, tz); at <= endMs; at = startOfZonedDay(key, tz)) {
-    out.push(at);
-    key = addDays(key, stepWeeks * 7);
-  }
-  return out;
+  return midnightTicks(startMs, endMs, stepWeeks * 7, tz);
 }
 
 /**

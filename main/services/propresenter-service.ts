@@ -1,5 +1,5 @@
 // Read live status over one SSE stream via POST /v1/status/updates?sse, verified with ProPresenter 21.3.
-// Older versions use a fallback poll. triggerMacro is the sole write.
+// triggerMacro is the sole write.
 
 import { clamp } from "./clamp.js";
 import { errorMessage, fetchFailureMessage } from "./errors.js";
@@ -15,10 +15,7 @@ import { parseJson } from "./parse-json.js";
 import { httpGetText } from "./capped-download.js";
 import { num as asNumber } from "../types/json-read.js";
 
-export const POLL_INTERVAL_MS = 1000;
 const ERROR_BASE_MS = 5000;
-// Fallback poll only. Slow to 5 seconds when nothing consumes it.
-export const IDLE_INTERVAL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 4000;
 
 /**
@@ -273,18 +270,8 @@ function playOrderSections(active: unknown): PlaySlide[] {
   return groups.flatMap((g, i) => expand(g, i));
 }
 
-/**
- * What `POST /v1/status/updates?sse` did.
- *
- * Three cases and not a boolean, because they want three different things:
- * hold the stream, fall back to polling for good, or back off and re-dial. A
- * two-state answer is how "this ProPresenter is too old" and "the machine just
- * went away" end up sharing a code path, and one of those must not be permanent.
- */
-type SubscribeOutcome =
-  | { kind: "streaming" }
-  | { kind: "unsupported"; status: number }
-  | { kind: "failed"; error: Error };
+/** What `POST /v1/status/updates?sse` did: hold the stream, or fail and back off to re-dial. */
+type SubscribeOutcome = { kind: "streaming" } | { kind: "failed"; error: Error };
 
 /**
  * An SSE event name reduced to the endpoint it reports on, or null.
@@ -314,7 +301,6 @@ function proTimersFrom(timers: unknown): ProTimer[] {
 class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   private host: string | null = null;
   private port: number | null = null;
-  private pollMs = POLL_INTERVAL_MS;
   private lastJson = "";
 
   // Preview target for the /api/propresenter/thumbnail proxy.
@@ -351,8 +337,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   /** Endpoints already reported unreadable on THIS stream. Cleared with the
    *  stream, so a re-dial that hits the same schema says so again once. */
   private unreadable = new Set<string>();
-  /** Set once this instance's ProPresenter refuses the subscription; see connect(). */
-  private streamFallback = false;
   /** Keep the scheduled delay for the reconnect log. */
   private nextDelayMs = 0;
   private streamIdleMs = STREAM_IDLE_MS;
@@ -395,14 +379,12 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   }
 
   /** Set the address without starting a connection. Tear down only on a target change because every settings save calls this. */
-  setTarget(host: string | null, port: number | null, pollMs?: number): void {
+  setTarget(host: string | null, port: number | null): void {
     const nextHost = host?.trim() || null;
     const nextPort = port && port > 0 ? Math.floor(port) : null;
     const moved = nextHost !== this.host || nextPort !== this.port;
     this.host = nextHost;
     this.port = nextPort;
-    // The service substitutes its default below 200 ms.
-    this.pollMs = pollMs && pollMs >= 200 ? Math.floor(pollMs) : POLL_INTERVAL_MS;
     if (!moved) return;
     this.stop();
   }
@@ -434,7 +416,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     this.macroCache = null;
     this.closeStream();
     this.frames = { active: null, slide: null, slideIndex: null, playlistActive: null, timers: null };
-    this.streamFallback = false;
     this.silentStreams = 0;
   }
 
@@ -546,22 +527,8 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       // Check current(run) after each await so a stale run cannot report.
       if (!this.current(run)) return;
 
-      if (this.streamFallback) {
-        await this.pollOnce(host, port, run);
-        return;
-      }
-
       const outcome = await this.subscribe(host, port);
       if (!this.current(run)) return;
-      if (outcome.kind === "unsupported") {
-        console.warn(
-          `[propresenter] status/updates unsupported (HTTP ${outcome.status}) — ` +
-            "falling back to polling for the rest of this run",
-        );
-        this.streamFallback = true;
-        await this.pollOnce(host, port, run);
-        return;
-      }
       if (outcome.kind === "failed") throw outcome.error;
     } catch (err) {
       const msg = errorMessage(err);
@@ -606,7 +573,10 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
             res.destroy();
             // Null the request so a late error on this dead handle cannot schedule a second reconnect.
             this.req = null;
-            settle({ kind: "unsupported", status });
+            settle({
+              kind: "failed",
+              error: new Error(`status/updates answered HTTP ${status} — this ProPresenter may be too old for the status stream (verified with 21.3)`),
+            });
             return;
           }
           // ProPresenter 21.3 can omit Content-Type.
@@ -875,39 +845,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     this.emit(this.buildStatus(active, slide, slideIndex, services, timers));
   }
 
-  /**
-   * One round of the old six-request poll — the fallback, and nothing else.
-   *
-   * Unchanged from what shipped, demand gate included: this path really does
-   * five requests a cycle, so backing off when nothing is watching is still the
-   * right trade for it.
-   */
-  private async pollOnce(host: string, port: number, run: number): Promise<void> {
-    const [active, slide, slideIndex, playlistActive, timers] = await Promise.all([
-      getJson(host, port, "/v1/presentation/active").catch(() => null),
-      getJson(host, port, "/v1/status/slide").catch(() => null),
-      getJson(host, port, "/v1/presentation/slide_index").catch(() => null),
-      getJson(host, port, "/v1/playlist/active").catch(() => null),
-      getJson(host, port, "/v1/timers/current").catch(() => null),
-    ]);
-    // Five round trips wide. A stopped instance emitting "connected" here undoes
-    // the OFFLINE frame stop() just published; a superseded one emits the old
-    // machine's slide onto the new one's channel.
-    if (!this.current(run)) return;
-
-    const services = await this.resolveServiceItems(host, port, playlistActive, run);
-    if (!this.current(run)) return;
-
-    this.emit(this.buildStatus(active, slide, slideIndex, services, timers));
-    this.report("connected", `Connected to ${host}:${port}`);
-    this.resetBackoff(); // reconnected
-    // Fast poll only while something consumes this instance; else keepalive.
-    // `inDemand` and not an SSE-subscriber check: nothing in-process reads this
-    // payload today, so the two are identical — but the moment one does, a
-    // browser-only check would quietly hand it five-second-old slides instead.
-    this.scheduleIn(this.inDemand ? this.pollMs : IDLE_INTERVAL_MS);
-  }
-
   private async resolveServiceItems(
     host: string,
     port: number,
@@ -1114,7 +1051,6 @@ export interface PropInstanceConfig {
   name: string;
   host: string;
   port: number;
-  pollMs?: number;
   enabled?: boolean;
 }
 
@@ -1148,7 +1084,7 @@ class ProPresenterManager {
         svc.setEmitListener(() => this.broadcastCombined());
         // Surface reachability the same way the primary does (connecting → the
         // service's listener flips it to connected/error on the first tick, and
-        // says "Streaming from" or "Connected to" depending which path it took).
+        // says "Streaming from").
         svc.setConnectionListener((state, message) => {
           this.conn.set(e.id, { state, message });
           this.broadcastCombined();
@@ -1160,10 +1096,9 @@ class ProPresenterManager {
       // see setTarget. An instance left pointed at its old machine while
       // switched off is one whose macros the rule editor reads off the wrong
       // booth machine.
-      svc.setTarget(e.host, e.port, e.pollMs);
+      svc.setTarget(e.host, e.port);
       if (e.enabled !== false && e.host && e.port > 0) {
-        // "Connecting to", not "Polling": this instance holds a stream, and only
-        // the fallback polls at all. The message survives until the first tick.
+        // The message survives until the stream reports.
         //
         // ONLY when something is actually being started. start() is a no-op on
         // an instance that is already running, and setTarget does not re-dial an

@@ -276,7 +276,7 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 | GET | `/api/wireless/providers` | Available device drivers |
 | GET / POST | `/api/wireless/connections` | List / add a device connection (`{name?, providerId?}`; adding answers `201` with the list) |
 | PATCH / DELETE | `/api/wireless/connections/:id` | Update (`{name?, providerId?, enabled?, config?}`) / remove a connection. An update that changes the host, port or provider clears a stored password it does not carry again, and a Spectera connection's remembered certificate. Both answer the list |
-| POST | `/api/wireless/connections/:id/test` | Test a device connection |
+| POST | `/api/wireless/connections/:id/test` | Test a running device connection: `{ ok, message }`. Retries a connection in error at once; a Shure must answer a read-only `GET`, a Sennheiser passes on its connected state ([Wireless](../integrations/wireless.md)) |
 | POST | `/api/wireless/connections/:id/trust-certificate` | Trust the certificate a Spectera base station presents in place of its remembered one ([Spectera's certificate](../integrations/wireless.md#specteras-certificate)). Body `{sha256}`: the fingerprint the operator was shown, 32 colon-separated upper-case hex bytes (`400` otherwise). The certificate is read again and trusted only if it is still that one, then the connection reconnects: `{ok: true}`. `409` with `error` when it is not (`certificateChange` then shows the one presented now), when the base station cannot be reached, when the connection is not running or is turned off during the read, when its provider remembers no certificate, or when the new certificate is in use but could not be saved (a restart would ask again); `404` for an unknown id |
 | GET | `/api/integrations/wireless/channels` | Bindable channels — `{id, label, deviceType}` per configured channel, whether or not it has ever reported. For pickers; `deviceType` is what lets one offer mics without charger bays |
 | GET | `/api/integrations/wireless/statuses` | Live telemetry — full `DeviceStatus` per RF channel (RF, battery, runtime, frequency, audio). Chargers excluded. For widgets |
@@ -345,7 +345,7 @@ alike. See [RossTalk](../integrations/rosstalk.md) for the command catalogue.
 | POST | `/api/automation/rules/:id/run` | Run the action once, now: [Run by hand](../automation.md#run-by-hand). Body `{confirmed?: boolean}`. Bypasses the trigger, conditions, cooldown, once-per-service and the rule's own switch; honours simulate and the disarm switch. `200 {outcome: "fired" \| "simulated" \| "failed", detail}` (an action that fails is still `200`, outcome `failed`), `404` unknown rule, `409` disarmed, `428` a confirm-before-running rule without `confirmed: true`, `401` with no same-origin Origin and no bearer token. Built-in commands can be run by their id |
 | GET / POST | `/api/automation/settings` | `{simulate, disarmed}`; `POST` takes either or both, as booleans, and answers the settings |
 | GET / DELETE | `/api/automation/log` | Read (`{entries}`) / clear (`{ok: true}`) the Activity log |
-| POST | `/api/automation/rules/import-pairs` | Create commands from Companion. `{pairs}` makes two per ON/OFF pair, `{buttons}` makes one per single button; either key, or both, in one request. A button carrying `stateVariable` is a [toggle](../integrations/companion.md#toggle-buttons) and makes a PAIR instead — two commands pressing that one button, bound on the `_on` half. `stateVariable` on a pair binds its `_on` half the same way; a pair sent without one whose connections have no verified row has its source [learned](../integrations/companion.md#learning-a-state-source) instead. Answers `{created, skipped}`. An offer with a dot-only state variable name or a command name already in use is skipped. `400` with neither key. Every imported command carries a 3-second cooldown |
+| POST | `/api/automation/rules/import-pairs` | Create commands from Companion. `{pairs}` makes two per ON/OFF pair, `{buttons}` makes one per single button; either key, or both, in one request. A button carrying `stateVariable` is a [toggle](../integrations/companion.md#toggle-buttons) and makes a PAIR instead — two commands pressing that one button, bound on the `_on` half. `stateVariable` on a pair binds its `_on` half the same way; a pair sent without one whose connections have no verified row has its source [learned](../integrations/companion.md#learning-a-state-source) instead. Answers `{created, skipped}`. An offer with a dot-only state variable name or a command name already in use is skipped, and so is one the rule editor would not save: a page, row or column that is not a whole number in the grid, a command name over 60 characters, or text with a line break in it. Each skip carries its reason in `skipped`, and a pair or toggle is skipped whole. `400` with neither key. Every imported command carries a 3-second cooldown |
 
 A rule's **issues** — see [Needs setup](../automation.md#needs-setup) — are an
 array of `{step, index?, key, label, message}`: `step` is `"trigger"`,
@@ -632,6 +632,11 @@ names imported services whose records a boot-time close had left half-closed,
 repaired by the boot repair's rule (see
 [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)),
 and `gapRepairFailed` is why it could not run or save, else `null`.
+`openRecordsClosed` names imported services whose records arrived still open
+(exported mid-service), closed at their last witness by the rule the boot
+reconcile closes an orphan with, unless a recorder on this server is writing
+that service; `openCloseFailed` is why the close could not finish, else `null`,
+and the next start closes what is left.
 `recordsFlagged` lists records and baptism sessions stored as they came
 although a field is not what the store keeps, each `{file, key, reason}`, and
 `samplesLeftOut` the attendance samples a merge left out because they were not
@@ -641,7 +646,9 @@ Inspect and import answer `400 {error}` for an archive refused whole: more than
 10,000 files or files its directory does not list, more than 1 GB unpacked or
 128 MB in one file, a file packing past 100 to 1, or something that would
 corrupt a store (see [Data archive](../data-archive.md)). The error names the
-file, service and field; nothing is written.
+file, service and field; nothing is written. They answer `503 {error}` when the
+server cannot unpack the archive into its scratch folder (`tmp/` in the data
+directory: full, or not writable), with the cause on an `[archive]` line.
 
 **`/api/update/apply`, `/api/update/track`, `/api/update/restart`, `/api/config/import` and
 `/api/config/snapshots/:id/recall` answer `409`** —
