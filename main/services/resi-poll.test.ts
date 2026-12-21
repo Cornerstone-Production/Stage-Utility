@@ -8,6 +8,8 @@ import { afterEach, beforeEach, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-utility-resi-poll-");
+// Read when the module loads, so it is set before the import.
+process.env.RESI_DEBUG = "1";
 
 const { resiService } = await import("./resi-service.js");
 
@@ -110,4 +112,22 @@ test("a broadcast list that is not a list is said once, like any failed join", a
     lines.some((l) => l.includes("broadcast list unavailable") && l.includes("not a list")),
     `no [resi] line said the broadcast list was unreadable:\n${lines.join("\n")}`,
   );
+});
+
+test("RESI_DEBUG dumps one encoder once per connection, from the poll", async () => {
+  let up = true;
+  fakeResi(() => (up ? answer([ENCODER]) : answer({}, 503)));
+  const dumps = () => lines.filter((l) => l.includes("encoder payload shape")).length;
+
+  await poll(1);
+  assert.equal(dumps(), 1, "the poll connected and the payload was not dumped once");
+
+  up = false;
+  inner.clearReconnect();
+  await inner.connect();
+  up = true;
+  inner.clearReconnect();
+  await inner.connect();
+  await settle();
+  assert.equal(dumps(), 2, "a new connection after an outage did not dump again");
 });

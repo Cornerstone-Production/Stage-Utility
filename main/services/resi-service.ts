@@ -162,9 +162,6 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
   private tokenExpiresAt = 0;
   private customerId: string | null = null;
 
-  /** RESI_DEBUG: whether the one-off payload dump has already gone out. */
-  private loggedShape = false;
-
   /** Encoder id -> name, for the sub-line. Built from the /events join. */
   private names = new Map<string, string>();
 
@@ -223,11 +220,6 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       const { token } = await this.fetchToken(username, password);
       const customerId = await this.fetchCustomerId(token);
       const encoders = await this.fetchEncoderStatus(token, customerId);
-      if (RESI_DEBUG && encoders[0] && !this.loggedShape) {
-        this.loggedShape = true;
-        // One encoder, once: for identifying a field, not watching one.
-        console.log(`[resi] encoder payload shape: ${scrub(JSON.stringify(encoders[0]))}`);
-      }
       const live = encoders.filter(encoderIsLive).length;
       return {
         ok: true,
@@ -378,7 +370,11 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       const watched = selectedEncoders(all, this.encoderIds);
       const live = watched.filter(encoderIsLive);
 
-      if (!this.last.connected) this.reachable(`Connected to Resi — watching ${watched.length || "all"} encoder(s)`);
+      if (!this.last.connected) {
+        this.reachable(`Connected to Resi — watching ${watched.length || "all"} encoder(s)`);
+        // One encoder, once per connection: for identifying a field, not watching one.
+        if (RESI_DEBUG && all[0]) console.log(`[resi] encoder payload shape: ${scrub(JSON.stringify(all[0]))}`);
+      }
 
       this.emitIfChanged({
         connected: true,

@@ -140,5 +140,6 @@ Under `[resi]` on `/log`:
   returns
 - Test connection reports how many encoders it found and how many are live
 
-`RESI_DEBUG=1` logs one encoder record in full, once per connection; leave it off outside
-a debugging session.
+`RESI_DEBUG=1` logs one encoder record in full, scrubbed, as `[resi] encoder payload shape:`
+each time the poll connects (at start, and again after an outage); leave it off outside a
+debugging session.
