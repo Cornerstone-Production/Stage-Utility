@@ -7,7 +7,7 @@ import { invoke, onNotification, type ApiError } from "../../lib/api";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { LeaveGuard } from "../../components/leave-guard";
 import { Button, ErrorNote, Input, SkeletonRows, toast, confirm , UnsavedBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
-import { mergeOverrides, diffEndpoints } from "../../lib/patch-resolve";
+import { mergeOverrides, diffEndpoints, endpointsEqual } from "../../lib/patch-resolve";
 import { uid } from "@main/services/uid";
 import { PatchDeviceManager, EYEBROW } from "./patch-device-manager";
 import { PatchImport } from "./patch-import";
@@ -23,6 +23,23 @@ import { logFailure } from "../../lib/report-failure";
 const WEEK = "__week";
 
 const emptyAssignments = (): PatchAssignments => ({ byServiceType: {}, byPlan: {} });
+
+/** The file as it is saved: each sheet's endpoints without ones whose every field is empty (a cell typed and
+ *  cleared leaves one). Variants and tweaks are diffs against them, where an emptied field is a change, so they are kept. */
+function withoutBlankEndpoints(f: PatchFile): PatchFile {
+  const blank = (e: PatchEndpoint) => endpointsEqual(e, { rackId: e.rackId, dir: e.dir, index: e.index });
+  return { ...f, sheets: f.sheets.map((s) => ({ ...s, endpoints: s.endpoints.filter((e) => !blank(e)) })) };
+}
+
+type LoadedPlan = { serviceTypeId: string | null; planId: string | null; planTitle: string | null };
+
+/** What a week's one-off tweaks layer over: the default, with the plan's assigned variant over it. */
+function weekBaseOf(s: PatchSheet, plan: LoadedPlan | null): PatchEndpoint[] {
+  if (!plan?.planId) return s.endpoints;
+  const vid = s.assignments.byPlan[plan.planId]?.variantId ?? (plan.serviceTypeId ? s.assignments.byServiceType[plan.serviceTypeId] : undefined);
+  const v = vid ? s.variants.find((x) => x.id === vid) : undefined;
+  return v ? mergeOverrides(s.endpoints, v.overrides) : s.endpoints;
+}
 
 /** A two-way switch between peers, e.g. Inputs / Outputs. */
 function Seg<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; label: string }) {
@@ -64,7 +81,7 @@ export function PatchSection() {
   const [editingVariantId, setEditingVariantId] = useState<string | null>(null);
   const [group, setGroup] = useState<"rack" | "device">("rack");
   const [ripple, setRipple] = useState<RippleState>(DEFAULT_RIPPLE);
-  const [plan, setPlan] = useState<{ serviceTypeId: string | null; planId: string | null; planTitle: string | null } | null>(null);
+  const [plan, setPlan] = useState<LoadedPlan | null>(null);
   const { failed, fail } = useFailedReads<"patch" | "plan">("patch");
 
   const dirty = useMemo(() => (draft && saved ? JSON.stringify(draft) !== JSON.stringify(saved) : false), [draft, saved]);
@@ -76,12 +93,15 @@ export function PatchSection() {
    * file while it was out. A save is announced before it is answered, so another
    * window's save can land between the two; every save is stamped after the one
    * it replaces (patch-store.ts), so the stamp says which is newer.
+   *
+   * `sent` is the draft a save sent. The table stays editable while it is out, so a
+   * draft edited since is kept, still unsaved, and based on this save's answer.
    */
-  const adopt = useCallback((answer: PatchFile) => {
+  const adopt = useCallback((answer: PatchFile, sent?: PatchFile) => {
     const newer = announced.current;
     const shown = newer && Date.parse(newer.updatedAt) > Date.parse(answer.updatedAt) ? newer : answer;
     setSaved(shown);
-    setDraft(shown);
+    setDraft((d) => (!sent || d === sent ? shown : d && { ...d, updatedAt: answer.updatedAt }));
   }, []);
 
   useEffect(() => {
@@ -110,18 +130,22 @@ export function PatchSection() {
 
   async function save() {
     if (!draft) return;
+    const sent = draft;
     setSaving(true);
     try {
-      adopt(await invoke<PatchFile>("patch:save", { file: draft }));
+      // The draft's updatedAt is the file it was edited from: the server refuses it if another window saved since.
+      adopt(await invoke<PatchFile>("patch:save", { file: withoutBlankEndpoints(sent), base: sent.updatedAt }), sent);
       toast.success("Patch saved");
     } catch (e) {
-      if ((e as ApiError).code === "plot-links-not-updated") {
+      if ((e as ApiError).code === "stale") {
+        await resolveStale(e as ApiError);
+      } else if ((e as ApiError).code === "plot-links-not-updated") {
         // The patch WAS saved (and announced); what failed is the stage plot points following it.
         // The answer carries no file, so read what is stored: the page must not show it as unsaved.
         toast.error(errorMessage(e));
         logFailure("patch", "update the stage plot points after the patch saved", e);
         try {
-          adopt(await invoke<PatchFile>("patch:get"));
+          adopt(await invoke<PatchFile>("patch:get"), sent);
         } catch (readErr) {
           fail("patch", "the patch after a save", readErr);
         }
@@ -130,6 +154,28 @@ export function PatchSection() {
       }
     } finally {
       setSaving(false);
+    }
+  }
+
+  /** Another window saved since this draft was loaded. The draft stays on screen until the operator picks. */
+  async function resolveStale(e: ApiError) {
+    const reload = await confirm({
+      title: "Someone else saved the patch",
+      message: `${errorMessage(e)} Reload to load theirs, which discards yours, or keep yours on screen: saving them then replaces theirs.`,
+      confirmLabel: "Reload theirs",
+      cancelLabel: "Keep mine",
+      destructive: true,
+    });
+    if (!reload) {
+      const current = e.body?.updatedAt;
+      if (typeof current === "string") setDraft((d) => (d ? { ...d, updatedAt: current } : d));
+      return;
+    }
+    try {
+      adopt(await invoke<PatchFile>("patch:get"));
+    } catch (readErr) {
+      fail("patch", "the patch after another window saved it", readErr);
+      toast.error("Couldn't load their version. Your changes are still here; try again.");
     }
   }
 
@@ -151,10 +197,11 @@ export function PatchSection() {
   // Slice setters write back into the active sheet within the file.
   const patchSheet = (fn: (s: PatchSheet) => PatchSheet) =>
     setDraft((d) => (d ? { ...d, sheets: d.sheets.map((s) => (s.id === sheet.id ? fn(s) : s)) } : d));
-  const setDevices = (devices: PatchDevice[]) => patchSheet((s) => ({ ...s, devices }));
-  const setEndpoints = (endpoints: PatchEndpoint[]) => patchSheet((s) => ({ ...s, endpoints }));
-  const setAssignments = (assignments: PatchAssignments) => patchSheet((s) => ({ ...s, assignments }));
-  const setVariants = (variants: PatchVariant[]) => patchSheet((s) => ({ ...s, variants }));
+  // Each takes an updater, run on the sheet as it is when it applies: two edits before a re-render both land.
+  const changeDevices = (change: (prev: PatchDevice[]) => PatchDevice[]) => patchSheet((s) => ({ ...s, devices: change(s.devices) }));
+  const changeEndpoints = (change: (prev: PatchEndpoint[]) => PatchEndpoint[]) => patchSheet((s) => ({ ...s, endpoints: change(s.endpoints) }));
+  const changeAssignments = (change: (prev: PatchAssignments) => PatchAssignments) => patchSheet((s) => ({ ...s, assignments: change(s.assignments) }));
+  const changeVariants = (change: (prev: PatchVariant[]) => PatchVariant[]) => patchSheet((s) => ({ ...s, variants: change(s.variants) }));
 
   // Sheet management (tabs).
   function switchSheet(id: string) {
@@ -183,13 +230,7 @@ export function PatchSection() {
   const isWeek = editingVariantId === WEEK && !!plan?.planId;
   const editingVariant = editingVariantId && editingVariantId !== WEEK ? sheet.variants.find((v) => v.id === editingVariantId) ?? null : null;
 
-  // A week's one-off tweaks layer over: default + the plan's assigned variant.
-  const weekBase = (() => {
-    if (!plan?.planId) return sheet.endpoints;
-    const vid = sheet.assignments.byPlan[plan.planId]?.variantId ?? (plan.serviceTypeId ? sheet.assignments.byServiceType[plan.serviceTypeId] : undefined);
-    const v = vid ? sheet.variants.find((x) => x.id === vid) : undefined;
-    return v ? mergeOverrides(sheet.endpoints, v.overrides) : sheet.endpoints;
-  })();
+  const weekBase = weekBaseOf(sheet, plan);
   const weekTweaks = plan?.planId ? sheet.assignments.byPlan[plan.planId]?.tweaks ?? {} : {};
 
   // What the table shows + where edits go: Default, a variant (diffed vs default),
@@ -200,11 +241,13 @@ export function PatchSection() {
       ? mergeOverrides(sheet.endpoints, editingVariant.overrides)
       : sheet.endpoints;
 
-  const onTableChange = (next: PatchEndpoint[]) => {
+  // Each branch reads the sheet as it is when the change applies, not as this render drew it.
+  const onTableChange = (change: (prev: PatchEndpoint[]) => PatchEndpoint[]) => {
     if (isWeek && plan?.planId) {
-      const tweaks = diffEndpoints(next, weekBase);
       const pid = plan.planId;
       patchSheet((s) => {
+        const base = weekBaseOf(s, plan);
+        const tweaks = diffEndpoints(change(mergeOverrides(base, s.assignments.byPlan[pid]?.tweaks ?? {})), base);
         const byPlan = { ...s.assignments.byPlan };
         const entry = { ...(byPlan[pid] ?? {}) };
         if (Object.keys(tweaks).length) entry.tweaks = tweaks;
@@ -215,18 +258,21 @@ export function PatchSection() {
       });
       return;
     }
-    if (!editingVariant) { setEndpoints(next); return; }
-    const overrides = diffEndpoints(next, sheet.endpoints);
-    setVariants(sheet.variants.map((v) => (v.id === editingVariant.id ? { ...v, overrides } : v)));
+    if (!editingVariant) { changeEndpoints(change); return; }
+    const id = editingVariant.id;
+    patchSheet((s) => ({
+      ...s,
+      variants: s.variants.map((v) => (v.id === id ? { ...v, overrides: diffEndpoints(change(mergeOverrides(s.endpoints, v.overrides)), s.endpoints) } : v)),
+    }));
   };
 
   function newVariant() {
     const v: PatchVariant = { id: uid("var"), name: firstFreeNumbered("Variant", (candidate) => sheet.variants.some((x) => x.name === candidate), sheet.variants.length + 1), overrides: {} };
-    setVariants([...sheet.variants, v]);
+    changeVariants((prev) => [...prev, v]);
     setEditingVariantId(v.id);
   }
   function renameVariant(id: string, name: string) {
-    setVariants(sheet.variants.map((v) => (v.id === id ? { ...v, name } : v)));
+    changeVariants((prev) => prev.map((v) => (v.id === id ? { ...v, name } : v)));
   }
   async function deleteVariant(id: string) {
     const v = sheet.variants.find((x) => x.id === id);
@@ -331,7 +377,7 @@ export function PatchSection() {
       </div>
 
       {importing && (
-        <PatchImport devices={sheet.devices} endpoints={sheet.endpoints} dir={dir} onChange={setEndpoints} onClose={() => setImporting(false)} />
+        <PatchImport devices={sheet.devices} dir={dir} onChange={changeEndpoints} onClose={() => setImporting(false)} />
       )}
 
       {failed.has("plan") && (
@@ -342,8 +388,8 @@ export function PatchSection() {
           prints, and the print stylesheet releases this grid (see styles.css). */}
       <div className="grid items-start gap-3.5 lg:grid-cols-[250px_minmax(0,1fr)]">
         <aside className="patch-print-hide flex flex-col gap-3">
-          <PatchDeviceManager devices={sheet.devices} onChange={setDevices} />
-          <PatchWeekly variants={sheet.variants} assignments={sheet.assignments} plan={plan} onChange={setAssignments} />
+          <PatchDeviceManager devices={sheet.devices} onChange={changeDevices} />
+          <PatchWeekly variants={sheet.variants} assignments={sheet.assignments} plan={plan} onChange={changeAssignments} />
         </aside>
         {/* The only thing that belongs on paper. Everything else here is editing
             chrome and is hidden by the print stylesheet. */}

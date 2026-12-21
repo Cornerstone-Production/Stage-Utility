@@ -2,6 +2,10 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { XIcon } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { errorMessage } from "@main/services/errors";
+// Not report-failure's logFailure, which says the same: the public pages share this kit, and report-failure is not in
+// their bundle (scripts/servicecue-public-build.test.ts). client-log already is, and stays quiet on a public page.
+import { logToServer } from "../../lib/client-log";
 import { Button } from "./button";
 
 // ── Low-level Radix primitives (re-exported for advanced use) ─────────────────
@@ -123,7 +127,13 @@ interface DialogProps {
   /** Label on the primary action button. Defaults to "Confirm". */
   confirmLabel?: string;
   confirmDisabled?: boolean;
-  onConfirm?: () => void;
+  /**
+   * Closes the dialog, unless it returns false. One that returns a promise keeps the
+   * dialog open, Confirm off, until it settles, and closes only if it resolves to
+   * anything but false: a write that failed resolves false and keeps what was typed.
+   * A rejection keeps it open too, and is logged as a fault in the caller.
+   */
+  onConfirm?: () => void | boolean | Promise<void | boolean>;
   /** Optional controlled open state. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -146,9 +156,21 @@ export function Dialog({
   const isOpen = isControlled ? open : internalOpen;
   const setOpen = isControlled ? (onOpenChange ?? (() => {})) : setInternalOpen;
 
+  const [busy, setBusy] = React.useState(false);
+
   function handleConfirm() {
-    onConfirm?.();
-    setOpen(false);
+    const outcome = onConfirm?.();
+    if (!(outcome instanceof Promise)) {
+      if (outcome !== false) setOpen(false);
+      return;
+    }
+    setBusy(true);
+    outcome
+      .then(
+        (ok) => ok !== false && setOpen(false),
+        (err: unknown) => logToServer("settings", `could not finish "${title}": ${errorMessage(err)}`),
+      )
+      .finally(() => setBusy(false));
   }
 
   return (
@@ -186,7 +208,7 @@ export function Dialog({
             <Button
               variant="accent"
               size="small"
-              disabled={confirmDisabled}
+              disabled={confirmDisabled || busy}
               onClick={handleConfirm}
             >
               {confirmLabel}

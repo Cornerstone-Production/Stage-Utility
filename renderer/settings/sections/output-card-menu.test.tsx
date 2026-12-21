@@ -181,6 +181,52 @@ describe("the card's menu", () => {
 
 // The selected card's accent border is a stylesheet fact jsdom cannot see; it is
 // checked in a browser, not here.
+describe("Rename view", () => {
+  // The dialog is opened by the menu item, which sets its open state directly; Radix
+  // calls onOpenChange only for a change it makes, so a prefill there never ran.
+  // The dialog opened blank, or holding a name typed for another view.
+  const nameField = () => document.querySelector<HTMLInputElement>('[role="dialog"] input');
+
+  test("opens holding the view's name", async () => {
+    await card();
+    await openMenu();
+    await select(screen.getByRole("menuitem", { name: "Rename view" }));
+    assert.equal(nameField()?.value, "The view", "the rename dialog did not start from the view's name");
+  });
+
+  test("opens holding the name of the view the card shows now, not one typed before", async () => {
+    const renamed: string[] = [];
+    await card({ onRenameView: (_id: string, name: string) => void renamed.push(name) });
+    await openMenu();
+    await select(screen.getByRole("menuitem", { name: "Rename view" }));
+    await act(async () => {
+      fireEvent.change(nameField()!, { target: { value: "Typed then abandoned" } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(nameField()!, { key: "Escape" });
+      await settle();
+    });
+    await openMenu();
+    await select(screen.getByRole("menuitem", { name: "Rename view" }));
+    assert.equal(nameField()?.value, "The view", "the dialog reopened holding a name typed earlier");
+    assert.deepEqual(renamed, []);
+  });
+
+  test("a refused rename keeps the dialog open on what was typed", async () => {
+    await card({ onRenameView: async () => false });
+    await openMenu();
+    await select(screen.getByRole("menuitem", { name: "Rename view" }));
+    await act(async () => {
+      fireEvent.change(nameField()!, { target: { value: "Taken name" } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+      await settle();
+    });
+    assert.equal(nameField()?.value, "Taken name", "a refused rename closed the dialog and dropped the typed name");
+  });
+});
+
 describe("the card keeps what an operator reaches for while working", () => {
   test("the name, its view picker and the Open link are on the card, not in the menu", async () => {
     await card();
