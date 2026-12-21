@@ -7,12 +7,19 @@
 // One record is one line: push() escapes control characters, and the console
 // write, the buffer and the disk sink all get that one escaped string.
 
+import { cutText } from "../types/is-record.js";
 import { escapeControl } from "./scrub.js";
 
 // Held in memory and mirrored to disk by log-persist.ts, which replays this many
 // lines back on boot — so /log shows the run-up to a restart, not just what has
 // happened since. ~10k lines is a couple of MB at typical length.
 const MAX = 10_000;
+
+/** Longest one message may be, marker included. A `console.error(JSON)` of a
+ *  whole plan or a response body is otherwise one record of any size, held 10,000
+ *  deep in memory, written to server.log and redrawn by every open /log tab. A cut
+ *  line is within the cap, so replaying it from server.log cuts nothing again. */
+export const MAX_LINE_CHARS = 8 * 1024;
 
 /** Set by log-persist to mirror each line to disk. Kept as a hook rather than a
  *  direct import so log-buffer stays safe to load first: its one import, scrub.ts,
@@ -50,10 +57,17 @@ function safeStringify(v: unknown): string {
   }
 }
 
+/** `text` held to MAX_LINE_CHARS, saying how much was cut. */
+function capLine(text: string): string {
+  if (text.length <= MAX_LINE_CHARS) return text;
+  const marker = `… [cut: ${text.length} characters in all]`;
+  return cutText(text, MAX_LINE_CHARS - marker.length) + marker;
+}
+
 /** The one place a line enters the buffer, so seq assignment and the cap cannot
  *  drift between the console patch and the direct-append path. */
 function push(level: LogLevel, msg: string, t: string): LogLine {
-  const line: LogLine = { seq: nextSeq++, t, level, msg: escapeControl(msg) };
+  const line: LogLine = { seq: nextSeq++, t, level, msg: capLine(escapeControl(msg)) };
   lines.push(line);
   if (lines.length > MAX) lines.splice(0, lines.length - MAX);
   return line;

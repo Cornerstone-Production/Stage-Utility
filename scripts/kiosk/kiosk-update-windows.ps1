@@ -40,6 +40,11 @@
 # a row up to 6 hours, starting over on success or on a new target. The check
 # still goes to the server meanwhile, so this PC stays listed.
 #
+# Every request goes to the server itself, which never answers one with a
+# redirect, so -MaximumRedirection 0 refuses one: nothing on the way can send a
+# download elsewhere, or down to http. A refused download is retried like a failed
+# one.
+#
 # Which server: only `update-from` beside this script, in Program Files. This runs
 # as SYSTEM, and an older install's state folder lets any user create files, so
 # nothing there decides which server SYSTEM trusts. The installer writes update-from from the
@@ -170,7 +175,7 @@ function Invoke-Check([string]$Origin, [string]$Have, [string]$Machine, $Status)
     at       = $Status.at
   }
   $query = ($pairs.Keys | ForEach-Object { '{0}={1}' -f $_, [uri]::EscapeDataString([string]$pairs[$_]) }) -join '&'
-  $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$Origin/api/machine-updates/check?$query"
+  $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30 -Uri "$Origin/api/machine-updates/check?$query"
   return ($response.Content | ConvertFrom-Json)
 }
 
@@ -202,11 +207,18 @@ function Test-ReleaseSignature($Key, [string]$File, [string]$Signature) {
 
 # Why kiosk.ps1 must not be written where it is, or '' when it may: an owner that
 # is not SYSTEM or Administrators, or an ACE letting any other account change the
-# state folder or the file. Not fixed here: the folder is the installer's to lock,
-# and SYSTEM tidying a folder somebody else could write would adopt whatever they
-# left in it.
+# state folder or the file; or anything in the folder that is a link, or that
+# another account owns, which it made or can still change. The installer's
+# Test-StateDirLocked refuses the same, so running it again, as this asks, locks the
+# folder. Not fixed here: the folder is the installer's to lock, and SYSTEM tidying
+# a folder somebody else could write would adopt whatever they left in it.
 function Get-StateDirProblem {
   if (-not $OnWindows) { return '' }
+  foreach ($child in @(Get-ChildItem -LiteralPath $StateDir -Force)) {
+    if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { return "$($child.FullName) is a link" }
+    $owner = (Get-Acl -LiteralPath $child.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @($SystemSid, $AdminsSid)) { return "$($child.FullName) is owned by $owner" }
+  }
   foreach ($path in @($StateDir, $Launcher)) {
     $acl = Get-Acl -LiteralPath $path
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
@@ -241,7 +253,7 @@ function Install-NewLauncher([string]$Origin, [string]$Want) {
   try {
     # -OutFile writes the bytes exactly as served, which the digest is over.
     try {
-      Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$Origin/kiosk/kiosk-windows.ps1" -OutFile $temp
+      Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30 -Uri "$Origin/kiosk/kiosk-windows.ps1" -OutFile $temp
     } catch {
       # A WebException is what the caller reads as "may pass, try later"; every
       # other throw from here is a launcher that would be refused again.
@@ -251,7 +263,7 @@ function Install-NewLauncher([string]$Origin, [string]$Want) {
     # Short enough that the whole of it fits in the 200 characters the server keeps.
     if ($got -ne $Want) { throw "the download has SHA-256 $got, expected $Want" }
     try {
-      Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$Origin/kiosk/kiosk-windows.ps1.sig" -OutFile $sigTemp
+      Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30 -Uri "$Origin/kiosk/kiosk-windows.ps1.sig" -OutFile $sigTemp
     } catch {
       # Retried later, like a failed download: a server that cannot reach the
       # release yet may have it next time.

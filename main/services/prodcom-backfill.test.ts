@@ -49,6 +49,10 @@ class TestProdCom extends ProdComService {
   public backfillRows(rows: unknown[]): void {
     this.applyBackfillRows(rows);
   }
+  /** One transcript event, as either live transport hands it over. */
+  public live(entry: StubEntry): void {
+    this.handleEvent(`data: ${JSON.stringify(entry)}\n\n`);
+  }
   /** Snapshot of the buffer as the display would receive it. */
   public captions(): { text: string; color: string | null; channelName: string | null }[] {
     return this.getBuffer().map((l) => ({ text: l.text, color: l.color, channelName: l.channelName }));
@@ -181,6 +185,17 @@ describe("backfill asks ProdCom for the window it actually wants", () => {
     assert.deepEqual(
       lines.filter((l) => l.startsWith("[prodcom] backfill skipped")),
       ["[prodcom] backfill skipped 1 line(s) older than 4h"],
+    );
+  });
+
+  it("replaces the live partial its final finishes, once", () => {
+    const svc = new TestProdCom();
+    svc.live(row("L1", 0, { text: "half a sen", inProgress: true }));
+    svc.backfillRows([row("L1", 0, { text: "half a sentence" }), row("L1", 0, { text: "half a sentence" })]);
+    assert.deepEqual(
+      svc.captions().map((c) => c.text),
+      ["half a sentence"],
+      "a backfilled final showed beside its own stale partial, or twice",
     );
   });
 

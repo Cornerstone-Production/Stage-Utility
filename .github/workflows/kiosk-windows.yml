@@ -10,6 +10,12 @@
 # and says why each matters; this only runs it.
 #
 # Runs when anything under scripts/kiosk or the check itself changes, and by hand.
+#
+# The mutations job proves each guard the check holds the scripts to: one runner
+# per guard runs the check with that guard cut out of the installer, the updater
+# or the launcher, and passes only when every case named for the guard fails.
+# The list is the script's $Mutations, which scripts/test-windows-acl.test.ts
+# holds this matrix to.
 
 name: Kiosk on Windows
 
@@ -40,3 +46,35 @@ jobs:
           & ./scripts/test-windows-acl.ps1
           exit $LASTEXITCODE
 
+  mutations:
+    name: Without its guard (${{ matrix.mutation }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mutation:
+          - no-appeared-check
+          - no-aside-lock
+          - no-child-owner-check
+          - no-dacl-restore
+          - no-link-check
+          - no-link-flag
+          - no-owner-check
+          - no-redirect-refusal
+          - no-server-owner-check
+          - no-setowner-link-flag
+          - no-task-enable
+          - no-updater-child-owner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the cases this guard guards, with it cut out; each must fail
+        shell: powershell
+        env:
+          MUTATION: ${{ matrix.mutation }}
+        run: |
+          & ./scripts/test-windows-acl.ps1 -Mutation $env:MUTATION
+          exit $LASTEXITCODE
