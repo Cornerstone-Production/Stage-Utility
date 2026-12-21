@@ -9,6 +9,12 @@
 //
 // A discovery reply is unauthenticated: any host on the LAN can send one. The
 // replies below are the ones such a host could send.
+//
+// What the start page does in a browser (wait while the server is down, showing
+// only its host and port, then go to /enroll) is not tested here: it needs a real
+// Chromium against a server on a LAN address, since a file:// page fetching a
+// private address is the thing in question. It was driven that way, server down
+// then up, when the page was written.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -109,11 +115,19 @@ function page(b: Boot): string {
   return b.argv[at + 1];
 }
 
+/** Where the start page sends Chromium once the server answers. */
+function target(b: Boot): string {
+  const file = fileURLToPath(page(b));
+  const m = /^var server = "([^"]*)", target = "([^"]*)";$/m.exec(fs.readFileSync(file, "utf8"));
+  assert.ok(m, "the start page names no target");
+  return m[2];
+}
+
 describe("the install-linux.sh launcher, against replies from anything on the LAN", () => {
   it("refuses a reply whose url would be a Chromium switch, says so, and opens the real server", () => {
     const evil = reply({ url: "--renderer-cmd-prefix=touch /tmp/x" });
     const b = boot(stateDir(), [[evil], [A_CLAIMED]]);
-    assert.equal(page(b), ENROLL);
+    assert.equal(target(b), ENROLL);
     assert.equal(b.log, IGNORED);
     assert.equal(b.probes.length, 2);
   });
@@ -125,7 +139,17 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
       assert.equal(b.probes.length, 2, url);
     }
     const b = boot(stateDir(), [[reply({ url: `${A}/` })]]);
-    assert.equal(page(b), ENROLL);
+    assert.equal(target(b), ENROLL);
+  });
+
+  it("keeps the token off Chromium's command line, in a start page only the kiosk user can read", () => {
+    const dir = stateDir();
+    const b = boot(dir, [[A_CLAIMED]]);
+    const start = path.join(dir, "start.html");
+    assert.equal(page(b), `file://${start}`);
+    assert.ok(!b.argv.some((a) => a.includes(TOKEN)), `the token is on the command line: ${JSON.stringify(b.argv)}`);
+    assert.equal(fs.statSync(start).mode & 0o777, 0o600);
+    assert.equal(target(b), ENROLL);
   });
 
   it("puts nothing between the switches and the page that could be read as a switch", () => {
@@ -165,7 +189,7 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
     fs.writeFileSync(path.join(dir, "server"), "--gpu-launcher=sh\n");
     const b = boot(dir, [[A_CLAIMED]]);
     assert.match(b.log, /^\[kiosk\] .*\/server is not an http:\/\/ or https:\/\/ address with only a host and port; finding the server by discovery instead$/);
-    assert.equal(page(b), ENROLL);
+    assert.equal(target(b), ENROLL);
   });
 
   it("uses a server file holding an address, trailing slash and all", () => {
@@ -173,7 +197,7 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
     fs.writeFileSync(path.join(dir, "server"), `${A}/\n`);
     const b = boot(dir, []);
     assert.equal(b.probes.length, 0);
-    assert.equal(page(b), ENROLL);
+    assert.equal(target(b), ENROLL);
   });
 
   // scripts/lint-shell.sh checks the installer, which holds the launcher as a

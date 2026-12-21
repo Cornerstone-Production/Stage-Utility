@@ -256,9 +256,38 @@ if [ -z "\$URL" ]; then
   done
 fi
 
-TOKEN="\$(cat "\$TOKEN_FILE" 2>/dev/null || true)"
+TOKEN="\$(clean "\$(cat "\$TOKEN_FILE" 2>/dev/null || true)")"
 TARGET="\$URL/enroll?device=\$ID"
 [ -n "\$TOKEN" ] && TARGET="\$TARGET&token=\$TOKEN"
+
+# That address carries this screen's secret, so Chromium is not given it: its
+# command line is readable by every account here (/proc/<pid>/cmdline), and its
+# error page prints the address it failed to load. It opens a page only the kiosk
+# user can read, which waits for the server to answer and then goes there. Every
+# value in it is a checked address or cleaned text, so none can end a string.
+START="\$STATE_DIR/start.html"
+(umask 077; cat > "\$START" <<PAGE
+<!doctype html>
+<meta charset="utf-8">
+<title>Stage Utility</title>
+<style>html,body{height:100%;margin:0;background:#000;color:#777;font:2vw sans-serif;display:flex;align-items:center;justify-content:center}</style>
+<p id="m"></p>
+<script>
+var server = "\$URL", target = "\$TARGET";
+function go() {
+  var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 5000);
+  fetch(server + "/api/version", { mode: "no-cors", cache: "no-store", signal: ctl.signal })
+    .then(function () { location.replace(target); })
+    .catch(function () {
+      clearTimeout(t);
+      document.getElementById("m").textContent = "Waiting for Stage Utility at " + new URL(server).host;
+      setTimeout(go, 3000);
+    });
+}
+go();
+</script>
+PAGE
+)
 
 CHROME=chromium-browser
 command -v \$CHROME >/dev/null 2>&1 || CHROME=chromium
@@ -275,7 +304,7 @@ exec \$CHROME \\
   --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble \\
   --disable-features=TranslateUI --check-for-update-interval=31536000 \\
   --user-data-dir="\$PROFILE" \\
-  -- "\$TARGET"
+  -- "file://\$START"
 LAUNCHER
 chmod +x "$BIN"
 
