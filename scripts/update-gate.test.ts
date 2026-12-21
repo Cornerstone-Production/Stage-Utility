@@ -41,7 +41,7 @@ describe("update-gate decide", () => {
     ["no tag, on a track that has releases", { tag: "", installed: UNSIGNED_INSTALL, trackTags: () => [OLDER] }, /main has releases \(newest v[\d.]+\) - refusing to follow its tip/],
     // The track's tags come from the fetch: an origin that moved them off the branch
     // must not lead a box that has run signed code onto an unsigned tip.
-    ["no tag, on a box running a signed release, whatever the fetched tags say", { tag: "", trackTags: () => [] }, /no release tag was given, but the installed v[\d.]+ is a signed release - refusing to follow the tip of main unverified; nothing was changed$/],
+    ["no tag, on a box running a signed release, whatever the fetched tags say", { tag: "", trackTags: () => [] }, /no release tag was given, but the installed v[\d.]+ is a signed release - refusing to follow the tip of main unverified \(to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1\); nothing was changed$/],
     ["no tag, on a box running the first signed release", { tag: "", installed: FIRST_SIGNED.slice(1), trackTags: () => [] }, /is a signed release - refusing to follow the tip/],
     ["no tag, when the installed version cannot be read", { tag: "", installed: null, trackTags: () => [] }, /no release tag was given and the installed version could not be read/],
     ["a release older than the installed one", { tag: OLDER }, /is older than the installed v[\d.]+ - refusing a downgrade; nothing was changed$/],
@@ -85,6 +85,12 @@ describe("update-gate decide", () => {
     const [windows] = decide(input({ tag: "v0.1.0", windows: true })).lines;
     assert.match(windows, /run scripts\\update\.ps1 by hand with \$env:STAGE_UPDATE_ALLOW_UNSIGNED=1 and \$env:STAGE_UPDATE_CHECKOUT=1; nothing was changed$/);
     assert.doesNotMatch(windows, /update\.sh/);
+  });
+
+  it("lets the override follow a tip on a box running a signed release, unverified, and says so", () => {
+    const d = decide(input({ tag: "", allowUnsigned: true, trackTags: () => [] }));
+    assert.equal(d.status, GO_UNVERIFIED);
+    assert.deepEqual(d.lines, [`[update] following the tip of origin/main UNVERIFIED over the signed v${INSTALLED}, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`]);
   });
 
   it("fits outside text to one short line", () => {

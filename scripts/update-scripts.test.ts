@@ -707,8 +707,12 @@ for (const [script, available] of SCRIPT_LIST) {
     test("an origin that moves the release tags off the branch cannot lead a box running a signed release onto its tip", () => {
       refused(
         { changes: ["renderer/app/x.tsx"], installed: INSTALLED, olderTagOnTrack: true, tagMovedOffTrack: true },
-        new RegExp(`\\[update\\] no release tag was given, but the installed v${esc(INSTALLED)} is a signed release - refusing to follow the tip of main unverified; nothing was changed`),
+        new RegExp(`\\[update\\] no release tag was given, but the installed v${esc(INSTALLED)} is a signed release - refusing to follow the tip of main unverified \\(to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1\\); nothing was changed`),
       );
+      // The override set by hand follows it on purpose, and says it is unverified.
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], installed: INSTALLED, olderTagOnTrack: true, tagMovedOffTrack: true, allowUnsigned: true });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, new RegExp(`\\[update\\] following the tip of origin/main UNVERIFIED over the signed v${esc(INSTALLED)}, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`));
     });
 
     test("a release check that cannot decide refuses, and says so, whatever it exits with", () => {

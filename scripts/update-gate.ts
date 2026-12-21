@@ -31,7 +31,8 @@
 //   which nothing signs. Allowed only when the track has no release tags at all,
 //   and never on a box already running FIRST_SIGNED or later: the track's tags come
 //   from the fetch, so an origin that moved them off the branch would otherwise
-//   steer a box that has run signed code onto an unsigned tip.
+//   steer a box that has run signed code onto an unsigned tip. The hand-set
+//   override lets such a box follow a tip on purpose, logged as unverified.
 //
 // The server never passes STAGE_UPDATE_ALLOW_UNSIGNED on (main/services/update/
 // git-strategy.ts blanks it), so the override reaches this only from a hand-run update.
@@ -90,7 +91,16 @@ export function decide(i: GateInput): GateDecision {
     if (!installed) return refuse(`no release tag was given and the installed version could not be read from HEAD:package.json - refusing to follow the tip of ${branch} unverified`);
     // Read from the installed tree, not the fetch, so an origin cannot talk it down.
     if (compareTags(installed, first) >= 0) {
-      return refuse(`no release tag was given, but the installed ${installed.tag} is a signed release - refusing to follow the tip of ${branch} unverified`);
+      if (i.allowUnsigned) {
+        return {
+          status: GO_UNVERIFIED,
+          lines: [`[update] following the tip of origin/${branch} UNVERIFIED over the signed ${installed.tag}, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`],
+        };
+      }
+      return refuse(
+        `no release tag was given, but the installed ${installed.tag} is a signed release - refusing to follow the tip of ${branch} unverified ` +
+          "(to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1)",
+      );
     }
     const tags = i.trackTags();
     if (tags === null) return refuse(`no release tag was given and the release tags on ${branch} could not be listed - refusing to follow its tip unverified`);

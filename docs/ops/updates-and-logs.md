@@ -91,7 +91,11 @@ installed version from `HEAD:package.json`):
   `FIRST_SIGNED` or later never follows a tip, whatever the fetched tags say, since an
   origin could move them off the branch: `[update] no release tag was given, but the
   installed v1.32.0 is a signed release - refusing to follow the tip of main
-  unverified`.
+  unverified (…)`. To follow a tip on purpose, run the update by hand with
+  `STAGE_UPDATE_ALLOW_UNSIGNED=1` and no `STAGE_UPDATE_TAG` (the server never passes
+  the override on, so only a hand run can); it says so:
+  `[update] following the tip of origin/main UNVERIFIED over the signed v1.32.0,
+  because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`.
 
 **Rolling back on purpose.** To install an older release, or one from before
 signing, run the update script by hand in the checkout, as the account the service
