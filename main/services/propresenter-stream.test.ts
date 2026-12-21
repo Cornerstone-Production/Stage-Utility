@@ -1494,6 +1494,29 @@ describe("the presentation document against the reader's buffer cap", () => {
 
 // ── The playlist that cannot be read ─────────────────────────────────────────
 
+describe("a playlist identifier", () => {
+  it("goes into the request path encoded, never as path or query syntax", async () => {
+    // GUARD. The identifier comes off the wire; a `/` or `?` in it, interpolated
+    // raw, asks ProPresenter for a different resource than the playlist named.
+    const odd = "a/b?c";
+    burstOn = false;
+    heartbeatOn = false;
+    await streaming();
+    push(
+      frame(WIRE.playlist, {
+        ...PLAYLIST_FRAME,
+        presentation: { ...PLAYLIST_FRAME.presentation, playlist: { uuid: odd, name: "Odd", index: 0 } },
+      }),
+    );
+    await until(() => playlistReadAt.length === 1, "the playlist read to reach the stub");
+    assert.deepEqual(
+      seen.filter((l) => l.startsWith("GET /v1/playlist/") && l !== "GET /v1/playlist/active"),
+      ["GET /v1/playlist/a%2Fb%3Fc"],
+      "the playlist identifier went into the path unencoded",
+    );
+  });
+});
+
 describe("a playlist the API refuses", () => {
   /** Every `/v1/playlist/<uuid>` read — NOT `/v1/playlist/active`, which is a frame. */
   const playlistReads = (): string[] => seen.filter((s) => s === `GET /v1/playlist/${PLAYLIST_UUID}`);

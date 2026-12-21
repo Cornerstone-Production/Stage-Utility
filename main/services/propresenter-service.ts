@@ -975,7 +975,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         this.playlistRetryAt = 0;
       }
       try {
-        const pl = await getJson(host, port, `/v1/playlist/${pUuid}`);
+        const pl = await getJson(host, port, `/v1/playlist/${encodeURIComponent(pUuid)}`);
         if (!this.current(run)) return { current: curName, next: null };
         const items = pick(pl, "items");
         this.playlistItems = Array.isArray(items)
