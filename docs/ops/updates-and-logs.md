@@ -562,7 +562,9 @@ activity is also written to a **persistent, size-capped** `update.log` in the
 data dir (`~/.stage-utility/`), and its tail is replayed into `/log` at startup,
 tagged `[last-update]`. After an update you can open `/log` and see the whole
 run: apply start (from→to SHA, commits behind), each phase (pull / install /
-build / restarting), success or FAILED, and the git/npm output.
+build / restarting), success or FAILED, and the git/npm output. Each replayed line
+keeps the time it was written; a line of the update script's output, which carries
+none, shows at the time of the line before it.
 
 Inside it, the update script's own narration is prefixed `[update]`, and a
 Homebrew run writes `[brew] run starting <time>` before the output of `brew` and
