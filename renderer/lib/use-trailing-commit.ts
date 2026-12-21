@@ -5,7 +5,7 @@
 // pointer STOPS is wanted, and it must not be lost: a value still pending when the
 // component unmounts, or the page is closed, is committed then, not dropped with the timer.
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { flushOnPageLeave } from "./api";
 import { useLatestRef } from "./use-latest-ref";
 
@@ -19,7 +19,8 @@ export interface TrailingCommitContext {
 
 /**
  * Returns `schedule(value)`: commit `value` after `ms` of quiet, replacing any value
- * still waiting. While `waitWhile()` is true the commit waits (a commit landing during a
+ * still waiting. `schedule.cancel()` drops the waiting value without committing it, for
+ * a caller that has just saved something newer by another route. While `waitWhile()` is true the commit waits (a commit landing during a
  * save would otherwise be dropped or race it). Unmounting, and the page leaving (a tab
  * close or reload, where React runs no cleanup), flush what is pending at once.
  *
@@ -30,7 +31,7 @@ export function useTrailingCommit<T>(
   onCommit: (value: T, ctx: TrailingCommitContext) => void,
   ms: number,
   options: { waitWhile?: () => boolean } = {},
-): (value: T) => void {
+): ((value: T) => void) & { cancel: () => void } {
   const live = useLatestRef({ onCommit, waitWhile: options.waitWhile });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Boxed, so a pending `undefined` or `null` is still a pending value.
@@ -68,7 +69,7 @@ export function useTrailingCommit<T>(
     };
   }, [live]);
 
-  return useCallback(
+  const schedule = useCallback(
     (value: T) => {
       pending.current = { value };
       if (timer.current) clearTimeout(timer.current);
@@ -76,4 +77,10 @@ export function useTrailingCommit<T>(
     },
     [arm, ms],
   );
+  const cancel = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    pending.current = null;
+  }, []);
+  return useMemo(() => Object.assign(schedule, { cancel }), [schedule, cancel]);
 }

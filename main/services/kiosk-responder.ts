@@ -13,7 +13,7 @@ import { heardDuplicate, recheckFromScratch, startDuplicateCheck, stopDuplicateC
 import { recordSeen, scanning, forgetSeen, noteReleased } from "./kiosk-presence.js";
 import { bindingWritesHeld, kioskDevicesStore, findById, touch, updateDevices } from "./kiosk-devices-store.js";
 import { errorMessage } from "./errors.js";
-import { scrubCause, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { DEFAULT_DISCOVERY_PORT, type DuplicateCheck } from "../types/kiosk.js";
 
 export interface ResponderOptions {
@@ -62,8 +62,11 @@ export function startKioskResponder(opts: ResponderOptions): void {
   /** Why broadcast was refused, if it was: then the check cannot be sent. */
   let broadcastRefused: string | null = null;
 
+  // A datagram is anyone's on the LAN: whatever handling it throws is logged here, never left unhandled.
   sock.on("message", (buf, rinfo) => {
-    void handle(buf, rinfo);
+    handle(buf, rinfo).catch((err: unknown) => {
+      console.warn("[kiosk-responder] a probe could not be handled:", scrub(rinfo.address), scrubError(err));
+    });
   });
 
   /** Answer a probe: who we are, where to load from, and whether it is set up here. */
@@ -183,14 +186,25 @@ export function startKioskResponder(opts: ResponderOptions): void {
     if (decision.answer) replyTo(rinfo, bound);
   }
 
+  /** Whether the duplicate-id check started, which it does once the port binds. */
+  let checking = false;
   sock.on("error", (err) => {
+    // A late error from a socket already stopped is not this responder's: said, nothing stopped.
+    if (socket !== sock) {
+      console.warn(`[kiosk-responder] error on a socket already stopped, ignored: ${scrubCause(err.message)}`);
+      return;
+    }
     // A bound port is the realistic failure — say which, because "discovery does
     // not work" with no reason is the kind of thing that eats a Sunday morning.
     console.warn(`[kiosk-responder] socket error on udp/${port}: ${scrubCause(err.message)}`);
-    stopKioskResponder({ state: "failed", at: Date.now(), reason: err.message });
+    const failed = { state: "failed" as const, at: Date.now(), reason: err.message };
+    // Stopping tells a running check; one that never started is told here.
+    if (!checking) opts.onCheck?.({ check: failed, duplicates: [] });
+    stopKioskResponder(failed);
   });
 
   sock.bind(port, () => {
+    checking = true;
     try {
       sock.setBroadcast(true);
     } catch (err) {

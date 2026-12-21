@@ -87,6 +87,6 @@ export const servicecuePublisher = new ServiceCuePublisher({
   source: appSource,
   loadSettings: async () => ({ ...(await servicecuePublishStore.load()) }),
   loadToken: readPublishToken,
-  version: pkgVersion,
+  version: () => runningVersion,
   deploy: servicecueDeployer,
 });

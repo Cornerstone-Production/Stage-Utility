@@ -109,15 +109,42 @@ describe("gatePassed", () => {
     assert.equal(gatePassed(ok.map((j, i) => (i === 0 ? { ...j, conclusion: "skipped" } : j))), false, "a skipped job did not verify anything");
   });
 
-  it("names exactly the verify jobs release.yml runs", () => {
-    // The lookup matches jobs by name; a renamed job would match nothing, and the gate
-    // would quietly run every time. So the names come from the workflow itself.
-    const wf = parse(fs.readFileSync(path.join(HERE, "..", ".github", "workflows", "release.yml"), "utf8")) as {
-      jobs: Record<string, { name?: string; strategy?: { matrix?: { shard?: number[] } } }>;
-    };
-    const checks = wf.jobs["verify-checks"]!;
-    const tests = wf.jobs["verify-tests"]!;
-    const expanded = [checks.name!, ...(tests.strategy?.matrix?.shard ?? []).map((n) => tests.name!.replace("${{ matrix.shard }}", String(n)))];
+  // The jobs as the workflow declares them.
+  const wf = parse(fs.readFileSync(path.join(HERE, "..", ".github", "workflows", "release.yml"), "utf8")) as {
+    jobs: Record<string, { name?: string; if?: string; strategy?: { matrix?: Record<string, unknown> } }>;
+  };
+
+  it("knows every verify job release.yml has, and which of them are the gate", () => {
+    // A new verify-* job is red here until someone says whether it is part of the gate. A gate
+    // job is one a verified tree skips; one missing from GATE_JOBS is a job main ships without
+    // anyone having confirmed it passed on beta.
+    assert.deepEqual(
+      Object.keys(wf.jobs)
+        .filter((id) => id.startsWith("verify-"))
+        .sort(),
+      [
+        "verify-checks", // gate
+        "verify-failed", // reports a failed gate; not one itself
+        "verify-tests", // gate
+      ],
+    );
+  });
+
+  it("names exactly the jobs a verified tree skips, as the Actions API names them", () => {
+    // The lookup matches jobs by name; a renamed job would match nothing, and the gate would
+    // quietly run every time. So the jobs, and their names, come from the workflow itself:
+    // every job whose condition skips it once beta has verified the tree.
+    const skippedWhenVerified = Object.entries(wf.jobs).filter(([, job]) => /needs\.target\.outputs\.verified != 'true'/.test(job.if ?? ""));
+    assert.ok(skippedWhenVerified.length > 0, "release.yml has no job a verified tree skips: this test no longer reads it");
+    const expanded = skippedWhenVerified.flatMap(([id, job]) => {
+      const name = job.name ?? id;
+      const matrix = Object.entries(job.strategy?.matrix ?? {});
+      if (matrix.length === 0) return [name];
+      assert.equal(matrix.length, 1, `${id}: a matrix of more than one key is not expanded here`);
+      const [key, values] = matrix[0]!;
+      assert.ok(Array.isArray(values), `${id}: matrix.${key} is not a list`);
+      return values.map((v) => name.replace(`\${{ matrix.${key} }}`, String(v)));
+    });
     assert.deepEqual([...GATE_JOBS].sort(), expanded.sort());
   });
 });

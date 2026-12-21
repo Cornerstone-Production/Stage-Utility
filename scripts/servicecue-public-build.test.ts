@@ -175,6 +175,8 @@ describe("what is in the bundle", () => {
       "renderer/lib/public-build.ts",
       "renderer/lib/public-live.ts",
       "renderer/lib/public-mode.ts",
+      // The reconnect jitter api.ts waits by: pure arithmetic, no data.
+      "renderer/lib/retry-delay.ts",
       "renderer/lib/safe-storage.ts",
       "renderer/lib/server-clock.ts",
       "renderer/lib/sse-channels.ts",

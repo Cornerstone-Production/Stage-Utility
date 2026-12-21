@@ -407,3 +407,26 @@ test("Export names the file by the server's date when no app time zone is set", 
     g.restore();
   }
 });
+
+test("a kind in the file that is an Object.prototype member is shown as written", async () => {
+  // KIND_WORD[v] ?? v answered with Object's constructor, a function React draws as nothing.
+  const preview = {
+    ...PREVIEW,
+    feeds: [{ ...PREVIEW.feeds[0], differences: [{ field: "kind", here: "pull", file: "constructor" }] }],
+  };
+  const g = stub(undefined, undefined, preview);
+  try {
+    const { container } = mount();
+    await pageReady();
+    fireEvent.click(screen.getByRole("button", { name: /Import/ }));
+    await settle();
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json", { type: "application/json" })] } });
+    await settle();
+    await settle();
+    await eventually(() => assert.ok(screen.getByText("pulled"), "a real kind lost its word"));
+    assert.ok(screen.getByText("constructor"), "the file's own text was not shown");
+  } finally {
+    g.restore();
+  }
+});

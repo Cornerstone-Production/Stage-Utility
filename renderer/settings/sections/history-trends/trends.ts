@@ -612,22 +612,11 @@ export function typeTrends(
   const window = opts.window ?? TREND_WINDOW;
   const measure = opts.measure ?? "attendance";
   const clock = opts.clock ?? null;
-  /**
-   * The left edge of the COMPARISON, from the operator's own range control.
-   *
-   * Measured back from the newest recording rather than from the clock — the
-   * same rule `withinRange` draws the chart by, so a tile's basis and the
-   * picture under it cover one span and the relationship needs no explaining.
-   * A history that stops in June must still compare when it is opened in
-   * September.
-   *
-   * Omitted, or `Infinity` for All, means no bound at all. The arithmetic tests
-   * pass none; the card always passes the operator's choice.
-   */
-  const cutoff = opts.weeks == null || !Number.isFinite(opts.weeks)
-    ? -Infinity
-    : maxOf(recordings.filter((r) => Number.isFinite(r.t)).map((r) => r.t))
-      - opts.weeks * 7 * 24 * 60 * 60_000;
+  /** The left edge of the comparison: `rangeEdge`, the chart's own, so a tile
+   *  is compared against exactly the days drawn under it. Omitted (the
+   *  arithmetic tests) means no bound; the card always passes the operator's
+   *  choice. */
+  const cutoff = rangeEdge(recordings, opts.weeks ?? Infinity, measure);
   const byType = new Map<string, TrendRecording[]>();
   const names = new Map<string, string>();
   for (const r of recordings) {
@@ -890,25 +879,38 @@ export function rangeSpan(range: RangeWeeks): string {
   return range === "all" ? "every recorded day" : `last ${range} weeks`;
 }
 
-/** Recordings inside the chosen range, measured back from the newest one rather
- *  than from the clock: a history that stops in June should still draw when it
- *  is opened in September, not show an empty chart. */
+/** The recordings this measure has a reading for, the only ones the chart draws. */
+function plottedOf(recordings: TrendRecording[], measure: TrendMeasure): TrendRecording[] {
+  const pick = measureOf(measure);
+  return recordings.filter((r) => pick(r) != null && Number.isFinite(r.t));
+}
+
+/**
+ * The left edge of a range, `weeks` back from the newest recording rather than
+ * from the clock: a history that stops in June should still draw when it is
+ * opened in September. `-Infinity` for All, or with nothing to draw.
+ *
+ * ONE edge for the chart (`withinRange`) and the tiles' comparison (`typeTrends`).
+ *
+ * THE EDGE IS THE NEWEST FINISHED RECORDING WITH A READING. A service that
+ * started this morning, or a recording nobody counted, contributes no finished
+ * node, and measuring from it pushes a real week off the left of the range.
+ */
+export function rangeEdge(recordings: TrendRecording[], weeks: number, measure: TrendMeasure = "attendance"): number {
+  if (!Number.isFinite(weeks)) return -Infinity;
+  const plotted = plottedOf(recordings, measure);
+  const finished = plotted.filter((r) => r.complete);
+  return maxOf((finished.length ? finished : plotted).map((r) => r.t)) - weeks * 7 * 24 * 60 * 60_000;
+}
+
+/** Recordings inside the chosen range (see `rangeEdge`). A running one inside it
+ *  still comes back: the day's last service is what `dailyValues` counts live to
+ *  draw the provisional node. */
 export function withinRange(
   recordings: TrendRecording[],
   weeks: number,
   measure: TrendMeasure = "attendance",
 ): TrendRecording[] {
-  const pick = measureOf(measure);
-  const plotted = recordings.filter((r) => pick(r) != null && Number.isFinite(r.t));
-  if (!plotted.length) return [];
-  // THE EDGE IS THE NEWEST FINISHED RECORDING, but a running one still comes
-  // back. Measuring the edge from a service that started this morning and then
-  // contributes no node can push a real week off the left of an 8-week range;
-  // dropping the running recording ALTOGETHER is worse, because the day's last
-  // service is exactly what `dailyValues` counts live to draw the provisional
-  // node. Two different questions, and they had one answer.
-  const finished = plotted.filter((r) => r.complete);
-  const newest = maxOf((finished.length ? finished : plotted).map((r) => r.t));
-  const from = newest - weeks * 7 * 24 * 60 * 60_000;
-  return plotted.filter((r) => r.t >= from).sort(byTime);
+  const from = rangeEdge(recordings, weeks, measure);
+  return plottedOf(recordings, measure).filter((r) => r.t >= from).sort(byTime);
 }

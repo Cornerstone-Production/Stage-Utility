@@ -144,6 +144,12 @@ describe("pullSource", () => {
     assert.equal(pullSource("rtsp://h/s", "admin", "50%off!"), "rtsp://admin:50%25off!@h/s");
   });
 
+  // No stored feed has one (feed-input.ts requires a host), but a hand-edited file could.
+  it("leaves an address with no host as it is: there is no userinfo to fold into", () => {
+    assert.equal(pullSource("rtsp:/stream", "admin", "pw"), "rtsp:/stream");
+    assert.equal(pullSource("rtsp:stream", "admin", "pw"), "rtsp:stream");
+  });
+
   it("percent-encodes a literal % in the username too", () => {
     assert.equal(pullSource("rtsp://h/s", "50%admin", undefined), "rtsp://50%25admin@h/s");
   });

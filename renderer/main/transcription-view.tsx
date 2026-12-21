@@ -1,7 +1,7 @@
 import { useStageState } from "./use-stage-state";
 import { useTranscript } from "./use-transcript";
 import { TranscriptFeed } from "./transcript-feed";
-import { Loader2Icon } from "lucide-react";
+import { AlertCircleIcon, Loader2Icon } from "lucide-react";
 
 /**
  * Sizes to h-full, never the viewport: this renders both on a display and inside
@@ -25,8 +25,20 @@ import { Loader2Icon } from "lucide-react";
  * header says why: it is an office display read from a desk, at absolute sizes.
  */
 export function TranscriptionView() {
-  const { state, isLoading } = useStageState();
+  const { state, isLoading, error } = useStageState();
   const lines = useTranscript();
+
+  // Both mounts (StageView, an embed tile) draw their own error first, so this is
+  // for the view drawn alone. The next stage:state-changed frame replaces it.
+  if (!state && error && !isLoading) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full kiosk-surface gap-3 px-8 text-center">
+        <AlertCircleIcon className="size-8 text-red-10" />
+        <p className="text-headline text-fg">Could not load stage state</p>
+        <p className="text-caption1 text-fg-muted">{error}</p>
+      </div>
+    );
+  }
 
   if (isLoading || !state) {
     return (

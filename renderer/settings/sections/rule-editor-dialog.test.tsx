@@ -84,6 +84,16 @@ const REGISTRY = {
   conditions: [
     { id: "service.is-not-live", label: "No service is live", params: [] },
     {
+      // The real shape (automation-conditions.ts): two plain strings, which the
+      // server refuses with a 400 unless each is HH:MM.
+      id: "time.between",
+      label: "Time is between",
+      params: [
+        { key: "from", label: "From", type: "string", help: "HH:MM, 24-hour" },
+        { key: "to", label: "To", type: "string", help: "HH:MM, 24-hour" },
+      ],
+    },
+    {
       id: "battery.below",
       label: "Battery falls below",
       params: [{ key: "threshold", label: "Battery (%)", type: "number", min: 0, max: 100 }],
@@ -103,6 +113,14 @@ const REGISTRY = {
       ],
     },
     { id: "log.message", label: "Write a log message", params: [] },
+    {
+      // The real shape of the one key-value action (automation-actions.ts).
+      id: "signal.per-slot",
+      label: "Send a signal per slot",
+      params: [
+        { key: "rows", label: "Send for each slot", type: "key-value", keyLabel: "Slot", valueLabel: "Send exactly" },
+      ],
+    },
     {
       id: "osc.send",
       label: "Send an OSC message",
@@ -128,6 +146,10 @@ let REFUSE: { id: string; error: string } | null = null;
 /** Answer POST .../run the way the server does for a confirm rule: 428 until the
  *  body says `confirmed: true`. */
 let RUN_NEEDS_CONFIRM = false;
+/** A rule id the server fails to delete, once: the next DELETE of it succeeds. */
+let FAIL_DELETE: string | null = null;
+/** Answer POST .../run with a 503, as a server whose engine has not started does. */
+let FAIL_RUN = false;
 
 (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
   const url = String(input);
@@ -157,6 +179,16 @@ let RUN_NEEDS_CONFIRM = false;
       const answered = { ...rule, issues: [] };
       return { ok: true, status: 200, json: async () => answered, text: async () => JSON.stringify(answered) };
     }
+    if (method === "POST" && url.endsWith("/run") && FAIL_RUN) {
+      const failure = { error: "engine is not ready" };
+      return {
+        ok: false,
+        status: 503,
+        statusText: "Service Unavailable",
+        json: async () => failure,
+        text: async () => JSON.stringify(failure),
+      };
+    }
     if (method === "POST" && url.endsWith("/run")) {
       const confirmed = (JSON.parse(String(init?.body ?? "{}")) as { confirmed?: boolean }).confirmed === true;
       if (RUN_NEEDS_CONFIRM && !confirmed) {
@@ -172,11 +204,25 @@ let RUN_NEEDS_CONFIRM = false;
       const done = { outcome: "fired", detail: "ran" };
       return { ok: true, status: 200, json: async () => done, text: async () => JSON.stringify(done) };
     }
+    if (method === "DELETE" && FAIL_DELETE === id) {
+      FAIL_DELETE = null;
+      const failure = { error: "could not save the rules file" };
+      return {
+        ok: false,
+        status: 500,
+        statusText: "Internal Server Error",
+        json: async () => failure,
+        text: async () => JSON.stringify(failure),
+      };
+    }
+    // The real route answers a DELETE of an id it no longer has with 200 and the
+    // list (AutomationEngine.removeRule), so a retry over a half already gone is safe.
     if (method === "DELETE") RULES = RULES.filter((r) => r.id !== id);
   }
   let body: unknown = {};
   if (url.includes("/api/automation/registry")) body = REGISTRY;
   else if (url.includes("/api/automation/rules")) {
+    if (method === "GET") rulesReads++;
     body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
   } else if (url.includes("/api/automation/log")) body = { entries: [] };
   else if (url.includes("/api/automation/plan-items")) body = { items: [] };
@@ -195,6 +241,7 @@ const { render, cleanup, act, fireEvent } = await import("@testing-library/react
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { Toaster } = await import("../../components/ui/index.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { AutomationSection } = await import("./automation-section.js");
 
@@ -221,6 +268,7 @@ async function mount() {
         null,
         React.createElement(AutomationSection, { tab }),
         React.createElement(ConfirmHost, {}),
+        React.createElement(Toaster),
       ),
     ),
   );
@@ -307,12 +355,17 @@ async function typeIn(el: HTMLInputElement | null, value: string, what: string) 
 }
 
 const writes = () => requests.filter((r) => r.url.includes("/api/automation/rules/"));
+/** How many times the page has read the rules list. */
+let rulesReads = 0;
+const listReads = () => rulesReads;
 
 beforeEach(() => {
   RULES = [];
   USAGE = {};
   REFUSE = null;
   RUN_NEEDS_CONFIRM = false;
+  FAIL_DELETE = null;
+  FAIL_RUN = false;
   requests = [];
 });
 afterEach(async () => {
@@ -780,6 +833,35 @@ describe("a pair", () => {
     assert.equal(editors(), 0, "the editor stayed open over a rule that is gone");
   });
 
+  test("a pair delete that fails on the OFF half refreshes the list, says which half, and the rest can be deleted", async () => {
+    // Two calls, ON first. When the second fails the ON half is already gone, so
+    // the list must be read again (it would otherwise go on showing a pair that no
+    // longer exists), the toast must say which half failed and which survives,
+    // and the surviving half must be deletable.
+    FAIL_DELETE = "rule-projectors_off";
+    await mount();
+    await openPair("the projectors");
+    const before = listReads();
+    await press(button("Delete"), "Delete");
+    await press(button("Delete both"), "Delete both");
+
+    assert.ok(listReads() > before, "the list was not read again after half the pair was deleted");
+    const toast = document.body.textContent ?? "";
+    assert.match(toast, /Turn off: could not save the rules file/, "the toast did not say the OFF half failed");
+    assert.match(toast, /projectors_off is still there/, "the toast did not say which command survives");
+    assert.equal(editors(), 0, "the editor stayed open over a pair that no longer exists");
+    assert.ok(document.querySelector('[data-rule-name="Rule projectors_off"]'), "the surviving half is not in the list");
+
+    await openRow("Rule projectors_off");
+    await press(button("Delete"), "Delete");
+    await press([...document.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Delete").at(-1), "the confirm's Delete");
+    assert.deepEqual(
+      writes().map((r) => `${r.method} ${r.url.split("/").pop()}`),
+      ["DELETE rule-projectors_on", "DELETE rule-projectors_off", "DELETE rule-projectors_off"],
+    );
+    assert.deepEqual(RULES.map((r) => r.id), [], "a half of the pair is still on the server");
+  });
+
   test("Delete lists the screens whose Buttons press the pair, in the confirm", async () => {
     USAGE = {
       projectors_off: [{ viewId: "home", viewName: "Home", objectId: "a", label: "Lights", home: true }],
@@ -969,5 +1051,131 @@ describe("companion.press has its own picker, and is never number-seeded", () =>
       {},
       `companion.press must never be number-seeded, got ${JSON.stringify(patch.action?.params)}`,
     );
+  });
+});
+
+// A key-value param is a JSON OBJECT, so two rows with the same key collapse to
+// one when written: the screen shows both, the server stores the last. The rows
+// that collide are flagged, nothing collapsed is written, and Save waits.
+describe("a table with two rows holding the same key", () => {
+  beforeEach(() => {
+    RULES = [planRule({ action: { id: "signal.per-slot", params: { rows: JSON.stringify({ "01 Vox": "a" }) } } })];
+  });
+
+  const slots = () => [...document.querySelectorAll('input[aria-label="Slot"]')] as HTMLInputElement[];
+
+  test("is flagged on the row, and Save writes nothing until it is resolved", async () => {
+    await mount();
+    await openRow("Lights at item 3");
+    await press(button("row"), "+ row");
+    await typeIn(slots()[1] ?? null, "01 Vox ", "the new row's Slot");
+    await typeIn(
+      ([...document.querySelectorAll('input[aria-label="Send exactly"]')] as HTMLInputElement[])[1] ?? null,
+      "b",
+      "the new row's value",
+    );
+
+    assert.match(document.body.textContent ?? "", /Each row needs a different slot/, "the duplicate was not flagged");
+    assert.equal(slots()[1]?.getAttribute("aria-invalid"), "true", "the colliding row was not marked");
+    await press(button("Save"), "Save");
+    assert.deepEqual(writes(), [], "Save wrote a table with two rows collapsed into one");
+    assert.equal(editors(), 1, "Save closed the editor over rows it could not save");
+    assert.match(document.body.textContent ?? "", /1 field needs attention\. Fix it to save\./, "the footer did not say why nothing saved");
+
+    await typeIn(slots()[1] ?? null, "02 Keys", "the new row's Slot");
+    await press(button("Save"), "Save");
+    const body = JSON.parse(writes()[0]?.body ?? "{}") as { action?: { params?: { rows?: string } } };
+    assert.deepEqual(JSON.parse(body.action?.params?.rows ?? "{}"), { "01 Vox": "a", "02 Keys": "b" });
+  });
+});
+
+describe("a stored table whose keys collide once trimmed", () => {
+  beforeEach(() => {
+    // Two keys an object holds apart and the server, which trims, reads as one.
+    RULES = [planRule({ action: { id: "signal.per-slot", params: { rows: JSON.stringify({ "01 Vox": "a", "01 Vox ": "b" }) } } })];
+  });
+
+  test("is flagged at open, holds Save, and holds Test", async () => {
+    await mount();
+    await openRow("Lights at item 3");
+    assert.match(document.body.textContent ?? "", /Each row needs a different slot/, "the stored collision was not flagged");
+    assert.equal(button("Test")?.disabled, true, "Test was open over a table that cannot be saved as shown");
+    await press(button("Save"), "Save");
+    assert.deepEqual(writes(), [], "Save wrote a table the server reads as one row fewer than shown");
+  });
+});
+
+// The server refuses a time window that is not HH:MM with a 400 for the whole
+// write, unrelated edits included. The editor says so on the field and does not
+// send a save the server would refuse whole.
+describe("a time window the server would refuse", () => {
+  beforeEach(() => {
+    RULES = [planRule({ conditions: [{ id: "time.between", params: { from: "08:00", to: "17:00" } }] })];
+  });
+
+  test("is named on its field, and Save waits until it is fixed", async () => {
+    await mount();
+    await openRow("Lights at item 3");
+    await typeIn(field("Name"), "Lights at nine", "Name");
+    // An edited condition puts every condition in the patch, which the route checks.
+    await typeIn(field("From"), "9am", "From");
+    await press(button("Save"), "Save");
+
+    assert.deepEqual(writes(), [], "Save sent a write the server refuses whole");
+    assert.match(document.body.textContent ?? "", /From must be a 24-hour time in HH:MM format/, "the field did not say what is wrong");
+    assert.match(document.body.textContent ?? "", /1 field needs attention\. Fix it to save\./, "the footer did not say why nothing saved");
+    assert.equal(editors(), 1, "the editor closed over a save it did not send");
+
+    await typeIn(field("From"), "09:00", "From");
+    await press(button("Save"), "Save");
+    const body = JSON.parse(writes()[0]?.body ?? "{}") as Partial<Rule>;
+    assert.equal(body.name, "Lights at nine");
+    assert.deepEqual(body.conditions, [{ id: "time.between", params: { from: "09:00", to: "17:00" } }]);
+  });
+
+  test("a window added and left blank is refused too, not saved turned off", async () => {
+    // Blank From and To are Required to the editor and malformed to the route,
+    // which refuses the whole write: the commonest way to meet the 400.
+    RULES = [planRule()];
+    await mount();
+    await openRow("Lights at item 3");
+    await pickFrom("Add condition", "time.between");
+    await press(button("Save"), "Save");
+    assert.deepEqual(writes(), [], "Save sent a blank time window the server refuses whole");
+    assert.match(document.body.textContent ?? "", /2 fields need attention\. Fix them to save\./);
+  });
+});
+
+// A failed save, a failed delete and a failed Test each reach /log, under
+// [automation] with the id of the rule that failed: a toast is gone in seconds.
+describe("a failure reaches /log", () => {
+  const logged = () =>
+    requests
+      .filter((r) => r.url.endsWith("/api/log/client"))
+      .map((r) => JSON.parse(r.body ?? "{}") as { tag: string; message: string });
+
+  beforeEach(() => {
+    RULES = [cue("projectors_on", { says: "the projectors on" }), cue("projectors_off")];
+  });
+
+  test("a refused save, naming the half that was refused", async () => {
+    REFUSE = { id: "rule-projectors_off", error: "cue name already in use" };
+    await mount();
+    await openPair("the projectors");
+    await press(tab("Turn off"), "the Turn off tab");
+    await typeIn(field("Spoken as"), "beamers off", "Spoken as");
+    await press(button("Save"), "Save");
+    assert.deepEqual(logged(), [
+      { tag: "automation", message: "could not save a rule (rule-projectors_off): cue name already in use" },
+    ]);
+  });
+
+  test("a failed Test, naming the half that was fired", async () => {
+    FAIL_RUN = true;
+    await mount();
+    await openPair("the projectors");
+    await press(tab("Turn off"), "the Turn off tab");
+    await press(button("Test turn off"), "Test turn off");
+    assert.deepEqual(logged().map((l) => l.message), ["could not test fire a rule (rule-projectors_off): engine is not ready"]);
   });
 });

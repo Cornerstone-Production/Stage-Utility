@@ -617,6 +617,34 @@ describe("the range control governs the comparison", () => {
     assert.equal(typeTrends(recs, { weeks: 8 })[0].priorAverage, 200, "old quiet weeks are in an 8-week basis");
     assert.equal(typeTrends(recs, {})[0].priorAverage, 90, "the quiet weeks are missing from the all-time basis");
   });
+
+  // Nine finished Sundays, the oldest exactly eight weeks before the newest, then
+  // one more recording a day later that the chart does not measure its edge from:
+  // a service on air, or a finished one with no reading. The tile's cutoff once
+  // counted it, and left the oldest day out of "vs N prior services" while the
+  // chart still drew it.
+  // `prior`: the on-air day is the tile's own, so all nine are prior; a day with
+  // no reading is not a day, so the tile is the ninth Sunday's and eight are.
+  const NEWER = {
+    "a service on air": { rec: { peakOccupancy: 150, complete: false }, prior: 9 },
+    "a recording with no reading": { rec: { peakOccupancy: null, complete: true }, prior: 8 },
+  };
+  for (const [label, { rec: newer, prior }] of Object.entries(NEWER)) {
+    test(`with ${label} a day after the newest finished one, the tile compares against exactly the days the chart draws`, () => {
+      const days = weekly("weekend", Array(9).fill(100));
+      const last = days[days.length - 1];
+      const recs: TrendRecording[] = [
+        ...days,
+        { ...last, ...newer, serviceKey: "weekend:on-air", t: last.t + DAY, serviceDate: new Date(last.t + DAY).toISOString().slice(0, 10) },
+      ];
+      const [tile] = typeTrends(recs, { weeks: 8 });
+      const drawn = new Set(withinRange(recs, 8).map((r) => r.serviceDate));
+      drawn.delete(tile.latestDate ?? "");
+      // One service a day, so the services compared are the days compared.
+      assert.equal(tile.priorServiceCount, drawn.size, "the tile's comparison leaves out a day the chart draws");
+      assert.equal(tile.priorServiceCount, prior);
+    });
+  }
 });
 
 describe("what day it is", () => {

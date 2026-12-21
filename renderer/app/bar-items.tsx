@@ -404,5 +404,5 @@ export const BAR_PROSE_ITEMS = {
 
 /** Does this row show prose, and so give way at the floor? */
 export function isProseItem(id: BarRowId): id is keyof typeof BAR_PROSE_ITEMS {
-  return id in BAR_PROSE_ITEMS;
+  return Object.hasOwn(BAR_PROSE_ITEMS, id);
 }

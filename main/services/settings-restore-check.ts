@@ -40,6 +40,7 @@ import {
   uniqueIds,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
+import { isWireKey } from "./field-rules.js";
 import { scrub } from "./scrub.js";
 import type { Range } from "./clamp.js";
 import type { SettingsData } from "./settings-store.js";
@@ -184,9 +185,6 @@ function addressesBesides(list: readonly Record<string, unknown>[], self: Record
     .filter((s) => s !== "");
 }
 
-/** An output id: what the allocator and every older build gave one. */
-const OUTPUT_ID = /^[A-Za-z0-9_-]{1,64}$/;
-
 /**
  * The screens, as the Outputs routes keep them: a unique id of the allocator's
  * shape, a name, an address held to validateSlug against every other screen's
@@ -203,7 +201,7 @@ const outputs: KeyCheck = (v, k) => {
   const out = list.map((o, i) => {
     const what = `screen "${typeof o.name === "string" ? o.name.slice(0, 40) : i + 1}"`;
     required(o.id, "string", `${what}'s id`);
-    if (!OUTPUT_ID.test(o.id as string) || !isSafeKey(o.id as string)) refuse(`${what}'s id is not allowed`);
+    if (!isWireKey(o.id)) refuse(`${what}'s id is not allowed`);
     // Fitted, never refused: a name a save would not take is restored as one it would.
     const name = restoredName("settings", `${what}'s name`, o.name, o.id as string);
     optional(o.slug, "string", `${what}'s address`);
