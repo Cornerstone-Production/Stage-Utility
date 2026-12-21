@@ -562,7 +562,11 @@ are the exception: one bad field in them never refuses the restore.
   that is not true or false, a surface, a layout, a board id) is dropped back to
   its default. A name that is not one line of at most 80 characters is cut to
   one, as a screen's is (a screen with no name at all is restored under its id).
-  An entry that is not a view at all is kept for the reader to skip.
+  An entry that is not a view at all is kept for the reader to skip. A backup
+  carries `views.json` as it is, so a view like this stays on the server it is
+  on, and in its backups, and each of its fields is named at start-up on
+  `[stage-controller] stored view …`; only a restore leaves it out or cleans it.
+  An import refuses such a view rather than storing it.
 - **Settings lists of text.** The service-type allowlist, the sound-level
   metrics and the plan-note categories and teams are held to their save bounds
   (the allowlist to 500 ids of up to 64 characters): an entry that is not text, or
