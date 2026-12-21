@@ -25,6 +25,8 @@ const { stageController } = await import("./stage-controller.js");
 const { saveLayoutImage } = await import("./layout-image-store.js");
 const { applyViewBundle } = await import("./view-import.js");
 const { BUNDLE_BYTES_MAX, buildViewBundle, withinImportLimit } = await import("./view-export.js");
+const { buildPlanBundle } = await import("./plan-export.js");
+const { slotsStore } = await import("./slots-store.js");
 const { MAX_CONFIG_BODY_BYTES, readJsonObject } = await import("./routes/context.js");
 
 const HOST = "192.168.1.50";
@@ -130,5 +132,29 @@ describe("an export fits what an import reads", () => {
 
     const report = await applyViewBundle(body);
     for (const ref of omitted) assert.ok(report.skipped.some((s) => s.startsWith(ref)), `the import did not name ${ref}`);
+  });
+
+  test("a plan export of images past the import's body limit fits it too", async (t) => {
+    captureConsole(t, "warn");
+    captureConsole(t, "log");
+    // The plan export is built on its own path (buildPlanBundle), so it holds the limit separately.
+    const files: string[] = [];
+    for (let i = 1; i <= 6; i++) files.push(await saveLayoutImage(`data:image/png;base64,${Buffer.alloc(11 * MIB, 20 + i).toString("base64")}`));
+    // A slots widget makes the view a root of the service type's export.
+    await slotsStore.deleteBoard("obj-grid");
+    await slotsStore.createBoard("obj-grid", { name: "Pads", columnWidthIn: null, createdAt: "" });
+    await slotsStore.setDefault("obj-grid", "st-1", [{ id: "r1", link: { kind: "static", label: "r1", color: "#334455" } }] as never);
+    await viewsStore.save([custom("view-plan", [
+      obj("obj-grid", { type: "slots-grid", boardId: "obj-grid" }),
+      ...files.map((src, i) => obj(`img${i}`, { type: "image", src })),
+    ])] as never);
+    const bundle = await buildPlanBundle(
+      { serviceTypeId: "st-1", slots: "type", patch: false, presets: false },
+      { listServiceTypes: async () => [{ id: "st-1", name: "Sunday AM" }] },
+    );
+    assert.ok(bundle.views.some((v) => v.id === "view-plan"), "the view with the images is not in the plan export");
+    const size = Buffer.byteLength(JSON.stringify(bundle, null, 2));
+    assert.ok(size <= BUNDLE_BYTES_MAX, `the plan export is ${size} bytes, past the ${BUNDLE_BYTES_MAX} an import reads`);
+    assert.ok((bundle.omittedImages ?? []).length > 0, "nothing was named as left out");
   });
 });
