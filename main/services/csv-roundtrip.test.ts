@@ -211,7 +211,10 @@ describe("a cell that would run as a formula", () => {
   it("every use of an encoder outside csv.ts is one of these, so a new export cannot pick the archive's by accident", () => {
     // Parsed, not grepped: a comment naming one is not a use. Every reference
     // counts, not only a call: the archive bundle hands encodeRow to mergeCsv.
-    const files = execFileSync("git", ["ls-files", "main", "renderer", "publish", "scripts"], { cwd: REPO, encoding: "utf8" })
+    // Not publish/: the ServiceCue Worker imports nothing from main/ (its own guard
+    // pins that), so it cannot reach either encoder, and reading it would tie this
+    // test to every Worker-only change.
+    const files = execFileSync("git", ["ls-files", "main", "renderer", "scripts"], { cwd: REPO, encoding: "utf8" })
       .split("\n")
       .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.includes("/fixtures/") && f !== "main/services/csv.ts");
     const calls = files
