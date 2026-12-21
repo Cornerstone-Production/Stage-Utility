@@ -628,7 +628,12 @@ backup has for it is left alone, so recalling a snapshot needs disk only for wha
 changes. Every other one is written beside its place first, and only once all of
 them are does any replace what is there. A write that fails before that point (a
 full disk, a directory where a file belongs) changes nothing. Stored credentials
-the restore would move are then cleared, in one write. One that fails while the
+the restore would move are then cleared, in one write. Where they would go is read
+from the config files on disk: one that is not there, or does not parse (named on
+`[config-snapshot]`), places none, so each credential the backup names in it is
+cleared. One that is there and cannot be read (its permissions, a failing disk)
+fails the restore with `503` and changes nothing, no credential included, naming
+the file and the error. One that fails while the
 files are put in place puts back the exact bytes of every file already replaced,
 removes every file the restore created, and puts back every credential it cleared;
 the restore answers `503` saying so, and the server keeps running on the config

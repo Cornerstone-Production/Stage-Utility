@@ -14,11 +14,15 @@
 //
 // The live config is read off disk, never through the stores: a restore is
 // followed by a restart whose loads must find cold caches, and a store warmed
-// here would hand the next load what was there before the restore. A file that
-// cannot be read or parsed says nothing about where a credential was entered for,
-// so each credential the bundle names in it is cleared as if it had no address:
-// the cost of that is a password typed again. One it does not name is left in its
-// slot, and a feed created later under that id clears it (videoService.addFeed).
+// here would hand the next load what was there before the restore. A file that is
+// not there, or does not parse, says nothing about where a credential was entered
+// for, so each credential the bundle names in it is cleared as if it had no
+// address: the cost of that is a password typed again, and a restore over a broken
+// file is how it gets fixed. A parse failure is said on [config-snapshot], naming
+// the file and where it broke. One it does not name is left in its slot, and a feed
+// created later under that id clears it (videoService.addFeed). A file that is
+// there and cannot be read is no such decision: the read throws, and the restore
+// fails with nothing changed (landAll), naming the file and why.
 //
 // Imported lazily by config-snapshot.ts, which the backup scheduler pulls in at
 // boot.
@@ -29,7 +33,8 @@ import * as path from "node:path";
 import { getUserDataPath } from "./app-paths.js";
 import { credentialTargetMoved, describeTarget, type CredentialTarget } from "./credential-target.js";
 import { credentialTargetFor, credentialTargetIds } from "./integration-targets.js";
-import { errorMessage } from "./errors.js";
+import { errnoCode, errorMessage, isNotFound } from "./errors.js";
+import { parseJson } from "./parse-json.js";
 import { scrub } from "./scrub.js";
 import { secretsStore } from "./secrets.js";
 import { feedSecretSlot } from "./video/feed-id.js";
@@ -55,11 +60,21 @@ const configOf = (e: Entry | undefined) => (isRecord(e?.config) ? e.config : {})
 const providerOf = (e: Entry | undefined) => (typeof e?.providerId === "string" ? e.providerId : "");
 const kindOf = (e: Entry | undefined) => (isRecord(e?.source) ? e.source.kind : undefined);
 
-/** A live config file as it sits on disk, or undefined: see the header. */
-async function readLive(name: string): Promise<unknown> {
+/** A live config file as it sits on disk, or undefined when there is none or it
+ *  does not parse (said unless `say` is false). One that cannot be read throws,
+ *  naming the file and the cause: see the header. */
+async function readLive(name: string, say = true): Promise<unknown> {
+  let text: string;
   try {
-    return JSON.parse(await fs.readFile(path.join(getUserDataPath(), name), "utf8"));
-  } catch {
+    text = await fs.readFile(path.join(getUserDataPath(), name), "utf8");
+  } catch (err) {
+    if (isNotFound(err)) return undefined;
+    throw new Error(`${name} could not be read (${errnoCode(err) ?? errorMessage(err)})`, { cause: err });
+  }
+  try {
+    return parseJson(text, name);
+  } catch (err) {
+    if (say) console.warn(`[config-snapshot] ${scrub(`${errorMessage(err)}, so each stored credential the restore names in it is cleared: nothing says where it was entered for`, 400)}`);
     return undefined;
   }
 }
@@ -136,7 +151,8 @@ async function clearReplaced(
  */
 export async function keepRememberedCertificates(restored: unknown): Promise<unknown> {
   if (!Array.isArray(restored)) return restored;
-  const live = new Map(entriesOf(await readLive("wireless-connections.json")).map((e) => [e.id, e]));
+  // Said by the clear that reads it next.
+  const live = new Map(entriesOf(await readLive("wireless-connections.json", false)).map((e) => [e.id, e]));
   const target = (e: Entry) => wirelessCredentialTarget(providerOf(e), configOf(e));
   return restored.map((e: unknown) => {
     if (!isRecord(e) || e.tlsPin !== undefined || typeof e.id !== "string") return e;

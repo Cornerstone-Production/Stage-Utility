@@ -259,7 +259,7 @@ async function landAll(writes: readonly PlannedWrite[], beforeCommit: () => Prom
     await beforeCommit();
   } catch (err) {
     await discardAll();
-    return failed(true, `The restore failed and no config file was changed: the stored credentials it would move could not be cleared (${codeOf(err)}).`, err);
+    return failed(true, `The restore failed and no config file was changed: the stored credentials it would move were not cleared: ${codeOf(err)}.`, err);
   }
   let i = 0;
   try {
@@ -1254,7 +1254,16 @@ class ConfigSnapshotService {
     }
     // Imported lazily for the reason pauseBackgroundWriters is.
     const { clearCredentials, credentialsARestoreMoves, keepRememberedCertificates, putBackCredentials, sayCleared } = await import("./restore-credentials.js");
-    if (toRestore.has(WIRELESS_FILE)) toRestore.set(WIRELESS_FILE, (await keepRememberedCertificates(toRestore.get(WIRELESS_FILE))) as object);
+    if (toRestore.has(WIRELESS_FILE)) {
+      // A live file that cannot be read fails the restore here, as it would at the clear.
+      try {
+        toRestore.set(WIRELESS_FILE, (await keepRememberedCertificates(toRestore.get(WIRELESS_FILE))) as object);
+      } catch (err) {
+        const said = `The restore failed and nothing was changed: the certificates this server remembers were not read: ${codeOf(err)}.`;
+        console.error(`[config-snapshot] ${scrub(said, 800)}`);
+        throw new RestoreFailedError(said, { cause: err });
+      }
+    }
     // Every write, its final bytes decided before any is made. Atomic each, for the
     // reason data-store.ts spells out (a torn settings.json boots as defaults), and
     // all or none: see landAll.

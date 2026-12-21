@@ -382,7 +382,7 @@ describe("a restore that does not land", () => {
       set.mock.restore();
     }
     assert.equal(err.status, 503);
-    assert.match(err.message, /could not be cleared \(EIO\)/);
+    assert.match(err.message, /were not cleared: EIO\./);
     assert.doesNotMatch(err.message, /above|enter them again/, "the reply pointed at log lines, or said a credential is gone");
     assert.equal(await fs.readFile(settingsFile(), "utf8"), before);
     assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "obs-password" }, "a clear that failed part-way lost the OBS password");
@@ -429,5 +429,71 @@ describe("a restore that does not land", () => {
     assert.ok(saved, "precondition: the password was saved while the files were staged");
     assert.deepEqual(await secretsStore.getSecrets("obs"), {}, "a password saved mid-restore followed OBS to the backup's address");
   });
-});
 
+  // An unreadable live file says nothing about where a credential was entered for:
+  // it neither clears one nor lets one follow the backup's address. The restore
+  // fails with nothing changed and says which file and why.
+  describe("a live config file it cannot read", () => {
+    const secretsFile = () => path.join(getUserDataPath(), "secrets.bin");
+    // Every feed and base station where it is now.
+    const SAME = snapshotOf({
+      "video-feeds.json": {
+        feeds: [pull("cam-stays", "rtsp://cam-a.example/s"), pull("cam-moves", "rtsp://cam-b.example/s"), push("pushed")],
+        ports: DEFAULT_VIDEO_PORTS,
+      },
+      "wireless-connections.json": [spectera("stays", "base-a.example"), spectera("moves", "base-b.example")],
+      "saved-colors.json": ["#ff0000"],
+    });
+    /** Fail the read of one live file by its name, as a permissions fault or a bad disk does. */
+    const failingRead = async (name: string, body: () => Promise<unknown>) => {
+      const realRead = fsp.readFile;
+      const reading = mock.method(fsp, "readFile", async (...args: Parameters<typeof fsp.readFile>) => {
+        if (path.basename(String(args[0])) === name) throw Object.assign(new Error(`EACCES: permission denied, open '${name}'`), { code: "EACCES" });
+        return realRead(...args);
+      });
+      syncBuiltinESMExports();
+      try {
+        return await body();
+      } finally {
+        reading.mock.restore();
+        syncBuiltinESMExports();
+      }
+    };
+
+    for (const name of ["video-feeds.json", "wireless-connections.json"]) {
+      test(`keeps every stored credential, byte for byte, when ${name} cannot be read`, async (t) => {
+        const errored = captureConsole(t, "error");
+        const before = await fs.readFile(secretsFile());
+        const err = await failingRead(name, () => configSnapshot.apply(SAME)).then(() => null, (e: Error & { status?: number }) => e);
+        assert.deepEqual(await fs.readFile(secretsFile()), before, "secrets.bin changed under a restore that could not read where its credentials were entered for");
+        assert.ok(err, "the restore landed");
+        assert.equal(err.status, 503);
+        assert.ok(err.message.includes(`${name} could not be read (EACCES)`), err.message);
+        assert.match(err.message, /(nothing|no config file) was changed/);
+        assert.ok(
+          errored.some((l) => l.startsWith("[config-snapshot]") && l.includes(`${name} could not be read (EACCES)`)),
+          `no [config-snapshot] line named the read that failed:\n${errored.join("\n")}`,
+        );
+        await assert.rejects(fs.stat(path.join(getUserDataPath(), "saved-colors.json")), "a file of the refused restore was written");
+      });
+    }
+
+    test("clears what a live file that does not parse names, and says which file, quoting none of it", async () => {
+      // A restore over a broken file is how it gets fixed, so it lands.
+      const feeds = path.join(getUserDataPath(), "video-feeds.json");
+      await fs.writeFile(feeds, '{"feeds": [SECRET-TEXT');
+      await configSnapshot.apply(SAME);
+      assert.equal(await has(feedSecretSlot("cam-stays")), false, "a feed nothing on the box places kept a password the backup's address would get");
+      assert.equal(await has("obs"), true, "a credential no file of the restore names was cleared");
+      const said = warned.filter((l) => l.startsWith("[config-snapshot] video-feeds.json is not valid JSON"));
+      assert.equal(said.length, 1, `the parse failure was not said once on [config-snapshot]:\n${warned.join("\n")}`);
+      assert.ok(!warned.join("\n").includes("SECRET-TEXT"), "the log quoted the file");
+    });
+
+    test("still clears a credential a live file that is not there leaves with no owner", async () => {
+      await fs.rm(path.join(getUserDataPath(), "video-feeds.json"));
+      await configSnapshot.apply(SAME);
+      assert.equal(await has(feedSecretSlot("cam-stays")), false, "a feed with no live owner kept a password nothing says it was entered for");
+    });
+  });
+});
