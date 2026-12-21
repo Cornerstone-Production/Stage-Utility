@@ -19,6 +19,8 @@ on:
       - "scripts/kiosk/**"
       - "scripts/test-windows-acl.ps1"
       - ".github/workflows/kiosk-windows.yml"
+  push:
+    branches: [fix/windows-kiosk-state-acl-v2]
   workflow_dispatch:
 
 permissions:
@@ -40,3 +42,16 @@ jobs:
           & ./scripts/test-windows-acl.ps1
           exit $LASTEXITCODE
 
+      # Guard proof only, removed once it has run: case P against an installer whose
+      # Test-StateDirLocked no longer refuses an ACE it does not know, to show the
+      # case fails when that check is gone.
+      - name: Case P against an installer without the unknown-ACE refusal
+        if: always()
+        shell: powershell
+        run: |
+          $text = [IO.File]::ReadAllText("$PWD\scripts\kiosk\install-windows.ps1")
+          $cut = $text.Replace("    return `$false`n  }`n  return `$true", "  }`n  return `$true")
+          if ($cut -eq $text) { throw 'the line this step removes is not in install-windows.ps1' }
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\install-mutated.ps1", $cut)
+          & ./scripts/test-windows-acl.ps1 -InstallerPath "$env:RUNNER_TEMP\install-mutated.ps1" -Only P
+          exit $LASTEXITCODE

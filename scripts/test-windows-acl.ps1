@@ -33,6 +33,14 @@
 #   L. links: a state folder that is itself a junction is refused; a junction and
 #      a symbolic link inside one are moved aside, never followed
 #
+#   C also checks the folder moved aside is locked to SYSTEM and Administrators,
+#      since it still holds the token, and the old browser profile's history
+#   N. an old folder swapped for a junction after it is moved aside is refused
+#   P. a protected, administrator-owned folder that lets another account read it,
+#      or carries a conditional ACE, is not taken as locked: it is moved aside
+#   K. the updater refuses a state folder with a conditional ACE, which .NET's
+#      GetAccessRules does not list
+#
 # -InstallerPath runs another installer (the CI job runs case L against the one
 # from before the folder was locked, to show it red); -Only runs the cases whose
 # letters it names.
@@ -42,7 +50,7 @@
 #
 # Plain ASCII with no byte-order mark, and it runs under Windows PowerShell 5.1, as
 # the installer does. See scripts/lint-powershell.ps1.
-param([int]$Port = 18788, [string]$InstallerPath = '', [string[]]$Only = @())
+param([int]$Port = 18788, [string]$InstallerPath = '', [string]$UpdaterPath = '', [string[]]$Only = @())
 
 $ErrorActionPreference = 'Stop'
 
@@ -62,6 +70,7 @@ $Served    = Join-Path ([IO.Path]::GetTempPath()) ('kiosk-acl-' + [guid]::NewGui
 $Failures  = New-Object 'System.Collections.Generic.List[string]'
 if (-not $InstallerPath) { $InstallerPath = Join-Path $Kiosk 'install-windows.ps1' }
 $Cases = @($Only)
+if (-not $UpdaterPath) { $UpdaterPath = Join-Path $Kiosk 'kiosk-update-windows.ps1' }
 # A device id and token in the shapes the installer makes them, and a server id
 # in the shape a server's is.
 $ValidId    = '3f2b8c1e-4d5a-4e6f-8a7b-9c0d1e2f3a4b'
@@ -197,6 +206,46 @@ function Clear-KioskInstall {
   }
 }
 
+# Set $Path's DACL from SDDL with Win32's own parser: .NET's ACL classes cannot
+# write a conditional (callback) ACE, which is the point of the cases that use it.
+function Write-SddlDacl([string]$Path, [string]$Sddl) {
+  if (-not ('KioskAclTest.Native' -as [type])) {
+    Add-Type -Namespace KioskAclTest -Name Native -MemberDefinition @'
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, uint revision, out IntPtr sd, out uint size);
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern bool SetFileSecurityW(string path, uint information, IntPtr sd);
+[DllImport("kernel32.dll")]
+public static extern IntPtr LocalFree(IntPtr memory);
+'@
+  }
+  $sd = [IntPtr]::Zero
+  $size = [uint32]0
+  if (-not [KioskAclTest.Native]::ConvertStringSecurityDescriptorToSecurityDescriptorW($Sddl, 1, [ref]$sd, [ref]$size)) {
+    throw "SDDL not understood: $Sddl (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+  }
+  try {
+    # DACL_SECURITY_INFORMATION and PROTECTED_DACL_SECURITY_INFORMATION.
+    if (-not [KioskAclTest.Native]::SetFileSecurityW($Path, [uint32]0x80000004, $sd)) {
+      throw "could not set the DACL of $Path (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+    }
+  } finally {
+    [void][KioskAclTest.Native]::LocalFree($sd)
+  }
+}
+
+# The DACL the installer leaves on the state folder, as SDDL, with $Extra added.
+function Get-LockedSddl([string]$Extra) {
+  return "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;$Me)$Extra"
+}
+
+# The account names in an ACL that are not SYSTEM, Administrators or TrustedInstaller.
+function Get-OtherAccount([string]$Path) {
+  $acl = Get-Acl -LiteralPath $Path
+  return @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } |
+    Where-Object { $_ -notin @($System, $Admins, $TrustedInstaller) } | Sort-Object -Unique)
+}
+
 function Read-Text([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return '' }
   return [IO.File]::ReadAllText($Path).Trim()
@@ -237,7 +286,7 @@ function Test-AdminOnly([string]$Path) {
 New-Item -ItemType Directory -Path $Served | Out-Null
 $Rsa = New-Object Security.Cryptography.RSACryptoServiceProvider 3072
 [IO.File]::WriteAllText((Join-Path $Served 'release-signing.pub.xml'), $Rsa.ToXmlString($false))
-Copy-Item -LiteralPath (Join-Path $Kiosk 'kiosk-update-windows.ps1') -Destination $Served
+Copy-Item -LiteralPath $UpdaterPath -Destination (Join-Path $Served 'kiosk-update-windows.ps1')
 $Original = [IO.File]::ReadAllBytes((Join-Path $Kiosk 'kiosk-windows.ps1'))
 Publish-Launcher $Original
 # The two launchers the updater is offered in D and E, and where it puts them.
@@ -365,6 +414,17 @@ try {
     Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'browser'))) 'the old browser profile is not in the state folder'
     $aside = @(Get-AsideFolder)
     Test-That ($aside.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $aside[0].FullName 'browser\Default\Preferences'))) 'the old folder, browser profile and all, was moved aside'
+    if ($aside.Count -eq 1) {
+      # It still holds the token, and the old browser profile's history holds the
+      # enroll URL with it: nobody but SYSTEM and Administrators may read it now.
+      $old = $aside[0].FullName
+      Test-That ((Get-OwnerSid $old) -eq $Admins) "the folder moved aside is owned by Administrators ($(Get-OwnerSid $old))"
+      Test-That ((Get-Acl -LiteralPath $old).AreAccessRulesProtected) 'the folder moved aside inherits nothing'
+      foreach ($path in @($old, (Join-Path $old 'token'), (Join-Path $old 'browser\Default\Preferences'))) {
+        $others = (Get-OtherAccount $path) -join ', '
+        Test-That (-not $others) "${path}: no account but SYSTEM and Administrators (also: [$others])"
+      }
+    }
     Test-Locked $StateDir
     foreach ($name in @('device-id', 'token', 'kiosk.ps1')) { Test-Locked (Join-Path $StateDir $name) }
   }
@@ -502,6 +562,77 @@ try {
       Clear-Link $outside
       Remove-Item -LiteralPath $outside -Recurse -Force
     }
+  }
+
+  # -- N. The folder moved aside swapped for a junction --------------------------
+  Invoke-Case 'N. an old folder swapped for a junction once it is moved aside is refused' {
+    Clear-KioskInstall
+    New-Item -ItemType Directory -Path $StateDir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $StateDir 'device-id'), $ValidId)
+    [IO.File]::WriteAllText((Join-Path $StateDir 'token'), $ValidToken)
+    # The installer's own definitions, everything before it starts doing anything,
+    # then its move made the moment an attacker swaps the moved folder for a
+    # junction to a copy of their own.
+    $lines = [IO.File]::ReadAllLines($InstallerPath)
+    $upTo = [Array]::FindIndex($lines, [Predicate[string]] { param($l) $l.StartsWith('$isAdmin = ') })
+    if ($upTo -lt 1) { throw "no `$isAdmin line in $InstallerPath to cut its definitions at" }
+    $probe = Join-Path ([IO.Path]::GetTempPath()) ('kiosk-acl-swap-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $swap = @'
+function Move-StateDirAside([string]$From, [string]$To) {
+  [IO.Directory]::Move($From, $To)
+  $real = "$To-real"
+  [IO.Directory]::Move($To, $real)
+  & cmd.exe /c mklink /J "$To" "$real" | Out-Null
+}
+try { Protect-StateDir | Out-Null; 'NOT REFUSED' } catch { "REFUSED: $($_.Exception.Message)" }
+'@
+    [IO.File]::WriteAllText($probe, (($lines[0..($upTo - 1)] -join "`n") + "`n" + $swap + "`n"))
+    try {
+      $ErrorActionPreference = 'Continue'
+      $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $probe 2>&1 | Out-String
+      $ErrorActionPreference = 'Stop'
+      Write-Output $out
+      Test-That ($out -match 'REFUSED: .*\(a link\)') 'the installer refuses to read from a folder moved aside that is now a link'
+      Test-That ((Read-Text (Join-Path $StateDir 'token')) -ne $ValidToken) 'nothing was carried over through it'
+    } finally {
+      Remove-Item -LiteralPath $probe -Force
+      Clear-KioskInstall
+    }
+  }
+
+  # -- P. Protected and admin-owned, but not locked ------------------------------
+  Invoke-Case 'P. a protected, administrator-owned folder that another account can read, or with a conditional ACE, is moved aside' {
+    foreach ($extra in @('(A;OICI;0x1200a9;;;BU)', '(XA;OICI;FA;;;WD;(Member_of {SID(WD)}))')) {
+      Clear-KioskInstall
+      New-Item -ItemType Directory -Path $StateDir | Out-Null
+      [IO.File]::WriteAllText((Join-Path $StateDir 'device-id'), $ValidId)
+      Invoke-AclCommand -Arguments @($StateDir, '/setowner', "*$Admins", '/Q')
+      Write-SddlDacl -Path $StateDir -Sddl (Get-LockedSddl $extra)
+      Write-Output ((Get-Acl -LiteralPath $StateDir).GetSecurityDescriptorSddlForm('Access'))
+      $run = Invoke-Installer
+      Disable-KioskTask
+      Test-That ($run.Exit -eq 0) "${extra}: the installer succeeds (exit $($run.Exit))"
+      Test-That (@(Get-AsideFolder).Count -eq 1) "${extra}: the folder was not taken as locked, and was moved aside"
+      Test-That ((Get-Acl -LiteralPath $StateDir).GetSecurityDescriptorSddlForm('Access') -notmatch 'BU\)|\(XA;') "${extra}: the state folder no longer carries it"
+    }
+    Clear-KioskInstall
+  }
+
+  # -- K. The updater and a conditional ACE ---------------------------------------
+  Invoke-Case 'K. the updater refuses a state folder with a conditional ACE' {
+    Clear-KioskInstall
+    Publish-Launcher $Original
+    $run = Invoke-Installer
+    Disable-KioskTask
+    Test-That ($run.Exit -eq 0) "the installer succeeds (exit $($run.Exit))"
+    Write-SddlDacl -Path $StateDir -Sddl (Get-LockedSddl '(XA;OICI;FA;;;WD;(Member_of {SID(WD)}))')
+    Publish-Launcher $second
+    $result = Invoke-UpdaterTask
+    $status = Get-Content -LiteralPath (Join-Path $AppDir 'status.json') -Raw | ConvertFrom-Json
+    Write-Output "updater task result $result, status $($status | ConvertTo-Json -Compress)"
+    Test-That ($status.state -eq 'failed') "the updater refused (state $($status.state): $($status.detail))"
+    Test-That ([Convert]::ToBase64String([IO.File]::ReadAllBytes($launcher)) -eq [Convert]::ToBase64String($Original)) 'kiosk.ps1 is unchanged'
+    Clear-KioskInstall
   }
 } finally {
   Clear-KioskInstall
