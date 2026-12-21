@@ -193,10 +193,10 @@ export class HostNames {
       else skipped.push(typeof (row as { name?: unknown } | null)?.name === "string" ? (row as SeenName).name : typeof row);
     }
     if (skipped.length > 0) {
-      const shown = skipped.slice(0, 5).map((n) => `"${scrub(n).slice(0, 60)}"`).join(", ");
-      console.warn(
-        `[security] host names: skipped ${scrub(plural(skipped.length, "saved seen name"))} that ${skipped.length === 1 ? "is" : "are"} not valid (${shown}${skipped.length > 5 ? ", …" : ""}); the next save of host-names-seen.json leaves ${skipped.length === 1 ? "it" : "them"} out`,
-      );
+      const one = skipped.length === 1;
+      const shown = skipped.slice(0, 5).map((n) => `"${n.slice(0, 60)}"`).join(", ") + (skipped.length > 5 ? ", …" : "");
+      const detail = `skipped ${plural(skipped.length, "saved seen name")} that ${one ? "is" : "are"} not valid (${shown}); the next save of host-names-seen.json leaves ${one ? "it" : "them"} out`;
+      console.warn(`[security] host names: ${scrub(detail)}`);
     }
     if (unreadable) {
       console.warn(
