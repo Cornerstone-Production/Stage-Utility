@@ -454,6 +454,22 @@ test("the export route counts its findings in X-Archive-Findings", async (t) => 
   }
 });
 
+test("the import route refuses an X-Archive-Mode it does not know, before it reads the zip", async (t) => {
+  captureConsole(t, "warn", "log", "error");
+  const { archiveRoutes } = await import("../routes/archive-routes.js");
+  const { callRoute } = await import("../routes/route-harness.js");
+  for (const mode of ["Replace", "overwrite", "merge, merge", ""]) {
+    const res = await callRoute(archiveRoutes, "/api/archive/import", { method: "POST", raw: "not a zip", headers: { "x-archive-mode": mode } });
+    assert.equal(res.status, 400, `"${mode}" was not refused`);
+    assert.deepEqual(res.json, { error: "x-archive-mode must be one of skip, merge, replace" });
+  }
+  // Each mode it knows, and none at all (skip), gets as far as reading the zip.
+  for (const headers of [{ "x-archive-mode": "skip" }, { "x-archive-mode": "merge" }, { "x-archive-mode": "replace" }, {}] as Record<string, string>[]) {
+    const res = await callRoute(archiveRoutes, "/api/archive/import", { method: "POST", raw: "not a zip", headers });
+    assert.notDeepEqual(res.json, { error: "x-archive-mode must be one of skip, merge, replace" });
+  }
+});
+
 // Flagged: written as it came, as the import always did, and named.
 
 test("a record taken whole keeps samples that are not readings as they were, and flags them", async (t) => {

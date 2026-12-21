@@ -82,3 +82,17 @@ test("missing slot groups do not throw", () => {
   const out = applyDeviceTelemetry({ planTitle: "x" } as never, { s1: dev(5) as never });
   assert.equal(out.planTitle, "x");
 });
+
+test("a slot id that is an Object.prototype member takes no reading", () => {
+  const s = state({ slotsByView: { v1: [{ id: "constructor", order: 0, device: dev(3) }] }, slotsByLayoutObject: {} });
+  const out = applyDeviceTelemetry(s, { s1: dev(5) as never });
+  assert.equal(out, s, "a push for another slot changed the state");
+});
+
+test("a view keyed __proto__ keeps its slots when another view updates", () => {
+  // `out["__proto__"] = slots` sets the prototype of a plain object, so the view vanished.
+  const slotsByView = JSON.parse('{"__proto__":[{"id":"s7","order":0}],"v1":[{"id":"s1","order":0}]}');
+  const out = applyDeviceTelemetry(state({ slotsByView }), { s1: dev(5) as never });
+  assert.ok(Object.hasOwn(out.slotsByView, "__proto__"), "the __proto__ view was dropped");
+  assert.equal(out.slotsByView.v1[0].device.rf, 5);
+});

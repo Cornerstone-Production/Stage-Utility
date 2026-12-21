@@ -5,7 +5,7 @@
 // editor opens every integration's channel, which is twenty routes of stub for
 // a test about one of them.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DownloadIcon, Trash2Icon } from "lucide-react";
 
 import { invoke } from "../lib/api";
@@ -24,13 +24,20 @@ export interface SavedGroups {
 export function useSavedGroups(): SavedGroups {
   const [groups, setGroups] = useState<LayoutGroup[]>([]);
   const { failed, fail, clear } = useFailedReads<"groups">("layout-editor");
+  // Bumped by every local write. A read that began before one answers with a
+  // list the write has already outdated, and must not replace it.
+  const writes = useRef(0);
   useEffect(() => {
+    const startedAt = writes.current;
     invoke<LayoutGroup[]>("layoutGroups:list")
-      .then(setGroups)
+      .then((list) => {
+        if (writes.current === startedAt) setGroups(list);
+      })
       .catch((err: unknown) => fail("groups", "the saved groups", err));
   }, [fail]);
   const replace = useCallback(
     (list: LayoutGroup[]) => {
+      writes.current += 1;
       setGroups(list);
       clear("groups");
     },

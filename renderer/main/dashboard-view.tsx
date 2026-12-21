@@ -126,7 +126,7 @@ export function DashboardView() {
               <span className="text-[clamp(1.1rem,4vmin,2rem)] font-medium text-fg leading-tight truncate">
                 {pro?.currentItem ?? "—"}
               </span>
-              {pro?.slideCount != null && pro?.slideIndex != null ? (
+              {pro?.slideCount != null && pro.slideCount > 0 && pro?.slideIndex != null ? (
                 <div className="flex items-center gap-2.5">
                   <span className="text-caption1 text-fg-subtle shrink-0 tabular-nums">
                     Slide {pro.slideIndex} of {pro.slideCount}

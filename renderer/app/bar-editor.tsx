@@ -529,7 +529,7 @@ export function NarrowProbe({
   ctx: BarItemContext;
   onFit: (fit: { over: number; cut: string[] }) => void;
 }) {
-  const { ref, over } = useBarFit<HTMLDivElement>();
+  const { ref, el: strip, over } = useBarFit<HTMLDivElement>();
 
   // WHICH PROSE IS ACTUALLY CUT, read off the elements, not deduced from the
   // rung. Reaching the floor is not the same fact as losing a word: the floor
@@ -538,7 +538,7 @@ export function NarrowProbe({
   // the rung would have cried wolf on exactly the arrangements that are fine.
   const last = useRef("");
   useEffect(() => {
-    const el = ref.current;
+    const el = strip;
     if (!el) return;
     const cut = [...el.querySelectorAll<HTMLElement>("[data-prose]")]
       .filter((n) => {

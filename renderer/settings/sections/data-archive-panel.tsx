@@ -7,7 +7,8 @@
 // Import is deliberately two steps. Choosing a file only inspects it and reports
 // what would happen; the button appears after. A confirmation dialog would be
 // dismissed unread, where "3 new, 41 already here" makes an archive from the wrong
-// box obvious while it is still a click away.
+// box obvious while it is still a click away. The one choice that destroys
+// something, Replace mine, is the exception: it asks, and says what goes.
 
 import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
@@ -23,6 +24,7 @@ import {
   FieldGroup,
   FieldLabel,
   FieldSet,
+  confirm,
   toast,
 } from "../../components/ui";
 import { logFailure } from "../../lib/report-failure";
@@ -121,6 +123,18 @@ export function DataArchivePanel() {
 
   async function runImport() {
     if (!pending) return;
+    if (choice === "replace" && pending.plan.differingServices.length > 0) {
+      const n = pending.plan.differingServices.length;
+      const ok = await confirm({
+        title: `Replace ${plural(n, "service")} on this machine?`,
+        message:
+          `This discards this machine's recorded copy of ${summarise(pending.plan.differingServices)} ` +
+          `(items and samples included) and takes the archive's instead. It cannot be undone.`,
+        confirmLabel: "Replace",
+        destructive: true,
+      });
+      if (!ok) return;
+    }
     setBusy(true);
     try {
       const body = await postArchive<ImportOutcome>("/api/archive/import", await pending.file.arrayBuffer(), {

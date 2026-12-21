@@ -124,7 +124,7 @@ describe("the two shell installers", () => {
   /** The lines of the ffmpeg step: from its header to the first blank line. */
   function step(file: string): { before: string[]; section: string } {
     const lines = fs.readFileSync(file, "utf8").split("\n");
-    const at = lines.findIndex((l) => /^# ── (?:3c\. )?ffmpeg \(optional\)/.test(l));
+    const at = lines.findIndex((l) => /^# ── (?:\d+c\. )?ffmpeg \(optional\)/.test(l));
     assert.ok(at > 0, `${file} has no ffmpeg step`);
     let end = at;
     while (end < lines.length && lines[end]!.trim() !== "") end++;

@@ -25,6 +25,8 @@
 // written into a string by hand, as a backstop to the type and not a substitute
 // for it.
 
+import { Refused } from "./refused.js";
+import { isPcoId } from "./field-rules.js";
 import { onOrigin } from "./pinned-origin.js";
 
 export const PCO_BASE = "https://api.planningcenteronline.com/services/v2";
@@ -35,23 +37,15 @@ export const PCO_BASE = "https://api.planningcenteronline.com/services/v2";
  * id, which the route layer answers as a 400 rather than a 500 or a retried 502.
  * Deterministic, so the request loop never retries it.
  */
-export class PcoUrlRefused extends Error {
-  readonly status = 400;
-  constructor(message: string) {
-    super(message);
-    this.name = "PcoUrlRefused";
-  }
-}
+export class PcoUrlRefused extends Refused {}
 
 /**
  * Planning Center has no App ID or secret yet. A 400 wherever it reaches a reply: it is
  * the operator's setup, not this app failing (500) or Planning Center being down (502).
  */
-export class PcoNotConfigured extends Error {
-  readonly status = 400;
+export class PcoNotConfigured extends Refused {
   constructor(message = "Planning Center is not configured: add its App ID and secret in Integrations.") {
     super(message);
-    this.name = "PcoNotConfigured";
   }
 }
 
@@ -77,23 +71,15 @@ export class PcoPathPart {
   }
 }
 
-/** The shape of every id Planning Center issues: a run of digits. */
-const PCO_ID = /^\d{1,20}$/;
-
 /**
  * An attachment id from `all_attachments`. Almost always a run of digits, but a
  * plan's stage plot comes back with a suffixed id: `50001234-stage`, observed on
  * a live plan in Oct 2026, listed as a "Plan file". The suffix is a short
  * lowercase word. Only attachment ids take this shape, which is why it is its own
- * check and not a loosening of PCO_ID: a service type or plan id with a suffix is
+ * check and not a loosening of isPcoId: a service type or plan id with a suffix is
  * still refused.
  */
 const PCO_ATTACHMENT_ID = /^\d{1,20}(?:-[a-z]{1,20})?$/;
-
-/** Is `value` shaped like an id Planning Center issues? */
-export function isPcoId(value: unknown): value is string {
-  return typeof value === "string" && PCO_ID.test(value);
-}
 
 /**
  * `value` as a path part, or a PcoUrlRefused naming `name` (the parameter, never

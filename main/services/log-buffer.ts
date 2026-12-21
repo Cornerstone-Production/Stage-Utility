@@ -3,6 +3,11 @@
 // are captured; bounded (last MAX lines) so it can never grow without limit.
 //
 // initLogCapture() must run BEFORE other modules log, so call it first in server.ts.
+//
+// One record is one line: push() escapes control characters, and the console
+// write, the buffer and the disk sink all get that one escaped string.
+
+import { escapeControl } from "./scrub.js";
 
 // Held in memory and mirrored to disk by log-persist.ts, which replays this many
 // lines back on boot — so /log shows the run-up to a restart, not just what has
@@ -10,7 +15,8 @@
 const MAX = 10_000;
 
 /** Set by log-persist to mirror each line to disk. Kept as a hook rather than a
- *  direct import so log-buffer stays dependency-free and safe to load first. */
+ *  direct import so log-buffer stays safe to load first: its one import, scrub.ts,
+ *  logs nothing and touches no disk. */
 let sink: ((line: LogLine) => void) | null = null;
 export function setLogSink(fn: (line: LogLine) => void): void {
   sink = fn;
@@ -28,20 +34,7 @@ export interface StoredLogLine {
 }
 
 export interface LogLine extends StoredLogLine {
-  /**
-   * Monotonic, per-process, assigned in push() and never reused.
-   *
-   * It exists so /log can poll incrementally. The viewer refetched the whole
-   * buffer every 2 seconds; measured on a freshly booted server that is already
-   * 140 KB, and a full 10,000-line buffer projects to ~1.5 MB — per poll, per
-   * open tab, off a Raspberry Pi. `?since=` turns the steady state into a few
-   * hundred bytes.
-   *
-   * Deliberately NOT persisted: on replay the lines are pushed back through
-   * push() and get fresh numbers, so a seq always means the same line for as
-   * long as a client's connection to THIS process lasts, and never survives a
-   * restart to mean something else.
-   */
+  /** Per-process, never persisted: lets /log poll with ?since=. Replayed lines get fresh numbers. */
   seq: number;
 }
 
@@ -60,38 +53,48 @@ function safeStringify(v: unknown): string {
 /** The one place a line enters the buffer, so seq assignment and the cap cannot
  *  drift between the console patch and the direct-append path. */
 function push(level: LogLevel, msg: string, t: string): LogLine {
-  const line: LogLine = { seq: nextSeq++, t, level, msg };
+  const line: LogLine = { seq: nextSeq++, t, level, msg: escapeControl(msg) };
   lines.push(line);
   if (lines.length > MAX) lines.splice(0, lines.length - MAX);
   return line;
 }
 
-function record(level: LogLevel, args: unknown[]): void {
-  const msg = args
-    .map((a) =>
-      typeof a === "string" ? a : a instanceof Error ? (a.stack ?? a.message) : safeStringify(a),
-    )
-    .join(" ");
-  // Push first, unconditionally: the buffer is what /log reads, and it must fill
-  // even when log-persist never got as far as installing its disk sink.
-  const line = push(level, msg, new Date().toISOString());
-  sink?.(line);
+/** A console call's arguments joined as /log shows them: no `%s` substitution,
+ *  an Error as its stack. */
+function render(args: unknown[]): string {
+  try {
+    return args
+      .map((a) =>
+        typeof a === "string" ? a : a instanceof Error ? (a.stack ?? a.message) : safeStringify(a),
+      )
+      .join(" ");
+  } catch {
+    // A throwing `stack` getter or `toString`: say so rather than drop the line.
+    return `[log-buffer] a console line could not be rendered (${args.length} argument(s))`;
+  }
 }
 
-/** Patch console.{log,info,warn,error} to also capture into the ring buffer. The
- *  original still writes to stdout/stderr; capture never throws. Idempotent. */
+/** Push first: /log must fill even when log-persist never installed its sink.
+ *  Returns the escaped text, which the console writes too. */
+function record(level: LogLevel, args: unknown[]): string {
+  const line = push(level, render(args), new Date().toISOString());
+  try {
+    sink?.(line);
+  } catch {
+    /* the line is in the buffer; a failed disk mirror must not break the caller */
+  }
+  return line.msg;
+}
+
+/** Patch console.{log,info,warn,error} to capture into the ring buffer and write
+ *  the same escaped line to stdout/stderr; capture never throws. Idempotent. */
 export function initLogCapture(): void {
   if (installed) return;
   installed = true;
   (["log", "info", "warn", "error"] as const).forEach((level) => {
     const orig = console[level].bind(console);
     console[level] = (...args: unknown[]) => {
-      orig(...args);
-      try {
-        record(level, args);
-      } catch {
-        /* never let logging break the app */
-      }
+      orig(record(level, args));
     };
   });
 }
@@ -101,11 +104,7 @@ export function getLogLines(): LogLine[] {
   return lines.slice();
 }
 
-/** How many warnings and errors the buffer is currently holding.
- *
- *  Counted here rather than by copying the buffer out to count it: /log asks on
- *  every 2-second poll, and slicing 10,000 objects to look at one field of each
- *  would give back most of what `?since=` just saved. */
+/** Warnings and errors held. Counted in place, not by copying the buffer: asked on every poll. */
 export function getLevelCounts(): { errors: number; warnings: number } {
   let errors = 0;
   let warnings = 0;
@@ -144,17 +143,7 @@ export function getLogSince(since: number | null): LogSlice {
 
   if (since === null || !Number.isFinite(since) || since < 0) return everything();
 
-  // A cursor from BEFORE a restart. seq is per-process and starts again at 1, so
-  // a cursor ABOVE the newest line cannot be a position in this buffer at all —
-  // and the viewer never notices, because a poll that returns nothing takes its
-  // early-out and leaves `since` where it was. The page then sits silent with its
-  // header still ticking, and once the new process has logged past that number it
-  // starts appending, having dropped every line in between. This is the surface
-  // CLAUDE.md points at for production evidence, and it broke precisely when
-  // somebody had left it open across the restart they were investigating.
-  //
-  // Answered as a reset — the same signal the client already handles for
-  // eviction — which puts its cursor back into this process's numbering.
+  // A cursor above the newest seq is from before a restart: answer with a reset.
   if (since > latestSeq) return everything();
 
   if (lines.length > 0 && since + 1 < oldest) return everything();

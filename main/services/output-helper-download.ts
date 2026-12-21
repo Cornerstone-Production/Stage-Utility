@@ -174,11 +174,7 @@ export class OutputHelperDownloads {
   async resolve(asset: HelperAsset): Promise<Resolution> {
     const version = this.deps.version();
     await this.pruneOnce(version);
-    const r = await this.ensure(asset, version);
-    if (r.ok && r.source === "cache") {
-      console.log(`[output-helper] serving ${scrub(asset.name)} from the cache (${scrub(r.size)} bytes)`);
-    }
-    return r;
+    return this.ensure(asset, version);
   }
 
   /** Older versions are removed on the first request of a running version, even when it never fetches. */

@@ -46,10 +46,15 @@ enforced in code rather than left to care:
 - **Discovery**: the server's `kioskDiscoveryPort` is moved to 48789 in the scratch
   `settings.json` before it starts, so the Mac output helper, which probes UDP 8789,
   is never answered or claimed. The friendly port 80 is switched off.
-- **Network**: the preload gives the server process an offline world. Any request
-  that is not to loopback and not to Planning Center is refused, and any connection
-  or datagram to a private address goes to loopback and dies there. Nothing reaches
-  the update check, a photo CDN, or a real device.
+- **Network**: the preload gives the server process an offline world. Loopback is
+  the only destination it leaves alone. A `fetch` that is not to Planning Center, and
+  every TCP or TLS connection (which `http`, `https` and `ws` dial through) to
+  anything but the two invented receivers, is refused, before any DNS lookup. A
+  datagram to a private address goes to loopback and dies there; one to any other
+  address, a broadcast, multicast or a host name is refused, on a connected socket
+  too, and so is joining a multicast group. A refusal is an ordinary socket error
+  whose message starts `[docs-screenshots] refused`, logged once per destination.
+  Nothing reaches the update check, a photo CDN, or a real device.
 - **Names and addresses**: everything shown is invented ([world.ts](world.ts)):
   people are `Alex Rivera`, `Jordan Lee` and the like; service types are `Weekend`,
   `The Gathering` and `Youth Night`; every address is in `192.168.1.x`, which is also

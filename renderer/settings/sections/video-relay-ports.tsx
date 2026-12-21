@@ -11,11 +11,12 @@
 import { useState } from "react";
 
 import { errorMessage } from "@main/services/errors";
-import type { VideoPorts } from "@main/types/video";
+import { plural } from "@main/services/plural";
+import type { VideoPorts, VideoState } from "@main/types/video";
 
 import { invoke } from "../../lib/api";
 import { useVideoState } from "../../main/video/use-video-state";
-import { Button, ErrorNote, Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, NumberInput } from "../../components/ui";
+import { Button, ErrorNote, Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, NumberInput, confirm } from "../../components/ui";
 import { settingText } from "./advanced-settings";
 
 /** The card's own `data-flash-id`, named here (rather than in
@@ -68,6 +69,12 @@ function PortRow({
  * mount — which is exactly the point: a status poll landing mid-edit must
  * never overwrite what the operator is typing.
  */
+/** Feeds the running relay is carrying right now: a restart on new ports drops each one. */
+function liveFeedCount(state: VideoState): number {
+  if (state.relay.state !== "running") return 0;
+  return state.feeds.filter((f) => f.status.state === "live" || f.status.state === "delayed").length;
+}
+
 export function VideoRelayPortsPanel() {
   const state = useVideoState();
   if (!state?.ports) {
@@ -77,11 +84,12 @@ export function VideoRelayPortsPanel() {
       <p className="px-4 py-3 text-caption1 text-fg-muted">Loading…</p>
     );
   }
-  return <VideoRelayPortsForm initialPorts={state.ports} />;
+  return <VideoRelayPortsForm initialPorts={state.ports} liveFeeds={liveFeedCount(state)} />;
 }
 
-function VideoRelayPortsForm({ initialPorts }: { initialPorts: VideoPorts }) {
+function VideoRelayPortsForm({ initialPorts, liveFeeds }: { initialPorts: VideoPorts; liveFeeds: number }) {
   const [ports, setPorts] = useState(initialPorts);
+  const [stored, setStored] = useState(initialPorts);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -93,10 +101,22 @@ function VideoRelayPortsForm({ initialPorts }: { initialPorts: VideoPorts }) {
   }
 
   async function save() {
+    // The server restarts a running relay only when a value differs, and that drops every publisher.
+    const changed = (Object.keys(ports) as (keyof VideoPorts)[]).some((k) => ports[k] !== stored[k]);
+    if (changed && liveFeeds > 0) {
+      const ok = await confirm({
+        title: "Restart the video relay?",
+        message: `${plural(liveFeeds, "feed")} will drop while the relay restarts on the new ports, then reconnect.`,
+        confirmLabel: "Restart relay",
+        destructive: true,
+      });
+      if (!ok) return;
+    }
     setSaving(true);
     setError(null);
     try {
       await invoke<{ ports: VideoPorts }>("video:setPorts", { ...ports });
+      setStored(ports);
       setSaved(true);
     } catch (err) {
       setError(errorMessage(err));

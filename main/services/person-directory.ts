@@ -1,20 +1,15 @@
 // person-directory.ts — Planning Center people a by-person slot names but the
 // plan's roster does not have.
 //
-// A by-person slot shows its person whether or not they are scheduled. When they
-// are, the roster has them; when they are not, their name and photo are read from
-// Planning Center by ID, once, and kept here. Resolution runs on every broadcast,
-// so asking is a map lookup and fetching happens at most once per ID:
+// A by-person slot shows its person whether or not they are scheduled; when the
+// roster lacks them, name and photo are read from Planning Center by ID and kept
+// here. Resolution runs on every broadcast, so asking is a map lookup, and:
 //
 //  - one read in flight per ID;
-//  - a failed read is retried no sooner than RETRY_MS later, and logged once per
-//    attempt, so an unreachable PCO costs one line and one request per ID per
-//    window, not one per broadcast;
-//  - an ID PCO says does not exist (404) is remembered and not asked again until
-//    the directory is reset (new credentials) or the server restarts.
+//  - a failed read is retried no sooner than RETRY_MS later, logged once per attempt;
+//  - a 404 is remembered until the directory is reset (new credentials) or restart.
 //
-// This is a best-effort cache in front of a display, so a failure is logged and
-// retried rather than thrown: the slot stays empty meanwhile, and /log says why.
+// Best-effort display cache: a failure is logged and retried, not thrown.
 
 import { scrub, scrubCause } from "./scrub.js";
 import type { PersonCardDTO } from "../types/stage.js";
