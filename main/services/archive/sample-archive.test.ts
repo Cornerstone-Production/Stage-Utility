@@ -320,3 +320,33 @@ test("closeService keeps the writers of a service that is open again", async () 
   assert.equal((await rows(ctx, "events.csv")).length, 3);
   assert.equal(await sampleArchive.closeService(ctx.serviceKey), true);
 });
+
+test("a merge waits for a source row still queued, and moves it", async (t) => {
+  const src = { serviceKey: "st1:p-merge:9am", serviceDate: "2026-07-26" };
+  const tgt = { serviceKey: "st1:p-merge:11am", serviceDate: "2026-07-26" };
+  await headerDown(src);
+  await headerDown(tgt);
+  const { gates: [row] } = holdAppends(t, "4848");
+  taperRow(src, 4848);
+  await row.started;
+  // Let the row land only once the merge has read the source (a merge that
+  // does not wait reads it at once), or after 100 ms (one that waits reads
+  // nothing until the row is down).
+  const realRead = fsDefault.readFile;
+  let sourceRead!: () => void;
+  const readDone = new Promise<void>((resolve) => (sourceRead = resolve));
+  t.mock.method(fsDefault, "readFile", (async (...args: Parameters<typeof realRead>) => {
+    const out = await realRead(...args);
+    if (String(args[0]).startsWith(dirFor(src))) sourceRead();
+    return out;
+  }) as never);
+  syncBuiltinESMExports();
+  const merging = sampleArchive.mergeInto(src, tgt);
+  await Promise.race([readDone, new Promise((resolve) => setTimeout(resolve, 100))]);
+  row.release();
+  const moved = await merging;
+  assert.equal(moved.attendance, 2, "the queued row was not moved");
+  const r = await rows(tgt, "attendance.csv");
+  assert.ok(r.some((cells) => cells.includes("4848")), "the queued row is not in the merged file");
+  await assert.rejects(fs.stat(dirFor(src)), "the source archive was left behind");
+});
