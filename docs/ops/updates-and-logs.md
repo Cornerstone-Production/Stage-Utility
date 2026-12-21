@@ -73,8 +73,8 @@ installed version from `HEAD:package.json`):
 
 - **An older release.** `[update] v1.31.2 is older than the installed v1.32.0 -
   refusing a downgrade; nothing was changed`.
-- **A release from before signing began** (older than `FIRST_SIGNED` in that
-  script, the first release that publishes a manifest): `[update] v1.30.0 is older
+- **A release from before signing began** (older than `FIRST_SIGNED` in
+  `main/services/release-tags.ts`, the first release that publishes a manifest): `[update] v1.30.0 is older
   than v1.31.0-beta.12, the first release with a signed manifest - refusing a
   rollback to code that cannot be verified`.
 - **A track switch to a lower version.** Moving from beta to stable can lower the
