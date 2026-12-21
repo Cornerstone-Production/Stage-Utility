@@ -38,8 +38,10 @@ bodies=$(git log --no-merges --format='%b' ${range:+"$range"})
 # pipefail would read as the script failing rather than as "nothing visible".
 visible=$(grep -viE "^($minor|$patch)\(($internal)\):" <<<"$subjects" || true)
 
+# A body breaks only by the Conventional Commits footer, a line that starts
+# `BREAKING CHANGE:` or `BREAKING-CHANGE:`; the phrase in prose is not one.
 if grep -qE "^($breakable)(\([^)]+\))?!:" <<<"$subjects" \
-   || grep -q 'BREAKING CHANGE' <<<"$bodies"; then echo major
+   || grep -qE '^BREAKING[ -]CHANGE:' <<<"$bodies"; then echo major
 elif grep -qE "^($minor)(\([^)]+\))?:" <<<"$visible"; then echo minor
 elif grep -qE "^($patch)(\([^)]+\))?:" <<<"$visible"; then echo patch
 else echo none

@@ -1,6 +1,5 @@
 import { isMask } from "@main/services/mask";
 import type { IntegrationId } from "@main/services/integration-ids";
-import { errorMessage } from "@main/services/errors";
 import { AppLink } from "../app/app-link";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
 import { useStageState } from "../main/use-stage-state";
@@ -27,6 +26,8 @@ import { initialConfig, isSecretField, numberFieldValue } from "./integration-nu
 import { useUpdateStatus } from "../app/queries";
 import { docsUrl } from "@main/services/docs-url";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
+import { logFailure, reportFailure } from "../lib/report-failure";
+import { useLogLoadFailure } from "./integration-row-list";
 import { UnsavedChangesDialog } from "../editor/unsaved-changes-dialog";
 import { UnsavedWorkProvider, useUnsavedWork } from "./unsaved-work";
 import {
@@ -64,17 +65,6 @@ import { QUIET_LINK } from "../lib/link-classes";
 // ---- helpers ----------------------------------------------------------------
 
 /**
- * Cards that Getting Started can point at, by integration id.
- *
- * Named here rather than inline so the reveal listener below and the attribute
- * that emits it cannot drift — a flash id with no card, or a card whose id
- * changed, would silently stop highlighting.
- */
-const FLASH_IDS: Record<string, string | undefined> = {
-  "planning-center": "pco-credentials",
-};
-
-/**
  * The `data-flash-id` for one integration's card.
  *
  * Every integration needs one, not just the two something happened to point at:
@@ -84,7 +74,7 @@ const FLASH_IDS: Record<string, string | undefined> = {
  * a highlight silently lands nowhere.
  */
 export function integrationFlashId(id: string): string {
-  return FLASH_IDS[id] ?? `integration-${id}`;
+  return id === "planning-center" ? "pco-credentials" : `integration-${id}`;
 }
 
 /**
@@ -243,10 +233,7 @@ export async function toggleIntegration(
   try {
     await applyReplyUnlessPushed("integrations:state-changed", () => ipc<IntegrationState>("integrations:setEnabled", { id, enabled }), onStateChange);
   } catch (err) {
-    console.error("[IntegrationsPanel:toggle]", id, enabled, err);
-    // errorMessage(), never String(err): on a real Error (every ipc() failure
-    // is one) String() adds an "Error: " prefix that reads as part of the reason.
-    toast.error(`Failed to ${enabled ? "enable" : "disable"} ${label}: ${errorMessage(err)}`);
+    reportFailure("integrations", `${enabled ? "enable" : "disable"} ${label}`, err, id);
   } finally {
     setBusy(false);
   }
@@ -440,11 +427,10 @@ export function IntegrationDialog({
   );
   const connectionTest = useConnectionTest(
     async () => {
-      const result = await ipc<TestOutcome>("integrations:test", { id: descriptor.id });
-      console.log("[IntegrationsPanel:test]", descriptor.id, result);
-      return result;
+      return ipc<TestOutcome>("integrations:test", { id: descriptor.id });
     },
-    (err) => console.error("[IntegrationsPanel:test] error", err),
+    // The failure is drawn as the Test's answer; /log gets it too.
+    (err) => logFailure("integrations", `test ${descriptor.label}`, err, descriptor.id),
   );
   const { result: testResult, testing: isTesting, test: handleTest } = connectionTest;
   const [isSaving, setIsSaving] = useState(false);
@@ -507,7 +493,6 @@ export function IntegrationDialog({
         }
         config[field.key] = v;
       }
-      console.log("[IntegrationsPanel:save]", descriptor.id, Object.keys(config));
       const next = await applyReplyUnlessPushed("integrations:state-changed", () => ipc<IntegrationState>("integrations:setConfig", { id: descriptor.id, config }), onStateChange);
       // Re-seed the form from what was actually saved. `dirty` compares the form
       // against initialConfig(state), and that is not always what was typed: a
@@ -526,8 +511,7 @@ export function IntegrationDialog({
       else toast.success(`${descriptor.label} settings saved.`);
       return true;
     } catch (err) {
-      console.error("[IntegrationsPanel:save] error", err);
-      toast.error(`Failed to save: ${errorMessage(err)}`);
+      reportFailure("integrations", `save ${descriptor.label} settings`, err, descriptor.id);
       return false;
     } finally {
       setIsSaving(false);
@@ -548,7 +532,7 @@ export function IntegrationDialog({
       await ipc("stage:refresh");
       toast.success("Plan refreshed from PCO.");
     } catch (err) {
-      toast.error(`Refresh failed: ${errorMessage(err)}`);
+      reportFailure("integrations", "refresh the plan", err);
     } finally {
       setIsRefreshing(false);
     }
@@ -574,7 +558,7 @@ export function IntegrationDialog({
       await ipc("prodcom:clearTranscript");
       toast.success("Transcript cleared.");
     } catch (err) {
-      toast.error(`Could not clear the transcript: ${errorMessage(err)}`);
+      reportFailure("integrations", "clear the transcript", err);
     } finally {
       setIsClearing(false);
     }
@@ -677,6 +661,9 @@ export function IntegrationDialog({
           value={typeof value === "string" || typeof value === "number" ? String(value) : ""}
           onChange={(e: ChangeEvent<HTMLInputElement>) => setField(field.key, e.target.value)}
           placeholder={field.placeholder ?? ""}
+          // A password manager fills its saved login into a password field and the
+          // text field before it; "new-password" keeps it out of a secret.
+          autoComplete={field.type === "password" ? "new-password" : "off"}
           // w-80, where a number or a select still gets w-44. What goes
           // in here is an email, a host, a channel or a token, and 176px
           // cut a long address such as `firstname.lastname@example.org`
@@ -699,15 +686,19 @@ export function IntegrationDialog({
   // Visible labels are the approved wording; the controls keep the descriptor's own
   // names as their accessible names.
   const COMPANION_LABELS: Record<string, string> = { host: "Companion host", port: "API port" };
-  const companionFields = descriptor.configSchema.map((field) => (
-    <div key={field.key} data-config-field={field.key} className="flex min-w-0 flex-col gap-1.5">
-      <span className="flex items-center gap-1.5 text-caption1 font-medium text-fg-muted">
-        {COMPANION_LABELS[field.key] ?? field.label}
-        {field.help && <InfoHint>{field.help}</InfoHint>}
-      </span>
-      {controlFor(field, localConfig[field.key], true)}
-    </div>
-  ));
+  const companionFields = (
+    <fieldset disabled={isSaving} className="contents">
+      {descriptor.configSchema.map((field) => (
+      <div key={field.key} data-config-field={field.key} className="flex min-w-0 flex-col gap-1.5">
+        <span className="flex items-center gap-1.5 text-caption1 font-medium text-fg-muted">
+          {COMPANION_LABELS[field.key] ?? field.label}
+          {field.help && <InfoHint>{field.help}</InfoHint>}
+        </span>
+        {controlFor(field, localConfig[field.key], true)}
+      </div>
+      ))}
+    </fieldset>
+  );
 
   // Where Test lives: in the body for Companion (its second card, beside Browse buttons),
   // in the footer for everything else. One decision, read by the footer's button and its answer.
@@ -724,35 +715,39 @@ export function IntegrationDialog({
       </div>
     ) : (
     <div className="flex flex-col gap-3">
-      <FieldSet flat>
-        <FieldGroup>
-          {descriptor.configSchema.map((field) => {
-            const value = localConfig[field.key];
-            // A field that belongs to the other way of connecting. Hidden rather
-            // than disabled: it is not a control you could use, it is one this
-            // setup has no question for. Its saved value is untouched.
-            if (field.showIf && String(localConfig[field.showIf.key] ?? "") !== field.showIf.equals) {
-              return null;
-            }
+      {/* Disabled while a save is in flight: its reply re-seeds the form, which
+          would throw away anything typed meanwhile. `contents` keeps it out of the layout. */}
+      <fieldset disabled={isSaving} className="contents">
+        <FieldSet flat>
+          <FieldGroup>
+            {descriptor.configSchema.map((field) => {
+              const value = localConfig[field.key];
+              // A field that belongs to the other way of connecting. Hidden rather
+              // than disabled: it is not a control you could use, it is one this
+              // setup has no question for. Its saved value is untouched.
+              if (field.showIf && String(localConfig[field.showIf.key] ?? "") !== field.showIf.equals) {
+                return null;
+              }
 
-            return (
-              <Field key={field.key} data-config-field={field.key} orientation="horizontal">
-                <FieldContent>
-                  <FieldLabel className="flex items-center gap-1.5">
-                    {field.label}
-                    {field.help && <InfoHint>{field.help}</InfoHint>}
-                  </FieldLabel>
-                  {field.placeholder && (
-                    <FieldDescription>{field.placeholder}</FieldDescription>
-                  )}
-                </FieldContent>
+              return (
+                <Field key={field.key} data-config-field={field.key} orientation="horizontal">
+                  <FieldContent>
+                    <FieldLabel className="flex items-center gap-1.5">
+                      {field.label}
+                      {field.help && <InfoHint>{field.help}</InfoHint>}
+                    </FieldLabel>
+                    {field.placeholder && (
+                      <FieldDescription>{field.placeholder}</FieldDescription>
+                    )}
+                  </FieldContent>
 
-                {controlFor(field, value)}
-              </Field>
-            );
-          })}
-        </FieldGroup>
-      </FieldSet>
+                  {controlFor(field, value)}
+                </Field>
+              );
+            })}
+          </FieldGroup>
+        </FieldSet>
+      </fieldset>
 
       {descriptor.id === "sensource" && (
         <SenSourceScopePicker state={state} onStateChange={onStateChange} />
@@ -962,6 +957,7 @@ export function IntegrationsPanel({ className, open: openProp, onOpenChange }: I
     queryFn: () =>
       ipc<{ descriptors: IntegrationDescriptor[]; states: IntegrationState[] }>("integrations:list"),
   });
+  useLogLoadFailure("integrations", "integrations", error);
 
   // `wanted` as an integration id if it is one, else the integration whose flash
   // id it is, else nothing at all — an id nobody here owns opens no dialog and

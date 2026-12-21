@@ -13,6 +13,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
 import { parseSubject } from "../main/services/commit-subject.ts";
 import { isMain } from "./is-main.ts";
@@ -33,8 +34,8 @@ import { isMain } from "./is-main.ts";
 export function releaseNotesDir(): string {
   const override = process.env.STAGE_UTILITY_RELEASE_NOTES_DIR;
   if (override) return override;
-  const here = path.dirname(new URL(import.meta.url).pathname);
-  return path.join(here, "..", "docs", "release-notes");
+  // fileURLToPath, not URL.pathname: the pathname keeps `%20` for a space.
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "docs", "release-notes");
 }
 
 /**

@@ -33,7 +33,7 @@ export function trustedRun(run: { head_sha?: unknown; html_url?: unknown }): { s
   return sha && url ? { sha, url } : null;
 }
 
-/** The release.yml jobs that make up the gate, as the Actions API names them. */
+/** The release.yml jobs that make up the gate (every job a verified tree skips), as the Actions API names them. verified-tree.test.ts derives the list from the workflow. */
 export const GATE_JOBS = ["verify lint, type-check, build", "verify tests (1/4)", "verify tests (2/4)", "verify tests (3/4)", "verify tests (4/4)"];
 
 /**

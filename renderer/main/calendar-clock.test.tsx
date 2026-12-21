@@ -20,7 +20,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installDom, settle } from "../test-dom.js";
-import type { CalendarGrid } from "@main/types/calendar";
+import type { CalendarGrid, CalendarGridFrame } from "@main/types/calendar";
 
 const teardown = installDom();
 
@@ -124,7 +124,7 @@ describe("the calendar on a display asks the server what day it is", () => {
       await settle();
     });
     await act(async () => {
-      push("calendar:grid", { viewId: "view-cal", grid: grid() });
+      push("calendar:grid", { "view-cal": grid() } satisfies CalendarGridFrame);
       push("pco:live", { serverNow: SERVER_NOW });
       await settle();
     });

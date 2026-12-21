@@ -11,7 +11,7 @@ import { untrustedCertificateCode } from "../errors.js";
 import { spropResolution } from "./h264-sps.js";
 import { armTimeout } from "../timers.js";
 
-export const PROBE_TIMEOUT_MS = 5000;
+const PROBE_TIMEOUT_MS = 5000;
 
 const DEFAULT_RTSP_PORT = 554;
 const DEFAULT_RTSPS_PORT = 322;
@@ -43,7 +43,7 @@ class ProbeFailure extends Error {}
 
 const md5 = (s: string): string => createHash("md5").update(s).digest("hex");
 
-export interface DigestParams {
+interface DigestParams {
   username: string;
   password: string;
   realm: string;
@@ -78,7 +78,7 @@ const headerSafe = (v: string): string => v.replace(/[\r\n]/g, "");
 
 /** What answering a camera's challenges came to: a header to send, or the one
  *  login method asked for that this check cannot do. */
-export type AuthAnswer = { header: string } | { unsupported: string } | null;
+type AuthAnswer = { header: string } | { unsupported: string } | null;
 
 /** The Authorization header answering a camera's challenges. Digest (MD5, with
  *  qop=auth or none) is preferred over Basic when both are offered. A Digest

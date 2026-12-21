@@ -258,8 +258,11 @@ describe("a check that cannot be sent while something is flagged", () => {
       url: () => "http://192.0.2.50:8788",
       port: responderPort,
       ownMacs: () => new Set([THIS_MAC]),
-      // A name that never resolves: every send fails.
-      probeTo: { address: "no-such-host.invalid", port: peerPort },
+      // An IPv6 literal on the IPv4 socket: every send fails (EINVAL) with no
+      // name lookup. A name that never resolves went through getaddrinfo, whose
+      // answer time is the resolver's and the thread pool's, so under a loaded
+      // suite one round could outlast the test's whole wait.
+      probeTo: { address: "::1", port: peerPort },
       recheckMs: RECHECK_MS,
       replyWindowMs: WINDOW_MS,
       onCheck: (i) => identities.push(i),

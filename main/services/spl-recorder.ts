@@ -5,7 +5,7 @@
 // On each live tick with an item in progress it samples the current SPL meter
 // and folds it into that item's running max/avg. Item transitions finalize the
 // prior item; a plan change / auto-advance rollover (a new serviceKey) finalizes
-// the whole record. Records are keyed `${serviceTypeId}:${planId}:${YYYY-MM-DD}`
+// the whole record. Records are keyed ${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}
 // and persisted to disk, so a mid-service restart resumes the same record.
 
 import type { ServiceSplHistory, SplItemHistory, SplMetricsDTO } from "../types/stage.js";
@@ -31,13 +31,6 @@ import {
   type RecorderStore,
 } from "./service-recorder.js";
 
-// How long a change may sit in memory before it is written.
-//
-// This was 4s, when the debounced write was the only durability guarantee — a
-// crash lost whatever had not been flushed. Every sample is now appended to the
-// raw archive as it arrives, and `ensureRecord` rebuilds from it on resume, so the
-// window costs nothing and the store is rewritten ~75 times per service instead of
-// ~1125. The UI never waits on this: it reads the in-memory record over SSE.
 /** Max cadence for pushing the live record to viewers between item changes. */
 const LIVE_BROADCAST_MS = 5_000;
 
@@ -45,11 +38,6 @@ const LIVE_BROADCAST_MS = 5_000;
  *  that names no metric picks the same one the recorder does. */
 export const PREFERRED_METRICS = ["SPL A Slow", "SPL A Fast", "LAeq 10", "SPL Slow", "SPL Fast"];
 
-// Whether a live tick may be recorded is decided by live-service-gate.ts
-// (serviceRunning and shouldRecordLive, asked by ItemRecorder.recordsLiveItem),
-// so the recorders cannot drift into disagreeing about when a service is
-// happening. It replaced a local-date comparison that stopped every recorder
-// mid-service at midnight UTC (19:00 in Chicago).
 
 interface MeterSample {
   meterId: string;
@@ -87,8 +75,6 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
     broadcast("spl:history", record);
   }
 
-  /** An SPL entry closes with an end and nothing else: the boot-time close uses
-   *  the same closer. */
   protected closeItems(items: SplItemHistory[], endIso: string): void {
     stampItemEnds(items, endIso);
   }
@@ -168,10 +154,6 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
   ): void {
     if (!this.current) return;
     const nowIso = new Date().toISOString();
-    // The LAST entry for this id, not the first: an item can run more than once,
-    // and `find` folded a re-run's samples into a run that finished hours ago.
-    // Mirrors openItem in service-timeline-recorder.ts, down to the clock the
-    // decision is made against.
     const prior = lastItemEntry(this.current.items, itemId);
     let item = prior && isStepBackTo(prior, goingLiveAtMs) ? prior : undefined;
     if (item) {
@@ -270,7 +252,10 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
     const ctx = { serviceKey: this.current.serviceKey, serviceDate: this.current.serviceDate };
     void sampleArchive
       .writeManifest(ctx)
-      .then(() => sampleArchive.closeService(ctx.serviceKey))
+      .then(() => {
+        // Reopened while the manifest flushed: its writers are in use again.
+        if (this.getOpenRecord()?.serviceKey !== ctx.serviceKey) sampleArchive.closeService(ctx.serviceKey);
+      })
       .catch((err) => console.error("[spl-recorder] archive close failed:", scrubError(err)));
   }
 }

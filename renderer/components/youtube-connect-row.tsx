@@ -171,6 +171,7 @@ export function YouTubeConnectRow({
       {showPaste && (
         <Input
           type="password"
+          autoComplete="new-password"
           value={typeof rawValue === "string" ? rawValue : ""}
           onChange={(e) => onRawChange(e.target.value)}
           placeholder="Refresh Token"

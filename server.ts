@@ -211,7 +211,7 @@ console.log(`[server] ready — control panel at ${scrub(remoteServer.getLanUrl(
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
 
 async function shutdown(signal: string): Promise<void> {
-  console.log(`\n[server] received ${scrub(signal)}, shutting down...`);
+  console.log(`[server] received ${scrub(signal)}, shutting down...`);
   stageController.stopAutoRefresh();
   stageController.stopUpdateChecks();
   stageController.stopDeviceStatusUpdates();

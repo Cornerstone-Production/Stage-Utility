@@ -1,7 +1,7 @@
 import { errorMessage } from "@main/services/errors";
 import { isMask } from "@main/services/mask";
 import { applyReplyUnlessPushed, invoke } from "../lib/api";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Button,
   Select,
@@ -201,11 +201,20 @@ export function SenSourceScopePicker({
     }
   }
 
-  function toggleZone(zoneId: string) {
-    const set = new Set(selectedZoneIds);
-    if (set.has(zoneId)) set.delete(zoneId);
-    else set.add(zoneId);
-    void save({ zoneIds: [...set] });
+  // The selection as clicked, until the last save in flight lands: a second click
+  // inside one round trip builds on the first, not on the saved list.
+  const pendingZoneIds = useRef<string[] | null>(null);
+  const zoneSavesInFlight = useRef(0);
+  async function toggleZone(zoneId: string) {
+    const base = pendingZoneIds.current ?? selectedZoneIds;
+    const next = base.includes(zoneId) ? base.filter((z) => z !== zoneId) : [...base, zoneId];
+    pendingZoneIds.current = next;
+    zoneSavesInFlight.current++;
+    try {
+      await save({ zoneIds: next });
+    } finally {
+      if (--zoneSavesInFlight.current === 0) pendingZoneIds.current = null;
+    }
   }
 
   // When zones expose their parent location, offer only the selected location's
@@ -272,7 +281,7 @@ export function SenSourceScopePicker({
                 <button
                   key={z.zoneId}
                   type="button"
-                  onClick={() => toggleZone(z.zoneId)}
+                  onClick={() => void toggleZone(z.zoneId)}
                   className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-gray-3 transition-colors"
                 >
                   {on ? (

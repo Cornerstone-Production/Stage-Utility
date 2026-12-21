@@ -1,6 +1,9 @@
 // Single source of truth for all stage state.
 // Every mutating method ends with broadcast("stage:state-changed").
 
+import { pcoId } from "./pco-path.js";
+import { Refused } from "./refused.js";
+import { LayoutNameRefused } from "./servicecue-slug.js";
 import { cloneLayoutWithMap, defaultCustomLayout, defaultViewName } from "./layout-clone.js";
 import {
   effectiveSlotsLayout,
@@ -108,7 +111,6 @@ import { settingsStore, DEFAULT_TAPER_WINDOW, type SettingsData } from "./settin
 import { slotsStore, describeSlotsTarget, type SlotsOverride, type SlotsTarget, type SlotsWrite } from "./slots-store.js";
 import { viewsStore } from "./views-store.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
-import { LayoutNameRefused } from "./servicecue-slug.js";
 import { readableConfig, serviceCueConfigStore } from "./servicecue-config-store.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { autoApplyDecision, migrateAutoUpdate, scheduledTimesThisWeek, type AutoApplyDecision } from "./auto-apply-gate.js";
@@ -247,20 +249,18 @@ function slotsRev(rows: Slot[] | null): string {
   return createHash("sha1").update(JSON.stringify(rows)).digest("hex").slice(0, 16);
 }
 
-export class SlotsNotFoundError extends Error {
-  readonly code = "slots-target";
+export class SlotsNotFoundError extends Refused {
   constructor(
     message: string,
     /** 404 for "no such view / object / override", 400 for a target that cannot
      *  be true (a plan target naming another service type), 409 for a layout
      *  saved elsewhere since the caller read it. */
-    readonly status: 404 | 400 | 409 = 404,
+    status: 404 | 400 | 409 = 404,
     /** More for the answer than its message: a save-all refused for boards
      *  changed elsewhere lists every one of them. */
     readonly body?: { code: string; [k: string]: unknown },
   ) {
-    super(message);
-    this.name = "SlotsNotFoundError";
+    super(message, status);
   }
 }
 
@@ -1188,7 +1188,7 @@ export class StageController {
         : [
             ...plan.notes,
             ...reused,
-            `role from view: ${plural(plan.checked, "screen")} checked, ${plan.changed} changed` +
+            `role from view: ${plural(outputs.length, "screen")} checked, ${plan.changed} changed` +
               (plan.changed > 0
                 ? ` (${plural(plan.consoleViewIds.length, "view")} made a control surface, ${plural(made, "copy", "copies")} made)`
                 : ""),
@@ -1360,7 +1360,10 @@ export class StageController {
    * already happened.
    */
   async listPlans(serviceTypeId: string): Promise<PlanDTO[]> {
-    return (await this.readPlans(serviceTypeId, pcoHttp.account())).plans;
+    const acct = pcoHttp.account();
+    // Refused here, not by the read: readPlans would log it as an outage of the type.
+    pcoId("serviceTypeId", serviceTypeId);
+    return (await this.readPlans(serviceTypeId, acct)).plans;
   }
 
   /**

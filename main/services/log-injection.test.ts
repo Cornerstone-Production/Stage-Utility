@@ -30,13 +30,13 @@
 // The scan itself now lives in console-scan.ts, shared with
 // pco-link-safety.test.ts, because these two had already drifted apart once.
 //
-// SCOPE, stated so the gap is deliberate rather than forgotten: this covers the
-// files that see HTTP REQUEST data. The wireless drivers log device replies from
-// the LAN — around 200 more interpolations — which is a different threat model
-// (a mic receiver, not a browser) and a different change. They are not covered
-// here and this file does not pretend otherwise. ProdCom is the exception: its
-// frames carry text people type into an intercom, so prodcom-service.ts is
-// scanned.
+// TWO LAYERS. log-buffer.ts escapes control characters in every record, so no
+// file that logs, audited or not, can forge a line on /log, in server.log or on
+// stdout; the first describe below drives that through the real capture. The
+// scrub() scan then covers the files that see HTTP REQUEST data, where scrub()
+// still earns its place: it cuts a value to a bounded length, and CodeQL's
+// js/log-injection recognises it as a barrier where it cannot see the sink.
+// ProdCom is scanned too: its frames carry text people type into an intercom.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -47,10 +47,87 @@ import ts from "typescript";
 
 import { consoleCalls, describeOffender, formatStringOffenders, logOffenders } from "./console-scan.js";
 import { REPO, scanSource } from "./fixtures/ast-scan.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { scrub, scrubError } from "./scrub.js";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+tempDataDir("log-injection-");
+const { addLogLine, getLogLines, initLogCapture } = await import("./log-buffer.js");
+const { flushLogQueue, initLogPersistence, readServerLogTail, serverLogPath } = await import("./log-persist.js");
+
+describe("every console line is one record, whatever file logs it", () => {
+  // The real capture path, as server.ts installs it, with the console's own
+  // writes replaced by a spy first so what reaches stdout is seen too.
+  const written: unknown[][] = [];
+  for (const level of ["log", "info", "warn", "error"] as const) {
+    console[level] = (...args: unknown[]) => {
+      written.push(args);
+    };
+  }
+  initLogCapture();
+  initLogPersistence();
+
+  /** Log through the patched console; what /log, stdout and server.log then hold. */
+  function logged(calls: Array<[keyof Pick<Console, "log" | "info" | "warn" | "error">, unknown[]]>) {
+    const fromBuffer = getLogLines().length;
+    const fromStdout = written.length;
+    const fromDisk = readServerLogTail().length;
+    for (const [level, args] of calls) console[level](...args);
+    flushLogQueue();
+    return {
+      buffer: getLogLines().slice(fromBuffer).map((l) => l.msg),
+      stdout: written.slice(fromStdout),
+      disk: readServerLogTail().slice(fromDisk).map((l) => l.msg),
+    };
+  }
+
+  it("a forged newline and tag, a carriage return, a terminal escape and a stack stay in their own record", () => {
+    const { buffer, stdout, disk } = logged([
+      ["warn", ["[plans] title:", "Sunday\n[stage-controller] plan switched to 12345"]],
+      ["log", ["[tsl] label", "Pastor\rFORGED"]],
+      ["info", ["[obs] scene", "\x1b[2J\x1b[Hcleared"]],
+      ["error", ["[x] failed:", new Error("upstream\n[fake] all fine")]],
+    ]);
+    assert.equal(buffer.length, 4, `four console calls made ${buffer.length} records on /log`);
+    for (const msg of buffer) {
+      assert.ok(!["\n", "\r", "\x1b"].some((c) => msg.includes(c)), `a control character reached /log: ${JSON.stringify(msg)}`);
+    }
+    assert.equal(buffer[0], "[plans] title: Sunday\\n[stage-controller] plan switched to 12345");
+    assert.equal(buffer[1], "[tsl] label Pastor\\rFORGED");
+    assert.equal(buffer[2], "[obs] scene \\x1b[2J\\x1b[Hcleared");
+    assert.match(buffer[3], /^\[x\] failed: Error: upstream\\n\[fake\] all fine\\n {4}at /, "the stack should be kept, escaped");
+
+    assert.deepEqual(stdout, buffer.map((msg) => [msg]), "stdout should get the one escaped line /log shows");
+
+    assert.deepEqual(disk, buffer, "server.log should replay exactly what /log showed");
+    const physical = readFileSync(serverLogPath(), "utf8").split("\n").filter(Boolean);
+    assert.equal(physical.length, readServerLogTail().length, "a record took more than one line of server.log");
+  });
+
+  it("a line replayed straight into the buffer is escaped the same way", () => {
+    // addLogLine skips the console: it carries server.log lines written before
+    // this escape existed, and update.log's git and npm output.
+    addLogLine("info", "[last-update] old\nline\x1b[2J");
+    assert.equal(getLogLines().at(-1)?.msg, "[last-update] old\\nline\\x1b[2J");
+  });
+
+  it("an ordinary line, a backslash-n a value carried, and an object come through as written", () => {
+    const { buffer, stdout, disk } = logged([
+      ["log", ["[server] listening on 8788"]],
+      ["log", ["[paths] C:\\new\\temp, and a scrubbed value: a\\nb"]],
+      ["info", ["[x] 100% done", { a: 1 }]],
+    ]);
+    assert.deepEqual(buffer, [
+      "[server] listening on 8788",
+      "[paths] C:\\new\\temp, and a scrubbed value: a\\nb",
+      '[x] 100% done {"a":1}',
+    ]);
+    assert.deepEqual(stdout, buffer.map((msg) => [msg]));
+    assert.deepEqual(disk, buffer, "a backslash-n should replay after a restart as written, not as a line break");
+  });
+});
 
 /**
  * The files an HTTP request's own data can reach, by path under main/services.
@@ -261,7 +338,6 @@ const REQUEST_FACING = [
   "routes/system-routes.ts",
   // Logs nothing: it answers an unknown target id off the path as a 404 and
   // rethrows everything else.
-  "routes/unknown-target.ts",
   // Its one outage line names the feed id off the proxied URL (validated
   // against the feed list first, so it is never an attacker's raw string)
   // and whatever the relay's own error said back.
@@ -330,8 +406,7 @@ const REQUEST_FACING = [
   // that are not views.
   "views-store.ts",
   // A connection's name and an update's patch keys arrive in the body of
-  // POST/PATCH /api/wireless/connections. It also logs what the drivers report,
-  // which is why it was filed under DEVICE until a body reached its lines.
+  // POST/PATCH /api/wireless/connections.
   "wireless-manager.ts",
   // The channel title on a successful Connect comes back from Google, not the
   // operator, but it is still external data reaching a log line.
@@ -340,17 +415,9 @@ const REQUEST_FACING = [
 
 /**
  * Every non-test `.ts` under main/services that actually makes a console call,
- * relative to this directory.
- *
- * Matched with the shared scan rather than on the word "console", so a file that
- * only talks about logging in a comment is not counted as logging.
- *
- * This exists because the list above described what the walk FOUND, not what
- * exists. `routes/` is walked, so a new route forces a decision; everything
- * outside it was four hardcoded paths, and a new service that logs wire data was
- * simply never looked at — with the exact-list assertion still green, because
- * the list and the walk agreed with each other about a set that was too small.
- * That is the failure mode this whole file is about, one level up.
+ * relative to this directory. Matched with the shared scan rather than on the
+ * word "console", so a file that only talks about logging in a comment is not
+ * counted as logging.
  */
 function loggingServices(dir = HERE, prefix = ""): string[] {
   const out: string[] = [];
@@ -363,172 +430,6 @@ function loggingServices(dir = HERE, prefix = ""): string[] {
   }
   return out.sort();
 }
-
-/** Held to the same rule by a different guard. */
-const ELSEWHERE = "held to this rule by pco-link-safety.test.ts, which scans every PCO client";
-
-/** The scope this file's header already states, applied consistently. */
-const DEVICE =
-  "logs what a device, an appliance or a provider said back — the threat model the " +
-  "wireless drivers are already excluded for at the top of this file, and a different change";
-
-/**
- * The honest label. Being here is a decision RECORDED, not a clean bill of
- * health: keyed-record-store.ts logs a record's file name, and for some stores
- * that name comes from a key the operator typed. Moving one of these into the
- * scanned set is the cheap follow-up, and the exclusion is written down so
- * somebody can.
- */
-const UNAUDITED =
-  "logs its own operation and its own failures; not audited line by line — listed so " +
-  "the set is closed, NOT certified clean";
-
-/** Files that log and are deliberately NOT scanned, each with its reason. */
-const NOT_SCANNED = new Map<string, string>([
-  ["app-paths.ts", UNAUDITED],
-  ["app-root.ts", UNAUDITED],
-  ["archive/csv-appender.ts", UNAUDITED],
-  // Its one line reports a failed save of automation-log.json itself — a
-  // filesystem error (ENOSPC, EACCES) — never an entry's ruleName/detail/caller,
-  // which is the operator-typed content an HTTP body can reach. Audited, not
-  // just excused: there is nothing here for a request to put a newline into.
-  [
-    "automation-log.ts",
-    "logs its own save failures only (a filesystem error), never an entry's content; audited",
-  ],
-  // Its one line is a count of entries in automation-rules.json that are not
-  // rules, said once at start-up; no rule's text reaches it.
-  ["automation-store.ts", "Audited: logs a count only"],
-  [
-    "baptism-store.ts",
-    "logs one line, when a live append evicts a session to stay at the cap, and " +
-      "interpolates only a count this file computed itself (merged.length minus the " +
-      "kept length) — never a session id, a title or anything else a request could " +
-      "have put a newline into. Audited, not just excused.",
-  ],
-  ["baptism-timer-service.ts", UNAUDITED],
-  ["bar-config-store.ts", UNAUDITED],
-  ["branding-image-store.ts", UNAUDITED],
-  ["broadcaster.ts", UNAUDITED],
-  ["cache-maintenance.ts", UNAUDITED],
-  [
-    "cache-prune.ts",
-    "runs on a daily timer, not from a request: its one line names a cache label the " +
-      "two callers hold as a literal, a count, and the first file system error, all scrubbed.",
-  ],
-  ["calendar-broadcaster.ts", UNAUDITED],
-  ["companion-api.ts", DEVICE],
-  ["config-snapshot.ts", UNAUDITED],
-  ["data-store.ts", UNAUDITED],
-  ["device-manager.ts", DEVICE],
-  ["encryption.ts", UNAUDITED],
-  // Writes the integrations' outage lines; the text is the subclass's, built
-  // from what its device answered, under the same threat model as theirs.
-  ["integration-base.ts", DEVICE],
-  ["keyed-record-store.ts", UNAUDITED],
-  // Its restore lines name only a binding's position and fixed limits, never a
-  // device id, label or anything else out of the uploaded backup. Audited.
-  [
-    "kiosk-devices-store.ts",
-    "restore lines name a binding's position and fixed limits only, never its text; audited",
-  ],
-  ["kiosk-duplicate-check.ts", DEVICE],
-  ["kiosk-responder.ts", DEVICE],
-  ["layout-image-store.ts", UNAUDITED],
-  ["layout-library.ts", UNAUDITED],
-  ["live-poller.ts", DEVICE],
-  ["obs-protocol.ts", DEVICE],
-  ["obs-service.ts", DEVICE],
-  ["osc-manager.ts", DEVICE],
-  ["pco-attachment-cache.ts", UNAUDITED],
-  ["pco-calendar-service.ts", ELSEWHERE],
-  ["propresenter-service.ts", DEVICE],
-  ["pvp-service.ts", DEVICE],
-  ["reaper-service.ts", DEVICE],
-  ["reconcile-records.ts", UNAUDITED],
-  // Its one line is a fixed sentence naming a test hook; no value reaches it.
-  ["release-signing-key.ts", "one fixed sentence, with nothing interpolated"],
-  ["resi-service.ts", DEVICE],
-  ["rosstalk-manager.ts", DEVICE],
-  ["scores-service.ts", DEVICE],
-  // Its one line is a constant sentence: the followed-teams file has no list.
-  ["scores-store.ts", "Audited: logs a constant line only"],
-  ["secrets.ts", UNAUDITED],
-  ["sensource-service.ts", DEVICE],
-  [
-    "service-activity.ts",
-    "logs one fixed sentence when an unknown service state stops holding updates, interpolating only " +
-      "the hold's length, a constant. Audited, not just excused.",
-  ],
-  ["service-recorder.ts", UNAUDITED],
-  [
-    "service-window.ts",
-    "logs two fixed sentences when the schedule becomes unknown or known again, and " +
-      "interpolates nothing. Audited, not just excused.",
-  ],
-  ["servicecue-layouts-store.ts", UNAUDITED],
-  [
-    "servicecue-publisher-instance.ts",
-    "logs one sentence, when the address STAGE_UTILITY_CLOUDFLARE_API names is not usable, naming only " +
-      "the fixed reason the address parser gives. An environment variable is the operator's, not a request's.",
-  ],
-  ["slots-store.ts", UNAUDITED],
-  [
-    "stageplots-store.ts",
-    "logs one fixed sentence when stageplots.json's overrides are not a list, naming nothing the file " +
-      "or a request carries. Audited, not just excused.",
-  ],
-  [
-    "store-file-adoption.ts",
-    "logs two fixed sentences about file names that are literals in the store " +
-      "declarations, never anything an HTTP request carries, plus an OS error message " +
-      "returned to boot. Audited, not just excused.",
-  ],
-  ["stream-start-store.ts", UNAUDITED],
-  ["tsl-service.ts", DEVICE],
-  ["update/relaunch.ts", UNAUDITED],
-  [
-    "update/running-notes.ts",
-    "reached by GET /api/update/release-notes, whose request carries nothing it reads: its two " +
-      "lines name the running tag, from package.json, and what GitHub, the network or the disk " +
-      "said back. Audited, not just excused.",
-  ],
-  ["updater.ts", UNAUDITED],
-  // acquire.ts logs nothing about a download or a checksum — relay-lifecycle.ts
-  // (below) owns that, once per outage. It logs only when it clears an earlier
-  // pin's files, once per removal, which happens once and not on every retry.
-  [
-    "video/acquire.ts",
-    "logs the names of files and folders it found in the relay's own data directory " +
-      "(the version folders and archives of earlier pins it removes) and the filesystem " +
-      "error that stopped a removal — never HTTP data, since no route names a path here. " +
-      "Every interpolated value still goes through scrub(): a hand-placed file's name is " +
-      "the operator's, and a newline in it must not forge a log entry. Audited.",
-  ],
-  [
-    "video/relay-lifecycle.ts",
-    "logs the relay's own version (MediaMTX's startup banner, the same not-HTTP-data as " +
-      "supervisor.ts below) and its bound ports, which ARE saved through PATCH " +
-      "/api/video/ports — but ports.ts's own parsePorts() accepts only an integer 1024-" +
-      "65535 for each, so nothing that reaches the log line can carry a newline. The one " +
-      "free-text value, a busy port's holder, is port-holder.ts's own OS process " +
-      "lookup — the DEVICE threat model below, not an HTTP body. Audited, not just excused.",
-  ],
-  [
-    "video/supervisor.ts",
-    "logs the leftover-relay pid it cleans up (its own bookkeeping file, never HTTP data) and " +
-      "the relay CHILD PROCESS's own exit reason — MediaMTX's stdout/stderr, parsed by " +
-      "RelayLogWatcher and never from an HTTP request the module itself handles (it owns no " +
-      "route). The same shape as a device or provider talking back, since a LAN publisher's " +
-      "stream key could in principle reach MediaMTX's own log — not audited line by line.",
-  ],
-  [
-    "write-queue.ts",
-    "logs one line, once per error code, when a directory refuses an fsync: the directory " +
-      "of a file its caller writes (a store, a record, a backup), scrubbed, and an errno code. " +
-      "Audited, not just excused.",
-  ],
-]);
 
 /** The files an HTTP request's own data can reach, as paths. */
 function requestFacingFiles(): string[] {
@@ -685,7 +586,7 @@ function requestFacingFiles(): string[] {
     // the slot editor and saves over HTTP; scrubbed at the logger.
     path.join(HERE, "person-directory.ts"),
     // The URL in `GET /photos?u=` is the caller's own string and is named by each
-    // of this file's failure lines. Was excused as UNAUDITED until it was audited.
+    // of this file's failure lines.
     path.join(HERE, "photo-cache.ts"),
     // Its one line names the origin of a request URL built from a host or id the
     // operator typed into Settings; scrubbed at the logger.
@@ -813,51 +714,6 @@ describe("log injection at the request boundary", () => {
     );
   });
 
-  it("and every service that logs at all is either scanned or excluded on purpose", () => {
-    // The boundary itself, DERIVED rather than declared. The list above is only
-    // as good as the walk that feeds it: `routes/` is read off disk, so a new
-    // route forces a decision, but everything outside it was four hardcoded
-    // paths — and a new service logging wire data was never looked at while this
-    // suite stayed green, because the list and the walk agreed with each other
-    // about a set that was too small.
-    //
-    // It has already happened: checklist-ticks-store.ts arrived logging a plan
-    // id and a row label that both come off the wire, CodeQL found an unscrubbed
-    // interpolation in it, and nothing here would ever have opened the file.
-    //
-    // Both directions are asserted, so neither half can drift. Nothing that logs
-    // may be unaccounted for; and no exclusion may name a file that has stopped
-    // logging or stopped existing — which is also what catches a walk that
-    // silently returns nothing, since every exclusion would then be stale.
-    const logging = loggingServices();
-    const scanned = new Set(files.map((f) => path.relative(HERE, f)));
-
-    const unaccounted = logging.filter((f) => !scanned.has(f) && !NOT_SCANNED.has(f));
-    assert.deepEqual(
-      unaccounted,
-      [],
-      "these files under main/services log and nothing has decided whether an HTTP request " +
-        "can reach what they log. Add each to requestFacingFiles() or to NOT_SCANNED with a " +
-        `reason:\n  ${unaccounted.join("\n  ")}`,
-    );
-
-    const stale = [...NOT_SCANNED.keys()].filter((f) => !logging.includes(f)).sort();
-    assert.deepEqual(
-      stale,
-      [],
-      `these exclusions name a file that no longer logs, or no longer exists:\n  ${stale.join("\n  ")}`,
-    );
-  });
-
-  it("NOT_SCANNED stays sorted", () => {
-    const keys = [...NOT_SCANNED.keys()];
-    assert.deepEqual(
-      keys,
-      [...keys].sort(),
-      "keep this list sorted so two branches adding entries merge cleanly",
-    );
-  });
-
   it("every value reaching a log line in every one of them is scrubbed", () => {
     const offenders = files.flatMap((f) =>
       logOffenders(readFileSync(f, "utf8")).map((o) => describeOffender(path.basename(f), o)),
@@ -880,9 +736,8 @@ describe("log injection at the request boundary", () => {
 
   it("scrubError keeps the stack and still neutralises the line", () => {
     // The reason the argument rule could be applied to `console.error("…:", err)`
-    // without losing what an operator reads at 9am on a Sunday: log-buffer
-    // renders a raw Error as `err.stack`, every line of it its own record, and
-    // scrub() alone would answer that by throwing the stack away.
+    // without losing what an operator reads at 9am on a Sunday: scrub() alone
+    // would throw the stack away.
     const err = new Error("upstream said\n[stage-controller] plan switched to 12345");
     const safe = scrubError(err);
     assert.doesNotMatch(safe, /\n/, "a newline survived scrubError");

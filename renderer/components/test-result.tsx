@@ -50,6 +50,10 @@ export function TestResult({ result, wrap = false }: { result: TestOutcome; /** 
  *   dropped when it lands instead of being drawn against settings it was not
  *   about. `clear()` takes the answer down and leaves one in flight alone.
  * - Starting a Test takes the previous answer down first.
+ * - A Test already running against these settings is not started twice: a second
+ *   press (or an effect calling test() under a click) is ignored, so one answer
+ *   lands and the first to finish cannot switch "testing" off under the other.
+ *   After invalidate() the running one is stale, and a new Test may start.
  */
 export function useConnectionTest(
   run: () => Promise<TestOutcome>,
@@ -58,13 +62,17 @@ export function useConnectionTest(
   const [result, setResult] = useState<TestOutcome | null>(null);
   const [testing, setTesting] = useState(false);
   const epoch = useRef(0);
+  const active = useRef<{ epoch: number } | null>(null);
   const latestRun = useLatestRef(run);
   const latestOnError = useLatestRef(onError);
 
   const test = async () => {
+    const started = epoch.current;
+    if (active.current?.epoch === started) return;
+    const mine = { epoch: started };
+    active.current = mine;
     setTesting(true);
     setResult(null);
-    const started = epoch.current;
     try {
       const outcome = await latestRun.current();
       if (epoch.current === started) setResult(outcome);
@@ -72,7 +80,11 @@ export function useConnectionTest(
       latestOnError.current?.(err);
       if (epoch.current === started) setResult({ ok: false, message: errorMessage(err) });
     } finally {
-      setTesting(false);
+      // Only the newest run owns "testing"; a stale one finishing leaves it alone.
+      if (active.current === mine) {
+        active.current = null;
+        setTesting(false);
+      }
     }
   };
   const clear = useCallback(() => setResult(null), []);

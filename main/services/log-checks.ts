@@ -1,19 +1,7 @@
 // log-checks.ts — the health strip at the top of /log.
 //
-// The page was a raw tail and nothing else. Every subsystem does log, and logs
-// well, but the buffer holds 10,000 lines across restarts and one subsystem
-// alone (stage-controller) accounts for ~80 of the call sites — so "is Planning
-// Center actually talking to us right now?" was a question you answered by
-// reading, and only if you already knew which line to look for. An integration
-// that has been quietly retrying since Thursday emits nothing at all: the
-// services log the FIRST failure and then back off silently on purpose.
-//
-// So the state has to come from state, not from lines. All of it is already
-// computed for the Integrations panel; none of it reached the one page an
-// operator opens when something is wrong.
-//
-// Kept deliberately small. Not everything the server knows belongs here — only
-// what someone standing at a console with a service starting would act on.
+// State from the integration manager, not from lines: a retrying integration logs
+// only its first failure. Only what an operator would act on.
 
 import type { IntegrationDescriptor, IntegrationState } from "../types/integrations.js";
 
@@ -29,15 +17,7 @@ export interface IntegrationCheck {
   detail: string | null;
 }
 
-/**
- * Planning Center's quota as PCO last reported it.
- *
- * Here rather than in the planning-center row's `detail` because it is not a
- * connection state: PCO can be perfectly reachable and still be three requests
- * from refusing the next one. Null when PCO has not answered since boot — an
- * integration nobody has configured has no headroom to report, and a made-up
- * "100%" on a diagnostics page is worse than an absent chip.
- */
+/** Planning Center's quota as PCO last reported it. Null until PCO answers: no made-up headroom. */
 export interface RateCheck {
   /** Requests used in PCO's window, and how many it allows. */
   count: number;
@@ -76,17 +56,7 @@ export interface LogChecksInput {
   pcoRate?: RateCheck | null;
 }
 
-/**
- * How one integration reads.
- *
- * "Configured but not connected" is the case worth showing loudly — an operator
- * who set something up and sees nothing on the display wants to know the app has
- * not reached it. An integration nobody has configured is not a fault and is
- * dropped entirely rather than listed as five grey rows of noise.
- *
- * `inbound` (Companion) is the exception the state model already carries: nothing
- * dials it, so having no client attached is its resting state, not a failure.
- */
+/** How one integration reads. Unconfigured is dropped; inbound (Companion) with no client is idle, not down. */
 export function checkStateFor(s: IntegrationState): CheckState {
   if (!s.enabled) return "off";
   if (s.connection === "connected") return "ok";
@@ -95,8 +65,7 @@ export function checkStateFor(s: IntegrationState): CheckState {
   return "warn"; // disconnected / connecting, with config in place
 }
 
-/** Build the strip. Pure, so log-checks.test.ts can drive every branch without
- *  a server, a socket or a configured integration. */
+/** Build the strip. Pure, so log-checks.test.ts drives every branch. */
 export function buildLogChecks(input: LogChecksInput): LogChecks {
   const labels = new Map(input.descriptors.map((d) => [d.id, d.label]));
   const integrations = input.states
@@ -107,8 +76,7 @@ export function buildLogChecks(input: LogChecksInput): LogChecks {
       state: checkStateFor(s),
       detail: s.message ?? null,
     }))
-    // Worst first: the whole point is that a problem is at the front of the strip
-    // rather than wherever the integration happens to sit in registration order.
+    // Worst first.
     .sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || a.label.localeCompare(b.label));
 
   return {
@@ -119,11 +87,7 @@ export function buildLogChecks(input: LogChecksInput): LogChecks {
     errors: input.errors,
     warnings: input.warnings,
     integrations,
-    // Projected onto the four fields the strip renders rather than passed
-    // through. The caller hands over the client's fuller status object, and
-    // spreading it would put its internals — an epoch timestamp, a derived
-    // fraction — on a public JSON surface where nothing reads them and everything
-    // has to keep working.
+    // Projected: the caller's status has internals this JSON must not carry.
     pcoRate: input.pcoRate
       ? {
           count: input.pcoRate.count,

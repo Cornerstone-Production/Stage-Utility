@@ -12,6 +12,7 @@
 // Served from memory: the hello burst cannot await, so start() loads the file
 // once and state() answers synchronously.
 
+import { Refused } from "./refused.js";
 import { broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
 import { asObject, checked, refuse } from "./restore-check.js";
@@ -24,12 +25,7 @@ interface TrendsPrefsFile {
 }
 
 /** A body that breaks a rule; the route answers it 400. */
-export class TrendsPrefsRefused extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "TrendsPrefsRefused";
-  }
-}
+export class TrendsPrefsRefused extends Refused {}
 
 /** Why `value` cannot be a saved metric, or null when it can. null clears. */
 function metricProblem(value: unknown): string | null {

@@ -72,8 +72,8 @@ export class ProbeScheduler {
     else this.stop();
   }
 
-  /** A feed was added, edited or removed: do not wait for the next tick. With
-   *  no id, every feed (an import changes many). */
+  /** A feed was added, edited or removed, or the Video feeds switch moved: do
+   *  not wait for the next tick. With no id, every feed (an import changes many). */
   feedsChanged(feedId?: string): void {
     if (!this.timer) return;
     if (feedId === undefined) {
@@ -85,11 +85,6 @@ export class ProbeScheduler {
       if (this.pending !== "all") this.pending.add(feedId);
     }
     if (this.roundGeneration !== this.generation) this.runPending();
-  }
-
-  /** The Video feeds switch moved. */
-  switchChanged(): void {
-    this.feedsChanged();
   }
 
   private runPending(): void {
@@ -157,18 +152,20 @@ export class ProbeScheduler {
       this.targets.delete(id);
       changed = true;
     }
-    if (!this.deps.isEnabled()) {
-      // Off: nothing is asked, and nothing is claimed about any feed.
-      if (this.results.size > 0) {
-        this.results.clear();
-        this.targets.clear();
-        changed = true;
-      }
-      if (changed) this.deps.publish(this.current());
-      return;
+    // Off: nothing is asked, and nothing is claimed about any feed.
+    const enabled = this.deps.isEnabled();
+    if (!enabled && this.results.size > 0) {
+      this.results.clear();
+      this.targets.clear();
+      changed = true;
     }
     if (changed) this.deps.publish(this.current());
-    await Promise.all(feeds.filter((f) => !only || only.has(f.id)).map((feed) => this.check(feed, generation, seen)));
+    if (!enabled) return;
+    // Every feed settles before the round does: one feed's failure must not
+    // read as idle while the others are still asking.
+    const settled = await Promise.allSettled(feeds.filter((f) => !only || only.has(f.id)).map((feed) => this.check(feed, generation, seen)));
+    const failed = settled.find((s) => s.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   private async check(feed: VideoFeed, generation: number, seen: RevisionSnapshot): Promise<void> {

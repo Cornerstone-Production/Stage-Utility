@@ -1,9 +1,7 @@
 // Patch resolution: layer variant overlays + per-week tweaks over the default
 // endpoint patch, and flag which endpoints differ from the default.
 //
-// Lives in main/ rather than renderer/ because the export builds on it too: the
-// exported file has to be the patch that is on the screen, and two copies of this
-// merge would eventually disagree about which one that is. Pure — no I/O, no React.
+// In main/ so the export and the editor resolve with one copy. Pure: no I/O, no React.
 // Consumed by the variant editor, the /patch volunteer view, and patch-export.ts.
 
 import type { PatchEndpoint, PatchSheet } from "../types/stage.js";
@@ -13,17 +11,9 @@ export function endpointKey(e: { rackId: string; dir: "in" | "out"; index: numbe
   return `${e.rackId}:${e.dir}:${e.index}`;
 }
 
-// Content fields an override/tweak may change (identity — rackId/dir/index — excluded).
-// Every content field an operator can edit. A field missing here is not a
-// cosmetic gap: diffEndpoints builds a variant's overrides from exactly this
-// list, so an edit to a field it omits diffs to {} and is discarded on save.
-// `owner` was missing — an ownership band typed into a variant or a week's
-// tweaks vanished on the next render, with no error — and endpointsEqual reads
-// the same list, so the /patch "what changed" highlight missed it too.
-//
-// If you add a field to PatchEndpoint that an operator can type into, add it
-// here in the same change. patch-resolve.test.ts asserts this list covers every
-// content field on the type, so the type checker and the test will tell you.
+// Every operator-editable field (identity rackId/dir/index excluded). diffEndpoints
+// and endpointsEqual read only these, and patch-resolve.test.ts checks the list
+// covers the type: a field missing here is dropped on save.
 export const CONTENT_FIELDS = ["label", "mic", "phantom", "feedType", "consoleChannel", "path", "unused", "notes", "micSlotRef", "pcoPosition", "owner"] as const;
 
 /** Empty-ish (null/undefined/"") values compare equal so "" vs undefined isn't a diff. */

@@ -3,6 +3,7 @@ import { test, describe } from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { withoutComments } from "../source-comments.js";
 
 // The editor was one 3,333-line file and is being split. A split is where
 // behaviour goes missing without anything failing: an extracted part that
@@ -16,12 +17,6 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const shell = readFileSync(path.join(HERE, "layout-editor.tsx"), "utf8");
-
-function stripComments(src: string): string {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/^\s*\/\/.*$/gm, " ");
-}
 
 /** Parts the shell must actually RENDER, not merely import. */
 const RENDERED_PARTS = ["Inspector", "EditorCanvas"];
@@ -39,7 +34,7 @@ describe("the editor shell composes its parts", () => {
 
   for (const part of RENDERED_PARTS) {
     test(`${part} is rendered, not just imported`, () => {
-      const src = stripComments(shell);
+      const src = withoutComments(shell);
       assert.match(
         src,
         new RegExp(`\\b${part}\\b`),
@@ -55,7 +50,7 @@ describe("the editor shell composes its parts", () => {
 
   for (const part of INSPECTOR_PARTS) {
     test(`${part} is rendered by the inspector`, () => {
-      const src = stripComments(readFileSync(path.join(HERE, "inspector.tsx"), "utf8"));
+      const src = withoutComments(readFileSync(path.join(HERE, "inspector.tsx"), "utf8"));
       assert.match(src, new RegExp(`<${part}[\\s/>]`), `${part} is imported but never rendered`);
     });
   }

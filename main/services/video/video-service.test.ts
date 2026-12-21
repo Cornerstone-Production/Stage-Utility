@@ -90,6 +90,66 @@ test("an add whose password cannot be saved takes the feed back out and rejects"
   assert.equal(names.includes("Balcony cam"), false, "a feed was left in the store with no password behind it");
 });
 
+test("an add whose password and rollback both fail rejects with the password's error and logs the feed left behind", async (t) => {
+  const { videoFeedsStore } = await import("./feed-store.js");
+  const store = secretsStore as unknown as { setSecret: (...a: unknown[]) => Promise<void> };
+  store.setSecret = async () => {
+    throw new Error("secrets disk full");
+  };
+  const realUpdate = videoFeedsStore.update.bind(videoFeedsStore);
+  let calls = 0;
+  t.mock.method(videoFeedsStore, "update", async (...args: Parameters<typeof realUpdate>) => {
+    calls += 1;
+    if (calls === 2) throw new Error("feeds disk full");
+    return realUpdate(...args);
+  });
+  const lines = captureConsole(t, "warn");
+  try {
+    await assert.rejects(
+      videoService.addFeed({ name: "Choir cam", source: { kind: "pull", url: "rtsp://192.0.2.31/s", username: "" }, password: "pw" }),
+      /secrets disk full/,
+    );
+  } finally {
+    delete (store as { setSecret?: unknown }).setSecret;
+  }
+  assert.ok(
+    lines.some((l) => l.startsWith("[video]") && l.includes("Choir cam") && l.includes("feeds disk full")),
+    `the feed left in the store with no password must be logged; saw ${JSON.stringify(lines)}`,
+  );
+  t.mock.restoreAll();
+  const left = (await videoService.state()).feeds.find((f) => f.name === "Choir cam");
+  if (left) await videoService.removeFeed(left.id);
+});
+
+test("an edit whose save and password restore both fail rejects with the save's error and logs the password lost", async (t) => {
+  const { videoFeedsStore } = await import("./feed-store.js");
+  const made = await videoService.addFeed({ name: "Organ cam", source: { kind: "pull", url: "rtsp://192.0.2.32/s", username: "" }, password: "pw" });
+  assert.ok(made.ok);
+  const id = (made as { feed: { id: string } }).feed.id;
+  const store = secretsStore as unknown as { setSecret: (...a: unknown[]) => Promise<void> };
+  store.setSecret = async () => {
+    throw new Error("secrets disk full");
+  };
+  t.mock.method(videoFeedsStore, "update", async () => {
+    throw new Error("feeds disk full");
+  });
+  const lines = captureConsole(t, "warn");
+  try {
+    await assert.rejects(
+      videoService.updateFeed(id, { name: "Organ cam", source: { kind: "pull", url: "rtsp://192.0.2.33/s", username: "" } }),
+      /feeds disk full/,
+    );
+  } finally {
+    delete (store as { setSecret?: unknown }).setSecret;
+    t.mock.restoreAll();
+    await videoService.removeFeed(id);
+  }
+  assert.ok(
+    lines.some((l) => l.startsWith("[video]") && l.includes("Organ cam") && l.includes("secrets disk full")),
+    `the password the failed edit lost must be logged; saw ${JSON.stringify(lines)}`,
+  );
+});
+
 test("removeFeed refuses an id outside FEED_ID_PATTERN, even for a feed stored under one", async () => {
   // feedIdFor() never mints this shape (uppercase, an underscore) — the only
   // way a feed gets an id like this is a hand-edited or restored file, the
