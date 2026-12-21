@@ -2,9 +2,12 @@
 //
 // A snapshot bundles every persisted config store (views, custom layouts, slots,
 // presets, layout templates, integration configs incl. hosts/ports/names, wireless
-// + OSC targets, branding, display options). Secrets are DELIBERATELY excluded —
-// `secrets.bin`/`encryption.key` never leave the box, so a downloaded/saved
-// snapshot is safe to store; on recall the operator re-enters API keys/passwords.
+// + OSC targets, branding, display options). Credentials are DELIBERATELY excluded —
+// `secrets.bin`/`encryption.key` never leave the box, and on recall the operator
+// re-enters API keys/passwords. One secret is carried on purpose: stageplots.json,
+// including each published venue's secret link, so a restore keeps the links that
+// are live. Anyone holding an export can open those published stage plots, so an
+// export is not safe to share (docs/ops/reliability.md).
 // Recorded history (SPL/attendance/timeline, the automation log, baptism sessions) is
 // runtime data rather than config, so it is excluded — see runtimeFiles().
 //
