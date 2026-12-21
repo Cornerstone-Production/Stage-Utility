@@ -179,6 +179,10 @@ export function installDom(
       addListener() {},
       removeListener() {},
     });
+  } else {
+    // jsdom 31.3 ships a matchMedia of its own. Shadow it, so the absent-branches
+    // above stay what a plain DOM test drives (a prototype method survives delete).
+    Object.defineProperty(win, "matchMedia", { value: undefined, configurable: true, writable: true });
   }
 
   // jsdom's window.scrollTo only reports "not implemented" through the virtual
