@@ -614,7 +614,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     );
   });
 
-  it("defers a reading that lands inside Test connection, rather than killing it", async () => {
+  it("keeps re-arming a reading that lands while Test connection is out", async () => {
     // GUARD, and the production failure the Ticker was built for.
     //
     // readSafeSpace's guard clauses used to sit ABOVE the try whose `finally`
@@ -652,14 +652,12 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     assert.equal(published().total.occupancySource, "safespace");
   });
 
-  it("survives a Test pressed with the space-ID field BLANKED", async () => {
+  it("keeps the reading armed through a Test whose config has no space ID", async () => {
     // GUARD, and the second door into the same failure. The reading's "is
-    // SafeSpace even on" gate reads `this.cfg`, and test() swaps that for the
-    // operator's UNSAVED form values across two round-trips — so a Test pressed
-    // with the field cleared answered "switched off" for a poller whose saved
-    // config has an id, and the re-arm was refused. Same dead reading as the
-    // guard clause that lived above the try, reached through the gate instead of
-    // through the body.
+    // SafeSpace even on" gate reads `this.cfg`; when test() swapped that for the
+    // config under test, a Test with no space id answered "switched off" for a
+    // poller whose saved config has one, and the re-arm was refused. Test no
+    // longer touches `this.cfg`; this holds it to that.
     stubFetch({ safeSpace: () => "417" });
     await poll();
     // The REAL arm, because the gate under test lives inside it — a spy would

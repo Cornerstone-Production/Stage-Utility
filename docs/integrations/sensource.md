@@ -252,12 +252,13 @@ A failing endpoint backs off instead of retrying at full rate. Outside the servi
 window it goes dormant with the other integrations. See
 [Logging an outage](#logging-an-outage) for what a failure writes to `/log`.
 
-**Test connection leaves the live readings alone.** The button checks the values
-currently in the form through a session of its own, so the poll, the SafeSpace
-reading and the fast attendance read carry on with the saved configuration and
-its token while it runs, and nothing it does outlives it. When the form holds the
-saved API client, Test reads with the poller's token instead of minting a second
-one, because each new token on a client invalidates the last.
+**Test connection leaves the live readings alone.** It reads with the saved
+settings, and while the poller is running on the same API client it uses the
+poller's token rather than minting a second one, since each new token on a client
+invalidates the last. With the integration off, or on other credentials, it keeps
+a session of its own, so its token and the mint floor below carry from one press
+to the next. Nothing a Test does changes what the poller reads with, and the poll,
+the SafeSpace reading and the fast attendance read carry on while it runs.
 
 ## Logging an outage
 
@@ -317,9 +318,9 @@ Stage will not make that worse, and says so on the log when it sees it:
   most once an hour, because the condition lasts until somebody changes the
   configuration.
 - No token is minted more often than once every 30 seconds for one API client.
-  A **Test connection** on the saved client shares the poller's token and floor,
-  and one pressed inside the window says it is waiting rather than minting a
-  second token; a Test with other credentials has its own. Saving
+  A **Test connection** on the poller's client shares its token and floor, and
+  one pressed inside the window says it is waiting rather than minting a second
+  token; with other credentials it keeps its own until they change. Saving
   the integration's settings resets the floor, so a corrected client id takes
   effect at once.
 - Because a dead token is replaced and the poll re-run, a genuinely shared API

@@ -404,6 +404,8 @@ function buildDto(reduced: ReducedTraffic, updatedAt: string): PeopleCountDTO {
 class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   private cfg: SenSourceConfig | null = null;
   private session: VeaSession | null = null;
+  /** Test's and the pickers' session for credentials the poller is not running, kept while they stay the same so its token and mint floor outlive one press. */
+  private spare: VeaSession | null = null;
 
   private lastCountSig: string | null = null;
   private history: PeopleHistoryPoint[] = [];
@@ -513,6 +515,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   configure(cfg: SenSourceConfig): void {
     this.cfg = cfg;
     this.session = newSession(cfg);
+    this.spare = null;
     this.resetReport();
     this.zonesCache = null;
     this.spacesCache = null;
@@ -804,15 +807,14 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
   }
 
   /** The live session when `cfg` is the same API client, since a new token on a
-   *  client invalidates the last; otherwise one of its own. */
+   *  client invalidates the last; otherwise the spare one for these credentials. */
   private sessionFor(cfg: SenSourceConfig): VeaSession {
-    const live = this.session;
-    const same =
-      !!live &&
-      live.cfg.apiToken === cfg.apiToken &&
-      live.cfg.clientId === cfg.clientId &&
-      live.cfg.clientSecret === cfg.clientSecret;
-    return same ? live : newSession(cfg);
+    for (const s of [this.session, this.spare]) {
+      if (s && s.cfg.apiToken === cfg.apiToken && s.cfg.clientId === cfg.clientId && s.cfg.clientSecret === cfg.clientSecret) {
+        return s;
+      }
+    }
+    return (this.spare = newSession(cfg));
   }
 
   /** List locations using a given config without disturbing a running poller. */
