@@ -116,6 +116,15 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
     }
   }
 
+  // Read after the images are written, one skipped line per entry: a number threw
+  // there, half-way through the import, and a string gave a line per character.
+  for (const field of ["missingImages", "omittedImages"] as const) {
+    const list = o[field];
+    if (list != null && (!Array.isArray(list) || list.some((ref) => typeof ref !== "string"))) {
+      throw new Error(`import — ${field} is not a list of image names`);
+    }
+  }
+
   if (o.targets != null) {
     const targets = o.targets;
     if (!isRecord(targets)) throw new Error("import — targets is not an object");

@@ -134,6 +134,12 @@ describe("importing a bundle", () => {
     ["a rosstalk entry with a bad config", { targets: { osc: [], rosstalk: [{ ...RT, config: { family: "nope" } }] } }, /RossTalk target 1: .*config\.family/],
     ["a rosstalk config that is a string", { targets: { osc: [], rosstalk: [{ ...RT, config: "x" }] } }, /RossTalk target 1: .*config must be an object/],
   ];
+  // The image lists are read only after the targets and images are written.
+  for (const field of ["missingImages", "omittedImages"]) {
+    for (const value of [5, "layout-images/a.png", [1], { a: 1 }]) {
+      badTargets.push([`${field} of ${JSON.stringify(value)}`, { targets: { osc: [OSC], rosstalk: [] }, [field]: value }, new RegExp(`${field} is not a list of image names`)]);
+    }
+  }
   for (const [what, over, message] of badTargets) {
     test(`${what} is refused by name, and nothing is written`, async () => {
       await assert.rejects(() => applyViewBundle(bundle(over)), message);
