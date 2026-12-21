@@ -5,7 +5,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
-import { captureClientLog, eventually, installDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { eventually, installDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { captureClientLog } from "../../../test-log-capture.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();

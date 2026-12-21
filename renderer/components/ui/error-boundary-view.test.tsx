@@ -9,7 +9,8 @@ import { strict as assert } from "node:assert";
 import type { ReactElement } from "react";
 import { after, afterEach, describe, test } from "node:test";
 
-import { captureClientLog, eventually, installDom, settle } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { captureClientLog } from "../../test-log-capture.js";
 
 const teardown = installDom();
 

@@ -437,20 +437,6 @@ export async function eventually<T>(
   }
 }
 
-/** The lines the page put on /log while this is installed: wraps whatever `fetch` is
- *  now, passes every call through, and records the `/api/log/client` bodies. Call
- *  `restore()` in a finally. */
-export function captureClientLog(): { lines: { tag: string; message: string }[]; restore: () => void } {
-  const g = globalThis as unknown as { fetch: (input: unknown, init?: { body?: string }) => Promise<unknown> };
-  const real = g.fetch;
-  const lines: { tag: string; message: string }[] = [];
-  g.fetch = (input, init) => {
-    if (String(input).endsWith("/api/log/client")) lines.push(JSON.parse(String(init?.body ?? "{}")) as { tag: string; message: string });
-    return real(input, init);
-  };
-  return { lines, restore: () => void (g.fetch = real) };
-}
-
 /** `logToServer`'s POST. Nothing reads its answer, so a ledger that counted it would wait for
  *  a body nobody takes, and every wait after it would time out. The serverClock sends one the
  *  first time it is fed a stamp, once two arrive a second apart, which only a slow run reaches. */

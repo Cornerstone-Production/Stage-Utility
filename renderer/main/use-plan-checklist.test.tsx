@@ -18,7 +18,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { captureClientLog, eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+import { captureClientLog } from "../test-log-capture.js";
 
 const teardown = installDom();
 
