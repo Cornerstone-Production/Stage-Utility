@@ -427,11 +427,16 @@ class OscManager {
     const addr = t.config.subscribeAddress;
     if (!addr) return;
     const intervalMs = Math.max(1, Math.floor(t.config.subscribeIntervalSec ?? 9)) * 1000;
+    // Built inside the chain: an address the codec refuses (one stored before it
+    // did) is this target's keepalive failing, said once on its row, not a throw
+    // out of reapply() at boot or out of the timer.
     const fire = () =>
-      void this.sendRaw(host, port, encodeMessage(addr, [])).then(
-        () => this.keepaliveSucceeded(t.id),
-        (err: unknown) => this.keepaliveFailed(t.id, err),
-      );
+      void Promise.resolve()
+        .then(() => this.sendRaw(host, port, encodeMessage(addr, [])))
+        .then(
+          () => this.keepaliveSucceeded(t.id),
+          (err: unknown) => this.keepaliveFailed(t.id, err),
+        );
     fire();
     this.subTimers.set(t.id, armInterval(fire, intervalMs, { ...SUBSCRIBE_INTERVAL_MS, what: "[osc] subscribe" }));
   }
