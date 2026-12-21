@@ -411,6 +411,17 @@ before it lands loses that service.
 
 The "still could not save" line repeats every ten minutes while it fails.
 
+The open record is saved a few seconds after each change while the service runs.
+One of those saves that fails is tried again on the same delay until one lands,
+so the disk catches up without waiting for the next item:
+
+```
+[service-timeline-recorder] persist failed for st1:p1:t1: EACCES: …; trying again every 4 s
+[service-timeline-recorder] saved st1:p1:t1 after failed writes
+```
+
+The first line repeats every ten minutes while it fails.
+
 ### When a setting, view or screen will not save
 
 A change to a setting, a view or a screen stays in memory only once it is on disk.

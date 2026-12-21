@@ -73,19 +73,7 @@ const durationSec = (startedAt: string | null | undefined, endedAt: string | nul
   return Number.isFinite(a) && Number.isFinite(b) ? Math.round((b - a) / 1000) : null;
 };
 
-/**
- * Absolute link to the shared READ-ONLY History page for one service — `/history`,
- * never `/history/manage`, so a spreadsheet handed outside Production cannot open
- * into the operator app. Blank when either half is missing, or when the Host
- * header is not a plain host (originFromHost), since neither a relative path, a
- * link with nothing to open, nor whatever a client put in its Host belongs in
- * the cell.
- *
- * `service` is the param name `HISTORY_SERVICE_PARAM` defines in
- * service-history-section.tsx (renderer) — that file cannot be imported here, so
- * the name is repeated rather than shared, and would need to change in both
- * places together.
- */
+/** Absolute link to read-only /history, blank without a plain Host or service key. Keep the service parameter in sync with HISTORY_SERVICE_PARAM in service-history-section.tsx. */
 const historyUrl = (host: string | null | undefined, serviceKey: string | null | undefined): string | null => {
   const origin = originFromHost(host, false);
   return origin && serviceKey ? `${origin}/history?service=${encodeURIComponent(serviceKey)}` : null;
@@ -143,17 +131,33 @@ function byServiceStart(
   );
 }
 
-/** A sheet is its bold header row followed by one row per record. */
-function sheet<T>(name: string, columns: Column<T>[], rows: T[]) {
+interface SheetData {
+  sheet: string;
+  columns: { width: number }[];
+  stickyRowsCount: number;
+  data: Row[];
+}
+
+/** A sheet and the table it carries, built together so neither can be pushed without the other. */
+interface BuiltSheet {
+  sheet: SheetData;
+  table: TableSpec;
+}
+
+/** A sheet is its bold header row followed by one row per record, made a table. */
+function sheet<T>(name: string, columns: Column<T>[], rows: T[]): BuiltSheet {
   return {
-    sheet: name,
-    columns: columns.map((c) => ({ width: c.width })),
-    // Keep the headings visible while scrolling a few hundred rows.
-    stickyRowsCount: 1,
-    data: [
-      columns.map((c): Cell => ({ value: c.header, type: String, fontWeight: "bold" })),
-      ...rows.map((r): Row => columns.map((c) => cell(c.value(r)))),
-    ],
+    sheet: {
+      sheet: name,
+      columns: columns.map((c) => ({ width: c.width })),
+      // Keep the headings visible while scrolling a few hundred rows.
+      stickyRowsCount: 1,
+      data: [
+        columns.map((c): Cell => ({ value: c.header, type: String, fontWeight: "bold" })),
+        ...rows.map((r): Row => columns.map((c) => cell(c.value(r)))),
+      ],
+    },
+    table: { headers: columns.map((c) => c.header), rowCount: rows.length },
   };
 }
 
@@ -207,10 +211,7 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
   for (const a of att) (byKey.get(a.serviceKey) ?? byKey.set(a.serviceKey, {}).get(a.serviceKey)!).a = a;
   const serviceRows = [...byKey.values()].sort((x, y) => byServiceStart((x.t ?? x.a)!, (y.t ?? y.a)!));
 
-  const sheets: ReturnType<typeof sheet>[] = [];
-  // Which sheets are datasets. The About page is label/value pairs, so it gets no
-  // table — Excel would happily make one and name its columns after the first row.
-  const tabular: boolean[] = [];
+  const sheets: BuiltSheet[] = [];
 
   // About sheet — always included so the file is self-describing. Label/value
   // pairs rather than a table, so it is built directly instead of via `sheet()`.
@@ -222,13 +223,15 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     aboutRow("Sheets", include.join(", ") || "(none)"),
     aboutRow("Services in range", String(serviceRows.length)),
   ];
-  tabular.push(false);
   sheets.push({
-    sheet: "About",
-    columns: [{ width: 22 }, { width: 60 }],
-    // Label/value pairs rather than a table, so nothing to freeze or filter.
-    stickyRowsCount: 0,
-    data: aboutRows,
+    sheet: {
+      sheet: "About",
+      columns: [{ width: 22 }, { width: 60 }],
+      stickyRowsCount: 0,
+      data: aboutRows,
+    },
+    // Label/value pairs, so no table: Excel would name its columns after the first row.
+    table: { headers: [], rowCount: 0 },
   });
 
   if (include.includes("services")) {
@@ -236,18 +239,17 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     // A service is present if either store saw it, so the shared fields read
     // from whichever arrived — timeline first.
     const meta = (r: { t?: Timeline; a?: Attendance }) => (r.t ?? r.a)!;
-    tabular.push(true);
     sheets.push(
       sheet<{ t?: Timeline; a?: Attendance }>(
         "Services",
         [
           { header: "Date", width: 12, value: (r) => meta(r).serviceDate },
-          { header: "Scheduled", width: 20, value: (r) => meta(r).serviceTimeStartsAt ?? meta(r).startedAt ?? "" },
-          { header: "Service type", width: 20, value: (r) => meta(r).serviceTypeName ?? meta(r).serviceTypeId ?? "" },
-          { header: "Plan", width: 26, value: (r) => meta(r).planTitle ?? "" },
-          { header: "Series", width: 22, value: (r) => meta(r).seriesTitle ?? "" },
-          { header: "Started", width: 20, value: (r) => r.t?.startedAt ?? r.a?.startedAt ?? "" },
-          { header: "Ended", width: 20, value: (r) => r.t?.endedAt ?? r.a?.endedAt ?? "" },
+          { header: "Scheduled", width: 20, value: (r) => meta(r).serviceTimeStartsAt ?? meta(r).startedAt },
+          { header: "Service type", width: 20, value: (r) => meta(r).serviceTypeName ?? meta(r).serviceTypeId },
+          { header: "Plan", width: 26, value: (r) => meta(r).planTitle },
+          { header: "Series", width: 22, value: (r) => meta(r).seriesTitle },
+          { header: "Started", width: 20, value: (r) => r.t?.startedAt ?? r.a?.startedAt },
+          { header: "Ended", width: 20, value: (r) => r.t?.endedAt ?? r.a?.endedAt },
           {
             header: "Duration (s)",
             width: 12,
@@ -269,13 +271,12 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     const rows = att
       .flatMap((a) => a.samples.map((s) => ({ a, s })))
       .sort((x, y) => x.a.serviceDate.localeCompare(y.a.serviceDate) || x.s.t.localeCompare(y.s.t));
-    tabular.push(true);
     sheets.push(
       sheet<(typeof rows)[number]>(
         "Attendance polls",
         [
           { header: "Date", width: 12, value: ({ a }) => a.serviceDate },
-          { header: "Service type", width: 20, value: ({ a }) => a.serviceTypeName ?? a.serviceTypeId ?? "" },
+          { header: "Service type", width: 20, value: ({ a }) => a.serviceTypeName ?? a.serviceTypeId },
           { header: "Timestamp", width: 22, value: ({ s }) => s.t },
           { header: "Attendance", width: 12, value: ({ s }) => s.attendance },
           { header: "In-room", width: 10, value: ({ s }) => s.occupancy },
@@ -291,14 +292,13 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     const rows = tl
       .flatMap((t) => t.items.map((it) => ({ t, it })))
       .sort((a, b) => byServiceStart(a.t, b.t) || a.it.sequence - b.it.sequence);
-    tabular.push(true);
     sheets.push(
       sheet<(typeof rows)[number]>(
         "PCO items",
         [
           { header: "Date", width: 12, value: ({ t }) => t.serviceDate },
           { header: "Service time", width: 13, value: ({ t }) => serviceTimeLabel(t.serviceTimeStartsAt) },
-          { header: "Service type", width: 20, value: ({ t }) => t.serviceTypeName ?? t.serviceTypeId ?? "" },
+          { header: "Service type", width: 20, value: ({ t }) => t.serviceTypeName ?? t.serviceTypeId },
           { header: "#", width: 6, value: ({ it }) => it.sequence },
           { header: "Item", width: 32, value: ({ it }) => it.title },
           { header: "Planned (s)", width: 12, value: ({ it }) => it.plannedLengthSec },
@@ -313,7 +313,7 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
           },
           { header: "Pre-service", width: 12, value: ({ it }) => (it.preService ? "yes" : "") },
           { header: "Started", width: 22, value: ({ it }) => it.startedAt },
-          { header: "Ended", width: 22, value: ({ it }) => it.endedAt ?? "" },
+          { header: "Ended", width: 22, value: ({ it }) => it.endedAt },
         ],
         rows,
       ),
@@ -350,14 +350,13 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     const idColumns: Column<(typeof rows)[number]>[] = [
       { header: "Date", width: 12, value: ({ s }) => s.serviceDate },
       { header: "Service time", width: 13, value: ({ s }) => serviceTimeLabel(s.serviceTimeStartsAt) },
-      { header: "Service type", width: 20, value: ({ s }) => s.serviceTypeName ?? s.serviceTypeId ?? "" },
+      { header: "Service type", width: 20, value: ({ s }) => s.serviceTypeName ?? s.serviceTypeId },
       { header: "#", width: 6, value: ({ it }) => it.sequence },
       { header: "Item", width: 40, value: ({ it }) => itemLabel(it.title, it.itemType) },
     ];
 
     // WIDE — one row per item, every metric side by side. For reading, and for
     // comparing metrics on a single line.
-    tabular.push(true);
     sheets.push(
       sheet<(typeof rows)[number]>(
         "SPL",
@@ -382,12 +381,11 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
         .map((metric) => ({ s, it, metric, stat: statOf(s, it, metric) }))
         .filter((r) => r.stat && (r.stat.max != null || r.stat.leq != null)),
     );
-    tabular.push(true);
     sheets.push(
       sheet<(typeof longRows)[number]>(
         "SPL data",
         [
-          ...(idColumns as unknown as Column<(typeof longRows)[number]>[]),
+          ...idColumns,
           { header: "Metric", width: 16, value: (r) => r.metric },
           { header: "Max", width: 10, value: (r) => r.stat?.max ?? null },
           { header: "Leq", width: 10, value: (r) => r.stat?.leq ?? null },
@@ -399,19 +397,7 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
   }
 
   if (include.includes("baptisms")) {
-    // One row per person, not per session: the timings are per person, and a
-    // session is just when the operator started and stopped. Sessions carry the
-    // service they were recorded in, so these line up with the other sheets by
-    // date and time rather than needing to be matched by hand.
-    //
-    // Dated by the linked service's own zoned date, not a slice of the raw
-    // `startedAt` ISO string — that string is UTC, so a session after 19:00
-    // Chicago read as the next day and fell outside a date-bounded export that
-    // should have included it. Falls back to the session's own startedAt,
-    // zoned, only for a session no service record names. A start that cannot be
-    // read gives no date at all: dating it "today" put a session from months ago
-    // in whichever export was made today. An undated session is in an export
-    // with no bounds, and in none that has one, since nothing places it in range.
+    // One row per person, dated by the linked service's zoned date or the session's own zoned start.
     const baptismDate = (b: (typeof baptismSessions)[number]): string => {
       const linked = timelineByKey.get(b.serviceKey ?? "")?.serviceDate;
       if (linked) return linked;
@@ -434,7 +420,6 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     const rows = sessions
       .flatMap((b) => b.people.map((p, i) => ({ b, p, n: i + 1 })))
       .sort((a, z) => (a.b.startedAt ?? "").localeCompare(z.b.startedAt ?? "") || a.n - z.n);
-    tabular.push(true);
     sheets.push(
       sheet<(typeof rows)[number]>(
         "Baptisms",
@@ -448,29 +433,16 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
           {
             header: "Service type",
             width: 20,
-            value: ({ b }) => timelineByKey.get(b.serviceKey ?? "")?.serviceTypeName ?? "",
+            value: ({ b }) => timelineByKey.get(b.serviceKey ?? "")?.serviceTypeName,
           },
-          { header: "Session", width: 22, value: ({ b }) => b.title ?? "" },
+          { header: "Session", width: 22, value: ({ b }) => b.title },
           { header: "#", width: 6, value: (r) => r.n },
-          // A grouped session times every testimony first, then every baptism, so a
-          // person whose testimony closed before anyone was baptized has baptizeMs
-          // 0 — the same rule reduceBaptismPeople (renderer/lib/baptism-people.ts)
-          // shares between baptismStats and summarizeBaptism: baptized only once
-          // baptizeMs is greater than zero, never merely by being in `people`.
+          // Baptized only when baptizeMs > 0, as in reduceBaptismPeople.
           { header: "Baptized", width: 10, value: ({ p }) => (p.baptizeMs > 0 ? "Yes" : "No") },
           { header: "Testimony (s)", width: 14, value: ({ p }) => Math.round(p.testimonyMs / 1000) },
           { header: "Baptism (s)", width: 13, value: ({ p }) => Math.round(p.baptizeMs / 1000) },
           { header: "Total (s)", width: 11, value: ({ p }) => Math.round((p.testimonyMs + p.baptizeMs) / 1000) },
-          // The SESSION's wall-clock length, not the sum of the people in it — the
-          // same value repeats on every row of that session, same as Service time.
-          // The same figure the History page's own "Segment" stat reports
-          // (historyBaptismFigures → sessionWindow in
-          // renderer/settings/sections/baptisms/session-lane.ts), for the same
-          // startedAt/finishedAt pair. sessionWindow additionally floors a
-          // corrupted record's window at 1ms rather than reporting it as blank —
-          // a case `finish()` never actually produces, since a session is only
-          // ever pushed to the store once finishedAt is a real timestamp — so a
-          // blank cell here is the more honest answer for data that never occurs.
+          // The session's wall-clock length, as in History's Segment stat.
           { header: "Segment (s)", width: 12, value: ({ b }) => durationSec(b.startedAt, b.finishedAt) },
           { header: "History", width: 46, value: ({ b }) => historyUrl(host, b.serviceKey) },
         ],
@@ -479,19 +451,8 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     );
   }
 
-  // Each sheet's shape, in sheet order, so the table parts name their columns
-  // exactly as row 1 does. Derived from what was just built rather than read back
-  // out of the XML, where the header strings are not resolvable yet. Computed
-  // LAST, after every conditional sheet (including Baptisms) has been pushed —
-  // this used to run before the Baptisms push, so `specs` was always one short
-  // whenever that sheet was included and it silently never became a real Excel
-  // table (no filter arrows, no PivotTable-ready range).
-  const specs: TableSpec[] = sheets.map((s, i) => ({
-    headers: tabular[i]
-      ? (s.data[0] ?? []).map((c) => (c && typeof c === "object" && "value" in c ? String(c.value ?? "") : ""))
-      : [],
-    rowCount: tabular[i] ? Math.max(0, s.data.length - 1) : 0,
-  }));
-
-  return writeXlsxFile(sheets, { features: [tableFeature(specs)] }).toBuffer();
+  return writeXlsxFile(
+    sheets.map((s) => s.sheet),
+    { features: [tableFeature(sheets.map((s) => s.table))] },
+  ).toBuffer();
 }

@@ -817,10 +817,12 @@ timer:
   not survive a restart.
 - `raw: emit failed: <event> …` — the timer's own state updated, but writing its
   row failed; only the row is missing, not the action.
-- `[baptism-timer] persist failed: …` — the debounced save of the in-progress
-  state to `baptism.json` failed; nothing reaches the screen for it, since the
-  state in memory is still correct — only a restart before a later save
-  succeeds would resume from an older point than the last press.
+- `[baptism-timer] persist failed, trying again: …` — the debounced save of the
+  in-progress state to `baptism.json` failed, and is tried again every 800 ms
+  until `[baptism-timer] saved the timer state after failed writes`; nothing
+  reaches the screen for it, since the state in memory is still correct — only
+  a restart before a save lands would resume from an older point than the last
+  press.
 - `[baptism-timer] state not saved before shutdown: …` — a stop could not save
   the in-progress state first, so the restart resumes from the last save that
   succeeded.

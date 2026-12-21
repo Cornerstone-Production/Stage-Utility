@@ -223,3 +223,21 @@ describe("inTaper", () => {
     assert.equal(inTaper("not a date", HOUR, ENDED), false);
   });
 });
+
+describe("the arrival ramp needs a start it can read", () => {
+  // Pinned before the ramp test was shortened to lean on nearStart's null.
+  const before = SERVICE_START - 20 * 60_000;
+  const rampCtx = ctx({ heldServiceStartedAt: null });
+
+  it("ramps twenty minutes before a readable start", () => {
+    assert.equal(classifyPhase(preservice(), rampCtx, before), "pre");
+  });
+
+  it("does not ramp with no service start", () => {
+    assert.equal(classifyPhase(preservice({ serviceTimeStartsAt: null }), rampCtx, before), null);
+  });
+
+  it("does not ramp with a start it cannot read", () => {
+    assert.equal(classifyPhase(preservice({ serviceTimeStartsAt: "soon" }), rampCtx, before), null);
+  });
+});
