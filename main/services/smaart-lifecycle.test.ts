@@ -255,3 +255,36 @@ test("Smaart: Test connection sends the password the live connection sends", asy
   assert.equal(sent.length, 2, `expected a live connect and a test connect, saw ${sent.length}`);
   assert.equal(sent[1], sent[0], "Test connection and the live connection sent different passwords");
 });
+
+test("Smaart: a reading after going offline leaves no meter in later offline snapshots", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  quiet(t);
+  const adapters: ScriptedSmaart[] = [];
+  smaartDeps.adapter = () => {
+    const a = new ScriptedSmaart("4", [input(1)]);
+    adapters.push(a);
+    return a;
+  };
+  const delays = retries(t);
+  const late = { deviceName: "dev", channelName: "ch1", metrics: { "SPL A Slow": 80 }, timestamp: null };
+
+  smaartService.configure("smaart.example", 26000, null);
+  await settle();
+  const first = adapters[0];
+  first.dropStream();
+  await settle();
+  first.read(late); // a frame the dropped stream had already queued
+  assert.deepEqual(Object.keys(smaartService.getLatest().meters), [], "a late reading put a meter in the offline snapshot");
+
+  t.mock.timers.tick(delays[0]);
+  await settle();
+  assert.equal(smaartService.getLatest().connected, true);
+  adapters[1].dropStream();
+  await settle();
+
+  assert.deepEqual(
+    Object.keys(smaartService.getLatest().meters),
+    [],
+    "a reading taken while offline came back in a later offline snapshot",
+  );
+});

@@ -153,6 +153,8 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
       this.report("error", `Can't reach ${this.host}:${this.port} — ${msg}`);
       // Let go of the adapter before closing it so its stream close reads as superseded, not a second drop.
       if (this.adapter === adapter) this.adapter = null;
+      // The adapter's close is the control socket's; streams already open are ours to close.
+      this.teardownStreams();
       adapter.close();
       this.goOffline();
       this.scheduleReconnect();
@@ -166,30 +168,36 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
       const closer = adapter.openSplStream(
         inp,
         TARGET_FPS,
-        (reading: SplReading) => this.onReading(id, reading),
+        (reading: SplReading) => this.onReading(adapter, id, reading),
         (stall) => this.onStreamClose(adapter, stall),
       );
       this.streamClosers.push(closer);
     }
   }
 
-  private onReading(id: string, reading: SplReading): void {
+  /** A reading replaces the snapshot rather than writing into it: once offline,
+   *  `last` is the shared OFFLINE constant, and a write there is a phantom meter
+   *  in every later offline snapshot. A reading from an adapter already let go of
+   *  (offline, stopped or superseded) is not this connection's. */
+  private onReading(adapter: SmaartAdapter, id: string, reading: SplReading): void {
+    if (this.adapter !== adapter) return;
     if (!this.streaming) {
       this.streaming = true;
       this.resetBackoff();
     }
     const meter = this.last.meters[id];
-    if (meter) {
-      meter.metrics = reading.metrics;
-      meter.ts = reading.timestamp;
-    } else {
-      this.last.meters[id] = {
-        deviceName: reading.deviceName,
-        channelName: reading.channelName,
-        metrics: reading.metrics,
-        ts: reading.timestamp,
-      };
-    }
+    this.last = {
+      ...this.last,
+      meters: {
+        ...this.last.meters,
+        [id]: {
+          deviceName: meter?.deviceName ?? reading.deviceName,
+          channelName: meter?.channelName ?? reading.channelName,
+          metrics: reading.metrics,
+          ts: reading.timestamp,
+        },
+      },
+    };
     this.scheduleBroadcast();
   }
 
