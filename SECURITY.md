@@ -210,6 +210,18 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   deliberate: a legitimate track switch from beta to main lowers the version, so a
   machine cannot refuse to go down.
 
+  A server installed as a git checkout checks its own updates the same way. Each
+  release also publishes `release-commit.txt`, one line naming its tag and commit, signed
+  with the same key. Before the checkout moves, the update script verifies that
+  signature against the public key in the tree it already runs, never one that came
+  with the fetch, and requires the line to name the tag at the commit it fetched. A
+  missing, invalid or mismatched manifest, or one that cannot be downloaded, refuses the
+  update with nothing changed. A checkout also refuses a version older than the one it
+  runs, except on the track switch an operator pressed, and then only to the newest
+  release on that track as the server worked it out from GitHub's release list; a
+  rollback otherwise needs `STAGE_UPDATE_ALLOW_UNSIGNED=1` set by hand. See
+  [A release must be signed](docs/ops/updates-and-logs.md#a-release-must-be-signed).
+
   The first install is the exception: the installer and the key it installs come from
   the server, over plain HTTP, so `curl ... | sudo sh` and `irm ... | iex` trust that
   server as they always have. So is any reinstall whose installer comes from a server that

@@ -27,9 +27,88 @@ this check does not catch that; what stops it is upstream: GitHub locks each
 published release to its commit, and the release workflow refuses to publish a tag
 that moved before its release was created
 ([Releases and distribution](distribution.md#a-tag-that-moved-is-not-published)).
-When GitHub cannot be read the update goes ahead unchecked and `[updater]` says
+When GitHub's API cannot be read that cheap check is skipped and `[updater]` says
 `could not read the commit GitHub names for v1.28.0; the fetched tag is not checked
-against it this time`.
+against it this time`. The signed manifest below is the check that decides.
+
+### A release must be signed
+
+Every release publishes `release-commit.txt`, one line naming its tag and the commit
+it is at (`v1.32.0 <commit>`), and that line's signature by the release signing key
+([Releases and distribution](distribution.md#what-a-release-contains)). After the
+fetch and before it moves anything, the update script downloads both from the
+release, verifies the signature with `openssl` against the key in the tree the box
+runs now (`git show HEAD:scripts/kiosk/release-signing.pub.pem`), never one that came
+with the fetch, and requires the line to name exactly the tag it is about to check
+out, at the commit the fetched tag is at:
+
+```
+[update] release-commit.txt is signed by the installed release signing key and names v1.32.0 at 0123456789ab
+```
+
+Anything else refuses the update with nothing changed, the checkout left where it
+was, and one line saying why, ending `- refusing v1.32.0; nothing was changed`:
+
+| Why | The line begins |
+|---|---|
+| The signature is not the installed key's, or the manifest changed after signing | `[update] release-commit.txt.sig does not verify against the installed release signing key` |
+| The manifest names another tag or commit | `[update] the signed manifest names '<line>', not v1.32.0 at <commit>` |
+| The release has no manifest or no signature (a release whose sign job failed) | `[update] could not download release-commit.txt for v1.32.0 (HTTP 404)` |
+| GitHub cannot be reached | `[update] could not download release-commit.txt for v1.32.0 (curl exit N)` |
+| GitHub's redirect points anywhere but its release asset host | `[update] GitHub sent the download of … to <url>, which is not its release asset host` |
+| A file over 4096 bytes | `[update] release-commit.txt.sig for v1.32.0 is larger than 4096 bytes` |
+| No `openssl` (Windows: none on the `PATH` and none beside Git for Windows' `git`) | `[update] openssl is not installed …` |
+| No `curl.exe` (Windows 10 and later ship it) | `[update] curl.exe is not on this machine …` |
+
+There is no way past a check that could not be made: an outage leaves the box on the
+version it has, and the next update tries again. The download follows GitHub's one
+redirect by hand, only to `objects.githubusercontent.com` or
+`release-assets.githubusercontent.com`, over HTTPS, with a 30-second limit per file.
+Windows runs the same steps with the `curl.exe` and `openssl` it finds.
+
+The script also refuses to move a box backwards, before it downloads anything
+(`scripts/update-gate.ts`, with the server's own version ordering, reading the
+installed version from `HEAD:package.json`):
+
+- **An older release.** `[update] v1.31.2 is older than the installed v1.32.0 -
+  refusing a downgrade; nothing was changed`.
+- **A release from before signing began** (older than `FIRST_SIGNED` in that
+  script, the first release that publishes a manifest): `[update] v1.30.0 is older
+  than v1.31.0-beta.12, the first release with a signed manifest - refusing a
+  rollback to code that cannot be verified`.
+- **A track switch to a lower version.** Moving from beta to stable can lower the
+  version (`1.32.0-beta.4` to `1.31.2`). The **Switch track** button's own run, and
+  no other, may install the newest release on the chosen track as the server worked
+  it out, and its manifest is still checked: `[update] the track switch to main
+  steps down from v1.32.0-beta.4 to v1.31.2, the newest release on main: allowed for
+  this switch only`. A scheduled update, **Update now**, a retry and the first update
+  after a restart never may.
+- **No release to check.** A track that has never released follows its branch tip,
+  which nothing signs: `[update] following the tip of origin/beta, which has never
+  released: unverified, since no signed release exists to check it against`. A track
+  that has releases must name one: `[update] no release tag was given, but main has
+  releases (newest v1.31.2) - refusing to follow its tip unverified`.
+
+**Rolling back on purpose.** To install an older release, or one from before
+signing, run the update script by hand in the checkout, as the account the service
+runs as, with the override set:
+
+```sh
+STAGE_UPDATE_ALLOW_UNSIGNED=1 STAGE_UPDATE_TAG=v1.31.0 STAGE_UPDATE_BRANCH=main scripts/update.sh
+```
+
+On Windows, set the same three with `$env:` and run `powershell -NoProfile -File
+scripts\update.ps1`. A hand run installs and builds but does not restart the server;
+restart it from Settings → Advanced → Updates.
+
+It says what it let through: `[update] v1.31.0 is older than the installed v1.32.0:
+allowed because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`, and for a release from before
+signing, `… installing it unverified over v1.32.0 because
+STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`. A release from signing on is still checked
+against its manifest. The server never passes the override on, even when its own
+environment has it, so it cannot ride a scheduled update. A release from before
+`FIRST_SIGNED` can only be installed this way; an older install updates to the first
+signed release with its own update script, unchecked, as it always has.
 
 The release workflow pushes a tag first and publishes its GitHub release (the notes
 and the signed helper and kiosk assets) last, so a tag can exist for a while without

@@ -52,7 +52,8 @@ published. Only a holder of `PUBLISH_TOKEN` can write.
 
 **Services the server dials:** reachable only at addresses the operator entered.
 
-**The update channel:** GitHub releases and tags; helper and kiosk payloads signed in CI.
+**The update channel:** GitHub releases and tags; helper and kiosk payloads, and each
+release's manifest of its tag and commit, signed in CI.
 
 **CI:** GitHub Actions. The release workflow holds `RELEASE_SIGNING_KEY` and the release
 app key ([`release.yml`](../.github/workflows/release.yml)); CodeQL, secret scanning, a
@@ -76,7 +77,7 @@ public-hygiene check and dependency review run on pull requests
 | Logs expose internal detail | `/log`, `/api/log` and `/api/prodcom/transcript/raw` require `?token=` when `STAGE_UTILITY_LOG_TOKEN` is set; open when unset | [`routes/log-routes.ts`](../main/services/routes/log-routes.ts) |
 | A fake updater payload on a kiosk or helper | Helper zips and the Windows launcher are signed in CI (RSA-3072, SHA-256); the machine checks the signature against a public key its installer wrote to a root- or admin-only folder (on Windows, `%PROGRAMFILES%\StageUtility`, as Windows sets it), never one fetched at update time | [Signed updates](kiosk-devices.md#signed-updates), [The release signing key](ops/distribution.md#the-release-signing-key) |
 | Another account on a Windows kiosk reads its token, or plants the launcher the logon task runs | The installer locks `%PROGRAMDATA%\StageUtility` before using it (owner Administrators, no inheritance, SYSTEM and Administrators full control, read for the kiosk's account only) and moves any other folder already there aside, carrying over only a device id and token an administrator wrote in the installer's shapes, then locks the folder moved aside to SYSTEM and Administrators when an administrator owned it; from one another account made, the token is never carried over, a new one is made, and the run ends telling the operator to release the screen and set it up again. A folder already there never inherits `%PROGRAMDATA%`'s ACL, even for a moment; a new one does only while it is empty, before its lock. A PC upgraded from an install before this keeps a token other local users could already read, which the server accepts until the screen is released: delete `token`, run the installer again, then release the screen in its Screen settings and set it up again; the SYSTEM updater refuses to replace the launcher while anyone else can write the folder. Checked on a Windows runner | [Who can read and write what](kiosk-devices.md#the-windows-kiosks-launcher), [`test-windows-acl.ps1`](../scripts/test-windows-acl.ps1), [`kiosk-windows.yml`](../.github/workflows/kiosk-windows.yml) |
-| A tampered server update | A server follows release tags, not the branch tip; a checkout merges `--ff-only`; a packaged install checks the SHA-256 of the archive and moves a pointer only after verified extraction | [How a server updates itself](ops/distribution.md#how-a-server-updates-itself), [Updates and logs](ops/updates-and-logs.md) |
+| A tampered server update | A server follows release tags, not the branch tip. A git checkout, before it moves, verifies the release's signed `release-commit.txt` against the release signing key in the tree it runs now (never the fetched one), requires it to name the tag at the commit the fetched tag is at, and refuses on any failure, a download that fails included; it refuses a version older than the installed one, or than the first signed release, unless the run is the operator's track switch (newest on the chosen track only) or the override is set by hand; it follows a branch tip, unverified, only on a track with no releases. A packaged install checks the SHA-256 of the archive and moves a pointer only after verified extraction | [A release must be signed](ops/updates-and-logs.md#a-release-must-be-signed), [How a server updates itself](ops/distribution.md#how-a-server-updates-itself), [`update-gate.ts`](../scripts/update-gate.ts), [`release-manifest.sh`](../scripts/release-manifest.sh) |
 | Unauthorised writes to the public Worker | Every `/_publish/` request needs `PUBLISH_TOKEN` (32 characters minimum, else `503`), compared as SHA-256 digests, checked before the path; `/_publish/` over plain HTTP is refused | [`auth.ts`](../publish/servicecue/src/auth.ts), [`handle.ts`](../publish/servicecue/src/handle.ts), [Publishing protocol](reference/servicecue-publishing.md#authentication) |
 | Private app state reaches the public side | The Worker keeps seven fields of the app's state and drops the rest on arrival; the publish token is bound to the address it was entered for | [`PUBLIC_STATE_FIELDS`](../main/types/servicecue-publish.ts), [`servicecue-publish-store.ts`](../main/services/servicecue-publish-store.ts) |
 | The public page runs script or is framed | The page's policy allows no inline script and `frame-ancestors 'none'`; responses carry `nosniff`, `Referrer-Policy: no-referrer` and HSTS | [`headers.ts`](../publish/servicecue/src/headers.ts), [Response headers](reference/servicecue-publishing.md#response-headers) |
@@ -111,8 +112,14 @@ public-hygiene check and dependency review run on pull requests
 - No rate limit or lockout on cue tokens (a 32-byte token makes guessing hopeless).
 - The app's own pages send no `frame-ancestors`, because Home Assistant frames them.
 - An attacker with root, or physical access to the host or its SD card.
-- A server that installs an older release CI signed: a signature binds a payload, not a
-  version, and a track switch legitimately lowers the version.
+- A Mac helper, Windows kiosk or packaged server that installs an older release CI
+  signed: a signature binds a payload, not a version, and a track switch legitimately
+  lowers the version. A git checkout refuses an older version except on a track switch.
+- **Known gap: a track switch can be steered to an older signed release.** The
+  newest release on a track comes from GitHub's release list. Someone who can tamper
+  with that list, or with the box's view of it, can make a track switch install an
+  older release that is genuinely signed. The signature proves the code is ours, not
+  that it is the newest.
 - First installs and reinstalls from an untrusted server: the installer and its key come
   from that server over HTTP.
 - Everything published to ServiceCue on the web is public, notes included. That is the

@@ -179,9 +179,21 @@ Every release also carries a signature of each payload a machine
 
 ```
 kiosk-windows.ps1.sig              the Windows kiosk's launcher, as in scripts/kiosk
+release-commit.txt                 the release manifest: `v<version> <commit>`
+release-commit.txt.sig             what a git checkout checks before it moves to the tag
 StageUtilityOutput-arm64.zip.sig   when the helper was built
 StageUtilityOutput-x86_64.zip.sig  when the helper was built
 ```
+
+`release-commit.txt` names the tag and the full commit the release job tagged
+(`scripts/release-manifest.sh write`). The sign job refuses to sign it when the tag is
+no longer at that commit, and the artifacts job writes the line again from the same
+commit and checks the signature against those bytes before it attaches the two. A git
+checkout verifies it before every update ([A release must be
+signed](updates-and-logs.md#a-release-must-be-signed)). The release gate runs
+`scripts/release-signing-dry-run.sh` before anything is tagged: a manifest signed with
+a key made for the run must verify, and a tampered one, another key, another tag and
+another commit must each be refused.
 
 Each is RSA-3072, PKCS#1 v1.5 over SHA-256, made by
 `scripts/sign-release-assets.sh` in a `sign` job of its own, with the private key in
@@ -192,8 +204,8 @@ committed public key. The artifacts job checks the set again before it attaches 
 signature per payload, each verifying. No secret, or a secret that is not the committed
 key's private half, stops the run before it tags. A signing failure after the tag does
 not cost the release: it is published without signatures and the run carries an
-error annotation, and every Mac helper and Windows kiosk refuses that release, staying
-on the version it has, until a signed one. A partial or mismatched set is never
+error annotation, and every Mac helper, Windows kiosk and git checkout refuses that
+release, staying on the version it has, until a signed one. A partial or mismatched set is never
 attached.
 
 ### A tag that moved is not published
@@ -248,6 +260,14 @@ runs the first release with the new key, run the installer on every Mac with
 `--replace-signing-key` (`curl -fsSL http://<server>/kiosk/install-macos.sh | sudo sh -s -- --replace-signing-key`)
 and on every Windows kiosk with `$env:STAGE_REPLACE_SIGNING_KEY = '1'` set first. Until
 then they stay on the version they have.
+
+A git checkout checks each release against the key in the tree it runs, so it too
+refuses the first release signed with the new key: that release is the one that
+carries the new public key, and the checkout still holds the old. Move each git
+install onto that release by hand, in the checkout, as the account the service runs
+as: `git fetch --tags --force origin <branch> && git checkout -B <branch> v<version>
+&& npm ci --include=dev && npm run build`, then restart it. From then on its updates
+verify against the new key.
 
 The runtime ships inside the archive, so a server needs neither Node, nor npm, nor a
 build toolchain — installed or to update. About 45 to 55 MB compressed and 150 MB on
@@ -358,7 +378,11 @@ A server follows **tags, not the tip of its branch**. A tag is cut only after li
 type-check, tests and the build have all passed, so a failed build cannot reach a
 display. Work that has merged but not yet released is reported as such rather than
 counted as an available update, so a track stalled on a red build reads as *waiting*
-rather than *up to date*. A branch with no tags falls back to following its tip.
+rather than *up to date*. A branch with no tags falls back to following its tip,
+unverified. A git checkout moves to a tag only once the release's signed manifest
+verifies against the key it already has, and never to an older version unless the
+operator switched tracks ([A release must be
+signed](updates-and-logs.md#a-release-must-be-signed)).
 
 A packaged install discovers releases from the GitHub API — the paged list plus
 `releases/latest`, because the list is newest-first regardless of prerelease flag

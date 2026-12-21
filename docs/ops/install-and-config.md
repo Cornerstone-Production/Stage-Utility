@@ -329,8 +329,10 @@ cannot finish.
 A server follows **release tags, not the tip of its branch**. Tags are cut only
 after lint, type-check, tests and the build all pass, so a failed build cannot
 reach a display; work that has merged but not yet released is reported as such
-rather than counted as an available update. A branch with no tags falls back to
-following its tip.
+rather than counted as an available update. A git checkout installs a release only
+once its signed manifest verifies against the release signing key it already has
+([A release must be signed](updates-and-logs.md#a-release-must-be-signed)). A branch
+with no tags falls back to following its tip, unverified.
 
 Two tracks: **main** takes stable releases only, **beta** takes prereleases too.
 Switching tracks reinstalls and rebuilds.
