@@ -7,7 +7,10 @@
 #
 # Spawned detached by main/services/updater.ts. Inputs come from env vars:
 #   STAGE_UPDATE_REPO / STAGE_UPDATE_BRANCH / STAGE_UPDATE_NODE_DIR /
-#   STAGE_UPDATE_SERVER_PID / STAGE_UPDATE_RESULT
+#   STAGE_UPDATE_SERVER_PID / STAGE_UPDATE_RESULT / STAGE_UPDATE_TAG /
+#   STAGE_UPDATE_TAG_COMMIT, and the two that let an older release in, as in
+#   update.sh: STAGE_UPDATE_STEP_DOWN (a track switch's target, set by the server's
+#   switchTrack only) and STAGE_UPDATE_ALLOW_UNSIGNED (set by hand, never by the server).
 $ErrorActionPreference = "Continue"
 
 $repo   = if ($env:STAGE_UPDATE_REPO)   { $env:STAGE_UPDATE_REPO }   else { Split-Path -Parent $PSScriptRoot }
@@ -87,6 +90,92 @@ function Ask-MayRestart {
   return @($true, "could not ask the server whether it may restart ($why) and its process (pid $serverPid) has exited; restarting, since nothing is running to interrupt")
 }
 
+# Where a release's assets download from. main/services/github-repo.ts spells the
+# same place for the server; this script cannot import it.
+$releaseDownload = "https://github.com/Cornerstone-Production/Stage-Utility/releases/download"
+# The manifest is one line and its signature a few hundred bytes.
+$assetCap = 4096
+
+# One asset of release $tag into $dest: $null, or why not. GitHub answers a release
+# download with a redirect to its asset host, which is followed by hand, only to that
+# host and only once. curl.exe, which Windows 10 and later ship (`curl` alone is
+# Invoke-WebRequest in Windows PowerShell), with the flags fetch_asset in update.sh uses.
+function Get-ReleaseAsset($tag, $name, $dest) {
+  $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $curl) { return "curl.exe is not on this machine, so $name for $tag cannot be downloaded" }
+  $flags = @("-sS", "--proto", "=https", "--max-redirs", "0", "--connect-timeout", "10", "--max-time", "30", "--max-filesize", "$assetCap", "-o", $dest)
+  $out = [string](& $curl.Source @flags -w '%{http_code} %{redirect_url}' "$releaseDownload/$tag/$name" 2>$null)
+  if ($LASTEXITCODE -ne 0) { return "could not download $name for $tag (curl exit $LASTEXITCODE)" }
+  $at = $out.IndexOf(' ')
+  $code = if ($at -ge 0) { $out.Substring(0, $at) } else { $out }
+  $loc = if ($at -ge 0) { $out.Substring($at + 1) } else { "" }
+  if (@("301", "302", "303", "307", "308") -contains $code) {
+    if (-not ($loc.StartsWith("https://objects.githubusercontent.com/", [StringComparison]::Ordinal) -or $loc.StartsWith("https://release-assets.githubusercontent.com/", [StringComparison]::Ordinal))) {
+      $shown = (($loc -split '\?')[0] -replace '[^A-Za-z0-9:/._-]', '')
+      if ($shown.Length -gt 120) { $shown = $shown.Substring(0, 120) }
+      return "GitHub sent the download of $name for $tag to $shown, which is not its release asset host"
+    }
+    $code = [string](& $curl.Source @flags -w '%{http_code}' $loc 2>$null)
+    if ($LASTEXITCODE -ne 0) { return "could not download $name for $tag from GitHub's asset host (curl exit $LASTEXITCODE)" }
+    if ($code -ne "200") { return "could not download $name for $tag (HTTP $($code.Substring(0, [Math]::Min(3, $code.Length))) from GitHub's asset host)" }
+  } elseif ($code -ne "200") {
+    return "could not download $name for $tag (HTTP $($code.Substring(0, [Math]::Min(3, $code.Length))))"
+  }
+  if ((Get-Item -LiteralPath $dest).Length -gt $assetCap) { return "$name for $tag is larger than $assetCap bytes" }
+  return $null
+}
+
+# openssl on the PATH, else the one Git for Windows ships beside git.
+function Find-OpenSsl {
+  $c = Get-Command openssl -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($c) { return $c.Source }
+  $exec = (git --exec-path 2>$null)
+  if ($exec) {
+    foreach ($rel in @("../../bin/openssl.exe", "../../../usr/bin/openssl.exe")) {
+      $p = Join-Path $exec $rel
+      if (Test-Path -LiteralPath $p) { return (Resolve-Path -LiteralPath $p).Path }
+    }
+  }
+  return $null
+}
+
+# Is release $tag ours? As verify_release and scripts/release-manifest.sh in update.sh:
+# its signed manifest (release-commit.txt) must verify against the release signing key
+# of the tree installed now, never the fetched one, and be exactly the line naming $tag
+# at the commit the fetched tag is at. $null, or why not; nothing is left behind.
+function Test-Release($tag) {
+  $dir = Join-Path ([IO.Path]::GetTempPath()) ("stage-update-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  try {
+    $have = [string](git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
+    $pem = (git show "HEAD:scripts/kiosk/release-signing.pub.pem" 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $pem) { return "the installed tree has no release signing key (scripts/kiosk/release-signing.pub.pem) to check $tag against" }
+    # ASCII by hand: Windows PowerShell's > writes UTF-16, which openssl cannot read.
+    $key = Join-Path $dir "key.pem"
+    [IO.File]::WriteAllText($key, ((@($pem) -join "`n") + "`n"), [Text.Encoding]::ASCII)
+    $manifest = Join-Path $dir "release-commit.txt"
+    $sig = Join-Path $dir "release-commit.txt.sig"
+    $why = Get-ReleaseAsset $tag "release-commit.txt" $manifest
+    if (-not $why) { $why = Get-ReleaseAsset $tag "release-commit.txt.sig" $sig }
+    if ($why) { return $why }
+    $openssl = Find-OpenSsl
+    if (-not $openssl) { return "openssl is not installed (Git for Windows ships one), so the release's signature cannot be checked" }
+    # The signature first: nothing in the manifest is read until it is ours.
+    & $openssl dgst -sha256 -verify $key -signature $sig $manifest *> $null
+    if ($LASTEXITCODE -ne 0) { return "release-commit.txt.sig does not verify against the installed release signing key" }
+    $got = [IO.File]::ReadAllText($manifest)
+    if ($have -cnotmatch '^[0-9a-f]{40}$' -or $got -cne "$tag $have`n") {
+      $said = (($got -split "`n")[0] -replace '[^0-9A-Za-z. -]', '?')
+      if ($said.Length -gt 120) { $said = $said.Substring(0, 120) }
+      return "the signed manifest names '$said', not $tag at $have"
+    }
+    "[update] release-commit.txt is signed by the installed release signing key and names $tag at $($have.Substring(0, 12))" | Out-File -Append $log
+    return $null
+  } finally {
+    Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue
+  }
+}
+
 function Write-Result($ok) {
   $logText = ""
   try { $logText = Get-Content -Raw $log } catch {}
@@ -135,6 +224,25 @@ try {
         throw "release tag $tag moved"
       }
     }
+  }
+  # May this box move to $tag at all (scripts/update-gate.ts: no older version, no
+  # unsigned release, no unverified tip on a track that releases), and is it ours?
+  # Any doubt refuses, as in update.sh. The branch goes first: an empty tag is dropped
+  # from a native command's arguments by Windows PowerShell.
+  $gate = @(node --no-warnings (Join-Path $repo "scripts/update-gate.ts") $branch $tag 2>&1)
+  $gateRc = $LASTEXITCODE
+  if ($gate.Count -gt 0) { ($gate | ForEach-Object { "$_" }) | Out-File -Append $log }
+  if ($gateRc -eq 0) {
+    $why = Test-Release $tag
+    if ($why) {
+      "[update] $why - refusing $tag; nothing was changed" | Out-File -Append $log
+      throw "release $tag refused"
+    }
+  } elseif ($gateRc -eq 1) {
+    throw "release $tag refused"
+  } elseif ($gateRc -ne 3) {
+    "[update] the release check (scripts/update-gate.ts) exited $gateRc - refusing; nothing was changed" | Out-File -Append $log
+    throw "release check failed"
   }
   $target = if ($tag) { $tag } else { "origin/$branch" }
 
