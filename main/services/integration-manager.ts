@@ -495,8 +495,13 @@ class IntegrationManager {
 
     // Start the ProPresenter poller if it's enabled + configured.
     this.applyPropresenter();
-    // Start the ProdCom transcript stream if enabled + configured.
-    void this.applyProdcom();
+    // Start the ProdCom transcript stream if enabled + configured. A failure is
+    // the ProdCom row's: init() rejecting would stop the server coming up.
+    await this.applyProdcom().catch((err: unknown) => {
+      const why = errorMessage(err);
+      console.error(`[integration-manager] ProdCom did not start: ${scrub(why)}`);
+      this.setConnectionState("prodcom", "error", why);
+    });
     // Start the Smaart SPL connection if enabled + configured.
     await this.applySmaart();
     // Start the OBS connection if enabled + configured.
