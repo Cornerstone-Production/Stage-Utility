@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import type * as http from "node:http";
+import { Readable } from "node:stream";
+import { mock, test } from "node:test";
 
 import {
   MAX_JSON_BODY_BYTES,
@@ -182,6 +184,60 @@ test("an empty raw body is a zero-length array, not a throw", async () => {
     { method: "POST" },
   );
   assert.deepEqual(out.json, { length: 0 });
+});
+
+// A body is held once. Read as chunks, joined, copied into a Uint8Array and
+// copied again into a Buffer for its text, an upload at the 128 MB cap cost three
+// to four times that at its peak, on a Pi. jsdom and a heap reading cannot show a
+// peak that lives for one synchronous step, so the seam is the copies themselves:
+// every Buffer.concat or Buffer.from the size of the whole body.
+async function wholeBodyCopies(body: string, headers: Record<string, string>, read: (req: http.IncomingMessage) => Promise<unknown>): Promise<string[]> {
+  const bytes = Buffer.from(body);
+  const chunks: Buffer[] = [];
+  for (let at = 0; at < bytes.length; at += 64 * 1024) chunks.push(bytes.subarray(at, at + 64 * 1024));
+  const req = Object.assign(Readable.from(chunks), { headers }) as unknown as http.IncomingMessage;
+  const copies: string[] = [];
+  const realConcat = Buffer.concat.bind(Buffer);
+  const realFrom = Buffer.from.bind(Buffer) as (...args: unknown[]) => Buffer;
+  const concat = mock.method(Buffer, "concat", (list: readonly Uint8Array[], total?: number) => {
+    const out = realConcat(list, total);
+    if (out.length >= bytes.length) copies.push(`Buffer.concat ${out.length}`);
+    return out;
+  });
+  const from = mock.method(Buffer, "from", (...args: unknown[]) => {
+    const out = realFrom(...args);
+    if (out.length >= bytes.length && typeof args[0] !== "string") copies.push(`Buffer.from ${out.length}`);
+    return out;
+  });
+  try {
+    await read(req);
+  } finally {
+    concat.mock.restore();
+    from.mock.restore();
+  }
+  return copies;
+}
+
+test("a body that declares its size is read into one buffer, with no whole-body copy", async () => {
+  const body = JSON.stringify({ a: "x".repeat(4 * 1024 * 1024) });
+  const headers = { "content-length": String(Buffer.byteLength(body)) };
+  assert.deepEqual(await wholeBodyCopies(body, headers, (req) => readRawBody(req)), []);
+  assert.deepEqual(await wholeBodyCopies(body, headers, (req) => readBody(req)), [], "readBody copied the bytes again on the way to its text");
+});
+
+test("a chunked body, which declares no size, is joined once", async () => {
+  const body = JSON.stringify({ a: "x".repeat(4 * 1024 * 1024) });
+  const n = Buffer.byteLength(body);
+  assert.deepEqual(await wholeBodyCopies(body, {}, (req) => readRawBody(req)), [`Buffer.concat ${n}`]);
+  assert.deepEqual(await wholeBodyCopies(body, {}, (req) => readBody(req)), [`Buffer.concat ${n}`]);
+});
+
+test("a body that declares its size arrives byte for byte", async () => {
+  const sent = Buffer.from(Array.from({ length: 300_000 }, (_, i) => i % 251));
+  const req = Object.assign(Readable.from([sent.subarray(0, 70_000), sent.subarray(70_000)]), {
+    headers: { "content-length": String(sent.length) },
+  }) as unknown as http.IncomingMessage;
+  assert.ok(sent.equals(await readRawBody(req)));
 });
 
 // ── The context the dispatcher builds ──────────────────────────────────────

@@ -201,7 +201,7 @@ export function pcoReadFailed(res: http.ServerResponse, what: string, err: unkno
 
 /** Every body needs a ceiling because the server has no auth and curl sends no Origin. */
 export const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
-/** Sized to hold two copies on a Pi. Larger uploads need streaming. */
+/** Held once in memory (readRawBody), so sized for a Pi. Larger uploads need streaming. */
 export const MAX_UPLOAD_BODY_BYTES = 128 * 1024 * 1024;
 
 /** Raised per route to fit what the image store accepts (bodyLimits.test.ts). */
@@ -218,35 +218,49 @@ export class BodyTooLargeError extends Error {
   }
 }
 
-/** Refuse early when the sender declares a size over the limit. */
-function refuseDeclared(req: http.IncomingMessage, limit: number): void {
-  const declared = Number(req.headers["content-length"]);
-  if (Number.isFinite(declared) && declared > limit) throw new BodyTooLargeError(limit);
+/** The size the sender declares, refused early when it is over the limit; null
+ *  for a chunked request, which declares none. */
+function declaredSize(req: http.IncomingMessage, limit: number): number | null {
+  const header = req.headers["content-length"];
+  if (header === undefined) return null;
+  const declared = Number(header);
+  if (!Number.isSafeInteger(declared) || declared < 0) return null;
+  if (declared > limit) throw new BodyTooLargeError(limit);
+  return declared;
 }
 
-/** The request body as bytes. `readBody` parses JSON and would mangle a binary
- *  upload, so anything carrying a file uses this instead. */
+/**
+ * The request body as bytes, held once. `readBody` parses JSON and would mangle a
+ * binary upload, so anything carrying a file uses this instead.
+ *
+ * A declared size is read straight into one buffer of that size, so the peak is
+ * the body and the chunk in hand; the reservation is untouched memory until bytes
+ * arrive. A chunked request keeps its chunks and joins them once at the end.
+ */
 export async function readRawBody(
   req: http.IncomingMessage,
   limit = MAX_UPLOAD_BODY_BYTES,
-): Promise<Uint8Array> {
-  refuseDeclared(req, limit);
+): Promise<Buffer> {
+  const declared = declaredSize(req, limit);
+  const into = declared === null ? null : Buffer.allocUnsafe(declared);
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
-    total += (chunk as Buffer).byteLength;
+    const bytes = chunk as Buffer;
     // Checked as it arrives, not just against the header: content-length is the
     // sender's claim and a chunked request does not send one at all.
-    if (total > limit) {
+    if (total + bytes.byteLength > (into ? into.byteLength : limit)) {
       // Pause, do NOT destroy. Destroying the request tears down the socket, and
       // the 413 written afterwards is silently dropped — the caller saw
       // ECONNRESET on exactly the path this streaming check exists for.
       req.pause();
       throw new BodyTooLargeError(limit);
     }
-    chunks.push(chunk as Buffer);
+    if (into) bytes.copy(into, total);
+    else chunks.push(bytes);
+    total += bytes.byteLength;
   }
-  return new Uint8Array(Buffer.concat(chunks, total));
+  return into ? into.subarray(0, total) : Buffer.concat(chunks, total);
 }
 
 /** A body that is not JSON. Declares 400, which handlerErrorStatus passes through,
@@ -269,7 +283,7 @@ export async function readBody(
   limit = MAX_JSON_BODY_BYTES,
 ): Promise<unknown> {
   // Decode the whole body because per-chunk decoding can split multi-byte characters.
-  const text = Buffer.from(await readRawBody(req, limit)).toString("utf8");
+  const text = (await readRawBody(req, limit)).toString("utf8");
   if (!text) return {};
   try {
     return JSON.parse(text);
