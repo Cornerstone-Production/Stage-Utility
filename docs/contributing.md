@@ -918,10 +918,11 @@ the subject and body of every commit in the PR: subjects become the public
 release notes. A base that cannot be read fails the check rather than reading no
 commits.
 
-Lockfiles are skipped, and so is a file that starts with a binary format's
-signature (PNG, JPEG, GIF, ZIP, fonts and the others listed in the script). A
-file's name does not make it binary, and neither does a NUL byte: every other
-file is read as text, UTF-16 when it has a byte-order mark, with NULs dropped. A
+Lockfiles are skipped, and so is a file whose extension and first bytes both
+name one binary format (PNG, JPEG, GIF, ZIP, fonts and the others listed in the
+script). Neither alone makes a file binary, and neither does a NUL byte: every
+other file is read as text, UTF-16 when it has a byte-order mark, with NULs
+dropped. A
 tracked symlink is read as its target path, which is what git publishes for it.
 
 | Rule | Fails on | Use instead |

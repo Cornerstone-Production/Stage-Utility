@@ -41,8 +41,8 @@
 // The scan covers exactly what `git ls-files` lists, so untracked files, build
 // output and node_modules are never read. A tracked symlink is read as its
 // target path, which is what git stores and publishes for it. Lockfiles are
-// skipped, and so is a file whose first bytes are a binary format's signature
-// (`BINARY_SIGNATURES`); every other file is read as text, UTF-16 by its BOM,
+// skipped, and so is a file whose extension and first bytes both name one binary
+// format (`BINARY_FORMATS`); every other file is read as text, UTF-16 by its BOM,
 // with any NUL byte dropped.
 
 import { execFileSync } from "node:child_process";
@@ -342,30 +342,34 @@ function foldedHits(prepared: PreparedTerms, folded: string, compact: string): S
 const LOCKFILES = new Set(["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "Package.resolved"]);
 
 /**
- * The binary formats a tracked file may be, by the bytes it starts with (and the
- * offset they sit at). A file is skipped only when it carries one: its name is
- * not evidence, and neither is a NUL byte, which a UTF-16 text file is full of.
+ * The binary formats a tracked file may be: its extensions, and the bytes it
+ * starts with (at an offset). A file is skipped only when both agree. Neither
+ * alone is evidence: a text file can be given any name, several signatures are
+ * plain ASCII (`GIF8`, `%PDF-`, `RIFF`) that a text file can start with, and a
+ * NUL byte is what a UTF-16 text file is full of.
  */
-const BINARY_SIGNATURES: [format: string, offset: number, bytes: number[]][] = [
-  ["gif", 0, [0x47, 0x49, 0x46, 0x38]],
-  ["gzip", 0, [0x1f, 0x8b]],
-  ["ico", 0, [0x00, 0x00, 0x01, 0x00]],
-  ["jpeg", 0, [0xff, 0xd8, 0xff]],
-  ["mp4, mov, heic", 4, [0x66, 0x74, 0x79, 0x70]],
-  ["otf", 0, [0x4f, 0x54, 0x54, 0x4f]],
-  ["pdf", 0, [0x25, 0x50, 0x44, 0x46, 0x2d]],
-  ["png", 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
-  ["riff (webp, wav)", 0, [0x52, 0x49, 0x46, 0x46]],
-  ["sqlite", 0, [0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20, 0x33, 0x00]],
-  ["ttf", 0, [0x00, 0x01, 0x00, 0x00]],
-  ["wasm", 0, [0x00, 0x61, 0x73, 0x6d]],
-  ["woff", 0, [0x77, 0x4f, 0x46, 0x46]],
-  ["woff2", 0, [0x77, 0x4f, 0x46, 0x32]],
-  ["zip", 0, [0x50, 0x4b, 0x03, 0x04]],
+export const BINARY_FORMATS: [extensions: string[], offset: number, signature: number[]][] = [
+  [[".gif"], 0, [0x47, 0x49, 0x46, 0x38]],
+  [[".gz", ".tgz"], 0, [0x1f, 0x8b]],
+  [[".ico"], 0, [0x00, 0x00, 0x01, 0x00]],
+  [[".jpeg", ".jpg"], 0, [0xff, 0xd8, 0xff]],
+  [[".heic", ".m4a", ".mov", ".mp4"], 4, [0x66, 0x74, 0x79, 0x70]],
+  [[".otf"], 0, [0x4f, 0x54, 0x54, 0x4f]],
+  [[".pdf"], 0, [0x25, 0x50, 0x44, 0x46, 0x2d]],
+  [[".png"], 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+  [[".wav", ".webp"], 0, [0x52, 0x49, 0x46, 0x46]],
+  [[".ttf"], 0, [0x00, 0x01, 0x00, 0x00]],
+  [[".wasm"], 0, [0x00, 0x61, 0x73, 0x6d]],
+  [[".woff"], 0, [0x77, 0x4f, 0x46, 0x46]],
+  [[".woff2"], 0, [0x77, 0x4f, 0x46, 0x32]],
+  [[".zip"], 0, [0x50, 0x4b, 0x03, 0x04]],
 ];
 
-function isBinary(buf: Buffer): boolean {
-  return BINARY_SIGNATURES.some(([, at, bytes]) => buf.length >= at + bytes.length && bytes.every((b, i) => buf[at + i] === b));
+function isBinary(file: string, buf: Buffer): boolean {
+  const ext = path.extname(file).toLowerCase();
+  return BINARY_FORMATS.some(
+    ([exts, at, bytes]) => exts.includes(ext) && buf.length >= at + bytes.length && bytes.every((b, i) => buf[at + i] === b),
+  );
 }
 
 /** A tracked file as text: UTF-16 by its BOM, otherwise UTF-8 with NUL bytes dropped. */
@@ -567,7 +571,7 @@ export function findViolations(root: string, files: string[], terms: string[], s
     } finally {
       fs.closeSync(fd);
     }
-    if (isBinary(buf)) continue;
+    if (isBinary(file, buf)) continue;
     findings.push(...scanContent(shown, decode(buf), prepared, skipped));
   }
   return sortFindings(findings);

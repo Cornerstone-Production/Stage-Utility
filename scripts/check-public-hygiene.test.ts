@@ -23,7 +23,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { findViolations, formatFinding, listTrackedFiles, loadPrivateTerms } from "./check-public-hygiene.ts";
+import { BINARY_FORMATS, findViolations, formatFinding, listTrackedFiles, loadPrivateTerms } from "./check-public-hygiene.ts";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "check-public-hygiene.ts");
 
@@ -392,7 +392,7 @@ describe("text in any encoding, and what counts as binary", () => {
   const utf16le = (text: string, bom: boolean) => Buffer.concat([bom ? Buffer.from([0xff, 0xfe]) : Buffer.alloc(0), Buffer.from(text, "utf16le")]);
   const utf16be = (text: string) => Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, "utf16le").swap16()]);
 
-  it("decodes UTF-16 and reads past a NUL; skips only a file whose signature says binary", () => {
+  it("decodes UTF-16 and reads past a NUL; a binary name alone is not enough", () => {
     const repo = makeRepo({
       "win/le-bom.txt": utf16le(`first\r\n${line}\r\n`, true),
       "win/be-bom.txt": utf16be(`first\n${line}\n`),
@@ -418,6 +418,21 @@ describe("text in any encoding, and what counts as binary", () => {
       scan(repo, ["café bar"]).filter((f) => f.includes("term")),
       ["win/term-be.txt:1: private term #1", "win/term-le.txt:1: private term #1"],
     );
+  });
+
+  it("skips each binary format only under its own extension; the same bytes in a .md are read", () => {
+    const files: Record<string, Buffer> = {};
+    const read: string[] = [];
+    BINARY_FORMATS.forEach(([exts, at, signature], i) => {
+      const bytes = Buffer.concat([Buffer.alloc(at, 0x20), Buffer.from(signature), Buffer.from(` ${line}\n`)]);
+      for (const ext of exts) files[`bin/f${i}${ext}`] = bytes;
+      // A text file that merely starts with a signature: GIF8, %PDF- and RIFF are plain ASCII.
+      files[`text/f${i}.md`] = bytes;
+      // PNG's signature holds two line feeds, so count the line the address is on.
+      const lineNo = Buffer.from(signature).toString("latin1").split("\n").length;
+      read.push(`text/f${i}.md:${lineNo}: private IPv4 ${ip(192, 168, 16, 61)}`);
+    });
+    assert.deepEqual(scan(makeRepo(files)), read.sort());
   });
 });
 
