@@ -395,17 +395,29 @@ made first, one whose ACL was changed) is moved aside whole, to
 `%PROGRAMDATA%\StageUtility.old-<id>`, and a new, locked one is made in its place;
 the installer says where it moved it. Before the move it stops the kiosk browser
 running from that folder and disables the logon task, which installing enables
-again. Only the `device-id` and `token` are carried over, and only as plain files
-an administrator wrote, in the shapes the installer writes them (a GUID, and 48
-hex characters): one another account wrote, or a link, is left behind and a new
-one is made, so a new token means setting the screen up again in Screens. A
-`bound-to` holding a server id moves to the launcher's own folder. Nothing else in
-the old folder is read: not a launcher, not a `server` address (a PC pinned with
-`STAGE_SERVER` is pinned again by setting it for the reinstall), not a link. The
-folder moved aside is not used again, and once the screen works it can be
-deleted; it still holds the old token, readable as it was. A state folder that is
-itself a link is refused, with the message `(a link)`, and nothing is changed:
-remove the link and run the installer again.
+again; a move that fails enables it at once, so the screen comes back on the old
+install, and the installer says what to close before running it again. Only the
+`device-id` and `token` are carried over, and only as plain files an administrator
+wrote, in the shapes the installer writes them (a GUID, and 48 hex characters): one
+another account wrote, or a link, is left behind and a new one is made, so a new
+token means setting the screen up again in Screens. A `bound-to` holding a server
+id, written by the account installing or an administrator, moves to the launcher's
+own folder. Nothing else in the old folder is read: not a launcher, not a `server`
+address (a PC pinned with `STAGE_SERVER` is pinned again by setting it for the
+reinstall), not a link. A folder moved aside that turns out to be a link by the
+time it is read is refused, `(a link)`. Once the carry-over is done, the folder
+moved aside is locked to SYSTEM and Administrators (the folder itself, and what
+inherits from it), since it still holds the token and the old browser profile's
+history holds the `/enroll` address with it. It is not used again, and once the
+screen works it can be deleted. A state folder that is itself a link is refused,
+with the message `(a link)`, and nothing is changed: remove the link and run the
+installer again.
+
+**An upgraded PC keeps a token others could read.** Before the folder was locked,
+every local account could read the token, so on a PC upgraded from such an install
+the token it keeps is one other local users may already have. To issue a fresh one,
+delete `%PROGRAMDATA%\StageUtility\token` in an elevated PowerShell, run the
+installer again, and set the screen up again in Screens.
 
 The launcher writes only to its account's own `%LOCALAPPDATA%\StageUtility`: the
 server binding (`bound-to`), the browser profile (`browser`) and its log,
@@ -475,9 +487,13 @@ Unregister-ScheduledTask -TaskName StageUtilityKioskUpdate -Confirm:$false
 Remove-Item -Recurse -Force "$env:ProgramFiles\StageUtility"
 Unregister-ScheduledTask -TaskName StageUtilityKiosk -Confirm:$false
 Remove-Item -Force "$env:ProgramData\StageUtility\kiosk.ps1", "$env:ProgramData\StageUtility\port"
+Get-ChildItem $env:ProgramData -Directory -Filter 'StageUtility.old-*' | ForEach-Object { cmd /c rmdir /s /q $_.FullName }
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\StageUtility"
 ```
 
+The `StageUtility.old-*` line removes old state folders a reinstall moved aside;
+`rmdir` removes a link in one without following it, as `Remove-Item -Recurse` in
+Windows PowerShell may not.
 The last line is the launcher's own folder, for the account the kiosk ran as: run
 it as that account.
 
