@@ -357,6 +357,38 @@ function open(zip: Uint8Array): Bundle {
   };
 }
 
+/**
+ * The first raw CSV a merge could not combine with this box's copy, as a
+ * refusal names it, or null. A merge interleaves rows by time and cannot do so
+ * across two column sets (mergeCsv), so an archive holding one is refused
+ * before anything is written rather than one side's rows being dropped. A file
+ * this box does not have, or cannot read, is left to the write, which reports
+ * it as not written.
+ */
+async function csvMergeFault(services: ArchiveServiceMeta[], files: Map<string, Uint8Array>): Promise<string | null> {
+  for (const s of services) {
+    if (!s.dir) continue;
+    const prefix = `archive/${s.dir}/`;
+    for (const [name, bytes] of files) {
+      if (!name.startsWith(prefix) || !name.endsWith(".csv")) continue;
+      const leaf = path.basename(name);
+      const dest = path.join(archiveRoot(), serviceDirName(s.serviceKey, s.serviceDate), leaf);
+      if (!isInside(archiveRoot(), dest)) continue;
+      let existing: string;
+      try {
+        existing = await fs.readFile(dest, "utf8");
+      } catch {
+        continue;
+      }
+      const theirs = new TextDecoder().decode(bytes);
+      if (existing && mergeCsv(existing, theirs, parseRows, encodeRow) === null) {
+        return `${leaf} for ${s.serviceKey}: its columns are not the ones this machine recorded, so the two cannot be merged`;
+      }
+    }
+  }
+  return null;
+}
+
 /** A flagged record as a log line says it. */
 function describeFlagged(f: Flagged): string {
   return `${f.key} in ${f.file} is written as it is, though ${f.reason}.`;
@@ -482,6 +514,8 @@ export async function importArchive(
   // was written.
   const baptismRefused = freshSessions.length > 0 ? baptismStore.refusingSaves() : null;
   if (baptismRefused) throw baptismRefused;
+  const csvFault = await csvMergeFault(touched.filter((t) => merge.has(t.serviceKey)), files);
+  if (csvFault) throw refused(csvFault);
 
   for (const f of bundle.flagged) console.warn(`[archive] import: ${scrub(describeFlagged(f), 600)}`);
   const samplesLeftOut: { serviceKey: string; count: number }[] = [];
@@ -510,7 +544,16 @@ export async function importArchive(
     spl,
     (k) => splHistoryStore.get(k),
     (r) => splHistoryStore.upsert(r),
-    (a, b) => mergeSplRecord(a as never, b as never) as never,
+    (a, b) => {
+      const { record, withoutPrimaryReading } = mergeSplRecord(a as never, b as never);
+      if (withoutPrimaryReading > 0) {
+        console.warn(
+          `[archive] import into ${scrub((a as { serviceKey: string }).serviceKey)}: ${scrub(withoutPrimaryReading)} item(s) ` +
+            `from the archive never read ${scrub(record.metricKey)}, this record's primary metric; their own readings are kept by name.`,
+        );
+      }
+      return record as never;
+    },
   );
   // Said once the record is saved: a save that fails changed nothing.
   const convertedToRaw = new Set<string>();
@@ -608,9 +651,13 @@ export async function importArchive(
             // cannot be read fails this member rather than being replaced.
             if (!isNotFound(err)) throw err;
           }
-          // A null merge means the column sets disagree, so the rows cannot be
-          // interleaved. Keep what is here rather than produce a ragged file.
-          if (existing) out = mergeCsv(existing, out, parseRows, encodeRow) ?? existing;
+          // csvMergeFault refused the archive for a column set that disagrees;
+          // a file changed since is this member's failure, not a ragged file.
+          if (existing) {
+            const merged = mergeCsv(existing, out, parseRows, encodeRow);
+            if (merged === null) throw new Error("its columns no longer match the file here");
+            out = merged;
+          }
         }
         // atomicWrite: a torn merge would truncate this box's own rows. The
         // appender reopens by path, so a rename cannot strand a live recording.
