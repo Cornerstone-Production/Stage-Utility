@@ -24,7 +24,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installDom } from "../../../test-dom.js";
+import { installDom, pinPageClock } from "../../../test-dom.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -158,9 +158,13 @@ function one(selector: string): Element | undefined {
   return mounted(selector)[0];
 }
 
-beforeEach(() => {
+// The page's clock is pinned to the fixture's day (pinPageClock): a live chart
+// runs its axis to the clock, and on the host's an axis back to this date grew
+// slower to draw every day the suite ran.
+beforeEach(async () => {
   localStorage.clear();
   reducedMotion(false);
+  await pinPageClock(T0 + 5 * MIN);
 });
 afterEach(cleanup);
 after(() => {

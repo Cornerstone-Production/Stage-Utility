@@ -540,7 +540,7 @@ image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused.
 
-The ServiceCue layouts, landing page settings and category roles, the mic slots
+The ServiceCue layouts, landing page settings, category roles and publishing settings, the mic slots
 and saved layouts, the views, the screens' names, the settings lists of text, the
 notes, the saved colors, the saved layout and group libraries and the context bar
 are the exception: one bad field in them never refuses the restore.
@@ -575,6 +575,8 @@ are the exception: one bad field in them never refuses the restore.
   `{id, text, done}`, is dropped and the rest of that note kept; an entry whose
   key is not an object id is left out.
 - **Saved colors.** An entry that is not a color the picker reads is dropped.
+- **Baptism auto-start.** A rule that is not whole (a true or false `enabled` and a text
+  keyword) is left out, so it runs at its default, off; a keyword is cut to 80 characters.
 - **Layout library.** A saved custom layout whose layout is not one, or a saved
   group whose object is not an object, or either with no text id, is left out; a
   name that is not text is restored as the id.
@@ -586,6 +588,10 @@ are the exception: one bad field in them never refuses the restore.
   role with no id or name), restored as empty (service type ids or members that are
   not a list), or kept as stored for the reader to skip (a layout whose columns are
   not a list).
+- **ServiceCue publishing.** A page address a save would refuse, or one that is not
+  text, restores as publishing off with no address; a switch that is not true or false
+  restores as off, keeping a good address; on with no address restores as off. A
+  restore never turns publishing on from a value it could not check.
 
 Each is named, with the value it held, on a `[config-snapshot]` line, and every
 other part of the backup restores. Only a file that is not that store's file at
@@ -595,10 +601,48 @@ slot board, service type or plan key that reaches the prototype chain
 (`__proto__`, `constructor`, `prototype`). A file listed with no contents (`null`)
 is left as it is. Once the files pass, the
 live poller, the stage controller's timers, the stage plots publisher, writes to the
-screen bindings and the late save of a removed or switched-off target or rule
-([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are
-paused before anything is written; if any of them cannot be, the restore is refused, the
-others are resumed, nothing is written, and `[config-snapshot]` names which.
+screen bindings, the late save of a removed or switched-off target or rule
+([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) and
+automatic backups are paused before anything is written; if any of them cannot be, the
+restore is refused, the others are resumed, nothing is written, and `[config-snapshot]`
+names which. A restore that arrives while an automatic or **Back up now** backup is
+being written is refused with `409` ("a backup is being written") before anything is
+paused, and logged on `[config-snapshot]`: the backup's destination may be a share or
+a stick whose write never returns, and the restore does not wait on it. Try it again
+when the backup finishes; if it never does (the write has no time limit), check the
+backup destination, or restart the server. A saved snapshot or a download being read finishes first.
+No backup starts (automatic, **Back up now**, a saved snapshot or a download, each
+answering `409`) until the restore is over, so no backup holds half of each config. One restore lands at a
+time: a second, or a recall, while one is landing is refused with `409` and changes
+nothing. A restore that lands holds both refusals until the server exits to restart,
+about a second later, and the `409` then says a restart is pending: a second restore
+in that window would be cut off part-way by the exit. The exit happens even when the
+server cannot arrange its own relaunch, so nothing stays refused past the restart.
+
+Saves made from the settings pages are not held. One that lands while a restore is
+landing can write a store's settings from before the restore over a restored file;
+a rollback leaves a file such a save changed as it is and names it.
+
+A restore lands whole or not at all. A file or image that already holds what the
+backup has for it is left alone, so recalling a snapshot needs disk only for what
+changes. Every other one is written beside its place first, and only once all of
+them are does any replace what is there. A write that fails before that point (a
+full disk, a directory where a file belongs) changes nothing. Stored credentials
+the restore would move are then cleared, in one write. One that fails while the
+files are put in place puts back the exact bytes of every file already replaced,
+removes every file the restore created, and puts back every credential it cleared;
+the restore answers `503` saying so, and the server keeps running on the config
+it had. A file that could not be put back is named in the answer and on
+`[config-snapshot]` by what it holds: the backup's version (restore the backup
+again to finish it, or an older one to go back), its own again but not confirmed
+by the disk, or a save made while the restore ran, which is left as it is. A
+credential whose file was not put back as it was stays cleared, as does one the
+put-back itself could not write, and the answer names each to enter again. A
+credential field saved again while the restore ran (a new password entered in
+Settings before the put-back) is kept as saved, not put back over, and the answer
+names it and the field as kept; the credential's other fields still go back. Screens released, the server id taken and stage
+plots links unpublished are said on `[config-snapshot]` only once the restore has
+landed.
 
 - A restore never writes `secrets.bin` or `encryption.key`. A credential found
   inside a config file (a wireless password, an integration's API key) is dropped
@@ -621,7 +665,9 @@ others are resumed, nothing is written, and `[config-snapshot]` names which.
   differ. A restore through the API keeps this server's id unless it says
   otherwise ([API](../reference/api.md)).
 - **Screen bindings follow the id.** A config's bindings are written only when
-  its id is taken (this server's own config, or ticked). A restore that keeps
+  its id is taken (this server's own config, or ticked). Bindings it carries
+  otherwise, including in a backup with no `settings.json`, are not restored, and
+  `[config-snapshot]` says so and why. A restore that keeps
   this server's id but brings the config's screens (its `settings.json`), or
   takes another server's id from a config with no bindings in it, **releases**
   every screen set up on this server: screen ids are counters
@@ -675,6 +721,12 @@ others are resumed, nothing is written, and `[config-snapshot]` names which.
   address with an `@` in it.
 - A snapshot listing more than 500 files, or more than 2000 images, is refused
   outright. No backup the app writes comes near either.
+- Ids are numbered (`view-3`, `display-4`), and the next one counts on from the
+  highest. An id floor in `settings.json` that is not a whole number from 0 to
+  1,000,000,000 is dropped and logged, and the floor is worked out from the ids in
+  the backup. A view numbered past that is left out and logged, and does not count
+  toward the floor; a screen, or a legacy display, numbered past it refuses the
+  restore. No install the app has made comes near it.
 
 Four things a save checks are not checked on a restore, because the snapshot
 cannot answer them: whether a service type or plan still exists in Planning
@@ -699,11 +751,15 @@ few and deleting the rest.
 Leaving the destination blank keeps them in the data directory, which does not
 survive a disk failure. Point it at a mounted network share and the copies land
 off the machine; the app only writes to a path, so anything the OS can mount
-works — SMB, NFS, an external disk — with no credentials stored here.
+works — SMB, NFS, an external disk — with no credentials stored here. The
+destination is an absolute path (`/mnt/nas/stage-backups`); a relative one is
+refused, since it would resolve against wherever the service was started.
 
 A failed run leaves the existing backups untouched and is retried on the next
 check rather than skipping an interval. A config file or uploaded image that is
-there but cannot be read fails the run rather than being left out of it. A
+there but cannot be read, or a config file that does not parse, fails the run
+rather than being left out of it, and the run's error names the file. Saving a
+snapshot or downloading one is refused the same way. A
 machine that was switched off runs one backup when it returns rather than one per
 interval it missed.
 

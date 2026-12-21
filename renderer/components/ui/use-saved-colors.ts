@@ -32,7 +32,10 @@ export function useSavedColors(): SavedColors {
     colors,
     has: (color) => colors.includes(color),
     async toggle(color) {
-      const keep = !colors.includes(color);
+      // From the cache, not this render: a second toggle before a re-render
+      // builds on the first rather than overwriting it.
+      const before = queryClient.getQueryData<StageState>(QUERY_KEYS.stageState)?.savedColors ?? colors;
+      const keep = !before.includes(color);
       // Shown immediately: the panel is a direct-manipulation surface, and a
       // swatch that appeared a beat after the click reads as a click that missed.
       // Rolled back by writeOptimistic if the server refuses — leaving a swatch
@@ -41,12 +44,10 @@ export function useSavedColors(): SavedColors {
       const next = await writeOptimistic<StageState>(
         queryClient,
         QUERY_KEYS.stageState,
-        (cur) => ({
-          ...cur,
-          savedColors: keep
-            ? [color, ...colors.filter((c: string) => c !== color)]
-            : colors.filter((c: string) => c !== color),
-        }),
+        (cur) => {
+          const list = (cur.savedColors ?? []).filter((c: string) => c !== color);
+          return { ...cur, savedColors: keep ? [color, ...list] : list };
+        },
         () => invoke<StageState>("savedColors:set", { color, keep }),
         { tag: "settings" },
       );
@@ -54,7 +55,7 @@ export function useSavedColors(): SavedColors {
       // a swatch that disappeared without a word reads as a bug, and quietly
       // discarding something the operator saved is not ours to do.
       if (!next) return;
-      const gone = colors.find((c: string) => c !== color && !next.savedColors.includes(c));
+      const gone = before.find((c: string) => c !== color && !next.savedColors.includes(c));
       if (keep && gone) toast.info(`Saved colors are full — ${gone} was dropped`);
     },
   };

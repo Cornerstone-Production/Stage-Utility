@@ -59,7 +59,12 @@ export function ExportPlanDialog({
   serviceTypes: ServiceTypeDTO[];
   defaultServiceTypeId: string | null;
 }) {
-  const [chosen, setChosen] = useState(defaultServiceTypeId ?? serviceTypes[0]?.id ?? "");
+  // The default is only a default if the picker offers it: the allowlist can hide
+  // the type the machine is on, and a value the picker has no row for shows blank
+  // while exporting that type.
+  const [chosen, setChosen] = useState(
+    serviceTypes.find((t) => t.id === defaultServiceTypeId)?.id ?? serviceTypes[0]?.id ?? "",
+  );
   const [slots, setSlots] = useState<"type" | "all">("type");
   const [patch, setPatch] = useState(true);
   const [presets, setPresets] = useState(false);
@@ -105,7 +110,12 @@ export function ExportPlanDialog({
             </Select>
           </Row>
 
-          {preview.isPending && (
+          {serviceTypes.length === 0 && (
+            <p className="text-caption1 text-fg-subtle">No service types to export.</p>
+          )}
+
+          {/* A disabled query is pending forever, so no type means no spinner. */}
+          {!!chosen && preview.isPending && (
             <p className="text-caption1 text-fg-subtle">
               <Loader2Icon className="mr-1.5 inline size-3.5 animate-spin" />
               Working out what is in it…

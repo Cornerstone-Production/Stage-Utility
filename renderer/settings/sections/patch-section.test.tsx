@@ -413,3 +413,154 @@ test("New variant is named past one that is still there, not after the list's le
     f.restore();
   }
 });
+
+// ---- a save from an older copy (409 stale) ------------------------------------
+
+test("a save refused as stale keeps the edits on screen, asks, and Keep mine saves them from the stored stamp", async () => {
+  const theirs = { ...FILE, sheets: [{ ...FILE.sheets[0]!, name: "Their sheet" }], updatedAt: "2026-09-20T12:05:00.000Z" };
+  const posts: { file: PatchFile; base?: string }[] = [];
+  const f = stubFetchWithLog((url, init) => {
+    if (url.endsWith("/api/patch")) {
+      if (init?.method !== "POST") return ok(FILE);
+      posts.push(JSON.parse(String(init.body)) as { file: PatchFile; base?: string });
+      if (posts.length === 1) return reply(409, { error: "The patch was saved from another window since this page loaded it.", code: "stale", updatedAt: theirs.updatedAt });
+      return ok({ ...posts[1]!.file, updatedAt: "2026-09-20T12:06:00.000Z" });
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    // Another window saves while this one is dirty: the draft stays, still based on the file it was loaded from.
+    await act(async () => FakeEventSource.last!.push("patch:updated", theirs));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(posts.length, 1));
+    assert.equal(posts[0]!.base, FILE.updatedAt, "the save did not say which patch it was based on");
+    const dialog = await eventually(() => {
+      const d = screen.queryByRole("alertdialog");
+      assert.ok(d !== null, "a stale save did not ask");
+      return d;
+    });
+    assert.match(dialog.textContent ?? "", /Someone else saved the patch/);
+    // Behind the question, the operator's edit is still there, unsaved.
+    assert.equal((screen.getByLabelText("Variant name") as HTMLInputElement).value, "Variant 1", "the stale refusal discarded the edit");
+    await press(within(dialog).getByRole("button", { name: "Keep mine" }));
+    assert.equal((screen.getByLabelText("Variant name") as HTMLInputElement).value, "Variant 1");
+    assert.equal(!!screen.queryByRole("button", { name: "Save" }), true, "kept edits must still read as unsaved");
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(posts.length, 2));
+    assert.equal(posts[1]!.base, theirs.updatedAt, "Keep mine must save over the stored file, not be refused again");
+    assert.deepEqual(posts[1]!.file.sheets[0]!.variants.map((v) => v.name), ["Variant 1"]);
+  } finally {
+    f.restore();
+  }
+});
+
+test("a save refused as stale, answered Reload theirs, shows theirs", async () => {
+  const theirs = { ...FILE, sheets: [{ ...FILE.sheets[0]!, name: "Their sheet" }], updatedAt: "2026-09-20T12:05:00.000Z" };
+  let posted = false;
+  const f = stubFetchWithLog((url, init) => {
+    if (url.endsWith("/api/patch")) {
+      if (init?.method === "POST") {
+        posted = true;
+        return reply(409, { error: "The patch was saved from another window since this page loaded it.", code: "stale", updatedAt: theirs.updatedAt });
+      }
+      return ok(posted ? theirs : FILE);
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    const dialog = await eventually(() => {
+      const d = screen.queryByRole("alertdialog");
+      assert.ok(d !== null, "a stale save did not ask");
+      return d;
+    });
+    await press(within(dialog).getByRole("button", { name: "Reload theirs" }));
+    await eventually(() => assert.equal(!!screen.queryByRole("tab", { name: "Their sheet" }), true, "Reload did not load theirs"));
+    assert.equal(screen.queryByRole("button", { name: "Save" }), null, "their file is shown as unsaved");
+  } finally {
+    f.restore();
+  }
+});
+
+// ---- an edit made while a save is out -----------------------------------------
+
+test("an edit made while a save is out stays on screen and unsaved, and the next save is not refused as stale", async () => {
+  const ours = { updatedAt: "2026-09-20T12:01:00.000Z" };
+  const posts: { file: PatchFile; base?: string }[] = [];
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const f = stubFetchWithLog(async (url, init) => {
+    if (url.endsWith("/api/patch")) {
+      if (init?.method !== "POST") return ok(FILE);
+      const body = JSON.parse(String(init.body)) as { file: PatchFile; base?: string };
+      posts.push(body);
+      if (posts.length === 1) await held;
+      return ok({ ...body.file, ...ours });
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(posts.length, 1));
+    // Typed while the save is out.
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Variant name"), { target: { value: "Acoustic" } });
+    });
+    await act(async () => answer());
+    await settle();
+    assert.equal((screen.getByLabelText("Variant name") as HTMLInputElement).value, "Acoustic", "the save's answer overwrote an edit typed while it was out");
+    assert.equal(!!screen.queryByRole("button", { name: "Save" }), true, "an edit made while the save was out reads as saved");
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(posts.length, 2));
+    assert.equal(posts[1]!.base, ours.updatedAt, "the kept edit is based on the save it followed, or the next save is refused as stale");
+    assert.deepEqual(posts[1]!.file.sheets[0]!.variants.map((v) => v.name), ["Acoustic"]);
+  } finally {
+    answer();
+    f.restore();
+  }
+});
+
+// ---- empty endpoints ----------------------------------------------------------
+
+test("a channel typed then cleared, and one already empty in the file, are not saved as empty records", async () => {
+  const rack = { id: "rack", name: "Rack", kind: "rack", inputs: 2, outputs: 0 } as PatchDevice;
+  const file: PatchFile = {
+    ...FILE,
+    sheets: [{ ...FILE.sheets[0]!, devices: [rack], endpoints: [
+      { rackId: "rack", dir: "in", index: 2, label: "Kick" },
+      { rackId: "rack", dir: "in", index: 9, label: "", path: [], phantom: false },
+    ] }],
+  };
+  const f = stubEditable(file, { status: 200, json: file });
+  try {
+    await mountEditable();
+    const source = () => screen.getAllByLabelText("Source")[0]!;
+    await act(async () => {
+      fireEvent.change(source(), { target: { value: "Snare" } });
+    });
+    await act(async () => {
+      fireEvent.change(source(), { target: { value: "" } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getAllByLabelText("48V")[1]!);
+    });
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(f.posts.length, 1));
+    const saved = f.posts[0]!.file.sheets[0]!.endpoints.map((e) => `${e.index}:${e.label ?? ""}:${e.phantom ?? false}`);
+    assert.deepEqual(saved, ["2:Kick:true"], "an endpoint with every field empty was saved");
+  } finally {
+    f.restore();
+  }
+});

@@ -13,7 +13,7 @@ tempDataDir("stage-scores-favourites-", { home: true });
 
 const { statusRoutes } = await import("./status-routes.js");
 const { callRoute } = await import("./route-harness.js");
-const { keepKnownFavourites, scoresStore } = await import("../scores-store.js");
+const { keepKnownFavourites, scoresFavourites, setFavourites } = await import("../scores-store.js");
 const { scoresService } = await import("../scores-service.js");
 
 const good = {
@@ -110,7 +110,7 @@ describe("POST /api/scores/favourites", () => {
       await save([good]);
       const r = await save([entry]);
       assert.equal(r.status, 400, r.body);
-      assert.deepEqual(scoresStore.get().favourites, [good], "a refused save changed the stored list");
+      assert.deepEqual((await scoresFavourites.load()).favourites, [good], "a refused save changed the stored list");
     });
   }
 
@@ -124,7 +124,7 @@ describe("POST /api/scores/favourites", () => {
     // An old list can hold an entry the shape check refuses (an empty logo). The
     // panel saves the whole list, so refusing it would lock every later add.
     const old = { ...good, league: "mlb" as const, logo: "" };
-    await scoresStore.setFavourites([old]);
+    await setFavourites([old]);
     const added = { ...good, teamId: "17", displayName: "Chicago White Sox", abbreviation: "CWS" };
     const r = await save([old, added]);
     assert.equal(r.status, 200, r.body);
@@ -133,14 +133,14 @@ describe("POST /api/scores/favourites", () => {
 
   test("an entry that is not unchanged is checked, even beside a stored one", async () => {
     const old = { ...good, league: "mlb" as const, logo: "" };
-    await scoresStore.setFavourites([old]);
+    await setFavourites([old]);
     assert.equal((await save([{ ...old, logo: "javascript:alert(1)" }])).status, 400);
     assert.equal((await save([old, { ...good, teamId: "17", logo: "" }])).status, 400, "a NEW entry with an empty logo");
   });
 
   test("a stored list over 100 teams saves back and can shrink, but cannot grow", async () => {
     const stored = Array.from({ length: 105 }, (_, i) => ({ ...good, league: "mlb" as const, teamId: String(i) }));
-    await scoresStore.setFavourites(stored);
+    await setFavourites(stored);
     assert.equal((await save(stored)).status, 200, "the same list saved back");
     assert.equal((await save(stored.slice(0, 104))).status, 200, "one removed");
     assert.equal((await save([...stored.slice(0, 104), { ...good, teamId: "new1" }, { ...good, teamId: "new2" }])).status, 400, "grown past what was stored");

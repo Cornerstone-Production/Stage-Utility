@@ -95,7 +95,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
           className="flex-1 min-w-0"
           aria-label="Host"
         />
-        <NumberInput value={port} onChange={setPort} onCommit={() => patchConfig({ port })} min={1} max={65535} className="w-44" aria-label="Port" />
+        <NumberInput value={port} onChange={setPort} onCommit={(n) => patchConfig({ port: n })} min={1} max={65535} className="w-44" aria-label="Port" />
       </div>
 
       <div className="flex items-center gap-2 pl-1">
@@ -107,7 +107,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
           className="flex-1 min-w-0"
           aria-label="Subscribe address"
         />
-        <NumberInput value={subSec} onChange={setSubSec} onCommit={() => patchConfig({ subscribeIntervalSec: subSec })} min={1} max={60} suffix="s" className="w-28" aria-label="Subscribe interval seconds" />
+        <NumberInput value={subSec} onChange={setSubSec} onCommit={(n) => patchConfig({ subscribeIntervalSec: n })} min={1} max={60} suffix="s" className="w-28" aria-label="Subscribe interval seconds" />
         <InfoHint>
           Optional. Some gear (e.g. Behringer/Midas) only sends feedback while it keeps hearing from a
           subscriber — enter the address it expects (like /xremote) and how often to send it. Leave blank
@@ -163,10 +163,10 @@ export function OscTargetsPanel({ className }: { className?: string }) {
     }
   }
 
-  async function commitPort() {
-    if (portInput === portQuery.data?.port) return;
+  async function commitPort(port: number) {
+    if (port === portQuery.data?.port) return;
     try {
-      const next = await ipc<{ port: number }>("osc:setFeedbackPort", { port: portInput });
+      const next = await ipc<{ port: number }>("osc:setFeedbackPort", { port });
       queryClient.setQueryData(["osc:getFeedbackPort"], next);
       setPortInput(next.port);
       toast.success(`OSC feedback port set to ${next.port}`);

@@ -8,6 +8,7 @@
 
 import { errorMessage } from "../errors.js";
 import { isNameList, storedOr } from "../../types/is-record.js";
+import { CAPTION_COLOR } from "../settings-rules.js";
 import { isColorText, MAX_COLOR_LENGTH } from "../../types/css-color.js";
 import { barConfigStore, MAX_BAR_ITEM_LENGTH, MAX_BAR_ITEMS } from "../bar-config-store.js";
 import { type RouteCtx, json, error, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
@@ -210,8 +211,16 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/caption-colors") {
       const body = await readJsonObject(req);
       const channel = typeof body.channel === "string" ? body.channel : "";
-      const color = typeof body.color === "string" ? body.color : null;
-      const state = await stageController.setCaptionChannelColor(channel, color);
+      // null (or blank) clears the channel back to automatic. Any other value is a color the
+      // channel will keep, so one that is not a hex color is refused rather than read as a clear:
+      // it used to answer 200 and delete the color the channel had.
+      const raw = body.color;
+      const clears = raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "");
+      if (!clears && !(typeof raw === "string" && CAPTION_COLOR.test(raw.trim()))) {
+        error(res, "body.color must be a hex color (#rgb or #rrggbb), or null to go back to automatic");
+        return;
+      }
+      const state = await stageController.setCaptionChannelColor(channel, clears ? null : (raw as string));
       json(res, state);
       return;
     }

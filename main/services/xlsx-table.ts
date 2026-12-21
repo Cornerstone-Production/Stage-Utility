@@ -17,15 +17,8 @@
 //
 // and every <tableColumn name> must match the header cell's text exactly.
 //
-// All of it is therefore done in one pass in `write`, which runs last and can both
-// read and overwrite the parts the writer already produced. Spreading it across
-// per-file transforms meant depending on the order those fire in, which is how the
-// first attempt ended up with table columns named "Column1".
-//
-// The headers are passed IN rather than read back out of the sheet. Header text
-// lives in xl/sharedStrings.xml, which does not exist yet when this runs — reading
-// it returns undefined, which is the second way those columns ended up as
-// "Column1". The caller builds the sheets and already knows every heading.
+// Patch all workbook parts in the final write pass, when they can be read and overwritten.
+// Supply the headers because xl/sharedStrings.xml is unavailable during that pass.
 
 import { escapeHtml } from "./html-escape.js";
 
@@ -73,9 +66,7 @@ export function tableFeature(specs: readonly TableSpec[], namePrefix = "Data") {
           sheetsOptions: unknown[],
           properties: { read(path: string): unknown },
         ): Record<string, string> | undefined {
-          // `read` hands back whatever the writer stored — a Buffer for the node
-          // build, not a string. Reading it as a string silently matched nothing,
-          // which is how the table columns first came out named "Column1".
+          // `read` returns a Buffer under Node.
           const read = (path: string): string | undefined => {
             const raw = properties.read(path);
             return raw == null ? undefined : typeof raw === "string" ? raw : String(raw);

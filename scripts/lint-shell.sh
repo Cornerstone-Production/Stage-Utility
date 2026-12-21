@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # ShellCheck over every shell script in the repo.
 #
-#   scripts/lint-shell.sh
+#   scripts/lint-shell.sh           lint
+#   scripts/lint-shell.sh --list    print the scripts it would lint, sorted, one per line
+#                                   (scripts/lint-shell.test.ts holds that list exactly)
 #
 # CI (.github/workflows/shellcheck.yml) calls this rather than carrying its own
 # file list, so the check you run here is the check that runs there.
@@ -21,11 +23,6 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-command -v shellcheck >/dev/null || {
-  echo "shellcheck is not installed (brew install shellcheck, or apt install shellcheck)" >&2
-  exit 127
-}
-
 files=()
 while IFS= read -r f; do
   [[ -f $f && ! -L $f ]] || continue
@@ -33,7 +30,8 @@ while IFS= read -r f; do
     *.sh) files+=("$f") ;;
     *.*) ;;
     *)
-      first=$(head -n 1 "$f" | LC_ALL=C tr -d '\0' || true)
+      # CR too: a CRLF shebang ends in \r, and would drop the script from the lint.
+      first=$(head -n 1 "$f" | LC_ALL=C tr -d '\0\r' || true)
       [[ $first =~ ^#!.*[/\ ](ba|da|k)?sh([\ ]|$) ]] && files+=("$f")
       ;;
   esac
@@ -45,18 +43,31 @@ if [[ ${#files[@]} -eq 0 ]]; then
   echo "no shell scripts found: refusing to report a vacuous pass" >&2
   exit 1
 fi
+if [[ ${1:-} == --list ]]; then
+  printf '%s\n' "${files[@]}" | LC_ALL=C sort
+  exit 0
+fi
+
+command -v shellcheck >/dev/null || {
+  echo "shellcheck is not installed (brew install shellcheck, or apt install shellcheck)" >&2
+  exit 127
+}
 echo "shellcheck $(shellcheck --version | sed -n 's/^version: //p') over ${#files[@]} scripts"
 
 status=0
 
-# Only a code-named disable passes. `|| true`: grep exits 1 when nothing is wrong.
-loose=$(grep -nE '#[[:space:]]*shellcheck[[:space:]].*disable=' "${files[@]}" \
-  | grep -vE 'disable=SC[0-9]{4}(,SC[0-9]{4})*([^0-9A-Za-z,]|$)' || true)
-if [[ -n $loose ]]; then
-  echo "A shellcheck disable must name the check it silences (disable=SCxxxx):" >&2
-  echo "$loose" >&2
-  status=1
-fi
+# Only a code-named disable passes, and every `disable=` on a directive is held to it:
+# `disable=SC2034 disable=all` would otherwise pass on its first word. A directive runs
+# to the next `#`, where the reason starts. `|| true`: grep exits 1 when nothing matches.
+while IFS=: read -r where line directive; do
+  read -ra words <<<"$directive"
+  for word in "${words[@]}"; do
+    [[ $word == disable=* && ! $word =~ ^disable=SC[0-9]{4}(,SC[0-9]{4})*$ ]] || continue
+    [[ $status -eq 0 ]] && echo "A shellcheck disable must name the check it silences (disable=SCxxxx):" >&2
+    echo "$where:$line: $word" >&2
+    status=1
+  done
+done < <(grep -HnoE '#[[:space:]]*shellcheck[[:space:]][^#]*' "${files[@]}" || true)
 
 # Not `git ls-files | grep -q`: under pipefail grep's early exit can kill git with
 # SIGPIPE and the pipeline then reads as "not found".

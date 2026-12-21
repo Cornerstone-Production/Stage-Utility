@@ -922,8 +922,8 @@ describe("a stream that has died without saying so", () => {
 
     assert.deepEqual(escaped.map(String), [], "a throw out of connect()'s failure handling escaped as an unhandled rejection");
     assert.deepEqual(
-      loggedMatching(/connection attempt failed/),
-      ["[propresenter] connection attempt failed: listener boom"],
+      loggedMatching(/connection attempt failed before it started/),
+      ["[propresenter] the connection attempt failed before it started (listener boom) — backing off quietly"],
       "the throw was not said exactly once on the integration's tagged line",
     );
   });

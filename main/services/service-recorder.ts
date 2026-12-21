@@ -1222,9 +1222,12 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
   }
 
   /** Close every open item, then let the base stamp the record's end once —
-   *  one clock read for both. */
+   *  one clock read for both. A closed record is left as it is, as the base
+   *  leaves its end. */
   protected override finalizeRecord(iso = new Date().toISOString()): void {
-    if (this.current) this.closeItems(this.current.items, iso);
+    const open = this.getOpenRecord();
+    if (!open) return;
+    this.closeItems(open.items, iso);
     super.finalizeRecord(iso);
   }
 }

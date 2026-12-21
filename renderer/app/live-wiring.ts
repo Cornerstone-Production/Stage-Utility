@@ -13,6 +13,7 @@
 
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { isRecord } from "@main/types/is-record";
 import { onNotification } from "../lib/api";
 import { reloadStageState } from "../main/use-stage-state";
 import { QUERY_KEYS } from "./queries";
@@ -32,7 +33,8 @@ export function useStageLiveWiring(): void {
   // if the server:hello below was missed.
   useEffect(() => {
     return onNotification("update:status", (payload: unknown) => {
-      const status = payload as UpdateStatus;
+      if (!isRecord(payload)) return;
+      const status = payload as unknown as UpdateStatus;
       queryClient.setQueryData(QUERY_KEYS.updateStatus, status);
       if (!pendingUpdate() || status.phase === "updating") return;
       if (status.error) {
@@ -70,8 +72,9 @@ export function useStageLiveWiring(): void {
     // Unknown until the first message this page hears.
     let wasConnected: boolean | undefined;
     return onNotification("integrations:state-changed", (payload: unknown) => {
-      const states = payload as IntegrationState[];
-      const connected = states.find((s) => s.id === "planning-center")?.connection === "connected";
+      if (!Array.isArray(payload)) return;
+      const pco = (payload as unknown[]).find((s): s is IntegrationState => isRecord(s) && s.id === "planning-center");
+      const connected = pco?.connection === "connected";
       const before = wasConnected;
       wasConnected = connected;
       if (!connected || before === true) return;

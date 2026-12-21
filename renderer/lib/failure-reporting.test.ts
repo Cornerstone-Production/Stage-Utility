@@ -6,11 +6,14 @@
 // file reports through the shared reporter (report-failure.ts, client-log.ts,
 // optimistic.ts's writers, useFailedReads), or is on the sorted list below.
 //
-// The scan is syntactic and file-level, and walks the parsed tree: a comment or
-// a string that names `logFailure` satisfies nothing, only a CALL does. It does
-// not prove each toast has its own line — the helpers' own tests do that at the
-// fetch boundary — it stops a file from toasting caught errors with no way to
-// log at all, which is how the 36 files this started from were.
+// The scan is syntactic and walks the parsed tree: a comment or a string that
+// names `logFailure` satisfies nothing, only a CALL does. Each toast of a caught
+// error is held to its own catch: it must sit in a `catch` block, or a function
+// passed to `.catch(...)` / the second argument of `.then(...)`, that itself calls
+// a logging helper. One logged catch cannot cover a neighbour, which is how a file
+// with a dozen reporting catches still toasted one failure the log never heard
+// about. A toast outside any catch (a reporter's own body, a branch on a returned
+// error) cannot be tied to one, so for it the file merely has to log somewhere.
 //
 // The list is the debt: each entry is a file this refactor could not touch, with
 // the reason beside it. Shrink it; never add to it without saying why.
@@ -30,8 +33,8 @@ const LOGGING_CALLS = new Set(["logFailure", "logReadFailure", "logToServer", "r
 
 /** Sorted, one file per line. Why each is here is in the report that added this. */
 const NOT_YET_LOGGING = [
-  "app/mic-slots/saved-layouts.tsx", // mic-slots is held by another branch
-  "app/mic-slots/use-mic-slots.ts", // mic-slots is held by another branch
+  "settings/sections/advanced-section.tsx", // some catches toast with no log line; found when the scan went per toast
+  "settings/sections/service-history-section.tsx", // some catches toast with no log line; found when the scan went per toast
 ];
 
 function walkFiles(dir: string): string[] {
@@ -51,46 +54,67 @@ const calleeName = (call: ts.CallExpression): string | null => {
   return null;
 };
 
-/** Does the file toast a caught error, and does it log anywhere? */
-function scan(source: string): { toastsCaughtError: boolean; logs: boolean } {
-  const sf = ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let toastsCaughtError = false;
-  let logs = false;
+const CATCH_HANDLER_ARG = { catch: 0, then: 1 } as const;
+
+/** The block a caught failure is handled in, when `n` opens one. */
+function catchScope(n: ts.Node): ts.Node | null {
+  if (ts.isCatchClause(n)) return n.block;
+  if (!ts.isArrowFunction(n) && !ts.isFunctionExpression(n)) return null;
+  const call = n.parent;
+  if (!ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) return null;
+  const method = call.expression.name.text;
+  return (method === "catch" || method === "then") && call.arguments.indexOf(n) === CATCH_HANDLER_ARG[method] ? n : null;
+}
+
+function containsCall(node: ts.Node, matches: (name: string) => boolean): boolean {
+  let found = false;
   const visit = (n: ts.Node): void => {
     if (ts.isCallExpression(n)) {
       const name = calleeName(n);
-      if (name === "toast.error" && n.arguments.some((a) => containsCall(a, "errorMessage"))) toastsCaughtError = true;
-      if (name && LOGGING_CALLS.has(name)) logs = true;
+      if (name !== null && matches(name)) found = true;
     }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return { toastsCaughtError, logs };
-}
-
-function containsCall(node: ts.Node, callee: string): boolean {
-  let found = false;
-  const visit = (n: ts.Node): void => {
-    if (ts.isCallExpression(n) && calleeName(n) === callee) found = true;
     if (!found) ts.forEachChild(n, visit);
   };
   visit(node);
   return found;
 }
 
+const logs = (node: ts.Node) => containsCall(node, (name) => LOGGING_CALLS.has(name));
+
+/** The 1-based line of each caught-error toast with no logging call beside it. */
+function unloggedToasts(source: string): number[] {
+  const sf = ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const fileLogs = logs(sf);
+  const lines: number[] = [];
+  const visit = (n: ts.Node, scope: ts.Node | null): void => {
+    const here = catchScope(n) ?? scope;
+    if (ts.isCallExpression(n) && calleeName(n) === "toast.error" && n.arguments.some((a) => containsCall(a, (name) => name === "errorMessage"))) {
+      if (!(here ? logs(here) : fileLogs)) lines.push(sf.getLineAndCharacterOfPosition(n.getStart()).line + 1);
+    }
+    ts.forEachChild(n, (c) => visit(c, here));
+  };
+  visit(sf, null);
+  return lines;
+}
+
 describe("renderer failures reach /log", () => {
-  it("the scan tells a call from prose, and a toast alone from a toast with a line", () => {
-    assert.deepEqual(scan('// logFailure("x")\nconst s = "reportFailure(";\ntoast.error(`no: ${errorMessage(e)}`);'), { toastsCaughtError: true, logs: false });
-    assert.deepEqual(scan("toast.error(`no: ${errorMessage(e)}`);\nlogFailure(\"x\", \"y\", e);"), { toastsCaughtError: true, logs: true });
-    assert.deepEqual(scan('toast.error("Pick a file first.");'), { toastsCaughtError: false, logs: false });
+  it("the scan tells a call from prose, and one toast from its neighbour's log line", () => {
+    assert.deepEqual(unloggedToasts('// logFailure("x")\nconst s = "reportFailure(";\ntoast.error(`no: ${errorMessage(e)}`);'), [3]);
+    assert.deepEqual(unloggedToasts("toast.error(`no: ${errorMessage(e)}`);\nlogFailure(\"x\", \"y\", e);"), []);
+    assert.deepEqual(unloggedToasts('toast.error("Pick a file first.");'), []);
+    // The file logs, and so does the first catch: the second and third toasts are still silent.
+    const several = [
+      "async function a() { try { await x(); } catch (e) { toast.error(`a: ${errorMessage(e)}`); logFailure('t', 'a', e); } }",
+      "async function b() { try { await x(); } catch (e) { toast.error(`b: ${errorMessage(e)}`); } }",
+      "void x().catch((e) => toast.error(`c: ${errorMessage(e)}`));",
+      "void x().then(() => 1, (e) => { toast.error(`d: ${errorMessage(e)}`); logToServer('t', 'd'); });",
+    ].join("\n");
+    assert.deepEqual(unloggedToasts(several), [2, 3]);
   });
 
-  it("every file that toasts a caught error logs, but the ones named here", () => {
+  it("every toast of a caught error is logged in its own catch, but the files named here", () => {
     const silent = walkFiles(RENDERER)
-      .filter((f) => {
-        const r = scan(fs.readFileSync(f, "utf8"));
-        return r.toastsCaughtError && !r.logs;
-      })
+      .filter((f) => unloggedToasts(fs.readFileSync(f, "utf8")).length > 0)
       .map((f) => path.relative(RENDERER, f).split(path.sep).join("/"))
       .sort();
     assert.deepEqual(silent, NOT_YET_LOGGING);

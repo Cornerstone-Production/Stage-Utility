@@ -148,22 +148,22 @@ function DeviceEditor({ device: d, focusName, onUpdate, onRemove }: { device: Pa
  * (snakes, pockets, drops, RF) are referenced by each endpoint's From/To path.
  * A click opens that device's editor under its row; one is open at a time.
  */
-export function PatchDeviceManager({ devices, onChange }: { devices: PatchDevice[]; onChange: (d: PatchDevice[]) => void }) {
+export function PatchDeviceManager({ devices, onChange }: { devices: PatchDevice[]; onChange: (change: (prev: PatchDevice[]) => PatchDevice[]) => void }) {
   const [openId, setOpenId] = useState<string | null>(null);
   // Set by Add device, so the new device's name is selected for typing.
   const [addedId, setAddedId] = useState<string | null>(null);
 
   function update(id: string, patch: Partial<PatchDevice>) {
-    onChange(devices.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+    onChange((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d)));
   }
   function add() {
     const id = uid("dev");
-    onChange([...devices, { id, name: firstFreeNumbered("Device", (s) => devices.some((x) => x.name === s), devices.length + 1), kind: "rack", inputs: 8, outputs: 0 }]);
+    onChange((prev) => [...prev, { id, name: firstFreeNumbered("Device", (s) => prev.some((x) => x.name === s), prev.length + 1), kind: "rack", inputs: 8, outputs: 0 }]);
     setOpenId(id);
     setAddedId(id);
   }
   function remove(id: string) {
-    onChange(devices.filter((d) => d.id !== id));
+    onChange((prev) => prev.filter((d) => d.id !== id));
     if (openId === id) setOpenId(null);
   }
 

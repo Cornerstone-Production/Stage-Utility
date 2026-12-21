@@ -148,9 +148,12 @@ export class KeyedRecordStore<T extends Keyed> {
     if (this.cache) return this.cache;
     // Share the load so concurrent callers run migrateLegacy once.
     if (!this.loading) {
-      this.loading = this.loadOnce().finally(() => {
-        this.loading = null;
+      // Cleared only while it is still this load: after invalidate() a newer
+      // load holds the field, and clearing that let a third start beside it.
+      const load: Promise<Map<string, T>> = this.loadOnce().finally(() => {
+        if (this.loading === load) this.loading = null;
       });
+      this.loading = load;
     }
     return this.loading;
   }
@@ -332,7 +335,9 @@ export class KeyedRecordStore<T extends Keyed> {
   }
 
   /** Delete one record. Returns true if it existed. Throws, removing nothing,
-   *  when its file could not be read. */
+   *  when its file could not be read, or could not be removed: the record
+   *  leaves the cache only once its file is gone, or it read as deleted until
+   *  a restart brought it back. */
   async delete(serviceKey: string): Promise<boolean> {
     return this.enqueue(async () => {
       const map = await this.loadAll();
@@ -345,8 +350,8 @@ export class KeyedRecordStore<T extends Keyed> {
         );
       }
       if (!map.has(serviceKey)) return false;
-      map.delete(serviceKey);
       await fs.rm(path.join(this.dir(), safeName(serviceKey)), { force: true });
+      map.delete(serviceKey);
       return true;
     });
   }

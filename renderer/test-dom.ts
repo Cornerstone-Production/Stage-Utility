@@ -12,6 +12,7 @@
 //   teardown();
 
 import { registerHooks } from "node:module";
+import { beforeEach } from "node:test";
 import { format } from "node:util";
 
 import { act } from "react";
@@ -31,6 +32,19 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier !== "@tanstack/router-core/isServer") return nextResolve(specifier, context);
     return nextResolve(specifier, { ...context, conditions: ["browser", ...context.conditions] });
+  },
+});
+
+// The toast store is module-global, and a Toaster shows what is already in it,
+// so a toast an earlier test left would appear in the next test's Toaster. Noted
+// here when a file loads it, and emptied before each test (see installDom).
+// Never imported from here: most DOM tests render no toast.
+let toastModule: string | null = null;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context);
+    if (/\/renderer\/components\/ui\/toast\.(js|tsx)$/.test(resolved.url)) toastModule = resolved.url;
+    return resolved;
   },
 });
 
@@ -115,6 +129,11 @@ export function installDom(
   { intersectionObserver = false, matchMedia = false, url = "http://localhost:8788/" }: PlatformStubs = {},
 ): () => void {
   const dom = new JSDOM(html, { pretendToBeVisual: true, url });
+  beforeEach(async () => {
+    if (!toastModule) return;
+    const { __resetToastsForTests } = (await import(toastModule)) as typeof import("./components/ui/toast.js");
+    act(() => __resetToastsForTests());
+  });
   const g = globalThis as unknown as Record<string, unknown>;
 
   const previous = new Map<string, PropertyDescriptor | undefined>();
@@ -592,4 +611,26 @@ export async function resetClientCaches(): Promise<void> {
   const { __resetReplayCacheForTests } = await import("./lib/api.js");
   __resetForTests();
   __resetReplayCacheForTests();
+}
+
+/**
+ * Set the page's clock (`serverClock`) to `ms`, as a server reading would, from
+ * which it runs on in real time.
+ *
+ * For a file whose fixtures are dated: a live History chart runs its x axis to
+ * the clock, so a record dated months back, read against the host's clock, draws
+ * an axis that grows a tick and a formatted label every half hour since the
+ * fixture's date. Every render then gets slower with each day the suite is run,
+ * and past a point an act() scope stops draining: history-arriving's (b2) timed
+ * out at 120 s in CI while it still passed on a fast laptop. Call it in
+ * `beforeEach`, at an instant on the fixture's own day.
+ *
+ * Imported when called, like resetClientCaches: the clock logs through the
+ * client log, which binds to the DOM global when it loads.
+ */
+export async function pinPageClock(ms: number): Promise<void> {
+  const { serverClock } = await import("./lib/server-clock.js");
+  serverClock.reset();
+  // A zero round trip: a paired reading is believed at once, not slewed toward.
+  serverClock.observe(ms, 0);
 }

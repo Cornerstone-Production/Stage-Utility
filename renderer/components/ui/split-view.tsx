@@ -193,7 +193,7 @@ export function SplitView({
               // gap — should be the rail's colour rather than the content's.
               className="fixed left-0 top-0 z-50 flex h-full w-64 max-w-[82vw] flex-col overflow-hidden bg-rail pt-[env(safe-area-inset-top)] shadow-xl focus:outline-none"
             >
-              <DialogPrimitive.Title className="sr-only">Settings navigation</DialogPrimitive.Title>
+              <DialogPrimitive.Title className="sr-only">Navigation</DialogPrimitive.Title>
               <SidebarChromeProvider value={chrome}>
                 {/* Not while pinned: the drawer's exit animation keeps its content
                     mounted, and a second copy of the sidebar meant two of every

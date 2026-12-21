@@ -1,12 +1,14 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { syncBuiltinESMExports } from "node:module";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("archive-svc-");
 
 const { sampleArchive } = await import("./sample-archive.js");
+const fsDefault = (await import("node:fs/promises")).default;
 const { parseRows } = await import("../csv.js");
 const { readArchiveRows } = await import("./archive-rows.js");
 
@@ -185,10 +187,166 @@ test("closeService releases the appenders so a later tick reopens cleanly", asyn
   const ctx = { serviceKey: "st1:p3:t1", serviceDate: "2026-07-26" };
   sampleArchive.recordEvent(ctx, "pco", "item", "one");
   await sampleArchive.flush();
-  sampleArchive.closeService(ctx.serviceKey);
+  assert.equal(await sampleArchive.closeService(ctx.serviceKey), true);
   sampleArchive.recordEvent(ctx, "pco", "item", "two");
   await sampleArchive.flush();
   const r = await rows(ctx, "events.csv");
   assert.equal(r.length, 3, "header written once across the close");
   assert.equal(r[2][3], "two");
+});
+
+/**
+ * Hold the append of each row whose text includes one of `markers` until its
+ * release(), and count appends in flight per file. Real files otherwise.
+ */
+function holdAppends(t: TestContext, ...markers: string[]) {
+  const real = fsDefault.appendFile;
+  const gate = (marker: string) => {
+    let release!: () => void;
+    let begin!: () => void;
+    const g = {
+      marker,
+      landed: false,
+      released: new Promise<void>((resolve) => (release = resolve)),
+      started: new Promise<void>((resolve) => (begin = resolve)),
+      release: () => release(),
+      begin: () => begin(),
+    };
+    return g;
+  };
+  const gates = markers.map(gate);
+  const inFlight = new Map<string, number>();
+  const state = { mostAtOnce: 0, gates };
+  t.mock.method(fsDefault, "appendFile", (async (file: string, data: string, enc: BufferEncoding) => {
+    const n = (inFlight.get(file) ?? 0) + 1;
+    inFlight.set(file, n);
+    state.mostAtOnce = Math.max(state.mostAtOnce, n);
+    try {
+      const g = gates.find((x) => data.includes(x.marker));
+      g?.begin();
+      if (g) await g.released;
+      await real(file, data, enc);
+      if (g) g.landed = true;
+    } finally {
+      inFlight.set(file, (inFlight.get(file) ?? 1) - 1);
+    }
+  }) as never);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return state;
+}
+
+async function headerDown(ctx: typeof CTX): Promise<void> {
+  sampleArchive.recordAttendance(ctx, { attendance: 1, occupancy: 1, rawAttendance: 1 });
+  await sampleArchive.flush(); // only the rows after this are held
+}
+
+const taperRow = (ctx: typeof CTX, n: number) =>
+  sampleArchive.recordAttendance(ctx, { attendance: n, occupancy: 2, rawAttendance: n });
+
+// Releasing a service's writers with a row still queued lost that row from
+// every later flush(), and the attendance taper (which writes on after SPL
+// closes the archive) then built a second writer appending to the same file.
+test("closeService resolves after a row queued before it has landed", async (t) => {
+  const ctx = { serviceKey: "st1:p-close:a", serviceDate: "2026-07-26" };
+  await headerDown(ctx);
+  const { gates: [row] } = holdAppends(t, "4242");
+  taperRow(ctx, 4242);
+  await row.started;
+  const closing = sampleArchive.closeService(ctx.serviceKey);
+  setImmediate(row.release);
+  await closing;
+  assert.equal(row.landed, true, "close resolved with a queued row still unwritten");
+});
+
+test("closeService waits for a row queued while it was waiting", async (t) => {
+  const ctx = { serviceKey: "st1:p-close:e", serviceDate: "2026-07-26" };
+  await headerDown(ctx);
+  const { gates: [first, second] } = holdAppends(t, "4646", "4747");
+  taperRow(ctx, 4646);
+  await first.started;
+  const closing = sampleArchive.closeService(ctx.serviceKey);
+  taperRow(ctx, 4747); // the next tick, while the first is still out
+  first.release();
+  await second.started;
+  setImmediate(second.release);
+  await closing;
+  assert.equal(second.landed, true, "close resolved with a row queued during its wait still unwritten");
+});
+
+test("flush() still waits for a row queued before closeService", async (t) => {
+  const ctx = { serviceKey: "st1:p-close:b", serviceDate: "2026-07-26" };
+  await headerDown(ctx);
+  const { gates: [row] } = holdAppends(t, "4343");
+  taperRow(ctx, 4343);
+  await row.started;
+  const closing = sampleArchive.closeService(ctx.serviceKey);
+  setImmediate(row.release);
+  await sampleArchive.flush();
+  assert.equal(row.landed, true, "flush() missed a row queued before the close");
+  await closing;
+});
+
+test("a row after closeService never shares the file with a writer still appending", async (t) => {
+  const ctx = { serviceKey: "st1:p-close:c", serviceDate: "2026-07-26" };
+  await headerDown(ctx);
+  const held = holdAppends(t, "4444", "4545");
+  const [first, next] = held.gates;
+  taperRow(ctx, 4444);
+  await first.started;
+  const closing = sampleArchive.closeService(ctx.serviceKey);
+  taperRow(ctx, 4545); // the taper's next tick, while the first row is still out
+  next.release(); // not held itself: only counted
+  // A second writer appends it at once. One writer queues it behind the first,
+  // so stop waiting for it after 100 ms.
+  await Promise.race([next.started, new Promise((resolve) => setTimeout(resolve, 100))]);
+  first.release();
+  await closing;
+  await sampleArchive.flush();
+  assert.equal(held.mostAtOnce, 1, "two writers appended to one file at once");
+  const r = await rows(ctx, "attendance.csv");
+  assert.deepEqual(r.slice(1).map((row) => row[1]), ["1", "4444", "4545"], "rows out of order or missing");
+});
+
+test("closeService keeps the writers of a service that is open again", async () => {
+  const ctx = { serviceKey: "st1:p-close:d", serviceDate: "2026-07-26" };
+  sampleArchive.recordEvent(ctx, "pco", "item", "one");
+  assert.equal(await sampleArchive.closeService(ctx.serviceKey, () => true), false);
+  sampleArchive.recordEvent(ctx, "pco", "item", "two");
+  await sampleArchive.flush();
+  assert.equal((await rows(ctx, "events.csv")).length, 3);
+  assert.equal(await sampleArchive.closeService(ctx.serviceKey), true);
+});
+
+test("a merge waits for a source row still queued, and moves it", async (t) => {
+  const src = { serviceKey: "st1:p-merge:9am", serviceDate: "2026-07-26" };
+  const tgt = { serviceKey: "st1:p-merge:11am", serviceDate: "2026-07-26" };
+  await headerDown(src);
+  await headerDown(tgt);
+  const { gates: [row] } = holdAppends(t, "4848");
+  taperRow(src, 4848);
+  await row.started;
+  // Let the row land only once the merge has read the source (a merge that
+  // does not wait reads it at once), or after 100 ms (one that waits reads
+  // nothing until the row is down).
+  const realRead = fsDefault.readFile;
+  let sourceRead!: () => void;
+  const readDone = new Promise<void>((resolve) => (sourceRead = resolve));
+  t.mock.method(fsDefault, "readFile", (async (...args: Parameters<typeof realRead>) => {
+    const out = await realRead(...args);
+    if (String(args[0]).startsWith(dirFor(src))) sourceRead();
+    return out;
+  }) as never);
+  syncBuiltinESMExports();
+  const merging = sampleArchive.mergeInto(src, tgt);
+  await Promise.race([readDone, new Promise((resolve) => setTimeout(resolve, 100))]);
+  row.release();
+  const moved = await merging;
+  assert.equal(moved.attendance, 2, "the queued row was not moved");
+  const r = await rows(tgt, "attendance.csv");
+  assert.ok(r.some((cells) => cells.includes("4848")), "the queued row is not in the merged file");
+  await assert.rejects(fs.stat(dirFor(src)), "the source archive was left behind");
 });

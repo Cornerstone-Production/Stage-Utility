@@ -76,6 +76,35 @@ test("a Planning Center refresh interval outside 1 to 1440 minutes is refused, n
   }
 });
 
+test("an integration port that is not a whole number from 1 to 65535 is refused, not saved", async () => {
+  // configNumber was parseInt: "4455abc" saved as 4455, 1.5 and 70000 went to the dialler.
+  for (const port of ["4455abc", 1.5, "1.5", 70000, 0, -1, "70000", "abc", true]) {
+    const out = await callRoute(integrationRoutes, "/api/integrations/obs/config", {
+      method: "POST",
+      body: { config: { host: "10.0.0.5", port } },
+    });
+    assert.equal(out.status, 400, `${JSON.stringify(port)} should be refused`);
+    assert.match(String((out.json as { error: string }).error), /port must be a whole number from 1 to 65535/);
+  }
+});
+
+test("a ProPresenter instance's port is held to the same range", async () => {
+  const out = await callRoute(integrationRoutes, "/api/integrations/propresenter/config", {
+    method: "POST",
+    body: { config: { instances: [{ id: "a", host: "h", port: 1024 }, { id: "b", host: "h", port: "99999" }] } },
+  });
+  assert.equal(out.status, 400);
+  assert.match(String((out.json as { error: string }).error), /instances\[1\]\.port must be a whole number from 1 to 65535/);
+});
+
+test("the OSC feedback port is refused unless a whole number from 1 to 65535", async () => {
+  for (const port of ["4455abc", 1.5, 70000, 0]) {
+    const out = await callRoute(integrationRoutes, "/api/osc/feedback-port", { method: "POST", body: { port } });
+    assert.equal(out.status, 400, `${JSON.stringify(port)} should be refused`);
+    assert.match(String((out.json as { error: string }).error), /from 1 to 65535/);
+  }
+});
+
 test("NaN and Infinity are refused", async () => {
   // JSON has no literal for either, so they arrive as raw tokens. Without the
   // isFinite check, Infinity reaches setInterval and NaN becomes a 0ms interval.

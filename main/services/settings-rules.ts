@@ -4,7 +4,11 @@
 // restore (settings-restore-check.ts), so the two cannot drift apart. Pure: no
 // store, no I/O.
 
+import * as path from "node:path";
+
+import { isOneLine, MAX_PATH_LENGTH } from "../types/is-record.js";
 import { clamp, inRange, type Range } from "./clamp.js";
+import { PORT_RANGE, configPort } from "./integration-targets.js";
 import { isSafeKey } from "./safe-key.js";
 
 /** A `#rrggbb` colour, either case. */
@@ -131,9 +135,24 @@ function refreshMinutes(v: unknown): number {
   return typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : NaN;
 }
 
-/** Why an integration's config cannot be saved, or null. Only Planning
- *  Center's refreshIntervalMin is held to a range; unset (null or "") runs at 60. */
+/** A port field that is set must be a whole number from 1 to 65535. Unset (null or "") is allowed. */
+function portProblem(field: string, v: unknown): string | null {
+  if (v === undefined || v === null || v === "") return null;
+  return configPort(v) === null ? `${field} must be a whole number from ${PORT_RANGE.min} to ${PORT_RANGE.max}` : null;
+}
+
+/** Why an integration's config cannot be saved, or null. Planning Center's
+ *  refreshIntervalMin is held to a range (unset, null or "", runs at 60); any
+ *  `port`, and each ProPresenter instance's, to a real port number. */
 export function integrationConfigProblem(id: string, config: Record<string, unknown>): string | null {
+  const port = portProblem("port", config.port);
+  if (port) return port;
+  if (id === "propresenter" && Array.isArray(config.instances)) {
+    for (const [i, inst] of config.instances.entries()) {
+      const p = inst && typeof inst === "object" ? portProblem(`instances[${i}].port`, (inst as Record<string, unknown>).port) : null;
+      if (p) return p;
+    }
+  }
   if (id !== "planning-center" || !Object.hasOwn(config, "refreshIntervalMin")) return null;
   const v = config.refreshIntervalMin;
   if (v === null || v === "") return null;
@@ -166,6 +185,17 @@ export function clampMeterRate(ms: number): number {
 }
 
 /** The automatic-backup schedule as setSchedule stores it. */
+/**
+ * A backup destination a save takes: blank (the data directory), or an absolute
+ * path of one line within MAX_PATH_LENGTH. A relative one would resolve against
+ * wherever the server was started from, which moves with the service manager.
+ */
+export function isBackupDestination(d: string): boolean {
+  if (!isOneLine(d, MAX_PATH_LENGTH)) return false;
+  const trimmed = d.trim();
+  return trimmed === "" || path.isAbsolute(trimmed);
+}
+
 export function clampSchedule<S extends { intervalDays?: number; keep?: number; destination?: string }>(s: S): S {
   const out = { ...s };
   if (out.intervalDays != null) out.intervalDays = clamp(Math.round(out.intervalDays), 1, 365);

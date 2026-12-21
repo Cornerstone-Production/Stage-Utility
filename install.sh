@@ -432,7 +432,9 @@ if [ "${STAGE_UPDATE_MODE:-}" = "swap" ]; then
   if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ] || [ -n "$RESTART_HELD" ]; then
     say "Swap complete. Restart deferred."
     if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ]; then
-      date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
+      # The marker is how the app learns a restart is pending; log a failure, carry on.
+      date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null ||
+        echo "[update] could not write the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING; the app will not show that a restart is waiting"
     fi
     write_result true ""
     log "update staged; restart deferred"
@@ -474,6 +476,15 @@ plist_env() { sed -n "s:.*<key>$1</key><string>\(.*\)</string>.*:\1:p" "$2" | he
 if [ "$OS" = linux ]; then
   command -v systemctl >/dev/null || die "systemd not found. Re-run with STAGE_NO_SERVICE=1 and start it yourself."
   say "Installing the systemd service"
+  # A path with a space must survive systemd's parsing: ExecStart= and Environment=
+  # take double-quoted words (\ and " escaped, % doubled, and $ doubled in ExecStart=).
+  # WorkingDirectory= takes the rest of the line and does not unquote, so it is bare.
+  unit_q() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'; }
+  U_DATA="$(unit_q "STAGE_UTILITY_DATA=${DATA}")"
+  U_ROOT="$(unit_q "STAGE_UTILITY_ROOT=${PREFIX}/current")"
+  U_NODE="$(unit_q "${PREFIX}/current/node" | sed 's/\$/$$/g')"
+  U_SERVER="$(unit_q "${PREFIX}/current/server.mjs" | sed 's/\$/$$/g')"
+  U_WORK="$(printf '%s' "${PREFIX}/current" | sed 's/%/%%/g')"
   cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<UNIT
 [Unit]
 Description=Stage Utility
@@ -484,14 +495,14 @@ Wants=network-online.target
 Type=simple
 User=${SERVICE_USER}
 Environment=NODE_ENV=production
-Environment=STAGE_UTILITY_DATA=${DATA}
+Environment="${U_DATA}"
 Environment=STAGE_UTILITY_PORT=${PORT}
-Environment=STAGE_UTILITY_ROOT=${PREFIX}/current
+Environment="${U_ROOT}"
 # Declares how this copy was installed, so the in-app updater picks the right
 # strategy instead of inferring one from the path.
 Environment=STAGE_UTILITY_INSTALL_KIND=tarball
-WorkingDirectory=${PREFIX}/current
-ExecStart=${PREFIX}/current/node ${PREFIX}/current/server.mjs
+WorkingDirectory=${U_WORK}
+ExecStart="${U_NODE}" "${U_SERVER}"
 # Port 80 for a non-root service. Declared on the UNIT, not stamped onto a
 # binary: setcap applies to one release directory, so it was silently lost the
 # first time an in-app update swapped in a new one. An ambient capability is a
