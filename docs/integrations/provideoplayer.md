@@ -32,7 +32,8 @@ its **Network API** over HTTP:
   not a tick — a cue change, a scrub, a restart, or a display that has been
   asleep — and holds still while a clip is paused.
 - The API token, if you use one, is stored encrypted with the other secrets and
-  never appears in a log line.
+  never appears in a log line. **Test connection** and the poll send it the same
+  way, trimmed of spaces and line breaks either side.
 
 ## Setup
 

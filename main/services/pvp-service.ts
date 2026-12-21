@@ -112,6 +112,13 @@ export function pvpFetch(origin: PvpOrigin, url: PvpUrl, init: RequestInit): Pro
   return fetch(pinToOrigin(origin, url, "pvp"), init);
 }
 
+/** What configure() polls and test() tries: one reading of the settings, so Test
+ *  cannot pass or fail on a token the live poll would not send. */
+function dialPvp(host: string, port: number, https: boolean, token: string | null): PvpTarget | null {
+  const at = dialTarget(host, port);
+  return at && { ...at, https, token: token?.trim() || null };
+}
+
 class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
   private imageDurationSec: number = DEFAULT_IMAGE_DURATION_SEC;
   private lastBroadcastAtMs = 0;
@@ -140,8 +147,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
       console.warn(`[pvp] image duration ${imageDurationSec} ignored, using ${DEFAULT_IMAGE_DURATION_SEC}`);
       this.imageDurationSec = DEFAULT_IMAGE_DURATION_SEC;
     }
-    const at = dialTarget(host, port);
-    this.retarget(at && { ...at, https, token: token?.trim() || null });
+    this.retarget(dialPvp(host, port, https, token));
   }
 
   /** A (re)configure is a fresh start: the hold times and the playlist tree may belong to a machine the operator switched away from. */
@@ -267,13 +273,14 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     https: boolean,
     token: string | null,
   ): Promise<{ ok: boolean; message?: string }> {
-    const t: PvpTarget = { host, port, https, token };
+    const t = dialPvp(host, port, https, token);
+    if (!t) return { ok: false, message: "Host and Port are required" };
     try {
       const layers = await this.fetchWorkspace(t);
       const withContent = layers.filter(hasContent).length;
       return {
         ok: true,
-        message: `Connected to ProVideoPlayer at ${host}:${port} — ${layers.length} layers, ${withContent} with content`,
+        message: `Connected to ProVideoPlayer at ${t.host}:${t.port} — ${layers.length} layers, ${withContent} with content`,
       };
     } catch (err) {
       const msg = errorMessage(err);

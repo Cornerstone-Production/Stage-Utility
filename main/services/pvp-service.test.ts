@@ -341,6 +341,22 @@ describe("command() proves the write landed", () => {
     assert.ok(!res.detail.includes("s3cret-token-value"), res.detail);
     assert.ok(!(probe.message ?? "").includes("s3cret-token-value"), probe.message);
   });
+
+  test("Test connection sends the token the live poll sends", async () => {
+    // GUARD. configure() trimmed the saved token and test() sent it raw, so a
+    // token pasted with a trailing newline polled fine and failed Test.
+    const sent: (string | null)[] = [];
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers).get("authorization"));
+      return new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const svc = new PvpService();
+    started.push(svc);
+    svc.configure("pvp.invalid", 1, false, " tok\n", 20);
+    await svc.readLayers();
+    await svc.test("pvp.invalid", 1, false, " tok\n");
+    assert.deepEqual([...new Set(sent)], ["Bearer tok"], "Test and the live poll sent different tokens");
+  });
 });
 
 describe("readLayers", () => {

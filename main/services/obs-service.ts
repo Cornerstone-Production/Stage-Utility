@@ -7,13 +7,14 @@ import { dialTarget, StatusIntegration } from "./integration-base.js";
 import { recordElapsedMs } from "./obs-record-clock.js";
 import {
   closeCodeOf,
+  ObsTimeoutError,
   ObsWebSocketAdapter,
   standDownReason,
   type ObsAdapter,
   type ObsClose,
   type ObsEvent,
 } from "./obs-protocol.js";
-import { scrubCause } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
 
 /** How often the record anchor is re-read while recording: a drift correction (OBS's `outputDuration` counts what was recorded, which lags wall-clock on dropped frames), not a timecode poll. */
@@ -57,6 +58,45 @@ export function recordAnchorFrom(
 }
 
 /**
+ * Fold a `GetRecordStatus` answer: OBS's own word on recording, pause and anchor,
+ * newer than any event that arrived before it on the same socket. A paused
+ * duration that has not moved keeps its stamp, or every keepalive would
+ * republish a number that cannot have changed.
+ */
+export function foldRecordStatus(prev: ObsStatusDTO, rec: Record<string, unknown>, at: number = Date.now()): ObsStatusDTO {
+  const recording = rec.outputActive === true;
+  const recordPaused = rec.outputPaused === true;
+  const anchor = recordAnchorFrom(rec, recording, at);
+  const held = recordPaused && prev.recordPaused && anchor.recordAnchorMs === prev.recordAnchorMs;
+  return { ...prev, recording, recordPaused, ...(held ? {} : anchor) };
+}
+
+/** The status reads a connection is seeded from. The keepalive repeats the record
+ *  read always and each other read until it has been answered on this connection. */
+const STATUS_READS = {
+  record: { request: "GetRecordStatus", what: "record anchor", fold: foldRecordStatus },
+  stream: {
+    request: "GetStreamStatus",
+    what: "streaming state",
+    fold: (s: ObsStatusDTO, r: Record<string, unknown>): ObsStatusDTO => ({ ...s, streaming: r.outputActive === true }),
+  },
+  virtualCam: {
+    request: "GetVirtualCamStatus",
+    what: "virtual camera state",
+    fold: (s: ObsStatusDTO, r: Record<string, unknown>): ObsStatusDTO => ({ ...s, virtualCam: r.outputActive === true }),
+  },
+} as const;
+type StatusRead = keyof typeof STATUS_READS;
+const ALL_READS = Object.keys(STATUS_READS) as StatusRead[];
+
+/** What configure() dials and test() tries: one reading of the settings, so Test
+ *  cannot pass or fail on a password the live connection would not send. */
+function dialObs(host: string, port: number, password: string | null) {
+  const at = dialTarget(host, port);
+  return at && { ...at, password: password?.trim() || null };
+}
+
+/**
  * Fold one OBS event into the status snapshot. Pure + exported for tests.
  * RecordStateChanged keeps `recording` true while paused, and rolls the anchor
  * forward to `at` so a resume does not replay the pause as recorded time.
@@ -95,22 +135,27 @@ export function logOutputChange(before: ObsStatusDTO, after: ObsStatusDTO): void
 class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: number; password: string | null }> {
   private adapter: ObsWebSocketAdapter | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
-  private readonly anchorOutages = new OutageLog();
+  private readonly readOutages = new OutageLog();
+  /** The snapshot a connection is building while its status reads are out, or
+   *  null once published. Events that arrive meanwhile fold in here, in socket
+   *  order with the reads, so the newer of the two wins. */
+  private seeding: ObsStatusDTO | null = null;
+  /** Status reads not yet answered on this connection; the keepalive retries them. */
+  private unread = new Set<StatusRead>();
 
   constructor() {
     super("obs", "obs:status", OFFLINE);
   }
 
   configure(host: string, port: number, password: string | null): void {
-    const at = dialTarget(host, port);
-    this.retarget(at && { ...at, password: password?.trim() || null });
+    this.retarget(dialObs(host, port, password));
   }
 
   protected override get startNote(): string | null {
     return this.target && `connecting ${this.target.host}:${this.target.port}`;
   }
 
-  /** Close the socket and the timecode poll; the base clears the retry timer and drops the snapshot to OFFLINE. */
+  /** Close the socket and the keepalive; the base clears the retry timer and drops the snapshot to OFFLINE. */
   protected override teardown(): void {
     this.clearPoll();
     this.adapter?.close();
@@ -125,15 +170,25 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
     return this.last.connected ? this.adapter : null;
   }
 
+  /** What Test connection does after a stand-down, as its message promises:
+   *  connect again. Nothing while the connection is running. */
+  resume(): void {
+    if (this.running) return;
+    this.resetReport();
+    this.start();
+  }
+
   /** One-shot reachability check for the Integrations "Test connection" button. */
   async test(
     host: string,
     port: number,
     password: string | null,
   ): Promise<{ ok: boolean; message?: string }> {
-    const adapter = new ObsWebSocketAdapter(host, port);
+    const t = dialObs(host, port, password);
+    if (!t) return { ok: false, message: "Host and Port are required" };
+    const adapter = new ObsWebSocketAdapter(t.host, t.port);
     try {
-      await adapter.connect({ password });
+      await adapter.connect({ password: t.password });
       const ver = await adapter.request("GetVersion");
       const obsVer = typeof ver.obsVersion === "string" ? ver.obsVersion : "?";
       const wsVer = typeof ver.obsWebSocketVersion === "string" ? ver.obsWebSocketVersion : "?";
@@ -164,32 +219,16 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
         adapter.close();
         return;
       }
-      const snap: ObsStatusDTO = { ...OFFLINE, connected: true };
-      try {
-        const rec = await adapter.request("GetRecordStatus");
-        snap.recording = rec.outputActive === true;
-        snap.recordPaused = rec.outputPaused === true;
-        Object.assign(snap, recordAnchorFrom(rec, snap.recording));
-      } catch {
-        /* older OBS or denied — leave defaults */
-      }
-      try {
-        const stream = await adapter.request("GetStreamStatus");
-        snap.streaming = stream.outputActive === true;
-      } catch {
-        /* ignore */
-      }
-      try {
-        const vcam = await adapter.request("GetVirtualCamStatus");
-        snap.virtualCam = vcam.outputActive === true;
-      } catch {
-        /* ignore */
-      }
+      this.seeding = { ...OFFLINE, connected: true };
+      this.unread = new Set(ALL_READS);
+      for (const read of ALL_READS) await this.readStatus(adapter, read, "connect");
       // Replaced, or dropped (onClose let go of it) while the seed was read.
-      if (!this.current(run) || this.adapter !== adapter) return;
+      if (!this.current(run) || this.adapter !== adapter || !this.seeding) return;
+      const snap = this.seeding;
+      this.seeding = null;
       this.reachable(`Connected to OBS at ${t.host}:${t.port}`);
       this.emit(snap);
-      this.startKeepalive();
+      this.startKeepalive(adapter);
     } catch (err) {
       const msg = errorMessage(err);
       // Let go of the adapter before closing it: close() fires onClose synchronously and would take the "dropped" path too.
@@ -209,13 +248,22 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
     }
   }
 
+  /** Apply a change: into the seed while the connection is still reading it, else published. */
+  private fold(change: (s: ObsStatusDTO) => ObsStatusDTO): void {
+    if (this.seeding) {
+      this.seeding = change(this.seeding);
+      return;
+    }
+    const before = this.last;
+    this.emitIfChanged(change(before));
+    logOutputChange(before, this.last);
+  }
+
   private onEvent(adapter: ObsWebSocketAdapter, evt: ObsEvent): void {
     if (this.adapter !== adapter) return;
-    const before = this.last;
-    this.emitIfChanged(reduceObsEvent(this.last, evt));
-    logOutputChange(before, this.last);
+    this.fold((s) => reduceObsEvent(s, evt));
     // RecordStateChanged re-anchors on start, pause or resume.
-    if (evt.eventType === "RecordStateChanged") void this.anchor(adapter, evt.eventType);
+    if (evt.eventType === "RecordStateChanged") void this.readStatus(adapter, "record", evt.eventType);
   }
 
   private onClose(adapter: ObsWebSocketAdapter, close: ObsClose): void {
@@ -235,7 +283,8 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
   /**
    * Stop trying, and say why. 4011 is what OBS's Kick button sends ("do not
    * automatically reconnect"); 4009 and 4010 cannot succeed on retry. stop()
-   * is the whole stand-down; saving or testing the integration restarts it.
+   * is the whole stand-down; saving the integration, or a passing Test
+   * connection (resume()), starts it again.
    */
   private standDown(reason: string, code: number | null): void {
     console.warn(
@@ -245,48 +294,85 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
     this.stop();
   }
 
-  /** How often the anchor is re-read while recording; tests shadow it with an own accessor. */
+  /** How often the keepalive reads OBS; tests shadow it with an own accessor. */
   protected get anchorKeepaliveMs(): number {
     return ANCHOR_KEEPALIVE_MS;
   }
 
-  private startKeepalive(): void {
-    this.clearPoll();
+  /**
+   * One record read per keepalive, recording or not, plus any seed read still
+   * unanswered. It re-anchors a recording, recovers a state the seed could not
+   * read, and proves the link: OBS sends nothing on an idle link, so a socket
+   * whose far end has gone would otherwise read as connected until an action
+   * timed out on it.
+   */
+  private startKeepalive(adapter: ObsWebSocketAdapter): void {
+    this.pollTimer = clearedInterval(this.pollTimer);
     this.pollTimer = setInterval(() => {
-      const adapter = this.adapter;
-      // Paused outputDuration does not drift.
-      if (adapter && !this.last.recordPaused) void this.anchor(adapter, "keepalive");
+      for (const read of new Set<StatusRead>(["record", ...this.unread])) void this.readStatus(adapter, read, "keepalive");
     }, this.anchorKeepaliveMs);
   }
 
-  private async anchor(adapter: ObsWebSocketAdapter, why: string): Promise<string | null> {
-    if (this.adapter !== adapter || !this.last.connected || !this.last.recording) return null;
+  /**
+   * Read one status from OBS and fold it in. A failure is returned AND said once
+   * per outage, since a timer tick and an event handler have no one to throw to;
+   * the read stays on the keepalive until it is answered. A read OBS never
+   * answers drops the link: a refused read is an answer, silence is not.
+   */
+  private async readStatus(adapter: ObsWebSocketAdapter, read: StatusRead, why: string): Promise<string | null> {
+    if (this.adapter !== adapter) return null;
+    const { request, what, fold } = STATUS_READS[read];
     try {
-      const rec = await adapter.request("GetRecordStatus");
+      const rec = await adapter.request(request);
       if (this.adapter !== adapter) return null;
-      this.emitIfChanged({ ...this.last, ...recordAnchorFrom(rec, this.last.recording) });
-      const back = this.anchorOutages.ok("anchor", Date.now());
-      if (back.log) console.log(`[obs] the record anchor is being read again${back.note}`);
+      const at = Date.now();
+      this.fold((s) => fold(s, rec, at));
+      this.unread.delete(read);
+      const back = this.readOutages.ok(read, at);
+      if (back.log) console.log(`[obs] the ${what} is being read again${back.note}`);
       return null;
     } catch (err) {
       const msg = errorMessage(err);
-      // Returned to the caller AND reported once per outage: a timer tick and an event handler have no one to throw to.
-      const out = this.anchorOutages.fail("anchor", msg, Date.now());
+      if (this.adapter !== adapter) return msg;
+      this.unread.add(read);
+      if (err instanceof ObsTimeoutError) {
+        this.dropSilent(adapter, what);
+        return msg;
+      }
+      const out = this.readOutages.fail(read, msg, Date.now());
       if (out.log) {
-        console.warn(
-          `[obs] record anchor (${why}) failed: ${scrubCause(msg)} — the timecode keeps running from the last anchor and may drift from OBS${out.note}`,
-        );
+        console.warn(`[obs] ${what} (${why}) failed: ${scrub(msg)} — ${STALE[read]}; asked again every keepalive${out.note}`);
       }
       return msg;
     }
   }
 
+  /** OBS stopped answering on a link that still looks open: let go of it and reconnect. */
+  private dropSilent(adapter: ObsWebSocketAdapter, what: string): void {
+    this.clearPoll();
+    this.adapter = null;
+    adapter.close();
+    this.failAttempt(
+      this.run,
+      `OBS did not answer a read of the ${what} — the link is dead; reconnecting`,
+      "OBS stopped answering — reconnecting",
+    );
+  }
+
   private clearPoll(): void {
     // A run is about one connection: carried across a disconnect it would suppress the next one's first line.
-    this.anchorOutages.forget();
+    this.readOutages.forget();
+    this.seeding = null;
     this.pollTimer = clearedInterval(this.pollTimer);
   }
 }
+
+/** What a failed read leaves behind, in the log line. */
+const STALE: Record<StatusRead, string> = {
+  record: "the recording state and timecode are as last read and may drift from OBS",
+  stream: "the streaming state is as last read",
+  virtualCam: "the virtual camera state is as last read",
+};
 
 export const obsService = new ObsService();
 

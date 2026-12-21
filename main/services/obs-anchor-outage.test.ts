@@ -14,7 +14,7 @@
 //   - a STEADY failure writes one line and then ninety minutes of silence, while
 //     the timecode on every display drifts away from OBS.
 //
-// Driven through the real anchor() with a stub adapter in place of the socket —
+// Driven through the real readStatus() with a stub adapter in place of the socket —
 // the same seam reaperDeps.fetch is. The socket itself is exercised by
 // obs-record-clock.test.ts against the FakeObs harness; what is under test here
 // is the decision about what to write, which is deterministic and wants a
@@ -30,11 +30,11 @@ const { obsService } = await import("./obs-service.js");
 import type { ObsStatusDTO } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 
-/** The private surface this drives. anchor() is the whole subject. */
+/** The private surface this drives. readStatus() is the whole subject. */
 type Anchorer = {
   adapter: unknown;
   last: ObsStatusDTO;
-  anchor: (adapter: unknown, why: string) => Promise<string | null>;
+  readStatus: (adapter: unknown, read: "record", why: string) => Promise<string | null>;
   clearPoll: () => void;
 };
 const svc = obsService as unknown as Anchorer;
@@ -72,7 +72,7 @@ const miss = (why = "timed out"): Promise<string | null> => {
   answer = () => {
     throw new Error(why);
   };
-  return svc.anchor(adapter, "keepalive");
+  return svc.readStatus(adapter, "record", "keepalive");
 };
 
 /** One anchor read that succeeds, with a duration that has genuinely moved so
@@ -84,7 +84,7 @@ const hit = (durationMs: number): Promise<string | null> => {
     outputDuration: durationMs,
     outputTimecode: "00:12:34.000",
   });
-  return svc.anchor(adapter, "keepalive");
+  return svc.readStatus(adapter, "record", "keepalive");
 };
 
 describe("the record anchor's failure log", () => {
@@ -164,7 +164,7 @@ describe("the record anchor's failure log", () => {
   });
 
   test("the failure is still returned to the caller, logged or not", async () => {
-    // anchor()'s contract: the callers are a timer tick and an event handler, so
+    // readStatus()'s contract: the callers are a timer tick and an event handler, so
     // the log is how an operator learns — but the reason still goes back, and a
     // suppressed line must not become a suppressed return value.
     assert.equal(await miss("timed out"), "timed out");
