@@ -273,18 +273,19 @@ and `<branch>` the track the box follows:
 
 ```sh
 git fetch --tags --force origin <branch>
+git show <tag>:scripts/kiosk/release-signing.pub.pem | node -e "const c=require('crypto');console.log(c.createHash('sha256').update(c.createPublicKey(require('fs').readFileSync(0)).export({type:'spki',format:'der'})).digest('hex'))"
 git checkout <tag> -- scripts/kiosk/release-signing.pub.pem
-node -e "const c=require('crypto'),f=require('fs');console.log(c.createHash('sha256').update(c.createPublicKey(f.readFileSync('scripts/kiosk/release-signing.pub.pem')).export({type:'spki',format:'der'})).digest('hex'))"
 git -c user.name=stage-utility -c user.email=stage-utility@localhost commit -m "Trust the new release signing key" scripts/kiosk/release-signing.pub.pem
 STAGE_UPDATE_CHECKOUT=1 STAGE_UPDATE_TAG=<tag> STAGE_UPDATE_BRANCH=<branch> scripts/update.sh
 ```
 
 The key comes from the fetch, which is what the signature exists to distrust, so
-compare the fingerprint the third line prints with the new key's, taken on the trusted
-machine that made it (`openssl pkey -pubin -in scripts/kiosk/release-signing.pub.pem
--outform DER | shasum -a 256`), and stop if they differ. The commit puts the key in the
-tree the update script trusts (it reads `HEAD:`, so an uncommitted file changes
-nothing). `STAGE_UPDATE_CHECKOUT=1` is needed because that commit is the box's own:
+before going on compare the fingerprint the second line prints with the new key's,
+taken on the trusted machine that made it (`openssl pkey -pubin -in
+scripts/kiosk/release-signing.pub.pem -outform DER | shasum -a 256`), and stop if they
+differ: nothing in the checkout has changed yet. The next two lines take the key into
+the tree and commit it, since the update script reads the key from `HEAD:` and an
+uncommitted file changes nothing. `STAGE_UPDATE_CHECKOUT=1` is needed because that commit is the box's own:
 a fast-forward would refuse it as diverged, and the checkout moves the branch onto
 the release, which is checked against the new key like any other. On Windows run the
 same lines in PowerShell, setting the three variables with `$env:` and running
