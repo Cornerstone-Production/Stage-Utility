@@ -16,7 +16,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { captureClientLog, eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -89,6 +89,17 @@ describe("useStatusChannel failed", () => {
     await act(async () => FakeEventSource.last!.push("obs:status", { connected: true, recording: false, rev: 1 }));
     await settle();
     assert.equal(seen.failed, false, "a live push is an answer");
+  });
+
+  test("a failed read names its channel on /log", async () => {
+    const log = captureClientLog();
+    try {
+      mount(() => Promise.reject(new Error("timeout")), "obs:status");
+      await settle();
+      await eventually(() => assert.deepEqual(log.lines, [{ tag: "status-channel", message: "could not read the obs:status channel: timeout" }]));
+    } finally {
+      log.restore();
+    }
   });
 
   test("onReadFailure is told why the read failed, so a caller can say it on /log", async () => {

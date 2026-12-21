@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { onNotification } from "../lib/api";
+import { logReadFailure } from "../lib/client-log";
 import { useLatestRef } from "../lib/use-latest-ref";
 import { useResyncOn } from "../lib/use-resync-on";
 
@@ -216,7 +217,7 @@ export function useStatusChannel<T extends object>(
         // return `{ value, error }` and let useStatusChannel keep the plain
         // shape as a wrapper — not to add a tenth hand-rolled hydrate.
         if (cancelled) return;
-        console.warn(`[status-channel] hydrate failed for ${pushChannel}`, err);
+        logReadFailure("status-channel", `the ${pushChannel} channel`, err);
         onReadFailure.current?.(err);
         // A failed read still SETTLES the window: an operator staring at a
         // placeholder because the server is unreachable is worse than the best

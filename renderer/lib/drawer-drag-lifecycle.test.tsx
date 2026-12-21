@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 
-import { installDom } from "../test-dom.js";
+import { captureClientLog, eventually, installDom } from "../test-dom.js";
 
 const teardown = installDom();
 
@@ -253,5 +253,28 @@ describe("a settle does not outlive the element it was scheduled for", () => {
       before,
       "a settle armed for the drawer that unmounted closed the one that replaced it",
     );
+  });
+});
+
+describe("a refused pointer capture", () => {
+  test("still tracks the drag, and is named on /log", async () => {
+    const el = drawerEl();
+    el.setPointerCapture = () => {
+      throw new Error("NotFoundError: no active pointer 1");
+    };
+    const log = captureClientLog();
+    try {
+      const { h } = mountHook();
+      act(() => { h().drawerRef(el); });
+      act(() => { h().onPointerDown(pe("pointerdown", 200)); });
+      act(() => { h().onPointerMove(pe("pointermove", 190)); }); // engage: capture is taken here
+      act(() => { h().onPointerMove(pe("pointermove", 120)); });
+      assert.ok(el.style.transform.includes("-70px"), "the drag stopped tracking without capture");
+      await eventually(() => assert.equal(log.lines.length, 1, JSON.stringify(log.lines)));
+    } finally {
+      log.restore();
+    }
+    assert.equal(log.lines[0].tag, "drawer-drag");
+    assert.match(log.lines[0].message, /pointer capture refused for pointer 1.*NotFoundError/);
   });
 });
