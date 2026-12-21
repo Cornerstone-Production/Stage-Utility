@@ -141,7 +141,8 @@ export function buildImportGraph(root: string, aliases: ReadonlyArray<[string, s
       const target = resolveImport(root, aliases, file, specifier);
       if (target === null) continue;
       if (target === undefined) {
-        if (specifier.startsWith(".")) graph.unresolved.set(file, [...(graph.unresolved.get(file) ?? []), specifier]);
+        // A relative or alias specifier that names nothing: not a package, so not safe to drop.
+        graph.unresolved.set(file, [...(graph.unresolved.get(file) ?? []), specifier]);
         continue;
       }
       targets.add(target);
@@ -212,13 +213,19 @@ export interface Args {
   passthrough: string[];
 }
 
+/** A `--base` value: an empty ref makes `...HEAD`, an empty diff, and a flag in its place is not a ref. */
+function baseRef(value: string | undefined): string {
+  if (!value || value.startsWith("-")) throw new Error(`--base needs a ref, got ${value === undefined ? "nothing" : JSON.stringify(value)}`);
+  return value;
+}
+
 export function parseArgs(argv: readonly string[]): Args {
   const args: Args = { base: "origin/beta", list: false, files: [], passthrough: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--list") args.list = true;
-    else if (a === "--base") args.base = argv[++i] ?? "";
-    else if (a.startsWith("--base=")) args.base = a.slice("--base=".length);
+    else if (a === "--base") args.base = baseRef(argv[++i]);
+    else if (a.startsWith("--base=")) args.base = baseRef(a.slice("--base=".length));
     else if (a.startsWith("-")) args.passthrough.push(a);
     else args.files.push(posix(path.relative(ROOT, path.resolve(a))));
   }
@@ -226,7 +233,13 @@ export function parseArgs(argv: readonly string[]): Args {
 }
 
 function main(): void {
-  const args = parseArgs(process.argv.slice(2));
+  let args: Args;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(`test:affected: ${errorMessage(error)}`);
+    process.exit(2);
+  }
   const everything = allTests(ROOT);
   let chosen: Plan;
   try {
