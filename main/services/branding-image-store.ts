@@ -45,9 +45,6 @@ export function looksLikeStoredRef(v: unknown): v is string {
   return typeof v === "string" && STORED_REF.test(v);
 }
 
-/** The longest data URL a branding image may arrive as (~1.5 MB of image). */
-export const MAX_BRANDING_DATA_URL_CHARS = MAX_LOGO_DATA_URL_CHARS;
-
 /**
  * Why `v` is not a branding image value a save takes, or null when it is: null,
  * an image data URL within the cap, or — where `storedRefAllowed` — the shape of
@@ -59,7 +56,7 @@ export function brandingImageProblem(v: unknown, storedRefAllowed: boolean): str
   if (v === null) return null;
   if (storedRefAllowed && looksLikeStoredRef(v)) return null;
   if (!isDataUrl(v)) return `must be an image data URL${storedRefAllowed ? ", a stored image" : ""} or null`;
-  if (v.length > MAX_BRANDING_DATA_URL_CHARS) return `is too large (max ~${LOGO_LIMIT_LABEL})`;
+  if (v.length > MAX_LOGO_DATA_URL_CHARS) return `is too large (max ~${LOGO_LIMIT_LABEL})`;
   return null;
 }
 
