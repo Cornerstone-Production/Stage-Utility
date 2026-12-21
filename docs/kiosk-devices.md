@@ -702,7 +702,7 @@ Where broadcast does not cross a VLAN, write the server address into a `server`
 file beside the device id and discovery is skipped.
 
 A Linux kiosk takes an address only as `http://` or `https://` (none means
-`http://`), a host (an IPv4 address of four 0-255 octets, or a name) and an optional
+`http://`), a host (an IPv4 address of four 0-255 octets, or a name, not ending in `.`) and an optional
 port from 1 to 65535, with nothing after it, and a server id only as letters,
 digits, `.`, `_` and `-`. It ignores a `server` file, or a discovery reply, that is
 not in that shape, and says so in `journalctl -u stage-utility-kiosk`; the installer
