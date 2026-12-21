@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import { build, type BuildOptions } from "esbuild";
 
+import { errorMessage } from "../main/services/errors.ts";
 import { isMain } from "./is-main.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -47,7 +48,6 @@ export const bundleOptions = (outfile: string): BuildOptions => ({
   format: "esm",
   target: TARGET,
   sourcemap: "linked", // a stack trace from a display should still be readable
-  metafile: true,
   logLevel: "info",
   // Some dependencies are published as CommonJS and call `require` at runtime.
   // ESM output has no `require`, so give them one built from this module's URL.
@@ -113,7 +113,7 @@ export async function smokeBundle(file: string, timeoutMs = 30_000): Promise<str
 if (isMain(import.meta.url, process.argv[1])) {
   const argOut = process.argv.indexOf("--outfile");
   const OUTFILE = path.resolve(ROOT, argOut > -1 ? process.argv[argOut + 1] : "build/server.mjs");
-  const result = await build(bundleOptions(OUTFILE));
+  const result = await build({ ...bundleOptions(OUTFILE), metafile: true });
 
   const bytes = fs.statSync(OUTFILE).size;
   const inputs = Object.keys(result.metafile.inputs).length;
@@ -126,7 +126,7 @@ if (isMain(import.meta.url, process.argv[1])) {
   try {
     console.log(`[bundle] started and answered /api/version: ${await smokeBundle(OUTFILE)}`);
   } catch (error) {
-    console.error(`[bundle] FAILED — ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`[bundle] FAILED — ${errorMessage(error)}`);
     process.exit(1);
   }
 }
