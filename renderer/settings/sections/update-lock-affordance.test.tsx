@@ -411,3 +411,27 @@ describe("Update now and Switch track and a lock the page had not read", () => {
   });
 });
 
+describe("Switch track refused because the chosen track has no signed release", () => {
+  test("the operator is told why, in the server's words, and nothing is retried", async () => {
+    const said: string[] = [];
+    const realAlert = window.alert;
+    window.alert = (m?: unknown) => void said.push(String(m));
+    try {
+      await mount({ restartPending: false });
+      const why = "Cannot switch to main: no signed release on this track yet: the newest release on main is v1.0.0, older than v1.31.0-beta.12, the first with a signed manifest";
+      trackReplies = [{ status: 409, json: { error: why } }];
+      pickOtherTrack();
+      await settle();
+      fireEvent.click(button("Switch"));
+      await settle();
+      fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Switch track" }));
+      await settle();
+      await eventually(() => assert.equal(said.length, 1));
+      assert.match(said[0], /^Track switch failed: Cannot switch to main: no signed release on this track yet: /);
+      assert.equal(tracks.length, 1);
+    } finally {
+      window.alert = realAlert;
+    }
+  });
+});
+

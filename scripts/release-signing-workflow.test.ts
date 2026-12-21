@@ -324,6 +324,11 @@ describe("release.yml", () => {
     const dry = gate.find((s) => s.run?.trim() === "scripts/release-signing-dry-run.sh");
     assert.ok(dry, "the gate does not run scripts/release-signing-dry-run.sh");
     assert.equal(dry.env, undefined, "the dry run is given nothing: no secret, no key");
+    // It runs scripts/verify-release.ts with node, which tooling-invocations.test.ts cannot
+    // see through the script's own path: Node 24 must be set up before it.
+    const node = gate.findIndex((s) => s.uses?.startsWith("actions/setup-node@"));
+    assert.ok(node >= 0 && node < gate.indexOf(dry), "actions/setup-node runs before the dry run");
+    assert.ok(Number(String(gate[node].with?.["node-version"])) >= 24, "with Node 24 or later");
     const r = spawnSync("bash", [DRY_RUN], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", TMPDIR: tmp } });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     for (const refused of ["a manifest changed after signing", "a signature checked against another key", "a manifest for another tag", "a manifest for another commit"]) {
