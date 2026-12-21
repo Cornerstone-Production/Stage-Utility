@@ -62,6 +62,8 @@ export interface GateInput {
   stepDown: string;
   /** STAGE_UPDATE_ALLOW_UNSIGNED=1, set by hand. */
   allowUnsigned: boolean;
+  /** The box runs Windows, so a hand-run update is update.ps1. */
+  windows: boolean;
 }
 
 export interface GateDecision {
@@ -106,7 +108,9 @@ export function decide(i: GateInput): GateDecision {
     if (!i.allowUnsigned) {
       return refuse(
         `${target.tag} is older than ${FIRST_SIGNED}, the first release with a signed manifest - refusing a rollback to code that cannot be verified. ` +
-          "To roll back on purpose, run scripts/update.sh by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1 and STAGE_UPDATE_CHECKOUT=1",
+          (i.windows
+            ? "To roll back on purpose, run scripts\\update.ps1 by hand with $env:STAGE_UPDATE_ALLOW_UNSIGNED=1 and $env:STAGE_UPDATE_CHECKOUT=1"
+            : "To roll back on purpose, run scripts/update.sh by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1 and STAGE_UPDATE_CHECKOUT=1"),
       );
     }
     return {
@@ -159,6 +163,7 @@ function fromCheckout(tag: string, branch: string, env: NodeJS.ProcessEnv): Gate
     checkout: Boolean(env.STAGE_UPDATE_CHECKOUT),
     stepDown: env.STAGE_UPDATE_STEP_DOWN ?? "",
     allowUnsigned: env.STAGE_UPDATE_ALLOW_UNSIGNED === "1",
+    windows: process.platform === "win32",
   };
 }
 

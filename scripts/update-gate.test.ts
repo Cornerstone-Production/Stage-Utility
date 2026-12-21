@@ -23,6 +23,7 @@ const input = (over: Partial<GateInput>): GateInput => ({
   checkout: false,
   stepDown: "",
   allowUnsigned: false,
+  windows: false,
   ...over,
 });
 
@@ -76,6 +77,14 @@ describe("update-gate decide", () => {
     const d = decide(input({ tag: "", installed: UNSIGNED_INSTALL, trackTags: () => [FIRST_SIGNED] }));
     assert.equal(d.status, GO_UNVERIFIED);
     assert.match(d.lines[0], /following the tip of origin\/main, which has never released: unverified/);
+  });
+
+  it("names the hand-run rollback this box has: update.sh, or update.ps1 on Windows", () => {
+    const [unix] = decide(input({ tag: "v0.1.0" })).lines;
+    assert.match(unix, /run scripts\/update\.sh by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1 and STAGE_UPDATE_CHECKOUT=1; nothing was changed$/);
+    const [windows] = decide(input({ tag: "v0.1.0", windows: true })).lines;
+    assert.match(windows, /run scripts\\update\.ps1 by hand with \$env:STAGE_UPDATE_ALLOW_UNSIGNED=1 and \$env:STAGE_UPDATE_CHECKOUT=1; nothing was changed$/);
+    assert.doesNotMatch(windows, /update\.sh/);
   });
 
   it("fits outside text to one short line", () => {
