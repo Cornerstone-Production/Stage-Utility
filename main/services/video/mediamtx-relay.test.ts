@@ -57,6 +57,8 @@ let rawPathsListBody: string | null = null;
 /** When set, an add or replace of this path answers 400, as the relay does
  *  for a config it will not accept. */
 let rejectWritesTo: string | null = null;
+/** When true, the global users patch answers 400, as the relay does for a users config it will not accept. */
+let rejectUsersPatch = false;
 
 function bootState(): void {
   configPaths = new Map();
@@ -66,6 +68,7 @@ function bootState(): void {
   failPathsListWith = null;
   rawPathsListBody = null;
   rejectWritesTo = null;
+  rejectUsersPatch = false;
 }
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
@@ -140,6 +143,7 @@ function handle(method: string, url: string, body: unknown, res: http.ServerResp
     return send(res, 200, redacted);
   }
   if (method === "PATCH" && url === "/v3/config/global/patch") {
+    if (rejectUsersPatch) return send(res, 400, { error: "users refused" });
     // The real v1.21.1 binary canonicalizes a bare IP in `ips` to CIDR on
     // every read ("127.0.0.1" -> "127.0.0.1/32"), confirmed by driving it
     // directly — reproduced here so the "no writes" tests below exercise
@@ -254,6 +258,22 @@ describe("MediaMtxRelay.reconcile", () => {
       },
     );
     assert.deepEqual([...configPaths.keys()], ["obs1"], "obs1 added and orphan removed despite cam1 failing");
+  });
+
+  it("a refused users patch does not keep the paths from being added or removed, and reconcile still rejects naming it", async () => {
+    configPaths.set("orphan", { ...PATH_EXTRAS, source: "publisher" });
+    rejectUsersPatch = true;
+    const relay = new MediaMtxRelay(port, API_PASSWORD);
+    await assert.rejects(
+      () => relay.reconcile([PULL, PUSH]),
+      (err: Error) => {
+        assert.ok(err instanceof RelayReconcileError, "the failure is the reconcile's own, not a bare Error");
+        assert.match(err.message, /could not update relay users \(users refused\)/);
+        assert.deepEqual([...(err as RelayReconcileError).failedPaths].sort(), ["cam1", "obs1"], "no feed is given to the relay on users it never got");
+        return true;
+      },
+    );
+    assert.deepEqual([...configPaths.keys()].sort(), ["cam1", "obs1"], "paths added and the orphan removed despite the refused users patch");
   });
 
   it("the same failing path reads as the same failure on a retry, so it is one outage", async () => {

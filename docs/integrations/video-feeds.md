@@ -916,7 +916,9 @@ from the server:
   moment of a start, before it has opened), and `reconciling the relay is
   working again` on the next success. When the relay rejects only some paths
   the line names them, every other feed still plays, and the named ones read
-  offline until a retry sets them up.
+  offline until a retry sets them up. When it rejects the publish users, the
+  paths are still added and removed, the line says `could not update relay
+  users`, and every feed reads offline until a retry sets the users.
 - `proxy to relay failed for <feed>`: a screen's or OBS's request the relay
   did not answer, once per outage per feed, and `is answering again`.
 - Each feed going live or delayed, and `went offline` once per outage, only

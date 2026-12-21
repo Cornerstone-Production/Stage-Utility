@@ -141,8 +141,14 @@ export class MediaMtxRelay implements VideoRelay {
 
     const desiredUsers = relayUsers(feeds, this.apiPassword);
     const currentUsers = global.authInternalUsers ?? [];
+    // A refused users patch does not stop the path writes (an orphaned path is still removed); it is reported with them.
+    let usersFailure: string | null = null;
     if (!isDeepStrictEqual(canonicalUsers(withApiPassRedacted(desiredUsers)), canonicalUsers(currentUsers))) {
-      await this.request("PATCH", "/v3/config/global/patch", { authInternalUsers: desiredUsers });
+      try {
+        await this.request("PATCH", "/v3/config/global/patch", { authInternalUsers: desiredUsers });
+      } catch (err) {
+        usersFailure = errorMessage(err);
+      }
     }
 
     // Every path is attempted whatever an earlier one did; failures are rethrown together so the caller retries.
@@ -169,13 +175,16 @@ export class MediaMtxRelay implements VideoRelay {
         failures.push({ name, reason: errorMessage(err) });
       }
     }
-    if (failures.length > 0) {
+    if (failures.length > 0 || usersFailure !== null) {
       // Count-free on purpose: OutageLog keys on this message, and a retry only
       // attempts what is still pending, so a count would read one outage as a new one.
-      throw new RelayReconcileError(
-        `could not set up relay paths (${failures.map((f) => `${f.name}: ${f.reason}`).join("; ")})`,
-        failures.map((f) => f.name),
-      );
+      const said = [
+        ...(usersFailure !== null ? [`could not update relay users (${usersFailure})`] : []),
+        ...(failures.length > 0 ? [`could not set up relay paths (${failures.map((f) => `${f.name}: ${f.reason}`).join("; ")})`] : []),
+      ];
+      // Every feed's publish and read users ride on the patch that was refused, so none is given to the relay.
+      const failed = usersFailure !== null ? feeds.map((f) => f.id) : failures.map((f) => f.name);
+      throw new RelayReconcileError(said.join("; "), failed);
     }
   }
 
