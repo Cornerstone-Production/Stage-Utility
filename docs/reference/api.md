@@ -682,11 +682,11 @@ included (above).
 | `/api/reconnect-schedule` | any of `{enabled, leadMin, tailMin, dormantMin}`, the numbers rounded and clamped (lead and tail 0–1440, dormant 1–1440 minutes) |
 | `/api/taper-window` | any of `{preMin, postMin}`, whole minutes clamped to 0–240 |
 | `/api/update/auto` | any of `{mode: "manual" \| "auto-install" \| "auto-full", dayOfWeek: 0–6 \| null, hour: 0–23}`; out-of-range numbers are clamped, and `null` is any day |
-| `/api/baptism-auto-start` | `{enabled?: boolean, testimonyKeyword?: string}`, at least one; the keyword is cut at 80 characters |
+| `/api/baptism-auto-start` | `{enabled?: boolean, testimonyKeyword?: string}`, at least one; the keyword is cut at 80 characters. A stored rule with no keyword or no switch reads as the default, off |
 | `/api/saved-colors` | `{color: string, keep: boolean}` — save (`true`) or forget (`false`) one color. A color kept is one the picker reads (`#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()` or `rgba()`) of at most 64 characters, else `400`; a color already stored can be forgotten whatever it holds. A restore drops a saved color that is not one on one `[config-snapshot]` line |
 | `/api/icon-color` | `{key, color}` — `color` is `#rrggbb`, or `""` to clear. `key` names a screen or page |
 | `/api/icon-glyph` | `{key, glyph}` — an icon name (a letter, then letters and digits, up to 64), or `""` to clear |
-| `/api/caption-colors` | `{channel, color}` — a hex color for one transcription channel; anything else, or `null`, reverts it to automatic. Answers the state unchanged for a blank `channel` |
+| `/api/caption-colors` | `{channel, color}` — a hex color for one transcription channel; `null` or blank reverts it to automatic. Any other value is `400` and the channel keeps the color it has. Answers the state unchanged for a blank `channel`. A saved color that is not a hex color is left out on load, on a `[settings]` line |
 | `/api/caption-colors/follow-prodcom` | `{on: boolean}` — whether a channel with no color of its own follows ProdCom's |
 | `/api/checklist-sources` | `{categories?, teams?}`, below |
 | `/api/bar-items` | `{items?, mobileItems?}`, above |

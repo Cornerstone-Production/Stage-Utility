@@ -320,12 +320,16 @@ const integrationEnabled: KeyCheck = (v, k) => {
   return v;
 };
 
-/** setBaptismAutoStart: a boolean, and a keyword cut to MAX_TESTIMONY_KEYWORD. */
+/** setBaptismAutoStart: a keyword cut to MAX_TESTIMONY_KEYWORD. The setter always saves both
+ *  fields, so a value without both (a boolean `enabled` and a text keyword) is left out, to run
+ *  at its default (off), rather than restored half-formed. */
 const baptismAutoStart: KeyCheck = (v, k) => {
   const b = pick(asObject(v, k), ["enabled", "testimonyKeyword"]);
-  optional(b.enabled, "boolean", `${k}.enabled`);
-  optional(b.testimonyKeyword, "string", `${k}.testimonyKeyword`);
-  return typeof b.testimonyKeyword === "string" ? { ...b, testimonyKeyword: b.testimonyKeyword.slice(0, MAX_TESTIMONY_KEYWORD) } : b;
+  if (typeof b.enabled !== "boolean" || typeof b.testimonyKeyword !== "string") {
+    restoredAround("settings", k, v, "not a whole rule (a true or false enabled and a text keyword); left out, so it runs at its default");
+    return LEFT_OUT;
+  }
+  return { ...b, testimonyKeyword: b.testimonyKeyword.slice(0, MAX_TESTIMONY_KEYWORD) };
 };
 
 /** POST /api/update/auto through setAutoUpdate's clamps. */
