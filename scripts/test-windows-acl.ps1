@@ -425,9 +425,19 @@ function Test-AsideLocked([string]$Dir, [string]$Label) {
   Test-That (-not (Test-Path -LiteralPath (Join-Path $Dir 'token'))) "${Label}: no token is left in the folder moved aside"
 }
 
+# Shares the file with a process still writing it (case M's racer appends to its log
+# while this reads), and waits out the moment that process holds it alone.
 function Read-Text([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return '' }
-  return [IO.File]::ReadAllText($Path).Trim()
+  for ($try = 1; ; $try++) {
+    try {
+      $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+      try { return (New-Object IO.StreamReader($stream)).ReadToEnd().Trim() } finally { $stream.Dispose() }
+    } catch [IO.IOException] {
+      if ($try -ge 50) { throw }
+      Start-Sleep -Milliseconds 100
+    }
+  }
 }
 
 # The launcher's task fires every minute as this account; on a runner nobody needs
