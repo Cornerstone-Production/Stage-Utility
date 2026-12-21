@@ -44,11 +44,24 @@ export function makeRedirect(to: string) {
 export const MOVED_PAGE_ROUTE_PATTERNS: readonly string[] = MOVED_PAGE_PREFIXES.flatMap(([from]) => [from, `${from}/$`]);
 
 /**
+ * The router matches a route's path without regard to case (its default, which
+ * this app does not change), so `/ScriptView/x` arrives here as a moved page.
+ * The prefix is put in the case the table holds it in; the rest of the path is a
+ * display's address and keeps its case.
+ */
+function withMovedPrefixLowercased(pathname: string): string {
+  for (const [from] of MOVED_PAGE_PREFIXES) {
+    if (pathname.slice(0, from.length).toLowerCase() === from) return from + pathname.slice(from.length);
+  }
+  return pathname;
+}
+
+/**
  * `beforeLoad` for those routes: throws a redirect to the new location, so the
  * old page never renders and Back does not bounce off it.
  */
 export function redirectMovedPage(location: { pathname: string; search: unknown; hash: string }): never {
-  const to = legacyPageRedirect(location.pathname);
+  const to = legacyPageRedirect(withMovedPrefixLowercased(location.pathname));
   if (to === null) throw new Error(`redirectMovedPage was given ${location.pathname}, which did not move`);
   throw redirect({ to, search: location.search as Record<string, unknown>, hash: location.hash || undefined, replace: true });
 }

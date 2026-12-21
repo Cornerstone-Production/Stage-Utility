@@ -757,6 +757,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
 | `main/services/scrub.ts` | Outside text in a log line; a network address in text that is kept | `scrub`, `scrubCause`, `scrubError`, `hideAddresses` |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
+| `main/services/serial-queue.ts` | Running async work one piece at a time, in the order it was queued, on the server or in the browser (writes whose answers must land in order) | `WriteQueue` |
 | `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity`; `unknownHolds`, whether not knowing the service state holds an update now (30 minutes at most; every update asks it: the server's, a Mac helper's, the page deploy); `restartLock` for the server's own restart |
 | `main/services/service-key.ts` | Which service occurrence is this? | `currentServiceKey` |
 | `main/services/service-recorder.ts` | Opening and closing a service record | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems` |
@@ -788,7 +789,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
 | `renderer/lib/zoned-time-input.ts` | A time typed into a field, in the app zone | `toZonedTimeInput`, `fromZonedTimeInput` |
 | `renderer/main/use-record-live.ts` | Is this History record the one a recorder is writing now? (an open record is not, on its own) | `useRecordLive`, `isRecordLive` |
-| `renderer/test-dom.ts` | A renderer test waiting for React | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper |
+| `renderer/test-dom.ts` | A renderer test waiting for React, or setting the page's clock to its fixture's day | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper. `pinPageClock` for dated fixtures that render anything reading the page's clock |
 
 ## Live data and storage
 

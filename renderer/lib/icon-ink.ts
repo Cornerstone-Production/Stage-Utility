@@ -7,7 +7,7 @@
 
 /** The app's own `--su-fg` in `:root` and `.dark` (renderer/styles.css). Named by
  *  the theme it is the ink OF, so `light` is the dark colour a light theme draws in. */
-export const INK = { light: "#161b22", dark: "#ededf0" } as const;
+export const INK = { light: "#161b22", dark: "#ededed" } as const;
 
 /** The same two inks named by their colour, which is what a background is matched against. */
 export const DARK_INK = INK.light;

@@ -17,9 +17,21 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   the manager encodes and sends it over one shared UDP socket. A target that is
   switched off is sent nothing: the request fails with `osc:send — target
   "<name>" is switched off`, and an automation rule sending to it records that as its
-  failure. Switching a target off also stops its subscribe keepalive. **Test**
+  failure. Switching a target off also stops its subscribe keepalive. A
+  keepalive that cannot be sent (no route to the host, a hostname that stops
+  resolving) marks the target **error** with the reason, with one `[osc]` line
+  per outage, and the next keepalive that goes out marks it connected again with
+  a second line. UDP cannot tell you the device heard it: this catches a send
+  that failed, not one that was lost. **Test**
   still sends its one probe to a target that is off, so an address can be checked
   before it is switched on. A new target is made switched on.
+
+  An argument that cannot be sent as given is refused, and the request fails
+  with the reason (`OSC argument 2 (i) must be from -2147483648 to 2147483647,
+  not 2147483648`) rather than sending a different number: an `i` outside the
+  32-bit range or with a fractional part, an `f` too large for 32 bits, and an
+  `i` or `f` with no value, blank text or text that is not a number. A real `0`
+  is sent.
 
   A target saved without `"offMeansOff": true` was saved by an older release
   and is read as switched on, so none of those goes silent; `[osc]
@@ -57,6 +69,7 @@ leaving every target reading a false "connected".
 | Argument 8 and up | dropped, with one `[osc]` warning per run |
 | No arguments at all | stored as `true` — a bang |
 | A null argument (`N`, or a blob) | skipped. The last real value for that slot stands |
+| A packet that will not decode | dropped, with one `[osc]` line per sender address naming the cause |
 | A shorter message than the last one | clears the `#N` keys the longer one left, so nothing stale reads as current |
 
 Every value is stored twice: once under the sending target's id and once under
@@ -78,6 +91,12 @@ subscribe, or QLab and Companion on one Mac. The first target in the list gets
 the attribution and the rest reach only the wildcard, which a button tolerates
 and a rule scoped to one of them does not. This is logged on an `[osc]` line
 when it happens.
+
+The feedback map holds at most 4096 values, so a host on the LAN inventing
+addresses cannot grow the server without end (an X32's several hundred addresses
+come to well under that). At the limit a value already held keeps updating and a
+value at a new address is dropped, with one `[osc]` line; removing a target frees
+the values held for it.
 
 Target changes are broadcast on `osc:targets-changed`; targets and the feedback
 port persist on disk (no secrets involved).

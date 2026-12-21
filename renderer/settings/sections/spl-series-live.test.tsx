@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle as sharedSettle } from "../../test-dom.js";
+import { eventually, installDom, pinPageClock, settle as sharedSettle } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -149,13 +149,17 @@ const peakPath = () =>
 let keyN = 0;
 let KEY = "";
 
-beforeEach(() => {
+// The page's clock is pinned to the fixture's day (pinPageClock): a live chart
+// runs its axis to the clock, and on the host's an axis back to this date grew
+// slower to draw every day the suite ran.
+beforeEach(async () => {
   localStorage.clear();
   localStorage.setItem("spl:visibleMetrics", JSON.stringify(["LAeq 1"]));
   KEY = `svc${++keyN}:1:1`;
   // The last test's broadcast would otherwise be replayed to this one's chart as
   // the record the recorder is writing, and its record would not be live.
   __resetReplayCacheForTests();
+  await pinPageClock(T0 + 30 * MIN);
 });
 afterEach(cleanup);
 after(() => unmountAndTeardown(cleanup, teardown));

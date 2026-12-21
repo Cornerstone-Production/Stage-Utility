@@ -166,3 +166,25 @@ test("Smaart: a failure after the streams opened queues one reconnect", async (t
 
   assert.equal(delays.length, 1, `one failed connect queued ${delays.length} reconnects`);
 });
+
+test("Smaart: a connect that throws before it reaches Smaart reports and retries", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  quiet(t);
+  let calls = 0;
+  smaartDeps.adapter = () => {
+    calls++;
+    if (calls === 1) throw new Error("adapter could not be built");
+    return new ScriptedSmaart("4", [input(1)]);
+  };
+  const reports: string[] = [];
+  smaartService.setConnectionListener((state) => reports.push(state));
+
+  smaartService.configure("smaart.example", 26000, null);
+  await settle();
+  assert.deepEqual(reports, ["error"], "a connect that threw early was never reported");
+
+  t.mock.timers.tick(3000);
+  await settle();
+  assert.equal(calls, 2, "a connect that threw early never retried");
+  assert.equal(smaartService.getLatest().connected, true);
+});

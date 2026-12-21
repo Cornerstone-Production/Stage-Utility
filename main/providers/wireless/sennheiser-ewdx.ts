@@ -1,5 +1,6 @@
 
 import { SennheiserSscBase, buildQuery, clampBars, formatSscFrequency, numOrNull, readPath } from "./sennheiser-ssc.js";
+import { arr } from "../../types/json-read.js";
 
 type EwdxModel = "EM2" | "EM4" | "CHG70N";
 const SUBSCRIBE_LIFETIME_S = 15; // renewed each poll tick (default 3s) — well within lifetime
@@ -125,7 +126,6 @@ export class SennheiserEwDx extends SennheiserSscBase {
     const health = readPath(frame, ["bays", "bat_health"]);
     const cycles = readPath(frame, ["bays", "bat_cycles"]);
     const types = readPath(frame, ["bays", "device_type"]);
-    const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
     for (let bay = 1; bay <= this.channelCount; bay++) {
       const st = this.channels.get(String(bay));
