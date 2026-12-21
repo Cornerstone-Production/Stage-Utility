@@ -247,6 +247,14 @@ try {
     throw "release $tag refused"
   }
   $target = if ($tag) { $tag } else { "origin/$branch" }
+  # The commit this run decided on (the verified release, or the tip it may follow),
+  # resolved before the move: after any move, HEAD must be exactly there.
+  $wantRef = if ($tag) { "refs/tags/$tag^{commit}" } else { "refs/remotes/origin/$branch^{commit}" }
+  $want = [string](git rev-parse -q --verify $wantRef 2>$null)
+  if (-not $want) {
+    "[update] $target does not name a commit after the fetch - refusing; nothing was changed" | Out-File -Append $log
+    throw "$target missing"
+  }
 
   if ($env:STAGE_UPDATE_CHECKOUT) {
     # Switching tracks: point the local branch at the target, wherever it was.
@@ -258,17 +266,15 @@ try {
     "[update] git merge --ff-only $target" | Out-File -Append $log
     git merge --ff-only $target *>> $log; if ($LASTEXITCODE -ne 0) { throw "git merge failed" }
   }
-  # A fast-forward to an older tag (an ancestor) succeeds and moves nothing, so the
-  # move is judged by where HEAD is, never by the command's status.
-  if ($tag) {
-    $at = [string](git rev-parse HEAD 2>$null)
-    $want = [string](git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
-    if (-not $at -or $at -ne $want) {
-      "[update] the checkout is not at release $tag after the move (a fast-forward cannot go back to an older release; STAGE_UPDATE_CHECKOUT=1 moves it) - refusing" | Out-File -Append $log
-      throw "release $tag not reached"
-    }
-    "[update] now on release $tag" | Out-File -Append $log
+  # A fast-forward to an ancestor (an older tag, or a tip the checkout is already
+  # past) succeeds and moves nothing, so every move is judged by where HEAD is,
+  # never by the command's status.
+  $at = [string](git rev-parse HEAD 2>$null)
+  if ($at -ne $want) {
+    "[update] the checkout is not at $target ($($want.Substring(0, 12))) after the move (a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it) - refusing" | Out-File -Append $log
+    throw "$target not reached"
   }
+  if ($tag) { "[update] now on release $tag" | Out-File -Append $log }
   # Decide what's actually needed. The backend runs via tsx (no build), so a
   # backend-only update just needs a restart. Reinstall only when the lockfile
   # changed; rebuild only when renderer/build inputs changed. Default to doing the

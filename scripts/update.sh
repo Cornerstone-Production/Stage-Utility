@@ -228,6 +228,10 @@ write_result() {
       ;;
   esac
   TARGET="${TAG:-origin/$BRANCH}"
+  # The commit this run decided on (the verified release, or the tip it may follow),
+  # resolved before the move: after any move, HEAD must be exactly there.
+  if [ -n "$TAG" ]; then WANT_REF="refs/tags/$TAG^{commit}"; else WANT_REF="refs/remotes/origin/$BRANCH^{commit}"; fi
+  WANT="$(git rev-parse -q --verify "$WANT_REF")" || { echo "[update] $TARGET does not name a commit after the fetch - refusing; nothing was changed"; write_result false; exit 1; }
 
   if [ -n "${STAGE_UPDATE_CHECKOUT:-}" ]; then
     # Switching tracks: point the local branch at the target, wherever it was.
@@ -239,15 +243,14 @@ write_result() {
     echo "[update] git merge --ff-only $TARGET"
     git merge --ff-only "$TARGET" || { echo "[update] git merge failed (diverged or offline)"; write_result false; exit 1; }
   fi
-  # A fast-forward to an older tag (an ancestor) succeeds and moves nothing, so the
-  # move is judged by where HEAD is, never by the command's status.
-  if [ -n "$TAG" ]; then
-    if [ "$(git rev-parse HEAD 2>/dev/null)" != "$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")" ]; then
-      echo "[update] the checkout is not at release $TAG after the move (a fast-forward cannot go back to an older release; STAGE_UPDATE_CHECKOUT=1 moves it) - refusing"
-      write_result false; exit 1
-    fi
-    echo "[update] now on release $TAG"
+  # A fast-forward to an ancestor (an older tag, or a tip the checkout is already
+  # past) succeeds and moves nothing, so every move is judged by where HEAD is,
+  # never by the command's status.
+  if [ "$(git rev-parse HEAD 2>/dev/null)" != "$WANT" ]; then
+    echo "[update] the checkout is not at $TARGET (${WANT:0:12}) after the move (a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it) - refusing"
+    write_result false; exit 1
   fi
+  [ -n "$TAG" ] && echo "[update] now on release $TAG"
   # Decide what's actually needed. The backend runs via tsx (no build), so a
   # backend-only update just needs a restart. Reinstall only when the lockfile
   # changed; rebuild only when renderer/build inputs changed. Default to doing the

@@ -255,6 +255,9 @@ interface Case {
   tagMovedOffTrack?: boolean;
   /** A release tag on a commit the checkout's commit is built on: a rollback target. */
   tagOnAncestor?: string;
+  /** The checkout already has origin's update and a commit of its own on top: the tip it
+   *  follows is an ancestor of where it is. */
+  aheadOfOrigin?: boolean;
   /** The installed release check cannot decide: it exits with this status and says nothing, as a crash or a node too old to run it does. */
   brokenGate?: number;
   /** The run is expected to fail: exit non-zero with ok:false. */
@@ -352,6 +355,12 @@ function runUpdate(
     git(other, "push", "-q", "origin", c.tag.name);
   }
 
+  if (c.aheadOfOrigin) {
+    git(repo, "pull", "-q", "--ff-only", "origin", "main");
+    write(repo, "local.txt", "local\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "local");
+  }
   const bin = stubBin(dir);
   if (c.tag) {
     const rel = c.release ?? {};
@@ -672,12 +681,19 @@ for (const [script, available] of SCRIPT_LIST) {
     test("a rollback to an older release the checkout is built on moves it there only as a checkout, and never reports a move that did not happen", () => {
       const rollback = { changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: false }, tagOnAncestor: UNSIGNED_ERA, allowUnsigned: true };
       // A fast-forward to an ancestor succeeds and moves nothing.
-      const r = refused(rollback, new RegExp(`\\[update\\] the checkout is not at release ${esc(UNSIGNED_ERA)} after the move \\(a fast-forward cannot go back to an older release; STAGE_UPDATE_CHECKOUT=1 moves it\\) - refusing`));
+      const r = refused(rollback, new RegExp(`\\[update\\] the checkout is not at ${esc(UNSIGNED_ERA)} \\([0-9a-f]{12}\\) after the move \\(a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it\\) - refusing`));
       assert.doesNotMatch(r.log, /nothing was changed/);
       // The documented rollback, with STAGE_UPDATE_CHECKOUT=1, lands on the tag.
       const done = runUpdate(script, { ...rollback, trackSwitch: true });
       assert.equal(done.head, done.ancestor);
       assert.match(done.log, new RegExp(`\\[update\\] now on release ${esc(UNSIGNED_ERA)}`));
+    });
+
+    test("following a tip the checkout is already past fails rather than reporting an update it did not make", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], aheadOfOrigin: true, fails: true });
+      assert.notEqual(r.head, r.second, "the checkout stays on its own commit");
+      assert.deepEqual(r.calls, [], "nothing is installed or built");
+      assert.match(r.log, /\[update\] the checkout is not at origin\/main \([0-9a-f]{12}\) after the move \(a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it\) - refusing/);
     });
 
     test("a track switch steps down to the release it was given, checks its signature, and names both versions", () => {

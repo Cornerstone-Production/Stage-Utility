@@ -106,8 +106,10 @@ STAGE_UPDATE_ALLOW_UNSIGNED=1 STAGE_UPDATE_CHECKOUT=1 STAGE_UPDATE_TAG=v1.31.0 S
 ```
 
 `STAGE_UPDATE_CHECKOUT=1` points the branch at the tag; without it the script
-fast-forwards, which cannot go back, and it refuses with `[update] the checkout is not
-at release v1.31.0 after the move`. On Windows, set the same four with `$env:` and run
+fast-forwards, which cannot go back. After any move the script checks that the checkout
+is at exactly the commit it decided on (the verified release, or the tip it may
+follow), and otherwise fails the run: `[update] the checkout is not at v1.31.0
+(<commit>) after the move`. On Windows, set the same four with `$env:` and run
 `powershell -NoProfile -File scripts\update.ps1`. A hand run installs and builds but does not restart the server;
 restart it from Settings → Advanced → Updates.
 
