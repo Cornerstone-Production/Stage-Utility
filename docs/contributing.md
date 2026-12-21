@@ -845,8 +845,14 @@ Nothing a panel can load (`index.html` for a display, `app.html` for
 `/servicecue`, and every chunk either reaches, shared modules from `main/`
 included) may use a regex lookbehind, `(?<=` or `(?<!`: an engine without one
 fails to parse the chunk and the page goes blank. Match the character and keep
-it, or test it in code. `scripts/check-display-bundle.ts` fails CI on one in the
-build.
+it, or test it in code. The same browser has no dynamic viewport units (`dvh`,
+`svh`, `lvh`) and drops a declaration that uses one, so a page sized by `100dvh`
+alone has no height. A page that owns the screen takes `su-h-viewport`
+(`renderer/styles.css`: `100vh`, then `100dvh` behind `@supports`); any other use
+of a dynamic unit sits behind `supports-[height:100dvh]:` with a `vh` value
+before it. Not two declarations in one rule: the build's minifier keeps only the
+last. `scripts/check-display-bundle.ts` fails CI on a lookbehind in the build, and
+on a dynamic unit with no fallback in a stylesheet or inline style the pages load.
 
 ## React state
 

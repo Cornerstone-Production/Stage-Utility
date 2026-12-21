@@ -3,7 +3,8 @@
 // CI runs the script itself over the real build after the Build step; the test shards have no
 // build. These pin what that run depends on: it reads both pages a panel can load, follows every
 // way a chunk loads another, tells a lookbehind from a named group, leaves a chunk no page loads
-// alone, and fails rather than passes when it finds nothing to read.
+// alone, and fails rather than passes when it finds nothing to read. And that a dynamic viewport
+// unit in a stylesheet or inline style either page loads has a fallback an old panel browser keeps.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -11,7 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
 
-import { scanDisplayBundle } from "./check-display-bundle.ts";
+import { scanDisplayBundle, viewportUnitsWithoutFallback } from "./check-display-bundle.ts";
 
 const dirs: string[] = [];
 after(() => {
@@ -41,7 +42,7 @@ const PAGE = `<!doctype html><html><head>
 function displayBuild(chunk: string, extra: string): string {
   const files: Record<string, string> = {
     "index.html": PAGE,
-    "app.html": `<script type="module" src="/assets/app-G.js"></script>`,
+    "app.html": `<script type="module" src="/assets/app-G.js"></script><link rel="stylesheet" crossorigin href="/assets/styles-C.css">`,
     "assets/main-A.js": `import{a}from"./styles-B.js";a();`,
     "assets/styles-B.js": [
       "export const a=()=>0;",
@@ -122,13 +123,62 @@ describe("check-display-bundle", () => {
 
   it("fails when the page loads no script, rather than passing on nothing", () => {
     const dir = displayBuild("assets/main-A.js", "");
-    fs.writeFileSync(path.join(dir, "index.html"), "<html><script>1</script></html>");
+    fs.writeFileSync(path.join(dir, "index.html"), `<html><link rel="stylesheet" href="/assets/styles-C.css"><script>1</script></html>`);
     assert.deepEqual(scanDisplayBundle(dir).errors, ["index.html loads no script, so there is nothing to check"]);
+  });
+
+  it("fails when a page links no stylesheet, or one that is not there", () => {
+    const dir = displayBuild("assets/main-A.js", "");
+    fs.writeFileSync(path.join(dir, "index.html"), PAGE.replace(/<link rel="stylesheet"[^>]*>/, ""));
+    assert.deepEqual(scanDisplayBundle(dir).errors, ["index.html links no stylesheet, so there is nothing to check"]);
+    fs.writeFileSync(path.join(dir, "index.html"), PAGE);
+    fs.rmSync(path.join(dir, "assets", "styles-C.css"));
+    // Both pages link the one sheet; it is read, and missed, once.
+    assert.deepEqual(scanDisplayBundle(dir).errors, ["app.html links assets/styles-C.css, which is not in the build"]);
   });
 
   it("fails when a chunk imports one that is not there", () => {
     const dir = displayBuild("assets/main-A.js", "");
     fs.rmSync(path.join(dir, "assets", "vendor-F.js"));
     assert.deepEqual(scanDisplayBundle(dir).errors, ["assets/hls-D.js loads assets/vendor-F.js, which is not in the build"]);
+  });
+
+  // What the minifier wrote for `height: 100vh; height: 100dvh` in one rule: the fallback was gone.
+  it("finds a viewport height whose fallback the minifier dropped, in the stylesheet the pages link", () => {
+    const scan = scanDisplayBundle(displayBuild("assets/styles-C.css", ".su-h-viewport{height:100dvh}"));
+    assert.deepEqual(scan.viewportUnits, [{ file: "assets/styles-C.css", snippet: ".su-h-viewport{height:100dvh}" }]);
+  });
+
+  it("finds one in a page's inline style", () => {
+    const dir = displayBuild("assets/main-A.js", "");
+    fs.writeFileSync(path.join(dir, "index.html"), PAGE.replace("</head>", "<style>html,body{margin:0;height:100dvh}</style></head>"));
+    assert.deepEqual(scanDisplayBundle(dir).viewportUnits.map((f) => f.file), ["index.html inline style"]);
+  });
+
+  for (const [what, css] of [
+    ["a declaration of the same property before it in the rule", ".a{height:100vh;height:100dvh}"],
+    ["an @supports naming the unit", ".a{height:100vh}@supports (height:100dvh){.a{height:100dvh}}"],
+    ["an @supports inside a media query", "@media (width>=64rem){.a{max-height:calc(100vh - 6.5rem)}@supports (height:100dvh){.a{max-height:calc(100dvh - 6.5rem)}}}"],
+    ["an @supports naming the small viewport", "@supports (height:100svh){.a{width:min(100%, calc((100svh - 4.25rem) * var(--x)))}}"],
+  ] as const) {
+    it(`takes ${what} as a fallback`, () => {
+      assert.deepEqual(viewportUnitsWithoutFallback("x.css", css), []);
+    });
+  }
+
+  for (const [what, css] of [
+    ["a small viewport unit", ".a{width:calc(100svh - 4rem)}"],
+    ["a large viewport unit", ".a{min-height:100lvh}"],
+    ["a fallback of another property", ".a{min-height:100vh;height:100dvh}"],
+    ["a fallback in another rule", ".b{height:100vh}.a{height:100dvh}"],
+    ["an @supports about something else", "@supports (display:grid){.a{height:100dvh}}"],
+  ] as const) {
+    it(`does not take ${what} as having one`, () => {
+      assert.equal(viewportUnitsWithoutFallback("x.css", css).length, 1);
+    });
+  }
+
+  it("does not read a viewport unit in a string or a comment as a declaration", () => {
+    assert.deepEqual(viewportUnitsWithoutFallback("x.css", `/* height:100dvh; */.a{content:"100dvh;"}`), []);
   });
 });

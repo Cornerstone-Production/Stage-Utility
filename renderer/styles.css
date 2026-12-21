@@ -406,6 +406,23 @@
   .text-caption1     { font-size: 12px; line-height: 16px; }
   .text-caption2     { font-size: 11px; line-height: 13px; }
 
+  /* The whole viewport's height, for a page that owns the screen. The dynamic
+     height where the browser has it, which follows a phone's toolbars; 100vh
+     where it does not. An old panel browser (a Ross Ultritouch's) drops a
+     declaration it cannot parse, and a page sized by 100dvh alone then has no
+     height and its flex-1 columns collapse to nothing.
+
+     Two rules, not two declarations in one: the build's minifier keeps only the
+     last of two `height`s in a rule, which drops the fallback. */
+  .su-h-viewport {
+    height: 100vh;
+  }
+  @supports (height: 100dvh) {
+    .su-h-viewport {
+      height: 100dvh;
+    }
+  }
+
   /* Briefly outlines the control a Getting-started step sends you to, so landing
      on a dense tab does not mean hunting for the field. Applied for ~2s and then
      removed. Colour comes from the brand accent so it reads as "here", not as an
