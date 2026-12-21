@@ -177,8 +177,9 @@ describe("the Toaster", () => {
 // Escape), and a screen reader hears it once.
 //
 // NOT covered here, driven in a browser instead: that it survives the server's
-// restart after a restore (Settings does not reload), and that F8 moves focus
-// to it — jsdom has no layout, and the hotkey's focus move is Radix's.
+// restart after a restore (Settings does not reload, which needs a real server
+// to go away and come back), and that the F8 key itself moves focus to the
+// list (Radix's hotkey; here the list is focused directly).
 describe("a sticky toast", () => {
   beforeEach(() => {
     __resetToastsForTests();
@@ -219,11 +220,31 @@ describe("a sticky toast", () => {
     assert.equal(present("Left out 7 views"), false, "Escape on the focused toast did not dismiss it");
   });
 
-  test("an Escape pressed elsewhere leaves it up", () => {
+  test("Escape on the list F8 focuses dismisses it", () => {
     act(() => toast.error("Left out 7 views", { sticky: true }));
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    act(() => viewport().focus());
+    fireEvent.keyDown(viewport(), { key: "Escape" });
+    advance(1_000);
+    assert.equal(present("Left out 7 views"), false, "F8 then Escape did not dismiss it");
+  });
+
+  test("an Escape pressed elsewhere leaves it up, and still reaches the page", () => {
+    act(() => toast.error("Left out 7 views", { sticky: true }));
+    let heard = false;
+    const pageHandler = (e: KeyboardEvent) => { heard = e.key === "Escape" && !e.defaultPrevented; };
+    window.addEventListener("keydown", pageHandler);
+    try {
+      fireEvent.keyDown(document.body, { key: "Escape" });
+    } finally {
+      window.removeEventListener("keydown", pageHandler);
+    }
     advance(1_000);
     assert.ok(present("Left out 7 views"), "an Escape meant for something else closed the sticky toast");
+    assert.ok(heard, "the sticky toast took the Escape from the page's own handlers");
+    // The Escape it ignored leaves nothing behind: its X still closes it.
+    fireEvent.click(toastLi("Left out 7 views")!.querySelector('button[aria-label="Dismiss"]')!);
+    advance(1_000);
+    assert.equal(present("Left out 7 views"), false, "after a stray Escape, the X no longer closes it");
   });
 
   test("the same message again keeps the toast shown, so it is announced once", () => {

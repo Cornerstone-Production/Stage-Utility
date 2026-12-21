@@ -116,14 +116,18 @@ export const toast = {
 
 // ── Toaster component ─────────────────────────────────────────────────────────
 
-/** Keep a sticky toast open on an Escape pressed outside every toast. */
-function keepUnlessFocused(event: KeyboardEvent) {
-  const inToast = event.target instanceof Element && event.target.closest("[data-su-toast]");
-  if (!inToast) event.preventDefault();
-}
+/** An Escape pressed with focus outside the toasts: not in one, and not on the
+ *  list F8 focuses. */
+const isStrayEscape = (event: KeyboardEvent) =>
+  !(event.target instanceof Element && event.target.closest("[data-su-toast], [data-su-toast-viewport]"));
 
 export function Toaster() {
   const toasts = React.useSyncExternalStore(subscribe, snapshot);
+  // Radix closes every toast on an Escape pressed anywhere, through onOpenChange,
+  // in the same call as onEscapeKeyDown. A sticky toast notes that Escape here and
+  // ignores the close it causes, rather than preventDefault on it: that would
+  // also deafen the page's own Escape handlers (Customize mode's) that honour it.
+  const strayEscape = React.useRef<string | null>(null);
 
   return (
     <ToastPrimitive.Provider swipeDirection="right">
@@ -134,12 +138,15 @@ export function Toaster() {
           open
           duration={t.sticky ? Infinity : t.action ? SHOW_WITH_ACTION_MS : SHOW_MS}
           onOpenChange={(open) => {
-            if (!open) removeToast(t.id);
+            const stray = strayEscape.current === t.id;
+            strayEscape.current = null;
+            if (!open && !stray) removeToast(t.id);
           }}
-          // Radix closes every toast on an Escape pressed anywhere. A sticky one
-          // closes only on an Escape pressed with focus in it (F8, then Escape)
-          // or on its X.
-          onEscapeKeyDown={t.sticky ? keepUnlessFocused : undefined}
+          // A sticky toast closes on its X or on an Escape pressed with focus in
+          // the toasts (F8, then Escape), never on one meant for something else.
+          onEscapeKeyDown={(event) => {
+            strayEscape.current = t.sticky && isStrayEscape(event) ? t.id : null;
+          }}
           className={cn(
             "flex items-center gap-2 rounded-lg border px-4 py-3 shadow-lg",
             "bg-popover border-line-strong text-fg backdrop-blur-xl",
@@ -178,6 +185,7 @@ export function Toaster() {
       {/* Above the Customize tray while it is open (it publishes its height
           as --su-tray-h), so an Undo never covers its Done button. */}
       <ToastPrimitive.Viewport
+        data-su-toast-viewport=""
         className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 w-80"
         style={{ bottom: "calc(var(--su-tray-h, 0px) + 1rem)" }}
       />

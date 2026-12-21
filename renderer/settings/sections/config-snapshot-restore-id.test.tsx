@@ -26,7 +26,7 @@ const { AdvancedSection } = await import("./advanced-section.js");
 const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
-const { __resetToastsForTests } = await import("../../components/ui/toast.js");
+const { __resetToastsForTests, toast } = await import("../../components/ui/toast.js");
 
 const OWN = "3f2a9c1e-5b7d-4e21-9a0c-6d8e2f41b7a3";
 const OTHER = "7c1e04ab-92f3-4d6a-b1e8-0f5c3a9d2e64";
@@ -165,8 +165,22 @@ describe("Upload & restore", () => {
 describe("what a restore left out", () => {
   const LEFT = `Left out view "Odd kind": this version does not know its kind. It is still in the backup file.`;
   const shown = () => (document.body.textContent ?? "").includes(LEFT);
+  // Shown on a toast that stays until dismissed: the server restarts under it.
+  // Spied and passed through, so it is drawn as well.
+  const realError = toast.error;
+  let sticky: boolean | undefined;
   // The toast store outlives a mount: an earlier test's toast must not answer for this one.
-  beforeEach(() => __resetToastsForTests());
+  beforeEach(() => {
+    __resetToastsForTests();
+    sticky = undefined;
+    toast.error = (message, opts) => {
+      if (message === LEFT) sticky = opts?.sticky;
+      realError(message, opts);
+    };
+  });
+  afterEach(() => {
+    toast.error = realError;
+  });
 
   test("Upload & restore shows the reply's left-out view", async () => {
     stubFetch(null, { leftOut: [LEFT] });
@@ -175,6 +189,7 @@ describe("what a restore left out", () => {
     const dialog = await upload(OWN);
     fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
     await eventually(() => assert.equal(shown(), true, "the left-out view is not on screen"));
+    assert.equal(sticky, true, "the left-out view is on a toast that runs out");
   });
 
   test("Recall shows it too", async () => {
@@ -185,6 +200,7 @@ describe("what a restore left out", () => {
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
     await eventually(() => assert.equal(shown(), true, "the left-out view is not on screen"));
+    assert.equal(sticky, true, "the left-out view is on a toast that runs out");
   });
 });
 

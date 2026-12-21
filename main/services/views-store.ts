@@ -19,8 +19,8 @@ import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
  * A restored views.json, read through the legacy-field adoption a load applies,
  * each view's fields held to checkViewFields and its id to the rules in
  * restoreViews. No id twice. What fails is cleaned or left out, never refused,
- * each on one [config-snapshot] line, and each view left out named in the
- * restore's reply.
+ * each on one [config-snapshot] line, and the views left out named in one
+ * sentence in the restore's reply (past five, the rest counted).
  */
 const restoreCheck = checked((raw, leaveOut) =>
   restoreViews(raw, (what, value, outcome) => restoredAround("stage-controller", what, value, outcome), leaveOut),
