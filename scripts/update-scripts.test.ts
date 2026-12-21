@@ -487,7 +487,8 @@ describe("the installers ask before they restart, as the update scripts do", () 
   // One rule, four copies: each is run as written in its own file, so a copy that reads an
   // answer differently is red here even while the text checks above pass. The server sends
   // compact JSON; anything else a proxy or a future server could send must not split them.
-  // The server's process is running throughout, so a failure to ask holds.
+  // An answer decides whatever the server's pid says; only a failure to ask looks at the pid.
+  // So each answer is asked three ways: with the server's process running, gone, and unknown.
   const ANSWERS: [string, number, string, "go" | "hold"][] = [
     ["compact JSON allowing it", 200, '{"mayRestart":true,"reasons":[]}', "go"],
     ["spaced JSON allowing it", 200, '{"mayRestart": true, "reasons": []}', "go"],
@@ -498,6 +499,7 @@ describe("the installers ask before they restart, as the update scripts do", () 
     ["an empty answer", 200, "", "hold"],
     ["a page that is not JSON", 200, "<html>mayRestart</html>", "hold"],
     ["an error status carrying a yes", 500, '{"mayRestart":true}', "hold"],
+    ["a redirect", 302, "", "hold"],
   ];
   const copies: [string, (url: string, pid?: number) => Promise<string>, boolean | string][] = [
     ["install.sh", runBash, true],
@@ -507,18 +509,25 @@ describe("the installers ask before they restart, as the update scripts do", () 
   ];
   for (const [name, run, available] of copies) {
     test(`${name} reads every answer by the one rule`, { skip: available === true ? false : String(available) }, async () => {
-      const live = standInServer();
+      const pids: [string, number | undefined][] = [
+        ["running", standInServer()],
+        ["gone", gonePid()],
+        ["unknown", undefined],
+      ];
       const got = await Promise.all(
         ANSWERS.map(async ([label, status, body]) => {
           const g = await rawGate(status, body);
           try {
-            return `${label}: ${(await run(g.url, live)).split("|")[0]}`;
+            return await Promise.all(pids.map(async ([state, pid]) => `${label}, server ${state}: ${(await run(g.url, pid)).split("|")[0]}`));
           } finally {
             g.close();
           }
         }),
       );
-      assert.deepEqual(got, ANSWERS.map(([label, , , want]) => `${label}: ${want}`));
+      assert.deepEqual(
+        got.flat(),
+        ANSWERS.flatMap(([label, , , want]) => pids.map(([state]) => `${label}, server ${state}: ${want}`)),
+      );
     });
   }
 

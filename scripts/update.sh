@@ -67,7 +67,8 @@ persist_run() {
 # server that is slow or busy, or any other failure to ask, holds the restart
 # while the server's process still runs; once that process is gone, the restart
 # goes ahead. Only a 2xx answer whose mayRestart is true (JSON: spacing does not
-# matter, case does) restarts. The same function is in scripts/update.sh and
+# matter, case does) restarts; any other answer, an error status included, holds
+# whatever the pid. The same function is in scripts/update.sh and
 # install.sh, and its PowerShell twin in update.ps1 and install.ps1; each script is
 # fetched and run on its own, so none can load another's. scripts/update-scripts.test.ts
 # holds the bash pair and the PowerShell pair to the same text and runs all four on
@@ -87,6 +88,11 @@ may_restart() {
     if [ "$rc" -eq 7 ]; then
       echo "the server refused the may-restart question (curl exit 7): it is down, so there is nothing to interrupt; restarting"
       return 0
+    fi
+    # An error status (curl -f, exit 22) is an answer, and not a yes.
+    if [ "$rc" -eq 22 ]; then
+      echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
+      return 1
     fi
     why="curl exit $rc"
   fi

@@ -48,7 +48,8 @@ function Persist-Run($outcome) {
 # that process is gone, the restart goes ahead. Refused is told by the socket
 # error inside the exception, which Windows PowerShell 5.1 (WebException) and
 # PowerShell 7 (HttpRequestException) both carry. Only a 2xx answer whose
-# mayRestart is true (JSON: spacing does not matter, case does: -cmatch) restarts.
+# mayRestart is true (JSON: spacing does not matter, case does: -cmatch) restarts;
+# any other answer, an error status included, holds whatever the pid.
 # The same function is in scripts/update.ps1 and install.ps1, and its bash twin in
 # update.sh and install.sh; scripts/update-scripts.test.ts runs all four on the same
 # answers. Returns @(restart?, what it decided).
