@@ -16,7 +16,7 @@ somehow diverged fails loudly instead of having its history rewritten underneath
 A tag the server picked that is not on origin after the fetch fails the run (`[update]
 release tag v1.28.0 is not on origin after the fetch - refusing to update to the branch
 tip instead`) with nothing changed; only a track that has never released follows its
-tip. The fetch takes tags with `--force`, so a stale local copy of a tag gives way
+tip, and only on a box that has never run a signed release. The fetch takes tags with `--force`, so a stale local copy of a tag gives way
 to GitHub's. Before the fetch, the server reads the commit GitHub names for the tag (its
 `git/ref/tags` entry, peeled through an annotated tag) and the script refuses a
 fetched tag at any other commit (`[update] release tag v1.28.0 is at <commit> after
@@ -87,7 +87,11 @@ installed version from `HEAD:package.json`):
   which nothing signs: `[update] following the tip of origin/beta, which has never
   released: unverified, since no signed release exists to check it against`. A track
   that has releases must name one: `[update] no release tag was given, but main has
-  releases (newest v1.31.2) - refusing to follow its tip unverified`.
+  releases (newest v1.31.2) - refusing to follow its tip unverified`. A box running
+  `FIRST_SIGNED` or later never follows a tip, whatever the fetched tags say, since an
+  origin could move them off the branch: `[update] no release tag was given, but the
+  installed v1.32.0 is a signed release - refusing to follow the tip of main
+  unverified`.
 
 **Rolling back on purpose.** To install an older release, or one from before
 signing, run the update script by hand in the checkout, as the account the service

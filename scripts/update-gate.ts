@@ -28,8 +28,10 @@
 //   track. updater.ts sets that for switchTrack's launch alone. Its signature is
 //   still checked.
 // - No tag means the track has never released and the box follows its branch tip,
-//   which nothing signs. Allowed only when the track has no release tags at all;
-//   a track that has releases must name one.
+//   which nothing signs. Allowed only when the track has no release tags at all,
+//   and never on a box already running FIRST_SIGNED or later: the track's tags come
+//   from the fetch, so an origin that moved them off the branch would otherwise
+//   steer a box that has run signed code onto an unsigned tip.
 //
 // The server never passes STAGE_UPDATE_ALLOW_UNSIGNED on (main/services/update/
 // git-strategy.ts blanks it), so the override reaches this only from a hand-run update.
@@ -79,8 +81,15 @@ function shown(text: string): string {
 export function decide(i: GateInput): GateDecision {
   const refuse = (line: string): GateDecision => ({ status: REFUSE, lines: [`[update] ${line}; nothing was changed`] });
   const branch = shown(i.branch);
+  const installed = i.installed === null ? null : parseTag(`v${i.installed.replace(/^v/, "")}`);
+  const first = parseTag(FIRST_SIGNED) as ParsedTag;
 
   if (i.tag === "") {
+    if (!installed) return refuse(`no release tag was given and the installed version could not be read from HEAD:package.json - refusing to follow the tip of ${branch} unverified`);
+    // Read from the installed tree, not the fetch, so an origin cannot talk it down.
+    if (compareTags(installed, first) >= 0) {
+      return refuse(`no release tag was given, but the installed ${installed.tag} is a signed release - refusing to follow the tip of ${branch} unverified`);
+    }
     const tags = i.trackTags();
     if (tags === null) return refuse(`no release tag was given and the release tags on ${branch} could not be listed - refusing to follow its tip unverified`);
     const newest = latestOnTrack(tags, i.branch);
@@ -90,9 +99,7 @@ export function decide(i: GateInput): GateDecision {
 
   const target = parseTag(i.tag);
   if (!target) return refuse(`${shown(i.tag)} is not a release tag - refusing`);
-  const installed = i.installed === null ? null : parseTag(`v${i.installed.replace(/^v/, "")}`);
   if (!installed) return refuse(`the installed version could not be read from HEAD:package.json, so a downgrade cannot be told from an update - refusing ${target.tag}`);
-  const first = parseTag(FIRST_SIGNED) as ParsedTag;
   const lines: string[] = [];
 
   if (compareTags(target, first) < 0) {

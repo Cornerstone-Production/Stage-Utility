@@ -46,6 +46,9 @@ const NEXT = `v${MAJOR}.0.1`;
 // A stable release, so it is on the main track the scratch checkout follows.
 const OLDER_SIGNED = FIRST_SIGNED.replace(/-.*/, "");
 const UNSIGNED_ERA = "v0.1.0";
+/** What a box that follows a branch tip runs: it has never had a signed release, which
+ *  is the only kind of box the gate lets follow one. */
+const TIP_INSTALL = "1.0.0";
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const REAL_CURL = spawnSync("sh", ["-c", "command -v curl"], { encoding: "utf8" }).stdout.trim();
@@ -236,7 +239,8 @@ interface Case {
   /** What the tag's GitHub release publishes. By default a release-commit.txt naming the
    *  tag at the update's commit and its signature by the installed key. */
   release?: Release;
-  /** The installed tree's version (package.json at the commit it is on). */
+  /** The installed tree's version (package.json at the commit it is on). INSTALLED, a
+   *  signed release, when a tag is pinned; TIP_INSTALL when the run follows the tip. */
   installed?: string;
   /** The update's commit replaces the release signing key with another one. */
   keySwapped?: boolean;
@@ -246,6 +250,9 @@ interface Case {
   allowUnsigned?: boolean;
   /** Origin has a release tag older than the update, on the commit the checkout is on. */
   olderTagOnTrack?: boolean;
+  /** Then origin force-moves that tag off the branch's history, as an origin that lies
+   *  can, so after the fetch the branch has no release tags to show. */
+  tagMovedOffTrack?: boolean;
   /** The installed release check cannot decide: it exits with this status and says nothing, as a crash or a node too old to run it does. */
   brokenGate?: number;
   /** The run is expected to fail: exit non-zero with ok:false. */
@@ -295,7 +302,7 @@ function runUpdate(
   write(repo, "main/services/release-tags.ts", fs.readFileSync(path.join(SCRIPTS, "..", "main", "services", "release-tags.ts"), "utf8"));
   write(repo, "scripts/kiosk/release-signing.pub.pem", KEY.publicPem);
   if (c.brokenGate !== undefined) write(repo, "scripts/update-gate.ts", `process.exit(${c.brokenGate});\n`);
-  write(repo, "package.json", `{"name":"x","version":"${c.installed ?? INSTALLED}","scripts":{}}\n`);
+  write(repo, "package.json", `{"name":"x","version":"${c.installed ?? (c.tag ? INSTALLED : TIP_INSTALL)}","scripts":{}}\n`);
   write(repo, "package-lock.json", '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0"}}}\n');
   write(repo, "README.md", "first\n");
   git(repo, "add", "-A");
@@ -322,6 +329,13 @@ function runUpdate(
   git(other, "commit", "-q", "-m", "second");
   git(other, "push", "-q", "origin", "main");
   const second = git(other, "rev-parse", "HEAD").trim();
+  if (c.tagMovedOffTrack) {
+    git(other, "checkout", "-q", "--orphan", "elsewhere");
+    git(other, "commit", "-q", "-m", "elsewhere");
+    git(other, "tag", "-f", OLDER_SIGNED);
+    git(other, "push", "-q", "-f", "origin", OLDER_SIGNED);
+    git(other, "checkout", "-q", "main");
+  }
   if (c.tag?.pushed) {
     git(other, "tag", c.tag.name);
     git(other, "push", "-q", "origin", c.tag.name);
@@ -665,6 +679,13 @@ for (const [script, available] of SCRIPT_LIST) {
 
     test("with no release tag, a track that has releases refuses to follow its tip", () => {
       refused({ changes: ["renderer/app/x.tsx"], olderTagOnTrack: true }, new RegExp(`\\[update\\] no release tag was given, but main has releases \\(newest ${esc(OLDER_SIGNED)}\\) - refusing to follow its tip unverified; nothing was changed`));
+    });
+
+    test("an origin that moves the release tags off the branch cannot lead a box running a signed release onto its tip", () => {
+      refused(
+        { changes: ["renderer/app/x.tsx"], installed: INSTALLED, olderTagOnTrack: true, tagMovedOffTrack: true },
+        new RegExp(`\\[update\\] no release tag was given, but the installed v${esc(INSTALLED)} is a signed release - refusing to follow the tip of main unverified; nothing was changed`),
+      );
     });
 
     test("a release check that cannot decide refuses, and says so, whatever it exits with", () => {

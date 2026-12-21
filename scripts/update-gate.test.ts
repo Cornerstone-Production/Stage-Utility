@@ -12,6 +12,8 @@ import { decide, FIRST_SIGNED, GO_UNVERIFIED, GO_VERIFY, REFUSE, type GateInput 
 const MAJOR = Number(/^v(\d+)\./.exec(FIRST_SIGNED)?.[1]) + 1;
 const INSTALLED = `${MAJOR}.0.0`;
 const OLDER = FIRST_SIGNED.replace(/-.*/, "");
+/** A box that has never run a signed release. */
+const UNSIGNED_INSTALL = "0.1.0";
 
 const input = (over: Partial<GateInput>): GateInput => ({
   tag: `v${MAJOR}.0.1`,
@@ -34,8 +36,13 @@ describe("update-gate decide", () => {
     ["an installed version that cannot be read", { installed: null }, /the installed version could not be read from HEAD:package\.json/],
     ["an installed version that is not a version", { installed: "dev" }, /the installed version could not be read/],
     ["a tag that is not a release", { tag: "main" }, /^\[update\] main is not a release tag - refusing; nothing was changed$/],
-    ["no tag, when the track's tags cannot be listed", { tag: "", trackTags: () => null }, /could not be listed - refusing to follow its tip unverified/],
-    ["no tag, on a track that has releases", { tag: "", trackTags: () => [OLDER] }, /main has releases \(newest v[\d.]+\) - refusing to follow its tip/],
+    ["no tag, when the track's tags cannot be listed", { tag: "", installed: UNSIGNED_INSTALL, trackTags: () => null }, /could not be listed - refusing to follow its tip unverified/],
+    ["no tag, on a track that has releases", { tag: "", installed: UNSIGNED_INSTALL, trackTags: () => [OLDER] }, /main has releases \(newest v[\d.]+\) - refusing to follow its tip/],
+    // The track's tags come from the fetch: an origin that moved them off the branch
+    // must not lead a box that has run signed code onto an unsigned tip.
+    ["no tag, on a box running a signed release, whatever the fetched tags say", { tag: "", trackTags: () => [] }, /no release tag was given, but the installed v[\d.]+ is a signed release - refusing to follow the tip of main unverified; nothing was changed$/],
+    ["no tag, on a box running the first signed release", { tag: "", installed: FIRST_SIGNED.slice(1), trackTags: () => [] }, /is a signed release - refusing to follow the tip/],
+    ["no tag, when the installed version cannot be read", { tag: "", installed: null, trackTags: () => [] }, /no release tag was given and the installed version could not be read/],
     ["a release older than the installed one", { tag: OLDER }, /is older than the installed v[\d.]+ - refusing a downgrade; nothing was changed$/],
     ["a step down outside a track switch", { tag: OLDER, stepDown: OLDER }, /\(a step down is allowed only on a track switch\)/],
     ["a step down to a release the switch was not given", { tag: OLDER, checkout: true, stepDown: `v${MAJOR}.0.1` }, /\(this track switch may step down only to v/],
@@ -66,7 +73,7 @@ describe("update-gate decide", () => {
 
   it("follows the tip of a track that has never released, unverified, and says so", () => {
     // A main track whose only tags are prereleases has never released on main.
-    const d = decide(input({ tag: "", trackTags: () => [FIRST_SIGNED] }));
+    const d = decide(input({ tag: "", installed: UNSIGNED_INSTALL, trackTags: () => [FIRST_SIGNED] }));
     assert.equal(d.status, GO_UNVERIFIED);
     assert.match(d.lines[0], /following the tip of origin\/main, which has never released: unverified/);
   });
