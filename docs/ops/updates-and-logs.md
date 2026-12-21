@@ -69,8 +69,10 @@ accepts the connection but does not answer within 10 seconds, or any other failu
 ask, holds the restart the same way while the server's process is still running
 (`[update] restart held: the server did not answer whether it may restart (<why>) but
 its process (pid N) is still running …`); only once that process has exited does the
-restart go ahead. The four
-scripts that restart a server this way all ask: `update.sh`, `update.ps1`, and the
+restart go ahead. Only a successful answer whose `mayRestart` is `true` restarts, the field read as
+JSON is, whatever its spacing. Any other answer, an error status or a redirect
+included, holds the restart whether or not the server's process is still running. The four
+scripts that restart a server this way all ask, and read the answer the same way: `update.sh`, `update.ps1`, and the
 one-line installers `install.sh` and `install.ps1`. A Homebrew update cannot: `brew
 upgrade` stops the service itself before it finishes.
 
@@ -212,6 +214,18 @@ keeps its plain label: it cannot reach the override, so it does not offer one.
 `npm ci` and the build only run when they are actually needed; a backend-only update
 just restarts, because the backend runs via tsx.
 
+What is needed is judged against the commit the last install and build finished on,
+recorded in `build/.built-rev`. An update that installs or builds removes the record
+first and writes it again only once both have succeeded, so a failed `npm ci` or build
+leaves none, and the next attempt reinstalls and rebuilds whatever commit it lands on,
+rather than finding nothing changed and restarting onto a tree that never built. A checkout
+with no record (one last updated by an older release, or whose `build/` was removed)
+reinstalls and rebuilds once: `[update] no record of a finished install and build
+(build/.built-rev) - reinstalling and rebuilding`. So does one whose record names a
+commit it does not have, or whose diff against it fails (`[update] git diff <from> <to>
+failed - reinstalling and rebuilding`). A record that cannot be written says `[update]
+could not record <commit> as installed and built`, and the next update does the work.
+
 That decision compares the **content** of `package.json` and `package-lock.json` at
 each revision, with the root version removed (`scripts/manifest-changed.ts`), rather
 than matching filenames. Every release carries the workflow's own version bump, which
@@ -234,7 +248,7 @@ the tooling) and the public ServiceCue page's Worker source and config.
 
 A checkout with no `build/servicecue/deploy.json` reinstalls and rebuilds on the next
 update whatever changed, unless `build/servicecue.failed` says the last build failed to
-make it on the commit the update starts from: then only a change to a build input rebuilds
+make it on the commit that build finished on: then only a change to a build input rebuilds
 ([the marker](servicecue-on-the-web.md#the-copy-every-build-prepares)).
 
 Both helpers are TypeScript that the update scripts run with the `node` on `PATH`, which
@@ -570,7 +584,7 @@ rebuild are needed or being skipped.
 what changed:
   perf(sse): split volatile slot telemetry onto its own channel
   refactor: retire the DisplayInfo shim from state
-86 file(s) changed
+86 file(s) changed since the last build
 dependencies unchanged — skipping npm ci
 ```
 
