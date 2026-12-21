@@ -77,7 +77,7 @@ interface Run {
   launchctl: string[];
 }
 
-function uninstall(opts: { loaded?: string[]; consoleUser?: string; shell?: string } = {}): Run {
+function uninstall(opts: { loaded?: string[]; consoleUser?: string; shell?: string; prefix?: string } = {}): Run {
   const log = path.join(shimDir, "calls.log");
   fs.writeFileSync(log, "");
   const r = spawnSync(opts.shell ?? "bash", [SCRIPT, "--dry-run"], {
@@ -89,6 +89,7 @@ function uninstall(opts: { loaded?: string[]; consoleUser?: string; shell?: stri
       STAGE_UNINSTALL_TEST_CONSOLE_USER: opts.consoleUser ?? ME,
       SHIM_LOG: log,
       SHIM_LOADED: (opts.loaded ?? []).join(" "),
+      ...(opts.prefix === undefined ? {} : { STAGE_PREFIX: opts.prefix }),
     },
   });
   const stable = (s: string) => s.split(scratch).join("<root>").replace(/gui\/\d+/g, "gui/<uid>");
@@ -446,5 +447,48 @@ describe("uninstall.sh removes a server's files only once the server has stopped
     assert.equal(r.status, 0, r.out);
     assert.equal(fs.existsSync(path.join(scratch, "Library", "LaunchDaemons", "com.stageutility.server.plist")), false);
     assert.equal(fs.existsSync(path.join(scratch, "usr", "local", "stage-utility")), false);
+  });
+});
+
+// STAGE_PREFIX is removed as root with rm -rf. A value that is empty, `/` or a top-level
+// folder (or a link to one) would take the machine with it, so the script refuses it
+// before it stops or removes anything.
+describe("uninstall.sh refuses a STAGE_PREFIX that is not an install folder", () => {
+  const NOTHING = "nothing was run";
+  for (const prefix of ["", "/", "//", "/opt", "/opt/", "/usr", "/home", "/nonexistent-top"]) {
+    it(`refuses ${JSON.stringify(prefix)}`, () => {
+      const r = uninstall({ prefix, loaded: ["system/com.stageutility.server"] });
+      assert.equal(r.status, 1, r.out + r.err);
+      assert.match(r.err, /refusing STAGE_PREFIX=/);
+      assert.deepEqual(r.actions.length ? r.actions : [NOTHING], [NOTHING]);
+    });
+  }
+
+  it("resolves a link before judging it: a link to /usr is /usr", () => {
+    const link = path.join(scratch, "deep", "er", "link");
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync("/usr", link);
+    const r = uninstall({ prefix: link });
+    assert.equal(r.status, 1, r.out + r.err);
+    assert.match(r.err, /\/usr is too shallow/);
+  });
+
+  it("removes a deep prefix", () => {
+    const prefix = path.join(scratch, "srv", "stage-utility");
+    put(path.join(prefix, "server.js"));
+    installServer();
+    const r = uninstall({ prefix, loaded: ["system/com.stageutility.server"] });
+    assert.equal(r.status, 0, r.out + r.err);
+    assert.ok(r.actions.includes("rm -rf <root>/srv/stage-utility"), r.actions.join("\n"));
+  });
+
+  it("keeps a deep prefix that holds no install", () => {
+    const prefix = path.join(scratch, "home", "someone");
+    put(path.join(prefix, "notes.txt"));
+    installServer();
+    const r = uninstall({ prefix, loaded: ["system/com.stageutility.server"] });
+    assert.ok(!r.actions.some((a) => a.includes("rm -rf <root>/home/someone")), r.actions.join("\n"));
+    assert.match(r.err, /does not look like a Stage Utility install/);
+    assert.ok(fs.existsSync(path.join(prefix, "notes.txt")));
   });
 });

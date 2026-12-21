@@ -45,6 +45,8 @@ LAUNCHD_DIR="${ROOT}/Library/LaunchDaemons"
 # install from either era is removed, and a box part-way through a migration has
 # both.
 LAUNCHD_LABELS=("com.stageutility.server" "com.cornerstone.${SERVICE_NAME}")
+# STAGE_PREFIX is removed as root with rm -rf, so it is checked (prefix_problem)
+# before anything is stopped or removed.
 LINUX_PREFIX="${STAGE_PREFIX:-${ROOT}/opt/stage-utility}"
 MACOS_PREFIX="${STAGE_PREFIX:-${ROOT}/usr/local/stage-utility}"
 # What kiosk/install-macos.sh installs on a Mac that shows screens: the same names
@@ -68,7 +70,7 @@ for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --brew) BREW_ONLY=1 ;;
-    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) printf 'unknown option: %s (try --help)\n' "$arg" >&2; exit 2 ;;
   esac
 done
@@ -76,6 +78,29 @@ done
 log()  { printf '\033[1;36m[uninstall]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[uninstall]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[uninstall]\033[0m %s\n' "$*" >&2; exit 1; }
+# Why $1 is not a prefix this script may `rm -rf` (empty output when it is). The
+# path is resolved first, so a symlink pointing at /usr is judged as /usr: an empty
+# path, `/`, and anything with fewer than two components (/opt, /usr, /home) are
+# never an install tree.
+prefix_problem() {
+  local path="$1" resolved
+  [ -n "$path" ] || { echo "it is empty"; return 0; }
+  resolved="$path"
+  if [ -d "$path" ]; then
+    resolved="$(cd "$path" && pwd -P)" || { echo "it cannot be resolved"; return 0; }
+  fi
+  # Both forms are judged: /home is one component as typed, though macOS resolves it
+  # deeper, and a link at /srv/x/link is deep as typed but may resolve to /usr.
+  local form
+  for form in "$path" "$resolved"; do
+    # Count the non-empty components: "//opt/" is one, "/opt/x" is two.
+    if [ "$(printf '%s' "$form" | tr -s '/' '\n' | grep -c .)" -lt 2 ]; then
+      echo "${form} is too shallow to be an install folder (need at least two path components)"
+      return 0
+    fi
+  done
+}
+
 # Every mutation goes through this, so --dry-run cannot miss one.
 run()  {
   if [ -n "$DRY_RUN" ]; then printf '  would run: %s\n' "$*"; else "$@"; fi
@@ -88,6 +113,13 @@ need_root() {
   [ -n "$DRY_RUN" ] && { warn "$1 needs root — showing what it would do anyway"; return 0; }
   die "$1 needs root. Re-run with sudo."
 }
+
+# STAGE_PREFIX, when set (even to ""), is checked up front, before any service is
+# stopped, so a bad value changes nothing.
+if [ -n "${STAGE_PREFIX+set}" ]; then
+  problem="$(prefix_problem "$STAGE_PREFIX")"
+  [ -z "$problem" ] || die "refusing STAGE_PREFIX='${STAGE_PREFIX}': ${problem}. Nothing was changed."
+fi
 
 # Remove a file or folder if it is there, saying what it belongs to. $1 is that,
 # $2 the path, and the rest are rm's flags (-f for a file, -rf for a folder).
@@ -198,6 +230,21 @@ launchd_gone() {
 remove_tree() {
   local prefix="$1"
   [ -d "$prefix" ] || return 0
+  local problem
+  problem="$(prefix_problem "$prefix")"
+  if [ -n "$problem" ]; then
+    warn "not removing '${prefix}': ${problem}."
+    FAILED=1
+    return 0
+  fi
+  # A deep path can still be the wrong one (STAGE_PREFIX=/home/someone), so the
+  # tree must also hold what an install leaves: current/ or releases/ from the
+  # tarball installer, or a server entry point from an older layout.
+  if [ ! -e "$prefix/current" ] && [ ! -d "$prefix/releases" ] && [ ! -f "$prefix/server.mjs" ] && [ ! -f "$prefix/server.js" ]; then
+    warn "not removing '${prefix}': it holds no current/, releases/ or server entry point, so it does not look like a Stage Utility install."
+    FAILED=1
+    return 0
+  fi
   log "removing the install at ${prefix}"
   run rm -rf "$prefix"
 }

@@ -20,7 +20,7 @@ interface QrHintProps {
 function moduleColorFor(compact: boolean, solid: boolean): string {
   if (solid) return "#111111";
   if (compact) return "#ffffff";
-  return getComputedStyle(document.documentElement).getPropertyValue("--su-fg").trim() || "#ededf0";
+  return getComputedStyle(document.documentElement).getPropertyValue("--su-fg").trim() || "#ededed";
 }
 
 export function QrHint({ url, compact = false, sizeCss, solid = false }: QrHintProps) {

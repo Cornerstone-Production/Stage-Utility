@@ -82,6 +82,83 @@ beforeEach(() => setTargets(TARGETS));
 
 const values = () => oscManager.getFeedback().values;
 
+describe("a send with an argument that cannot be encoded", () => {
+  test("rejects, so the route replies with the reason and nothing goes out", async () => {
+    await assert.rejects(oscManager.send(BY_IP, "/ch/01/mix/fader", [{ type: "i", value: 2 ** 31 }]), /OSC argument 1 \(i\)/);
+  });
+});
+
+describe("a keepalive that cannot be sent", () => {
+  const DOWN = "33333333-3333-4333-8333-333333333333";
+  const flush = async () => {
+    for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  test("marks the target down, says so once per outage, and brings it back on the next success", async (t) => {
+    const warned = captureConsole(t, "warn");
+    const logged = captureConsole(t, "log");
+    (oscManager as unknown as { ensureSendSocket: () => void }).ensureSendSocket();
+    const sock = (oscManager as unknown as { sendSocket: dgram.Socket }).sendSocket;
+    let failing = true;
+    t.mock.method(sock, "send", ((_buf: Buffer, _port: number, _host: string, cb: (err: Error | null) => void) => {
+      cb(failing ? new Error("send ENETUNREACH") : null);
+    }) as never);
+    await setTargets([{ id: DOWN, name: "Keepalive desk", enabled: true, config: { host: IP_HOST, port: 8000, subscribeAddress: "/xremote", subscribeIntervalSec: 1 } }] as never);
+    await flush();
+    const state = () => oscManager.listTargets().find((x) => x.id === DOWN);
+    assert.equal(state()?.connection, "error", "a dead target still reads connected");
+    assert.match(state()?.message ?? "", /keepalive could not be sent.*ENETUNREACH/);
+    const said = () => warned.filter((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("is down")).length;
+    assert.equal(said(), 1, warned.join("|"));
+
+    // An edit re-fires the keepalive: the outage is neither hidden nor said again.
+    oscManager.reapply();
+    await flush();
+    assert.equal(state()?.connection, "error", "a reapply painted connected over the outage");
+    assert.equal(said(), 1, "the outage was said again");
+
+    failing = false;
+    oscManager.reapply();
+    await flush();
+    assert.equal(state()?.connection, "connected");
+    assert.equal(state()?.message, null);
+    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("reachable again")), logged.join("|"));
+  });
+});
+
+describe("the feedback map is bounded", () => {
+  const held = () => Object.keys(values()).length;
+  const CAP = 4096;
+
+  test("a sender inventing addresses stops growing it at the cap, said once; held keys keep updating", async (t) => {
+    const warned = captureConsole(t, "warn");
+    const map = (oscManager as unknown as { feedback: Map<string, unknown> }).feedback;
+    t.after(() => map.clear());
+    map.clear();
+    const stranger = "192.0.2.91";
+    oscManager.receive(encodeMessage("/held", [{ type: "i", value: 1 }]), stranger);
+    for (let i = 0; i < CAP + 500; i++) oscManager.receive(encodeMessage(`/invented/${i}`, [{ type: "i", value: i }]), stranger);
+    assert.equal(held(), CAP, "the map did not stop at its cap");
+    assert.equal(warned.filter((l) => l.startsWith("[osc]") && l.includes("feedback map holds")).length, 1, warned.join("|"));
+    oscManager.receive(encodeMessage("/held", [{ type: "i", value: 2 }]), stranger);
+    assert.equal(values()["*::/held"], 2, "a key already held stopped updating at the cap");
+    assert.equal(values()[`*::/invented/${CAP + 400}`], undefined, "a new key was stored past the cap");
+  });
+});
+
+describe("a packet that will not decode", () => {
+  test("is named once per sender on [osc], not once per packet", (t) => {
+    const warned = captureConsole(t, "warn");
+    const whole = encodeMessage("/x", [{ type: "i", value: 1 }]);
+    const truncated = whole.subarray(0, whole.length - 2);
+    for (let i = 0; i < 5; i++) oscManager.receive(truncated, "192.0.2.77");
+    oscManager.receive(truncated, "192.0.2.78");
+    const lines = warned.filter((l) => l.startsWith("[osc]") && l.includes("would not decode"));
+    assert.equal(lines.length, 2, warned.join("|"));
+    assert.ok(lines[0].includes("192.0.2.77") && lines[1].includes("192.0.2.78"), lines.join("|"));
+  });
+});
+
 describe("which target a packet is attributed to", () => {
   test("an IP-configured target keeps its own key", () => {
     oscManager.receive(encodeMessage("/ch/01/mix/on", [{ type: "i", value: 1 }]), IP_HOST);
@@ -519,6 +596,23 @@ describe("OSC targets are switched on", () => {
     assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the running targets show beta.4's off ON");
     assert.equal((await settingsStore.load()).oscTargetsSwitchedOn, true, "the flag went with the targets unsaved");
     assert.ok(warned.some((l) => l.includes("runs again at the next start")), `no [osc] warning: ${warned.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("what a read switched on is judged against the file the start reads, not an earlier read of one since saved over", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const T = "bcbcbcbc-0000-4000-8000-00000000000f";
+    const target = { id: T, name: "Saved over", config: { host: IP_HOST, port: 8000 } };
+    // An earlier release's file: off, unmarked. Reading it switches the target on.
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ ...target, enabled: false }]), "utf8");
+    await oscStore.reload();
+    // The operator then saves it on, with the mark; the file no longer holds anything to switch on.
+    await oscStore.save([{ ...target, enabled: true, offMeansOff: true }]);
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
+    await oscManager.init();
+    // A read left over from the file as it WAS made the beta.4 bridge keep this one off.
+    assert.equal(oscManager.listTargets().find((x) => x.id === T)?.enabled, true, "a target the operator saved on was kept off by a read of the file before the save");
     await oscManager.whenListening();
   });
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { selectStrategy } from "./select-strategy.js";
+import { selectStrategy } from "./strategy.js";
 
 const all = () => true;
 

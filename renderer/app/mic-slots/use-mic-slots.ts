@@ -29,6 +29,7 @@ import { confirm, toast } from "../../components/ui";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification, type IpcChannel } from "../../lib/api";
 import { installReply } from "../../lib/optimistic";
 import { joinWithAnd } from "../../lib/join-with-and";
+import { logFailure } from "../../lib/report-failure";
 import { BOARDS_CHANGED_CHANNEL, type BoardsChanged } from "@main/types/boards-changed";
 import { useStageState } from "../../main/use-stage-state";
 import { useWirelessTelemetryStatus } from "../../main/use-wireless-telemetry";
@@ -131,6 +132,8 @@ interface BufferTarget {
   side: SlotsTargetSide;
   /** What to call it when telling the operator the editor stayed on it. */
   label: string;
+  /** What Save all sends as its target, built when the buffer was. */
+  wire: Record<string, unknown> | undefined;
 }
 
 /** The boards a 409 from Save all lists, or null when the answer lists none. */
@@ -180,12 +183,6 @@ export function useMicSlots() {
     return map;
   }, [telemetry.known, telemetry.failed, telemetry.channels, chargers.known, chargers.bays]);
 
-  // ── which plan, and which side of it ─────────────────────────────────
-  // One target for the whole page, read off the first board: the plan's date and
-  // the service type's name are the same whichever board they are asked of.
-  const pageTarget = useSlotsTarget(boards[0]?.id ?? "");
-  const { hasPlan, side: effectiveSide, setSide: setOwnSide, label, typeName, wireTarget } = pageTarget;
-
   // ── every board's two layouts at the target being edited ─────────────
   const targetQs = useQueries({
     queries: boards.map((b) => ({
@@ -210,6 +207,14 @@ export function useMicSlots() {
   const dataVersion = targetQs.map((q) => `${q.dataUpdatedAt}:${q.isError ? 1 : 0}`).join(",");
   const targetsFailed = targetQs.find((q) => q.isError)?.error ?? null;
   const isReady = (boardId: string) => !!targetsById.get(boardId);
+
+  // ── which plan, and which side of it ─────────────────────────────────
+  // One target for the whole page, read off the first board whose layouts were
+  // read: the plan's date and the service type's name are the same whichever
+  // board they are asked of, and a board that could not be read has neither (a
+  // plan save would carry no date).
+  const pageTarget = useSlotsTarget(boards.find((b) => isReady(b.id))?.id ?? boards[0]?.id ?? "");
+  const { hasPlan, side: effectiveSide, setSide: setOwnSide, label, typeName, wireTarget } = pageTarget;
 
   // A board written from anywhere (another browser, a screen's own editor, a
   // preset recall, the nightly prune) is named on boards:changed, and exactly
@@ -241,6 +246,8 @@ export function useMicSlots() {
   /** Boards this page is writing now: its own write changing their revision is
    *  not somebody else's. */
   const writing = useRef(new Set<string>());
+  /** Writes out now (Save all, a copy, a revert, a promote). One at a time: a
+   *  second would send a revision the first is about to replace. */
   const [writes, setWrites] = useState(0);
   async function whileWriting<T>(ids: readonly string[], run: () => Promise<T>): Promise<T> {
     const mine = ids.filter((id) => !writing.current.has(id));
@@ -250,8 +257,14 @@ export function useMicSlots() {
       return await run();
     } finally {
       for (const id of mine) writing.current.delete(id);
-      setWrites((n) => n + 1);
+      setWrites((n) => n - 1);
     }
+  }
+  /** Refuse an action that writes layouts while another write is out, and say so. */
+  function refuseWhileWriting(): boolean {
+    if (writing.current.size === 0) return false;
+    toast.info("Wait for the change being saved to finish, then try again.");
+    return true;
   }
 
   /** The revision of what is saved at the target being edited, for one board. */
@@ -267,7 +280,7 @@ export function useMicSlots() {
     const ids = Object.keys(changed);
     if (ids.length === 0) return;
     for (const id of ids) if (!(id in editsRef.current)) bases.current.set(id, savedRev(id));
-    bufferAt.current ??= { serviceTypeId, planId, side: effectiveSide, label: effectiveSide === "plan" ? label : `${namedType(typeName)} default` };
+    bufferAt.current ??= { serviceTypeId, planId, side: effectiveSide, label: effectiveSide === "plan" ? label : `${namedType(typeName)} default`, wire: wireTarget() };
     editsRef.current = { ...editsRef.current, ...changed };
     setEdits(editsRef.current);
   }
@@ -433,7 +446,7 @@ export function useMicSlots() {
   const [saveError, setSaveError] = useState<{ message: string; boardIds: string[] } | null>(null);
 
   async function saveAll(): Promise<boolean> {
-    return submitSave(dirtyIds, false);
+    return (await submitSave(dirtyIds, false)).length > 0;
   }
 
   /**
@@ -443,13 +456,18 @@ export function useMicSlots() {
    * nothing). The page then re-reads the boards, drops what vanished, says whose
    * edits went, and saves the rest once, so one dead board does not strand the
    * others' work.
+   *
+   * Resolves to the boards it saved. A board whose edits were dropped while a
+   * dialog was up (deleted elsewhere) has nothing to send and is left out, so it
+   * cannot take the others down with it.
    */
-  async function submitSave(ids: string[], retried: boolean): Promise<boolean> {
-    if (ids.length === 0) return true;
-    return whileWriting(ids, () => submitSaveNow(ids, retried));
+  async function submitSave(ids: string[], retried: boolean): Promise<string[]> {
+    const live = ids.filter((id) => id in editsRef.current);
+    if (live.length === 0) return [];
+    return whileWriting(live, () => submitSaveNow(live, retried));
   }
 
-  async function submitSaveNow(ids: string[], retried: boolean): Promise<boolean> {
+  async function submitSaveNow(ids: string[], retried: boolean): Promise<string[]> {
     setSaving(true);
     setSaveError(null);
     // What is sent, by board: an edit made while this is in flight is a different
@@ -457,7 +475,9 @@ export function useMicSlots() {
     const sent: Record<string, Slot[]> = {};
     for (const id of ids) sent[id] = editsRef.current[id]!;
     try {
-      const target = wireTarget();
+      // Where the buffer was made, not where the page is now: the pin-back to it
+      // can still be waiting on another editor's question.
+      const target = bufferAt.current?.wire;
       await sendState("boards:saveAll", {
         boards: ids.map((id) => {
           const rev = bases.current.get(id);
@@ -477,7 +497,7 @@ export function useMicSlots() {
       // just saved: its revision is the new one.
       for (const id of ids) if (id in editsRef.current) bases.current.set(id, savedRev(id));
       pageTarget.announceSaved(plural(ids.length, "board"));
-      return true;
+      return ids;
     } catch (err) {
       const message = errorMessage(err);
       if ((err as { status?: number }).status === 409 && !retried) return resolveConflict(ids, message, staleNamed(err));
@@ -496,7 +516,8 @@ export function useMicSlots() {
       const named = staleNamed(err) ?? boards.filter((b) => message.startsWith(`Board "${b.name}"`)).map((b) => b.id);
       setSaveError({ message, boardIds: named });
       toast.error(`Nothing was saved. ${message}`);
-      return false;
+      logFailure("mic-slots", "save all", err, plural(ids.length, "board"));
+      return [];
     } finally {
       setSaving(false);
     }
@@ -509,7 +530,7 @@ export function useMicSlots() {
    * let the operator choose: save over them, or keep the edits unsaved (Discard
    * then shows theirs).
    */
-  async function resolveConflict(ids: string[], message: string, staleIds: string[] | null): Promise<boolean> {
+  async function resolveConflict(ids: string[], message: string, staleIds: string[] | null): Promise<string[]> {
     const named = staleIds ?? boards.filter((b) => message.startsWith(`Board "${b.name}"`)).map((b) => b.id);
     console.warn(`[mic-slots] save-all refused, ${plural(named.length, "board")} changed elsewhere: ${message}`);
     await refresh();
@@ -524,10 +545,10 @@ export function useMicSlots() {
     if (!ok) {
       setSaveError({ message, boardIds: named });
       toast.error(`Nothing was saved. ${message}`);
-      return false;
+      return [];
     }
-    // Over what is saved NOW, for every board in the save: the read above has it.
-    for (const id of ids) bases.current.set(id, savedRev(id));
+    // Over what is saved NOW, for every board in the save still edited: the read above has it.
+    for (const id of ids) if (id in editsRef.current) bases.current.set(id, savedRev(id));
     return submitSave(ids, true);
   }
 
@@ -672,6 +693,7 @@ export function useMicSlots() {
       return await run();
     } catch (err) {
       toast.error(`Couldn't ${what}: ${errorMessage(err)}`);
+      logFailure("mic-slots", what, err);
       return undefined;
     }
   }
@@ -810,6 +832,7 @@ export function useMicSlots() {
       }
     } catch (err) {
       toast.error(`Couldn't read what to copy: ${errorMessage(err)}`);
+      logFailure("mic-slots", "read what to copy", err, sourceName);
       return false;
     }
     if (copies.length === 0) {
@@ -827,8 +850,14 @@ export function useMicSlots() {
       });
       if (!ok) return false;
     }
+    // Checked here, not first: the reads above leave the page live, and Save all
+    // may have started since.
+    if (refuseWhileWriting()) return false;
     const failed: { name: string; message: string }[] = [];
     const landed: string[] = [];
+    // The edits the operator agreed to lose: one made while the copies are
+    // written is not, and stays.
+    const asked = editsRef.current;
     await whileWriting(copies.map((b) => b.id), async () => {
       for (const b of copies) {
         try {
@@ -838,7 +867,7 @@ export function useMicSlots() {
           failed.push({ name: b.name, message: errorMessage(err) });
         }
       }
-      dropEditsOf(landed);
+      removeEdits(landed, asked);
     });
     reportPartial("Copy", { done: landed.length, failed });
     await refresh();
@@ -883,6 +912,7 @@ export function useMicSlots() {
     if (r.failed.length === 0) return;
     const names = r.failed.map((f) => `${f.name} (${f.message})`).join("; ");
     toast.error(`${what}: ${r.done} of ${r.done + r.failed.length} boards done. Not done: ${names}`);
+    logFailure("mic-slots", `${what.toLowerCase()} every board`, names, `${r.done} of ${r.done + r.failed.length} done`);
   }
 
   const nameOf = (id: string) => boards.find((b) => b.id === id)?.name ?? id;
@@ -894,6 +924,7 @@ export function useMicSlots() {
     // Only from the plan side: from Default, "unsaved changes" are the default's,
     // and a revert would throw them away with a plan layout they are not part of.
     if (!planId || effectiveSide !== "plan" || ids.length === 0) return false;
+    if (refuseWhileWriting()) return false;
     const unsaved = ids.filter((id) => id in edits);
     const ok = await confirm({
       title: `Revert ${what} to the default?`,
@@ -904,9 +935,11 @@ export function useMicSlots() {
       destructive: true,
     });
     if (!ok) return false;
+    // As copyLayouts: an edit made while the reverts are written stays.
+    const asked = editsRef.current;
     const r = await whileWriting(ids, async () => {
       const done = await eachBoard(ids, (id) => sendState("boards:clearOverride", { id, planId }));
-      dropEditsOf(done.landed);
+      removeEdits(done.landed, asked);
       return done;
     });
     reportPartial("Revert", { done: r.landed.length, failed: r.failed });
@@ -934,6 +967,7 @@ export function useMicSlots() {
     // Only from the plan side: from Default, unsaved DEFAULT edits would be saved
     // on the next Save all over the promotion they predate.
     if (!planId || effectiveSide !== "plan") return false;
+    if (refuseWhileWriting()) return false;
     const unsaved = ids.filter((id) => id in edits);
     const targets = [...new Set([...ids.filter((id) => overridden.some((b) => b.id === id)), ...unsaved])];
     if (targets.length === 0) return false;
@@ -946,8 +980,17 @@ export function useMicSlots() {
       destructive: true,
     });
     if (!ok) return false;
-    if (unsaved.length > 0 && !(await submitSave(unsaved, false))) return false;
-    const r = await eachBoard(targets, (id) => sendState("boards:promote", { id, planId }));
+    // One write from the save to the last promote, so nothing starts in between.
+    const r = await whileWriting(targets, async () => {
+      // Promoted only over a real save of every one of them: a board left out of it
+      // (refused, or deleted elsewhere meanwhile) would promote its old layout.
+      if (unsaved.length > 0) {
+        const saved = await submitSave(unsaved, false);
+        if (unsaved.some((id) => !saved.includes(id))) return null;
+      }
+      return eachBoard(targets, (id) => sendState("boards:promote", { id, planId }));
+    });
+    if (!r) return false;
     reportPartial("Set as default", { done: r.landed.length, failed: r.failed });
     if (r.landed.length > 0 && Object.keys(editsRef.current).length === 0) setOwnSide("default");
     await refresh();
@@ -990,6 +1033,8 @@ export function useMicSlots() {
     dirty,
     dirtyIds,
     saving,
+    /** A write is out: Save all, Discard, copy, revert and promote wait for it. */
+    busy: writes > 0,
     saveError,
     changedElsewhere,
     saveAll,

@@ -43,6 +43,7 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { invoke } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
+import { logReadFailure } from "../lib/client-log";
 import type { PlanChecklistDTO, PlanChecklistRow } from "@main/services/plan-note-checklist";
 import { useStageState } from "./use-stage-state";
 import { reportFailure } from "../lib/report-failure";
@@ -180,7 +181,7 @@ function ensure(planId: string | null): void {
       // 9am on a Sunday has something behind it in the browser console rather
       // than only a sentence on a wall. useStageState logs its hydrate failure
       // the same way.
-      console.warn("[plan-checklist] could not read the plan's notes", e);
+      logReadFailure("plan-checklist", "the plan's notes", e);
       publish({ ...snapshot, error: errorMessage(e) });
     });
 }

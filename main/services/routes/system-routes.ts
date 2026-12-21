@@ -1,7 +1,7 @@
 // system-routes.ts — in-app updates and config backup/restore.
 
 import { scrub } from "../scrub.js";
-import { isNameList, isOneLine, MAX_PATH_LENGTH, storedOr } from "../../types/is-record.js";
+import { isNameList, MAX_PATH_LENGTH, storedOr } from "../../types/is-record.js";
 import { optionalOneLine } from "../field-rules.js";
 import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, readObjectBody, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields, requiredField } from "./context.js";
 import { stageController } from "../stage-controller.js";
@@ -15,7 +15,7 @@ import { refuseUnansweredHost } from "./host-name-routes.js";
 import { restartLock } from "../service-activity.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { isUpdateMode } from "../../types/state.js";
-import { MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rules.js";
+import { isBackupDestination, MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rules.js";
 
 /** The update lock: 409 `locked` while a service is under way (or its state is not
  *  known) unless `override: true`; an override is logged. True when it may go ahead. */
@@ -234,8 +234,8 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       if (!fields) return;
       // A path: it reaches the file system and the [backup] log line.
       // Only a changed one: a destination saved before the rule still saves back.
-      if (fields.destination !== undefined && !storedOr(fields.destination, (await backupScheduler.getSchedule()).destination, (d) => isOneLine(d, MAX_PATH_LENGTH))) {
-        error(res, `body.destination must be a path of at most ${MAX_PATH_LENGTH} characters, with no control characters`);
+      if (fields.destination !== undefined && !storedOr(fields.destination, (await backupScheduler.getSchedule()).destination, isBackupDestination)) {
+        error(res, `body.destination must be blank or an absolute path of at most ${MAX_PATH_LENGTH} characters, with no control characters`);
         return;
       }
       json(res, await backupScheduler.setSchedule(fields));
