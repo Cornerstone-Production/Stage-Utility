@@ -90,6 +90,8 @@ names.
 [propresenter] unreadable presentation/current frame from 192.168.1.50:1025 (Unexpected end of JSON input) — that field goes blank, staying quiet about the rest
 [propresenter] 192.168.1.50:1025 accepts the status subscription and then sends nothing — the displays are holding the last slide it sent. Is ProPresenter's Network view wedged?
 [propresenter] status buffer exceeded 1000000 chars from 192.168.1.50:1025 — resyncing
+[propresenter] publishing status frames: <reason>
+[propresenter] publishing status frames: recovered after 3 failed attempts (3 min)
 ```
 
 The unreadable-frame and buffer lines are the ones to look for when a panel goes
@@ -97,6 +99,10 @@ half-blank while the rest of it keeps up: a frame that would not parse, and a
 document too large for the reader's buffer. The unreadable-frame line names the
 endpoint, the reason and the machine, and is said once per endpoint per stream
 rather than once per slide advance; the buffer line is said once per overrun.
+A status frame that fails to go out after it was read is said once per distinct
+reason, with a reminder every 15 minutes while it keeps failing and a
+`recovered` line once it has held for two minutes; the next frame is still
+published.
 
 **A stream that keeps dropping re-dials more slowly each time; one that holds
 puts it back to 5 s.** The reconnect back-off doubles from 5 s and is capped at

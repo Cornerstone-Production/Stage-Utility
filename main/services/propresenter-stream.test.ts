@@ -1310,6 +1310,40 @@ describe("one run, one publish at a time", () => {
     );
   });
 
+  it("a publish that throws is logged once, and never escapes as an unhandled rejection", async () => {
+    // GUARD. The coalescing timer fires publishSerially() with nothing to catch
+    // what it returns, so a throw anywhere in publish (here: the emit listener the
+    // manager attaches) was an unhandled rejection, which ends the process.
+    const escaped: unknown[] = [];
+    const onEscape = (reason: unknown): void => void escaped.push(reason);
+    process.on("unhandledRejection", onEscape);
+    const svc = propresenterService as unknown as { onEmitCb: (() => void) | null };
+    const before = svc.onEmitCb;
+    propresenterService.setEmitListener(() => {
+      throw new Error("listener boom");
+    });
+    try {
+      burstOn = false;
+      heartbeatOn = false;
+      await streaming();
+      for (let i = 0; i < 3; i++) {
+        push(frame(WIRE.slide, { current: { text: `throwing ${i}`, notes: "" }, next: null }));
+        await until(() => status().currentSlideText === `throwing ${i}`, `frame ${i} to publish`);
+        await sleep(PUBLISH_SETTLE_MS);
+      }
+    } finally {
+      svc.onEmitCb = before;
+      process.off("unhandledRejection", onEscape);
+    }
+
+    assert.deepEqual(escaped.map(String), [], "a throwing publish escaped as an unhandled rejection");
+    assert.deepEqual(
+      loggedMatching(/publishing status frames:/),
+      ["[propresenter] publishing status frames: listener boom"],
+      "the failure was not logged on a tagged line exactly once across three frames",
+    );
+  });
+
   it("collapses a slide advance into ONE frame, never the mismatched half of one", async () => {
     // A slide advance is status/slide AND presentation/slide_index, sent as two
     // frames. Publishing between them broadcasts the new words against the

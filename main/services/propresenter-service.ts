@@ -11,6 +11,7 @@ import { StatusIntegration } from "./integration-base.js";
 import { createSseReader, keepSocketAlive } from "./sse-reader.js";
 import { armTimeout, backoffMs, cleared } from "./timers.js";
 import { scrubCause } from "./scrub.js";
+import { RepeatLog } from "./repeat-log.js";
 import { parseJson } from "./parse-json.js";
 
 export const POLL_INTERVAL_MS = 1000;
@@ -369,6 +370,8 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   private publishing = false;
   /** A frame landed while a publish was in flight — run one more when it ends. */
   private publishAgain = false;
+  /** A publish that threw: once per distinct error, and once when it recovers. */
+  private readonly publishFailures = new RepeatLog("[propresenter] publishing status frames:");
   /** Endpoints already reported unreadable on THIS stream. Cleared with the
    *  stream, so a re-dial that hits the same schema says so again once. */
   private unreadable = new Set<string>();
@@ -853,7 +856,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     if (this.publishTimer) return;
     this.publishTimer = setTimeout(() => {
       this.publishTimer = null;
-      void this.publishSerially();
+      void this.publishSerially(); // settles its own failures; see the loop
     }, PUBLISH_COALESCE_MS);
   }
 
@@ -891,11 +894,23 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     try {
       do {
         this.publishAgain = false;
-        await this.publish();
+        // Caught per pass, and only logged: a timer started this, so there is no
+        // caller to hand the failure to, and an escaped rejection here takes the
+        // process down. Per pass so a throw cannot strand the re-run behind it.
+        try {
+          await this.publish();
+          this.notePublish(this.publishFailures.ok(Date.now()));
+        } catch (err) {
+          this.notePublish(this.publishFailures.fail(scrubCause(errorMessage(err)), Date.now()));
+        }
       } while (this.publishAgain);
     } finally {
       this.publishing = false;
     }
+  }
+
+  private notePublish({ line }: { line: string | null }): void {
+    if (line) console.warn(line);
   }
 
   private async publish(): Promise<void> {
