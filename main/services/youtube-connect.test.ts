@@ -19,6 +19,10 @@ import {
   status,
   youtubeConnectDeps,
 } from "./youtube-connect.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// A real data directory is never resolved by a test: see app-paths.ts.
+tempDataDir("youtube-connect-");
 
 const real = { ...youtubeConnectDeps };
 

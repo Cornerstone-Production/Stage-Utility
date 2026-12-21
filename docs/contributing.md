@@ -340,6 +340,12 @@ warning is yours to fix. Two cheap checks run on every pull request and are wort
 running first: `node scripts/check-public-hygiene.ts` (see
 [Public hygiene](#public-hygiene)) and `node scripts/check-commit-subjects.ts`.
 
+A test never resolves the machine's own data directory: under the test runner,
+`getUserDataPath` (`main/services/app-paths.ts`) throws, and fails the file's process,
+when `STAGE_UTILITY_DATA` is unset. Call `tempDataDir()`
+(`main/services/fixtures/temp-data-dir.ts`) at the top of any test that reaches code
+reading it.
+
 `npm test` runs three test files at once (`--test-concurrency=3` in
 `scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
 `--test-concurrency` passed after `--` wins. Each test file's process loads tsx

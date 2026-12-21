@@ -228,11 +228,30 @@ export function migrateLegacyData(target: string): unknown {
   }
 }
 
+/**
+ * A test must never resolve the machine's own data directory: a suite that did
+ * once appended updater fixture lines to a developer's real update.log. Under
+ * the test runner (NODE_TEST_CONTEXT, which a server a test spawns inherits) the
+ * default `~/.stage-utility` is refused, so a test names its own directory
+ * (tempDataDir sets STAGE_UTILITY_DATA, and HOME where the code reads `~`).
+ *
+ * Besides throwing, it fails the file's process: a caller that catches the throw
+ * (the update log's "never throws" append) must not turn this back into a pass.
+ */
+function refuseRealDataDirUnderTest(target: string): void {
+  if (!process.env["NODE_TEST_CONTEXT"] || process.env.STAGE_UTILITY_DATA !== undefined) return;
+  process.exitCode = 1;
+  const msg = `${process.argv[1] ?? "a test"} resolved the real data directory ${target}; call tempDataDir() (main/services/fixtures/temp-data-dir.ts) before importing the code that reads it`;
+  console.error(`[app-paths] ${msg}`);
+  throw new Error(msg);
+}
+
 /** Absolute path to the user-data directory. */
 export function getUserDataPath(): string {
   if (!_userDataPath) {
     const target =
       process.env.STAGE_UTILITY_DATA ?? path.join(os.homedir(), ".stage-utility");
+    refuseRealDataDirUnderTest(target);
     migrateLegacyData(target);
     _userDataPath = target;
   }
