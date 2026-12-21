@@ -118,6 +118,13 @@ figures can be recomputed properly.
 Importing the same archive twice changes nothing. Every file is read and validated
 before anything is written, so a corrupt archive cannot leave a half-imported year.
 
+Inspect and import unpack the archive into a scratch folder, `tmp/` in the data
+directory, a file at a time, and read each raw file back as they write it, so the
+server holds the uploaded zip and the store records but never the unpacked
+archive. The folder is removed when the inspect or import ends, however it ends;
+one left behind by a power cut is removed by the next import, on an `[archive]`
+line. The disk needs room for the unpacked archive while it runs, up to 1 GB.
+
 An archive is refused whole, with nothing written, when:
 
 - it holds more than 10,000 files (a heavy install's holds about 3,000), or
@@ -129,7 +136,8 @@ An archive is refused whole, with nothing written, when:
   than 100 times its size in the zip is refused too: the most a real one packs
   is about 34 to 1. Both are counted as the archive is unpacked, not taken from
   what the archive says about itself. The ratio catches only data that packs
-  that tightly; an archive packed at 50 to 1 can still unpack close to 1 GB.
+  that tightly; an archive packed at 50 to 1 can still unpack close to 1 GB of
+  scratch before the total stops it.
 - something in it would corrupt a store or break what reads it: a manifest that
   is not a list of services, a record that is not an object, a service key that
   is empty or not text, a key such as `__proto__` or `constructor` anywhere in

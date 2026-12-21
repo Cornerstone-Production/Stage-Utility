@@ -4,6 +4,7 @@
 // flags (a record whose fields are not what the store keeps).
 
 import { strict as assert } from "node:assert";
+import { mkdirSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -23,6 +24,14 @@ const { baptismStore } = await import("../baptism-store.js");
 const { readArchiveRows } = await import("./archive-rows.js");
 
 const MB = 1024 * 1024;
+
+/** An empty folder for a direct unzipBounded call, removed when the test file ends. */
+let scratches = 0;
+function scratch(): string {
+  const dir = path.join(dataDir, "unzip-scratch", String(++scratches));
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
 const KEY = "st1:pR:t1";
 const DATE = "2026-11-01";
 
@@ -167,7 +176,7 @@ test("an entry that lies about its size is stopped at the cap, not inflated to t
   // 64 MB of zeros under a header claiming a few KB, against a 1 MB cap. Read
   // to the end, it is the garbage after them that fails it.
   const limits = { total: 1 * MB, entry: 1 * MB, ratio: 1e9, entries: 1e6 };
-  assert.throws(() => unzipBounded(lyingBomb(64 * MB), limits), /spl\.csv in that archive unpacks to more than 1 MB/);
+  assert.throws(() => unzipBounded(lyingBomb(64 * MB), scratch(), limits), /spl\.csv in that archive unpacks to more than 1 MB/);
 });
 
 test("the total cap counts what is inflated, not what the entries claim", () => {
@@ -176,7 +185,7 @@ test("the total cap counts what is inflated, not what the entries claim", () => 
     { a: new Uint8Array(1.5 * MB), b: new Uint8Array(1.5 * MB), c: new Uint8Array(1.5 * MB) },
     10,
   );
-  assert.throws(() => unzipBounded(zip, limits), /That archive unpacks to more than 3 MB/);
+  assert.throws(() => unzipBounded(zip, scratch(), limits), /That archive unpacks to more than 3 MB/);
 });
 
 test("an entry that packs far tighter than real data is stopped while it inflates", () => {
@@ -184,7 +193,7 @@ test("an entry that packs far tighter than real data is stopped while it inflate
   // recorded file compresses like. Read to the end, the garbage after them
   // fails it instead.
   const big = { total: 1024 * MB, entry: 1024 * MB, ratio: 100, entries: 1e6 };
-  assert.throws(() => unzipBounded(lyingBomb(64 * MB), big), /spl\.csv in that archive packs more tightly than any real one/);
+  assert.throws(() => unzipBounded(lyingBomb(64 * MB), scratch(), big), /spl\.csv in that archive packs more tightly than any real one/);
 });
 
 test("eight entries just under the per-entry cap, 1 MB zipped, are refused before they reach 1 GB", async (t) => {
@@ -212,13 +221,13 @@ test("the tightest-packing real file, the timeline store, still unpacks", () => 
   const body = strToU8(JSON.stringify({ services }, null, 2));
   const zip = zipSync({ "stores/service-timeline.json": [body, { level: 6 }] });
   assert.ok(body.length / zip.length > 25, `ratio ${body.length / zip.length}`);
-  assert.equal(unzipBounded(zip).get("stores/service-timeline.json")!.length, body.length);
+  assert.equal(unzipBounded(zip, scratch()).get("stores/service-timeline.json")!.length, body.length);
 });
 
 test("an archive under the caps unpacks byte for byte", () => {
   const body = new Uint8Array(3 * MB).map((_, i) => (i * 7919) % 251);
-  const out = unzipBounded(zipSync({ "a/b.bin": body, "c.txt": strToU8("x") }), { total: 4 * MB, entry: 4 * MB, ratio: 1e9, entries: 1e6 });
-  assert.deepEqual([...out.keys()].sort(), ["a/b.bin", "c.txt"]);
+  const out = unzipBounded(zipSync({ "a/b.bin": body, "c.txt": strToU8("x") }), scratch(), { total: 4 * MB, entry: 4 * MB, ratio: 1e9, entries: 1e6 });
+  assert.deepEqual([...out.names()].sort(), ["a/b.bin", "c.txt"]);
   assert.deepEqual(out.get("a/b.bin"), body);
 });
 
@@ -377,7 +386,7 @@ test("300,000 entries its directory does not list are refused at once", async (t
 test("an archive of 300,000 empty entries is refused at once", async (t) => {
   const zip = emptyEntries(300_000);
   // Readable as a zip, so the refusal is the count's and not a parse failure.
-  assert.equal(unzipBounded(emptyEntries(50), { ...ARCHIVE_UNZIP_LIMITS }).size, 50);
+  assert.equal(unzipBounded(emptyEntries(50), scratch(), { ...ARCHIVE_UNZIP_LIMITS }).size, 50);
   const started = performance.now();
   await refused(t, zip, /That archive holds more than 10000 files/);
   assert.ok(performance.now() - started < 3000, `${performance.now() - started} ms`);
@@ -389,7 +398,7 @@ test("a directory claiming more packed bytes than the zip holds is refused", () 
   const zip = zipSync({ "a.csv": strToU8("at\n"), "b.csv": strToU8("at\n") });
   const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
   for (let i = 0; i + 4 <= zip.length; i++) if (view.getUint32(i, true) === 0x02014b50) view.setUint32(i + 20, zip.length, true);
-  assert.throws(() => unzipBounded(zip), /invalid zip data/);
+  assert.throws(() => unzipBounded(zip, scratch()), /invalid zip data/);
 });
 
 test("a key that reaches the prototype chain in the manifest is refused", async (t) => {
