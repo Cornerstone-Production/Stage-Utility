@@ -8,7 +8,7 @@
 // `interactive` is decided by the rendering context, not here: a wall display
 // renders this as a readout and never binds the press. See render-context.ts.
 
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Loader2Icon } from "lucide-react";
 
 import { invoke } from "../lib/api";
@@ -68,6 +68,10 @@ export function cueButtonState(
   return { state: "idle", sub: row.room, name, tone };
 }
 
+/** How long a press's answer ("Could not reach the server", "Simulated: nothing was
+ *  sent") stays on the button before the device line comes back. */
+export const CUE_NOTE_MS = 6_000;
+
 export function CueButton({
   config,
   cues,
@@ -89,6 +93,13 @@ export function CueButton({
 }) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
+  // A press's answer is for the moment after it; left up it hides the device line
+  // (and "Turning on…") for the rest of the service. The next press clears it too.
+  useEffect(() => {
+    if (!said) return;
+    const t = setTimeout(() => setSaid(null), CUE_NOTE_MS);
+    return () => clearTimeout(t);
+  }, [said]);
   const { state, sub, name, tone } = cueButtonState(cues, config.cue);
   // A `live` switch that is OFF and readable is the device on STANDBY: its
   // reading came back, so whatever it drives is connected and idle. `idle` is

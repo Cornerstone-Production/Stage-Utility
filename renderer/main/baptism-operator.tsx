@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { errorMessage } from "@main/services/errors";
 import { invoke } from "../lib/api";
@@ -45,13 +45,19 @@ export function BaptismOperator() {
   const [sessionsError, setSessionsError] = useState(false);
   const [hoverFigures, setHoverFigures] = useState<StatFigure[] | null>(null);
 
+  // Reloads overlap (the mount read, a push, a Finish), so only the reply to the
+  // LAST one asked for is applied: an older reply landing after it is stale.
+  const reloadSeq = useRef(0);
   const reloadSessions = useCallback(() => {
+    const seq = ++reloadSeq.current;
     invoke<BaptismSession[]>("baptism:sessions")
       .then((list) => {
+        if (seq !== reloadSeq.current) return;
         setSessions(list);
         setSessionsError(false);
       })
       .catch((err: unknown) => {
+        if (seq !== reloadSeq.current) return;
         // Distinct from "sessions: []", which is what zero recorded sessions
         // actually looks like — a network blip must not read as an empty
         // list to either the Past sessions or the Trends card.
@@ -75,14 +81,13 @@ export function BaptismOperator() {
   }, [reloadSessions]);
 
   async function deleteSession(id: string) {
-    const previous = sessions;
     setSessions((cur) => cur.filter((s) => s.id !== id));
     try {
       await invoke("baptism:deleteSession", { id });
     } catch (err) {
-      // Roll back the optimistic removal rather than leave the operator
-      // believing a delete that never reached the server.
-      setSessions(previous);
+      // Put the row back by asking the server, not by restoring a snapshot taken
+      // at the click, which would wipe whatever a reload added since.
+      reloadSessions();
       toast.error(`Couldn't delete that session: ${errorMessage(err)}`);
       logToServer("baptism", `delete session ${id} failed: ${errorMessage(err)}`);
     }

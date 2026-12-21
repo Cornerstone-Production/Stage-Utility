@@ -153,8 +153,10 @@ npm start          # → http://localhost:8788/
 ```
 
 `sudo ./scripts/install.sh` registers a systemd service from a checkout, building
-from source and requiring Node ≥ 24 on the machine. `sudo ./scripts/uninstall.sh`
-removes it. Step-by-step per platform is in [INSTALL.md](../../INSTALL.md).
+from source and requiring Node ≥ 24 on the machine. Re-run after a `git pull`, it
+builds with the running service left up and stops it only to restart on the new
+build; if the install fails after that stop, it starts the service again on the
+build it had. `sudo ./scripts/uninstall.sh` removes it. Step-by-step per platform is in [INSTALL.md](../../INSTALL.md).
 
 ### Homebrew
 
@@ -184,7 +186,11 @@ sudo ./scripts/uninstall.sh             # systemd + launchd + the install tree +
 ```
 
 It removes only what is actually present, never touches the data directory, and
-prints where that directory is. Homebrew is separate and unsudoed on purpose:
+prints where that directory is. A server's unit or plist and its install tree are
+removed only once systemd or launchd confirms the server has stopped; one still
+running (a masked unit, a systemd it cannot reach) is left in place with a warning
+(`… did not stop it, so … is left in place`), and the script ends `Done, with
+problems above.` and exits 1. Stop it, then run the script again. Homebrew is separate and unsudoed on purpose:
 brew refuses to run as root, and its agent lives in your own `gui/<uid>` domain,
 which root cannot reach.
 
@@ -383,7 +389,10 @@ with when it was first and last seen. Names already on the list are ticked and
 every waiting name is not; the list becomes exactly the names ticked, and
 Cancel changes nothing. The name you are using stays on the list, so you cannot
 lock yourself out. The server logs a `[security]` line with how many names were
-kept and how many left out. Change the list from the server's IP address or a
+kept and how many left out. Removing a name from the list asks first, and says
+so when it is the name you are using; while refusal is on, the server refuses to
+remove that one, with a `[security]` line, so remove it from the server's IP
+address or turn refusal off first. Change the list from the server's IP address or a
 name already on it.
 
 ### Time zone

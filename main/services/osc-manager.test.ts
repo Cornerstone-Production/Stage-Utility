@@ -352,9 +352,14 @@ describe("the socket is wired to the ingest path", () => {
     const sender = dgram.createSocket("udp4");
     const packet = encodeMessage("/still/listening", [{ type: "i", value: 42 }]);
     try {
+      // Wait for the broadcast that CARRIES this datagram's value, not for any
+      // osc:feedback: earlier tests' receive() calls leave a throttled
+      // broadcast (200ms) pending, and one landing between the listener and
+      // the datagram resolved this early, before the packet had arrived.
       const fed = new Promise<void>((resolve) => {
-        addBroadcastListener((channel) => {
-          if (channel === "osc:feedback") resolve();
+        addBroadcastListener((channel, payload) => {
+          const values = (payload as { values?: Record<string, unknown> } | undefined)?.values;
+          if (channel === "osc:feedback" && values?.["*::/still/listening"] === 42) resolve();
         });
       });
       await new Promise<void>((resolve, reject) => {

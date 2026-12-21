@@ -40,6 +40,7 @@ import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
 import { RunMonitor, type RunDeps } from "./update/run-monitor.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
 import { exitForRestart, selfRecovers } from "./update/relaunch.js";
+import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
 
 import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
@@ -553,10 +554,8 @@ export class Updater {
       // the install root: that directory is what the update replaces, and the
       // script dies the moment it is deleted underneath it.
       cwd: plan.cwd ?? REPO_ROOT,
-      detached: true,
-      stdio: "ignore",
+      ...UPDATE_SCRIPT_SPAWN,
       env: plan.env,
-      ...(process.platform === "win32" ? { windowsHide: true } : {}),
     });
     child.unref();
     this.monitor.follow(child);

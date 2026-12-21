@@ -46,9 +46,4 @@ export class EpisodeLog {
       if (key.endsWith(`\u0000${feedId}`)) this.announced.delete(key);
     }
   }
-
-  /** Exposed for tests. */
-  has(key: string): boolean {
-    return this.announced.has(key);
-  }
 }

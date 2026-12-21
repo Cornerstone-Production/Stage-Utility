@@ -154,3 +154,9 @@ test("a body that is not an object is Invalid input, an array included", () => {
     assert.deepEqual(parseFeedInput(bad, OFFERED), { ok: false, error: "Invalid input." }, JSON.stringify(bad));
   }
 });
+test("an embed or external feed ignores audio fields the old kind left behind, even ones a pull would refuse", () => {
+  const stale = { audioSourceUrl: "file:///x", audioConversion: "sideways" };
+  assert.equal(parseFeedInput({ name: "E", source: { kind: "external", url: "https://cdn/x/index.m3u8" }, ...stale }, ALL).ok, true);
+  assert.equal(parseFeedInput({ name: "E", source: { kind: "embed", player: "youtube-video", ref: "dQw4w9WgXcQ" }, ...stale }, ALL).ok, true);
+  assert.equal(parseFeedInput({ name: "P", source: { kind: "pull", url: "rtsp://10.0.0.1/s", username: "" }, ...stale }, ALL).ok, false, "a pull still checks them");
+});

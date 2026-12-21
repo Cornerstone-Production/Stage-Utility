@@ -1,5 +1,6 @@
-# Fails a PR that puts a private address, an email, a home path or a private term
-# into a tracked file. This repository is public.
+# Fails a PR that puts a private address, an email, a home path, a LAN host name
+# or a private term into a tracked file or a commit message. This repository is
+# public, and commit subjects become the public release notes.
 #
 # Runs on every pull request, docs-only ones included: that is where a real
 # address most often ends up. ci.yml skips docs and Markdown, so this is its own
@@ -27,6 +28,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The PR's commit messages are read too, so the range back to the base
+          # must be in the clone.
+          fetch-depth: 0
 
       # The script is TypeScript that Node runs by stripping the types, which the
       # runner image's default Node may not do. It installs nothing, so no npm cache.
@@ -35,11 +39,16 @@ jobs:
         with:
           node-version: 24
 
-      - name: Check tracked files for private details
+      - name: Check tracked files and commit messages for private details
         env:
           PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
           # A missing secret is an error where it should exist: a PR from a branch
           # of this repository. A fork, or Dependabot (which reads its own secret
           # store, not this one), cannot have it, and runs the generic rules only.
           REQUIRE_TERMS: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && '1' || '' }}
-        run: node scripts/check-public-hygiene.ts
+          BASE_REF: ${{ github.base_ref }}
+        # A base that did not fetch fails the script rather than reading no commits.
+        run: |
+          set -uo pipefail
+          git fetch -q origin "$BASE_REF"
+          node scripts/check-public-hygiene.ts --commits "origin/$BASE_REF"

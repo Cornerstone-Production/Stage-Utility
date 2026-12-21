@@ -90,12 +90,14 @@ const EXPOSED = [
   "sessionStorage",
 ] as const;
 
-/** The browser APIs jsdom lacks that a test may ask installDom to stub. Both are opt-in; see installDom. */
+/** The browser APIs jsdom lacks that a test may ask installDom to stub (both opt-in; see installDom), and the page's address. */
 export interface PlatformStubs {
   /** A do-nothing IntersectionObserver: nothing ever intersects. */
   intersectionObserver?: boolean;
   /** A matchMedia whose queries never match. */
   matchMedia?: boolean;
+  /** The page's address, for a test of what a page opened by a given name does. */
+  url?: string;
 }
 
 /** What React says when an update lands outside act(), or act() runs without the flag. */
@@ -110,9 +112,9 @@ const ACT_WARNING = /not wrapped in act|not configured to support act/;
  */
 export function installDom(
   html = "<!doctype html><html><body></body></html>",
-  { intersectionObserver = false, matchMedia = false }: PlatformStubs = {},
+  { intersectionObserver = false, matchMedia = false, url = "http://localhost:8788/" }: PlatformStubs = {},
 ): () => void {
-  const dom = new JSDOM(html, { pretendToBeVisual: true, url: "http://localhost:8788/" });
+  const dom = new JSDOM(html, { pretendToBeVisual: true, url });
   const g = globalThis as unknown as Record<string, unknown>;
 
   const previous = new Map<string, PropertyDescriptor | undefined>();
@@ -239,7 +241,7 @@ export function installDom(
  *   enough: nothing here asserts a computed size — that is readout-size's job,
  *   and it is arithmetic with no DOM at all — only that a measurement was used
  *   instead of a fraction of the canvas.
- * @param intersectionObserver, matchMedia the opt-in stubs installDom takes.
+ * @param intersectionObserver, matchMedia, url the options installDom takes.
  */
 export function installRenderDom({
   clientHeight,
@@ -259,6 +261,7 @@ export function installRenderDom({
   // the state stream. Left unstubbed the hook throws on mount; left real it
   // outlives the test and settles after the DOM has gone, which surfaces as the
   // FILE failing while every test in it passes.
+  const hadEventSource = Object.getOwnPropertyDescriptor(g, "EventSource");
   g.EventSource = class {
     static readonly CONNECTING = 0;
     readyState = 0;
@@ -270,7 +273,8 @@ export function installRenderDom({
   };
 
   return () => {
-    delete g.EventSource;
+    if (hadEventSource) Object.defineProperty(g, "EventSource", hadEventSource);
+    else delete g.EventSource;
     teardown();
   };
 }
@@ -493,7 +497,12 @@ export function readLedger(): ReadLedger {
         counted = true;
       };
       const { json, text } = res;
-      return { ...res, json: async () => (take(), json()), text: async () => (take(), text()) };
+      // Shadowed in place, not spread: a real Response keeps ok, status and headers on its
+      // prototype, and a spread copies none of them (`ok` read undefined).
+      return Object.defineProperties(res, {
+        json: { value: async () => (take(), json.call(res)), configurable: true, writable: true },
+        text: { value: async () => (take(), text.call(res)), configurable: true, writable: true },
+      });
     },
     failed: () => void (taken += 1),
     pending: () => begun - taken,

@@ -16,12 +16,12 @@ import { errorMessage } from "../errors.js";
 import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { MAX_SERVICE_TYPE_ID, MAX_SERVICE_TYPE_IDS } from "../settings-rules.js";
-import { isNameList, isStringList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields } from "./context.js";
-import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
+import { isNameList, isOneLine, isStringList, storedOr } from "../../types/is-record.js";
+import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
+import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, MAX_NDI_SOURCE, nameProblem, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
-import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
+import { LayoutConflictError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
@@ -32,12 +32,6 @@ const IDS_ERROR = "body.ids must be a list of ids, each one text";
 /** `stage-utility-view-left-mic-display-2026-08-17.json`. */
 export function exportFilename(name: string, now: Date): string {
   return datedExportFilename("stage-utility-view", name, now);
-}
-
-/** Answer SlotsNotFoundError here and leave other failures to the dispatcher. */
-function slotsFailure(res: RouteCtx["res"], err: unknown): void {
-  if (!(err instanceof SlotsNotFoundError)) throw err;
-  error(res, err.message, err.status);
 }
 
 /** What a failed re-read of the imported views tells the operator, and the log. */
@@ -74,10 +68,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // response, so a failed write is a failed request rather than a silent loss.
     if (method === "POST" && pathname === "/api/notes") {
       const body = await readJsonObject(req);
-      if (typeof body.objectId !== "string") {
-        error(res, "body.objectId (string) required");
-        return;
-      }
+      const objectId = requiredField(body, "objectId", "string");
       // Held to what the page can draw: text that was not text once made the
       // notes object throw, and blanked the screen it was on.
       const notes = readNotes(body.content);
@@ -86,7 +77,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       try {
-        json(res, await stageController.setNotes(body.objectId, notes.content));
+        json(res, await stageController.setNotes(objectId, notes.content));
       } catch (err) {
         replyFailure(res, err);
       }
@@ -154,11 +145,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const want = wantType
         ? { serviceTypeId: wantType, planId: url.searchParams.get("planId") }
         : undefined;
-      try {
-        json(res, await stageController.getSlotTargets(scope, decodeURIComponent(targetsMatch[2]), want));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.getSlotTargets(scope, decodeURIComponent(targetsMatch[2]), want));
       return;
     }
 
@@ -170,15 +157,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     );
     if (method === "DELETE" && overrideMatch) {
       const scope: SlotsScope = overrideMatch[1] === "views" ? "view" : "object";
-      try {
-        json(res, await stageController.clearSlotsOverride(
-          scope,
-          decodeURIComponent(overrideMatch[2]),
-          decodeURIComponent(overrideMatch[3]),
-        ));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.clearSlotsOverride(
+        scope,
+        decodeURIComponent(overrideMatch[2]),
+        decodeURIComponent(overrideMatch[3]),
+      ));
       return;
     }
 
@@ -187,20 +170,13 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const promoteMatch = pathname.match(/^\/api\/(views|layout-objects)\/([^/]+)\/slots\/promote$/);
     if (method === "POST" && promoteMatch) {
       const body = await readJsonObject(req);
-      if (typeof body.planId !== "string") {
-        error(res, "body.planId (string) required");
-        return;
-      }
+      const planId = requiredField(body, "planId", "string");
       const scope: SlotsScope = promoteMatch[1] === "views" ? "view" : "object";
-      try {
-        json(res, await stageController.promoteSlotsOverride(
-          scope,
-          decodeURIComponent(promoteMatch[2]),
-          body.planId,
-        ));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.promoteSlotsOverride(
+        scope,
+        decodeURIComponent(promoteMatch[2]),
+        planId,
+      ));
       return;
     }
 
@@ -218,11 +194,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, TARGET_ERROR);
         return;
       }
-      try {
-        json(res, await stageController.setViewSlots(viewSlotsMatch[1], body.slots as Slot[], target));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.setViewSlots(viewSlotsMatch[1], body.slots as Slot[], target));
       return;
     }
 
@@ -240,11 +212,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, TARGET_ERROR);
         return;
       }
-      try {
-        json(res, await stageController.setLayoutObjectSlots(objectSlotsMatch[1], body.slots as Slot[], target));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.setLayoutObjectSlots(objectSlotsMatch[1], body.slots as Slot[], target));
       return;
     }
 
@@ -316,11 +284,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.boardId (a board id, or null for none) required");
         return;
       }
-      try {
-        json(res, await stageController.setViewBoard(decodeURIComponent(viewBoardMatch[1]), boardId));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.setViewBoard(decodeURIComponent(viewBoardMatch[1]), boardId));
       return;
     }
 
@@ -328,20 +292,13 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const viewCopySlotsMatch = pathname.match(/^\/api\/views\/([^/]+)\/copy-slots$/);
     if (method === "POST" && viewCopySlotsMatch) {
       const body = await readJsonObject(req);
-      if (typeof body.fromViewId !== "string") {
-        error(res, "body.fromViewId (string) required");
-        return;
-      }
+      const fromViewId = requiredField(body, "fromViewId", "string");
       const target = readSlotsTarget(body.target);
       if (target === INVALID_TARGET) {
         error(res, TARGET_ERROR);
         return;
       }
-      try {
-        json(res, await stageController.copyViewSlots(viewCopySlotsMatch[1], body.fromViewId, target));
-      } catch (err) {
-        slotsFailure(res, err);
-      }
+      json(res, await stageController.copyViewSlots(viewCopySlotsMatch[1], fromViewId, target));
       return;
     }
 
@@ -382,6 +339,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const hasKind = isDisplayKind(body.kind);
       const hasNdiSource = "ndiSource" in body
         && (typeof body.ndiSource === "string" || body.ndiSource === null);
+      const storedNdi = stageController.getViews().find((v) => v.id === id)?.ndiSource ?? undefined;
+      if (typeof body.ndiSource === "string" && !storedOr(body.ndiSource, storedNdi, (s) => isOneLine(s, MAX_NDI_SOURCE))) {
+        error(res, `body.ndiSource must be one line of at most ${MAX_NDI_SOURCE} characters`);
+        return;
+      }
       const hasLayout = "layout" in body && isLayoutBody(body.layout);
       if ("layout" in body && !hasLayout) {
         error(res, LAYOUT_BODY_ERROR);
@@ -437,11 +399,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         } catch (err) {
           if (err instanceof LayoutConflictError) {
             json(res, { error: err.message, code: err.code, currentRev: err.currentRev }, 409);
-            return;
-          }
-          // A slots widget pointing at a board that does not exist.
-          if (err instanceof SlotsNotFoundError) {
-            error(res, err.message, err.status);
             return;
           }
           throw err;

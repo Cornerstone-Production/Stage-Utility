@@ -16,6 +16,7 @@ import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { APP_ROOT } from "./app-root.js";
+import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
 
 const TMP = tempDataDir("stage-stall-", { home: true });
 
@@ -248,10 +249,13 @@ describe("the commit a checkout's update is checked against", () => {
     return "";
   }
 
+  /** What launch() passed to spawn: the script's environment, and its options. */
+  let spawned: Record<string, unknown> = {};
   async function applyWith(fetchTagCommit: (tag: string) => Promise<string>): Promise<Record<string, string>> {
     let env: Record<string, string> = {};
     const capture = ((_cmd: string, _args: string[], opts: { env: Record<string, string> }) => {
       env = opts.env;
+      spawned = opts;
       return { unref() {}, on() {}, once() {} };
     }) as never;
     const u = new Updater({
@@ -281,6 +285,17 @@ describe("the commit a checkout's update is checked against", () => {
     assert.equal(env.STAGE_UPDATE_TAG_COMMIT, "a".repeat(40));
     // Where the script asks, before it restarts, whether a service is under way.
     assert.match(env.STAGE_UPDATE_SERVER_URL ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
+  });
+
+  // The survival check (scripts/survival/parent.ts) spawns its stand-in with
+  // UPDATE_SCRIPT_SPAWN, so it proves only what the updater does if the updater
+  // spawns with exactly those too.
+  it("spawns the script with the options the survival check spawns its stand-in with", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    await applyWith(async () => "a".repeat(40));
+    // Exactly: an option added beside them at the spawn (shell, uid) is one the survival check does not run.
+    const { cwd: _cwd, env: _env, ...options } = spawned;
+    assert.deepEqual(options, { ...UPDATE_SCRIPT_SPAWN });
   });
 
   it("goes ahead unchecked when GitHub cannot say, and logs why", async (t: TestContext) => {

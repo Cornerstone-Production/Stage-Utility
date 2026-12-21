@@ -90,7 +90,7 @@ describe("ticks land just after the boundary", () => {
   test("useNow ticks on the boundary too", async () => {
     mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: SECOND + 400 });
     const seen: number[] = [];
-    render(<Probe seen={seen} hook={() => useNow(1000)} />);
+    render(<Probe seen={seen} hook={() => useNow(1000, Date.now)} />);
     for (let i = 0; i < 10; i++) await advance(1000);
     assert.ok(seen.length >= 10, `expected a render per second, got ${seen.length - 1}`);
     for (const v of seen.slice(1)) assert.ok(pastBoundary(v) < 2 * TICK_MARGIN_MS, `useNow read ${pastBoundary(v)} ms past the second`);
