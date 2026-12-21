@@ -25,21 +25,16 @@ import { stageplotsApi } from "./stageplots-api";
 export const PATCH_REREAD = { firstMs: 60_000, maxMs: 15 * 60_000 };
 
 export function useStagePlotsPatch(): PatchRead | null {
-  // Each read again is a new attempt: a new read, which useStatusChannel answers afresh. The
-  // read must USE `attempt`: the build's React Compiler memoises this callback by what it reads,
-  // and a read that only listed it (`void attempt`) was compiled to one static function, so no
-  // read again ever went out in the browser while the jsdom suite, which is not compiled,
-  // passed. Driven in a browser for that reason; the log line names the read again.
+  // Each read again is a new attempt, handed to useStatusChannel as `resubscribeKey`, which is
+  // what opens a fresh window and reads afresh. It is not a dependency of `read`: the build's
+  // React Compiler memoises that callback by what it reads, and an `attempt` it only listed
+  // (`void attempt`) was compiled away, so no read again ever went out in the browser while
+  // the jsdom suite, which is not compiled, passed. The log line names the read again.
   const [attempt, setAttempt] = useState(0);
-  const read = useCallback(
-    () =>
-      stageplotsApi.patch().catch((err: unknown) => {
-        logReadFailure("stageplots", attempt === 0 ? "the patch sheet for linked connection points" : `the patch sheet for linked connection points (read again, attempt ${attempt})`, err);
-        throw err;
-      }),
-    [attempt],
-  );
-  const { value, known, failed } = useStatusChannel<PatchFile>(read, "patch:updated", true, { clearOnReadFailure: true });
+  const read = useCallback(() => stageplotsApi.patch(), []);
+  const onReadFailure = (err: unknown) =>
+    logReadFailure("stageplots", attempt === 0 ? "the patch sheet for linked connection points" : `the patch sheet for linked connection points (read again, attempt ${attempt})`, err);
+  const { value, known, failed } = useStatusChannel<PatchFile>(read, "patch:updated", true, { clearOnReadFailure: true, onReadFailure, resubscribeKey: attempt });
   const settled = useMemo<PatchRead | null>(() => (!known ? null : failed || !value ? { ok: false } : { ok: true, file: value }), [known, failed, value]);
 
   const delay = useRef(PATCH_REREAD.firstMs);
