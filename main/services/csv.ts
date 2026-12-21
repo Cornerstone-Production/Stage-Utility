@@ -16,7 +16,9 @@
 // A file a spreadsheet opens is written with `encodeForSpreadsheet`, which keeps a
 // cell from running as a formula; `parseTable` reads that back to the value. The
 // archive's own files are written with `encodeRow` and read with `parseRows`,
-// untouched, because nothing but this app reads them.
+// untouched: the app reads them back as data, and an apostrophe added there
+// would change what an older archive's rows read as. They do reach a person in
+// the Data archive download (a zip of the raw CSVs), unescaped.
 //
 // Shared with the renderer through the `@main` alias, which Vite derives from
 // tsconfig. Nothing here touches Node, so it bundles.

@@ -61,6 +61,9 @@ no automatic pruning.
 
 **Settings → Advanced → Data → Data archive.** Download produces
 `stage-archive-YYYY-MM-DD.zip` — the raw CSVs plus the recorded service records.
+The CSVs are written exactly as recorded, for this app to read back, and are not
+made safe for a spreadsheet: a plan item titled `=…` opens as a formula. Import
+one into a spreadsheet as text rather than opening it directly.
 
 This is not the config snapshot. **Config snapshot** covers how the app is set up;
 the **Data archive** covers what it recorded. They are separate files with separate
