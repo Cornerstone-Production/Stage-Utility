@@ -157,6 +157,8 @@ interface Case {
   changes: string[];
   /** Whether the checkout has the page's bundle from the last build. */
   hasBundle?: boolean;
+  /** A track switch (STAGE_UPDATE_CHECKOUT) rather than an update on the same track. */
+  trackSwitch?: boolean;
   /** The checkout was built before this change, so it has no record of the commit its last build finished on. */
   noBuiltRecord?: boolean;
   /** This npm call fails on the first run, which must then fail; the second run, with npm
@@ -179,7 +181,7 @@ interface Case {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   c: Case,
-): { calls: string[]; marker: string | null; builtRev: string | null; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -229,6 +231,8 @@ function runUpdate(
     STAGE_UPDATE_RESULT: path.join(dir, "result.json"),
     STAGE_UPDATE_PROGRESS: path.join(dir, "progress.json"),
     STAGE_UPDATE_LIVE_LOG: path.join(dir, "live.log"),
+    STAGE_UPDATE_LOG: path.join(dir, "update.log"),
+    STAGE_UPDATE_CHECKOUT: c.trackSwitch ? "1" : "",
     STAGE_UPDATE_DEFER_RESTART: c.restart ? "" : "1",
     STAGE_UPDATE_RESTART_PENDING: path.join(dir, "restart-pending"),
     ...(c.restart ? { STAGE_UPDATE_SERVER_URL: c.restart.url, STAGE_UPDATE_SERVER_PID: String(standInServer()) } : {}),
@@ -264,6 +268,7 @@ function runUpdate(
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
     builtRev: fs.existsSync(builtRev) ? fs.readFileSync(builtRev, "utf8").trim() : null,
+    updateLog: fs.readFileSync(path.join(dir, "update.log"), "utf8"),
     serverPid,
     restartPending: fs.existsSync(path.join(dir, "restart-pending")),
     head: git(repo, "rev-parse", "HEAD").trim(),
@@ -342,6 +347,12 @@ for (const [script, available] of SCRIPT_LIST) {
       const r = runUpdate(script, { changes: ["renderer/app/x.tsx"] });
       assert.deepEqual(r.calls, ["run build"]);
       assert.equal(r.builtRev, r.second, "build/.built-rev names the commit the build finished on");
+    });
+
+    // The persisted update log's line for each run, which an operator greps in /log.
+    test("the update log names an update an update, and a track switch a track switch", () => {
+      assert.match(runUpdate(script, { changes: ["README.md"] }).updateLog, /\[update\.(sh|ps1)\] ==== update on main finished: success ====/);
+      assert.match(runUpdate(script, { changes: ["README.md"], trackSwitch: true }).updateLog, /\[update\.(sh|ps1)\] ==== track-switch on main finished: success ====/);
     });
 
     test("a pinned release tag on origin is where the checkout lands", () => {

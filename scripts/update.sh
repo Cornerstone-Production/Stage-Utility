@@ -50,11 +50,11 @@ write_progress() {
 # server hard-caps the file's size; the `tail -c` keeps any single run small.
 persist_run() {
   [ -n "$ULOG" ] || return 0
+  local kind=update
+  if [ -n "${STAGE_UPDATE_CHECKOUT:-}" ]; then kind=track-switch; fi
   {
     printf '%s [update.sh] ==== %s on %s finished: %s ====\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      "${STAGE_UPDATE_CHECKOUT:+track-switch}${STAGE_UPDATE_CHECKOUT:-update}" \
-      "$BRANCH" "$1"
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$BRANCH" "$1"
     tail -c 8000 "$LOG" 2>/dev/null
   } >>"$ULOG" 2>/dev/null || true
 }
