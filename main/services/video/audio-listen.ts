@@ -28,7 +28,7 @@ const DIRECT = new Set(["OPUS", "G711", "G722", "LPCM"]);
 /** AAC, which MediaMTX calls MPEG-4 Audio. */
 const AAC = new Set(["MPEG4AUDIO", "AAC"]);
 
-export type AudioClass = "aac" | "direct" | "other";
+type AudioClass = "aac" | "direct" | "other";
 
 export function classifyAudio(codec: string): AudioClass {
   const n = normalizeCodecName(codec);
@@ -39,11 +39,11 @@ export function classifyAudio(codec: string): AudioClass {
 
 /** Why a feed runs a converter, as the sentence the log line says when it starts. */
 export const WHY_AAC = "the feed's audio is AAC";
-export const WHY_ALWAYS = "Audio conversion is Always";
-export const WHY_PASS_THROUGH = "audio source address, copied as it is";
-export const WHY_UNKNOWN = "the feed's audio was not known when it was set up";
-export const WHY_SOURCE_CODEC = "the audio source address does not carry Opus, so its audio is re-encoded";
-export const WHY_COPY_FAILED = "the audio source address could not be copied as it is, so its audio is re-encoded";
+const WHY_ALWAYS = "Audio conversion is Always";
+const WHY_PASS_THROUGH = "audio source address, copied as it is";
+const WHY_UNKNOWN = "the feed's audio was not known when it was set up";
+const WHY_SOURCE_CODEC = "the audio source address does not carry Opus, so its audio is re-encoded";
+const WHY_COPY_FAILED = "the audio source address could not be copied as it is, so its audio is re-encoded";
 export type ConverterWhy =
   | typeof WHY_AAC
   | typeof WHY_ALWAYS

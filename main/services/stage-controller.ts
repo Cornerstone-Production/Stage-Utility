@@ -1188,7 +1188,7 @@ export class StageController {
         : [
             ...plan.notes,
             ...reused,
-            `role from view: ${plural(plan.checked, "screen")} checked, ${plan.changed} changed` +
+            `role from view: ${plural(outputs.length, "screen")} checked, ${plan.changed} changed` +
               (plan.changed > 0
                 ? ` (${plural(plan.consoleViewIds.length, "view")} made a control surface, ${plural(made, "copy", "copies")} made)`
                 : ""),
