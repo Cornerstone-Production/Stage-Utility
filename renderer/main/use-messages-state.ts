@@ -33,19 +33,16 @@ let lastFed: number | null = null;
  *  - a LIVE frame is an unpaired sample, which can only refine it. A replayed one
  *    is this page's own cache and says when it was first seen, so it is not read.
  */
+const onReadFailure = (err: unknown) => logReadFailure("messages", "the stage messages", err);
+
 export function useMessagesStatus(enabled = true): StatusChannelResult<MessagesState> {
   // A failed read is said on /log and then handed on: the channel settles as
   // answered-with-nothing (never "no messages"), and the live pushes still apply.
   const read = useCallback(async () => {
     const sentAt = monotonicNow();
-    try {
-      const state = await invoke<MessagesState>("messages:get");
-      if (state && typeof state.serverNow === "number") serverClock.observe(state.serverNow, monotonicNow() - sentAt);
-      return state;
-    } catch (err) {
-      logReadFailure("messages", "the stage messages", err);
-      throw err;
-    }
+    const state = await invoke<MessagesState>("messages:get");
+    if (state && typeof state.serverNow === "number") serverClock.observe(state.serverNow, monotonicNow() - sentAt);
+    return state;
   }, []);
 
   useEffect(() => {
@@ -59,5 +56,5 @@ export function useMessagesStatus(enabled = true): StatusChannelResult<MessagesS
     });
   }, [enabled]);
 
-  return useStatusChannel<MessagesState>(read, MESSAGES_CHANNEL, enabled);
+  return useStatusChannel<MessagesState>(read, MESSAGES_CHANNEL, enabled, { onReadFailure });
 }
