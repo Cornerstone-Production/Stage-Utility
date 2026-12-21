@@ -107,8 +107,10 @@ export class HomeSnoozes {
       this.snoozes.set(key, { key, severity: s.severity, at: Number(s.at) || now, expiresAt: held });
     }
     if (skipped.length > 0) {
-      const shown = skipped.slice(0, 5).map((k) => scrub(k).slice(0, 60)).join(", ");
-      console.warn(`[home] skipped ${plural(skipped.length, "snooze")} in home-snoozes.json that ${skipped.length === 1 ? "is" : "are"} not valid (${shown}${skipped.length > 5 ? ", …" : ""}); the file keeps ${skipped.length === 1 ? "it" : "them"} until the next save`);
+      const one = skipped.length === 1;
+      const shown = skipped.slice(0, 5).map((k) => k.slice(0, 60)).join(", ") + (skipped.length > 5 ? ", …" : "");
+      const detail = `skipped ${plural(skipped.length, "snooze")} in home-snoozes.json that ${one ? "is" : "are"} not valid (${shown}); the file keeps ${one ? "it" : "them"} until the next save`;
+      console.warn(`[home] ${scrub(detail)}`);
     }
     this.loaded = true;
     this.armExpiry();
