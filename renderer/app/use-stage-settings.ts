@@ -297,8 +297,8 @@ export function useStageSettings(pinnedViewId?: string) {
   }
 
   /** Which plan notes feed the pre-service checklist. */
-  async function handleSetChecklistSources(categories: string[], teams: string[]) {
-    await writeState(
+  async function handleSetChecklistSources(categories: string[], teams: string[]): Promise<boolean> {
+    return writeState(
       "settings:setChecklistSources",
       { categories, teams },
       { fail: "Failed to save which notes feed the checklist" },
@@ -314,8 +314,8 @@ export function useStageSettings(pinnedViewId?: string) {
     await writeState("settings:setHourCycle", { hourCycle: cycle }, { fail: "Failed to set the clock format" });
   }
 
-  async function handleSetAllowedServiceTypes(ids: string[]) {
-    await writeState("stage:setAllowedServiceTypes", { ids }, { fail: "Failed to update allowed service types" });
+  async function handleSetAllowedServiceTypes(ids: string[]): Promise<boolean> {
+    return writeState("stage:setAllowedServiceTypes", { ids }, { fail: "Failed to update allowed service types" });
   }
 
   /** How the slot editors' plan switcher steps. Editor-only — it changes nothing

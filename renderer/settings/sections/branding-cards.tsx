@@ -208,7 +208,7 @@ export function IdentityStage({
           aria-hidden="true"
           className={cn(
             "absolute -bottom-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-2.5 py-[3px]",
-            "border border-white/[.14] bg-[rgba(28,28,28,.95)] text-[11.5px] text-[#ededf0]",
+            "border border-white/[.14] bg-[rgba(28,28,28,.95)] text-[11.5px] text-[#ededed]",
             "opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100",
           )}
         >
@@ -294,11 +294,11 @@ export function IconCard({ brand, onOpen, onFile }: { brand: Brand; onOpen: () =
         <TabStrip brand={brand} scheme="dark" />
       </div>
       <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-start gap-4">
-        <div className="flex flex-col items-center gap-[5px] text-[10px] text-[#ededf0]">
+        <div className="flex flex-col items-center gap-[5px] text-[10px] text-[#ededed]">
           <IosIcon brand={brand} size={52} />
           iPhone
         </div>
-        <div className="flex flex-col items-center gap-[5px] text-[10px] text-[#ededf0]">
+        <div className="flex flex-col items-center gap-[5px] text-[10px] text-[#ededed]">
           <AndroidIcon brand={brand} size={52} />
           Android
         </div>
@@ -346,7 +346,7 @@ export function AvatarCard({ image, onOpen, onFile }: { image: string | null; on
             <UserRoundIcon className="size-10" aria-hidden="true" />
           )}
         </div>
-        <div className="flex flex-col justify-center gap-0.5 text-[12px] text-[#ededf0]">
+        <div className="flex flex-col justify-center gap-0.5 text-[12px] text-[#ededed]">
           <b className="text-[13px]">Sam Rivera</b>
           <span className="text-white/50">Vocals</span>
         </div>

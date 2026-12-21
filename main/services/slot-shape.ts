@@ -224,8 +224,15 @@ export function resetSkippedSlotLog(): void {
  *  readableSlots), and an entry that is not a saved layout left out. What the
  *  bank's replies and exports carry; presets.json is not changed. */
 export function readablePresets(presets: readonly SlotPreset[]): SlotPreset[] {
-  return presets.flatMap((p) => {
-    if (!isRecord(p)) return [];
+  return presets.flatMap((p, i) => {
+    if (!isRecord(p)) {
+      // Left out like any other unreadable thing in this file, and said once.
+      const shape = Array.isArray(p) ? "a list" : p === null ? "null" : `a ${typeof p}`;
+      if (firstTime(`preset|entry ${i}|${shape}`)) {
+        console.warn(`[slots] saved layout entry ${scrub(i + 1)} is ${scrub(shape)}, not a saved layout, and is left out; it stays saved as it is`);
+      }
+      return [];
+    }
     const stored: unknown = p.slots;
     const slots = readableSlots(stored, `saved layout "${String(p.name)}"`);
     // The Mic slots page recalls a saved layout from this list, in the browser,

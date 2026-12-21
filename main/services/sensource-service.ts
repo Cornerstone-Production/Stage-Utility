@@ -17,6 +17,7 @@ import { StatusIntegration } from "./integration-base.js";
 import { pinToOrigin } from "./pinned-origin.js";
 import { retryAfterMs } from "./retry-after.js";
 import { parseJsonResponse } from "./parse-json.js";
+import { num, numParsed as numLoose } from "../types/json-read.js";
 
 
 const AUTH_URL = "https://auth.sensourceinc.com/oauth/token";
@@ -207,16 +208,6 @@ export interface SpaceOccupancy {
   spaces: number;
 }
 
-/** Coerce a number OR a numeric string (Vea returns avgoccupancy as a string). */
-function numLoose(v: unknown): number | null {
-  if (typeof v === "number" && Number.isFinite(v)) return v;
-  if (typeof v === "string") {
-    const n = Number.parseFloat(v);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
-
 /** Net the space-occupancy rows into a building total. `allow` (space ids) scopes
  *  client-side; empty/undefined sums every returned space. peak/min/avg are summed
  *  across spaces (exact for a single space — the common case; an approximation for
@@ -360,10 +351,6 @@ export function reduceTraffic(rows: unknown[], allow?: Set<string> | null): Redu
     };
   });
   return { zones, totalIns, totalOuts };
-}
-
-function num(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
 /** Zone-derived attendance for one /data/traffic result: Σ ins, clamped ≥0.
@@ -544,10 +531,12 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     this.restart();
   }
 
+  protected override get startNote(): string {
+    return `polling every ${this.veaSeconds()}s`;
+  }
+
   override start(): void {
     if (this.running || !this.configured) return;
-    const sec = this.veaSeconds();
-    console.log(`[sensource] polling every ${sec}s`);
     super.start(); // sets `running`, then begin() runs the first poll
     // Read SafeSpace immediately and schedule attendance because the main poll already fetches it.
     if (this.cfg?.safeSpaceId) {
@@ -1557,6 +1546,8 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       if (pollBack.log) console.log(`[sensource] the poll is answering again${pollBack.note}`);
       ok = true;
     } catch (err) {
+      // Reconfigured while this poll was in flight: its failure belongs to the replaced config, as its answer would.
+      if (epoch !== this.pollEpoch) return "skip";
       const msg = errorMessage(err);
       // Once per OUTAGE. This was `if (this.attempt === 0)`, which is the same
       // transition rule the rest of this file has just moved off, defeated the
@@ -1570,10 +1561,8 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       this.report("error", msg);
       this.goOffline();
     } finally {
-      // Cleared unconditionally, including on the reconfigured-mid-poll return
-      // above: a stale `true` here would block every fast attendance read for
-      // good, on an epoch nothing is ever going to complete.
-      this.mainPollInFlight = false;
+      // Only this config's poll clears it: after a configure() the flag may be the replacing poll's. That poll clears it in turn.
+      if (epoch === this.pollEpoch) this.mainPollInFlight = false;
     }
     return ok ? "ok" : "failed";
   }

@@ -47,7 +47,8 @@ class Fake extends StatusIntegration<Dto> {
   say(line: string, kind?: string): void { this.noteOutage(line, kind); }
   healthy(): void { this.resetBackoff(); }
   retry(): void { this.scheduleReconnect(); }
-  callScheduleIn(ms: number): void { this.scheduleIn(ms); }
+  callScheduleIn(ms: number, run?: number): void { this.scheduleIn(ms, run); }
+  retryFor(run: number): void { this.scheduleReconnect(run); }
   nextDelay(): number { return this.nextReconnectDelayMs(); }
   stopTimers(): void { this.clearReconnect(); }
 }
@@ -103,6 +104,23 @@ describe("ConnectionLifecycle", () => {
     f.callScheduleIn(1); // must be ignored — not running
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(f.attempts, after, "a stopped integration must never reconnect");
+  });
+
+  test("a replaced run cannot arm the timer of the run that replaced it", async () => {
+    // A connect() that awaits and then schedules without checking current(run)
+    // itself: the base refuses for it.
+    const f = new Fake();
+    f.start();
+    await Promise.resolve();
+    const old = f.runNow;
+    f.callRestart();
+    await Promise.resolve();
+    const after = f.attempts;
+    f.retryFor(old);
+    f.callScheduleIn(1, old);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(f.attempts, after, "a replaced run armed a retry on the new run");
+    f.stop();
   });
 
   test("scheduleIn replaces the pending timer rather than stacking one", async () => {
