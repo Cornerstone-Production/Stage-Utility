@@ -41,6 +41,14 @@ import Testing
         == #"{"at":1760000000123,"dropped":0,"enabled":true,"fps":59.94,"latencyMs":20.04,"repeated":0}"#)
   }
 
+  /// A figure that is not a number goes out as 0. JSONEncoder throws on NaN and
+  /// infinity, and the encode was a try!: a 0/0 anywhere upstream trapped the helper
+  /// on air.
+  @Test func aFigureThatIsNotANumberIsSentAsZero() {
+    let body = HealthPost.body(HealthSample(fps: .nan, repeated: .infinity, dropped: 0, latencyMs: .nan), at: at)
+    #expect(String(decoding: body, as: UTF8.self) == #"{"at":1760000000123,"dropped":0,"enabled":true,"fps":0,"repeated":0}"#)
+  }
+
   func keys(_ body: Data) throws -> [String] {
     try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any]).keys.sorted()
   }
