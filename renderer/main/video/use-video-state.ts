@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { invoke } from "../../lib/api";
-import { useStatusChannel } from "../use-status-channel";
+import { useStatusChannel, type StatusChannelResult } from "../use-status-channel";
 import type { VideoProbeState, VideoState } from "@main/types/video";
 
 /** Subscribes to video:state only where something shows feeds or a screen's
@@ -13,8 +13,14 @@ import type { VideoProbeState, VideoState } from "@main/types/video";
  *  `screens` is a cache the poll's own read never touches, so it running
  *  alongside a quiet building pushes nothing here on its own. */
 export function useVideoState(): VideoState | null {
+  return useVideoStatus().value;
+}
+
+/** useVideoState plus `failed`, for the page that must tell "still loading"
+ *  from "the read failed". */
+export function useVideoStatus(): StatusChannelResult<VideoState> {
   const read = useCallback(() => invoke<VideoState>("video:state"), []);
-  return useStatusChannel<VideoState>(read, "video:state").value;
+  return useStatusChannel<VideoState>(read, "video:state");
 }
 
 /** The camera checks for pulled feeds. Subscribing to `video:probe` IS what
