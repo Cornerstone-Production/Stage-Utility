@@ -286,7 +286,11 @@ describe("release notes", () => {
     // pointed at a directory that does not exist.
     const firstLine = fs.readFileSync(path.join(SHIPPED_NOTES_DIR, "1.10.0.md"), "utf8")
       .trim().split("\n")[0];
-    const out = execFileSync("node", [SCRIPT, "1.10.0", "v1.9.4"], { encoding: "utf8" });
+    // In a fixture history tagged with both versions: the generator fails on a range
+    // git cannot read, and this test must not depend on the checkout's tags.
+    repo.git("tag", "v1.9.4", "v1.0.0");
+    repo.git("tag", "v1.10.0", "v1.1.0");
+    const out = execFileSync("node", [SCRIPT, "1.10.0", "v1.9.4"], { encoding: "utf8", cwd: repo.dir });
     assert.ok(out.includes(firstLine), `the shipped 1.10.0 notice never reached the notes: ${firstLine}`);
     assert.ok(out.indexOf(firstLine) < out.indexOf("## Install"), "and it must still come first");
   });
