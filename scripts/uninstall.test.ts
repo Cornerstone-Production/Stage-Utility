@@ -481,4 +481,14 @@ describe("uninstall.sh refuses a STAGE_PREFIX that is not an install folder", ()
     assert.equal(r.status, 0, r.out + r.err);
     assert.ok(r.actions.includes("rm -rf <root>/srv/stage-utility"), r.actions.join("\n"));
   });
+
+  it("keeps a deep prefix that holds no install", () => {
+    const prefix = path.join(scratch, "home", "someone");
+    put(path.join(prefix, "notes.txt"));
+    installServer();
+    const r = uninstall({ prefix, loaded: ["system/com.stageutility.server"] });
+    assert.ok(!r.actions.some((a) => a.includes("rm -rf <root>/home/someone")), r.actions.join("\n"));
+    assert.match(r.err, /does not look like a Stage Utility install/);
+    assert.ok(fs.existsSync(path.join(prefix, "notes.txt")));
+  });
 });

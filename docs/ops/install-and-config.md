@@ -193,7 +193,8 @@ running (a masked unit, a systemd it cannot reach) is left in place with a warni
 problems above.` and exits 1. Stop it, then run the script again. If you installed to
 a custom `STAGE_PREFIX`, pass the same value to the uninstaller; it refuses a prefix
 that is empty, `/`, or has fewer than two path components (`/opt`, `/usr`, `/home`),
-after resolving links, before it stops or removes anything. Homebrew is separate and unsudoed on purpose:
+after resolving links, before it stops or removes anything. It also leaves a folder
+that holds no `current/`, `releases/` or server entry point, since that is not an install. Homebrew is separate and unsudoed on purpose:
 brew refuses to run as root, and its agent lives in your own `gui/<uid>` domain,
 which root cannot reach.
 

@@ -237,6 +237,14 @@ remove_tree() {
     FAILED=1
     return 0
   fi
+  # A deep path can still be the wrong one (STAGE_PREFIX=/home/someone), so the
+  # tree must also hold what an install leaves: current/ or releases/ from the
+  # tarball installer, or a server entry point from an older layout.
+  if [ ! -e "$prefix/current" ] && [ ! -d "$prefix/releases" ] && [ ! -f "$prefix/server.mjs" ] && [ ! -f "$prefix/server.js" ]; then
+    warn "not removing '${prefix}': it holds no current/, releases/ or server entry point, so it does not look like a Stage Utility install."
+    FAILED=1
+    return 0
+  fi
   log "removing the install at ${prefix}"
   run rm -rf "$prefix"
 }
