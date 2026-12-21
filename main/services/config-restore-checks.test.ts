@@ -157,7 +157,8 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "servicecue-config.json": { value: ["123"], says: "object" },
   // Only a file that is not a list: a bad field in one layout restores around it.
   "servicecue-layouts.json": { value: { layouts: [] }, says: "list" },
-  "servicecue-publish.json": { value: { enabled: true, url: "http://cue.example.org" }, says: "https" },
+  // Only a file that is not an object: a bad field restores as publishing off (config-restore-clean.test.ts).
+  "servicecue-publish.json": { value: ["https://cue.example.org"], says: "must be an object" },
   "servicecue-roles.json": { value: { roles: [] }, says: "list" },
   "settings.json": { value: { ...(GOOD["settings.json"] as object), accentColor: "red" }, says: "accentColor" },
   "sidebar-config.json": {
