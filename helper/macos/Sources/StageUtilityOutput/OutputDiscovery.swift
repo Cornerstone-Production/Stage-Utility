@@ -47,8 +47,7 @@ final class OutputDiscovery {
     self.mode = mode
     self.boundTo = boundTo
     self.makeProbe = makeProbe
-    // With a server file, only its host is heard, once it has resolved.
-    if case .unicast = mode { filter = ReplyFilter(senders: .only(nil)) } else { filter = ReplyFilter() }
+    if case .unicast = mode { filter = ReplyFilter(unicast: true) } else { filter = ReplyFilter(unicast: false) }
   }
 
   func start() {
@@ -56,7 +55,7 @@ final class OutputDiscovery {
     running = true
     answered = false
     unanswered = 0
-    filter = ReplyFilter(senders: filter.senders)
+    filter.searchBegan()
     server.searchBegan()
     tick()
   }
@@ -109,7 +108,7 @@ final class OutputDiscovery {
             guard let self, self.running else { return }
             self.report(self.link.resolved(host: host, ok: target != nil))
             if let target {
-              self.filter.senders = .only(target.address.s_addr)
+              self.filter.resolved(target.address.s_addr)
               self.sendProbe(to: [target], inferLocalNetworkDenial: false)
             }
           }

@@ -362,6 +362,25 @@ import Testing
     #expect(f.decide(r, boundTo: nil, from: server) == .stranger(firstTime: true))
   }
 
+  /// A restart (the server went quiet, discovery began again) keeps the server
+  /// file's host: a filter that forgot it would hear anyone after the first restart.
+  @Test func aRestartKeepsTheServerFilesHost() {
+    var f = ReplyFilter(unicast: true)
+    f.resolved(server)
+    f.searchBegan()
+    let forged = DiscoveryReply(serverId: "s", name: "S", url: "http://192.0.2.99:8788", claimed: false)
+    #expect(f.senders == .only(server))
+    #expect(f.decide(forged, boundTo: "s", from: other) == .stranger(firstTime: true))
+    #expect(f.decide(forged, boundTo: "s", from: server) == .accept(.forget("s")))
+  }
+
+  @Test func aBroadcastSearchStaysOpenToAnyone() {
+    var f = ReplyFilter(unicast: false)
+    f.resolved(server)
+    f.searchBegan()
+    #expect(f.senders == .anyone)
+  }
+
   @Test func broadcastHearsAnyone() {
     var f = ReplyFilter()
     let r = DiscoveryReply(serverId: "s", name: "S", url: "http://192.0.2.10:8788", claimed: true)

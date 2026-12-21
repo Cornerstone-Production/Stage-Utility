@@ -174,7 +174,7 @@ public struct ReplyFilter: Equatable {
     case only(UInt32?)
   }
 
-  public var senders: Senders
+  public private(set) var senders: Senders
   private var announcedBound = false
   private var announcedFollowing = false
   private var announcedStranger = false
@@ -182,6 +182,20 @@ public struct ReplyFilter: Equatable {
   public private(set) var following: String?
 
   public init(senders: Senders = .anyone) { self.senders = senders }
+
+  /// For one output's discovery: with a `server` file (`unicast`) only its host is
+  /// heard, and nobody until it has resolved.
+  public init(unicast: Bool) { self.init(senders: unicast ? .only(nil) : .anyone) }
+
+  /// A search began again: what was announced and followed is forgotten, but who may
+  /// answer is not. The server file's host is the same host across a restart.
+  public mutating func searchBegan() { self = ReplyFilter(senders: senders) }
+
+  /// The server file's host resolved to `address` (`in_addr.s_addr`). Nothing for a
+  /// broadcast search, which hears anyone.
+  public mutating func resolved(_ address: UInt32) {
+    if case .only = senders { senders = .only(address) }
+  }
 
   /// `sender` is the datagram's source address in network byte order, nil when it
   /// is not known (refused whenever `senders` is `.only`).
