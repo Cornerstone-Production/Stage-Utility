@@ -314,6 +314,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
 
     socket.on("timeout", () => {
       this.reportFailure("timeout", "socket timeout", unreachable("receiver"));
+      this.setState("error");
       socket.destroy();
     });
 
@@ -331,9 +332,9 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
       // such as the charger's bay poll. A queued retry is not one of them.
       this.stopLinkTimers();
       this.markAllChannelsOffline();
-      if (this.getConnectionState() !== "disconnected") {
-        this.setState("disconnected");
-      }
+      // A close that follows a failure keeps the error and its reason; the
+      // retry's "connecting" is what replaces it.
+      if (this.getConnectionState() !== "error") this.setState("disconnected");
       if (this.enabled) {
         this.scheduleReconnect();
       }

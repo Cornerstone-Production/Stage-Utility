@@ -262,8 +262,8 @@ says so once: `[<driver>] no address is set; not connecting until one is`.
 The card's badge says the same failure in a few words (*No API password*, *API
 password refused*, *Stream refused*, *Stream didn't open*, *Subscription refused*,
 *Subscription failed*, *Can't reach it*, *Can't open socket*, *Stopped answering*,
-*No address set*, *Certificate changed*, *Certificate unreadable*), and drops them
-when the link recovers.
+*No address set*, *Certificate changed*, *Certificate unreadable*), keeps them
+between retries, and drops them when the link recovers.
 Hovering the badge shows the whole sentence, with where to fix it (*No API
 password is set · add it under Wireless Gear*), and a screen reader reads that
 sentence. Both are fixed copy, never the raw error text; that is on the `/log`
