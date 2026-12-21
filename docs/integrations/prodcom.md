@@ -247,7 +247,8 @@ itself.
 
 Interim partials (many per second while someone speaks) are coalesced into at
 most one broadcast per ~250 ms; final lines push immediately. An in-progress line
-(a partial) is held per channel until its final arrives, or for 30 seconds after
+(a partial) is held per channel until its final arrives (live, or in a reconnect's
+backfill), or for 30 seconds after
 it last changed; an unchanged re-send from ProdCom does not reset that clock, and
 a sweep every five seconds clears a stale partial even when nobody else speaks.
 

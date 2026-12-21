@@ -1509,8 +1509,10 @@ export class ProdComService extends ConnectionLifecycle {
     this.transcriptThrottle.schedule();
   }
 
-  /** Returns whether anything displayed changed. */
+  /** Returns whether anything displayed changed. The partial this final finishes goes, whichever path delivered it. */
   private addFinal(line: TranscriptLineDTO): boolean {
+    const ch = line.channel ?? "_";
+    if (this.partials.get(ch)?.line.id === line.id) this.partials.delete(ch);
     const entry: FinalEntry = { line, receivedAt: this.now() };
     const at = this.finals.findIndex((e) => e.line.id === line.id);
     if (at !== -1) {
