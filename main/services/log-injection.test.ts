@@ -473,6 +473,7 @@ const NOT_SCANNED = new Map<string, string>([
       "the fixed reason the address parser gives. An environment variable is the operator's, not a request's.",
   ],
   ["slots-store.ts", UNAUDITED],
+  ["smaart-protocol.ts", DEVICE],
   ["smaart-service.ts", DEVICE],
   [
     "stageplots-store.ts",
