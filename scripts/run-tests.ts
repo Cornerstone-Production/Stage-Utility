@@ -38,6 +38,13 @@ export const TEST_PATTERNS = [
 ];
 
 /**
+ * What is a test file: the one definition, shared with scripts/ci-scope.ts. It is the
+ * extensions TEST_PATTERNS name. A `.test.mjs` is not one: nothing runs it under
+ * `npm test`, a CI shard or coverage, so a change to it must not be scoped as tests.
+ */
+export const isTestFile = (name: string): boolean => /\.test\.tsx?$/.test(name);
+
+/**
  * The longest one test may run. A test awaiting something that never comes (a
  * write's answer held by a mutation, a stub that never resolves) fails with a
  * name and a reason instead of hanging the suite, and CI, with no output. Far
@@ -65,7 +72,11 @@ export const TSX_PRELOAD = pathToFileURL(path.join(import.meta.dirname, "tsx-cac
  * value given after a space stays with it and the patterns stay.
  */
 export function runnerArgs(args: readonly string[], preload: string): string[] {
-  const isFile = (a: string) => !a.startsWith("-") && /\.test\.(?:ts|tsx|mjs)$/.test(a);
+  const isFile = (a: string) => !a.startsWith("-") && isTestFile(a);
+  // A file named like a test the suite does not run would be handed to Node as a flag's
+  // value or ignored by the patterns; say so instead.
+  const refused = args.find((a) => !a.startsWith("-") && /\.test\.[cm]?[jt]sx?$/.test(a) && !isTestFile(a));
+  if (refused !== undefined) throw new Error(`${refused} is not a test file this suite runs: only *.test.ts and *.test.tsx are (TEST_PATTERNS)`);
   const files = args.filter(isFile);
   // The runner passes its flags on to each test file's process. The preload comes after tsx:
   // a TypeScript module Node loads on its own ahead of tsx breaks the router tests.
@@ -76,7 +87,14 @@ function main(): void {
   // Where test-reads.ts writes what it finds, one file per process.
   const reads = fs.mkdtempSync(path.join(os.tmpdir(), "su-test-reads-"));
   const preload = pathToFileURL(path.join(import.meta.dirname, "test-reads.ts")).href;
-  const result = spawnSync(process.execPath, runnerArgs(process.argv.slice(2), preload), {
+  let argv: string[];
+  try {
+    argv = runnerArgs(process.argv.slice(2), preload);
+  } catch (err) {
+    console.error(String(err));
+    process.exit(1);
+  }
+  const result = spawnSync(process.execPath, argv, {
     stdio: "inherit",
     env: { ...process.env, STAGE_UTILITY_TEST_READS: reads },
   });

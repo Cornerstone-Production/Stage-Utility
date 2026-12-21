@@ -409,7 +409,7 @@ lists. A PR that touches only documentation (Markdown, anywhere; an image or any
 file under `docs/` is not) runs none of them, and `build` passes. Documentation the test suite reads is
 not documentation for this: the release notes and their overrides, the integration
 pages, `docs/contributing.md` and `docs/reference/widgets.md` (`TEST_INPUTS` in the
-script). A PR that touches only test files (`*.test.ts`, `.tsx`, `.mjs`) and
+script). A PR that touches only test files (`*.test.ts`, `.tsx`) and
 documentation skips the app build, and runs lint, type-check, the audit, every test
 shard and the Worker's job. A PR that touches only `publish/servicecue/` and
 documentation runs the Worker's job alone, which then also lints the package, runs the
@@ -513,8 +513,9 @@ naming the check and giving the reason on the same line:
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'why')]
 ```
 
-`scripts/lint-shell.sh` rejects a `disable=` that names no `SCxxxx` check, and a
-`.shellcheckrc`. For zizmor, fix the workflow rather than adding a
+`scripts/lint-shell.sh` rejects a `disable=` that names no `SCxxxx` check (every
+`disable=` on a directive, not only the first), and a `.shellcheckrc`;
+`scripts/lint-powershell.ps1` rejects a suppression with no `Justification`. For zizmor, fix the workflow rather than adding a
 `# zizmor: ignore`.
 
 zizmor and the secret scan upload SARIF to code scanning, so their findings show
