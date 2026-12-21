@@ -3,7 +3,7 @@
 import { errorMessage } from "./errors.js";
 import { OutageLog } from "./repeat-log.js";
 import type { ObsStatusDTO } from "../types/stage.js";
-import { StatusIntegration } from "./integration-base.js";
+import { dialTarget, StatusIntegration } from "./integration-base.js";
 import { recordElapsedMs } from "./obs-record-clock.js";
 import {
   closeCodeOf,
@@ -92,11 +92,7 @@ export function logOutputChange(before: ObsStatusDTO, after: ObsStatusDTO): void
   if (before.virtualCam !== after.virtualCam) console.log(`[obs] virtual camera ${after.virtualCam ? "started" : "stopped"}`);
 }
 
-class ObsService extends StatusIntegration<ObsStatusDTO> {
-  private host: string | null = null;
-  private port: number | null = null;
-  private password: string | null = null;
-
+class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: number; password: string | null }> {
   private adapter: ObsWebSocketAdapter | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private readonly anchorOutages = new OutageLog();
@@ -105,22 +101,13 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
     super("obs", "obs:status", OFFLINE);
   }
 
-  protected get configured(): boolean {
-    return !!this.host && !!this.port;
-  }
-
   configure(host: string, port: number, password: string | null): void {
-    this.host = host?.trim() || null;
-    this.port = port > 0 ? Math.floor(port) : null;
-    this.password = password?.trim() || null;
-    this.resetReport();
-    this.restart();
+    const at = dialTarget(host, port);
+    this.retarget(at && { ...at, password: password?.trim() || null });
   }
 
-  override start(): void {
-    if (this.running || !this.configured) return;
-    console.log(`[obs] connecting ${this.host}:${this.port}`);
-    super.start();
+  protected override get startNote(): string | null {
+    return this.target && `connecting ${this.target.host}:${this.target.port}`;
   }
 
   /** Close the socket and the timecode poll; the base clears the retry timer and drops the snapshot to OFFLINE. */
@@ -159,9 +146,10 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
   }
 
   protected async connect(): Promise<void> {
-    if (!this.running || !this.host || !this.port) return;
+    const t = this.target;
+    if (!this.running || !t) return;
     const run = this.run;
-    const adapter = new ObsWebSocketAdapter(this.host, this.port);
+    const adapter = new ObsWebSocketAdapter(t.host, t.port);
     this.adapter = adapter;
     adapter.onEvent((e) => this.onEvent(adapter, e));
     // A close before the handshake completes is this attempt failing; the rejected connect() below handles it, onClose must not double it.
@@ -170,9 +158,9 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
       if (identified) this.onClose(adapter, close);
     });
     try {
-      await adapter.connect({ password: this.password });
+      await adapter.connect({ password: t.password });
       identified = true;
-      if (!this.running) {
+      if (!this.current(run)) {
         adapter.close();
         return;
       }
@@ -197,9 +185,9 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
       } catch {
         /* ignore */
       }
-      if (this.adapter !== adapter) return; // superseded while awaiting
-      this.resetBackoff();
-      this.report("connected", `Connected to OBS at ${this.host}:${this.port}`);
+      // Replaced, or dropped (onClose let go of it) while the seed was read.
+      if (!this.current(run) || this.adapter !== adapter) return;
+      this.reachable(`Connected to OBS at ${t.host}:${t.port}`);
       this.emit(snap);
       this.startKeepalive();
     } catch (err) {
@@ -209,18 +197,15 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
       adapter.close();
       // teardown() closes the old adapter on a reconfigure, so its handshake rejects here: not the new host's failure.
       if (!this.current(run)) return;
-      this.goOffline();
 
       // 4009 and 4010 close the socket before the handshake completes, so they arrive here as a rejected promise.
       const reason = standDownReason(closeCodeOf(err));
       if (reason) {
+        this.goOffline();
         this.standDown(reason, closeCodeOf(err));
         return;
       }
-
-      this.noteOutage(`${this.host}:${this.port} unreachable (${msg}) — backing off quietly`);
-      this.report("error", `Can't reach ${this.host}:${this.port} — ${msg}`);
-      this.scheduleReconnect();
+      this.failAttempt(run, `${t.host}:${t.port} unreachable (${msg}) — backing off quietly`, `Can't reach ${t.host}:${t.port} — ${msg}`);
     }
   }
 
@@ -244,10 +229,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
       return;
     }
 
-    this.noteOutage("connection closed — reconnecting");
-    this.report("error", "OBS connection dropped — reconnecting");
-    this.goOffline();
-    this.scheduleReconnect();
+    this.failAttempt(this.run, "connection closed — reconnecting", "OBS connection dropped — reconnecting");
   }
 
   /**
@@ -257,7 +239,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
    */
   private standDown(reason: string, code: number | null): void {
     console.warn(
-      `[obs] ${this.host}:${this.port} ${reason} (close code ${code ?? "none"}) — not reconnecting; save or test the OBS integration to try again`,
+      `[obs] ${this.target?.host}:${this.target?.port} ${reason} (close code ${code ?? "none"}) — not reconnecting; save or test the OBS integration to try again`,
     );
     this.report("error", `OBS ${reason}. Not reconnecting — save or test the OBS integration to try again.`);
     this.stop();

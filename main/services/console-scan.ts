@@ -184,6 +184,28 @@ function formatStringOffender(args: string[]): boolean {
   return args.length > 1 && args[0].includes("${");
 }
 
+/** The expression inside every `${…}` of every template in `text`, outermost
+ *  only: a template nested in an interpolation belongs to its expression. */
+export function interpolations(text: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      for (i++; i < text.length && text[i] !== c; i++) if (text[i] === "\\") i++;
+    } else if (c === "`") {
+      for (i++; i < text.length && text[i] !== "`"; i++) {
+        if (text[i] === "\\") i++;
+        else if (text[i] === "$" && text[i + 1] === "{") {
+          const close = matchingParen(text, i + 1);
+          out.push(text.slice(i + 2, close));
+          i = close;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /** Something in `source` that reaches a log line unsafely. */
 export interface LogOffender {
   line: number;
@@ -195,9 +217,10 @@ export interface LogOffender {
 export function logOffenders(source: string): LogOffender[] {
   const out: LogOffender[] = [];
   for (const call of consoleCalls(source)) {
-    for (const m of call.text.matchAll(/\$\{([^}]*)\}/g)) {
-      if (!m[1].includes("scrub(") && !m[1].includes("scrubCause(")) {
-        out.push({ line: call.line, kind: "interpolation", text: m[0].replace(/\s+/g, " ") });
+    // The scrub call must be the WHOLE interpolation: `${scrub(a) + b}` leaves b raw.
+    for (const expression of interpolations(call.text)) {
+      if (!isScrubCall(expression.trim())) {
+        out.push({ line: call.line, kind: "interpolation", text: `\${${expression}}`.replace(/\s+/g, " ") });
       }
     }
     const args = consoleArguments(call.text);

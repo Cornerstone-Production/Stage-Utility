@@ -18,6 +18,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
+import { captureClientLog } from "../test-log-capture.js";
 
 const teardown = installDom();
 
@@ -372,6 +373,7 @@ describe("a failed hydrate", () => {
         isLoading ? "loading" : (error ?? "ok"),
       );
     }
+    const log = captureClientLog();
     render(React.createElement(ErrorConsumer));
     await settle();
     try {
@@ -379,7 +381,9 @@ describe("a failed hydrate", () => {
         const seen = screen.getByTestId("err").textContent ?? "";
         assert.ok(seen.includes("no server"), `error never reached the consumer (${seen})`);
       });
+      await eventually(() => assert.ok(log.lines.some((l) => l.tag === "stage" && l.message === "could not read the stage state: no server"), `not on /log: ${JSON.stringify(log.lines)}`));
     } finally {
+      log.restore();
       (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
     }
   });
@@ -413,6 +417,7 @@ describe("a failed hydrate", () => {
         error ? `error:${error}` : state ? state.appName : isLoading ? "loading" : "",
       );
     }
+    const log = captureClientLog();
     render(React.createElement(Watcher));
     await settle(); // subscribed, hydrate still in flight
 
@@ -425,7 +430,9 @@ describe("a failed hydrate", () => {
       failHydrate(new Error("wifi blip"));
       await new Promise((r) => setTimeout(r, 0));
     });
+    log.restore();
     (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    await eventually(() => assert.ok(log.lines.some((l) => l.tag === "stage" && l.message.includes("keeping the newer broadcast") && l.message.endsWith("wifi blip")), `not on /log: ${JSON.stringify(log.lines)}`));
 
     assert.equal(
       screen.getByTestId("watch").textContent,

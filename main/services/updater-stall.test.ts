@@ -22,6 +22,7 @@ const TMP = tempDataDir("stage-stall-", { home: true });
 
 const { Updater } = await import("./updater.js");
 const { parseReleases } = await import("./update/release-check.js");
+const { platformAsset } = await import("./update/package-availability.js");
 
 const RELEASES = parseReleases([
   { tag_name: "v1.10.0-beta.31", name: "v1.10.0-beta.31", draft: false, published_at: "2026-08-13T00:00:00Z" },
@@ -334,7 +335,8 @@ describe("an unreadable Homebrew tap", () => {
       version: () => "1.10.0-beta.30",
       fetchTap: async () => new Response("", { status: 503 }),
     });
-    const installableHere = (u as unknown as { installableHere(track: string): Promise<unknown> }).installableHere.bind(u);
+    const { packaged } = u as unknown as { packaged: { installable(track: string): Promise<unknown> } };
+    const installableHere = packaged.installable.bind(packaged);
     await installableHere("beta");
     await installableHere("beta");
     await installableHere("beta");
@@ -446,5 +448,101 @@ describe("an update script from before a restart", () => {
     fresh().recoverApplyRecord();
     assert.equal(fs.existsSync(record), false);
     assert.ok(lines.some((l) => /cleared the record/.test(l)), lines.join("\n"));
+  });
+});
+
+// A check in flight when an apply launches settles after it. It used to write
+// phase "idle" over "updating": the UI and Home Assistant showed no update while
+// one ran, the stall watch saw a run already over, and a second apply was taken.
+// The check's result is kept (a failed or deferred-restart apply leaves this
+// process alive, and the next apply pins from it); only the phase is the run's.
+describe("a check that settles during an apply", () => {
+  const NEWER = [
+    ...parseReleases([
+      {
+        tag_name: "v1.10.0-beta.32",
+        name: "v1.10.0-beta.32",
+        draft: false,
+        published_at: "2026-08-14T00:00:00Z",
+        assets: [{ name: platformAsset("1.10.0-beta.32", process.platform, process.arch) }],
+      },
+    ]),
+    ...RELEASES,
+  ];
+  let savedKind: string | undefined;
+  before(() => {
+    savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
+    process.env.STAGE_UTILITY_INSTALL_KIND = "tarball";
+  });
+  after(() => {
+    if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
+    else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
+  });
+
+  /** An updater whose next releases read, once armed, is held until released. */
+  function held(stallMs: number) {
+    let hold: { release: (r: typeof RELEASES) => void; fail: (e: Error) => void } | null = null;
+    let arm = false;
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: () =>
+        arm
+          ? new Promise((release, fail) => {
+              arm = false;
+              hold = { release, fail };
+            })
+          : Promise.resolve(RELEASES),
+      version: () => "1.10.0-beta.30",
+      spawn: deadSpawn,
+      stallMs,
+    });
+    return {
+      u,
+      armed: () => (arm = true),
+      release: (r: typeof RELEASES) => hold!.release(r),
+      fail: (e: Error) => hold!.fail(e),
+      waiting: () => hold !== null,
+    };
+  }
+
+  it("keeps the apply's phase, and the check's result", async () => {
+    fs.rmSync(resultFile(), { force: true });
+    const h = held(400);
+    await h.u.checkForUpdate(); // sets the track, so the apply needs no check of its own
+    const before = h.u.getStatus().lastCheckedAt;
+    h.armed();
+    const check = h.u.checkForUpdate();
+    await until(() => h.waiting(), "the check to reach its fetch", 5_000);
+    assert.equal((await h.u.applyUpdate()).phase, "updating", "the apply must actually start");
+
+    h.release(NEWER);
+    const returned = await check;
+    assert.equal(h.u.getStatus().phase, "updating", "a check that settles mid-apply must not end the apply");
+    assert.equal(h.u.getStatus().step, "pull");
+    assert.equal(returned.phase, "updating", "nor report it ended");
+    assert.equal(h.u.getStatus().targetTag, "v1.10.0-beta.32", "the check's result is kept");
+    assert.notEqual(h.u.getStatus().lastCheckedAt, before);
+
+    // The run is still watched: the silent child is called stalled and recorded.
+    await until(() => h.u.getStatus().phase === "idle" && fs.existsSync(resultFile()), "the stall verdict", 15_000);
+    assert.equal(JSON.parse(fs.readFileSync(resultFile(), "utf8")).ok, false, "the failed run ends failed");
+
+    // A check after the run is over writes as any check does.
+    const next = await h.u.checkForUpdate();
+    assert.equal(next.phase, "idle");
+    assert.equal(next.error, null);
+  });
+
+  it("a check that fails mid-apply does not end it either", async () => {
+    const h = held(60_000);
+    await h.u.checkForUpdate();
+    h.armed();
+    const check = h.u.checkForUpdate();
+    await until(() => h.waiting(), "the check to reach its fetch", 5_000);
+    await h.u.applyUpdate();
+    h.fail(new Error("GitHub unreachable"));
+    await check;
+    assert.equal(h.u.getStatus().phase, "updating", "a failed check mid-apply must not end the apply");
+    assert.match(h.u.getStatus().error ?? "", /unreachable/, "its failure is still reported");
   });
 });

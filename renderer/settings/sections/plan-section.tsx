@@ -20,6 +20,7 @@ import {
 import type { SectionProps } from "../types";
 import { ChecklistSources } from "./checklist-sources";
 import { ExportPlanDialog } from "./export-plan-dialog";
+import { useSentValue } from "../../lib/use-sent-pair";
 import { nextAllowedTypes } from "./plan-allowed-types";
 
 export function PlanSection({
@@ -31,14 +32,19 @@ export function PlanSection({
 }: Pick<SectionProps, "stageState" | "serviceTypes" | "plans" | "isRefreshing" | "handlers">) {
   const [exporting, setExporting] = useState(false);
   const allowed = stageState.allowedServiceTypeIds ?? [];
+  // The list the last toggle sent, until the state's own list changes: two quick
+  // toggles must not each start from the same stale list.
+  const sentAllowed = useSentValue(stageState.allowedServiceTypeIds);
   const visibleServiceTypes =
     allowed.length === 0 ? serviceTypes : serviceTypes.filter((st) => allowed.includes(st.id));
 
   // Toggle which service types are "active" — the ones auto plan mode follows and
   // the manual picker is limited to. An empty allowed-list means "all active".
   function toggleActive(id: string, checked: boolean) {
-    const next = nextAllowedTypes(allowed, serviceTypes, id, checked);
-    handlers.handleSetAllowedServiceTypes(next).catch(() => {});
+    const next = nextAllowedTypes(sentAllowed.read() ?? [], serviceTypes, id, checked);
+    const request = handlers.handleSetAllowedServiceTypes(next);
+    sentAllowed.send(next, request);
+    request.catch(() => {});
   }
 
   return (

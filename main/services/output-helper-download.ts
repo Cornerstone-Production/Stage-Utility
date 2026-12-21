@@ -427,7 +427,7 @@ export async function pruneOutputHelperCache(dataDir: string, keepVersion: strin
       failed.push(`${entry}: ${errorMessage(err)}`);
     }
   }
-  if (removed.length > 0) console.log(`[output-helper] removed older cached releases: ${removed.map((r) => scrub(r)).join(", ")}`);
+  if (removed.length > 0) console.log(`[output-helper] removed older cached releases: ${scrub(removed.join(", "), 600)}`);
   for (const f of failed) console.warn(`[output-helper] could not remove an older cached release: ${scrub(f)}`);
   return { removed, failed };
 }

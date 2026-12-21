@@ -23,14 +23,13 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-scores-", { home: true });
 
 const { addBroadcastListener } = await import("./broadcaster.js");
-const { scoresStore } = await import("./scores-store.js");
+const { setFavourites } = await import("./scores-store.js");
 
 const seen: { channel: string; payload: unknown }[] = [];
 addBroadcastListener((channel, payload) => seen.push({ channel, payload }));
 
 describe("the followed-teams list", () => {
   it("announces a change on its own channel, not only to the route that wrote it", async () => {
-    await scoresStore.init();
     seen.length = 0;
 
     const favourites = [
@@ -43,7 +42,7 @@ describe("the followed-teams list", () => {
         color: "#123456",
       },
     ];
-    await scoresStore.setFavourites(favourites);
+    await setFavourites(favourites);
 
     const announcements = seen.filter((m) => m.channel === "scores:favourites-changed");
     assert.equal(
@@ -60,7 +59,7 @@ describe("the followed-teams list", () => {
 
   it("announces an EMPTY list too, which is the case that stops the poller", async () => {
     seen.length = 0;
-    await scoresStore.setFavourites([]);
+    await setFavourites([]);
     const announcements = seen.filter((m) => m.channel === "scores:favourites-changed");
     assert.equal(announcements.length, 1, "removing the last team said nothing");
     assert.deepEqual((announcements[0].payload as { favourites: unknown[] }).favourites, []);

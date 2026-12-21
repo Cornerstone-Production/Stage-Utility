@@ -46,6 +46,16 @@ describe("the router answers an old /scriptview address", () => {
     assert.equal((await visit("/scriptview/presets")).pathname, "/servicecue/presets");
   });
 
+  test("the router matches the old prefix without regard to case, so the redirect does too", async () => {
+    // The route is found case-insensitively (the router's default), so an address
+    // typed or pasted as /ScriptView reached redirectMovedPage, which compared
+    // case-sensitively and threw. The rest of the path is kept as written.
+    const at = await visit("/ScriptView/Weekend/audio?plan=1");
+    assert.equal(at.pathname, "/servicecue/Weekend/audio");
+    assert.equal(new URLSearchParams(at.search).get("plan"), "1");
+    assert.equal((await visit("/SCRIPTVIEW")).pathname, "/servicecue");
+  });
+
   test("the new address is not touched", async () => {
     const at = await visit("/servicecue/weekend/audio?text=120");
     assert.equal(at.pathname, "/servicecue/weekend/audio");

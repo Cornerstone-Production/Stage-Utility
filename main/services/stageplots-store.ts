@@ -29,7 +29,7 @@ import { DataStore } from "./data-store.js";
 import { firstFree, truncatingJoin } from "./first-free.js";
 import { slugText } from "./slug.js";
 import { errorMessage } from "./errors.js";
-import { isRecord } from "../types/is-record.js";
+import { cutText, isRecord } from "../types/is-record.js";
 import { asArray, asObject, checked, refuse, required, textList, uniqueIds } from "./restore-check.js";
 import { scrub } from "./scrub.js";
 import { CONVERTED_LONG_EDGE } from "./stageplots-convert.js";
@@ -184,6 +184,15 @@ export function slugFromName(name: string, taken: (slug: string) => boolean): st
   return firstFree(base, (s) => !usable(s), truncatingJoin(STAGEPLOT_LIMITS.slugChars));
 }
 
+/** The largest value a stored background may carry in each size field: what an upload can make. */
+const BACKGROUND_MAX = {
+  width: CONVERTED_LONG_EDGE,
+  height: CONVERTED_LONG_EDGE,
+  convertedBytes: STAGEPLOT_LIMITS.imageBytes,
+  originalBytes: STAGEPLOT_LIMITS.pdfBytes,
+  pages: STAGEPLOT_LIMITS.pdfPages,
+};
+
 /** What each limit says when it is reached, for a save and a restore alike. */
 const LIMIT_SAYS = {
   venue: `there can be at most ${STAGEPLOT_LIMITS.venues} venues`,
@@ -209,14 +218,17 @@ function checkHash(v: unknown, what: string): string {
   return v;
 }
 
-function checkCount(v: unknown, what: string): number {
+/** A whole number from 0 to `max`: what an upload can make (BACKGROUND_MAX), so no document carries a size the public page is then sent. */
+function checkCount(v: unknown, what: string, max = Number.MAX_SAFE_INTEGER): number {
   if (typeof v !== "number" || !Number.isInteger(v) || v < 0) refuse(`${what} must be a whole number`);
+  if (v > max) refuse(`${what} must be at most ${max}`);
   return v;
 }
 
 function pageOrNull(v: unknown, what: string): number | null {
   if (v === null) return null;
   if (typeof v !== "number" || !Number.isInteger(v) || v < 1) refuse(`${what} must be a page number or null`);
+  if (v > BACKGROUND_MAX.pages) refuse(`${what} must be at most ${BACKGROUND_MAX.pages}`);
   return v;
 }
 
@@ -348,14 +360,14 @@ function checkBackground(raw: unknown, i: number): Background {
     original: {
       hash: checkHash(original.hash, `${what}'s original`),
       mime: original.mime as BackgroundOriginalMime,
-      bytes: checkCount(original.bytes, `${what}'s original size`),
+      bytes: checkCount(original.bytes, `${what}'s original size`, BACKGROUND_MAX.originalBytes),
     },
     source: { hash: checkHash(source.hash, `${what}'s source`), ext: source.ext as BackgroundSourceExt },
     converted: {
       hash: checkHash(converted.hash, `${what}'s converted image`),
-      width: checkCount(converted.width, `${what}'s width`),
-      height: checkCount(converted.height, `${what}'s height`),
-      bytes: checkCount(converted.bytes, `${what}'s converted size`),
+      width: checkCount(converted.width, `${what}'s width`, BACKGROUND_MAX.width),
+      height: checkCount(converted.height, `${what}'s height`, BACKGROUND_MAX.height),
+      bytes: checkCount(converted.bytes, `${what}'s converted size`, BACKGROUND_MAX.convertedBytes),
     },
     cleanup: b.cleanup as boolean,
     pdfPage: pageOrNull(b.pdfPage, `${what}'s PDF page`),
@@ -535,63 +547,58 @@ export function applyOverride(
   return done({ ...doc, overrides: current ? doc.overrides.map((o, i) => (i === at ? next : o)) : sortOverrides([...doc.overrides, next]) });
 }
 
-/** The largest value a stored background may carry in each size field: what an upload can make. */
-const BACKGROUND_MAX = {
-  width: CONVERTED_LONG_EDGE,
-  height: CONVERTED_LONG_EDGE,
-  convertedBytes: STAGEPLOT_LIMITS.imageBytes,
-  originalBytes: STAGEPLOT_LIMITS.pdfBytes,
-  pages: STAGEPLOT_LIMITS.pdfPages,
-};
-
 /**
  * A backup can carry sizes no upload makes (a 1e12-unit plot, which the public page is then
- * sent). Every whole-number size over what an upload can produce is brought down to it, and
- * said once on [stageplots]; the restore is not refused for it. A side that is 0, negative or not a
- * whole number is reset to a 16:9 box. Anything that is not a number is left for checkStagePlotsDoc
- * to refuse.
+ * sent). Every whole-number size over what an upload can produce is brought down to it; a byte
+ * count that is below 0 or not whole is 0 and a page that is below 1 or not whole is none; a
+ * side that is 0, negative or not a whole number resets both sides to a 16:9 box. The restore is
+ * not refused for any of it: each background that changed is said on one [stageplots] line
+ * naming every field and what it held. Anything that is not a number is left for
+ * checkStagePlotsDoc to refuse.
  */
 function fitBackgrounds<T extends StagePlotsDoc>(doc: T): T {
   if (!Array.isArray(doc.backgrounds)) return doc;
-  const fitted: string[] = [];
-  const cap = (v: unknown, max: number, mark: () => void): unknown => {
-    if (typeof v !== "number" || !Number.isInteger(v) || v <= max) return v;
-    mark();
-    return max;
-  };
+  const said: string[] = [];
   const backgrounds = doc.backgrounds.map((b) => {
     if (!isRecord(b) || !isRecord(b.converted) || !isRecord(b.original)) return b;
-    let changed = false;
-    const mark = () => {
-      changed = true;
+    const changes: string[] = [];
+    const held = (field: string, v: unknown) => changes.push(`${field} was ${cutText(String(v), 40)}`);
+    const size = (field: string, v: unknown, max: number): unknown => {
+      if (typeof v !== "number" || (Number.isInteger(v) && v >= 0 && v <= max)) return v;
+      held(field, v);
+      return Number.isInteger(v) && v > max ? max : 0;
+    };
+    const page = (field: string, v: unknown): unknown => {
+      if (typeof v !== "number" || (Number.isInteger(v) && v >= 1 && v <= BACKGROUND_MAX.pages)) return v;
+      held(field, v);
+      return Number.isInteger(v) && v > BACKGROUND_MAX.pages ? BACKGROUND_MAX.pages : null;
     };
     // A side below 1 (or not a whole number) gives a plot no height an item fits in; both sides
     // are reset to the 16:9 box plotHeight already falls back to, as the stored image's real size
     // cannot be read here.
     const unusable = (v: unknown) => typeof v === "number" && (!Number.isInteger(v) || v < 1);
     const reset = unusable(b.converted.width) || unusable(b.converted.height);
-    if (reset) mark();
+    if (reset) {
+      held("converted.width", b.converted.width);
+      held("converted.height", b.converted.height);
+    }
+    const width = reset ? BACKGROUND_MAX.width : size("converted.width", b.converted.width, BACKGROUND_MAX.width);
+    const height = reset ? Math.round((BACKGROUND_MAX.height * 9) / 16) : size("converted.height", b.converted.height, BACKGROUND_MAX.height);
     const next = {
       ...b,
-      original: { ...b.original, bytes: cap(b.original.bytes, BACKGROUND_MAX.originalBytes, mark) },
-      converted: {
-        ...b.converted,
-        width: reset ? BACKGROUND_MAX.width : cap(b.converted.width, BACKGROUND_MAX.width, mark),
-        height: reset ? Math.round((BACKGROUND_MAX.height * 9) / 16) : cap(b.converted.height, BACKGROUND_MAX.height, mark),
-        bytes: cap(b.converted.bytes, BACKGROUND_MAX.convertedBytes, mark),
-      },
-      pdfPage: cap(b.pdfPage, BACKGROUND_MAX.pages, mark),
-      pdfPages: cap(b.pdfPages, BACKGROUND_MAX.pages, mark),
+      original: { ...b.original, bytes: size("original.bytes", b.original.bytes, BACKGROUND_MAX.originalBytes) },
+      converted: { ...b.converted, width, height, bytes: size("converted.bytes", b.converted.bytes, BACKGROUND_MAX.convertedBytes) },
+      pdfPage: page("pdfPage", b.pdfPage),
+      pdfPages: page("pdfPages", b.pdfPages),
     };
-    if (!changed) return b;
-    fitted.push(scrub(String(b.id)));
+    if (changes.length === 0) return b;
+    said.push(`background ${scrub(String(b.id))} ${scrub(changes.join(", "))}`);
     return next as unknown as typeof b;
   });
-  if (fitted.length === 0) return doc;
-  console.warn(`[stageplots] ${fitted.length} background(s) (${fitted.join(", ")}) carried a size larger than an upload can make; fitted to the largest that can be`);
+  if (said.length === 0) return doc;
+  console.warn(`[stageplots] ${said.join("; ")}: a size no upload can make, fitted to the nearest one that can be`);
   return { ...doc, backgrounds } as T;
 }
-
 
 /**
  * A document as read from disk, with `overrides` as a list: a file saved

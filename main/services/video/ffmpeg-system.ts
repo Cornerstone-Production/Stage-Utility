@@ -300,7 +300,7 @@ export function createFfmpegFinder(deps: FfmpegFinderDeps): { find: () => Promis
     }
     const checked = await check(candidate, resolved, deps.timeoutMs ?? CHECK_TIMEOUT_MS);
     if (!checked.ok) return fail(checked.reason, checked.detail);
-    console.log(`[video] ffmpeg ${scrub(checked.version)} at ${scrub(candidate)}${resolved === candidate ? "" : ` (resolves to ${scrub(resolved)})`}`);
+    console.log(`[video] ffmpeg ${scrub(checked.version)} at ${scrub(candidate)}${scrub(resolved === candidate ? "" : ` (resolves to ${resolved})`)}`);
     return { ok: true, path: candidate, resolvedPath: resolved, version: checked.version, source };
   }
 

@@ -830,7 +830,10 @@ for that reason:
 | `/stageplots` | every venue's stage plots, and `/stageplots/<venue>` for one (its QR code) |
 
 `/history` and `/stageplots` also render with none of the app's chrome — no sidebar,
-no context bar — since the person they are sent to has nothing else on the page to reach.
+no context bar — since the person they are sent to has nothing else on the page to reach. For the
+same reason they never show the update toast or the after-update release dialog:
+those belong to the operator's pages, and a shared link must not use up or
+dismiss them.
 `/patch` keeps the ordinary shell; it is read-only in what it lets you do, not in
 what surrounds it.
 

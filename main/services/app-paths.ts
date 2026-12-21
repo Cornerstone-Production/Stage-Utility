@@ -8,9 +8,10 @@
 //
 // Legacy migration: the data dir was renamed across releases
 // (~/.stage-monitor → ~/.stage-display → ~/.stage-utility). To make updates
-// non-destructive, the first time we resolve an empty target dir we look for an
-// older dir that still holds config and copy it forward (the source is left
-// intact). This is what keeps the App ID, secrets, logos, and slot layout from
+// non-destructive, the first time we resolve a target dir with no settings.json
+// we look for an older dir that still holds config and copy it forward. The
+// source is left intact, and nothing the target already holds is overwritten.
+// This is what keeps the App ID, secrets, logos, and slot layout from
 // disappearing after an update/rename.
 
 import * as fs from "fs";
@@ -50,7 +51,41 @@ function legacyCandidates(target: string): string[] {
   return [...new Set(candidates)].filter((c) => c !== target);
 }
 
-function migrateLegacyData(target: string): void {
+/** Only usable together: secrets.bin opens with the encryption.key it was saved with. */
+const SECRET_PAIR = ["secrets.bin", "encryption.key"];
+
+/**
+ * Copy `source` into `target`, never over anything `target` already holds. A file
+ * already there is kept and named on a line. secrets.bin and encryption.key move
+ * as a pair: when `target` holds either, neither is copied, since the legacy one
+ * beside the target's own could not open its partner, and an unreadable
+ * secrets.bin refuses every save of a secret.
+ */
+function copyMissing(source: string, target: string): void {
+  const held = SECRET_PAIR.filter((name) => fs.existsSync(path.join(target, name)));
+  fs.cpSync(source, target, {
+    recursive: true,
+    force: false,
+    errorOnExist: false,
+    filter: (src, dest) => {
+      if (src === source) return true;
+      const rel = path.relative(source, src);
+      if (held.length > 0 && SECRET_PAIR.includes(rel) && !held.includes(rel)) {
+        console.warn(`[app-paths] did not copy ${rel} from ${source}: ${target} holds its own ${held.join(" and ")}, which only works with its own partner`);
+        return false;
+      }
+      const there = fs.lstatSync(dest, { throwIfNoEntry: false });
+      if (!there) return true;
+      // A folder in both is merged, file by file.
+      if (there.isDirectory() && fs.lstatSync(src).isDirectory()) return true;
+      console.warn(`[app-paths] kept ${rel} already in ${target}; the one in ${source} was not copied over it`);
+      return false;
+    },
+  });
+}
+
+/** Exported for its test; getUserDataPath runs it once, on first access. */
+export function migrateLegacyData(target: string): void {
   if (hasData(target)) return; // already populated — nothing to do
 
   const source = legacyCandidates(target).find(hasData);
@@ -59,8 +94,9 @@ function migrateLegacyData(target: string): void {
   try {
     fs.mkdirSync(target, { recursive: true });
     // Copy everything (settings.json, slots.json, secrets.bin, encryption.key,
-    // photo cache). The encryption key must come along or secrets won't decrypt.
-    fs.cpSync(source, target, { recursive: true });
+    // photo cache) the target does not already hold. The encryption key must come
+    // along or secrets won't decrypt.
+    copyMissing(source, target);
     console.log(`[app-paths] recovered config from legacy data dir ${source} → ${target}`);
   } catch (err) {
     console.error(
