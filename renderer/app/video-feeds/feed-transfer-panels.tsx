@@ -257,7 +257,7 @@ const KIND_WORD: Record<string, string> = { pull: "pulled", push: "pushed", embe
 
 function shown(field: FeedDifference["field"], v: string | undefined): string {
   if (v === undefined || v === "") return "(none)";
-  return field === "kind" ? (KIND_WORD[v] ?? v) : v;
+  return field === "kind" ? (Object.hasOwn(KIND_WORD, v) ? KIND_WORD[v] : v) : v;
 }
 
 function DiffLine({ d }: { d: FeedDifference }) {

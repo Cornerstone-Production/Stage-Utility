@@ -48,13 +48,14 @@ export async function installReply<T>(queryClient: QueryClient, key: readonly st
  */
 function putBack<T>(now: T, prev: T, shown: T): T {
   if (!isRecord(now) || !isRecord(prev) || !isRecord(shown)) return prev;
-  const out: Record<string, unknown> = { ...now };
+  // A Map, so a field named "__proto__" or "constructor" is an entry, not the prototype.
+  const out = new Map(Object.entries(now));
   for (const k of new Set([...Object.keys(prev), ...Object.keys(shown)])) {
     if (shown[k] === prev[k]) continue;
-    if (k in prev) out[k] = prev[k];
-    else delete out[k];
+    if (Object.hasOwn(prev, k)) out.set(k, prev[k]);
+    else out.delete(k);
   }
-  return out as T;
+  return Object.fromEntries(out) as T;
 }
 
 /** The refused write, told to the operator and written to /log in the same words. */

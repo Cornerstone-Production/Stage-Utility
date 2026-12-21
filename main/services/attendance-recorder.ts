@@ -1,12 +1,4 @@
-// attendance-recorder.ts — Records the building-total attendance/occupancy trend
-// across a live service. Driven from the live-poller (the single server-side
-// writer) alongside the SPL recorder, so it never double-counts across kiosks.
-//
-// On each live tick with an item in progress (and the service happening today —
-// see isLiveServiceToday) it samples the latest SenSource totals, folds the peaks,
-// and appends a down-sampled point to that service occurrence's trend. Records are
-// keyed `${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}` and persisted,
-// so a mid-service restart resumes the same record.
+// Records building-wide attendance and occupancy trends per service occurrence. See attendance-phase.ts for phases.
 
 import { ATTENDANCE_REMOVED_CHANNEL } from "../types/history.js";
 import type { AttendanceSample, PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
@@ -19,7 +11,7 @@ import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
 import { sensourceService } from "./sensource-service.js";
 import { classifyPhase, inTaper, type Phase } from "./attendance-phase.js";
 import { serviceRunning } from "./live-service-gate.js";
-import { ServiceRecorder, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
+import { SERVICE_GAP_MS, ServiceRecorder, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
 
 /** Minimum gap between recorded trend points (attendance changes slowly). */
 const SAMPLE_INTERVAL_MS = 30_000;
@@ -36,6 +28,9 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
   private preMs = DEFAULT_TAPER_WINDOW.preMin * 60_000;
   private postMs = DEFAULT_TAPER_WINDOW.postMin * 60_000;
   private lastBroadcastAt = 0;
+  /** The last tick that reached an open record, ramp ticks included. The ramp
+   *  samples an open record with no running tick, which lastLiveAt alone misses. */
+  private lastRecordTickAt = 0;
   // Set by resumeRecord when the record it resumes had closed: ensureRecord
   // clears that end before onLiveTick can see it. Read once per tick.
   private resumedClosed = false;
@@ -161,6 +156,14 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     return true;
   }
 
+  /** The base's rule, or an open record a tick has reached within the gap:
+   *  the arrival ramp is recorded before anything runs. */
+  override isRecording(serviceKey: string): boolean {
+    if (super.isRecording(serviceKey)) return true;
+    if (this.currentKey !== serviceKey || !this.getOpenRecord()) return false;
+    return this.lastRecordTickAt !== 0 && Date.now() - this.lastRecordTickAt < SERVICE_GAP_MS;
+  }
+
   /** What (if anything) to sample this tick — see attendance-phase.ts. */
   private classify(live: PcoLiveDTO): Phase | null {
     return classifyPhase(live, {
@@ -216,6 +219,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
       this.resumedClosed = false;
       if (phase === "service" || phase === "pre") await this.ensureRecord(live, gapSinceLive);
       if (!this.current) return;
+      if (this.getOpenRecord()) this.lastRecordTickAt = Date.now();
 
       // A reopen or a close is published and saved on this tick, not with the next
       // sample: with SenSource offline no sample comes, and History kept the old
@@ -226,7 +230,10 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
           this.current.endedAt = null; // resumed after a lull/cooldown
           changed = true;
         }
-        if (!this.current.serviceStartedAt) this.current.serviceStartedAt = new Date().toISOString();
+        if (!this.current.serviceStartedAt) {
+          this.current.serviceStartedAt = new Date().toISOString();
+          changed = true;
+        }
       } else if (phase === "post" && !this.current.endedAt) {
         this.finalizeRecord(); // stamp the service-end boundary once
         changed = true;

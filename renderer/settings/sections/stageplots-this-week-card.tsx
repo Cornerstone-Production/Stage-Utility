@@ -10,8 +10,9 @@
 // come from the upcoming-plans list the slot editor's plan switcher walks, the
 // only plan list the app keeps; the patch sheet's Weekly assignment card
 // offers the live plan alone. Dates are the plan's, on the app's calendar;
-// "upcoming" is looked at again every minute, so a card left open overnight
-// drops yesterday's plans.
+// "upcoming" is looked at again every minute, on the server's clock rather than
+// the browser's, so a card left open overnight drops yesterday's plans and a
+// browser whose own clock is out does not show a past plan as coming.
 
 import { useState } from "react";
 import { XIcon } from "lucide-react";
@@ -22,7 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { plotsOf } from "../../main/stageplots/doc-helpers";
 import { Mono } from "../../main/stageplots/mono";
 import { isUpcoming, type CurrentPlan } from "../../main/stageplots/plan-following";
-import { useNow } from "../../lib/use-now";
+import { useServerNow } from "../../lib/server-clock";
 import { stageplotsApi } from "../../main/stageplots/stageplots-api";
 import { CardHeader, SaveError, eyebrow, iconButton, type Save } from "./stageplots-shared";
 
@@ -47,7 +48,7 @@ export function ThisWeekCard({
   const [error, setError] = useState<string | null>(null);
   /** The upcoming plan being given a plot, before its plot is chosen. */
   const [adding, setAdding] = useState<string | null>(null);
-  const now = useNow(60_000);
+  const now = useServerNow(60_000);
 
   const plots = plotsOf(doc, venue);
   if (plots.length === 0) return null;

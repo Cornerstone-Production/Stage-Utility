@@ -110,6 +110,9 @@ contains() {
 }
 
 FOUND=0
+# Set when something was left in place because it could not be removed safely: the run
+# ends "Done, with problems above." and exits 1.
+FAILED=0
 DATA_DIRS=()
 note_data() {
   [ -n "${1:-}" ] || return 0
@@ -165,6 +168,32 @@ remove_brew() {
   done
 }
 
+# A server's files are removed only once it has stopped. Removed under a running
+# server, they leave the failure the header names: a process serving from files
+# that no longer exist and holding 8788. $1 is what stopped it, $2 what is left.
+refuse_removal() {
+  warn "${1} did not stop it, so ${2} is left in place: removing files under a running server leaves it serving from deleted files and holding port 8788. Stop it, then run this again."
+  FAILED=1
+}
+
+# Whether systemd says the service has stopped. Only "inactive" or "failed" is a
+# stop: a systemctl that cannot answer (no D-Bus) has not said so.
+systemd_stopped() {
+  local state
+  state="$(systemctl is-active "$SERVICE_NAME" 2>/dev/null)" || true
+  case "$state" in inactive | failed) return 0 ;; *) return 1 ;; esac
+}
+
+# Whether launchd has let go of $1 (system/<label>), allowing a few seconds for it.
+launchd_gone() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl print "$1" >/dev/null 2>&1 || return 0
+    if [ "$i" -lt 10 ]; then sleep 0.5; fi
+  done
+  return 1
+}
+
 # Shared by both packaged paths: the versioned release tree the installer wrote.
 remove_tree() {
   local prefix="$1"
@@ -187,7 +216,13 @@ remove_systemd() {
   [ -f "$UNIT_PATH" ] && note_data "$(sed -n 's/^Environment=STAGE_UTILITY_DATA=//p' "$UNIT_PATH" | head -n1)"
 
   log "systemd: stopping and disabling ${SERVICE_NAME}"
-  run systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
+  # Judged by what systemd says afterwards, not by this exit status: a unit that was
+  # never enabled fails to disable and is still stopped.
+  run systemctl disable --now "$SERVICE_NAME" 2>/dev/null || warn "systemctl disable --now ${SERVICE_NAME} failed; checking whether it stopped"
+  if [ -z "$DRY_RUN" ] && ! systemd_stopped; then
+    refuse_removal "systemctl disable --now ${SERVICE_NAME}" "${UNIT_PATH}, ${LINUX_PREFIX} and the ${SERVICE_NAME} account"
+    return 0
+  fi
   if [ -f "$UNIT_PATH" ]; then
     log "systemd: removing ${UNIT_PATH}"
     run rm -f "$UNIT_PATH"
@@ -204,7 +239,7 @@ remove_systemd() {
 # ── macOS: launchd daemon ─────────────────────────────────────────────────────
 remove_launchd() {
   [ "$(uname -s)" = "Darwin" ] || return 0
-  local label plist loaded removed=""
+  local label plist loaded removed="" running=""
   for label in "${LAUNCHD_LABELS[@]}"; do
     plist="${LAUNCHD_DIR}/${label}.plist"
     # Loaded OR on disk: a plist deleted by hand leaves the job running, and a
@@ -221,11 +256,22 @@ remove_launchd() {
     fi
     # bootout first, and it matters on its own: deleting the plist stops it
     # returning at boot but leaves the running process serving until a restart.
+    # Judged by what launchd holds afterwards, not by this exit status: a job that was
+    # not loaded fails to boot out and is still stopped.
     log "launchd: stopping ${label}"
     run launchctl bootout "system/${label}" 2>/dev/null || true
+    if [ -z "$DRY_RUN" ] && ! launchd_gone "system/${label}"; then
+      refuse_removal "launchctl bootout system/${label}" "$plist"
+      running=1
+      continue
+    fi
     remove_path "launchd" "$plist" -f
   done
   [ -n "$removed" ] || return 0
+  if [ -n "$running" ]; then
+    warn "${MACOS_PREFIX} is left in place too, since a server above may still be running from it."
+    return 0
+  fi
   remove_tree "$MACOS_PREFIX"
 }
 
@@ -364,7 +410,7 @@ if [ "$FOUND" -eq 0 ]; then
   exit 0
 fi
 
-log "Done."
+if [ "$FAILED" -eq 0 ]; then log "Done."; else warn "Done, with problems above."; fi
 if [ ${#DATA_DIRS[@]} -gt 0 ]; then
   log "Data left intact (config, history, encryption key) — remove deliberately if you no longer need it:"
   for d in "${DATA_DIRS[@]}"; do printf '    %s\n' "$d"; done
@@ -383,3 +429,4 @@ if [ -n "$POWER_CHANGED" ]; then
     "defaults write com.apple.screensaver askForPassword -int <1 to ask, 0 not to>      (as each account)" \
     "or System Settings > Lock Screen"
 fi
+exit "$FAILED"

@@ -39,7 +39,7 @@ interface Sample {
 }
 
 /** A lagging pair's peak: the worst `jitterBufferMs` since it started lagging. */
-export interface LagPeak {
+interface LagPeak {
   jitterBufferMs: number;
 }
 
@@ -178,19 +178,13 @@ function sumSamples(samples: readonly Sample[]): Totals {
   return { decoded, dropped, stalls };
 }
 
-/** Which thresholds a window crosses: the one statement of the struggle rule, shared by isBadWindow() and the Screens card.
+/** Which thresholds a window crosses: the one statement of the struggle rule, shared by record() and the Screens card.
  *  `>`, not `>=`: 50 of 1000 dropped is exactly 5% and must not read as struggling. */
 export function classifyWindow(totals: Totals): { droppedBad: boolean; stallsBad: boolean } {
   return {
     droppedBad: totals.decoded === 0 ? totals.dropped > 0 : totals.dropped / totals.decoded > DROPPED_FRACTION,
     stallsBad: totals.stalls >= STALLS_IN_WINDOW,
   };
-}
-
-/** Whether this window's totals are bad enough to (re)arm the sticky flag; not `struggling` itself. */
-function isBadWindow(totals: Totals): boolean {
-  const { droppedBad, stallsBad } = classifyWindow(totals);
-  return droppedBad || stallsBad;
 }
 
 /** Whether a sticky flag reads true at `at`: the one definition record(), sweep() and snapshot() share. */
@@ -291,9 +285,10 @@ export class PlaybackHealth {
       // Re-arm only when THIS sample is bad, not when the window still reads bad: otherwise one old bad sample plus
       // clean heartbeats re-arms on every one, and the flag clears 80 s after the last bad sample instead of 60.
       const sampleIsBad = r.dropped > 0 || r.stalls > 0;
+      const crossed = classifyWindow(totals);
       const struggle = advanceSticky(
         existing?.struggle ?? newSticky<StruggleEpisode>(),
-        sampleIsBad && isBadWindow(totals),
+        sampleIsBad && (crossed.droppedBad || crossed.stallsBad),
         now,
         { dropped: totals.dropped, decoded: totals.decoded, stalls: totals.stalls, width: r.width, height: r.height },
         (held, fresh) => (severity(fresh) > severity(held) ? fresh : held),

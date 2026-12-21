@@ -1104,6 +1104,8 @@ Trigger
 
 One trigger covers every slot, because the Dante module accepts variables in
 every field. Adding a fifth slot is one row in the rule and nothing in Companion.
+Each slot appears once: two rows naming the same slot are flagged on the row, and
+the rule does not save until they differ.
 
 ### What it does on failure
 

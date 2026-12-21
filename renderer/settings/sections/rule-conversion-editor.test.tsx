@@ -295,6 +295,26 @@ describe("Make it manual", () => {
   });
 });
 
+describe("converting back after a save that stayed open", () => {
+  // The dialog's seed moves to what each save wrote (rule-editor-dialog.tsx), and
+  // the conversions read it. The trigger a conversion set aside is what restores,
+  // so a save in between changes nothing about going back.
+  test("Make it manual, a save that stays open, Make it automatic: the opening trigger comes back", async () => {
+    await automationEngine.addRule(base({ action: { id: "log.message", params: { message: "" } } }));
+    await mount();
+    await openRow("Stage reset");
+    await press(button("Make it manual"), "Make it manual");
+    await press(button("Save"), "Save");
+    // The engine holds the save, and the dialog has taken its answer (it says the rule needs setup).
+    await eventually(() => assert.equal(rules()[0].trigger.id, "call.by-name", "the conversion was not saved"));
+    await eventually(() => assert.match(document.body.textContent ?? "", /Saved turned off/, "the save did not stay open over the missing message"));
+
+    await press(button("Make it automatic"), "Make it automatic");
+    assert.equal(document.querySelector("[data-picking-trigger]"), null, "the trigger it was opened with did not come back");
+    assert.equal(manualBox(), false);
+  });
+});
+
 describe("Make it automatic", () => {
   test("a rule with no trigger cannot be saved, and the editor says so", async () => {
     await automationEngine.addRule(cueRule({ homeAssistant: "hidden" }));

@@ -72,3 +72,8 @@ test("a save that forgot only a remembered certificate says that alone", () => {
   );
   assert.equal(droppedCredentialNotice("Spectera", SCHEMA, { password: "" }, { host: "b" }, { password: "" }, false), null);
 });
+
+test("a cleared token behind an oauth-device field is named, as a password is: the form masks both", () => {
+  const schema: ConfigField[] = [{ key: "token", label: "Token", type: "oauth-device" }];
+  assert.deepEqual(keys(droppedCredentialFields(schema, { token: FORM_MASK }, {}, { token: "" })), ["token"]);
+});
