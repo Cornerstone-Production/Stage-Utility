@@ -31,7 +31,11 @@ export function computePcoTimer(pcoLive: PcoLiveDTO | null, serverNow: number): 
 
   if (pcoLive.mode === "item") {
     if (!serviceRunning(pcoLive) || !pcoLive.liveStartAt) return null;
-    const elapsed = (serverNow - Date.parse(pcoLive.liveStartAt)) / 1000;
+    // Date.parse answers NaN for a malformed stamp, and NaN would draw as a
+    // timer on every surface. No timer is the honest answer for an unreadable start.
+    const startedAt = Date.parse(pcoLive.liveStartAt);
+    if (!Number.isFinite(startedAt)) return null;
+    const elapsed = (serverNow - startedAt) / 1000;
     if (pcoLive.lengthSec == null) {
       // Live item with no set length (e.g. a pre-service item) — count UP elapsed so
       // it still reads as live instead of reverting to the service-start countdown.
@@ -43,7 +47,9 @@ export function computePcoTimer(pcoLive: PcoLiveDTO | null, serverNow: number): 
 
   // preservice
   if (!pcoLive.targetAt) return null;
-  const remaining = (Date.parse(pcoLive.targetAt) - serverNow) / 1000;
+  const target = Date.parse(pcoLive.targetAt);
+  if (!Number.isFinite(target)) return null;
+  const remaining = (target - serverNow) / 1000;
   return {
     mode: "preservice",
     label: pcoLive.label ?? "Service starts",
