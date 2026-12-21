@@ -1,8 +1,9 @@
-// Every request to ProdCom is bounded: in time and in size.
+// Every request to ProdCom is bounded: in time, in size and in how many go at once.
 //
 // Driven against raw local servers rather than fixtures/prodcom-stub.ts, because
 // the peers here misbehave in ways the stub does not model: a connection reset
-// mid-answer, a stream request accepted and never answered. Each case carries its own test timeout,
+// mid-answer, a stream request accepted and never answered, a box with more
+// channels than should be asked at once. Each case carries its own test timeout,
 // because the bug it pins is a request that never settles.
 
 import assert from "node:assert/strict";
@@ -20,6 +21,9 @@ class TestProdCom extends ProdComService {
   }
   protected override get reconnectMs(): number {
     return 20;
+  }
+  public readChannels(host: string, port: number): Promise<void> {
+    return this.refreshChannelMetadata(host, port);
   }
 }
 
@@ -56,5 +60,29 @@ describe("requests to ProdCom are bounded", () => {
     svc.configure("127.0.0.1", port, null);
     svc.start();
     await eventually(() => streams >= 2, "the stream request was never given up on and retried", 3000);
+  });
+
+  it("reads per-channel keywords a few at a time", { timeout: 5000 }, async (t) => {
+    captureConsole(t, "log", "warn", "debug");
+    const ids = Array.from({ length: 10 }, (_, i) => `CH-${i}`);
+    let inFlight = 0;
+    let most = 0;
+    const asked = new Set<string>();
+    const port = await peer(t, (req, res) => {
+      const json = (body: unknown) => res.end(JSON.stringify(body));
+      if (req.url === "/api/v1/channels") return json({ data: ids.map((id) => ({ id, name: id })) });
+      if (req.url === "/api/v1/keywords") return json({ data: [] });
+      const m = /^\/api\/v1\/channels\/([^/]+)\/keywords$/.exec(req.url ?? "");
+      if (!m) return json({ data: [] });
+      asked.add(decodeURIComponent(m[1]!));
+      most = Math.max(most, ++inFlight);
+      setTimeout(() => {
+        inFlight--;
+        json({ data: [] });
+      }, 30);
+    });
+    await new TestProdCom().readChannels("127.0.0.1", port);
+    assert.equal(asked.size, ids.length, "not every channel's keywords were read");
+    assert.ok(most <= 4, `${most} channel keyword reads were in flight at once`);
   });
 });

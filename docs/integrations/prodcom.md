@@ -62,7 +62,8 @@ On every SSE (re)connect the app primes itself from REST, in this order:
 
 - `GET /api/v1/channels` for each channel's name and color, keyed by channel id
 - `GET /api/v1/keywords` and `GET /api/v1/channels/{id}/keywords` for the words
-  ProdCom marks sensitive (see [Sensitive keywords](#sensitive-keywords))
+  ProdCom marks sensitive (see [Sensitive keywords](#sensitive-keywords)), four
+  channels at a time
 - `GET /api/v1/transcript?since=…&limit=200&offset=…` for the transcript so far
 
 Each of these reads, and **Test connection**, has 4 s for its whole answer and

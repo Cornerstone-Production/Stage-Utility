@@ -22,6 +22,9 @@ const RAW_FRAME_LOG_MAX = 10_000;
 /** Half-open TCP can go quiet without emitting an error. WebSocket has its own heartbeat. */
 const SOCKET_KEEPALIVE_MS = 30_000;
 
+/** Per-channel keyword reads in flight at once. */
+const KEYWORD_READS_AT_ONCE = 4;
+
 /** One REST read, connect to last byte. */
 const REQUEST_TIMEOUT_MS = 4000;
 
@@ -1636,20 +1639,19 @@ export class ProdComService extends ConnectionLifecycle {
     const epoch = this.connectionEpoch;
     const ids = [...this.channels.keys()];
     let globalRows: unknown[];
-    let scoped: { id: string; rows: unknown[] }[];
+    const scoped: { id: string; rows: unknown[] }[] = [];
     try {
-      [globalRows, scoped] = await Promise.all([
-        rowsOf("global keyword", "/api/v1/keywords"),
-        Promise.all(
-          ids.map(async (id) => ({
-            id,
-            // Embedded data saves a request per channel when available. ProdCom 2.3.2 omits it.
-            rows:
-              embedded.get(id) ??
-              (await rowsOf("channel keyword", `/api/v1/channels/${encodeURIComponent(id)}/keywords`)),
-          })),
-        ),
-      ]);
+      globalRows = await rowsOf("global keyword", "/api/v1/keywords");
+      // A few channels at a time: a box with dozens of channels is not sent dozens of requests at once.
+      for (let i = 0; i < ids.length; i += KEYWORD_READS_AT_ONCE) {
+        const batch = ids.slice(i, i + KEYWORD_READS_AT_ONCE).map(async (id) => ({
+          id,
+          // Embedded data saves a request per channel when available. ProdCom 2.3.2 omits it.
+          rows:
+            embedded.get(id) ?? (await rowsOf("channel keyword", `/api/v1/channels/${encodeURIComponent(id)}/keywords`)),
+        }));
+        scoped.push(...(await Promise.all(batch)));
+      }
     } catch (e) {
       return { error: errorMessage(e) };
     }
