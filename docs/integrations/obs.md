@@ -20,11 +20,12 @@ WebSocket (JSON message protocol, default port `4455`, optional password):
   reads, so the newer of the two wins.
 - Every 30 seconds a keepalive reads `GetRecordStatus`, recording or not. OBS
   sends nothing on an idle link, so this read is what tells a live OBS from one
-  that went away without closing (a power cut, a pulled cable): a read OBS does
-  not answer within five seconds drops the link, logs `[obs] OBS did not answer
-  a read of the record anchor — the link is dead; reconnecting`, and redials. A
-  read OBS answers with a refusal leaves the link up. The handshake itself times
-  out after six seconds.
+  that went away without closing (a power cut, a pulled cable). Two reads in a
+  row that OBS does not answer within five seconds, with no event in between,
+  drop the link, log `[obs] OBS did not answer two reads in a row (…) — the link
+  is dead; reconnecting`, and redial. A single unanswered read is a busy OBS and
+  is logged like any other failed read; a read OBS answers with a refusal leaves
+  the link up. The handshake itself times out after six seconds.
 The service broadcasts the snapshot on the `obs:status` channel on change. It
 uses a configure/connect/reconnect loop with exponential backoff, and logs an
 outage on the rule in [Connection outages](../ops/updates-and-logs.md#connection-outages). The password is stored as an encrypted secret.
@@ -74,7 +75,8 @@ a retry, because retrying cannot change the answer:
 Each is logged on a `[obs]` line and shown on the Integrations page. Everything
 else — a network drop, OBS restarting, OBS not running yet — reconnects as
 before. Saving the OBS integration starts it again, and so does a **Test
-connection** that passes while the integration is switched on. Test and the
+connection** that passes while the integration is switched on and not connected,
+whether it stood down or is waiting out a reconnect back-off. Test and the
 connection read the settings the same way, so a password saved with stray
 spaces either side is sent trimmed by both.
 

@@ -27,6 +27,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-obs-anchor-", { home: true });
 
 const { obsService } = await import("./obs-service.js");
+const { ObsTimeoutError } = await import("./obs-protocol.js");
 import type { ObsStatusDTO } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 
@@ -46,8 +47,12 @@ let answer: () => Record<string, unknown> = () => ({
   outputDuration: 754_000,
   outputTimecode: "00:12:34.000",
 });
+let closed = 0;
 const adapter = {
   request: async (): Promise<Record<string, unknown>> => answer(),
+  close: () => {
+    closed++;
+  },
 };
 
 const RECORDING: ObsStatusDTO = {
@@ -67,10 +72,10 @@ let logs: string[] = [];
 const failed = (): string[] => logs.filter((l) => l.includes("record anchor") && l.includes("failed"));
 const recovered = (): string[] => logs.filter((l) => l.includes("the record anchor is being read again"));
 
-/** One anchor read that OBS rejects. */
-const miss = (why = "timed out"): Promise<string | null> => {
+/** One anchor read that OBS rejects, or (`silent`) never answers. */
+const miss = (why = "timed out", silent = false): Promise<string | null> => {
   answer = () => {
-    throw new Error(why);
+    throw silent ? new ObsTimeoutError("GetRecordStatus") : new Error(why);
   };
   return svc.readStatus(adapter, "record", "keepalive");
 };
@@ -90,6 +95,7 @@ const hit = (durationMs: number): Promise<string | null> => {
 describe("the record anchor's failure log", () => {
   beforeEach((t) => {
     clock = Date.parse("2026-09-11T15:20:00.000Z");
+    closed = 0;
     Date.now = () => clock;
     logs = captureConsole(t, "warn", "log");
     svc.clearPoll();
@@ -109,12 +115,16 @@ describe("the record anchor's failure log", () => {
     // three. With a consecutive-failure counter every success resets it, so this
     // writes a warning AND a "recovered" line on each pair.
     for (let i = 0; i < 6; i++) {
-      await miss();
+      // The production shape is a read that never comes back, and a link that
+      // answers in between is alive: dropping it would blank every recording
+      // widget and redial every minute and a half.
+      await miss("timed out", true);
       clock += 30_000;
       await hit(754_000 + (i + 1) * 30_000);
       clock += 30_000;
     }
 
+    assert.equal(closed, 0, "a link that answered every other read was dropped as dead");
     assert.equal(failed().length, 1, `six alternating misses wrote ${failed().length} lines:\n${logs.join("\n")}`);
     assert.equal(
       recovered().length,

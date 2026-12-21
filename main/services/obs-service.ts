@@ -142,6 +142,9 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
   private seeding: ObsStatusDTO | null = null;
   /** Status reads not yet answered on this connection; the keepalive retries them. */
   private unread = new Set<StatusRead>();
+  /** Reads in a row OBS never answered. One is a slow OBS (a busy encoder can
+   *  miss one in three); two in a row with nothing else heard is a dead link. */
+  private unanswered = 0;
 
   constructor() {
     super("obs", "obs:status", OFFLINE);
@@ -170,12 +173,13 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
     return this.last.connected ? this.adapter : null;
   }
 
-  /** What Test connection does after a stand-down, as its message promises:
-   *  connect again. Nothing while the connection is running. */
+  /** What Test connection does when the connection is down, as the stand-down
+   *  message promises: connect again now, rather than after a back-off that can
+   *  run to half an hour. Nothing while the connection is up. */
   resume(): void {
-    if (this.running) return;
+    if (this.last.connected) return;
     this.resetReport();
-    this.start();
+    this.restart();
   }
 
   /** One-shot reachability check for the Integrations "Test connection" button. */
@@ -221,6 +225,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
       }
       this.seeding = { ...OFFLINE, connected: true };
       this.unread = new Set(ALL_READS);
+      this.unanswered = 0;
       for (const read of ALL_READS) await this.readStatus(adapter, read, "connect");
       // Replaced, or dropped (onClose let go of it) while the seed was read.
       if (!this.current(run) || this.adapter !== adapter || !this.seeding) return;
@@ -261,6 +266,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
 
   private onEvent(adapter: ObsWebSocketAdapter, evt: ObsEvent): void {
     if (this.adapter !== adapter) return;
+    this.unanswered = 0;
     this.fold((s) => reduceObsEvent(s, evt));
     // RecordStateChanged re-anchors on start, pause or resume.
     if (evt.eventType === "RecordStateChanged") void this.readStatus(adapter, "record", evt.eventType);
@@ -316,8 +322,9 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
   /**
    * Read one status from OBS and fold it in. A failure is returned AND said once
    * per outage, since a timer tick and an event handler have no one to throw to;
-   * the read stays on the keepalive until it is answered. A read OBS never
-   * answers drops the link: a refused read is an answer, silence is not.
+   * the read stays on the keepalive until it is answered. Two reads in a row
+   * that OBS never answers drop the link: a refused read is an answer, silence
+   * is not.
    */
   private async readStatus(adapter: ObsWebSocketAdapter, read: StatusRead, why: string): Promise<string | null> {
     if (this.adapter !== adapter) return null;
@@ -325,6 +332,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
     try {
       const rec = await adapter.request(request);
       if (this.adapter !== adapter) return null;
+      this.unanswered = 0;
       const at = Date.now();
       this.fold((s) => fold(s, rec, at));
       this.unread.delete(read);
@@ -335,7 +343,9 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
       const msg = errorMessage(err);
       if (this.adapter !== adapter) return msg;
       this.unread.add(read);
-      if (err instanceof ObsTimeoutError) {
+      // A refusal is an answer; only silence counts toward a dead link.
+      this.unanswered = err instanceof ObsTimeoutError ? this.unanswered + 1 : 0;
+      if (this.unanswered >= 2) {
         this.dropSilent(adapter, what);
         return msg;
       }
@@ -354,7 +364,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
     adapter.close();
     this.failAttempt(
       this.run,
-      `OBS did not answer a read of the ${what} — the link is dead; reconnecting`,
+      `OBS did not answer two reads in a row (the last of the ${what}) — the link is dead; reconnecting`,
       "OBS stopped answering — reconnecting",
     );
   }
