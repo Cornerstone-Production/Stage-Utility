@@ -833,6 +833,39 @@ describe("starting and stopping", () => {
     assert.equal(h.page.requests.length, made, "something was sent after stop()");
   });
 
+  for (const when of ["before the start's turn comes", "while the start reads the settings"] as const) {
+    it(`a stop ${when} starts nothing once the settings arrive`, async () => {
+      // Shutdown can land while a settings change waits its turn or reads the stores.
+      // The start must not go on and begin a run nobody will stop.
+      const page = await FakeReceiver.start();
+      let release!: () => void;
+      const read = new Promise<void>((resolve) => (release = resolve));
+      const pub = new ServiceCuePublisher({
+        source: fixtureSource(),
+        loadSettings: async () => {
+          await read;
+          return { enabled: true, url: page.origin };
+        },
+        loadToken: async () => TOKEN,
+        version: () => "9.9.9",
+        timings: { ...MANUAL, firstCycleMs: 5, heartbeatMs: 20 },
+        listen: () => {},
+      });
+      try {
+        const starting = pub.start();
+        if (when === "while the start reads the settings") await sleep(10);
+        pub.stop();
+        release();
+        await starting;
+        await sleep(150); // the first cycle and several heartbeats' worth
+        assert.deepEqual(page.requests.map((r) => `${r.method} ${r.path}`), [], "a run began after stop()");
+      } finally {
+        pub.stop();
+        await page.close();
+      }
+    });
+  }
+
   it("makes no request for a run that was replaced, not even one that would be cut short at once", async () => {
     const h = await harness({ firstCycleMs: 5 });
     h.page.respond = (req) => (req.method === "GET" ? "hang" : { status: 204 });
