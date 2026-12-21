@@ -10,11 +10,12 @@
 // A discovery reply is unauthenticated: any host on the LAN can send one. The
 // replies below are the ones such a host could send.
 //
-// What the start page does in a browser (wait while the server is down, showing
-// only its host and port, then go to /enroll) is not tested here: it needs a real
-// Chromium against a server on a LAN address, since a file:// page fetching a
-// private address is the thing in question. It was driven that way, server down
-// then up, when the page was written.
+// The start page's script is run here with the server down (a stubbed fetch that
+// fails): what it shows while it waits, and that it tries again. Whether Chromium
+// lets a file:// page fetch a server on a private LAN address, and that the page
+// then goes to /enroll, needs a real Chromium and a real server, so it is not
+// tested here. It was driven that way, server down then up, when the page was
+// written.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -77,7 +78,11 @@ interface Boot {
 
 /** One boot of the launcher in `dir`. Probe n (from 1) hears `answers[n - 1]`, the
  *  replies back to back as they arrive on the socket, or nothing. */
-function boot(dir: string, answers: string[][], hostname = "kiosk-1"): Boot {
+/** The launcher's address check, swapped for one that takes anything, so a test can
+ *  hand the start page an address the check would have refused. */
+const NO_ADDRESS_CHECK = "server_url() { printf '%s' \"$1\"; }";
+
+function boot(dir: string, answers: string[][], hostname = "kiosk-1", addressCheck = true): Boot {
   const bin = fs.mkdtempSync(path.join(TMP, "bin-"));
   const shim = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const probes = path.join(dir, "probes");
@@ -95,7 +100,13 @@ function boot(dir: string, answers: string[][], hostname = "kiosk-1"): Boot {
   shim("sleep", "exit 0");
   shim("hostname", `printf '%s\\n' '${hostname.replace(/'/g, "'\\''")}'`);
   const launcher = path.join(dir, "launcher");
-  fs.writeFileSync(launcher, render(dir), { mode: 0o755 });
+  let text = render(dir);
+  if (!addressCheck) {
+    const swapped = text.replace(/^server_url\(\) \{\n[\s\S]*?\n\}$/m, NO_ADDRESS_CHECK);
+    assert.notEqual(swapped, text, "the launcher has no server_url() to swap");
+    text = swapped;
+  }
+  fs.writeFileSync(launcher, text, { mode: 0o755 });
   // The launcher's pid is the shell's, as it execs, so the socat stub can end it.
   const r = spawnSync("bash", ["-c", 'echo $$ > "$1/pid"; exec bash "$1/launcher"', "bash", dir], {
     encoding: "utf8", timeout: 30_000, env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
@@ -170,6 +181,7 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
       `${A}/x`, `${A}?a=b`, `${A}"`, "file:///etc/passwd", `javascript:alert(1)`,
       // Addresses a browser refuses, so the start page could never wait on them.
       "http://999.1.1.1", "http://192.168.1.500", "http://192.168.1.50:99999", "http://192.0.2.10:0",
+      "http://192.168.1.500.", "http://999.1.1.1.", "http://1.2.3.4.5.", "http://a.0x10",
     ]) {
       const b = boot(stateDir(), [[reply({ url })], [A_CLAIMED]]);
       assert.equal(b.log, IGNORED, url);
@@ -201,14 +213,18 @@ describe("the install-linux.sh launcher, against replies from anything on the LA
     assert.deepEqual(await whileDown(b), { text: "Waiting for Stage Utility at 192.0.2.10:8788", retries: [3000] });
   });
 
-  // Both once passed the shell's check, and the page's own `new URL` threw on them
-  // inside its retry handler: a black screen that never tried again.
-  for (const server of ["http://192.168.1.500", "http://192.168.1.50:99999"]) {
-    it(`never shows a page that stops retrying, given a server file of ${server}`, async () => {
+  // The page does not parse the address itself: a `new URL` there once threw, inside
+  // its retry handler, on addresses the shell had let through, leaving a black screen
+  // that never tried again. The launcher now refuses every address in the samples
+  // below, so the page is given them with that check switched off, to hold the page
+  // to not parsing whatever it is given.
+  for (const host of ["192.168.1.500", "192.168.1.500.", "192.168.1.50:99999", "a.0x10"]) {
+    it(`waits and tries again whatever address it is given, even ${host}`, async () => {
       const dir = stateDir();
-      fs.writeFileSync(path.join(dir, "server"), `${server}\n`);
-      const down = await whileDown(boot(dir, [[A_CLAIMED]]));
-      assert.deepEqual(down.retries, [3000]);
+      fs.writeFileSync(path.join(dir, "server"), `http://${host}\n`);
+      const b = boot(dir, [], "kiosk-1", false);
+      assert.equal(start(b).server, `http://${host}`);
+      assert.deepEqual(await whileDown(b), { text: `Waiting for Stage Utility at ${host}`, retries: [3000] });
     });
   }
 
@@ -283,8 +299,11 @@ interface Install {
   err: string;
   /** The scratch root every system path was moved under. */
   root: string;
-  /** Each chown call, with the token's mode at that moment. */
   chown: string[];
+  /** The token's mode just before each chmod of it. */
+  tokenChmod: string[];
+  /** Each runuser call, up to its "--". */
+  runuser: string[];
   systemctl: string[];
   unit: string | null;
   launcher: string | null;
@@ -300,7 +319,9 @@ const SYSTEM_PATHS = [
 
 /** Run the installer as root would, with `users` ("name:uid:gid") as the only
  *  accounts, every system path under a scratch root and every system tool stubbed. */
-function install(users: string[], env: Record<string, string> = {}, prepare?: (root: string) => void): Install {
+function install(
+  users: string[], env: Record<string, string> = {}, prepare?: (root: string) => void, runAsKiosk = true,
+): Install {
   const root = fs.mkdtempSync(path.join(TMP, "root-"));
   let script = fs.readFileSync(SCRIPT, "utf8");
   for (const p of SYSTEM_PATHS) {
@@ -323,7 +344,18 @@ function install(users: string[], env: Record<string, string> = {}, prepare?: (r
   ].join("\n"));
   shim("getent", `awk -F: -v u="$2" '$2 == u { print $1 ":x:" $2 ":" $3 }' "${passwd}"`);
   const state = root + "/var/lib/stage-utility-display";
-  shim("chown", `echo "$* token=$(ls -ln "${state}/token" | cut -c1-10)" >> "${root}/chown.log"`);
+  shim("chown", `echo "$*" >> "${root}/chown.log"`);
+  shim("chmod", [
+    `case $2 in */token) ls -ln "$2" | cut -c1-10 >> "${root}/chmod.log" ;; esac`,
+    `exec ${REAL_CHMOD} "$@"`,
+  ].join("\n"));
+  // Tests are not root, so this cannot switch user; it notes who the command was
+  // for and runs it, or, with runAsKiosk false, notes it and runs nothing.
+  shim("runuser", [
+    `a=""; while [ "$1" != "--" ]; do a="$a $1"; shift; done; shift`,
+    `echo "\${a# } --" >> "${root}/runuser.log"`,
+    runAsKiosk ? 'exec "$@"' : "exit 0",
+  ].join("\n"));
   shim("systemctl", `echo "$*" >> "${root}/systemctl.log"`);
   for (const t of ["apt-get", "chromium-browser", "socat", "unclutter"]) shim(t, "exit 0");
   // Started under the usual umask, so a file the script does not protect shows it.
@@ -335,23 +367,37 @@ function install(users: string[], env: Record<string, string> = {}, prepare?: (r
   return {
     status: r.status, err: r.stderr, root,
     chown: lines("/chown.log"), systemctl: lines("/systemctl.log"),
+    tokenChmod: lines("/chmod.log"), runuser: lines("/runuser.log"),
     unit: read("/etc/systemd/system/stage-utility-kiosk.service"),
     launcher: read("/usr/local/bin/stage-utility-kiosk"),
   };
 }
 
 const mode = (p: string) => fs.statSync(p).mode & 0o777;
+const REAL_CHMOD = spawnSync("sh", ["-c", "command -v chmod"], { encoding: "utf8" }).stdout.trim();
 
 describe("install-linux.sh, run as root with the system stubbed", () => {
   it("creates the token readable only by its owner from the first write, and leaves the launcher runnable", () => {
     const r = install(["pi:1000:1000"]);
     assert.equal(r.status, 0, r.err);
     const state = r.root + "/var/lib/stage-utility-display";
-    assert.deepEqual(r.chown, [`-R 1000:1000 ${state} token=-rw-------`]);
+    assert.deepEqual(r.chown, [`-R -h 1000:1000 ${state}`]);
+    assert.deepEqual(r.tokenChmod, ["-rw-------"]);
     assert.equal(mode(`${state}/token`), 0o600);
     assert.equal(mode(`${state}/device-id`), 0o644);
     assert.equal(mode(state), 0o700);
     assert.equal(mode(r.root + "/usr/local/bin/stage-utility-kiosk"), 0o755);
+  });
+
+  it("writes the device id, token and server file as the kiosk user, never as root", () => {
+    const env = { STAGE_SERVER: "http://192.0.2.10:8788" };
+    const r = install(["pi:1000:1000"], env, undefined, false);
+    const state = r.root + "/var/lib/stage-utility-display";
+    assert.deepEqual(r.runuser, ["-u pi --", "-u pi --"]);
+    assert.deepEqual(fs.readdirSync(state), []);
+    const ran = install(["pi:1000:1000"], env);
+    assert.equal(ran.status, 0, ran.err);
+    assert.deepEqual(fs.readdirSync(ran.root + "/var/lib/stage-utility-display").sort(), ["device-id", "server", "token"]);
   });
 
   it("runs the display as uid 1000 by number, so a rename after install is followed", () => {
@@ -362,7 +408,8 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
   it("with no uid 1000, uses the sudo user's own uid and gid everywhere", () => {
     const r = install(["alice:1234:1235"], { SUDO_USER: "alice" });
     assert.equal(r.status, 0, r.err);
-    assert.match(r.chown[0], /^-R 1234:1235 /);
+    assert.match(r.chown[0], /^-R -h 1234:1235 /);
+    assert.equal(r.runuser[0], "-u alice --");
     assert.match(r.unit ?? "", /^User=1234$/m);
   });
 
@@ -424,6 +471,7 @@ describe("install-linux.sh, run as root with the system stubbed", () => {
       "ftp://h", "http://h:1:2", "http://", "http://:80", "http://h:", "http://h:123456", "http://h:8a", "http://h\"",
       "http://192.168.1.500", "http://192.168.1.50:99999", "http://h:0", "http://999.1.1.1", "http://192.168.1.50:65535",
       "http://010.1.1.1", "http://1.2.3", "http://a.5", "http://stage-2.example:1",
+      "http://192.168.1.500.", "http://999.1.1.1.", "http://1.2.3.4.5.", "http://a.0x10", "http://a.0xg",
     ];
     for (const v of samples) {
       const dir = stateDir();

@@ -30,8 +30,9 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 # Written into files that run or are read as root. The launcher checks the server
 # address again each time it starts; this says so at the terminal instead.
-# A port is 1-65535, and a host whose last label is a number is an IPv4 address
-# of four 0-255 octets, because a browser refuses anything else.
+# A port is 1-65535, a host does not end in ".", and a host whose last label is a
+# number (decimal, or 0x hex) is an IPv4 address of four 0-255 octets, because a
+# browser refuses anything else.
 ipv4_ok() {
   case $1 in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
   set -f; _ifs=$IFS; IFS=.
@@ -51,7 +52,13 @@ if [ -n "$SERVER" ]; then
   _hp=${SERVER#*://} _host=${SERVER#*://}; _host=${_host%%:*}; _port=${_hp#"$_host"}; _port=${_port#:}
   case $_hp in ''|:*|*:|*:*:*|*:*[!0-9]*|*:??????*|*[!A-Za-z0-9.:-]*) _hp="" ;; esac
   if [ -n "$_port" ] && [ -n "$_hp" ] && { [ "$_port" -lt 1 ] || [ "$_port" -gt 65535 ]; }; then _hp=""; fi
-  case ${_host##*.} in ''|*[!0-9]*) ;; *) ipv4_ok "$_host" || _hp="" ;; esac
+  case $_host in *.) _hp="" ;; esac
+  _last=${_host##*.} _num=""
+  case $_last in
+    ''|*[!0-9]*) case $_last in 0[xX]*) case ${_last#0?} in *[!0-9A-Fa-f]*) ;; *) _num=1 ;; esac ;; esac ;;
+    *) _num=1 ;;
+  esac
+  [ -z "$_num" ] || ipv4_ok "$_host" || _hp=""
   [ -n "$_hp" ] || { echo "STAGE_SERVER must be an http:// or https:// address with only a host and port" >&2; exit 1; }
 fi
 case $PORT in ''|*[!0-9]*) echo "STAGE_KIOSK_PORT must be a number" >&2; exit 1 ;; esac
@@ -79,11 +86,12 @@ echo "    kiosk user: $KIOSK_USER (uid $KIOSK_UID)"
 # ── Identity ────────────────────────────────────────────────────────────────
 # Generated ONCE. Re-running the installer must never mint a new id, or an
 # upgrade would silently orphan this screen's binding and need re-claiming.
-# Created under umask 077, so the token is never readable by anyone else, not
-# even for the moment before the chmod below.
-umask 077
-# Root writes and chmods files in a folder the kiosk user owns, so a symlink there
-# could point root at any file on the machine.
+#
+# The state folder belongs to the kiosk user, because the launcher runs as it and
+# writes Chromium's profile and the server binding there, and it must read the
+# token. So root makes and owns only the folder; everything inside is written as
+# the kiosk user, and a symlink in it reaches nothing that user could not already
+# touch. A symlink is refused anyway, rather than followed.
 for f in "$STATE_DIR" "$STATE_DIR/device-id" "$STATE_DIR/token" "$STATE_DIR/server"; do
   if [ -L "$f" ]; then
     echo "$f is a symbolic link, which the installer will not write through. Remove it and run the installer again." >&2
@@ -91,41 +99,33 @@ for f in "$STATE_DIR" "$STATE_DIR/device-id" "$STATE_DIR/token" "$STATE_DIR/serv
   fi
 done
 mkdir -p "$STATE_DIR"
-if [ ! -f "$STATE_DIR/device-id" ]; then
-  if [ -r /proc/sys/kernel/random/uuid ]; then
-    cat /proc/sys/kernel/random/uuid > "$STATE_DIR/device-id"
-  else
-    od -An -tx1 -N16 /dev/urandom | tr -d ' \n' > "$STATE_DIR/device-id"
-  fi
-  echo "    new device id: $(cat "$STATE_DIR/device-id")"
-else
-  echo "    keeping existing device id: $(cat "$STATE_DIR/device-id")"
-fi
-# The device's own secret. Generated here, presented on every enrolment, and
-# pinned by the server the first time this screen is claimed. It is the device's
-# to keep: there is no channel from a claim — which happens in somebody else's
-# browser — back to a shell script on a wall.
-if [ ! -f "$STATE_DIR/token" ]; then
-  od -An -tx1 -N24 /dev/urandom | tr -d ' \n' > "$STATE_DIR/token"
-fi
-[ -n "$SERVER" ] && echo "$SERVER" > "$STATE_DIR/server" || true
-umask 022
-chmod 644 "$STATE_DIR/device-id"
-# The token is readable ONLY by the kiosk user -- it is the one thing standing
-# between this screen and anything else on the network.
-#
-# Owned by that user, not by root. It was chmod 600 root:root while the unit ran
-# as somebody else, so the launcher's `cat` returned empty, /enroll was called
-# with no token, and authorise() is `if (!device || !secret) return null` --
-# unconditionally null, including after the operator claims the screen. The Pi
-# sat on the holding screen for ever and re-claiming never helped.
-#
-# The whole directory, because the launcher also writes Chromium's profile and
-# the recorded server binding into it, and both were failing silently against a
-# 0755 root-owned dir.
-chown -R "$KIOSK_UID:$KIOSK_GID" "$STATE_DIR"
+# -h, so a link inside is changed itself rather than what it points at. -R takes
+# over files an older installer wrote as root.
+chown -R -h "$KIOSK_UID:$KIOSK_GID" "$STATE_DIR"
 chmod 700 "$STATE_DIR"
-chmod 600 "$STATE_DIR/token"
+# The device's own secret is generated here too, presented on every enrolment and
+# pinned by the server the first time this screen is claimed: there is no channel
+# from a claim, in somebody else's browser, back to a script on a wall. umask 077,
+# so it is never readable by anyone else, not even before its chmod.
+runuser -u "$KIOSK_USER" -- sh -c '
+  set -eu
+  d=$1
+  umask 077
+  if [ -f "$d/device-id" ]; then
+    echo "    keeping existing device id: $(cat "$d/device-id")"
+  else
+    if [ -r /proc/sys/kernel/random/uuid ]; then
+      cat /proc/sys/kernel/random/uuid > "$d/device-id"
+    else
+      od -An -tx1 -N16 /dev/urandom | tr -d " \n" > "$d/device-id"
+    fi
+    echo "    new device id: $(cat "$d/device-id")"
+  fi
+  [ -f "$d/token" ] || od -An -tx1 -N24 /dev/urandom | tr -d " \n" > "$d/token"
+  [ -z "$2" ] || echo "$2" > "$d/server"
+  chmod 644 "$d/device-id"
+  chmod 600 "$d/token"
+' sh "$STATE_DIR" "$SERVER"
 
 # ── Dependencies ────────────────────────────────────────────────────────────
 # A browser, and socat for the discovery exchange. Both are in every Debian and
@@ -166,10 +166,12 @@ server_url() {
   while [ "\${u%/}" != "\$u" ]; do u="\${u%/}"; done
   [[ \$u =~ \$re ]] || return 1
   host="\${BASH_REMATCH[1]}" port="\${BASH_REMATCH[3]}"
-  # A port is 1-65535, and a host whose last label is a number is an IPv4
-  # address of four 0-255 octets, because a browser refuses anything else.
+  # A port is 1-65535, a host does not end in ".", and a host whose last label is
+  # a number (decimal, or 0x hex) is an IPv4 address of four 0-255 octets,
+  # because a browser refuses anything else.
   if [ -n "\$port" ] && { [ "\$((10#\$port))" -lt 1 ] || [ "\$((10#\$port))" -gt 65535 ]; }; then return 1; fi
-  if [[ \${host##*.} =~ ^[0-9]+\$ ]] && ! [[ \$host =~ ^\$o\\.\$o\\.\$o\\.\$o\$ ]]; then return 1; fi
+  [[ \$host == *. ]] && return 1
+  if [[ \${host##*.} =~ ^(0[xX][0-9A-Fa-f]*|[0-9]+)\$ ]] && ! [[ \$host =~ ^\$o\\.\$o\\.\$o\\.\$o\$ ]]; then return 1; fi
   printf '%s' "\$u"
 }
 server_id() {
@@ -390,5 +392,5 @@ systemctl enable stage-utility-kiosk.service
 systemctl restart stage-utility-kiosk.service
 
 echo
-echo "==> Done. This screen is device $(cat "$STATE_DIR/device-id")"
+echo "==> Done. This screen is device $(runuser -u "$KIOSK_USER" -- cat "$STATE_DIR/device-id")"
 echo "    Open Screens in Stage Utility and set it up under \"Not set up yet\"."
