@@ -221,7 +221,7 @@ describe("turning refusal on", () => {
   test("refuses, changing nothing, when the name in use would stop being answered", async () => {
     await names.add("ha.example.org", "added");
     const r = await names.turnRefusalOn([], "ha.example.org");
-    assert.deepEqual(r, { ok: false, error: 'You are using this server as "ha.example.org": keep it on the list, or turning refusal on would lock you out.' });
+    assert.deepEqual(r, { ok: false, lockout: true, error: 'You are using this server as "ha.example.org": keep it on the list, or turning refusal on would lock you out.' });
     assert.equal(names.enforcing, false);
     assert.deepEqual(names.view().accepted.map((a) => a.name), ["ha.example.org"]);
     assert.deepEqual(await names.turnRefusalOn(["ha.example.org"], "ha.example.org"), { ok: true });

@@ -49,12 +49,19 @@ async function act(
   setBusy(true);
   try {
     await invoke(channel, payload);
-    after?.();
   } catch (err) {
     toast.error(`Action failed: ${errorMessage(err)}`);
     logFailure("baptism", `run ${channel}`, err);
+    return;
   } finally {
     setBusy(false);
+  }
+  // The server accepted the action; a failing reload must not read as the
+  // action failing, so it is logged and never toasted.
+  try {
+    after?.();
+  } catch (err) {
+    logFailure("baptism", `reload after ${channel}`, err);
   }
 }
 

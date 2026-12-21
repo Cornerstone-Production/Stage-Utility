@@ -103,7 +103,7 @@ export function UnclaimedScreens({
 
   const { machines, plain } = groupByMachine(data.seen, data.bound);
   const lookedLikeNames = (id: string) =>
-    (data.matches[id] ?? []).map((m) => data.bound.find((b) => b.id === m)?.label ?? m).join(", ");
+    (Object.hasOwn(data.matches, id) ? data.matches[id] : []).map((m) => data.bound.find((b) => b.id === m)?.label ?? m).join(", ");
 
   return (
     <section id={NOT_SET_UP_ID} className="mt-4 scroll-mt-4">

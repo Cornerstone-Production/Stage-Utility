@@ -109,3 +109,20 @@ describe("confirmWith a checkbox", () => {
     assert.deepEqual(await second.answer, { ok: true, checked: false });
   });
 });
+
+describe("a second confirm while one is open", () => {
+  test("declines the first, so its promise settles, and shows the second", async () => {
+    await mount();
+    const first = await ask(() => confirm({ title: "First?", confirmLabel: "Do first" }));
+    const second = await ask(() => confirm({ title: "Second?", confirmLabel: "Do second" }));
+    // Raced, so a hang fails here with a message instead of as a 2-minute timeout.
+    const hung = Symbol("hung");
+    const got = await Promise.race([first.answer, new Promise((r) => setTimeout(() => r(hung), 200))]);
+    assert.notEqual(got, hung, "the replaced dialog's promise never settled");
+    assert.equal(got, false, "the replaced dialog must answer no");
+    const dialog = await screen.findByRole("alertdialog");
+    assert.ok(within(dialog).getByText("Second?"));
+    await press("Do second");
+    assert.equal(await second.answer, true);
+  });
+});

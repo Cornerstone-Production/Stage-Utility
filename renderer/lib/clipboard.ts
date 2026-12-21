@@ -22,9 +22,9 @@ export async function copyText(text: string, container?: HTMLElement | null): Pr
   // focus first - a menu closing and returning focus to its trigger, say -
   // leaves nothing selected and the copy silently does nothing. Callers inside
   // a menu must therefore keep it open across this call.
+  const previous = document.activeElement as HTMLElement | null;
+  const ta = document.createElement("textarea");
   try {
-    const previous = document.activeElement as HTMLElement | null;
-    const ta = document.createElement("textarea");
     // Where the textarea is mounted decides whether this works at all. A
     // component with a FOCUS TRAP - a Radix menu or dialog - forces focus back
     // inside itself the instant anything outside takes it, so a textarea on
@@ -46,14 +46,14 @@ export async function copyText(text: string, container?: HTMLElement | null): Pr
     // nothing. Confirm the textarea actually held focus and a selection.
     const reallySelected =
       document.activeElement === ta && ta.selectionEnd - ta.selectionStart === text.length;
-    const ok = document.execCommand("copy") && reallySelected;
-    host.removeChild(ta);
-    // Put focus back where the operator left it, or the menu they were in loses
-    // its keyboard position.
-    previous?.focus?.();
-    return ok;
+    return document.execCommand("copy") && reallySelected;
   } catch {
     return false;
+  } finally {
+    // However the copy ended, the textarea goes, and focus returns to where the
+    // operator left it, or the menu they were in loses its keyboard position.
+    ta.remove();
+    previous?.focus?.();
   }
 }
 

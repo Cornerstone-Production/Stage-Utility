@@ -50,6 +50,8 @@ function coerce(p: RossTalkParam, raw: unknown): string | null {
   if (p.type === "number") {
     const n = typeof raw === "number" ? raw : Number(String(raw).trim());
     if (!Number.isFinite(n)) throw new Error(`Parameter "${p.key}" must be a number`);
+    // Every RossTalk number is a bank, source, slot or id: the switcher has no fractions.
+    if (!Number.isInteger(n)) throw new Error(`Parameter "${p.key}" must be a whole number`);
     if (p.min !== undefined && n < p.min) throw new Error(`Parameter "${p.key}" out of range (${p.min}-${p.max})`);
     if (p.max !== undefined && n > p.max) throw new Error(`Parameter "${p.key}" out of range (${p.min}-${p.max})`);
     return p.pad ? String(n).padStart(p.pad, "0") : String(n);

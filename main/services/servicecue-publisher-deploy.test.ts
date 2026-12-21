@@ -145,3 +145,70 @@ describe("the publisher and the deployer", () => {
     assert.equal(hook.calls.length, 1, "a held page was asked again with nothing changed");
   });
 });
+
+describe("what the old Worker refused, once the page is deployed", () => {
+  const ROLES = "/_publish/v1/doc/servicecue-roles";
+  const PLAN = "/_publish/v1/doc/rundown-100-1002";
+  const LOGO = "/_publish/v1/asset/0123456789abcdef.png";
+  const LIVE = "/_publish/v1/frame";
+  const count = (h: Awaited<ReturnType<typeof harness>>, path: string) => h.page.requests.filter((r) => r.path === path).length;
+  const frames = (h: Awaited<ReturnType<typeof harness>>, channel: string) => h.page.frames().filter((f) => f.channel === channel).length;
+
+  it("is sent again: a document, a rundown on its own schedule, an image and a frame", async (t) => {
+    const lines = logs(t);
+    const hook = recorder();
+    const h = await harness({ deploySettleMs: 0 }, { deploy: hook });
+    h.source.data.images.set("0123456789abcdef.png", { data: new Uint8Array([137, 80, 78, 71]), mime: "image/png" });
+    let old = true;
+    h.page.respond = (req) => (old && ([ROLES, PLAN, LOGO].includes(req.path) || (req.path === LIVE && req.body.includes('"pco:live"'))) ? { status: 400 } : h.page.worker(req));
+    await h.pub.start();
+    await h.pub.runCycle();
+    await h.pub.trickle();
+    await h.pub.flush();
+    await h.pub.runCycle();
+    await h.pub.trickle();
+    await h.pub.flush();
+    assert.deepEqual([count(h, ROLES), count(h, PLAN), count(h, LOGO)], [1, 1, 1], "a refusal was not remembered before the deploy");
+    const liveBefore = frames(h, "pco:live");
+    old = false;
+    hook.deployed();
+    await h.pub.runCycle();
+    await h.pub.trickle();
+    await h.pub.flush();
+    assert.ok(h.page.docs.has("servicecue-roles"), "a document the old Worker refused was not sent again after a deploy");
+    assert.ok(h.page.docs.has("rundown-100-1002"), "a rundown the old Worker refused waited out its schedule after a deploy");
+    assert.ok(h.page.assetNames.has("0123456789abcdef.png"), "an image the old Worker refused was not sent again after a deploy");
+    assert.ok(frames(h, "pco:live") > liveBefore, "a frame the old Worker refused was not sent again after a deploy");
+    assert.ok(lines.some((l) => /^\[publish\] the page was deployed from this server, so 3 documents and 1 image it refused are sent again$/.test(l)), JSON.stringify(lines));
+  });
+
+  it("is not remembered while the old Worker may still be answering, just after the deploy", async (t) => {
+    const lines = logs(t);
+    const hook = recorder();
+    const h = await harness({ deploySettleMs: 60_000 }, { deploy: hook });
+    h.source.data.images.set("0123456789abcdef.png", { data: new Uint8Array([137, 80, 78, 71]), mime: "image/png" });
+    // Each refused twice: once before the deploy, once by the old Worker still answering after it.
+    const left = new Map([ROLES, LOGO, "pco:live"].map((k) => [k, 2]));
+    const refuse = (k: string) => {
+      const n = left.get(k) ?? 0;
+      if (n > 0) left.set(k, n - 1);
+      return n > 0;
+    };
+    h.page.respond = (req) => (refuse(req.path === LIVE && req.body.includes('"pco:live"') ? "pco:live" : req.path) ? { status: 400 } : h.page.worker(req));
+    const round = async () => {
+      await h.pub.runCycle();
+      await h.pub.flush();
+    };
+    await h.pub.start();
+    await round();
+    hook.deployed();
+    await round();
+    assert.deepEqual([...left.values()], [0, 0, 0], "not everything was refused again after the deploy");
+    const liveBefore = frames(h, "pco:live");
+    await round();
+    assert.ok(h.page.docs.has("servicecue-roles"), "a refusal from the old Worker just after the deploy kept the document off the page");
+    assert.ok(h.page.assetNames.has("0123456789abcdef.png"), "a refusal from the old Worker just after the deploy kept the image off the page");
+    assert.ok(frames(h, "pco:live") > liveBefore, "a refusal from the old Worker just after the deploy kept the frame off the page");
+    assert.equal(lines.filter((l) => /servicecue-roles, refused just after the page was deployed, so it is tried again/.test(l)).length, 1, JSON.stringify(lines));
+  });
+});

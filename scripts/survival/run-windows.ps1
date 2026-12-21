@@ -50,7 +50,7 @@ try {
   # to ask. Same false-alarm reasoning as the earlier PARENT-START wait, one
   # step further along.
   #
-  # PARENT-SPAWN-FAILED (parent.ts:40) ends the wait immediately: the child is
+  # PARENT-SPAWN-FAILED (parent.ts's spawnWorker) ends the wait immediately: the child is
   # never coming, and burning the full deadline on a question already answered
   # just delays the diagnosis by a minute.
   #

@@ -29,9 +29,7 @@ const RENDERER = path.resolve(HERE, "..");
 const LOGGING_CALLS = new Set(["logFailure", "logReadFailure", "logToServer", "reportFailure", "reportWrite", "fail", "writeTo", "writeOptimistic"]);
 
 /** Sorted, one file per line. Why each is here is in the report that added this. */
-const NOT_YET_LOGGING = [
-  "components/integrations-panel.tsx", // held by another branch; console.error only
-];
+const NOT_YET_LOGGING: string[] = [];
 
 function walkFiles(dir: string): string[] {
   const out: string[] = [];

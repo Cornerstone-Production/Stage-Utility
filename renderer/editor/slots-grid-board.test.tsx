@@ -14,6 +14,8 @@ const teardown = installRenderDom();
 
 let boards: SlotBoardDTO[] = [];
 let requests: { url: string; method: string; body: string | null }[] = [];
+/** While set, POST /api/boards waits for it: a create that is still in flight. */
+let holdCreate: Promise<void> | null = null;
 
 (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
   const url = String(input);
@@ -23,6 +25,7 @@ let requests: { url: string; method: string; body: string | null }[] = [];
   let out: unknown = {};
   if (url.endsWith("/api/boards") && method === "GET") out = boards;
   else if (url.endsWith("/api/boards") && method === "POST") {
+    if (holdCreate) await holdCreate;
     boards = [...boards, { id: "b-new", name: "Pastors", columnWidthIn: null, createdAt: "", shownOn: [] }];
     out = { id: "b-new", boards };
   }
@@ -60,6 +63,7 @@ beforeEach(() => {
   ];
   requests = [];
   configs = [];
+  holdCreate = null;
 });
 afterEach(async () => {
   cleanup();
@@ -110,6 +114,60 @@ describe("the Board picker", () => {
     const made = requests.find((r) => r.method === "POST" && r.url.endsWith("/api/boards"));
     assert.deepEqual(JSON.parse(made!.body!), { name: "Pastors" });
     assert.deepEqual(configs.at(-1), { type: "slots-grid", boardId: "b-new" });
+  });
+
+  test("Enter in the name field twice makes one board", async () => {
+    await mount({ type: "slots-grid", boardId: "b-left" });
+    await pick("__new__");
+    let release!: () => void;
+    holdCreate = new Promise<void>((r) => (release = r));
+    const input = screen.getByLabelText("New board name");
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Pastors" } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(input, { key: "Enter" });
+      fireEvent.keyDown(input, { key: "Enter" });
+    });
+    release();
+    await settle();
+    const made = requests.filter((r) => r.method === "POST" && r.url.endsWith("/api/boards"));
+    assert.equal(made.length, 1, "a double Enter is one request");
+  });
+
+  test("an edit made while the board is being created survives it", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    function Harness() {
+      const [config, setConfig] = React.useState<Config>({ type: "slots-grid", boardId: "b-left" });
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(SlotsGridBoard, { objectId: "g-1", config, onConfig: (c: LayoutObjectConfig) => setConfig(c as Config) }),
+        React.createElement("button", { type: "button", onClick: () => setConfig({ ...config, displayWidthIn: 40 }) }, "edit width"),
+        React.createElement("output", { "data-testid": "cfg" }, JSON.stringify(config)),
+      );
+    }
+    const root = createRootRoute({ component: Harness });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/"] }) });
+    render(React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router })));
+    await settle();
+    await pick("__new__");
+    let release!: () => void;
+    holdCreate = new Promise<void>((r) => (release = r));
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("New board name"), { target: { value: "Pastors" } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "edit width" }));
+    });
+    release();
+    await settle();
+    const cfg = JSON.parse(screen.getByTestId("cfg").textContent ?? "{}");
+    assert.equal(cfg.boardId, "b-new");
+    assert.equal(cfg.displayWidthIn, 40, "the width edited during the request is kept");
   });
 
   test("links to the Mic slots page on the board it shows", async () => {

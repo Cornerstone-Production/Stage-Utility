@@ -49,9 +49,16 @@ export function resolveChannelColor(params: {
   customColors?: Record<string, string> | null;
 }): string {
   const { channel, label, prodcomColor, followProdcom, customColors } = params;
-  if (label && customColors?.[label]) return customColors[label];
+  const custom = savedColor(customColors, label);
+  if (custom) return custom;
   if (followProdcom && prodcomColor) return prodcomColor;
   return channelColor(channel);
+}
+
+/** The operator's saved color for a channel label. Own entries only: a channel
+ *  ProdCom calls "constructor" is not a saved pick of Object's constructor. */
+export function savedColor(colors: Record<string, string> | null | undefined, label: string | null): string | undefined {
+  return label && colors && Object.hasOwn(colors, label) ? colors[label] || undefined : undefined;
 }
 
 /** Color for a transcript line — resolveChannelColor() with a line's own

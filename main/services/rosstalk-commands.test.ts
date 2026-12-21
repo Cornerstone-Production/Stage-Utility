@@ -166,6 +166,12 @@ describe("validation", () => {
     assert.throws(() => formatCommand("cc", { bank: "abc", cc: 1 }), /number/i);
   });
 
+  test("a fractional value for a number param throws, naming the param", () => {
+    assert.throws(() => formatCommand("cc", { bank: 1.01, cc: 1 }), /"bank".*whole number/i);
+    assert.throws(() => formatCommand("cc", { bank: "1.5", cc: 1 }), /"bank".*whole number/i);
+    assert.equal(formatCommand("cc", { bank: "2", cc: 1 }), "CC 2:01");
+  });
+
   test("an enum value outside its options throws", () => {
     assert.throws(() => formatCommand("timer", { clock: 1, action: "SPIN" }), /one of/i);
   });
