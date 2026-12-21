@@ -700,7 +700,9 @@ describe("a field typed in while another save answers", () => {
       await mount(React.createElement(RossTalkTargetsPanel));
       const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
       fireEvent.change(host, { target: { value: "192.0.2.99" } });
-      fireEvent.change(screen.getByRole("textbox", { name: "Port" }), { target: { value: "8443" } });
+      const port = screen.getByRole("textbox", { name: "Port" });
+      fireEvent.change(port, { target: { value: "8443" } });
+      fireEvent.blur(port); // the port saves on commit, not per keystroke
       await settle({ turns: 3 });
       assert.equal(host.value, "192.0.2.99", "the port's save answering put the saved host back");
       fireEvent.blur(host);
