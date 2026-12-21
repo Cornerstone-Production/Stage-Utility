@@ -127,6 +127,12 @@ jobs:
         if: ${{ needs.scope.result != 'success' || needs.scope.outputs.app-build == 'true' }}
         run: npx vite build && npm run servicecue:bundle
 
+      # Old panel browsers (a Ross Ultritouch's) cannot parse a regex lookbehind, and one in a
+      # chunk the display page loads blanks every display. Reads the build above.
+      - name: Display bundle has no lookbehind
+        if: ${{ needs.scope.result != 'success' || needs.scope.outputs.app-build == 'true' }}
+        run: node scripts/check-display-bundle.ts
+
       # Fails the PR that introduces a known-vulnerable dependency, rather than
       # waiting for a dependabot alert once it has already merged. High and
       # critical only: moderate findings in build tooling are noise that would

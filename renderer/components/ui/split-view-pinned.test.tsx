@@ -56,3 +56,10 @@ test("a drawer open when the sidebar is pinned does not come back when it is unp
   await act(async () => rerender(<View pinned={false} />));
   assert.equal(screen.queryAllByRole("dialog").length, 0, "Done reopened the drawer");
 });
+
+test("the drawer is named for the app's navigation, not the settings'", () => {
+  // SplitView is the whole app's shell; the drawer read "Settings navigation".
+  render(<View pinned={false} />);
+  fireEvent.click(screen.getAllByRole("button", { name: "Open navigation" })[0]);
+  assert.equal(screen.queryAllByRole("dialog", { name: "Navigation" }).length, 1, "the drawer is not named Navigation");
+});

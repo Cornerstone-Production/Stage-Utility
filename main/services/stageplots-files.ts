@@ -161,13 +161,6 @@ export async function readStagePlotOriginal(file: string): Promise<Buffer | null
   return ORIGINAL_NAME.test(file) ? ifFound(fs.readFile(path.join(originalsDir(), file))) : null;
 }
 
-/** Write back an original a restore has already checked with storedOriginalProblem. */
-export async function restoreStagePlotOriginal(file: string, bytes: Buffer): Promise<void> {
-  const problem = storedOriginalProblem(file, bytes);
-  if (problem) throw new Error(`${STAGEPLOT_ORIGINAL_DIR}/${file} ${problem}`);
-  await writeOriginal(file, bytes);
-}
-
 /** Every file name the document's backgrounds point at, in either folder. */
 function referencedFiles(doc: StagePlotsDoc): Set<string> {
   const refs = new Set<string>();

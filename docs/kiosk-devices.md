@@ -793,6 +793,24 @@ refuses such a `STAGE_SERVER`. This is a check on form only. It does not tell a 
 Utility server's reply from one sent by any other host on the network, which a
 well-formed reply can still come from.
 
+Anything on the network can answer a probe, so the Mac output helper holds every
+answer to what a server sends. An answer whose `url` is not `http://` or `https://`
+with a host and a port from 1 to 65535 that browsers do not block (no path, no user
+name, no IPv6 literal), or
+whose `serverId` is not 1 to 128 letters, digits, `.`, `_` and `-`, is not a reply.
+With a `server` file, the helper reads answers only from that file's host's address
+(a check of the source address, which a host on the network can forge): one from any
+other address cannot bind or release the output or name its server, and the log
+says `ignored an answer from <address>, which is not the server file's host` once per
+search. A datagram that is not a reply is logged once, and the rest are counted until
+the server next answers. The `server` file is held to the same address rule: one
+that fails it is refused, with what is wrong ("a host with an underscore", "an IPv6
+address", "a port outside 1-65535", "a port browsers block") as an error in the
+helper's log and a note in its window. A refused file fails closed: no output looks
+for a server or loads a page, rather than fall back to discovery, until the file is
+fixed and the helper restarted (it reads the file when it starts). With no `server`
+file, or an empty one, the helper uses discovery.
+
 ## Reliability, honestly
 
 Not every platform is equal at this, and pretending otherwise is how a screen is
@@ -977,6 +995,19 @@ failure looks like Local Network access being off (no route to a server on the l
 network that has answered this output's probes since its loads began failing, or every
 broadcast probe refused), a second line says
 where to turn it on. The helper's log has one line per run of failures, with the error.
+
+**What an output talks to.** Health posts, which carry the output's token, and the
+read of the server's screens never follow a redirect: a `3xx` is the answer, and the
+log says the post was refused with that status. Each request gives up after 10 s in
+all.
+
+An output's page goes only to its server's address (scheme, host and port) and the
+helper's own pages. A page that moves itself anywhere else (a link, `location=`, a
+meta refresh) stays where it was, and a redirect to anywhere else counts as a failed
+load: the output shows "Can't reach" and tries its server again. Either way the log
+has `[cef] <output>: cancelled … an output goes only to its server`, once per site.
+A server served over `http://` that redirects to `https://` is another address, so
+point the helper at the address that answers.
 
 **Replacing an output's token.** If an output's token has been seen (an older helper
 showed it on air in Chromium's error page), give that output a new one: quit the

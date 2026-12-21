@@ -185,7 +185,8 @@ export const PLACEHOLDER_HOSTS = new Set(
 // A label before the suffix starts the name: one after a dot, hyphen or word
 // character is the tail of something else (`.env.local`), and one followed by a
 // dot and more name is a file (`settings.local.json`).
-const LAN_HOST = /(?<![\w.-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|home\.arpa)(?![\w-]|\.\w)/gi;
+// Not after `::`, which makes the name the tail of an IPv6-shaped token (`ax::fe801.home.arpa`), not a machine.
+const LAN_HOST = /(?<![\w.-]|::)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|home\.arpa)(?![\w-]|\.\w)/gi;
 
 // ── rule 2: email ─────────────────────────────────────────────────────────────
 

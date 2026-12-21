@@ -21,7 +21,7 @@ import * as path from "node:path";
 
 import { buildArchive } from "./archive/archive-bundle.js";
 import { getUserDataPath } from "./app-paths.js";
-import { configSnapshot } from "./config-snapshot.js";
+import { configSnapshot, RestoreBusyError } from "./config-snapshot.js";
 import { settingsStore } from "./settings-store.js";
 import { atomicWrite } from "./write-queue.js";
 import { scrub, scrubCause } from "./scrub.js";
@@ -67,7 +67,10 @@ function stamp(now: Date): string {
 
 class BackupScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
-  private running = false;
+  /** The run in flight, or null. */
+  private running: Promise<BackupSchedule> | null = null;
+  /** Set by a config restore while it lands (pause). */
+  private paused = false;
 
   async getSchedule(): Promise<BackupSchedule> {
     const s = await settingsStore.load();
@@ -99,11 +102,19 @@ class BackupScheduler {
   }
 
   private async tick(): Promise<void> {
-    if (this.running) return;
+    if (this.running || this.paused) return;
     const sched = await this.getSchedule();
     if (!sched.enabled) return;
     if (!isDue(sched, Date.now())) return;
-    await this.runNow();
+    // Again after the awaits above: a restore may have paused runs meanwhile.
+    if (this.paused) return;
+    try {
+      await this.runNow();
+    } catch (err) {
+      // Only a restore landing refuses a run (the rest is lastError); the next check runs it.
+      if (!(err instanceof RestoreBusyError)) throw err;
+      console.log("[backup] the scheduled backup waits: a config restore is landing. It runs on the next check if the server does not restart first");
+    }
   }
 
   /**
@@ -114,8 +125,36 @@ class BackupScheduler {
    * skipped for a whole interval.
    */
   async runNow(): Promise<BackupSchedule> {
+    if (this.paused) throw configSnapshot.busy("backup");
     if (this.running) return this.getSchedule();
-    this.running = true;
+    this.running = this.run();
+    try {
+      return await this.running;
+    } finally {
+      this.running = null;
+    }
+  }
+
+  /**
+   * Hold every run until the returned resume, for a config restore: a run's last
+   * step saves settings.json from the store's cache, which would land over the
+   * restored file. Refused, never waited for, while a run is in flight: its
+   * destination may be a share or a stick whose write never returns, and a
+   * restore waiting on it held every other writer paused until a restart.
+   * Synchronous, so no run can start between the check and the hold. A restore
+   * that lands restarts the server and never resumes.
+   */
+  pause(): () => void {
+    if (this.running) {
+      throw new RestoreBusyError("A backup is being written; nothing was changed. Try the restore again when it finishes. If it never does, check the backup destination, or restart the server.");
+    }
+    this.paused = true;
+    return () => {
+      this.paused = false;
+    };
+  }
+
+  private async run(): Promise<BackupSchedule> {
     try {
       const sched = await this.getSchedule();
       const dir = await this.destinationDir();
@@ -138,12 +177,13 @@ class BackupScheduler {
       console.log(`[backup] wrote ${scrub(at)} to ${scrub(dir)}`);
       return this.persistResult(sched, { lastRunAt: new Date().toISOString(), lastError: null });
     } catch (err) {
+      // A restore began while this run was starting: refused whole, with nothing
+      // saved, since saving lastError would write settings.json under the restore.
+      if (err instanceof RestoreBusyError) throw err;
       const msg = errorMessage(err);
       console.error("[backup] failed:", scrubCause(msg));
       // Kept in settings and in every backup: no file named. The line above has the full text.
       return this.persistResult(await this.getSchedule(), { lastError: replyText(msg) });
-    } finally {
-      this.running = false;
     }
   }
 
@@ -162,17 +202,8 @@ export function isDue(sched: BackupSchedule, now: number): boolean {
   return now - last >= sched.intervalDays * 24 * 60 * 60 * 1000;
 }
 
-/**
- * Files this scheduler itself wrote: prefix + the exact stamp + extension.
- *
- * A bare `startsWith(prefix)` was not good enough to delete by. The destination
- * is a plain path so it can point at a share, and an operator pointing it at an
- * existing backups folder on the NAS — which is the obvious thing to do — could
- * already hold `config-2024.json` or `archive-old.zip` from another tool. prune
- * would delete those on its first successful run, silently. The project's rule is
- * that an operator's data is never deleted to tidy something up, and a file this
- * app did not write is by definition theirs.
- */
+/** Match only names this scheduler writes. A shared destination may hold
+ *  another tool's backups or other operator files that pruning must preserve. */
 export function ownBackupPattern(prefix: string, ext: string): RegExp {
   return new RegExp(`^${prefix}\\d{4}-\\d{2}-\\d{2}T[\\d-]+\\${ext}$`);
 }

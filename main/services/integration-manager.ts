@@ -36,6 +36,7 @@ import type { ConnectionManagedId, IntegrationId } from "./integration-ids.js";
 import { credentialTargetMoved, describeTarget } from "./credential-target.js";
 import {
   configNumber,
+  configPort,
   credentialTargetFor,
   credentialTargetIds,
   hostPortOf,
@@ -237,13 +238,12 @@ function parsePropInstances(raw: unknown): PropInstanceConfig[] {
     if (!r || typeof r !== "object") continue;
     const o = r as Record<string, unknown>;
     if (typeof o.id !== "string" || !o.id) continue;
-    const portNum = configNumber(o.port);
     const pollNum = configNumber(o.pollMs);
     out.push({
       id: o.id,
       name: typeof o.name === "string" && o.name.trim() ? o.name : o.id,
       host: typeof o.host === "string" ? o.host.trim() : "",
-      port: Number.isFinite(portNum) ? portNum : 0,
+      port: configPort(o.port) ?? 0,
       pollMs: Number.isFinite(pollNum) ? pollNum : undefined,
       enabled: o.enabled !== false,
     });

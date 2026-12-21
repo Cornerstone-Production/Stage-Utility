@@ -6,7 +6,7 @@
 // the context bar's items, the backup destination, a feed's address and the feed count.
 
 import assert from "node:assert/strict";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it, type TestContext, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
@@ -14,6 +14,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const TMP = tempDataDir("stage-restore-bounds-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { DEFAULT_VIDEO_PORTS } = await import("../types/video.js");
 const { MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH } = await import("./settings-rules.js");

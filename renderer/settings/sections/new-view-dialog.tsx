@@ -58,6 +58,8 @@ export function NewViewDialog({
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ViewKind>("slots");
   const [startFrom, setStartFrom] = useState<StartFrom>("blank");
+  /** A view made by a Create whose starting layout then failed to save, and the form it was made from. */
+  const [made, setMade] = useState<{ id: string; form: string } | null>(null);
   const [chosenSurface, setSurface] = useState<ViewSurface>("display");
   const surface = fixedSurface ?? chosenSurface;
   // This dialog makes a console only as a custom layout, the kind with a layout to
@@ -73,19 +75,33 @@ export function NewViewDialog({
       title="New view"
       description="Pick what this view shows. You can change the type later."
       confirmLabel="Create"
-      confirmDisabled={false}
       onConfirm={async () => {
         // A new view is a console only as a custom layout, whatever else can be one
         // (see effectiveKind): any other kind is created as a wall view.
-        const made = name.trim();
-        const id = await handlers.handleAddView(made, effectiveKind, effectiveKind === "custom" ? surface : "display");
+        const viewName = name.trim();
+        const viewSurface = effectiveKind === "custom" ? surface : "display";
         const layout = effectiveKind === "custom" ? startingLayout(startFrom) : null;
-        if (id && layout) await handlers.handleSetViewLayout(id, layout);
+        // Made, but not yet with the layout asked for: Create again on the same form retries the layout on that view
+        // rather than making another. A changed form is a different view.
+        const form = JSON.stringify([viewName, effectiveKind, viewSurface, startFrom]);
+        // Each handler has told the operator about its own failure. The dialog stays open on either, holding the form.
+        const id = made?.form === form ? made.id : await handlers.handleAddView(viewName, effectiveKind, viewSurface);
+        if (!id) return false;
+        if (layout) {
+          setMade({ id, form });
+          try {
+            await handlers.handleSetViewLayout(id, layout);
+          } catch {
+            return false;
+          }
+        }
+        setMade(null);
         setName("");
         setKind("slots");
         setStartFrom("blank");
         setSurface("display");
-        if (id) onCreated?.(id, made);
+        onCreated?.(id, viewName);
+        return true;
       }}
     >
       <div className="flex flex-col gap-3">

@@ -64,9 +64,28 @@ public struct MacIdentity: Equatable {
   public var source: Source
   /// From the `server` file. When present, discovery is skipped.
   public var server: String?
-  /// Set when the `server` file named an address that cannot be used (it has a
-  /// path): discovery then runs as if there were no file.
+  /// Set when the `server` file named an address that cannot be used, and why
+  /// (`EnrollURL.Refusal`). Then nothing is looked for: see `serverSource`.
   public var serverProblem: String?
+
+  /// How every output finds its server.
+  public enum ServerSource: Equatable {
+    /// No `server` file: broadcast probes, and the server that answers.
+    case discovery
+    /// The `server` file's address, loaded at once, and its host, probed by unicast.
+    case file(server: String, probeHost: String?)
+    /// A `server` file the helper refuses, and why. Fails closed: no probe and no
+    /// page, until the file is fixed and the helper restarted (it reads the file
+    /// only at launch). Falling back to discovery would let any host on the network
+    /// answer an output whose operator meant to name its server.
+    case refused(String)
+  }
+
+  public var serverSource: ServerSource {
+    if let serverProblem { return .refused(serverProblem) }
+    if let server { return .file(server: server, probeHost: EnrollURL.host(of: server)) }
+    return .discovery
+  }
   /// The installer's Mac-level token: the secret a Chrome kiosk on this Mac was
   /// bound with. Only an output that takes over that kiosk's identity sends it
   /// (`KioskMigration`); every other output has its own.

@@ -12,6 +12,7 @@
 //   teardown();
 
 import { registerHooks } from "node:module";
+import { beforeEach } from "node:test";
 import { format } from "node:util";
 
 import { act } from "react";
@@ -31,6 +32,19 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier !== "@tanstack/router-core/isServer") return nextResolve(specifier, context);
     return nextResolve(specifier, { ...context, conditions: ["browser", ...context.conditions] });
+  },
+});
+
+// The toast store is module-global, and a Toaster shows what is already in it,
+// so a toast an earlier test left would appear in the next test's Toaster. Noted
+// here when a file loads it, and emptied before each test (see installDom).
+// Never imported from here: most DOM tests render no toast.
+let toastModule: string | null = null;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context);
+    if (/\/renderer\/components\/ui\/toast\.(js|tsx)$/.test(resolved.url)) toastModule = resolved.url;
+    return resolved;
   },
 });
 
@@ -115,6 +129,11 @@ export function installDom(
   { intersectionObserver = false, matchMedia = false, url = "http://localhost:8788/" }: PlatformStubs = {},
 ): () => void {
   const dom = new JSDOM(html, { pretendToBeVisual: true, url });
+  beforeEach(async () => {
+    if (!toastModule) return;
+    const { __resetToastsForTests } = (await import(toastModule)) as typeof import("./components/ui/toast.js");
+    act(() => __resetToastsForTests());
+  });
   const g = globalThis as unknown as Record<string, unknown>;
 
   const previous = new Map<string, PropertyDescriptor | undefined>();

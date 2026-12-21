@@ -114,3 +114,15 @@ describe("what the lint tells an author whose subject it rejects", () => {
     }
   });
 });
+
+describe("what the lint's own error text forbids", () => {
+  it("rejects a blank subject and a trailing period", () => {
+    for (const t of ALL_TYPES) {
+      assert.equal(subjectIsValid(`${t}:  `), false, `${t}: with only spaces`);
+      assert.equal(subjectIsValid(`${t}:   x`), false, `${t}: with a leading space`);
+      assert.equal(subjectIsValid(`${t}: add the thing.`), false, `${t}: with a trailing period`);
+      assert.equal(subjectIsValid(`${t}: .`), false, `${t}: with only a period`);
+      assert.equal(subjectIsValid(`${t}: x`), true, `${t}: with one character`);
+    }
+  });
+});

@@ -17,6 +17,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const TMP = tempDataDir("stage-restore-checks-", { home: true });
 
 const { configSnapshot, configFiles, RestoreRefusedError } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { DEFAULT_VIDEO_PORTS } = await import("../types/video.js");
 const { secretsStore } = await import("./secrets.js");
 const { wirelessSecretSlot } = await import("./wireless-credentials.js");
@@ -243,6 +246,8 @@ describe("config restore checks", () => {
     // Load already treats any of these as unreadable and persist writes them back,
     // so every backup of that box carries one: refusing it refused the whole bundle.
     for (const pin of [{ certPem: 42 }, { certPem: "x" }, null, "garbage"]) {
+      // Each stands for a restore after a restart: the landed one holds the lock until the process exits.
+      configSnapshot.resetRestoreLockForTests();
       const wrong = [{ id: "w1", name: "Rack", providerId: "sennheiser-spectera", enabled: false, config: {}, tlsPin: pin }];
       const out = await configSnapshot.apply(bundleOf({ "wireless-connections.json": wrong })).then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
       assert.equal(out, "applied", `a pin of ${JSON.stringify(pin)} made the backup unrestorable`);
