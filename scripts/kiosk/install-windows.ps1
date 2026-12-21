@@ -70,6 +70,10 @@ function Get-DownloadOrigin {
   return ''
 }
 
+# Every download is from the server itself, which never answers one with a
+# redirect: -MaximumRedirection 0 refuses one (Windows PowerShell and pwsh both
+# throw), so nothing on the way can send a download elsewhere, or down to http.
+#
 # One script from the server, parsed before it replaces anything. With an $Accept
 # block, it is given the download's SHA-256 first and throws to refuse the file.
 # It is staged in Program Files, under a name nobody could have guessed, never
@@ -80,7 +84,7 @@ function Save-KioskScript([string]$From, [string]$Name, [string]$To, [scriptbloc
   New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
   $temp = Join-Path $AppDir ('{0}.{1}.tmp' -f $Name, [guid]::NewGuid().ToString('N'))
   try {
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "$From/kiosk/$Name" -OutFile $temp
+    Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 60 -Uri "$From/kiosk/$Name" -OutFile $temp
     if ($Accept) { & $Accept (Get-FileHash -Algorithm SHA256 -LiteralPath $temp).Hash.ToLowerInvariant() }
     $tokens = $null
     $errors = $null
@@ -104,7 +108,7 @@ function Install-Launcher([string]$From, [string]$Machine, [string]$To) {
   $accept = {
     param([string]$Got)
     $query = 'machine={0}&platform=windows&have={1}&host={2}' -f [uri]::EscapeDataString($Machine), $Got, [uri]::EscapeDataString([string]$env:COMPUTERNAME)
-    $answer = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$From/api/machine-updates/check?$query").Content | ConvertFrom-Json
+    $answer = (Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30 -Uri "$From/api/machine-updates/check?$query").Content | ConvertFrom-Json
     $want = [string]$answer.version
     if ($want -notmatch '^[0-9a-f]{64}$') { throw "$From did not name a SHA-256 for the launcher" }
     if ($Got -ne $want) { throw "kiosk-windows.ps1 from $From has SHA-256 $Got, expected $want" }
@@ -149,7 +153,7 @@ function Save-SigningKey([string]$From) {
   }
   $temp = Join-Path $AppDir ('release-signing.{0}.tmp' -f [guid]::NewGuid().ToString('N'))
   try {
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "$From/kiosk/release-signing.pub.xml" -OutFile $temp
+    Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 60 -Uri "$From/kiosk/release-signing.pub.xml" -OutFile $temp
     if (-not (Test-SigningKeyXml -Xml ([IO.File]::ReadAllText($temp)))) {
       throw "the release signing key from $From is not a 3072-bit RSA key"
     }
@@ -180,9 +184,11 @@ $IdPattern    = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 $TokenPattern = '^[0-9a-f]{48}$'
 
 # Whether the state folder is exactly as Protect-StateDir leaves it: owned by SYSTEM
-# or Administrators, inheriting nothing, and no ACE but SYSTEM's, Administrators'
-# and read for the account installing. Then nobody else could have put anything in
-# it, and it is kept where it is.
+# or Administrators, inheriting nothing, no ACE but SYSTEM's, Administrators' and
+# read for the account installing, and nothing in it that is a link or that another
+# account owns. Then nobody else could have put anything in it, and it is kept where
+# it is. The updater refuses the same things (Get-StateDirProblem), so the reinstall
+# its refusal asks for is one that moves the folder aside.
 function Test-StateDirLocked {
   $acl = Get-Acl -LiteralPath $StateDir
   if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($SystemSid, $AdminsSid)) { return $false }
@@ -194,6 +200,12 @@ function Test-StateDirLocked {
     if ($sid -in @($SystemSid, $AdminsSid)) { continue }
     if ($rule.AccessControlType -eq 'Allow' -and $sid -eq $KioskSid -and -not ([int64]$rule.FileSystemRights -band $WriteMask)) { continue }
     return $false
+  }
+  # A file another account owns is one it made, or can still change, whatever the
+  # folder's ACL says now. Get-Acl follows a link, so a link is refused unread.
+  foreach ($child in @(Get-ChildItem -LiteralPath $StateDir -Force)) {
+    if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    if ((Get-Acl -LiteralPath $child.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($SystemSid, $AdminsSid)) { return $false }
   }
   return $true
 }
@@ -250,16 +262,18 @@ function Enable-KioskTask {
 # ProgramData's ACEs in (Users may read, and create files) until the next call, and
 # /inheritance:r with /grant:r leaves other explicit ACEs, conditional ones
 # included, which /remove does not reach. icacls /restore sets the DACL as
-# written, from a file in this account's own temp folder. /L: on a link, the link
-# itself, never what it points to.
+# written, from a file staged in Program Files under a name nobody could have
+# guessed, as Save-KioskScript stages a download: only an administrator can write
+# there. /L: on a link, the link itself, never what it points to.
 function Lock-Folder([string]$Dir, [string[]]$Aces) {
   Invoke-AclCommand -Arguments @($Dir, '/setowner', "*$AdminsSid", '/L', '/Q')
-  $aclFile = [IO.Path]::GetTempFileName()
+  New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+  $aclFile = Join-Path $AppDir ('acl.{0}.tmp' -f [guid]::NewGuid().ToString('N'))
   try {
     [IO.File]::WriteAllText($aclFile, ((Split-Path -Leaf $Dir) + "`r`nD:P" + ($Aces -join '') + "`r`n"), [Text.Encoding]::Unicode)
     Invoke-AclCommand -Arguments @((Split-Path -Parent $Dir), '/restore', $aclFile, '/L', '/Q')
   } finally {
-    Remove-Item -LiteralPath $aclFile -Force
+    if (Test-Path -LiteralPath $aclFile) { Remove-Item -LiteralPath $aclFile -Force }
   }
 }
 
@@ -327,6 +341,12 @@ function Protect-StateDir {
     Assert-NotLink $aside
   }
   $fresh = -not (Test-Path -LiteralPath $StateDir)
+  # One there now that was not there when this looked, or that was moved aside, was
+  # made by somebody else in that moment: a folder of theirs, or a link to anywhere,
+  # that the token would be written into.
+  if (-not $fresh -and (-not $existing -or $aside)) {
+    throw "$StateDir was made by something else while this ran. Look at it, remove it, and run this again."
+  }
   # Without -Force: a folder somebody made in the moment since the move is an error.
   if ($fresh) { New-Item -ItemType Directory -Path $StateDir | Out-Null }
   # Full control for SYSTEM and Administrators, and read and execute (0x1200a9) for
@@ -464,6 +484,13 @@ try {
   Invoke-AclCommand -Arguments @($Launcher, '/setowner', "*$AdminsSid", '/Q')
   Invoke-AclCommand -Arguments @($Launcher, '/reset', '/Q')
   [IO.File]::WriteAllText((Join-Path $StateDir 'port'), "$Port")
+  # Owned by Administrators whoever wrote them, as Test-StateDirLocked and the
+  # updater require of everything in the folder: an elevated token's default owner
+  # is Administrators, unless a policy makes it the account itself.
+  foreach ($name in @('device-id', 'token', 'server', 'port')) {
+    $file = Join-Path $StateDir $name
+    if (Test-Path -LiteralPath $file) { Invoke-AclCommand -Arguments @($file, '/setowner', "*$AdminsSid", '/Q') }
+  }
 
   # -- Survive a reboot, and a browser that dies ------------------------------
   # At logon, not at boot: this needs a desktop session to put a window on a
