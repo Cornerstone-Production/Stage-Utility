@@ -52,3 +52,13 @@ it("the expiry timer over that file is armed once, not every millisecond", async
   }
   assert.ok(arms.mock.callCount() < 5, `the expiry timer was armed ${arms.mock.callCount()} times in 200 ms`);
 });
+
+it("start() says on /log which rows it skipped as not snoozes, and not the ones that merely lapsed", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  await new HomeSnoozes().start();
+  const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.startsWith("[home] skipped"));
+  assert.equal(lines.length, 1, lines.join("\n"));
+  assert.match(lines[0]!, /skipped 3 snoozes/);
+  for (const key of ["no spaces allowed", "screen:badsev", "screen:garbled"]) assert.ok(lines[0]!.includes(key), `${key} not named: ${lines[0]}`);
+  assert.ok(!lines[0]!.includes("screen:expired"), "a lapsed snooze is not a bad row");
+});

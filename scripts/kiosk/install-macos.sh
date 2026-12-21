@@ -78,6 +78,11 @@ AGENT_DIR="$ROOT/Library/LaunchAgents"
 KIOSK_LABEL=com.stageutility.kiosk
 AGENT="$AGENT_DIR/$KIOSK_LABEL.plist"
 PORT="${STAGE_KIOSK_PORT:-8789}"
+# The ports a browser will not connect to: the Fetch standard's bad ports
+# (fetch.spec.whatwg.org/#port-blocking). A server on one would look down for ever,
+# so the --browser launcher refuses a discovery reply naming one. The same list as
+# install-linux.sh; scripts/kiosk-install-macos.test.ts holds the two to it.
+BAD_PORTS="1 7 9 11 13 15 17 19 20 21 22 23 25 37 42 43 53 69 77 79 87 95 101 102 103 104 109 110 111 113 115 117 119 123 135 137 139 143 161 179 389 427 465 512 513 514 515 526 530 531 532 540 548 554 556 563 587 601 636 989 990 993 995 1719 1720 1723 2049 3659 4045 4190 5060 5061 6000 6566 6665 6666 6667 6668 6669 6679 6697 10080"
 # SERVER is written to the `server` file and pins the Mac to it; DOWNLOAD_FROM only
 # says where this run downloads the app from and is never saved.
 SERVER="${STAGE_SERVER:-}"
@@ -462,8 +467,10 @@ fetch_to() {
   # A progress bar for the zip; silent, but still saying why it failed, for the rest.
   output="-sS"
   if [ "$progress" -eq 1 ]; then output="-#"; fi
+  # A redirect is followed (GitHub's release downloads are one), five at most and
+  # only to https, so nothing on the way can loop it or move it to plain http.
   # shellcheck disable=SC2086 # $output and $speed are flags and their values, meant to split
-  HTTP_CODE="$(curl $output -L --connect-timeout 10 --max-time "$max" $speed -o "$dest" -w '%{http_code}' "$url")" || rc=$?
+  HTTP_CODE="$(curl $output -L --max-redirs 5 --proto-redir =https --connect-timeout 10 --max-time "$max" $speed -o "$dest" -w '%{http_code}' "$url")" || rc=$?
   if [ "$rc" -ne 0 ]; then
     WHY="could not reach it (curl exit $rc)"
     return 1
@@ -1455,10 +1462,53 @@ install_browser() {
 set -u
 STATE_DIR="$STATE_DIR"
 PORT=$PORT
+BAD_PORTS="$BAD_PORTS"
+CHROME="$APPS_DIR/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 ID="\$(cat "\$STATE_DIR/device-id")"
 TOKEN="\$(cat "\$STATE_DIR/token" 2>/dev/null || true)"
 BOUND_FILE="\$STATE_DIR/bound-to"
+
+# A LaunchAgent's stderr goes nowhere, so each line also goes to the system log,
+# where \`/usr/bin/log show --predicate 'eventMessage CONTAINS "[kiosk]"'\` finds it.
+say() {
+  echo "\$1" >&2
+  logger -t stage-utility-kiosk "\$1" 2>/dev/null || true
+}
+
+# A discovery reply is unauthenticated: anything on the LAN can send one. Its url
+# goes to the browser and its serverId into every later probe, so both are held to
+# the shapes a server sends (http://<lan ip>:<port>, a UUID) or the reply is not
+# used. The same rules as the Linux launcher (install-linux.sh), which
+# scripts/kiosk-install-macos.test.ts runs both of over the same addresses.
+server_url() {
+  local u="\$1" re='^https?://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?\$' host port
+  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  case \$u in *://*) ;; *) u="http://\$u" ;; esac
+  while [ "\${u%/}" != "\$u" ]; do u="\${u%/}"; done
+  [[ \$u =~ \$re ]] || return 1
+  host="\${BASH_REMATCH[1]}" port="\${BASH_REMATCH[3]}"
+  # A port is 1-65535 and not a bad port (BAD_PORTS, above), a host does not end
+  # in ".", and a host whose last label is a number (decimal, or 0x hex) is an
+  # IPv4 address of four 0-255 octets, because a browser refuses anything else.
+  if [ -n "\$port" ] && { [ "\$((10#\$port))" -lt 1 ] || [ "\$((10#\$port))" -gt 65535 ]; }; then return 1; fi
+  [[ -n \$port && " \$BAD_PORTS " == *" \$((10#\$port)) "* ]] && return 1
+  [[ \$host == *. ]] && return 1
+  if [[ \${host##*.} =~ ^(0[xX][0-9A-Fa-f]*|[0-9]+)\$ ]] && ! [[ \$host =~ ^\$o\\.\$o\\.\$o\\.\$o\$ ]]; then return 1; fi
+  printf '%s' "\$u"
+}
+server_id() {
+  local re='^[A-Za-z0-9._-]{1,128}\$'
+  [[ \$1 =~ \$re ]]
+}
+field() { printf '%s' "\$2" | sed -n "s/.*\"\$1\":\"\\([^\"]*\\)\".*/\\1/p"; }
+
+# The server this screen remembers, or nothing if the file holds anything else.
+bound() {
+  local b
+  b="\$(cat "\$BOUND_FILE" 2>/dev/null || true)"
+  server_id "\$b" && printf '%s' "\$b"
+}
 
 macs() {
   ifconfig 2>/dev/null | awk '/ether /{printf "\\"%s\\",", \$2}' | sed 's/,\$//'
@@ -1482,15 +1532,32 @@ bcast_targets() {
   echo 255.255.255.255
 }
 
+# The replies in one probe's answer that are a server's shape, one per line. The
+# rest are dropped and said, so they can be neither picked nor remembered.
+valid() {
+  local r out=""
+  while IFS= read -r r; do
+    [ -n "\$r" ] || continue
+    if [ -n "\$(server_url "\$(field url "\$r")")" ] && server_id "\$(field serverId "\$r")"; then
+      out="\$out\$r"\$'\\n'
+    else
+      say "[kiosk] ignored a discovery reply whose url or serverId is not a Stage Utility server's"
+    fi
+  done < <(printf '%s' "\$1" | awk '{ gsub(/\\}\\{"stageUtility"/, "}\\n{\\"stageUtility\\""); print }')
+  printf '%s' "\${out%\$'\\n'}"
+}
+
 discover() {
-  bound="\$(cat "\$BOUND_FILE" 2>/dev/null || true)"
+  bound="\$(bound)"
   unreachable=\$1
   probe="{\"stageUtility\":\"discover\",\"v\":1,\"id\":\"\$ID\",\"macs\":[\$(macs)],\"hostname\":\"\$(hostname -s)\",\"os\":\"macOS\""
   [ -n "\$bound" ] && probe="\$probe,\"boundTo\":\"\$bound\""
   [ "\$unreachable" = "1" ] && probe="\$probe,\"unreachable\":true"
   probe="\$probe}"
   for target in \$(bcast_targets); do
-    reply="\$(printf '%s' "\$probe" | nc -u -w2 "\$target" \$PORT 2>/dev/null | head -c 2048)"
+    # Checked per address, so a reply that is not a server's on one network does
+    # not hide a server answering on the next.
+    reply="\$(valid "\$(printf '%s' "\$probe" | nc -u -w2 "\$target" \$PORT 2>/dev/null | head -c 2048)")"
     if [ -n "\$reply" ]; then
       printf '%s' "\$reply"
       return 0
@@ -1501,9 +1568,10 @@ discover() {
 
 # More than one server can answer in the two seconds. The answer kept is the one
 # from the server this screen remembers, else one from a server that says it is
-# set up there, else the last.
+# set up there, else the last. discover() has already dropped any reply that is
+# not a server's.
 pick() {
-  bound="\$(cat "\$BOUND_FILE" 2>/dev/null || true)"
+  bound="\$(bound)"
   replies="\$(printf '%s' "\$1" | awk '{ gsub(/\\}\\{"stageUtility"/, "}\\n{\\"stageUtility\\""); print }')"
   mine=""
   [ -n "\$bound" ] && mine="\$(printf '%s\\n' "\$replies" | grep -F "\\"serverId\\":\\"\$bound\\"" | head -n 1)"
@@ -1521,13 +1589,13 @@ pick() {
 # answer that does not say either way, from a server older than the field, is
 # remembered. Returns 1 when it has just forgotten its server.
 remember() {
-  srv="\$(printf '%s' "\$1" | sed -n 's/.*"serverId":"\\([^"]*\\)".*/\\1/p')"
+  srv="\$(field serverId "\$1")"
   [ -n "\$srv" ] || return 0
   claimed="\$(printf '%s' "\$1" | sed -nE 's/.*"claimed":(true|false).*/\\1/p')"
   if [ "\$claimed" != "false" ]; then
     printf '%s' "\$srv" > "\$BOUND_FILE"
   elif [ "\$srv" = "\$(cat "\$BOUND_FILE" 2>/dev/null)" ] && rm -f "\$BOUND_FILE"; then
-    echo "[kiosk] server \$srv no longer has this screen set up; forgot it, so any server can set it up" >&2
+    say "[kiosk] server \$srv no longer has this screen set up; forgot it, so any server can set it up"
     return 1
   fi
 }
@@ -1538,7 +1606,7 @@ remember() {
 # rather than the next. If none does, the address the old server gave stands.
 find_server() {
   reply="\$(pick "\$(discover "\$1")")"
-  url="\$(printf '%s' "\$reply" | sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')"
+  url="\$(server_url "\$(field url "\$reply")")"
   if ! remember "\$reply"; then
     again="\$(find_server "\$1")"
     [ -n "\$again" ] && url="\$again"
@@ -1554,10 +1622,10 @@ else
     # Say we cannot reach our server only after a real effort, as the Linux agent
     # does, so another server offers a screen whose own server is gone.
     [ "\$fails" -gt 30 ] && flag=1 || flag=0
-    URL="\$(find_server \$flag)"
+    URL="\$(find_server "\$flag")"
     if [ -z "\$URL" ]; then
       fails=\$((fails + 1))
-      [ "\$fails" -lt 10 ] && sleep 2 || sleep 30
+      if [ "\$fails" -lt 10 ]; then sleep 2; else sleep 30; fi
     fi
   done
 fi
@@ -1567,8 +1635,8 @@ TARGET="\$URL/enroll?device=\$ID"
 
 # Chrome if it is here, Safari if not. Chrome has a real kiosk mode; Safari is
 # opened fullscreen and is the fallback rather than the choice.
-if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
-  exec "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \\
+if [ -x "\$CHROME" ]; then
+  exec "\$CHROME" \\
     --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble \\
     --user-data-dir="\$STATE_DIR/chrome" "\$TARGET"
 else

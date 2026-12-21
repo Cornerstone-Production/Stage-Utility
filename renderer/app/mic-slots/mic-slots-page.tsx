@@ -262,7 +262,7 @@ export function MicSlotsPage() {
               settings are cut off and the wheel scrolls the page instead.
               9.25rem = the shell chrome above the scroller (~60px) + top-14 + a
               32px bottom margin. x stays hidden, as the outer box already had it. */}
-          <div className="flex w-full flex-col gap-3.5 lg:max-h-[calc(100dvh-9.25rem)] lg:w-[340px] lg:overflow-x-hidden lg:overflow-y-auto lg:overscroll-contain">
+          <div className="flex w-full flex-col gap-3.5 lg:max-h-[calc(100vh-9.25rem)] lg:supports-[height:100dvh]:max-h-[calc(100dvh-9.25rem)] lg:w-[340px] lg:overflow-x-hidden lg:overflow-y-auto lg:overscroll-contain">
             {sel && mic.selectedSlot && selBoard ? (
               isSpacer(mic.selectedSlot) ? (
                 <SpacerInspector

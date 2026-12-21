@@ -3,7 +3,9 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 
+import { zonedMinuteOfDay } from "@main/services/app-timezone";
 import {
+  MAX_TIME_TICKS,
   TEN_MINUTES_MS,
   areaPathD,
   linePathD,
@@ -234,6 +236,29 @@ describe("timeTicks", () => {
 
   test("a domain too short for a tick gives none rather than a crowd", () => {
     assert.deepEqual(timeTicks(at("20:01"), at("20:08")), []);
+  });
+
+  test(`never more than ${MAX_TIME_TICKS} ticks, whatever the span`, () => {
+    // A record left open runs its axis for as long as it stays open: 109 days of
+    // half hours was 5,232 ticks. Every span from an hour to three years, in
+    // steps that cross each change of step.
+    const start = at("19:47");
+    for (let span = 60 * 60_000; span < 3 * 366 * 86_400_000; span = Math.ceil(span * 1.07)) {
+      const n = timeTicks(start, start + span, "America/Chicago").length;
+      assert.ok(n >= 1 && n <= MAX_TIME_TICKS, `${n} ticks over ${(span / 3_600_000).toFixed(1)} h`);
+    }
+  });
+
+  test("a service is still ticked every half hour, up to a whole day of it", () => {
+    assert.equal(timeTicks(at("00:00"), at("19:30")).length, 40);
+  });
+
+  test("a span of days is ticked at midnight in the app's zone, on whole civil days", () => {
+    // Across Chicago's fall-back (1 Nov 2026), where 24 h from a midnight is 23:00.
+    const zone = "America/Chicago";
+    const t = timeTicks(Date.parse("2026-10-20T15:00:00Z"), Date.parse("2026-11-20T15:00:00Z"), zone);
+    assert.ok(t.length >= 2 && t.length <= MAX_TIME_TICKS, `${t.length} ticks`);
+    for (const x of t) assert.equal(zonedMinuteOfDay(x, zone), 0, `${new Date(x).toISOString()} is not a midnight in ${zone}`);
   });
 
   test("a backwards or unusable domain gives none rather than looping", () => {

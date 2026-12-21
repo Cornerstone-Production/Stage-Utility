@@ -106,11 +106,14 @@ function readFile(parsed: unknown): MessagingConfig {
     console.warn("[messages] messaging.json is not an object; using the defaults");
     return defaults();
   }
-  const { config, skipped } = readEntries(parsed as Record<string, unknown>);
+  const { config, skipped, repeated } = readEntries(parsed as Record<string, unknown>);
   if (skipped.length > 0) {
     console.warn(
       `[messages] messaging.json: left out ${scrub(plural(skipped.length, "entry", "entries"))} that break a rule: ${scrub(skipped.join(", "), 600)}`,
     );
+  }
+  if (repeated.length > 0) {
+    console.warn(`[messages] messaging.json: ${scrub(`kept once the quick replies listed more than once: ${repeated.join(", ")}`, 600)}`);
   }
   readClean = skipped.length === 0 && Array.isArray((parsed as Record<string, unknown>).groups);
   return config;
@@ -123,10 +126,15 @@ const restoreCheck = checked((parsed) => {
   return parsed;
 });
 
-/** Every entry of a messaging file that keeps the rules, and a line for each that does not. */
-function readEntries(raw: Record<string, unknown>): { config: MessagingConfig; skipped: string[] } {
+/**
+ * Every entry of a messaging file that keeps the rules, a line for each that does not,
+ * and each quick reply kept once that the file listed more than once. A save before
+ * replies had to differ could write one, so it is not a reason to refuse a restore.
+ */
+function readEntries(raw: Record<string, unknown>): { config: MessagingConfig; skipped: string[]; repeated: string[] } {
   const out = defaults();
   const skipped: string[] = [];
+  const repeated: string[] = [];
   if (typeof raw.version === "number" && Number.isSafeInteger(raw.version) && raw.version > 0) out.version = raw.version;
 
   // A field that is there but is not a list is named, like any other bad shape.
@@ -159,7 +167,7 @@ function readEntries(raw: Record<string, unknown>): { config: MessagingConfig; s
       out.groups.push(result.value);
     }
   }
-  const list = (value: unknown, fallback: string[], max: number, each: number, what: string, whats: string): string[] => {
+  const list = (value: unknown, fallback: string[], max: number, each: number, what: string, whats: string, once = false): string[] => {
     if (!Array.isArray(value)) return fallback;
     const kept: string[] = [];
     for (const entry of value) {
@@ -171,13 +179,17 @@ function readEntries(raw: Record<string, unknown>): { config: MessagingConfig; s
         skipped.push(`${what} ${scrub(typeof entry === "string" ? entry.trim() : entry, 40)}: ${result.why}`);
         continue;
       }
+      if (once && kept.includes(result.value)) {
+        repeated.push(result.value);
+        continue;
+      }
       kept.push(result.value);
     }
     return kept;
   };
   out.quickMessages = list(raw.quickMessages, out.quickMessages, QUICK_MESSAGES_MAX, MESSAGE_MAX, "quick message", "quick messages");
-  out.quickReplies = list(raw.quickReplies, out.quickReplies, QUICK_REPLIES_MAX, QUICK_REPLY_MAX, "quick reply", "quick replies");
-  return { config: out, skipped };
+  out.quickReplies = list(raw.quickReplies, out.quickReplies, QUICK_REPLIES_MAX, QUICK_REPLY_MAX, "quick reply", "quick replies", true);
+  return { config: out, skipped, repeated };
 }
 
 /** Whether memory holds what messaging.json held, whole, or a valid config since saved. Set by readFile. */
@@ -246,9 +258,15 @@ function validate(input: unknown, current: MessagingConfig): MessagingConfig {
   const quickMessages = asList(body.quickMessages, "quickMessages", QUICK_MESSAGES_MAX).map((t) =>
     checkedText(t, "a quick message", MESSAGE_MAX),
   );
-  const quickReplies = asList(body.quickReplies, "quickReplies", QUICK_REPLIES_MAX).map((t) =>
-    checkedText(t, "a quick reply", QUICK_REPLY_MAX),
-  );
+  // Each reply once: a second button with the same words answers nothing new, and
+  // the console keys its buttons by them. Quick messages may repeat: one only fills
+  // the composer's box.
+  const quickReplies: string[] = [];
+  for (const entry of asList(body.quickReplies, "quickReplies", QUICK_REPLIES_MAX)) {
+    const text = checkedText(entry, "a quick reply", QUICK_REPLY_MAX);
+    if (quickReplies.includes(text)) throw new MessageRefused(`"${text}" is already a quick reply`);
+    quickReplies.push(text);
+  }
   return { version: current.version + 1, groups, quickMessages, quickReplies };
 }
 

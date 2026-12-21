@@ -22,7 +22,10 @@ its **Network API** over HTTP:
   exponentially while PVP is unreachable.
 - Changing the host or port in Settings takes effect on the next poll, and a
   reply still arriving from the machine you switched away from is discarded —
-  neither its layers nor a failure it reports reaches a display.
+  neither its layers nor a failure it reports reaches a display or the log. The
+  new machine starts with its own playlist tree and its own log lines: a
+  playlist failure or a duplicated layer name the old machine already reported
+  is said again if the new one has it too.
 - It broadcasts **on change**, not on poll: the time codes are excluded from the
   comparison and the client ticks the progress bar itself from an anchor. With a
   video rolling that is around five frames per thirty seconds rather than thirty.

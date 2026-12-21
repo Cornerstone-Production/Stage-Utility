@@ -5,7 +5,7 @@
 // The relay's status pill and on/off switch sit on the SAME row as the page's
 // own heading and sub-title, per the approved design — see relay-status.tsx's
 // own header comment.
-// useVideoState()'s `kinds` already limits the Source dropdown to what this
+// useVideoStatus()'s `kinds` already limits the Source dropdown to what this
 // build offers, so nothing here changes when that list widens.
 //
 // No stage state is read here for the picture's offline-logo fallback:
@@ -24,10 +24,10 @@ import { useRouter } from "@tanstack/react-router";
 import type { IntegrationState } from "@main/types/integrations";
 import type { VideoFeedView } from "@main/types/video";
 
-import { Button, FieldSet } from "../../components/ui";
+import { Button, ErrorNote, FieldSet } from "../../components/ui";
 import { toggleIntegration } from "../../components/integrations-panel";
 import { useIntegrations } from "../../main/use-integration-states";
-import { useVideoProbe, useVideoState } from "../../main/video/use-video-state";
+import { useVideoProbe, useVideoStatus } from "../../main/video/use-video-state";
 import { flashTarget } from "../flash";
 import { VIDEO_PORTS_FLASH_ID } from "../../settings/sections/video-relay-ports";
 import { advancedTabPath } from "../../settings/sections/advanced-settings";
@@ -42,7 +42,7 @@ import { RelayDetailRow, RelayPill, RelaySwitch } from "./relay-status";
 const ADVANCED_ROUTE: string = advancedTabPath("video");
 
 export function VideoFeedsRoute() {
-  const state = useVideoState();
+  const { value: state, failed } = useVideoStatus();
   // Subscribing is what makes the server ask each pulled camera about its
   // stream, so it lives here and nowhere else: only while this page is open.
   const { probe, receivedAt: probeReceivedAt } = useVideoProbe();
@@ -71,6 +71,9 @@ export function VideoFeedsRoute() {
   const [pending, setPending] = useState<{ feed: VideoFeedView; rev: number } | null>(null);
 
   if (!state) {
+    // A failed read is not a slow one: the spinner would never end. A later
+    // push from the live channel fills the page in and replaces this.
+    if (failed) return <ErrorNote className="m-4">Couldn't load the video feeds.</ErrorNote>;
     return (
       <div className="flex items-center justify-center h-full py-16">
         <Loader2Icon className="size-5 text-fg-subtle animate-spin" />

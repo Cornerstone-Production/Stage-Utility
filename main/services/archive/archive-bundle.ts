@@ -30,7 +30,17 @@ import type { BaptismSession, ServiceAttendance, ServiceSplHistory, ServiceTimel
 import { StoreReadError } from "../data-store.js";
 import { archiveRoot, isInside, serviceDirName } from "./archive-paths.js";
 import { unreadableArchiveFile } from "./archive-rows.js";
-import { ARCHIVE_UNZIP_LIMITS, ArchiveRefusedError, refuseArchive, unzipBounded } from "./archive-unzip.js";
+import {
+  ARCHIVE_UNZIP_LIMITS,
+  ArchiveRefusedError,
+  ArchiveScratchError,
+  dropScratch,
+  makeScratch,
+  refuseArchive,
+  scratchFailed,
+  unzipBounded,
+  type UnpackedArchive,
+} from "./archive-unzip.js";
 import {
   baptismSessions,
   keyedRecords,
@@ -41,8 +51,8 @@ import {
   type Flagged,
 } from "./archive-check.js";
 import { atomicWrite } from "../write-queue.js";
-import { assertSaved } from "../history-edit.js";
-import { repairArrivedRecords } from "../reconcile-records.js";
+import { assertSaved, heldByRecorder } from "../history-edit.js";
+import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
 import {
   mergeAttendanceRecord,
@@ -125,6 +135,14 @@ export interface ImportResult {
    */
   gapsRepaired: string[];
   gapRepairFailed: string | null;
+  /**
+   * Imported services whose records came still open (exported mid-service),
+   * closed at their last witness as the boot reconcile closes an orphan, unless
+   * a recorder here is writing them. `openCloseFailed` holds the reason when
+   * the close could not finish; the next start closes what is left.
+   */
+  openRecordsClosed: string[];
+  openCloseFailed: string | null;
 }
 
 /** serviceKey → date + a human label, for everything this box knows about. The three
@@ -283,7 +301,7 @@ function looksLikeConfigSnapshot(bytes: Uint8Array): boolean {
 /** An archive unpacked and checked: the records to write, and those of them
  *  flagged. See archive-check.ts. */
 interface Bundle {
-  files: Map<string, Uint8Array>;
+  files: UnpackedArchive;
   manifest: ArchiveManifest;
   spl: ServiceSplHistory[];
   attendance: ServiceAttendance[];
@@ -293,17 +311,36 @@ interface Bundle {
 }
 
 /**
- * Unpack and check everything, so a caller reads only what passed. Throws a
- * readable reason, on an [archive] line, for what would corrupt a store: nothing
- * is written before this returns. inspect runs the same, so an archive it
- * accepts is one import takes.
+ * Unpack `zip` to a scratch folder, hand it to `run`, and remove the folder
+ * however `run` ends. inspect and import both read an archive through this.
  */
-function open(zip: Uint8Array): Bundle {
-  let files: Map<string, Uint8Array>;
+async function withBundle<T>(zip: Uint8Array, run: (bundle: Bundle) => Promise<T>): Promise<T> {
+  let dir: string;
   try {
-    files = unzipBounded(zip);
+    dir = await makeScratch();
   } catch (err) {
-    if (err instanceof ArchiveRefusedError) throw err;
+    throw scratchFailed(err);
+  }
+  try {
+    return await run(open(zip, dir));
+  } finally {
+    await dropScratch(dir);
+  }
+}
+
+/**
+ * Unpack into `dir` and check everything, so a caller reads only what passed.
+ * Throws a readable reason, on an [archive] line, for what would corrupt a
+ * store: nothing is written before this returns. inspect runs the same, so an
+ * archive it accepts is one import takes.
+ */
+function open(zip: Uint8Array, dir: string): Bundle {
+  let files: UnpackedArchive;
+  try {
+    files = unzipBounded(zip, dir);
+  } catch (err) {
+    // Refused, or this box's disk would not take it: neither is "not a zip".
+    if (err instanceof ArchiveRefusedError || err instanceof ArchiveScratchError) throw err;
     // The realistic mistake is a config snapshot (plain JSON): name it here.
     throw refuseArchive(
       looksLikeConfigSnapshot(zip)
@@ -369,7 +406,7 @@ function refused(fault: string): Error {
 
 /** Parse a store member, refusing rather than importing nothing from a corrupt
  *  one. Null when the archive does not carry it. */
-function requireStore(files: Map<string, Uint8Array>, name: string): unknown {
+function requireStore(files: UnpackedArchive, name: string): unknown {
   const raw = files.get(`stores/${name}`);
   if (!raw) return null;
   try {
@@ -409,7 +446,10 @@ function archiveRecordsByKey(bundle: Bundle): Map<string, Record<string, unknown
 
 /** What an import would do. Writes nothing. */
 export async function inspectArchive(zip: Uint8Array): Promise<ImportPlan> {
-  const bundle = open(zip);
+  return withBundle(zip, (bundle) => inspectBundle(bundle));
+}
+
+async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
   const { manifest } = bundle;
   const local = await localServices();
   const services = manifest.services;
@@ -443,7 +483,10 @@ export async function importArchive(
   zip: Uint8Array,
   opts: { mode?: ServiceDisposition } = {},
 ): Promise<ImportResult> {
-  const bundle = open(zip);
+  return withBundle(zip, (bundle) => importBundle(bundle, opts.mode ?? "skip"));
+}
+
+async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<ImportResult> {
   const { files, manifest, spl, attendance, timeline } = bundle;
   const local = await localServices();
 
@@ -453,7 +496,6 @@ export async function importArchive(
   // Mode applies only to services whose content DIFFERS, so the result matches
   // the readout the operator agreed to ("50 differ" must not come back as
   // "merged 56").
-  const mode = opts.mode ?? "skip";
   const mineByKey = await localRecordsByKey();
   const theirsByKey = archiveRecordsByKey(bundle);
   const contentDiffers = (key: string) =>
@@ -584,7 +626,7 @@ export async function importArchive(
     // walk out of the archive root.
     const prefix = `archive/${s.dir}/`;
     const dirName = serviceDirName(s.serviceKey, s.serviceDate);
-    for (const [name, bytes] of files) {
+    for (const name of files.names()) {
       if (!name.startsWith(prefix)) continue;
       // Reject '', '.', '..' and NUL leaves: '..' joins to the archive root (EISDIR
       // after records were written), '.' writes a file where the service dir belongs.
@@ -597,6 +639,8 @@ export async function importArchive(
       // Strictly under the root, never the root itself.
       if (!isInside(archiveRoot(), dest) || path.resolve(dest) === path.resolve(archiveRoot())) continue;
       try {
+        // Read here, one entry at a time: only this one is in memory.
+        const bytes = (await files.read(name))!;
         await fs.mkdir(path.dirname(dest), { recursive: true });
         let out = new TextDecoder().decode(bytes);
         if (merge.has(s.serviceKey) && name.endsWith(".csv")) {
@@ -644,6 +688,30 @@ export async function importArchive(
     console.warn(`[archive] import: could not repair the boot-close gaps of the imported records: ${scrubCause(gapRepairFailed)}`);
   }
 
+  // A record exported while open would read as live in History until the next
+  // start closed it. After the repair, as at boot: the repair reads a record
+  // this close leaves with no length as a gap it cannot measure.
+  const openRecordsClosed = new Set<string>();
+  let openCloseFailed: string | null = null;
+  try {
+    const { closed, failed } = await closeOpenRecords({ only: touchedKeys, held: heldByRecorder });
+    for (const c of closed) {
+      openRecordsClosed.add(c.serviceKey);
+      console.log(
+        `[history] import: closed the open ${scrub(c.store)} record of ${scrub(c.serviceKey)} at ${scrub(c.endedAt)}, ` +
+          (c.measured ? "the last in-service people count" : "the latest stamp it holds"),
+      );
+    }
+    for (const f of failed) {
+      console.warn(`[history] import: could not close the open ${scrub(f.store)} record of ${scrub(f.serviceKey)}, so the next start closes it: ${scrubCause(f.reason)}`);
+    }
+    if (failed.length > 0) openCloseFailed = `could not save ${failed.length} closed record(s): ${failed[0]!.reason}`;
+  } catch (err) {
+    // A store that could not be listed: nothing was closed.
+    openCloseFailed = errorMessage(err);
+    console.warn(`[history] import: could not close the open records it brought in, so the next start closes them: ${scrubCause(openCloseFailed)}`);
+  }
+
   return {
     added,
     skipped,
@@ -657,5 +725,7 @@ export async function importArchive(
     gapsRepaired,
     // Read by the browser (archive-routes.ts), so no path of the server's; the log above keeps it.
     gapRepairFailed: gapRepairFailed && replyText(gapRepairFailed),
+    openRecordsClosed: [...openRecordsClosed],
+    openCloseFailed: openCloseFailed && replyText(openCloseFailed),
   };
 }
