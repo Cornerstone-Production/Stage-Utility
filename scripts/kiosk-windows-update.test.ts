@@ -218,11 +218,11 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
     // The whole launcher, run from a state folder as kiosk.ps1 is, with a pinned
     // server so it goes straight to opening the screen. Opening it is stubbed: there
     // is no Chrome or Edge here, so it would be Start-Process.
-    const launch = async (files: Record<string, string>) => {
+    const launch = async (files: Record<string, string>, open = '"OPENED $args"') => {
       const dir = fs.mkdtempSync(path.join(state, "launch-"));
       for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
       const launcher = fs.readFileSync(path.join(KIOSK, "kiosk-windows.ps1"), "utf8");
-      fs.writeFileSync(path.join(dir, "kiosk.ps1"), `function Start-Process { "OPENED $args" }\n${launcher}`);
+      fs.writeFileSync(path.join(dir, "kiosk.ps1"), `function Start-Process { ${open} }\n${launcher}`);
       const local = path.join(dir, "local");
       const r = await pwsh(["-File", path.join(dir, "kiosk.ps1")], { LOCALAPPDATA: local });
       const logFile = path.join(local, "StageUtility", "kiosk.log");
@@ -243,6 +243,16 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
       assert.equal(r.status, 1, r.out + r.err);
       assert.doesNotMatch(r.out, /OPENED/);
       assert.match(r.log, /\[kiosk\] no device id or token/);
+    });
+
+    it("takes the token out of a line it logs, when an error message carries the /enroll address", async () => {
+      // Opening the screen fails with a message naming what it tried to open, as a
+      // real Start-Process does: the launcher stops, and logs why.
+      const r = await launch({ "device-id": "dev-1", token: TOKEN, server: "http://192.0.2.10:8788" }, 'throw "could not open $args"');
+      assert.equal(r.status, 1, r.out + r.err);
+      assert.match(r.log, /\[kiosk\] stopped: could not open http:\/\/192\.0\.2\.10:8788\/enroll\?device=dev-1&token=<token>/);
+      assert.ok(!r.log.includes(TOKEN), r.log);
+      assert.ok(!(r.out + r.err).includes(TOKEN), "the console line carries the token");
     });
 
     it("opens the screen with both, and logs nothing for a launch that worked", async () => {
