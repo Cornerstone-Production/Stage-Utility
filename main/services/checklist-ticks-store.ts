@@ -2,7 +2,9 @@
 // Each plan has its own bucket, so switching plans needs no clearing job.
 // Switching back still shows what was done.
 
+import { Refused } from "./refused.js";
 import { DataStore } from "./data-store.js";
+import { isWireKey } from "./field-rules.js";
 import { scrub, scrubError } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
 
@@ -12,12 +14,15 @@ type TicksFile = Record<string, string[]>;
 /** Keep only the most recent plans for weekly lookback. */
 const KEEP_PLANS = 4;
 
-/** Refuse invalid plan ids because cleaning one could tick the wrong plan. */
-const SAFE_PLAN_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const FORBIDDEN_IDS = new Set(["__proto__", "constructor", "prototype"]);
+/** A tick's key is a checklist row's category and folded wording (plan-note-checklist.ts):
+ *  one line, and a whole note line can run long. Bounded, with the count of ticked rows
+ *  a plan keeps, so a LAN client looping unique keys cannot grow the file without end. */
+export const MAX_TICK_KEY = 1000;
+export const MAX_TICKS_PER_PLAN = 1000;
 
+/** Refuse invalid plan ids because cleaning one could tick the wrong plan. */
 function assertSafePlanId(planId: string): void {
-  if (!SAFE_PLAN_ID.test(planId) || FORBIDDEN_IDS.has(planId)) {
+  if (!isWireKey(planId)) {
     throw new Error(`checklist ticks: refusing an unsafe plan id "${scrub(planId, 32)}"`);
   }
 }
@@ -103,8 +108,12 @@ export const checklistTicksStore = {
 
   async set(planId: string, key: string, done: boolean): Promise<void> {
     assertSafePlanId(planId);
+    if (done && (key.length > MAX_TICK_KEY || /[\r\n]/.test(key))) throw new Refused(`a checklist row's key is one line of at most ${MAX_TICK_KEY} characters`);
     return writes.enqueue(async () => {
       await ensureLoaded();
+      if (done && cache.get(planId)?.has(key) !== true && (cache.get(planId)?.size ?? 0) >= MAX_TICKS_PER_PLAN) {
+        throw new Refused(`a plan keeps at most ${MAX_TICKS_PER_PLAN} ticked rows`);
+      }
 
       const next = copyOf(cache);
       // Re-insert the active plan so pruning treats it as newest.

@@ -111,3 +111,26 @@ test("control: a library that loads lists its groups", async () => {
     f.restore();
   }
 });
+
+test("a save made while the first read is still out is not overwritten by it", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const real = stubFetchWithLog(async (url) => {
+    if (url.includes("/api/layout-groups")) {
+      await held;
+      return ok([]);
+    }
+    return ok({});
+  });
+  try {
+    await mount();
+    fireEvent.click(screen.getByRole("button", { name: "simulate a save" }));
+    await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true));
+    release();
+    await settle();
+    await settle();
+    assert.equal(!!screen.queryByText("Lower third"), true, "the stale empty list did not replace the saved group");
+  } finally {
+    real.restore();
+  }
+});

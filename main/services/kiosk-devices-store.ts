@@ -4,10 +4,10 @@
 // restore. Unclaimed devices live in memory only (kiosk-presence.ts). The
 // mutations are pure functions over the array, testable without a filesystem.
 
-import { sameOutput } from "./kiosk-discovery.js";
 import { announceDevices } from "./kiosk-presence.js";
 import { mergeScreen, sameScreen, screenFrom } from "./kiosk-screen-size.js";
 import type { BoundDevice, DeviceOutput, ScreenSize } from "../types/kiosk.js";
+import { sameJson } from "./canonical-json.js";
 import { DataStore } from "./data-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { secretsMatch } from "./secret-compare.js";
@@ -24,8 +24,11 @@ export const MAX_LABEL = 128;
  * A restored binding, held to what the claim route takes. The token is the
  * server's to issue (pinSecret), so a restore lands it empty (unpinned).
  */
-const restoreCheck = checked((raw) =>
-  asArray(raw, "the bound devices").flatMap((entry, i) => {
+const restoreCheck = checked((raw) => {
+  // A claim keeps device ids unique and one device per screen; the first of a repeat is kept.
+  const firstWithId = new Map<string, number>();
+  const firstOnScreen = new Map<string, number>();
+  return asArray(raw, "the bound devices").flatMap((entry, i) => {
     const d = asObject(entry, `bound device ${i + 1}`);
     if (typeof d.id !== "string" || d.id === "") refuse(`bound device ${i + 1} has no device id`);
     // A binding no claim could have made is dropped, not the whole restore.
@@ -36,6 +39,17 @@ const restoreCheck = checked((raw) =>
     if (!isSafeKey(d.id)) refuse(`bound device ${i + 1}'s device id is not allowed`);
     // The claim route refuses a claim that names no screen.
     if (typeof d.outputId !== "string" || d.outputId === "") refuse(`bound device ${i + 1} names no screen`);
+    const idOwner = firstWithId.get(d.id);
+    const screenOwner = firstOnScreen.get(d.outputId);
+    if (idOwner !== undefined || screenOwner !== undefined) {
+      const clash = screenOwner !== undefined
+        ? `shows a screen bound device ${screenOwner} already shows`
+        : `has the same device id as bound device ${idOwner}`;
+      console.warn(`[config-snapshot] restore: bound device ${i + 1} ${clash}, so that binding was not restored; set the device up again from Screens`);
+      return [];
+    }
+    firstWithId.set(d.id, i + 1);
+    firstOnScreen.set(d.outputId, i + 1);
     const { label, enabled, ...rest } = d;
     if (label !== undefined && !isOneLine(label, MAX_LABEL)) {
       console.warn(`[config-snapshot] restore: bound device ${i + 1}'s label is not one line of at most ${MAX_LABEL} characters, so it restores without one`);
@@ -50,8 +64,8 @@ const restoreCheck = checked((raw) =>
       macs: Array.isArray(d.macs) ? d.macs.filter((m) => typeof m === "string") : [],
       token: "",
     }];
-  }),
-);
+  });
+});
 
 export const kioskDevicesStore = new DataStore<BoundDevice[]>("kiosk-devices.json", [], "config", { restoreCheck });
 
@@ -104,6 +118,11 @@ export interface ClaimDetails {
   now?: number;
 }
 
+/** A probe that reports no MACs (an agent that cannot read them) sends an
+ *  empty list, which says nothing about the hardware: keep what is stored. */
+const macsOr = (reported: string[] | undefined, stored: string[] | undefined): string[] =>
+  reported?.length ? reported : (stored ?? []);
+
 /**
  * Bind a device to an EXISTING output, so a replacement Pi inherits the slot, its
  * view, slug and QR codes. An output holds one device: claiming a held output
@@ -125,7 +144,7 @@ export function claim(
     token,
     outputId,
     label: details.label ?? existing?.label ?? details.hostname,
-    macs: details.macs ?? existing?.macs ?? [],
+    macs: macsOr(details.macs, existing?.macs),
     hostname: details.hostname ?? existing?.hostname,
     os: details.os ?? existing?.os,
     ip: details.ip ?? existing?.ip,
@@ -176,14 +195,14 @@ export function touch(
   const i = devices.findIndex((d) => d.id === id);
   if (i === -1) return devices as BoundDevice[];
   const d = devices[i];
-  const macs = seen.macs ?? d.macs;
+  const macs = macsOr(seen.macs, d.macs);
   const changed =
     (seen.mode !== undefined && seen.mode !== d.screen?.mode) ||
     d.hostname !== (seen.hostname ?? d.hostname) ||
     d.os !== (seen.os ?? d.os) ||
     d.ip !== (seen.ip ?? d.ip) ||
     // A probe without `output` leaves the stored one alone.
-    (seen.output !== undefined && !sameOutput(seen.output, d.output)) ||
+    (seen.output !== undefined && !sameJson(seen.output, d.output)) ||
     macs.length !== d.macs.length ||
     macs.some((m, k) => m !== d.macs[k]);
   // lastSeen alone is not a reason to write: it changes constantly.

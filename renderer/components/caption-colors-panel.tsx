@@ -3,7 +3,7 @@ import { invoke } from "../lib/api";
 import { useStageState } from "../main/use-stage-state";
 import { useTranscript } from "../main/use-transcript";
 import { useProdcomChannels } from "../main/use-prodcom-channels";
-import { resolveChannelColor, mergeChannels } from "../main/channel-color";
+import { resolveChannelColor, mergeChannels, savedColor } from "../main/channel-color";
 import { Button, InfoHint, toast } from "./ui";
 import { ColorField } from "./ui/color-field";
 import { Switch } from "./ui/switch";
@@ -82,7 +82,7 @@ export function CaptionColorsPanel() {
           ) : (
             <div className="flex flex-col gap-1.5">
               {rows.map((row) => {
-                const custom = saved[row.label];
+                const custom = savedColor(saved, row.label);
                 const value = resolveChannelColor({
                   channel: row.channelId,
                   label: row.label,

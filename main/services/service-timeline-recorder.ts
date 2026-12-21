@@ -31,10 +31,7 @@ import {
   type RecorderStore,
 } from "./service-recorder.js";
 
-/** "2d 3h" past a day, "3h 12m" under one — for the carry-over log line. Not
- *  fmtDuration from renderer/main/pco-timer.ts: that one is renderer-side and
- *  formats a clock-style "H:MM:SS", which reads wrong for "how long has this
- *  been sitting live in PCO" (a duration, not a countdown). */
+/** A span such as "2d 3h" or "3h 12m" for the carry-over log line. */
 function fmtCarryoverDuration(ms: number): string {
   const totalMin = Math.round(ms / 60_000);
   const days = Math.floor(totalMin / (24 * 60));
@@ -53,36 +50,28 @@ class ServiceTimelineRecorder extends ItemRecorder<ServiceTimeline> {
     return { ...ctx, endedAt: null, items: [] };
   }
 
-  /** Told by ensureRecord's split and closeIfOpen — see publishClosed's doc on the base class. */
   protected override publishClosed(record: ServiceTimeline): void {
     broadcastTimeline(record);
   }
 
-  /** Each closed run gets its length: the boot-time close uses the same closer. */
   protected closeItems(items: ServiceTimelineItem[], endIso: string): void {
     closeTimelineItems(items, endIso);
   }
 
   protected recordTick(live: LiveItemTick, record: ServiceTimeline): void {
-    // Only mutate on an item transition — between transitions nothing changes.
     if (!this.advanceItem(live)) return; // closes the OUTGOING item
-    this.openItem(live); // create/reopen the now-current item
+    this.openItem(live, record); // create/reopen the now-current item
     broadcastTimeline(record);
     this.schedulePersist();
   }
 
   /** Open (or reopen) the current item — snapshot planned length + actual start. */
-  private openItem(live: LiveItemTick): void {
-    const record = this.current;
-    if (!record) return;
+  private openItem(live: LiveItemTick, record: ServiceTimeline): void {
     const id = live.currentItemId;
     const title = liveItemTitle(live);
     const planned = plannedLengthSec(live);
     const liveStartMs = live.liveStartAt ? Date.parse(live.liveStartAt) : NaN;
-    // Shared with the SPL recorder, so the two cannot answer "is this the same
-    // run" differently about the same live service.
     const goingLiveAtMs = itemLiveSinceMs(live);
-    // The LAST entry for this id, not the first: an item can run more than once.
     const item = lastItemEntry(record.items, id);
     if (item && isStepBackTo(item, goingLiveAtMs)) {
       // Operator stepped back to an earlier item — reopen it.
@@ -92,10 +81,7 @@ class ServiceTimelineRecorder extends ItemRecorder<ServiceTimeline> {
       item.actualDurationSec = null;
       return;
     }
-    // Belt and braces for the occurrence split (see ensureRecord): an item whose
-    // last run finished more than SERVICE_GAP_MS ago is a RE-RUN, and gets its own
-    // entry rather than rewriting history. Without this a missed split let a second
-    // service silently overwrite the first service's timings in place.
+    // A run that finished more than SERVICE_GAP_MS ago gets a new entry.
     if (item) {
       console.log(
         `[service-timeline] "${scrub(title || id)}" went live again ` +
@@ -103,13 +89,7 @@ class ServiceTimelineRecorder extends ItemRecorder<ServiceTimeline> {
           `recording it as a new entry`,
       );
     }
-    // A NEW item whose PCO live_start_at predates this record by more than the
-    // same-service gap was already live in Planning Center before this record
-    // opened — a leftover from an earlier session left sitting on-air (the
-    // production incident this guards: a BENEDICTION left live since Thursday
-    // night adopted its two-day-old start and the pacing widget read +2d 10h).
-    // Clamp its start to the record's own and mark it not counted; a real item
-    // that started within the gap is unchanged.
+    // A PCO item live more than SERVICE_GAP_MS before the record opened is a carry-over: start it at the record's start and mark it uncounted.
     let startedAt = live.liveStartAt ?? new Date().toISOString();
     let counted: boolean | undefined;
     const recordStartMs = Date.parse(record.startedAt);

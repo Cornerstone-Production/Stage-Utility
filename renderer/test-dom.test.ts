@@ -119,6 +119,16 @@ describe("readLedger", () => {
     assert.equal(reads.pending(), 0, "reading the body twice must not take two reads");
   });
 
+  test("answering a real Response keeps its ok and status, and still counts the take", async () => {
+    const reads = readLedger();
+    reads.begin("/api/x");
+    const res = reads.answer(new Response('{"a":1}', { status: 200 }));
+    assert.equal(res.ok, true, "a spread Response loses ok");
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { a: 1 });
+    reads.landed();
+  });
+
   test("the page's own log line is not a read: nobody takes its answer", () => {
     const reads = readLedger();
     reads.begin("/api/log/client");
@@ -232,6 +242,17 @@ describe("the opt-in platform stubs", () => {
       off();
     }
     assert.equal(typeof g.IntersectionObserver, "undefined", "IntersectionObserver outlived its teardown");
+  });
+
+  test("installRenderDom puts back an EventSource that was there before it", () => {
+    class Sentinel {}
+    Object.defineProperty(globalThis, "EventSource", { value: Sentinel, configurable: true, writable: true });
+    const off = installRenderDom();
+    assert.notEqual((globalThis as { EventSource?: unknown }).EventSource, Sentinel, "the stub was not installed");
+    off();
+    const back = (globalThis as { EventSource?: unknown }).EventSource;
+    delete (globalThis as { EventSource?: unknown }).EventSource;
+    assert.equal(back, Sentinel, "teardown deleted the EventSource that was there before");
   });
 
   test("each is asked for on its own, and installRenderDom passes the request on", () => {

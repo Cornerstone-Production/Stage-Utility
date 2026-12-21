@@ -59,6 +59,15 @@ describe("an id that is not a Planning Center id", () => {
     });
   }
 
+  test("plans: a refused id is not taken for a Planning Center outage", async (t) => {
+    const lines = captureConsole(t, "warn", "error", "log", "info");
+    for (const bad of ["abc", "12a", "x".repeat(300)]) {
+      const out = await callRoute(stateRoutes, `/api/plans?serviceTypeId=${bad}`);
+      assert.equal(out.status, 400);
+    }
+    assert.deepEqual(lines.filter((l) => l.includes("[plans]")), [], "a refused id was logged as plans that could not be read");
+  });
+
   test("a numeric id still goes through, to the path it was built for", async () => {
     const out = await callRoute(stateRoutes, "/api/plans?serviceTypeId=123");
     assert.equal(out.status, 200);

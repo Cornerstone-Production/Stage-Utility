@@ -185,6 +185,23 @@ export function PrintControl({ className, ...sheet }: PrintSheetProps & { classN
 }
 
 /**
+ * Null once `img` has loaded `src` and decoded, else why not. decode() where the
+ * engine has it; an older one has only the load and error events, and a throw
+ * from the missing call would leave Print never opening the dialog.
+ */
+function backgroundReady(img: HTMLImageElement, src: string): Promise<unknown> {
+  if (typeof img.decode === "function") {
+    img.src = src;
+    return img.decode().then(() => null, (err: unknown) => err);
+  }
+  return new Promise((resolve) => {
+    img.addEventListener("load", () => resolve(null), { once: true });
+    img.addEventListener("error", () => resolve(new Error("the image did not load")), { once: true });
+    img.src = src;
+  });
+}
+
+/**
  * Printing a plot: `printing` mounts the sheet, `print` mounts it, waits for
  * the background to be decoded so the page is not printed without it, and
  * opens the browser's print dialog. The browser's own print (Cmd+P) mounts it
@@ -206,14 +223,10 @@ export function usePrintSheet(backgroundUrl: string | null): { printing: boolean
     flushSync(() => setPrinting(true));
     if (backgroundUrl && typeof Image !== "undefined") {
       const img = new Image();
-      img.src = backgroundUrl;
       // A background that will not decode prints as the paper it sits on; the
       // plot and its items still print. Said on /log, since the page shows
       // nothing of it.
-      const decoded = await img.decode().then(
-        () => null,
-        (err: unknown) => err,
-      );
+      const decoded = await backgroundReady(img, backgroundUrl);
       if (decoded !== null) logToServer("stageplots", `print: the background did not load (${errorMessage(decoded)}); printed without it`);
     }
     window.print();

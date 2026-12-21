@@ -2,7 +2,8 @@
 
 import { scrub } from "../scrub.js";
 import { isNameList, isOneLine, MAX_PATH_LENGTH, storedOr } from "../../types/is-record.js";
-import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, readObjectBody, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields } from "./context.js";
+import { optionalOneLine } from "../field-rules.js";
+import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, readObjectBody, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields, requiredField } from "./context.js";
 import { stageController } from "../stage-controller.js";
 import { updater } from "../updater.js";
 import { updateNoticesStore } from "../update-notices-store.js";
@@ -102,13 +103,10 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/update/track") {
       const body = await readJsonObject(req);
-      if (typeof body.branch !== "string") {
-        error(res, "body.branch (string) required");
-        return;
-      }
+      const branch = requiredField(body, "branch", "string");
       if (!lockAllows(c, body, "Switching track")) return;
       try {
-        json(res, await updater.switchTrack(body.branch));
+        json(res, await updater.switchTrack(branch));
       } catch (err) {
         replyFailure(res, err);
       }
@@ -254,11 +252,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/config/snapshots") {
       const body = await readJsonObject(req);
-      if (body.name !== undefined && !isOneLine(body.name, MAX_SNAPSHOT_NAME_LENGTH)) {
-        error(res, `body.name must be one line of at most ${MAX_SNAPSHOT_NAME_LENGTH} characters`);
-        return;
-      }
-      const saved = await configSnapshot.save(body.name ?? "");
+      const saved = await configSnapshot.save(optionalOneLine(body.name, "body.name", MAX_SNAPSHOT_NAME_LENGTH) ?? "");
       if (saved) json(res, saved, 201);
       else error(res, `This server keeps at most ${MAX_SNAPSHOTS} saved snapshots; delete one first.`, 409);
       return;

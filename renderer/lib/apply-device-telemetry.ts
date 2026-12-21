@@ -23,7 +23,7 @@ export function applyDeviceTelemetry(
   const mapSlots = (slots: StageState["slotsByView"][string]) => {
     let touched = false;
     const next = slots.map((s) => {
-      const d = devices[s.id];
+      const d = Object.hasOwn(devices, s.id) ? devices[s.id] : undefined;
       if (!d || d === s.device) return s;
       touched = true;
       return { ...s, device: d };
@@ -33,13 +33,16 @@ export function applyDeviceTelemetry(
   };
 
   const mapGroup = (group: StageState["slotsByView"]) => {
-    const out: StageState["slotsByView"] = {};
     let touched = false;
-    for (const [k, slots] of Object.entries(group)) {
-      const next = mapSlots(slots);
-      out[k] = next;
-      if (next !== slots) touched = true;
-    }
+    // fromEntries, not `out[k] =`: a view keyed "__proto__" would set the
+    // prototype of a plain object instead of an entry.
+    const out = Object.fromEntries(
+      Object.entries(group).map(([k, slots]) => {
+        const next = mapSlots(slots);
+        if (next !== slots) touched = true;
+        return [k, next];
+      }),
+    );
     return touched ? out : group;
   };
 

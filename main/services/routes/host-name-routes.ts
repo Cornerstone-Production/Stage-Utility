@@ -6,7 +6,9 @@
 //                                   {dismiss} | {undismiss}
 //
 // Turning refusal on takes the names to keep, as the operator confirmed them on
-// the card; the list becomes exactly those names.
+// the card; the list becomes exactly those names. A change that would stop
+// answering the name the request arrived by (turning refusal on without it, or
+// removing it while refusal is on) is a 409 and changes nothing.
 //
 // A write like every other setting, and the cross-origin gate applies. It also
 // has to arrive by a name answered without the list: otherwise a page reaching
@@ -15,7 +17,7 @@
 
 import type * as http from "http";
 
-import { hostNames } from "../host-names.js";
+import { type HostNamesResult, hostNames } from "../host-names.js";
 import { hostnameOf } from "../http-origin.js";
 import { type RouteCtx, error, json, readBodyOrEmpty } from "./context.js";
 
@@ -51,25 +53,26 @@ export async function hostNameRoutes({ req, res, pathname, method }: RouteCtx): 
   const dismiss = text(body.dismiss);
   const undismiss = text(body.undismiss);
 
-  let result: { ok: true } | { ok: false; error: string } = { ok: true };
+  const currentHost = hostnameOf(req.headers.host);
+  let result: HostNamesResult = { ok: true };
   if (body.enforce === false) await hostNames.turnRefusalOff();
   else if (body.enforce === true) {
     const names = body.names;
     if (!Array.isArray(names) || names.some((n) => typeof n !== "string")) {
       result = { ok: false, error: "Turning refusal on needs `names`: the names to keep on the list." };
     } else {
-      result = await hostNames.turnRefusalOn(names as string[], hostnameOf(req.headers.host));
+      result = await hostNames.turnRefusalOn(names as string[], currentHost);
     }
   }
   else if (add !== null) result = await hostNames.add(add, "added");
   else if (accept !== null) result = await hostNames.add(accept, "accepted");
-  else if (remove !== null) await hostNames.remove(remove);
+  else if (remove !== null) result = await hostNames.remove(remove, currentHost);
   else if (dismiss !== null) result = await hostNames.dismiss(dismiss);
   else if (undismiss !== null) await hostNames.undismiss(undismiss);
   else result = { ok: false, error: "Send one of enforce, add, accept, remove, dismiss or undismiss." };
 
   if (!result.ok) {
-    error(res, result.error, 400);
+    error(res, result.error, result.lockout ? 409 : 400);
     return;
   }
   json(res, hostNames.view());
