@@ -641,7 +641,9 @@ Inspect and import answer `400 {error}` for an archive refused whole: more than
 10,000 files or files its directory does not list, more than 1 GB unpacked or
 128 MB in one file, a file packing past 100 to 1, or something that would
 corrupt a store (see [Data archive](../data-archive.md)). The error names the
-file, service and field; nothing is written.
+file, service and field; nothing is written. They answer `503 {error}` when the
+server cannot unpack the archive into its scratch folder (`tmp/` in the data
+directory: full, or not writable), with the cause on an `[archive]` line.
 
 **`/api/update/apply`, `/api/update/track`, `/api/update/restart`, `/api/config/import` and
 `/api/config/snapshots/:id/recall` answer `409`** —

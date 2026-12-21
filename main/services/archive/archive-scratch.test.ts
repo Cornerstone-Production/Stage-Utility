@@ -18,6 +18,8 @@ tempDataDir("archive-scratch-");
 const { ARCHIVE_KIND, importArchive, inspectArchive } = await import("./archive-bundle.js");
 const { ArchiveScratchError, scratchRoot, unzipBounded } = await import("./archive-unzip.js");
 const { archiveRoot } = await import("./archive-paths.js");
+const { archiveRoutes } = await import("../routes/archive-routes.js");
+const { callRoute } = await import("../routes/route-harness.js");
 
 v8.setFlagsFromString("--expose-gc");
 const gc = vm.runInNewContext("gc") as () => void;
@@ -119,7 +121,25 @@ test("a scratch folder an earlier run left behind is removed, and a recent one k
   await fs.rm(recent, { recursive: true });
 });
 
-test("a scratch folder that will not take an entry is this box's failure, not a bad zip", () => {
+test("a scratch folder that will not take an entry is this box's failure, not a bad zip", (t) => {
+  captureConsole(t, "warn");
   const zip = zipSync({ "a.csv": strToU8("at\n") });
   assert.throws(() => unzipBounded(zip, path.join(scratchRoot(), "missing")), ArchiveScratchError);
+});
+
+test("a scratch area that cannot be written answers 503 naming it, on an [archive] line, with no path", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  await fs.mkdir(scratchRoot(), { recursive: true });
+  await fs.chmod(scratchRoot(), 0o500);
+  t.after(() => fs.chmod(scratchRoot(), 0o700));
+  const zip = zipSync({ "manifest.json": manifest([]) });
+  for (const route of ["/api/archive/inspect", "/api/archive/import"]) {
+    const res = await callRoute(archiveRoutes, route, { method: "POST", raw: zip });
+    assert.equal(res.status, 503, route);
+    const body = res.body;
+    assert.match(body, /could not unpack the archive to its scratch folder/);
+    assert.doesNotMatch(body, /not a readable zip/);
+    assert.ok(!body.includes(scratchRoot()), body);
+  }
+  assert.ok(lines.some((l) => l.startsWith("[archive] could not unpack the archive to its scratch folder: EACCES")), lines.join("\n"));
 });

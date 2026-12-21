@@ -37,6 +37,7 @@ import {
   dropScratch,
   makeScratch,
   refuseArchive,
+  scratchFailed,
   unzipBounded,
   type UnpackedArchive,
 } from "./archive-unzip.js";
@@ -306,7 +307,12 @@ interface Bundle {
  * however `run` ends. inspect and import both read an archive through this.
  */
 async function withBundle<T>(zip: Uint8Array, run: (bundle: Bundle) => Promise<T>): Promise<T> {
-  const dir = await makeScratch();
+  let dir: string;
+  try {
+    dir = await makeScratch();
+  } catch (err) {
+    throw scratchFailed(err);
+  }
   try {
     return await run(open(zip, dir));
   } finally {

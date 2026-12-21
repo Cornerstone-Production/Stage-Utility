@@ -24,7 +24,7 @@
 // RATIO stops the cheapest bomb the byte caps allow: eight 127 MB entries of
 // zeros zip to 1 MB and pass both, then fill a gigabyte. It covers only data
 // that packs past 100 to 1: a 53 to 1 bomb of eight 127 MB entries passes it and
-// fills a gigabyte of scratch, which TOTAL then stops. Measured on that heavy archive,
+// every other cap, and fills 1016 MB of scratch on disk. Measured on that heavy archive,
 // deflate level 6 as the export writes it: spl.csv 6.5 to 1 (19 for a meter
 // reading one constant metric), attendance.csv 7 (15 in an empty room),
 // events.csv 12, baptism.csv 10, manifest.json 12, the spl, attendance and
@@ -139,12 +139,21 @@ export class UnpackedArchive {
   }
 }
 
-/** The scratch folder could not take an entry: this box's failure, not the archive's. */
+/** The scratch folder could not be made or take an entry: this box's failure,
+ *  not the archive's, so a 503 rather than the 400 of a refusal. */
 export class ArchiveScratchError extends Error {
+  readonly status = 503;
   constructor(cause: unknown) {
     super(`could not unpack the archive to its scratch folder: ${errorMessage(cause)}`, { cause });
     this.name = "ArchiveScratchError";
   }
+}
+
+/** The one place a scratch failure is made, so every one is on an [archive] line. */
+export function scratchFailed(cause: unknown): ArchiveScratchError {
+  const err = new ArchiveScratchError(cause);
+  console.warn(`[archive] ${scrubCause(err.message)}`);
+  return err;
 }
 
 /**
@@ -201,7 +210,7 @@ export function unzipBounded(zip: Uint8Array, dir: string, limits: UnzipLimits =
       fs.writeSync(fd, chunk);
       return true;
     } catch (err) {
-      failure = new ArchiveScratchError(err);
+      failure = scratchFailed(err);
       return false;
     }
   };
@@ -219,7 +228,7 @@ export function unzipBounded(zip: Uint8Array, dir: string, limits: UnzipLimits =
     try {
       fd = fs.openSync(files.place(file.name), "wx");
     } catch (err) {
-      failure = new ArchiveScratchError(err);
+      failure = scratchFailed(err);
       return;
     }
     const token = `${streamed}`;
