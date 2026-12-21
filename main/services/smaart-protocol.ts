@@ -286,12 +286,15 @@ export class ModernSmaartAdapter implements SmaartAdapter {
     } catch {
       return;
     }
-    // Correlate by sequenceNumber. FIFO only for a frame that carries none (the
-    // server does not always echo it, and requests are few and serialized): a
-    // number that matches nothing is a late reply to a request that timed out,
-    // and must not resolve the next one.
+    // Correlate by sequenceNumber. A number this client issued that is no longer
+    // pending is a late reply to a request that timed out, and must not resolve
+    // the next one. Any other frame (no number, or one this client never issued:
+    // the server does not always echo ours) goes FIFO, as requests are few and
+    // serialized.
     const echoed = num(msg.sequenceNumber);
-    const idx = echoed === null ? (this.pending.length ? 0 : -1) : this.pending.findIndex((p) => p.seq === echoed);
+    const ours = echoed !== null && echoed >= 1 && echoed < this.seq;
+    let idx = ours ? this.pending.findIndex((p) => p.seq === echoed) : -1;
+    if (!ours && this.pending.length) idx = 0;
     if (idx === -1) {
       if (echoed !== null && !this.strayLogged) {
         this.strayLogged = true;

@@ -128,6 +128,16 @@ test("Smaart: a reply carrying no sequence number still answers the oldest reque
   assert.deepEqual((await inputs).map((i) => i.channelName), ["FOH"]);
 });
 
+test("Smaart: a reply numbered by the server's own count, not ours, still answers the oldest request", async (t) => {
+  useFakeSocket(t);
+  const { adapter, control } = await connected();
+
+  const inputs = adapter.listInputs();
+  control.reply({ sequenceNumber: lastSeq(control) + 9000, response: devices("FOH") });
+
+  assert.deepEqual((await inputs).map((i) => i.channelName), ["FOH"], "a number this client never issued dropped the reply");
+});
+
 const meter = { deviceName: "dev", channelName: "FOH", channelIndex: 0, streamEndpoint: "/s/FOH" };
 const frame = { deviceName: "dev", channelName: "FOH", timestamp: null, metrics: [{ "SPL A Slow": 80 }] };
 
