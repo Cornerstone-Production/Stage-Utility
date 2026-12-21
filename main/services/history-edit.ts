@@ -77,9 +77,13 @@ export function assertSaved(action: string, ...serviceKeys: string[]): void {
   for (const k of serviceKeys) if (RECORDERS.some((r) => r.isHolding(k))) throw new ServiceNotSavedError(action, k);
 }
 
-/** Is a recorder on this box writing this service, live or holding a save it is retrying? */
+/**
+ * Is a recorder on this box writing this service: an open record of it in
+ * memory, whether or not a tick came lately (it saves that record over the
+ * store's when it closes), or a closed one whose save it is retrying?
+ */
 export function heldByRecorder(serviceKey: string): boolean {
-  return RECORDERS.some((r) => r.isRecording(serviceKey) || r.isHolding(serviceKey));
+  return RECORDERS.some((r) => r.getOpenRecord()?.serviceKey === serviceKey || r.isHolding(serviceKey));
 }
 
 /** The one definition of live, used by assertNotLive and GET /api/history/live. */

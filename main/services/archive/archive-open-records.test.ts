@@ -105,15 +105,16 @@ test("an imported open record a recorder here is writing stays open", async (t) 
   captureConsole(t, "log", "warn", "error");
   const key = "st1:p1:live";
   const zip = await archiveOfOpen(key);
-  // The timeline recorder live on that service, as a tick leaves it.
+  // The timeline recorder with that service's record open, and no tick for
+  // longer than the gap that ends "live": it still saves that record when it
+  // closes, so a close here would be written over.
   const rec = serviceTimelineRecorder as unknown as { current: unknown; currentKey: string | null; lastLiveAt: number };
   rec.current = timeline(key);
   rec.currentKey = key;
-  rec.lastLiveAt = Date.now();
+  rec.lastLiveAt = 0;
   t.after(() => {
     rec.current = null;
     rec.currentKey = null;
-    rec.lastLiveAt = 0;
   });
 
   const res = await importArchive(zip);
@@ -122,4 +123,27 @@ test("an imported open record a recorder here is writing stays open", async (t) 
   for (const store of [serviceTimelineStore, attendanceStore, splHistoryStore]) {
     assert.equal((await store.get(key))!.endedAt, null);
   }
+});
+
+test("a close whose save fails is returned, and the others still close", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:disk";
+  const zip = await archiveOfOpen(key);
+  // The import writes the record open; only the close's save is refused.
+  const upsert = splHistoryStore.upsert.bind(splHistoryStore);
+  t.mock.method(splHistoryStore, "upsert", async (r: { endedAt: string | null }) => {
+    if (r.endedAt != null) throw new Error("no space left on device");
+    return upsert(r as never);
+  });
+
+  const res = await importArchive(zip);
+  assert.equal((await serviceTimelineStore.get(key))!.endedAt, at("09:42"), "the timeline after it still closed");
+  assert.equal((await attendanceStore.get(key))!.endedAt, at("09:42"));
+  assert.equal((await splHistoryStore.get(key))!.endedAt, null);
+  assert.deepEqual(res.openRecordsClosed, [key]);
+  assert.match(res.openCloseFailed ?? "", /could not save 1 closed record\(s\): no space left on device/);
+  assert.ok(
+    lines.includes(`[history] import: could not close the open spl record of ${key}, so the next start closes it: no space left on device`),
+    lines.join("\n"),
+  );
 });

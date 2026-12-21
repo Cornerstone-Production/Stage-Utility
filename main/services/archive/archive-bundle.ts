@@ -658,14 +658,20 @@ export async function importArchive(
   const openRecordsClosed = new Set<string>();
   let openCloseFailed: string | null = null;
   try {
-    for (const c of await closeOpenRecords({ only: touchedKeys, held: heldByRecorder })) {
+    const { closed, failed } = await closeOpenRecords({ only: touchedKeys, held: heldByRecorder });
+    for (const c of closed) {
       openRecordsClosed.add(c.serviceKey);
       console.log(
         `[history] import: closed the open ${scrub(c.store)} record of ${scrub(c.serviceKey)} at ${scrub(c.endedAt)}, ` +
           (c.measured ? "the last in-service people count" : "the latest stamp it holds"),
       );
     }
+    for (const f of failed) {
+      console.warn(`[history] import: could not close the open ${scrub(f.store)} record of ${scrub(f.serviceKey)}, so the next start closes it: ${scrubCause(f.reason)}`);
+    }
+    if (failed.length > 0) openCloseFailed = `could not save ${failed.length} closed record(s): ${failed[0]!.reason}`;
   } catch (err) {
+    // A store that could not be listed: nothing was closed.
     openCloseFailed = errorMessage(err);
     console.warn(`[history] import: could not close the open records it brought in, so the next start closes them: ${scrubCause(openCloseFailed)}`);
   }

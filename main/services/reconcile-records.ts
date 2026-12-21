@@ -281,22 +281,39 @@ export interface ClosedRecord {
   measured: boolean;
 }
 
+/** What closeOpenRecords did: each record closed, and each whose save failed, with why. */
+export interface CloseResult {
+  closed: ClosedRecord[];
+  failed: { serviceKey: string; store: ClosedRecord["store"]; reason: string }[];
+}
+
 /**
  * Close the open records no recorder is writing, at the end endFor gives them:
  * the last moment their own stamps or an in-service people count show the
  * service running, never "now". `only` limits it to those keys (an import's);
  * a key `held` answers true for is left open, since a recorder here is writing
- * it. Throws on the first save that fails, having closed what came before.
+ * it. A save that fails is returned in `failed` and the rest still closed.
  */
 export async function closeOpenRecords(
   opts: { only?: ReadonlySet<string>; held?: (serviceKey: string) => boolean } = {},
-): Promise<ClosedRecord[]> {
+): Promise<CloseResult> {
   const attendance = await attendanceStore.list();
   const witness = inServiceWitness(attendance);
   const wanted = (key: string) => (!opts.only || opts.only.has(key)) && !opts.held?.(key);
-  const closed: ClosedRecord[] = [];
-  const done = (store: ClosedRecord["store"], rec: { serviceKey: string }, end: { iso: string; measured: boolean }) =>
-    closed.push({ serviceKey: rec.serviceKey, store, endedAt: end.iso, measured: end.measured });
+  const result: CloseResult = { closed: [], failed: [] };
+  const save = async <T extends { serviceKey: string }>(
+    store: ClosedRecord["store"],
+    upsert: (r: T) => Promise<void>,
+    rec: T,
+    end: { iso: string; measured: boolean },
+  ) => {
+    try {
+      await upsert(rec);
+      result.closed.push({ serviceKey: rec.serviceKey, store, endedAt: end.iso, measured: end.measured });
+    } catch (err) {
+      result.failed.push({ serviceKey: rec.serviceKey, store, reason: errorMessage(err) });
+    }
+  };
 
   // Each open record is fetched with get(), which hands out a copy: list()
   // answers the cached records, and closing one of those in place before a
@@ -304,15 +321,13 @@ export async function closeOpenRecords(
   for (const rec of await openRecords(attendanceStore, attendance.filter((r) => wanted(r.serviceKey)))) {
     const end = endFor(rec, witness);
     rec.endedAt = end.iso;
-    await attendanceStore.upsert(rec);
-    done("attendance", rec, end);
+    await save("attendance", (r) => attendanceStore.upsert(r), rec, end);
   }
   for (const rec of await openRecords(splHistoryStore, (await splHistoryStore.list()).filter((r) => wanted(r.serviceKey)))) {
     const end = endFor(rec, witness);
     stampItemEnds(itemsOf(rec), end.iso);
     rec.endedAt = end.iso;
-    await splHistoryStore.upsert(rec);
-    done("spl", rec, end);
+    await save("spl", (r) => splHistoryStore.upsert(r), rec, end);
   }
   for (const rec of await openRecords(serviceTimelineStore, (await serviceTimelineStore.list()).filter((r) => wanted(r.serviceKey)))) {
     const end = endFor(rec, witness);
@@ -326,10 +341,9 @@ export async function closeOpenRecords(
       );
     }
     rec.endedAt = end.iso;
-    await serviceTimelineStore.upsert(rec);
-    done("timeline", rec, end);
+    await save("timeline", (r) => serviceTimelineStore.upsert(r), rec, end);
   }
-  return closed;
+  return result;
 }
 
 export async function reconcileOpenRecords(): Promise<void> {
@@ -346,7 +360,10 @@ export async function reconcileOpenRecords(): Promise<void> {
     console.log(`[reconcile] the repair of records an older version closed at boot failed, and runs again next boot: ${scrubCause(errorMessage(err))}`);
     repairFailure = err;
   }
-  const closed = (await closeOpenRecords()).length;
-  if (closed > 0) console.log(`[reconcile] closed ${closed} orphaned open record(s) from a prior run`);
+  const { closed, failed } = await closeOpenRecords();
+  if (closed.length > 0) console.log(`[reconcile] closed ${closed.length} orphaned open record(s) from a prior run`);
   if (repairFailure) throw repairFailure;
+  if (failed.length > 0) {
+    throw new Error(`could not save ${failed.length} closed record(s), first ${failed[0]!.serviceKey}: ${failed[0]!.reason}`);
+  }
 }
