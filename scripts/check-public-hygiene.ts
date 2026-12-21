@@ -434,6 +434,8 @@ function lineFindings(line: string, prepared: PreparedTerms): { message: string;
     if (net.isIPv6(m[0]) && ipv6Fails(m[0])) out.push({ message: `IPv6 address ${m[0]}` });
   }
   for (const m of line.matchAll(EMAIL)) {
+    // `user:secret@host` is a URL's credentials, not an address: the part before @ follows a colon.
+    if (line[m.index - 1] === ":") continue;
     if (!emailAllowed(m[0], m[1])) out.push({ message: `email address ${m[0]}` });
   }
   for (const m of line.matchAll(HOME_PATH)) {

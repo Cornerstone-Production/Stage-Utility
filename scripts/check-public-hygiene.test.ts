@@ -168,6 +168,7 @@ describe("the address, email and path rules at their edges", () => {
     /* 15 */ `hosts ${host("studio-mac", "local")} ${host("foh-rack", "lan")} ${host("nas", "home.arpa")}`,
     /* 16 */ `fine: ${host("stage", "local")} ${host("Stage", "local")} .env.local settings.local.json \${name}.local`,
     /* 17 */ `windows: ${["c:", "users", "jdoe", "x"].join("\\")} and ${["C:", "Users", "jdoe", "x"].join("\\\\\\\\")}`,
+    /* 18 */ `credentials, not an address: https://x-access-token:${"t".repeat(8)}@github.com/o/r but ${email("jane", "corp.com")}`,
   ].join("\n");
 
   it("reports exactly these findings", () => {
@@ -191,6 +192,7 @@ describe("the address, email and path rules at their edges", () => {
       `rules.md:15: LAN host name ${host("studio-mac", "local")}`,
       `rules.md:17: home path ${["C:", "Users", "jdoe"].join("\\\\\\\\")}`,
       `rules.md:17: home path ${["c:", "users", "jdoe"].join("\\")}`,
+      `rules.md:18: email address ${email("jane", "corp.com")}`,
     ]);
   });
 });
