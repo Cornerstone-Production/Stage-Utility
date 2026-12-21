@@ -796,8 +796,10 @@ ignores a `server` file, or a discovery reply, that is not in that shape, and sa
 refuses such a `STAGE_SERVER`. A Mac's `--browser` kiosk holds a discovery reply to
 the same rules, and skips a reply that fails them on one network without missing a
 server answering on the next. It says so in the system log, which
-`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'` reads. It does not
-check its `server` file or a `STAGE_SERVER`. This is a check on form only. It does not
+`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'` reads. It holds its
+`server` file to the same rules: one that is not such an address is ignored, with a
+`[kiosk]` line in the system log, and the Mac finds its server by discovery instead. The
+installer refuses such a `STAGE_SERVER` as the Linux one does. This is a check on form only. It does not
 tell a Stage Utility server's reply from one sent by any other host on the network,
 which a well-formed reply can still come from.
 
