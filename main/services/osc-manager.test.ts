@@ -599,6 +599,23 @@ describe("OSC targets are switched on", () => {
     await oscManager.whenListening();
   });
 
+  test("what a read switched on is judged against the file the start reads, not an earlier read of one since saved over", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const T = "bcbcbcbc-0000-4000-8000-00000000000f";
+    const target = { id: T, name: "Saved over", config: { host: IP_HOST, port: 8000 } };
+    // An earlier release's file: off, unmarked. Reading it switches the target on.
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ ...target, enabled: false }]), "utf8");
+    await oscStore.reload();
+    // The operator then saves it on, with the mark; the file no longer holds anything to switch on.
+    await oscStore.save([{ ...target, enabled: true, offMeansOff: true }]);
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
+    await oscManager.init();
+    // A read left over from the file as it WAS made the beta.4 bridge keep this one off.
+    assert.equal(oscManager.listTargets().find((x) => x.id === T)?.enabled, true, "a target the operator saved on was kept off by a read of the file before the save");
+    await oscManager.whenListening();
+  });
+
   test("restoring a 1.29.1-beta.4 backup keeps the targets switched off there off", async (t) => {
     captureConsole(t, "log");
     captureConsole(t, "warn");
