@@ -597,6 +597,8 @@ about eight hundred such tab-days a day.
 
 A tab that cannot open its socket reads the Worker's heartbeat every minute and its
 docs every 10 minutes, about 2,000 requests a day for as long as it stays open.
+A socket still connecting after 15 seconds is closed and tried again on the same backoff, and the
+page logs `[public-live] the live connection was lost (it did not open in time)` to the browser console once per streak.
 
 A flood that used the allowance up would stop the public page until 00:00 UTC (the
 files it loads from Cloudflare's static service are not counted, so they keep loading)
