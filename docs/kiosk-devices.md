@@ -33,6 +33,13 @@ On a Mac the same command installs the [Mac output helper](#installing-the-mac-o
 instead of a browser. For a Mac the helper cannot run on, `-s -- --browser` after
 `sh` installs a Chrome kiosk instead. On Windows it installs a launcher that follows
 the server's version on its own: see [The Windows kiosk's launcher](#the-windows-kiosks-launcher).
+On Linux it runs the display as the desktop account (uid 1000, or `STAGE_KIOSK_UID`;
+failing that, the account that ran `sudo`, or `pi` when it was run from a root shell) and starts Chromium on a page in the
+device's state folder, readable only by that account, which shows "Waiting for Stage
+Utility at" and the server's host and port until it answers, then opens it. The device's
+token is never on Chromium's command line, and a server that is down when the
+display starts does not put it on Chromium's error page. Running the installer
+again keeps the device id and restarts the display on the new launcher.
 
 **3. Set it up.** Open **Screens**. A screen that has been heard and not set up
 is named in a banner at the top of the page, with **Set up** beside it, and again
@@ -695,6 +702,18 @@ installer on the device.
 
 Where broadcast does not cross a VLAN, write the server address into a `server`
 file beside the device id and discovery is skipped.
+
+A Linux kiosk takes an address only as `http://` or `https://` (none means
+`http://`), a host and an optional port, with nothing after it. The host is an IPv4
+address of four 0-255 octets with no leading zeros, or a name of letters, digits, `.`
+and `-` that does not end in `.` and whose last part is not a number or `0x`
+followed by hex digits. The port is 1 to 65535 and not one the browser blocks (the
+[Fetch standard's bad ports](https://fetch.spec.whatwg.org/#port-blocking), such as
+22 or 6000). A server id is only letters, digits, `.`, `_` and `-`. The kiosk
+ignores a `server` file, or a discovery reply, that is not in that shape, and says so in `journalctl -u stage-utility-kiosk`; the installer
+refuses such a `STAGE_SERVER`. This is a check on form only. It does not tell a Stage
+Utility server's reply from one sent by any other host on the network, which a
+well-formed reply can still come from.
 
 ## Reliability, honestly
 
