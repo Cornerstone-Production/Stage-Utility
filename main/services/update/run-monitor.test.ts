@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { ApplyWatchdog, STALL_TIMEOUT_MS } from "./run-monitor.js";
+import { ApplyWatchdog, isThisRunsResult, STALL_TIMEOUT_MS } from "./run-monitor.js";
 
 // The bug: an apply that dies without writing a result file leaves the UI on
 // "Downloading update… 20%" indefinitely. Watched happen on a real box — the
@@ -60,5 +60,28 @@ describe("ApplyWatchdog", () => {
     w.touch(T0);
     assert.equal(w.silentFor(T0 + 1 * MIN), "1 minute");
     assert.equal(w.silentFor(T0 + 12 * MIN), "12 minutes");
+  });
+});
+
+describe("isThisRunsResult", () => {
+  // The shell writers stamp whole seconds. A download refused at once fails
+  // inside the second the run started in, so its stamp is before the start to
+  // the millisecond; read that way, the verdict was discarded and the operator
+  // waited out the ten-minute stall for a run that had already said why.
+  const started = Date.parse("2026-12-21T15:00:07.640Z");
+
+  it("takes a result stamped in the second the run started", () => {
+    assert.equal(isThisRunsResult("2026-12-21T15:00:07Z", started), true);
+  });
+
+  it("takes a later one", () => {
+    assert.equal(isThisRunsResult("2026-12-21T15:00:08Z", started), true);
+    assert.equal(isThisRunsResult("2026-12-21T15:00:07.900Z", started), true);
+  });
+
+  it("refuses one from an earlier second, and one with no stamp", () => {
+    assert.equal(isThisRunsResult("2026-12-21T15:00:06Z", started), false);
+    assert.equal(isThisRunsResult("", started), false);
+    assert.equal(isThisRunsResult("not a date", started), false);
   });
 });

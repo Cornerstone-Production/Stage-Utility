@@ -1578,7 +1578,7 @@ pick() {
   claimed="\$(printf '%s\\n' "\$replies" | grep '"claimed":true' | head -n 1)"
   if [ -n "\$mine" ]; then printf '%s' "\$mine"
   elif [ -n "\$claimed" ]; then printf '%s' "\$claimed"
-  else printf '%s\\n' "\$replies" | tail -n 1
+  else printf '%s\\n' "\$replies" | head -n 1
   fi
 }
 
