@@ -58,6 +58,8 @@ interface Fake {
   launcher: Buffer;
   /** True to drop the connection instead of serving the launcher. */
   failDownload: boolean;
+  /** Paths answered with a redirect to /moved/<path>, which serves the same thing. */
+  redirect?: string[];
   /** Called as the launcher is requested, before it is answered. */
   onDownload?: () => void;
   /** The launcher's signature: the release key's over `launcher` unless set; null for none (404). */
@@ -73,6 +75,12 @@ async function fakeServer(): Promise<Fake> {
   fake.server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     fake.paths.push(url.pathname);
+    if (fake.redirect?.includes(url.pathname)) {
+      res.writeHead(302, { location: `${fake.base}/moved${url.pathname}${url.search}` });
+      res.end();
+      return;
+    }
+    url.pathname = url.pathname.replace(/^\/moved/, "");
     if (url.pathname === "/kiosk/kiosk-windows.ps1.sig" && fake.sig !== null) {
       res.writeHead(200, { "content-type": "application/octet-stream" });
       res.end(fake.sig ?? KEY.sign(fake.launcher));
@@ -328,6 +336,39 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
       await runUpdater();
       assert.equal(log().length, 3, "silent again after it answered, so a second outage is said too");
     });
+
+    // The server never answers these with a redirect, so one is refused: nothing on
+    // the way can send the download elsewhere, or from https down to http.
+    it("follows no redirect from the check: nothing is downloaded, and the moved address is never asked", async () => {
+      const f = await serve();
+      f.answer = updateToNew();
+      pointAt(f.base);
+      f.redirect = ["/api/machine-updates/check"];
+      const r = await runUpdater();
+      assert.equal(r.status, 0, r.out + r.err);
+      assert.deepEqual(launcher(), OLD);
+      assert.equal(f.downloads, 0);
+      assert.deepEqual(f.paths.filter((p) => p.startsWith("/moved/")), []);
+      // Answered without one, the same server's update goes through.
+      f.redirect = [];
+      await runUpdater();
+      assert.deepEqual(launcher(), NEW);
+    });
+
+    for (const download of ["/kiosk/kiosk-windows.ps1", "/kiosk/kiosk-windows.ps1.sig"]) {
+      it(`follows no redirect from ${download}: retrying, the launcher left as it is, the moved address never asked`, async () => {
+        const f = await serve();
+        f.answer = updateToNew();
+        pointAt(f.base);
+        f.redirect = [download];
+        const r = await runUpdater();
+        assert.equal(r.status, 0, r.out + r.err);
+        assert.deepEqual(launcher(), OLD);
+        assert.equal(readStatus().state, "retrying");
+        assert.deepEqual(f.paths.filter((p) => p.startsWith("/moved/")), []);
+        assert.deepEqual(leftovers(), []);
+      });
+    }
 
     it("update: downloads, verifies and replaces the launcher byte for byte, and the next check says it updated", async () => {
       const f = await serve();
@@ -844,6 +885,20 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
       assert.ok(!fs.existsSync(path.join(state, "kiosk.ps1")), "the refused launcher was not installed");
       assert.deepEqual(leftovers(), [], "the refused download was not left in Program Files");
     });
+
+    for (const at of ["/kiosk/kiosk-windows.ps1", "/api/machine-updates/check"]) {
+      it(`follows no redirect from ${at}, and installs nothing`, async () => {
+        const f = await serve();
+        f.answer = { version: sha(NEW), update: false, reason: "x" };
+        f.redirect = [at];
+        noLauncher();
+        const r = await install(f.base);
+        assert.notEqual(r.status, 0, r.out);
+        assert.ok(!fs.existsSync(path.join(state, "kiosk.ps1")));
+        assert.deepEqual(f.paths.filter((p) => p.startsWith("/moved/")), []);
+        assert.deepEqual(leftovers(), []);
+      });
+    }
 
     it("leaves a launcher already there alone when the download is refused", async () => {
       const f = await serve();

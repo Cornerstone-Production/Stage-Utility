@@ -70,6 +70,10 @@ function Get-DownloadOrigin {
   return ''
 }
 
+# Every download is from the server itself, which never answers one with a
+# redirect: -MaximumRedirection 0 refuses one (Windows PowerShell and pwsh both
+# throw), so nothing on the way can send a download elsewhere, or down to http.
+#
 # One script from the server, parsed before it replaces anything. With an $Accept
 # block, it is given the download's SHA-256 first and throws to refuse the file.
 # It is staged in Program Files, under a name nobody could have guessed, never
@@ -80,7 +84,7 @@ function Save-KioskScript([string]$From, [string]$Name, [string]$To, [scriptbloc
   New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
   $temp = Join-Path $AppDir ('{0}.{1}.tmp' -f $Name, [guid]::NewGuid().ToString('N'))
   try {
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "$From/kiosk/$Name" -OutFile $temp
+    Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 60 -Uri "$From/kiosk/$Name" -OutFile $temp
     if ($Accept) { & $Accept (Get-FileHash -Algorithm SHA256 -LiteralPath $temp).Hash.ToLowerInvariant() }
     $tokens = $null
     $errors = $null
@@ -104,7 +108,7 @@ function Install-Launcher([string]$From, [string]$Machine, [string]$To) {
   $accept = {
     param([string]$Got)
     $query = 'machine={0}&platform=windows&have={1}&host={2}' -f [uri]::EscapeDataString($Machine), $Got, [uri]::EscapeDataString([string]$env:COMPUTERNAME)
-    $answer = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$From/api/machine-updates/check?$query").Content | ConvertFrom-Json
+    $answer = (Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30 -Uri "$From/api/machine-updates/check?$query").Content | ConvertFrom-Json
     $want = [string]$answer.version
     if ($want -notmatch '^[0-9a-f]{64}$') { throw "$From did not name a SHA-256 for the launcher" }
     if ($Got -ne $want) { throw "kiosk-windows.ps1 from $From has SHA-256 $Got, expected $want" }
@@ -149,7 +153,7 @@ function Save-SigningKey([string]$From) {
   }
   $temp = Join-Path $AppDir ('release-signing.{0}.tmp' -f [guid]::NewGuid().ToString('N'))
   try {
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "$From/kiosk/release-signing.pub.xml" -OutFile $temp
+    Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 60 -Uri "$From/kiosk/release-signing.pub.xml" -OutFile $temp
     if (-not (Test-SigningKeyXml -Xml ([IO.File]::ReadAllText($temp)))) {
       throw "the release signing key from $From is not a 3072-bit RSA key"
     }

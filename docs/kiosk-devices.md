@@ -450,7 +450,10 @@ launcher put in place by an older install's updater, before the installer has
 been run again, reads `bound-to` from the state folder while its own folder has
 none.
 
-**Where it downloads from.** The address in `STAGE_DOWNLOAD_FROM` if set, else
+**Where it downloads from.** Every download, by the installer and by the updater,
+is from that server itself, and follows no redirect: the server never answers one
+with a redirect, so one is refused rather than followed elsewhere, or from `https`
+down to `http`. The address in `STAGE_DOWNLOAD_FROM` if set, else
 `STAGE_SERVER` (which also pins the PC to that server, as on a Mac), else the one the
 server stamped into the installer when it served it, else the `server` file of an
 earlier install. An installer saved and run by hand has no stamped address:
