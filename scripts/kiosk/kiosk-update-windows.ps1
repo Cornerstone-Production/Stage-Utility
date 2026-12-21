@@ -207,11 +207,18 @@ function Test-ReleaseSignature($Key, [string]$File, [string]$Signature) {
 
 # Why kiosk.ps1 must not be written where it is, or '' when it may: an owner that
 # is not SYSTEM or Administrators, or an ACE letting any other account change the
-# state folder or the file. Not fixed here: the folder is the installer's to lock,
-# and SYSTEM tidying a folder somebody else could write would adopt whatever they
-# left in it.
+# state folder or the file; or anything in the folder that is a link, or that
+# another account owns, which it made or can still change. The installer's
+# Test-StateDirLocked refuses the same, so running it again, as this asks, locks the
+# folder. Not fixed here: the folder is the installer's to lock, and SYSTEM tidying
+# a folder somebody else could write would adopt whatever they left in it.
 function Get-StateDirProblem {
   if (-not $OnWindows) { return '' }
+  foreach ($child in @(Get-ChildItem -LiteralPath $StateDir -Force)) {
+    if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { return "$($child.FullName) is a link" }
+    $owner = (Get-Acl -LiteralPath $child.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @($SystemSid, $AdminsSid)) { return "$($child.FullName) is owned by $owner" }
+  }
   foreach ($path in @($StateDir, $Launcher)) {
     $acl = Get-Acl -LiteralPath $path
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
