@@ -212,6 +212,24 @@ describe("release-level.sh reads the levels from the shared list", () => {
     assert.equal(repo.level("HEAD~3..HEAD"), "minor");
     assert.equal(repo.level("HEAD~2..HEAD"), "patch");
   });
+
+  it("a body breaks only by the footer, never by the phrase in prose", () => {
+    const levelWithBody = (subject: string, body: string) => {
+      repo.git("commit", "-q", "--allow-empty", "-m", subject, "-m", body);
+      return repo.level("HEAD~1..HEAD");
+    };
+    for (const prose of [
+      "Removes the old BREAKING CHANGE guard from the notes.",
+      "BREAKING CHANGE without a colon is a sentence, not a footer.",
+      "  BREAKING CHANGE: indented, so quoted rather than a footer.",
+    ]) {
+      assert.equal(levelWithBody("fix(x): a bug", prose), "patch", prose);
+      assert.equal(levelWithBody("feat(x): a capability", prose), "minor", prose);
+    }
+    for (const footer of ["BREAKING CHANGE: slots.json from before this will not load", "BREAKING-CHANGE: slots.json from before this will not load"]) {
+      assert.equal(levelWithBody("fix(x): a bug", `Why it breaks.\n\n${footer}`), "major", footer);
+    }
+  });
 });
 
 describe("an override's \"as\" counts a commit at a lower level", () => {
