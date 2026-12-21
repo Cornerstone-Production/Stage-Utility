@@ -166,7 +166,7 @@ describe("the address, email and path rules at their edges", () => {
     /* 13 */ `fine: ${v6("2001", "db8", "", "1")} ${v6("", "", "1")} ${v6("fe80", "", "1")} ${v6("fd00", "", "5")} ${v6("ff02", "", "fb")} ${v6("", "", "ffff", "192.0.2.1")}`,
     /* 14 */ `ids, not addresses: ${v6("c1", "", "3")} ${v6("7", "", "3")} ${v6("abc", "", "")} std::vec 12:34:56 02:00:00:aa:bb:01`,
     /* 15 */ `hosts ${host("studio-mac", "local")} ${host("foh-rack", "lan")} ${host("nas", "home.arpa")}`,
-    /* 16 */ `fine: ${host("stage", "local")} ${host("Stage", "local")} .env.local settings.local.json \${name}.local`,
+    /* 16 */ `fine: ${host("stage", "local")} ${host("Stage", "local")} .env.local settings.local.json \${name}.local -ax::${host("fe801", "home.arpa")}`,
     /* 17 */ `windows: ${["c:", "users", "jdoe", "x"].join("\\")} and ${["C:", "Users", "jdoe", "x"].join("\\\\\\\\")}`,
     /* 18 */ `credentials, not an address: https://x-access-token:${"t".repeat(8)}@github.com/o/r but ${email("jane", "corp.com")}`,
   ].join("\n");
