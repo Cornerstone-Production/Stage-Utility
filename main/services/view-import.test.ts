@@ -13,7 +13,7 @@ const { buildViewBundle } = await import("./view-export.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { oscManager } = await import("./osc-manager.js");
 const { rosstalkManager } = await import("./rosstalk-manager.js");
-const { rosstalkStore } = await import("./rosstalk-store.js");
+const { rosstalkTargets } = await import("./rosstalk-store.js");
 
 const { stageController } = await import("./stage-controller.js");
 // The controller holds the views the import adds to, so a test that seeds the file loads them too.
@@ -139,7 +139,7 @@ describe("importing a bundle", () => {
       await assert.rejects(() => applyViewBundle(bundle(over)), message);
       assert.deepEqual(await viewsStore.load(), [], "a view landed from a file that was refused");
       assert.deepEqual(await oscStore.load(), [], "an OSC target was written");
-      assert.deepEqual(await rosstalkStore.loadTargets(), [], "a RossTalk target was written");
+      assert.deepEqual(await rosstalkTargets.load(), [], "a RossTalk target was written");
     });
   }
 
@@ -234,7 +234,7 @@ describe("importing a bundle", () => {
     const t = { id: "rt-1", name: "Switcher", enabled: false, config: { host: "192.168.1.60", port: 7788, family: "carbonite" as const } };
     const first = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [t] } }));
     assert.deepEqual(first.targetsAdded, [{ kind: "rosstalk", id: "rt-1", name: "Switcher" }]);
-    assert.ok((await rosstalkStore.loadTargets()).some((x) => x.id === "rt-1"), "the imported target is not in the file");
+    assert.ok((await rosstalkTargets.load()).some((x) => x.id === "rt-1"), "the imported target is not in the file");
     assert.ok(rosstalkManager.listTargets().some((x) => x.id === "rt-1"), "the imported target is not in the server");
     const again = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [{ ...t, name: "Theirs" }] } }));
     assert.deepEqual(again.targetsKept, [{ kind: "rosstalk", id: "rt-1", name: "Theirs" }]);

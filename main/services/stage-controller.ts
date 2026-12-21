@@ -18,7 +18,7 @@ import {
   repointBoards,
 } from "./slot-boards.js";
 import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
-import { copyName, isOneLine } from "../types/is-record.js";
+import { copyName, isOneLine, isRecord } from "../types/is-record.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
 import { keepUnreadableObjects, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 import type { OwnedBy } from "../types/automation.js";
@@ -122,6 +122,7 @@ import { cleanRoles, RolesRefused, rolesRefusal, serviceCueRolesStore, seedRoles
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import type { DuplicateCheck } from "../types/kiosk.js";
 import { recheckServerId } from "./kiosk-responder.js";
+import { DEFAULT_BAPTISM_AUTO_START, readBaptismAutoStart } from "./baptism-autostart.js";
 import { sameDuplicateCheck } from "./kiosk-duplicate-check.js";
 import { clampTextSize, isStorableTextSize, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../types/text-size.js";
 import { DEFAULT_VIDEO_MODE, isRotation, isVideoMode, ROTATIONS, VIDEO_MODES } from "../types/output-format.js";
@@ -485,6 +486,25 @@ function columnsInOrder(items: readonly PlanItemDTO[], order: readonly string[])
   return ordered;
 }
 
+/**
+ * The saved caption channel colors a page can draw: a channel that is a safe key with a hex
+ * color. One that is not (a hand-edited file) is skipped and named on one line, so a page is
+ * never handed a value it cannot paint. The file keeps it until the next save of the colors.
+ */
+function readCaptionColors(stored: unknown): Record<string, string> {
+  if (!isRecord(stored)) return {};
+  const good = new Map<string, string>();
+  const skipped: string[] = [];
+  for (const [channel, color] of Object.entries(stored)) {
+    if (isSafeKey(channel) && typeof color === "string" && CAPTION_COLOR.test(color.trim())) good.set(channel, normalizeCaptionColor(color));
+    else skipped.push(channel);
+  }
+  if (skipped.length > 0) {
+    console.warn(`[settings] ${scrub(skipped.length)} saved caption color(s) are not a hex color and are left out: ${scrub(skipped.join(", "), 200)}`);
+  }
+  return Object.fromEntries(good);
+}
+
 export class StageController {
   constructor() {
     pcoHttp.onConfigure((changed) => this.pcoAccountSet(changed));
@@ -544,7 +564,7 @@ export class StageController {
     timezone: null,
     hourCycle: "24h",
     hostTimezone: hostTimeZone(),
-    baptismAutoStart: { enabled: false, testimonyKeyword: "baptism stories" },
+    baptismAutoStart: { ...DEFAULT_BAPTISM_AUTO_START },
     onboardingDismissed: false,
   };
 
@@ -828,7 +848,7 @@ export class StageController {
       // server: set, confirmed in state and on disk, restarted, gone.
       iconColors: settings.iconColors ?? {},
       iconGlyphs: settings.iconGlyphs ?? {},
-      captionChannelColors: settings.captionChannelColors ?? {},
+      captionChannelColors: readCaptionColors(settings.captionChannelColors),
       followProdcomColors: settings.followProdcomColors ?? false,
       autoUpdate: migrateAutoUpdate(settings.autoUpdate),
       reconnectSchedule: settings.reconnectSchedule ?? { ...DEFAULT_RECONNECT_SCHEDULE },
@@ -836,7 +856,7 @@ export class StageController {
       timezone: settings.timezone ?? null,
       hourCycle: settings.hourCycle ?? "24h",
       hostTimezone: hostTimeZone(),
-      baptismAutoStart: settings.baptismAutoStart ?? { enabled: false, testimonyKeyword: "baptism stories" },
+      baptismAutoStart: readBaptismAutoStart(settings.baptismAutoStart),
       onboardingDismissed: settings.onboardingDismissed ?? false,
     };
     // After the views are in: whether a saved id is still a console is a question
@@ -2078,7 +2098,7 @@ export class StageController {
       if (orphaned.length > 0) {
         console.log(
           `[stage-controller] ${scrub(orphaned.length)} view(s) referenced a deleted ServiceCue layout — ` +
-            `cleared to all columns: ${orphaned.map((v) => scrub(v.name)).join(", ")}`,
+            `cleared to all columns: ${scrub(orphaned.map((v) => v.name).join(", "), 600)}`,
         );
         const views = this.state.views.map((v) =>
           v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId) ? { ...v, serviceCueLayoutId: null } : v,
@@ -2147,10 +2167,10 @@ export class StageController {
     });
     if (added.length === 0) {
       // Said, because "Make a role for each" doing nothing is otherwise silent.
-      console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: ${cats.length ? `all ${scrub(cats.length)} of its categories are in a role` : "Planning Center listed no categories for it"}`);
+      console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: ${scrub(cats.length ? `all ${cats.length} of its categories are in a role` : "Planning Center listed no categories for it")}`);
       return next;
     }
-    console.log(`[servicecue] made ${scrub(added.length)} role(s) for service type ${scrub(serviceTypeId)}: ${added.map((r) => scrub(r.name)).join(", ")}`);
+    console.log(`[servicecue] made ${scrub(added.length)} role(s) for service type ${scrub(serviceTypeId)}: ${scrub(added.map((r) => r.name).join(", "), 600)}`);
     this.broadcast();
     return next;
   }
@@ -3723,7 +3743,7 @@ export class StageController {
 
   /** The keyword that lets a plan item start the testimonies by itself. */
   async setBaptismAutoStart(partial: Partial<BaptismAutoStart>): Promise<StageState> {
-    const cur = this.state.baptismAutoStart ?? { enabled: false, testimonyKeyword: "baptism stories" };
+    const cur = readBaptismAutoStart(this.state.baptismAutoStart);
     const next: BaptismAutoStart = { ...cur, ...partial, testimonyKeyword: (partial.testimonyKeyword ?? cur.testimonyKeyword).slice(0, MAX_TESTIMONY_KEYWORD) };
     await this.commitSetting({ baptismAutoStart: next });
     this.broadcast();
@@ -5385,7 +5405,7 @@ export class StageController {
   private logRoleFlip(screen: string, nowControlSurface: boolean, viewName: string | undefined): void {
     console.log(
       `[screens] "${scrub(screen)}" is now ${scrub(nowControlSurface ? "a control surface" : "read-only")} ` +
-        `(${viewName === undefined ? "shows nothing" : `shows "${scrub(viewName)}"`})`,
+        `(${scrub(viewName === undefined ? "shows nothing" : `shows "${viewName}"`)})`,
     );
   }
 

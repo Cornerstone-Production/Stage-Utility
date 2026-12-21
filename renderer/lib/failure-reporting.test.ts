@@ -32,10 +32,7 @@ const RENDERER = path.resolve(HERE, "..");
 const LOGGING_CALLS = new Set(["logFailure", "logReadFailure", "logToServer", "reportFailure", "reportWrite", "fail", "writeTo", "writeOptimistic"]);
 
 /** Sorted, one file per line. Why each is here is in the report that added this. */
-const NOT_YET_LOGGING = [
-  "app/mic-slots/saved-layouts.tsx", // mic-slots is held by another branch
-  "app/mic-slots/use-mic-slots.ts", // mic-slots is held by another branch
-];
+const NOT_YET_LOGGING: string[] = [];
 
 function walkFiles(dir: string): string[] {
   const out: string[] = [];

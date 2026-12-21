@@ -31,6 +31,9 @@ import { invoke as ipc } from "../../lib/api";
 import { useSortableRow } from "../../lib/use-sortable-row";
 import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
+import { WriteQueue } from "@main/services/serial-queue";
+import { isRecord } from "@main/types/is-record";
+import { logFailure, reportFailure } from "../../lib/report-failure";
 import { usePointerSensors } from "../drag-parts";
 import { QUERY_KEYS, useSlotPresets } from "../queries";
 import { downloadJson, fileSlug } from "../../lib/download";
@@ -199,28 +202,46 @@ export function SavedLayouts({
 
   const saveBoard = mic.boards.find((b) => b.id === (pickedBoard ?? boardId))?.id ?? mic.boards[0]?.id ?? null;
 
-  /** A write to the saved-layouts bank; the failure is said, and false returned. */
+  // Every write answers with the whole bank, so they go one at a time and each
+  // answer is installed before the next write is sent: two in flight landed in
+  // network order, and the older answer could be the one left on screen.
+  const [queue] = useState(() => new WriteQueue());
+
+  /** A write to the saved-layouts bank; the failure is said (and logged), and false returned. */
   async function bank(what: string, run: () => Promise<SlotPreset[]>): Promise<boolean> {
     try {
-      qc.setQueryData(QUERY_KEYS.slotPresets, await run());
+      await queue.enqueue(async () => qc.setQueryData(QUERY_KEYS.slotPresets, await run()));
       return true;
     } catch (err) {
-      toast.error(`Couldn't ${what}: ${errorMessage(err)}`);
+      reportFailure("mic-slots", what, err);
       return false;
     }
   }
 
+  // Enter and the button share one Save: a second press (or a key repeat) while
+  // it is out would save a second layout of the same name. A ref, because two
+  // presses can arrive before a render shows the button off.
+  const savingName = useRef(false);
+  const [saving, setSaving] = useState(false);
+
   async function save() {
     const trimmed = name.trim();
-    if (!trimmed || !saveBoard) return;
+    if (!trimmed || !saveBoard || savingName.current) return;
     const slots = mic.boardsMap[saveBoard] ?? [];
     if (slots.length === 0) {
       toast.error("That board has no slots to save.");
       return;
     }
-    if (await bank("save the layout", () => ipc<SlotPreset[]>("presets:import", { name: trimmed, slots, boardId: saveBoard }))) {
-      setName("");
-      toast.success(`Saved "${trimmed}".`);
+    savingName.current = true;
+    setSaving(true);
+    try {
+      if (await bank("save the layout", () => ipc<SlotPreset[]>("presets:import", { name: trimmed, slots, boardId: saveBoard }))) {
+        setName("");
+        toast.success(`Saved "${trimmed}".`);
+      }
+    } finally {
+      savingName.current = false;
+      setSaving(false);
     }
   }
 
@@ -260,11 +281,18 @@ export function SavedLayouts({
     if (from < 0 || to < 0) return;
     const reordered = arrayMove(ids, from, to);
     const byId = new Map(presets.map((p) => [p.id, p]));
-    // Optimistic, and put back if the server refuses.
-    const before = presets;
+    // Optimistic. A refusal reads the bank back rather than putting back the list
+    // from before the drag, which can hold an earlier drag the server never took.
+    // The read is in this write's turn: sent beside the next write, it could
+    // answer with the bank from before that write and land after it.
     qc.setQueryData(QUERY_KEYS.slotPresets, reordered.map((id) => byId.get(id)!));
-    void bank("reorder the layouts", () => ipc<SlotPreset[]>("presets:reorder", { ids: reordered })).then((ok) => {
-      if (!ok) qc.setQueryData(QUERY_KEYS.slotPresets, before);
+    void bank("reorder the layouts", async () => {
+      try {
+        return await ipc<SlotPreset[]>("presets:reorder", { ids: reordered });
+      } catch (err) {
+        await qc.refetchQueries({ queryKey: QUERY_KEYS.slotPresets });
+        throw err;
+      }
     });
   }
 
@@ -272,19 +300,22 @@ export function SavedLayouts({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    let parsed: { name?: string; slots?: Slot[] } | Slot[];
+    let parsed: unknown;
     try {
-      parsed = JSON.parse(await file.text()) as typeof parsed;
+      parsed = JSON.parse(await file.text());
     } catch (err) {
       toast.error(`Couldn't read that file: ${errorMessage(err)}`);
+      logFailure("mic-slots", "read the layout file", err);
       return;
     }
-    const slots = Array.isArray(parsed) ? parsed : parsed.slots;
+    // Any JSON parses: `null`, a number or a string is not a layout either.
+    const slots: unknown = Array.isArray(parsed) ? parsed : isRecord(parsed) ? parsed.slots : undefined;
     if (!Array.isArray(slots)) {
       toast.error("That file doesn't contain slots.");
       return;
     }
-    const importedName = (!Array.isArray(parsed) && parsed.name) || file.name.replace(/\.slots\.json$|\.json$/i, "") || "Imported";
+    const named = isRecord(parsed) && typeof parsed.name === "string" ? parsed.name : "";
+    const importedName = named || file.name.replace(/\.slots\.json$|\.json$/i, "") || "Imported";
     await bank("import the layout", () => ipc<SlotPreset[]>("presets:import", { name: importedName, slots, ...(saveBoard ? { boardId: saveBoard } : {}) }));
   }
 
@@ -325,7 +356,7 @@ export function SavedLayouts({
               aria-label="Saved layout name"
               className="min-w-0 flex-1"
             />
-            <Button variant="accent" size="small" disabled={!name.trim() || !saveBoard} onClick={() => void save()}>
+            <Button variant="accent" size="small" disabled={!name.trim() || !saveBoard || saving} onClick={() => void save()}>
               Save
             </Button>
           </div>

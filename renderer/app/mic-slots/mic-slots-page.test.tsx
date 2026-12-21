@@ -121,6 +121,12 @@ let holdSave: Promise<void> | null = null;
 let holdAfterWrite: Promise<void> | null = null;
 /** While set, a board PATCH answers (with the list as it was when the write arrived) only once it resolves. */
 let holdBoardWrite: Promise<void> | null = null;
+/** While set, the next read of the saved layouts answers (with the bank as it was when it arrived) only once it resolves. */
+let holdPresetsRead: Promise<void> | null = null;
+/** How the next saved-layout reorders go, in order, once `until` resolves: refused, written then, or written at once and answered then. */
+let nextReorder: { late: "refused" | "written" | "answered"; until: Promise<void> }[] = [];
+/** While set, a copy, revert or promote answers only once it resolves. */
+let holdBoardAction: Promise<void> | null = null;
 /** A custom view with two slots widgets on Left wall, and its layout revision. */
 let withWidgets = false;
 let padRev = 0;
@@ -185,7 +191,35 @@ const STATE = () =>
       overrideRev: revOf(targets[1]!, "plan"),
     };
   } else if (path === "/api/plans/upcoming") out = { plans: upcomingPlans, cacheAgeMs: 0 };
-  else if (path === "/api/presets" && method === "GET") out = presets;
+  else if (path === "/api/presets" && method === "GET") {
+    const held = holdPresetsRead;
+    holdPresetsRead = null;
+    const snapshot = presets; // what the server held when the read arrived
+    if (held) await held;
+    out = snapshot;
+  }
+  else if (path === "/api/presets/import" && method === "POST") {
+    const sent = JSON.parse(body ?? "{}") as { name: string; slots: Slot[]; boardId?: string };
+    presets = [...presets, { id: `p-${presets.length + 1}`, name: sent.name, slots: sent.slots, createdAt: "2026-09-20T00:00:00Z", ...(sent.boardId ? { boardId: sent.boardId } : {}) }];
+    out = presets;
+  } else if (path === "/api/presets/reorder" && method === "POST") {
+    const held = nextReorder.shift();
+    if (held?.late === "refused") {
+      await held.until;
+      status = 500;
+      out = { error: "the stub refused this reorder" };
+    } else {
+      if (held?.late === "written") await held.until;
+      const ids = (JSON.parse(body ?? "{}") as { ids: string[] }).ids;
+      presets = ids.map((id) => presets.find((x) => x.id === id)!).filter(Boolean);
+      out = presets;
+      if (held?.late === "answered") await held.until;
+    }
+  } else if (/^\/api\/presets\/[^/]+$/.test(path) && method === "PATCH") {
+    const id = path.split("/")[3];
+    presets = presets.map((x) => (x.id === id ? { ...x, ...(JSON.parse(body ?? "{}") as Partial<SlotPreset>) } : x));
+    out = presets;
+  }
   else if (path === "/api/integrations/wireless/channels") out = [];
   else if (path === "/api/integrations/wireless/statuses") out = wirelessStatuses;
   else if (path === "/api/integrations/wireless/chargers") out = chargerBays;
@@ -221,7 +255,10 @@ const STATE = () =>
       out = STATE();
     }
   } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "DELETE") out = STATE();
-  else if (/\/copy-from$|\/promote$|\/override\/[^/]+$/.test(path)) out = STATE();
+  else if (/\/copy-from$|\/promote$|\/override\/[^/]+$/.test(path)) {
+    if (holdBoardAction) await holdBoardAction;
+    out = STATE();
+  }
   else if (/^\/api\/boards\/[^/]+\/duplicate$/.test(path) && method === "POST") {
     boards = [...boards, { id: "b-copy", name: "Left wall copy", columnWidthIn: null, createdAt: "", shownOn: [] } as unknown as SlotBoardDTO];
     out = { id: "b-copy", boards };
@@ -287,6 +324,9 @@ beforeEach(async () => {
   holdSave = null;
   holdAfterWrite = null;
   holdBoardWrite = null;
+  holdBoardAction = null;
+  nextReorder = [];
+  holdPresetsRead = null;
   wirelessStatuses = [];
   chargerBays = [];
   withWidgets = false;
@@ -1852,5 +1892,348 @@ describe("duplicating a board with unsaved changes", () => {
     assert.ok((alertDialog().textContent ?? "").includes("unsaved"), "it says the unsaved changes are not in the copy");
     await click(within(alertDialog()).getByRole("button", { name: "Cancel" }));
     assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/duplicate")).length, 0);
+  });
+});
+
+describe("a board deleted elsewhere while a save waits on a question", () => {
+  test("Save over it still saves the boards that are left", async () => {
+    await mount();
+    await click(leftSlot());
+    await click(rightSlot());
+    revs = { "b-left|default": 1, "b-right|default": 1 }; // both saved elsewhere
+    await click(screen.getByRole("button", { name: "Save all" }));
+    // While the question is up, Right wall is deleted from another tab: its edits go.
+    goneBoards = new Set(["b-right"]);
+    await act(async () => {
+      await client!.invalidateQueries({ queryKey: ["boards:list"] });
+    });
+    await settle();
+    await click(within(alertDialog()).getByRole("button", { name: "Save over it" }));
+    await settle();
+    assert.equal(posts("/api/boards/slots").length, 2, "the answer to the question was never sent");
+    assert.deepEqual(sentBoards(1).map((b) => b.boardId), ["b-left"]);
+    assert.ok(!unsaved(), "Left wall's work was stranded by the board that went");
+  });
+
+  test("Set as default promotes nothing when the save it waits on saved nothing", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    await mount();
+    await click(leftSlot());
+    goneBoards = new Set(["b-left"]); // deleted elsewhere: the save is a 404, then nothing is left to send
+    await openMenu(screen.getByRole("button", { name: "Plan board actions" }));
+    await choose(screen.getByRole("menuitem", { name: /^Set .* as/ }));
+    await click(within(alertDialog()).getByRole("button", { name: "Save, then set as default" }));
+    await settle();
+    assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/promote")).length, 0, "promoted a layout that was never saved");
+  });
+});
+
+describe("an edit made while a copy or a revert is being written", () => {
+  // The copy dialogs stay open (modal) until their copy lands, so nothing can be
+  // edited behind them; the empty board's own Copy button has no dialog.
+  test("stays when the copy lands: only the edits the operator agreed to lose go", async () => {
+    upcomingPlans = PLANS_TWO_TYPES();
+    layouts["b-right"] = [];
+    typeLayouts = { "b-right|st-2": board("n") };
+    let release!: () => void;
+    holdBoardAction = new Promise<void>((r) => (release = r));
+    await mount();
+    await act(async () => {
+      fireEvent.click(within(section("b-right")).getByRole("button", { name: /^Copy .* layout$/ }));
+    });
+    await settle();
+    assert.equal(copyPosts().length, 1, "the copy is out");
+    await click(within(section("b-right")).getByRole("button", { name: "Start blank" })); // made while it is written
+    await act(async () => release());
+    await settle();
+    assert.ok(unsaved(), "the edit made while the copy was written was thrown away with it");
+  });
+
+  test("stays when the revert lands", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    let release!: () => void;
+    holdBoardAction = new Promise<void>((r) => (release = r));
+    await mount();
+    await openMenu(screen.getByRole("button", { name: "Plan board actions" }));
+    await choose(screen.getByRole("menuitem", { name: /^Revert/ }));
+    await act(async () => {
+      fireEvent.click(within(alertDialog()).getByRole("button", { name: "Revert" }));
+    });
+    await settle();
+    await click(leftSlot());
+    await act(async () => release());
+    await settle();
+    assert.ok(unsaved(), "the edit typed after the confirm was thrown away with the revert");
+  });
+});
+
+describe("one write at a time", () => {
+  const saveAllButton = () => screen.getByRole("button", { name: /^(Save all|Saving…)$/ }) as HTMLButtonElement;
+  const planMenu = async (item: RegExp) => {
+    await openMenu(screen.getByRole("button", { name: "Plan board actions" }));
+    await choose(screen.getByRole("menuitem", { name: item }));
+  };
+  /** Answer a question if one was asked: the refusal under test is that none is. */
+  const answer = async (label: string) => {
+    const asked = document.querySelector("[role=alertdialog]");
+    if (asked) await click(within(asked as HTMLElement).getByRole("button", { name: label }));
+  };
+
+  test("Save all and Discard are off while a revert is being written", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    let release!: () => void;
+    holdBoardAction = new Promise<void>((r) => (release = r));
+    await mount();
+    await click(rightSlot()); // unsaved work, so Save all is on
+    assert.equal(saveAllButton().disabled, false);
+    await planMenu(/^Revert/);
+    await act(async () => {
+      fireEvent.click(within(alertDialog()).getByRole("button", { name: "Revert" }));
+    });
+    await settle();
+    assert.equal(saveAllButton().disabled, true, "Save all was on while the revert was being written");
+    assert.equal((screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement).disabled, true, "Discard was on while the revert was being written");
+    await act(async () => release());
+    await settle();
+    assert.equal(saveAllButton().disabled, false, "and on again once it landed");
+  });
+
+  test("Revert and Set as default wait for a Save all that is out", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    let release!: () => void;
+    holdSave = new Promise<void>((r) => (release = r));
+    await mount();
+    await click(rightSlot());
+    await act(async () => {
+      fireEvent.click(saveAllButton());
+    });
+    await settle();
+    await planMenu(/^Revert/);
+    await answer("Revert");
+    assert.equal(requests.filter((r) => r.method === "DELETE" && r.url.includes("/override/")).length, 0, "a revert was written during Save all");
+    // Left wall's own Set as default: it has no unsaved edits, so nothing is saved first.
+    await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+    await choose(screen.getByRole("menuitem", { name: "Set this board as the default" }));
+    await answer("Set as default");
+    assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/promote")).length, 0, "a promote was written during Save all");
+    await act(async () => release());
+    await settle();
+  });
+
+  test("a copy waits for a Save all that is out", async () => {
+    upcomingPlans = PLANS_TWO_TYPES();
+    layouts["b-right"] = [];
+    typeLayouts = { "b-right|st-2": board("n") };
+    let release!: () => void;
+    holdSave = new Promise<void>((r) => (release = r));
+    await mount();
+    await click(leftSlot());
+    await act(async () => {
+      fireEvent.click(saveAllButton());
+    });
+    await settle();
+    await click(within(section("b-right")).getByRole("button", { name: /^Copy .* layout$/ }));
+    await answer("Copy");
+    assert.equal(copyPosts().length, 0, "a copy was written during Save all");
+    await act(async () => release());
+    await settle();
+  });
+});
+
+describe("where Save all writes", () => {
+  test("to the target the edits were made at, even while the editor has not been pinned back yet", async () => {
+    planId = "p1";
+    await mount();
+    await click(leftSlot());
+    // Another editor's guard holds the pin-back open (the guard API allows any
+    // number); the page shows the next plan meanwhile.
+    registerTargetGuard("another-editor", () => new Promise<boolean>(() => {}));
+    try {
+      planId = "p2";
+      await frame();
+      await click(screen.getByRole("button", { name: "Save all" }));
+      assert.equal(sentBoards()[0]!.target.planId, "p1", "one week's edits were saved onto the next");
+    } finally {
+      registerTargetGuard("another-editor", null);
+    }
+  });
+
+  test("a plan save carries the plan's date when the first board's layouts could not be read", async () => {
+    planId = "p1";
+    failing = new Set(["GET /api/boards/b-left/targets"]);
+    await mount();
+    await click(rightSlot());
+    await click(screen.getByRole("button", { name: "Save all" }));
+    assert.equal((sentBoards()[0]!.target as { sortDate?: string | null }).sortDate, "2026-09-13T14:00:00Z", "an undated override is one the prune cannot age out");
+  });
+});
+
+describe("saved layouts written one at a time", () => {
+  const three = (): SlotPreset[] =>
+    ["One", "Two", "Three"].map((name, i) => ({ id: `p${i + 1}`, name, slots: board("q"), createdAt: "2026-04-02T00:00:00Z", boardId: "b-left" }) as SlotPreset);
+  const shown = () => [...document.querySelectorAll("[data-saved-layout]")].map((el) => el.getAttribute("data-saved-layout")).join(",");
+
+  /** Drag one saved layout's grip onto another's row (rows 50px apart). */
+  async function dragRow(fromId: string, toId: string) {
+    install();
+    try {
+      document.querySelectorAll("[data-saved-layout]").forEach((row, i) => {
+        rects.set(row, { x: 0, y: i * 50, w: 300, h: 40 });
+        rects.set(row.querySelector("button")!, { x: 0, y: i * 50, w: 20, h: 40 });
+      });
+      const s = centre(document.querySelector(`[data-saved-layout="${fromId}"] button`)!);
+      const t = centre(document.querySelector(`[data-saved-layout="${toId}"]`)!);
+      const grip = document.querySelector(`[data-saved-layout="${fromId}"] button`)!;
+      await act(async () => {
+        fireEvent.mouseDown(grip, { button: 0, clientX: s.x, clientY: s.y });
+        fireEvent.mouseMove(document, { clientX: s.x, clientY: s.y + 8 });
+      });
+      await settle();
+      await act(async () => {
+        fireEvent.mouseMove(document, { clientX: t.x, clientY: t.y });
+      });
+      await settle();
+      await act(async () => {
+        fireEvent.mouseUp(document, { clientX: t.x, clientY: t.y });
+      });
+      await settle();
+    } finally {
+      uninstall();
+    }
+  }
+
+  /** A reorder answer held until the returned function is called. */
+  function hold(late: "refused" | "written" | "answered"): () => void {
+    let release!: () => void;
+    nextReorder.push({ late, until: new Promise<void>((r) => (release = r)) });
+    return release;
+  }
+
+  test("two refused reorders leave the list as the server holds it, not as the first drag drew it", async () => {
+    presets = three();
+    const first = hold("refused");
+    const second = hold("refused");
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    await dragRow("p3", "p1");
+    await dragRow("p2", "p3");
+    await act(async () => first());
+    await settle();
+    await act(async () => second());
+    await settle();
+    await settle();
+    assert.equal(shown(), "p1,p2,p3", "a refusal put back a list the server never held");
+  });
+
+  test("the read-back after a refused reorder lands before the next write's answer", async () => {
+    presets = three();
+    const first = hold("refused");
+    const second = hold("written"); // reaches the server after the read-back does
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    let releaseRead!: () => void;
+    holdPresetsRead = new Promise<void>((r) => (releaseRead = r));
+    await dragRow("p3", "p1");
+    await dragRow("p2", "p3");
+    await act(async () => first());
+    await settle();
+    await act(async () => second());
+    await settle();
+    await act(async () => releaseRead()); // the bank as it was before the second reorder
+    await settle();
+    await settle();
+    assert.equal(shown(), presets.map((p) => p.id).join(","), "a read-back from before the next write landed after it");
+  });
+
+  test("answers are installed in the order the writes were sent", async () => {
+    presets = three();
+    const first = hold("answered");
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    await dragRow("p3", "p1");
+    await dragRow("p2", "p3");
+    await act(async () => first());
+    await settle();
+    await settle();
+    assert.equal(shown(), presets.map((p) => p.id).join(","), "an older answer landed over a newer one");
+  });
+});
+
+describe("saving a layout under a name", () => {
+  test("Enter pressed twice saves one layout", async () => {
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    const field = screen.getByLabelText("Saved layout name");
+    await act(async () => {
+      fireEvent.change(field, { target: { value: "Christmas Eve" } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(field, { key: "Enter" });
+      fireEvent.keyDown(field, { key: "Enter" });
+    });
+    await settle();
+    assert.equal(posts("/api/presets/import").length, 1, "two layouts of the same name were saved");
+    assert.equal(presets.length, 1);
+  });
+});
+
+describe("importing a saved layout from a file", () => {
+  async function importFile(text: string, name = "layout.json") {
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [new File([text], name, { type: "application/json" })] } });
+    });
+    await settle();
+  }
+
+  test("a file holding null says it has no slots, and imports nothing", async () => {
+    await importFile("null");
+    assert.ok(document.body.textContent!.includes("That file doesn't contain slots."), "nothing was said");
+    assert.equal(posts("/api/presets/import").length, 0);
+  });
+
+  test("a name that is not text is not sent: the file's name is", async () => {
+    await importFile(JSON.stringify({ name: { evil: true }, slots: board("q") }), "Easter.slots.json");
+    assert.equal(JSON.parse(posts("/api/presets/import")[0]!.body!).name, "Easter");
+  });
+});
+
+describe("a failed board write is on /log, not only in a toast", () => {
+  const logged = () => requests.filter((r) => r.method === "POST" && r.url.endsWith("/api/log/client")).map((r) => (JSON.parse(r.body!) as { tag: string; message: string }));
+  const line = (start: string) => logged().find((l) => l.tag === "mic-slots" && l.message.startsWith(start));
+
+  test("a board write that was refused (delete)", async () => {
+    failing = new Set(["DELETE /api/boards/b-right"]);
+    await mount();
+    await openMenu(screen.getByRole("button", { name: "Board actions for Right wall" }));
+    await choose(screen.getByRole("menuitem", { name: "Delete board…" }));
+    await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete board" }));
+    assert.ok(line("could not delete the board"), `no /log line: ${JSON.stringify(logged())}`);
+  });
+
+  test("a copy whose source could not be read", async () => {
+    upcomingPlans = PLANS_TWO_TYPES();
+    failing = new Set(["GET /api/boards/b-left/targets"]);
+    await mount();
+    await copyEveryBoardFromYouth();
+    assert.ok(line("could not read what to copy"), `no /log line: ${JSON.stringify(logged())}`);
+  });
+
+  test("a revert some boards refused", async () => {
+    planId = "p1";
+    overrides = { "b-left": board("o1 | o2") };
+    failing = new Set(["DELETE /api/boards/b-left/override/p1"]);
+    await mount();
+    await openMenu(screen.getByRole("button", { name: "Plan board actions" }));
+    await choose(screen.getByRole("menuitem", { name: /^Revert/ }));
+    await click(within(alertDialog()).getByRole("button", { name: "Revert" }));
+    await settle();
+    assert.ok(line("could not revert every board"), `no /log line: ${JSON.stringify(logged())}`);
   });
 });

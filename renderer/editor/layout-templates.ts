@@ -238,7 +238,7 @@ export function ultritouchTemplate(model: UltritouchModel): LayoutObject[] {
     h: 1 - pad * 2,
     z: 1,
     config: { type: "timer", source: "service", caption: "TO END OF SET", hideWhenIdle: false },
-    style: { fontSize: model === "ultritouch-4" ? 0.25 : 0.32, fontWeight: 500, color: "#ededf0", textAlign: "left", vAlign: "middle" },
+    style: { fontSize: model === "ultritouch-4" ? 0.25 : 0.32, fontWeight: 500, color: "#ededed", textAlign: "left", vAlign: "middle" },
   });
   return objects;
 }

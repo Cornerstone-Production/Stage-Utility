@@ -76,7 +76,10 @@ function stubFetch(body: unknown, ok = true): () => void {
 
 const clients: InstanceType<typeof QueryClient>[] = [];
 
-function open(types = [{ id: "st-1", name: "Sunday AM", itemTypeColors: [] }]) {
+function open(
+  types: { id: string; name: string; itemTypeColors: never[] }[] = [{ id: "st-1", name: "Sunday AM", itemTypeColors: [] }],
+  defaultServiceTypeId = "st-1",
+) {
   // gcTime 0. The default is five minutes, and react-query holds a timer for it
   // — so the node process could not exit and the whole FILE was killed at
   // 300 s ("duration_ms: 301013") in the full suite while passing on its own.
@@ -90,7 +93,7 @@ function open(types = [{ id: "st-1", name: "Sunday AM", itemTypeColors: [] }]) {
         open: true,
         onOpenChange: () => {},
         serviceTypes: types as never,
-        defaultServiceTypeId: "st-1",
+        defaultServiceTypeId,
       }),
     ),
   );
@@ -255,5 +258,31 @@ describe("the query string itself", () => {
 
   test("escapes a service type id rather than pasting it in", () => {
     assert.match(planExportHref("a&b=c", { slots: "type", patch: true, presets: false }), /serviceTypeId=a%26b%3Dc/);
+  });
+});
+
+describe("what the dialog opens on", () => {
+  test("a default the picker does not offer gives way to the first type it does", async () => {
+    // The allowlist can hide the type the machine is on. Seeding from it exported
+    // a type whose row the picker did not have, so it showed blank.
+    const restore = stubFetch(PREVIEW);
+    const { unmount } = open([{ id: "st-2", name: "Youth", itemTypeColors: [] }], "st-hidden");
+    assert.match(await download(), /serviceTypeId=st-2&/);
+    assert.ok(asked.every((u) => !u.includes("st-hidden")), `it asked about the hidden type: ${asked.join(" ")}`);
+    unmount();
+    restore();
+  });
+
+  test("with no types it says so rather than spinning forever", async () => {
+    const restore = stubFetch(PREVIEW);
+    const { unmount } = open([], "st-1");
+    assert.match(document.body.textContent ?? "", /No service types to export\./);
+    assert.equal(
+      /Working out what is in it/.test(document.body.textContent ?? ""),
+      false,
+      "the spinner runs for a query that is disabled and never answers",
+    );
+    unmount();
+    restore();
   });
 });

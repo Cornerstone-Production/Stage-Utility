@@ -5,6 +5,7 @@ import type { ActionDef, ActionResult } from "../types/automation.js";
 import { findPvpLayer, hasContent, type PvpLayerDTO } from "../types/pvp.js";
 import { pvpService } from "./pvp-service.js";
 import { externKeyed } from "../types/extern-keyed.js";
+import { scrub } from "./scrub.js";
 
 const ok = (detail: string): ActionResult => ({ ok: true, detail });
 const fail = (detail: string): ActionResult => ({ ok: false, detail });
@@ -182,10 +183,21 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
       { key: "percent", label: "Opacity (%)", type: "number", min: 0, max: 100 },
     ],
     run: async (params, ctx) => {
-      const raw = Number(params.percent);
+      // Number("") and Number(null) are 0, which would set the layer invisible
+      // and report success: a missing percent is refused before it is coerced.
+      const given = params.percent;
+      const raw =
+        typeof given === "number" || (typeof given === "string" && given.trim() !== "")
+          ? Number(given)
+          : NaN;
       // Validate opacity because PVP silently clamps invalid values.
       if (!Number.isFinite(raw) || raw < 0 || raw > 100) {
-        return fail(`opacity must be between 0 and 100, not "${String(params.percent)}"`);
+        const reason =
+          given === undefined || given === null || given === ""
+            ? "no opacity percent configured"
+            : `opacity must be between 0 and 100, not "${String(given)}"`;
+        console.warn(`[pvp] set-layer-opacity refused: ${scrub(reason)}`);
+        return fail(reason);
       }
       const r = await resolveLayer(params);
       if ("error" in r) return fail(r.error);

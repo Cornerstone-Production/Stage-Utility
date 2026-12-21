@@ -1,7 +1,8 @@
-import { Component, type ReactNode, type ErrorInfo } from "react";
+import { Component, useEffect, type ReactNode, type ErrorInfo } from "react";
 import { AlertCircleIcon } from "lucide-react";
 
 import { errorMessage } from "@main/services/errors";
+import { logToServer } from "../../lib/client-log";
 
 // ── Shared UI ──────────────────────────────────────────────────────────────────
 
@@ -31,6 +32,9 @@ function ErrorDisplay({ error, reset }: { error: unknown; reset?: () => void }) 
 // reject with a string.
 
 export function ErrorBoundaryView({ error, reset }: { error: unknown; reset: () => void }) {
+  useEffect(() => {
+    logToServer("ui", `a page crashed: ${errorMessage(error)}`);
+  }, [error]);
   return <ErrorDisplay error={error} reset={reset} />;
 }
 
@@ -44,6 +48,8 @@ interface ErrorBoundaryProps {
   children?: ReactNode;
   fallback?: ReactNode;
   resetKey?: unknown;
+  /** The /log tag its crash line carries; "ui" unless a widget wants its own filter. */
+  tag?: string;
 }
 
 interface State {
@@ -59,6 +65,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[ErrorBoundary]", error, info);
+    // The message and the component NAMES only: the stack's file positions would
+    // spend the server's 300 characters, and props and state, which can hold an
+    // operator's data, are not in it at all.
+    const names = Array.from((info.componentStack ?? "").matchAll(/^\s*at (\S+)/gm), (m) => m[1]).slice(0, 6);
+    logToServer(this.props.tag ?? "ui", `a screen crashed: ${errorMessage(error)}${names.length ? ` | in ${names.join(" < ")}` : ""}`);
   }
 
   componentDidUpdate(prev: ErrorBoundaryProps) {

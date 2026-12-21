@@ -63,11 +63,11 @@ export function ChecklistSources({
   const serviceTypeId = stageState.serviceTypeId;
   // What the last save sent, until the state's own lists change: two quick ticks
   // in different pickers must not each start from the same stale state.
-  const sentRef = useSentPair(stageState.checklistNoteCategories, stageState.checklistNoteTeams);
+  const sent = useSentPair(stageState.checklistNoteCategories, stageState.checklistNoteTeams);
   const save = (next: (current: { categories: string[]; teams: string[] }) => { categories: string[]; teams: string[] }) => {
-    const { categories: c, teams: t } = next({ categories: sentRef.current.a ?? [], teams: sentRef.current.b ?? [] });
-    sentRef.current = { a: c, b: t };
-    void handlers.handleSetChecklistSources(c, t);
+    const { categories: c, teams: t } = next({ categories: sent.read().a ?? [], teams: sent.read().b ?? [] });
+    const request = handlers.handleSetChecklistSources(c, t);
+    sent.send({ a: c, b: t }, request);
   };
 
   // Re-read when the service type changes: categories belong to a service type,
