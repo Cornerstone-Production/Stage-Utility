@@ -37,6 +37,7 @@ const LINTED = [
   "scripts/survival/run-macos.sh",
   "scripts/uninstall.sh",
   "scripts/update.sh",
+  "scripts/verify-node-checksums.sh",
 ];
 
 /** A repo holding `files` and a copy of the script, run with a clean-reporting ShellCheck. */
