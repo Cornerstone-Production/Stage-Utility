@@ -692,12 +692,44 @@ test("columns named __proto__, constructor and prototype go through import, Rebu
   }
 });
 
-test("a CSV column named __proto__ or constructor is passed over, the rest of the row kept", async () => {
+test("a CSV column named __proto__ or constructor is read as a column, on a row with no prototype", async () => {
   const dir = path.join(dataDir, "proto-rows");
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, "spl.csv"), "at,__proto__,constructor,prototype,db\n2026-11-01T09:00:00.000Z,x,y,z,90\n");
   const rows = (await readArchiveRows(dir, "spl"))!;
   assert.equal(rows.length, 1);
-  assert.deepEqual({ ...rows[0] }, { at: "2026-11-01T09:00:00.000Z", prototype: "z", db: "90" });
   assert.equal(Object.getPrototypeOf(rows[0]), null);
+  assert.deepEqual(Object.entries(rows[0]), [
+    ["at", "2026-11-01T09:00:00.000Z"],
+    ["__proto__", "x"],
+    ["constructor", "y"],
+    ["prototype", "z"],
+    ["db", "90"],
+  ]);
+  assert.equal(({} as Record<string, unknown>).constructor, Object, "Object.prototype untouched");
+});
+
+test("a history merge keeps a column named __proto__ in the file it rewrites", async (t) => {
+  // Left out when the rows were read, the column was gone from the target's
+  // rewritten file, and the source holding it was deleted after.
+  captureConsole(t, "log", "warn", "error");
+  const { sampleArchive } = await import("./sample-archive.js");
+  const { serviceDirPath } = await import("./archive-paths.js");
+  const src = { serviceKey: "st1:pMergeProto:9am", serviceDate: DATE };
+  const tgt = { serviceKey: "st1:pMergeProto:11am", serviceDate: DATE };
+  const write = async (c: typeof src, text: string) => {
+    await fs.mkdir(serviceDirPath(c.serviceKey, c.serviceDate), { recursive: true });
+    await fs.writeFile(path.join(serviceDirPath(c.serviceKey, c.serviceDate), "spl.csv"), text);
+  };
+  try {
+    await write(src, `at,itemId,item,__proto__,db\n${DATE}T09:00:00.000Z,i1,Welcome,77,90\n`);
+    await write(tgt, `at,itemId,item,db\n${DATE}T11:00:00.000Z,i2,Sermon,88\n`);
+    await sampleArchive.mergeInto(src, tgt);
+    assert.equal(
+      await fs.readFile(path.join(serviceDirPath(tgt.serviceKey, tgt.serviceDate), "spl.csv"), "utf8"),
+      `at,itemId,item,__proto__,db\n${DATE}T09:00:00.000Z,i1,Welcome,77,90\n${DATE}T11:00:00.000Z,i2,Sermon,,88\n`,
+    );
+  } finally {
+    for (const c of [src, tgt]) await fs.rm(serviceDirPath(c.serviceKey, c.serviceDate), { recursive: true, force: true });
+  }
 });

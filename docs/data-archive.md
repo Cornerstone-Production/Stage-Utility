@@ -142,9 +142,10 @@ parse, a number that is not finite, a sample that is not a reading, an item that
 is null) is stored as it came, as imports always have. The import screen names
 the first such record, and the log names each one. A machine's own backup
 always restores: a power cut can leave a raw row that the next row is glued
-onto, and a Rebuild then copies that into an item's start. A CSV column named
-`__proto__` or `constructor` is passed over when the raw rows are read; one
-named `prototype` is an ordinary column.
+onto, and a Rebuild then copies that into an item's start. A raw CSV column named
+`__proto__` or `constructor` is kept in the file, and a History merge carries it
+into the file it rewrites, but Rebuild makes no metric of it; one named
+`prototype` is an ordinary column.
 
 Download checks what an import of the file would do: its file count, the bytes
 each file and all of them unpack to, and every record. It never refuses. Each
