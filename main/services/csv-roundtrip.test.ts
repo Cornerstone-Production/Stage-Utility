@@ -228,6 +228,7 @@ describe("a cell that would run as a formula", () => {
     assert.deepEqual(calls, [
       "encodeForSpreadsheet main/services/patch-export-csv.ts:toCsv",
       "encodeForSpreadsheet renderer/settings/sections/patch-import.tsx:downloadTemplate",
+      "encodeRow main/services/archive/archive-bundle.ts:csvMergeFault",
       "encodeRow main/services/archive/archive-bundle.ts:importBundle",
       "encodeRow main/services/archive/csv-appender.ts:open",
       "encodeRow main/services/archive/csv-appender.ts:write",
