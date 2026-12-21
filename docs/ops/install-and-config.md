@@ -184,7 +184,11 @@ sudo ./scripts/uninstall.sh             # systemd + launchd + the install tree +
 ```
 
 It removes only what is actually present, never touches the data directory, and
-prints where that directory is. Homebrew is separate and unsudoed on purpose:
+prints where that directory is. A server's unit or plist and its install tree are
+removed only once systemd or launchd confirms the server has stopped; one still
+running (a masked unit, a systemd it cannot reach) is left in place with a warning
+(`… did not stop it, so … is left in place`), and the script ends `Done, with
+problems above.` and exits 1. Stop it, then run the script again. Homebrew is separate and unsudoed on purpose:
 brew refuses to run as root, and its agent lives in your own `gui/<uid>` domain,
 which root cannot reach.
 
