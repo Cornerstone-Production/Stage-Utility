@@ -144,6 +144,12 @@ describe("a body the limits refuse leaves the stored config alone", () => {
     assert.equal(out.config.quickReplies.length, 12);
   });
 
+  test("a quick reply listed twice is saved once, in its first place", async () => {
+    const { config } = await messagingStore.replace(body({ quickReplies: ["Copy", "Need 2 min", " Copy ", "copy"] }));
+    assert.deepEqual(config.quickReplies, ["Copy", "Need 2 min", "copy"]);
+    assert.deepEqual(messagingStore.get().quickReplies, ["Copy", "Need 2 min", "copy"]);
+  });
+
   test("an id the body names twice", async () => {
     const { config } = await messagingStore.replace(body({ groups: [{ name: "Stage" }] }));
     const id = config.groups[0].id;

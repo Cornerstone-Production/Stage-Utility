@@ -246,9 +246,11 @@ function validate(input: unknown, current: MessagingConfig): MessagingConfig {
   const quickMessages = asList(body.quickMessages, "quickMessages", QUICK_MESSAGES_MAX).map((t) =>
     checkedText(t, "a quick message", MESSAGE_MAX),
   );
-  const quickReplies = asList(body.quickReplies, "quickReplies", QUICK_REPLIES_MAX).map((t) =>
+  // Each reply once: a second button with the same words answers nothing new. Quick
+  // messages keep a repeat, which only fills the composer's box.
+  const quickReplies = [...new Set(asList(body.quickReplies, "quickReplies", QUICK_REPLIES_MAX).map((t) =>
     checkedText(t, "a quick reply", QUICK_REPLY_MAX),
-  );
+  ))];
   return { version: current.version + 1, groups, quickMessages, quickReplies };
 }
 

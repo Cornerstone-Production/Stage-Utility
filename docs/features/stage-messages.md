@@ -28,6 +28,7 @@ Up to 20 groups, each name 1–40 characters, unique without regard to case.
   *2 minutes*, *Wrap it up*, *Band back on stage*, *Running 5 min late*.
 - **Quick replies.** Up to 12, 1–60 characters each: the answers a console can
   send in one press. Three come stocked: *Copy*, *Walking now*, *Need 2 min*.
+  A reply listed twice is saved once.
 
 Both lists are edited the same way: add at the bottom, click a row to edit it,
 and move a row with the arrows to change the order consoles offer it in. Every
