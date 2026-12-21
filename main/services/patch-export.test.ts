@@ -210,3 +210,34 @@ describe("exporting what the This week tab shows", () => {
     assert.match(name, /^foh-this-week-/);
   });
 });
+
+describe("exportRows with a stored value that is not text", () => {
+  const bad = (): PatchSheet =>
+    sheet({
+      endpoints: [
+        ep({ rackId: "r1", dir: "in", index: 1, consoleChannel: 1 as never, label: 7 as never, mic: ["SM58"] as never, owner: {} as never, notes: true as never }),
+        ep({ rackId: "r1", dir: "out", index: 1, label: "Wedge", feedType: 5 as never }),
+        ep({ rackId: 9 as never, dir: "in", index: 2, label: "Odd rack" }),
+      ],
+    });
+
+  it("reads each such field as blank instead of throwing, keeping the rest of the row", () => {
+    const rows = exportRows(bad());
+    assert.equal(rows.length, 3);
+    const first = rows.find((r) => r.rackCh === "1" && r.dir === "in")!;
+    assert.deepEqual([first.console, first.label, first.source, first.owner, first.notes], ["", "", "", "", ""]);
+    assert.equal(rows.find((r) => r.label === "Wedge")!.source, "");
+  });
+
+  it("tells each offending field once, not every row", () => {
+    const told: string[] = [];
+    exportRows(bad(), null, { onNotText: (f) => told.push(f) });
+    assert.deepEqual(told.sort(), ["consoleChannel", "feedType", "label", "mic", "notes", "owner"]);
+  });
+
+  it("says nothing for a field that is simply absent or null", () => {
+    const told: string[] = [];
+    exportRows(sheet({ endpoints: [ep({ rackId: "r1", dir: "in", index: 1, label: null as never })] }), null, { onNotText: (f) => told.push(f) });
+    assert.deepEqual(told, []);
+  });
+});
