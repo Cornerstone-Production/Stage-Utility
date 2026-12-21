@@ -1,0 +1,187 @@
+// scripts/kiosk/install-linux.sh and the launcher it writes, run for real.
+//
+// The launcher is rendered from the installer's here-document the way the
+// installer renders it, then run whole with the network and the browser stubbed:
+// `socat` answers each probe from a file and records what was sent, and
+// `chromium-browser` records its argv instead of opening a window. So what these
+// tests see is what a Pi would hand Chromium for a given set of discovery replies,
+// which a text scan of the script could not show.
+//
+// A discovery reply is unauthenticated: any host on the LAN can send one. The
+// replies below are the ones such a host could send.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SCRIPT = path.join(ROOT, "scripts/kiosk/install-linux.sh");
+const FIXTURE = JSON.parse(fs.readFileSync(path.join(ROOT, "helper/macos/Fixtures/release-handover.json"), "utf8")) as {
+  servers: Record<"a", { url: string }>;
+  replies: Record<"aClaimed", string>;
+};
+const A = FIXTURE.servers.a.url;
+const A_CLAIMED = FIXTURE.replies.aClaimed;
+const reply = (fields: Record<string, unknown>): string =>
+  JSON.stringify({ stageUtility: "server", v: 1, serverId: "srv-x", name: "X", url: A, claimed: true, ...fields });
+/** The device's secret, as the state folder holds it, and where it should take the screen. */
+const TOKEN = "device-secret-1";
+const ENROLL = `${A}/enroll?device=dev-1&token=${TOKEN}`;
+const IGNORED = "[kiosk] ignored a discovery reply whose url or serverId is not a Stage Utility server's";
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "kiosk-linux-"));
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+const has = (cmd: string): boolean => spawnSync("sh", ["-c", `command -v ${cmd}`]).status === 0;
+
+/** The launcher the installer writes, for a state folder at `dir`. */
+function render(dir: string): string {
+  const body = /<<LAUNCHER\n([\s\S]*?)\nLAUNCHER\n/.exec(fs.readFileSync(SCRIPT, "utf8"))?.[1];
+  assert.ok(body, "install-linux.sh has no launcher");
+  const r = spawnSync("bash", ["-c", `cat <<LAUNCHER\n${body}\nLAUNCHER`], {
+    encoding: "utf8", env: { PATH: process.env.PATH ?? "", STATE_DIR: dir, PORT: "8789" },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+/** A state folder as the installer leaves it. */
+function stateDir(): string {
+  const dir = fs.mkdtempSync(path.join(TMP, "state-"));
+  fs.writeFileSync(path.join(dir, "device-id"), "dev-1");
+  fs.writeFileSync(path.join(dir, "token"), TOKEN);
+  return dir;
+}
+
+interface Boot {
+  /** Every probe sent, as sent. */
+  probes: string[];
+  /** What Chromium was started with. */
+  argv: string[];
+  /** The launcher's stderr. */
+  log: string;
+  /** What bound-to holds after, or null. */
+  bound: string | null;
+}
+
+/** One boot of the launcher in `dir`. Probe n (from 1) hears `answers[n - 1]`, the
+ *  replies back to back as they arrive on the socket, or nothing. */
+function boot(dir: string, answers: string[][], hostname = "kiosk-1"): Boot {
+  const bin = fs.mkdtempSync(path.join(TMP, "bin-"));
+  const shim = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const probes = path.join(dir, "probes");
+  fs.rmSync(probes, { force: true });
+  answers.forEach((r, n) => fs.writeFileSync(path.join(dir, `reply.${n + 1}`), r.join("")));
+  shim("socat", [
+    `cat >> "${probes}"; echo >> "${probes}"`,
+    `n="$(wc -l < "${probes}" | tr -d ' ')"`,
+    `[ -f "${dir}/reply.$n" ] && cat "${dir}/reply.$n"`,
+    // Out of answers: stop the loop rather than probe for ever.
+    `[ "$n" -gt ${answers.length + 2} ] && kill "$PPID"`,
+    "exit 0",
+  ].join("\n"));
+  shim("chromium-browser", `for a in "$@"; do printf '%s\\n' "$a"; done > "${dir}/argv"`);
+  shim("sleep", "exit 0");
+  shim("hostname", `printf '%s\\n' '${hostname.replace(/'/g, "'\\''")}'`);
+  const launcher = path.join(dir, "launcher");
+  fs.writeFileSync(launcher, render(dir), { mode: 0o755 });
+  const r = spawnSync("bash", [launcher], {
+    encoding: "utf8", timeout: 30_000, env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+  });
+  const read = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf8") : null);
+  return {
+    probes: (read("probes") ?? "").split("\n").filter(Boolean),
+    argv: (read("argv") ?? "").split("\n").filter(Boolean),
+    log: r.stderr.trim(),
+    bound: read("bound-to"),
+  };
+}
+
+/** The one page Chromium was told to open: whatever follows `--`. */
+function page(b: Boot): string {
+  const at = b.argv.indexOf("--");
+  assert.ok(at >= 0, `Chromium was started with no "--" before its page: ${JSON.stringify(b.argv)}`);
+  assert.equal(at, b.argv.length - 2, `"--" is not the second-last argument: ${JSON.stringify(b.argv)}`);
+  return b.argv[at + 1];
+}
+
+describe("the install-linux.sh launcher, against replies from anything on the LAN", () => {
+  it("refuses a reply whose url would be a Chromium switch, says so, and opens the real server", () => {
+    const evil = reply({ url: "--renderer-cmd-prefix=touch /tmp/x" });
+    const b = boot(stateDir(), [[evil], [A_CLAIMED]]);
+    assert.equal(page(b), ENROLL);
+    assert.equal(b.log, IGNORED);
+    assert.equal(b.probes.length, 2);
+  });
+
+  it("refuses a url with a path, a query or a quote, and keeps one with only a trailing slash", () => {
+    for (const url of [`${A}/x`, `${A}?a=b`, `${A}"`, "file:///etc/passwd", `javascript:alert(1)`]) {
+      const b = boot(stateDir(), [[reply({ url })], [A_CLAIMED]]);
+      assert.equal(b.log, IGNORED, url);
+      assert.equal(b.probes.length, 2, url);
+    }
+    const b = boot(stateDir(), [[reply({ url: `${A}/` })]]);
+    assert.equal(page(b), ENROLL);
+  });
+
+  it("puts nothing between the switches and the page that could be read as a switch", () => {
+    const b = boot(stateDir(), [[A_CLAIMED]]);
+    page(b);
+    assert.ok(b.argv.slice(0, -2).every((a) => a.startsWith("--")), JSON.stringify(b.argv));
+  });
+
+  it("does not remember a crafted serverId, so the probe after a reboot is still JSON", () => {
+    const dir = stateDir();
+    const first = boot(dir, [[reply({ serverId: 'x\\"' })], [A_CLAIMED]]);
+    assert.equal(first.log, IGNORED);
+    assert.equal(first.bound, "srv-a");
+    const second = boot(dir, [[A_CLAIMED]]);
+    for (const p of [...first.probes, ...second.probes]) assert.doesNotThrow(() => JSON.parse(p), p);
+    assert.equal((JSON.parse(second.probes[0]) as { boundTo?: string }).boundTo, "srv-a");
+  });
+
+  it("does not send a bound-to that is not a server id, so a screen poisoned before this fix recovers", () => {
+    const dir = stateDir();
+    fs.writeFileSync(path.join(dir, "bound-to"), 'x\\"');
+    const b = boot(dir, [[A_CLAIMED]]);
+    const probe = JSON.parse(b.probes[0]) as { boundTo?: string };
+    assert.equal(probe.boundTo, undefined);
+    assert.equal(b.bound, "srv-a");
+  });
+
+  it("sends a probe that is JSON whatever this machine is called", () => {
+    const b = boot(stateDir(), [[A_CLAIMED]], 'pi"},"boundTo":"evil\\');
+    const probe = JSON.parse(b.probes[0]) as { hostname: string; boundTo?: string };
+    assert.equal(probe.hostname, "piboundTo:evil");
+    assert.equal(probe.boundTo, undefined);
+  });
+
+  it("finds the server by discovery when the server file is not an address", () => {
+    const dir = stateDir();
+    fs.writeFileSync(path.join(dir, "server"), "--gpu-launcher=sh\n");
+    const b = boot(dir, [[A_CLAIMED]]);
+    assert.match(b.log, /^\[kiosk\] .*\/server is not an http:\/\/ or https:\/\/ address with only a host and port; finding the server by discovery instead$/);
+    assert.equal(page(b), ENROLL);
+  });
+
+  it("uses a server file holding an address, trailing slash and all", () => {
+    const dir = stateDir();
+    fs.writeFileSync(path.join(dir, "server"), `${A}/\n`);
+    const b = boot(dir, []);
+    assert.equal(b.probes.length, 0);
+    assert.equal(page(b), ENROLL);
+  });
+
+  // scripts/lint-shell.sh checks the installer, which holds the launcher as a
+  // here-document ShellCheck reads as text. This checks what is written to disk.
+  it("is clean under ShellCheck as written", { skip: !has("shellcheck") && "shellcheck is not installed" }, () => {
+    const file = path.join(stateDir(), "launcher");
+    fs.writeFileSync(file, render("/var/lib/stage-utility-display"));
+    const r = spawnSync("shellcheck", ["-s", "bash", file], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout);
+  });
+});

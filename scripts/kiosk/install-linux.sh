@@ -110,14 +110,41 @@ set -u
 STATE_DIR=$STATE_DIR
 PORT=$PORT
 
-ID="\$(cat "\$STATE_DIR/device-id")"
 BOUND_FILE="\$STATE_DIR/bound-to"
 TOKEN_FILE="\$STATE_DIR/token"
 
+# Only these characters reach the probe's JSON, so nothing read off this machine
+# can end a string in it.
+clean() { printf '%s' "\$1" | tr -cd 'A-Za-z0-9._:-'; }
+
+ID="\$(clean "\$(cat "\$STATE_DIR/device-id")")"
+
+# A discovery reply is unauthenticated: anything on the LAN can send one. Its url
+# goes to Chromium and its serverId into every later probe, so both are held to the
+# shapes a server sends (http://<lan ip>:<port>, a UUID) or the reply is not used.
+# A url starting "--" would otherwise be a Chromium switch.
+server_url() {
+  local u="\$1" re='^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?\$'
+  while [ "\${u%/}" != "\$u" ]; do u="\${u%/}"; done
+  [[ \$u =~ \$re ]] && printf '%s' "\$u"
+}
+server_id() {
+  local re='^[A-Za-z0-9._-]{1,128}\$'
+  [[ \$1 =~ \$re ]]
+}
+field() { printf '%s' "\$2" | sed -n "s/.*\"\$1\":\"\\([^\"]*\\)\".*/\\1/p"; }
+
+# The server this screen remembers, or nothing if the file holds anything else.
+bound() {
+  local b
+  b="\$(cat "\$BOUND_FILE" 2>/dev/null || true)"
+  server_id "\$b" && printf '%s' "\$b"
+}
+
 macs() {
   for f in /sys/class/net/*/address; do
-    a="\$(cat "\$f" 2>/dev/null)"
-    [ "\$a" = "00:00:00:00:00:00" ] || printf '"%s",' "\$a"
+    a="\$(clean "\$(cat "\$f" 2>/dev/null)")"
+    [ -z "\$a" ] || [ "\$a" = "00:00:00:00:00:00" ] || printf '"%s",' "\$a"
   done | sed 's/,\$//'
 }
 
@@ -130,7 +157,7 @@ mode() {
   for card in /sys/class/drm/card*-*; do
     [ -r "\$card/status" ] || continue
     [ "\$(cat "\$card/status")" = "connected" ] || continue
-    m="\$(head -1 "\$card/modes" 2>/dev/null)"
+    m="\$(clean "\$(head -1 "\$card/modes" 2>/dev/null)")"
     [ -n "\$m" ] && { printf '%s' "\$m"; return; }
   done
 }
@@ -138,9 +165,9 @@ mode() {
 # One probe, and whatever answers within two seconds. The server replies unicast,
 # so this hears its own answer without needing anything open on this machine.
 discover() {
-  bound="\$(cat "\$BOUND_FILE" 2>/dev/null || true)"
+  bound="\$(bound)"
   unreachable=\$1
-  probe="{\"stageUtility\":\"discover\",\"v\":1,\"id\":\"\$ID\",\"macs\":[\$(macs)],\"hostname\":\"\$(hostname)\",\"os\":\"Linux\""
+  probe="{\"stageUtility\":\"discover\",\"v\":1,\"id\":\"\$ID\",\"macs\":[\$(macs)],\"hostname\":\"\$(clean "\$(hostname)")\",\"os\":\"Linux\""
   m="\$(mode)"
   [ -n "\$m" ] && probe="\$probe,\"mode\":\"\$m\""
   [ -n "\$bound" ] && probe="\$probe,\"boundTo\":\"\$bound\""
@@ -151,10 +178,20 @@ discover() {
 
 # More than one server can answer in the two seconds. The answer kept is the one
 # from the server this screen remembers, else one from a server that says it is
-# set up there, else the last.
+# set up there, else the last. A reply whose url or serverId is not a server's
+# shape is dropped first, so it can be neither picked nor remembered.
 pick() {
-  bound="\$(cat "\$BOUND_FILE" 2>/dev/null || true)"
-  replies="\$(printf '%s' "\$1" | awk '{ gsub(/\\}\\{"stageUtility"/, "}\\n{\\"stageUtility\\""); print }')"
+  bound="\$(bound)"
+  replies=""
+  while IFS= read -r r; do
+    [ -n "\$r" ] || continue
+    if [ -n "\$(server_url "\$(field url "\$r")")" ] && server_id "\$(field serverId "\$r")"; then
+      replies="\$replies\$r"\$'\\n'
+    else
+      echo "[kiosk] ignored a discovery reply whose url or serverId is not a Stage Utility server's" >&2
+    fi
+  done < <(printf '%s' "\$1" | awk '{ gsub(/\\}\\{"stageUtility"/, "}\\n{\\"stageUtility\\""); print }')
+  replies="\${replies%\$'\\n'}"
   mine=""
   [ -n "\$bound" ] && mine="\$(printf '%s\\n' "\$replies" | grep -F "\\"serverId\\":\\"\$bound\\"" | head -n 1)"
   claimed="\$(printf '%s\\n' "\$replies" | grep '"claimed":true' | head -n 1)"
@@ -171,7 +208,7 @@ pick() {
 # answer that does not say either way, from a server older than the field, is
 # remembered. Returns 1 when it has just forgotten its server.
 remember() {
-  srv="\$(printf '%s' "\$1" | sed -n 's/.*"serverId":"\\([^"]*\\)".*/\\1/p')"
+  srv="\$(field serverId "\$1")"
   [ -n "\$srv" ] || return 0
   claimed="\$(printf '%s' "\$1" | sed -nE 's/.*"claimed":(true|false).*/\\1/p')"
   if [ "\$claimed" != "false" ]; then
@@ -188,7 +225,7 @@ remember() {
 # rather than the next. If none does, the address the old server gave stands.
 find_server() {
   reply="\$(pick "\$(discover "\$1")")"
-  url="\$(printf '%s' "\$reply" | sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')"
+  url="\$(server_url "\$(field url "\$reply")")"
   if ! remember "\$reply"; then
     again="\$(find_server "\$1")"
     [ -n "\$again" ] && url="\$again"
@@ -197,22 +234,24 @@ find_server() {
 }
 
 # A server= file skips discovery, for networks where broadcast does not cross.
+URL=""
 if [ -r "\$STATE_DIR/server" ]; then
-  URL="\$(cat "\$STATE_DIR/server")"
-else
-  URL=""
+  URL="\$(server_url "\$(cat "\$STATE_DIR/server")")"
+  [ -n "\$URL" ] || echo "[kiosk] \$STATE_DIR/server is not an http:// or https:// address with only a host and port; finding the server by discovery instead" >&2
+fi
+if [ -z "\$URL" ]; then
   fails=0
   while [ -z "\$URL" ]; do
     # Say we cannot reach our server only after a real effort, so a slow boot is
     # not reported as a fault — and so another server does not offer to steal a
     # screen the moment ours is briefly quiet.
     [ "\$fails" -gt 30 ] && flag=1 || flag=0
-    URL="\$(find_server \$flag)"
+    URL="\$(find_server "\$flag")"
     if [ -z "\$URL" ]; then
       fails=\$((fails + 1))
       # Two seconds while it might be booting, backing off to thirty so a screen
       # left on overnight is not shouting all night.
-      [ "\$fails" -lt 10 ] && sleep 2 || sleep 30
+      if [ "\$fails" -lt 10 ]; then sleep 2; else sleep 30; fi
     fi
   done
 fi
@@ -236,7 +275,7 @@ exec \$CHROME \\
   --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble \\
   --disable-features=TranslateUI --check-for-update-interval=31536000 \\
   --user-data-dir="\$PROFILE" \\
-  "\$TARGET"
+  -- "\$TARGET"
 LAUNCHER
 chmod +x "$BIN"
 
