@@ -125,6 +125,7 @@ chmod 700 "$STATE_DIR"
 # pinned by the server the first time this screen is claimed: there is no channel
 # from a claim, in somebody else's browser, back to a script on a wall. umask 077,
 # so it is never readable by anyone else, not even before its chmod.
+# shellcheck disable=SC2016 # the script expands in the kiosk user's shell, with the folder as $1
 "$RUNUSER" -u "$KIOSK_USER" -- sh -c '
   set -eu
   d=$1
