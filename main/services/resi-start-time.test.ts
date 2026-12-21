@@ -12,6 +12,9 @@
 // half passes.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -27,6 +30,23 @@ type Inner = {
   connect(): Promise<void>;
 };
 const inner = resiService as unknown as Inner;
+
+/** Resolves once stream-starts.json holds `start` for Resi; fails, saying what it holds, if that does not happen. */
+async function persistedStart(start: string): Promise<void> {
+  const { getUserDataPath } = await import("./app-paths.js");
+  const file = path.join(getUserDataPath(), "stream-starts.json");
+  let held = "(no file)";
+  for (let waited = 0; waited < 3000; waited += 10) {
+    try {
+      held = readFileSync(file, "utf8");
+      if ((JSON.parse(held) as Record<string, string>).resi === start) return;
+    } catch {
+      /* not written yet */
+    }
+    await sleep(10);
+  }
+  assert.fail(`the observed start never reached stream-starts.json, which holds ${held}`);
+}
 
 const LIVE = [{ uuid: "enc-1", status: "started" }];
 const NONE: { uuid: string; status?: string | null }[] = [];
@@ -74,10 +94,16 @@ describe("a stream we watched begin", () => {
     assert.equal(inner.startedFor(LIVE), first, "the clock restarted mid-stream");
   });
 
-  test("which survives a restart, since that is when somebody is watching", () => {
+  test("which survives a restart, since that is when somebody is watching", async () => {
     inner.startedFor(NONE);
     const first = inner.startedFor(LIVE);
-    // A restart loses the in-memory sighting but not the persisted start.
+    assert.ok(first, "watched the stream go live and still got no start");
+    // The save is not awaited by the poll, so wait for it to land on disk.
+    await persistedStart(first);
+    // A restart: everything in memory goes, and the start is read back from the file.
+    streamStartStore._reset();
+    assert.equal(streamStartStore.known("resi"), null, "the restart left the start in memory, so this proves nothing about the file");
+    await streamStartStore.init();
     inner.sawOffAir = false;
     assert.equal(inner.startedFor(LIVE), first, "a restart mid-service reset the number on the wall");
   });
