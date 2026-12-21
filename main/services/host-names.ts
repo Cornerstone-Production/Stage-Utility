@@ -29,6 +29,7 @@ import { DataStore } from "./data-store.js";
 import { asArray, asObject, checked, optional, refuse } from "./restore-check.js";
 import { HOST_NAMES_CHANNEL, alwaysAnswered, listableName } from "./host-name-rules.js";
 import { hostnameOf } from "./http-origin.js";
+import { plural } from "./plural.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
 import { armTimeout, cleared, clearedInterval } from "./timers.js";
@@ -105,6 +106,22 @@ export function clientOf(userAgent: string | undefined): string {
   return first || "unknown";
 }
 
+/**
+ * One saved seen-name, or null when it is not one. The sort that lists the
+ * waiting names compares `lastSeen` as text and forgetOne() parses both dates,
+ * so a row missing either made init() throw, which stopped the server starting.
+ * The two address fields are display only and read as blank when absent.
+ */
+function seenRow(row: unknown): SeenName | null {
+  if (typeof row !== "object" || row === null) return null;
+  const r = row as Record<string, unknown>;
+  const { name, firstSeen, lastSeen, count } = r;
+  if (typeof name !== "string" || typeof firstSeen !== "string" || typeof lastSeen !== "string") return null;
+  if (Number.isNaN(Date.parse(firstSeen)) || Number.isNaN(Date.parse(lastSeen))) return null;
+  if (typeof count !== "number" || !Number.isFinite(count)) return null;
+  return { name, firstSeen, lastSeen, count, lastFrom: typeof r.lastFrom === "string" ? r.lastFrom : "", client: typeof r.client === "string" ? r.client : "" };
+}
+
 /** How long a name has been in use: first to last request. */
 const spanOf = (s: SeenName) => Date.parse(s.lastSeen) - Date.parse(s.firstSeen);
 
@@ -168,7 +185,19 @@ export class HostNames {
     };
     const seen = await this.seenStore.load();
     this.seen.clear();
-    for (const s of Array.isArray(seen.names) ? seen.names : []) if (typeof s?.name === "string") this.seen.set(s.name, s);
+    const rows: unknown[] = Array.isArray(seen.names) ? seen.names : [];
+    const skipped: string[] = [];
+    for (const row of rows) {
+      const s = seenRow(row);
+      if (s) this.seen.set(s.name, s);
+      else skipped.push(typeof (row as { name?: unknown } | null)?.name === "string" ? (row as SeenName).name : typeof row);
+    }
+    if (skipped.length > 0) {
+      const shown = skipped.slice(0, 5).map((n) => `"${scrub(n).slice(0, 60)}"`).join(", ");
+      console.warn(
+        `[security] host names: skipped ${scrub(plural(skipped.length, "saved seen name"))} that ${skipped.length === 1 ? "is" : "are"} not valid (${shown}${skipped.length > 5 ? ", …" : ""}); the next save of host-names-seen.json leaves ${skipped.length === 1 ? "it" : "them"} out`,
+      );
+    }
     if (unreadable) {
       console.warn(
         `[security] host names: host-names.json could not be read (${scrub(unreadable.code)}), so refusal is off and the list is empty until it reads`,
