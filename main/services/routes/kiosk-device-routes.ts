@@ -31,7 +31,7 @@ import { pkgVersion } from "../updater.js";
 import { readSigningKey } from "../release-signing-key.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { isSafeKey } from "../safe-key.js";
-import { isOneLine } from "../../types/is-record.js";
+import { optionalOneLine } from "../field-rules.js";
 import { isStamped, originFromHost, stampOrigin } from "../kiosk-installer-origin.js";
 
 const KIOSK_INSTALLERS = new Set(["install-linux.sh", "install-macos.sh", "install-windows.ps1", "kiosk-windows.ps1", "kiosk-update-windows.ps1"]);
@@ -416,11 +416,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       error(res, `body.deviceId is required: 1 to ${MAX_DEVICE_ID} characters, not a reserved name`);
       return;
     }
-    if (body.label !== undefined && !isOneLine(body.label, MAX_LABEL)) {
-      error(res, `body.label must be one line of at most ${MAX_LABEL} characters`);
-      return;
-    }
-    const label = body.label;
+    const label = optionalOneLine(body.label, "body.label", MAX_LABEL);
     if (bindingWritesHeld()) throw new BindingsRestoring();
     const seen = seenDevices().find((d) => d.id === id);
     // Create a screen only when the operator presses Set up.

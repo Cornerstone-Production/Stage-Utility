@@ -452,6 +452,7 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
               <Input
                 aria-label="Password"
                 type="password"
+                autoComplete="new-password"
                 placeholder="Password"
                 value={draft.pullPassword}
                 onChange={(e) => {

@@ -1,4 +1,4 @@
-import type { VideoPorts } from "../../types/video.ts";
+import type { VideoPorts } from "../../types/video.js";
 
 export interface RelayUser {
   user: string;

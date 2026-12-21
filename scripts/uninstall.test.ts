@@ -363,3 +363,88 @@ describe("the names uninstall.sh and install-macos.sh share", () => {
     assert.ok(at(`bootout system/${p.UPDATER_LABEL}`) < at(`rm -rf ${rel(path.join(p.APPS_DIR, p.APP_NAME))}`), r.actions.join("\n"));
   });
 });
+
+// The one place this runs the script for real, not --dry-run: whether it refuses to
+// remove a server's files while the server still runs is what happens AFTER the stop,
+// which a dry run never makes. `id` says root, so need_root passes; systemctl and
+// launchctl are stand-ins, and every path the script removes is under the scratch root
+// (STAGE_PREFIX is not passed), so nothing outside it is touched.
+describe("uninstall.sh removes a server's files only once the server has stopped", () => {
+  /** Run for real with `id` reporting root and extra stand-ins over the usual ones. */
+  function uninstallAsRoot(system: "Linux" | "Darwin", shims: Record<string, string>, loaded: string[] = []) {
+    const all: Record<string, string> = {
+      ...SHIMS,
+      uname: `#!/bin/sh\necho ${system}\n`,
+      // `id -u` and `id -un` are root's; any account asked about by name does not exist.
+      id: `#!/bin/sh\ncase "$*" in "-u") echo 0 ;; "-un") echo root ;; *) exit 1 ;; esac\n`,
+      ...shims,
+    };
+    for (const [name, body] of Object.entries(all)) fs.writeFileSync(path.join(shimDir, name), body, { mode: 0o755 });
+    const log = path.join(shimDir, "calls.log");
+    fs.writeFileSync(log, "");
+    const r = spawnSync("bash", [SCRIPT], {
+      encoding: "utf8",
+      env: {
+        PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+        HOME: path.join(scratch, "home"),
+        STAGE_UNINSTALL_TEST_ROOT: scratch,
+        STAGE_UNINSTALL_TEST_CONSOLE_USER: "none",
+        SHIM_LOG: log,
+        SHIM_LOADED: loaded.join(" "),
+      },
+    });
+    return { status: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
+  }
+
+  /** A systemd install: the unit (naming its data dir) and the release tree. */
+  function installSystemd(): { unit: string; tree: string } {
+    const unit = path.join(scratch, "etc", "systemd", "system", "stage-utility.service");
+    put(unit, "[Service]\nEnvironment=STAGE_UTILITY_DATA=/var/lib/stage-utility\n");
+    const tree = path.join(scratch, "opt", "stage-utility");
+    put(path.join(tree, "current", "server.mjs"));
+    return { unit, tree };
+  }
+  /** systemctl whose stop fails, answering `is-active` with `state` (empty: it cannot answer). */
+  const systemctl = (state: string) =>
+    `#!/bin/sh\necho "systemctl $*" >>"$SHIM_LOG"\ncase "$1" in\n  list-unit-files) echo "stage-utility.service enabled" ;;\n  disable) exit 1 ;;\n  is-active) [ -n "${state}" ] || exit 1; echo "${state}"; [ "${state}" = active ] ;;\nesac\n`;
+
+  for (const [why, state] of [
+    ["says it is still active", "active"],
+    ["cannot say (no D-Bus)", ""],
+  ] as const) {
+    it(`systemd: a stop that fails and a systemctl that ${why} leaves the unit and the tree, and exits 1`, () => {
+      const { unit, tree } = installSystemd();
+      const r = uninstallAsRoot("Linux", { systemctl: systemctl(state) });
+      assert.equal(r.status, 1, r.out);
+      assert.equal(fs.existsSync(unit), true, "the unit is still there");
+      assert.equal(fs.existsSync(tree), true, "the install tree is still there");
+      assert.match(r.out, /systemctl disable --now stage-utility did not stop it, so .* is left in place/);
+      assert.match(r.out, /Done, with problems above\./);
+    });
+  }
+
+  it("systemd: a stop that fails on a service that is stopped anyway removes the unit and the tree", () => {
+    const { unit, tree } = installSystemd();
+    const r = uninstallAsRoot("Linux", { systemctl: systemctl("inactive") });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(fs.existsSync(unit), false);
+    assert.equal(fs.existsSync(tree), false);
+  });
+
+  it("launchd: a daemon still loaded after bootout leaves its plist and the tree, and exits 1", () => {
+    installServer();
+    const r = uninstallAsRoot("Darwin", {}, ["system/com.stageutility.server"]);
+    assert.equal(r.status, 1, r.out);
+    assert.equal(fs.existsSync(path.join(scratch, "Library", "LaunchDaemons", "com.stageutility.server.plist")), true);
+    assert.equal(fs.existsSync(path.join(scratch, "usr", "local", "stage-utility", "server.js")), true);
+    assert.match(r.out, /launchctl bootout system\/com\.stageutility\.server did not stop it/);
+  });
+
+  it("launchd: a daemon gone after bootout has its plist and the tree removed", () => {
+    installServer();
+    const r = uninstallAsRoot("Darwin", {});
+    assert.equal(r.status, 0, r.out);
+    assert.equal(fs.existsSync(path.join(scratch, "Library", "LaunchDaemons", "com.stageutility.server.plist")), false);
+    assert.equal(fs.existsSync(path.join(scratch, "usr", "local", "stage-utility")), false);
+  });
+});

@@ -16,7 +16,6 @@
 // previous tag for a prerelease — the caller decides, because that is the same
 // anchor question the version calculation answers.
 
-import { execFileSync } from "node:child_process";
 import SCOPE_LABEL_FILE from "../main/services/scope-labels.json" with { type: "json" };
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
 import { BETA_ONLY_TRAILER, isShownInNotes, parseSubject } from "../main/services/commit-subject.ts";
@@ -51,8 +50,11 @@ function upgradeNotice(v: string): string {
     // between them. A fully-trimmed notice left the next heading butted
     // straight onto its last line of prose.
     return readFileSync(path.join(releaseNotesDir(), `${v}.md`), "utf8").trim() + "\n";
-  } catch {
-    return ""; // the ordinary case: nothing special about this release
+  } catch (err) {
+    // No file is the ordinary case: nothing special about this release. One
+    // that exists and cannot be read is a notice that would silently go missing.
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw err;
   }
 }
 
@@ -127,28 +129,10 @@ function allocate(sizes: number[]): number[] {
   return alloc;
 }
 
-function log(range: string): string[] {
-  try {
-    return execFileSync("git", ["log", "--no-merges", "--format=%s", range], { encoding: "utf8" })
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-/** The range's commits; none when git cannot read it. */
-function commits(range: string): { sha: string; subject: string; body: string }[] {
-  try {
-    return rangeCommits(range);
-  } catch {
-    return [];
-  }
-}
-
+// A range git cannot read fails the release step: empty notes would publish as a
+// maintenance release.
 const range = fromRef ? `${fromRef}..v${version}` : `v${version}`;
-const entries = commits(range);
+const entries = rangeCommits(range);
 
 /** A prerelease has a `-` in it: 1.11.0-beta.27. A stable release does not. */
 const isPrerelease = version.includes("-");
@@ -161,7 +145,7 @@ const isPrerelease = version.includes("-");
 function scopesBefore(ref: string | undefined): Set<string> | null {
   if (!ref) return null; // no anchor: nothing is known to be old, so suppress nothing
   const before = new Set<string>();
-  for (const subject of log(ref)) {
+  for (const { subject } of rangeCommits(ref)) {
     const key = parseSubject(subject)?.scopeKey;
     if (key) before.add(key);
   }

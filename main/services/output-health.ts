@@ -40,9 +40,8 @@ const finite = (v: unknown): v is number => typeof v === "number" && Number.isFi
  * report that is wrong by a factor is worse than one that is refused, because
  * nothing says it is wrong.
  */
-export function parseHealthReport(body: unknown): { report: OutputHealthReport; changed?: string } | { error: string } {
-  if (!isRecord(body)) return { error: "the body must be a JSON object" };
-  const o = body;
+export function parseHealthReport(o: unknown): { report: OutputHealthReport; changed?: string } | { error: string } {
+  if (!isRecord(o)) return { error: "the body must be a JSON object" };
   // A JSON boolean and nothing else: 0 and 1 are not an answer. Absent from a
   // helper older than the switch, and then the server changes nothing.
   if (o.enabled !== undefined && typeof o.enabled !== "boolean") return { error: "enabled must be true or false" };

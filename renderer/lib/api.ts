@@ -15,6 +15,7 @@ import { readStored } from "./safe-storage";
 import { monotonicNow, serverClock } from "./server-clock";
 import { HYDRATED_CHANNELS, HYDRATED_SET, REMOVAL_CHANNELS, hasRemovalChannel, staleByRemoval, withRemovalChannels } from "./sse-channels";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "@main/types/sse";
+import { withJitter } from "./retry-delay";
 import { createSubscribeReporter } from "./subscribe-reporter";
 import { uid } from "@main/services/uid";
 
@@ -2562,7 +2563,7 @@ function scheduleWorkerRetry(): void {
       eventSource = null;
     }
     workerRetryDelayMs = WORKER_RETRY_MIN_MS;
-  }, workerRetryDelayMs);
+  }, withJitter(workerRetryDelayMs));
 }
 
 function startWorkerHeartbeat(): void {
@@ -2771,7 +2772,8 @@ async function pollOnce(): Promise<void> {
   } finally {
     clearTimeout(deadline);
     pollInFlight = false;
-    schedulePoll(pollDelayMs);
+    // Jittered only while failing: a healthy poll keeps its exact cadence.
+    schedulePoll(pollFailures > 0 ? withJitter(pollDelayMs) : pollDelayMs);
   }
 }
 
@@ -2790,7 +2792,7 @@ function scheduleSseReconnect(): void {
     sseReconnectTimer = null;
     sseReconnectDelayMs = Math.min(sseReconnectDelayMs * 2, SSE_RECONNECT_MAX_MS);
     ensureEventSource();
-  }, sseReconnectDelayMs);
+  }, withJitter(sseReconnectDelayMs));
 }
 
 // A kiosk display can sit untouched for days. When its tab is shown again, make

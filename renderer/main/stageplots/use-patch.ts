@@ -16,6 +16,7 @@ import type { PatchFile } from "@main/types/patch";
 import type { PatchContext, PatchRead } from "@main/services/stageplots-patch-link";
 
 import { logReadFailure } from "../../lib/client-log";
+import { withJitter } from "../../lib/retry-delay";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { useStatusChannel } from "../use-status-channel";
 import { useStageState } from "../use-stage-state";
@@ -47,7 +48,7 @@ export function useStagePlotsPatch(): PatchRead | null {
     const t = setTimeout(() => {
       delay.current = Math.min(delay.current * 2, PATCH_REREAD.maxMs);
       setAttempt((a) => a + 1);
-    }, delay.current);
+    }, withJitter(delay.current));
     return () => clearTimeout(t);
   }, [known, failed]);
 

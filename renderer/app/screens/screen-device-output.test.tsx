@@ -10,10 +10,11 @@ import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, screen, act, fireEvent } = await import("@testing-library/react");
+const { render, cleanup, screen, act, fireEvent, within } = await import("@testing-library/react");
 const React = await import("react");
 const { ScreenDevice } = await import("./screen-device.js");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());
@@ -40,6 +41,7 @@ async function strip(bound: unknown[], videoMode?: string, health: unknown[] = [
       TooltipProvider,
       null,
       React.createElement(ScreenDevice, { outputId: "display-1", name: "Main stage left", videoMode }),
+      React.createElement(ConfirmHost),
     ),
   );
   await act(async () => { await settle(); await settle(); });
@@ -84,11 +86,27 @@ test("a device that is not an output reads as it always did", async () => {
   }
 });
 
-test("Release from the strip unbinds the device", async () => {
+test("Release from the strip asks, naming the device, and only then unbinds it", async () => {
   const { f, calls } = await strip([dev({ output: SDI })]);
   try {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Release" })); await settle(); });
+    const dialog = screen.getByRole("alertdialog");
+    assert.match(dialog.textContent ?? "", /Release booth-mini\?/);
+    assert.equal(calls.includes("POST /api/devices/release"), false, "released before the answer");
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Release" })); await settle(); });
     assert.ok(calls.includes("POST /api/devices/release"), `no release was sent: ${calls.join(", ")}`);
+  } finally {
+    f.restore();
+  }
+});
+
+test("Cancel on the strip's release keeps the binding", async () => {
+  const { f, calls } = await strip([dev({ output: SDI })]);
+  try {
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Release" })); await settle(); });
+    await act(async () => { fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" })); await settle(); });
+    assert.equal(calls.includes("POST /api/devices/release"), false, "Cancel released the device");
+    assert.ok(screen.getByRole("button", { name: "Release" }), "the strip went");
   } finally {
     f.restore();
   }

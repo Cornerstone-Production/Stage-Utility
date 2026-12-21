@@ -159,8 +159,8 @@ export function shortGroupName(name: string): string {
   // A name that is only a number ("2") has no letters to shorten.
   if (!base) return num;
 
-  const known = KNOWN_SHORT[base.toLowerCase()];
-  if (known) return known + num;
+  const key = base.toLowerCase();
+  if (Object.hasOwn(KNOWN_SHORT, key)) return KNOWN_SHORT[key] + num;
 
   const words = base.split(/[\s\-_/]+/).filter(Boolean);
   const letters =

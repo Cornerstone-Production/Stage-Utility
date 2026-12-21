@@ -755,8 +755,13 @@ describe("after a service ends, before the next one", () => {
     counting = false;
     for (let at = NINE + 76 * MIN; at <= NINE + 84 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-b");
     assert.equal(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-b"), "precondition: the split did not resume the 11am");
+    // History refuses this delete while the ramp still ticks the record
+    // (attendance-recorder-ramp.test.ts), so the delete's own steps are taken
+    // here: the go-back's guard is for a forget() it did not see coming.
     const { deleteServiceRecords } = await import("./history-edit.js");
-    await deleteServiceRecords(keyFor("occ-b"));
+    await assert.rejects(deleteServiceRecords(keyFor("occ-b")), { name: "ServiceIsLiveError" });
+    for (const [, r] of RECORDERS) r.forget(keyFor("occ-b"));
+    await attendanceStore.delete(keyFor("occ-b"));
     for (let at = NINE + 86 * MIN; at <= NINE + 88 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-b");
     await tick(NINE + 90 * MIN, "occ-b", "song", { since: songLive });
     assert.equal(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-a"), "did not go back");

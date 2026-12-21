@@ -18,12 +18,12 @@
  * Fold one more `sample` (dB) into a running Leq.
  *
  * `leq` is the level so far across `count` samples, or null when this is the
- * first. Accumulating in the level domain rather than keeping a running sum of
+ * first. `sample` must be finite: every caller drops a reading that is not
+ * before it counts it. Accumulating in the level domain rather than keeping a running sum of
  * powers keeps the stored record readable and bounded — the intermediate
  * 10^(L/10) never exceeds ~1e13 for any real-world SPL.
  */
 export function addLeqSample(leq: number | null, count: number, sample: number): number {
-  if (!Number.isFinite(sample)) return leq ?? 0;
   if (leq == null || count <= 0) return sample;
   const total = count * 10 ** (leq / 10) + 10 ** (sample / 10);
   return 10 * Math.log10(total / (count + 1));
@@ -37,21 +37,9 @@ export function leqOf(samples: readonly number[]): number | null {
 }
 
 /**
- * Combine already-computed Leqs into one, weighted by how many samples each
- * covers.
- *
- *   Leq = 10 · log10( Σ(nᵢ · 10^(Lᵢ/10)) / Σnᵢ )
- *
- * WEIGHTED, because the parts are not the same length. A service is a 30-second
- * welcome, a 25-minute sermon and six songs; averaging their Leqs evenly lets the
- * welcome count as much as the sermon and reports a level nobody experienced.
- * With the weights it is exactly the Leq of the whole service — the same number
- * `leqOf` would give if every sample had been kept and folded in one pass, which
- * is what `combineLeq matches leqOf over the same samples` asserts.
- *
- * Parts with no level, or no samples, are skipped rather than counted as zero:
- * an item the meter never reported during is absent from the average, not a
- * silent stretch pulling it down.
+ * Leq = 10 · log10(Σ(nᵢ · 10^(Lᵢ/10)) / Σnᵢ).
+ * Weight by sample count because parts cover different lengths.
+ * Skip parts with no finite level or positive count so missing readings do not count as silence.
  */
 export function combineLeq(
   parts: readonly { leq: number | null | undefined; count: number }[],

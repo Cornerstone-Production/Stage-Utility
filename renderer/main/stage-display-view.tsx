@@ -10,6 +10,9 @@ import { Loader2Icon } from "lucide-react";
 import { useServerClock } from "@renderer/lib/server-clock";
 import { clockParts } from "../lib/clock-format";
 
+/** A six-digit hex colour, its leading hash optional. */
+const SIX_HEX = /^#?[0-9a-f]{6}$/i;
+
 /**
  * White vs near-black text for a colored chip, by perceived luminance.
  *
@@ -25,25 +28,28 @@ import { clockParts } from "../lib/clock-format";
  * it looks; the leading hash stays OPTIONAL here, which it is nowhere else.
  */
 export function chipText(hex: string): string {
-  if (!/^#?[0-9a-f]{6}$/i.test(hex)) return "#fff";
+  if (!SIX_HEX.test(hex)) return "#fff";
   const c = parseColor(hex.startsWith("#") ? hex : `#${hex}`);
   if (!c) return "#fff";
   const lum = (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255;
   return lum > 0.6 ? "#111111" : "#fff";
 }
 
-function SectionChip({ section, size = "md" }: { section: ProSection | null; size?: "sm" | "md" }) {
+export function SectionChip({ section, size = "md" }: { section: ProSection | null; size?: "sm" | "md" }) {
   if (!section) return null;
   const pad = size === "sm" ? "px-2 py-0.5 text-[clamp(0.7rem,1.6vmin,0.95rem)]" : "px-3 py-1 text-[clamp(0.8rem,2vmin,1.2rem)]";
-  // Black groups (Intro/Instrumental) read as a neutral outline rather than invisible.
-  const isBlack = /^#0{6}$/i.test(section.colorHex);
+  // The group colour reaches the style only through the same six-digit gate chipText
+  // reads it by. Black groups (Intro/Instrumental), and a colour that is not one, read
+  // as a neutral outline rather than invisible.
+  const c = section.colorHex;
+  const hex = SIX_HEX.test(c) && !/^#?0{6}$/.test(c) ? (c.startsWith("#") ? c : `#${c}`) : null;
   return (
     <span
       className={`inline-block rounded-md font-medium shrink-0 ${pad}`}
       style={
-        isBlack
+        hex === null
           ? { background: "rgba(255,255,255,0.10)", color: "#fff", border: "1px solid rgba(255,255,255,0.2)" }
-          : { background: section.colorHex, color: chipText(section.colorHex) }
+          : { background: hex, color: chipText(hex) }
       }
     >
       {section.name}

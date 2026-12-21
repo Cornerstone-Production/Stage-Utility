@@ -87,7 +87,7 @@ test("a failed read on a connected server says so, and reaches the log", async (
     await mount();
     await eventually(() => assert.match(alerts(), /Couldn't load ServiceCue's service types and layouts/i));
     await eventually(() => assert.ok(
-      f.logs.some((l) => l.tag === "servicecue" && /service types and layouts/.test(l.message)),
+      f.logs.some((l) => l.tag === "servicecue" && /ServiceCue service types/.test(l.message)),
       `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`,
     ));
   } finally {

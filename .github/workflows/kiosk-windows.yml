@@ -1,0 +1,42 @@
+# The Windows kiosk's files: who can read and write them, on a real Windows PC.
+#
+# install-windows.ps1 keeps the device's token and its launcher in
+# %ProgramData%\StageUtility, and a SYSTEM task replaces that launcher. What decides
+# whether another account on the PC can read the token or swap the launcher is the
+# folder's owner and ACL, which nothing under pwsh on macOS or Linux can see. So
+# scripts/test-windows-acl.ps1 installs the kiosk with the real installer on
+# a Windows runner (an administrator, as the installer needs), against a stub
+# server it starts itself, and reads the result with Get-Acl. It holds the cases
+# and says why each matters; this only runs it.
+#
+# Runs when anything under scripts/kiosk or the check itself changes, and by hand.
+
+name: Kiosk on Windows
+
+on:
+  pull_request:
+    paths:
+      - "scripts/kiosk/**"
+      - "scripts/test-windows-acl.ps1"
+      - ".github/workflows/kiosk-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acl:
+    name: Kiosk state folder ACLs
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the kiosk and check who can read and write what
+        shell: powershell
+        run: |
+          & ./scripts/test-windows-acl.ps1
+          exit $LASTEXITCODE
+

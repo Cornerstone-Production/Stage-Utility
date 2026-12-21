@@ -20,8 +20,8 @@ $ulog = $env:STAGE_UPDATE_LOG
 
 Set-Location $repo
 $log = New-TemporaryFile
-# Commit before the pull — lets us diff what changed and skip the (slow) reinstall
-# / rebuild when an update doesn't touch them.
+# Commit before the pull. What to reinstall and rebuild is judged from
+# build/.built-rev instead (below).
 $oldRev = (git rev-parse HEAD 2>$null)
 if (-not $oldRev) { $oldRev = "none" }
 
@@ -47,14 +47,18 @@ function Persist-Run($outcome) {
 # failure to ask, holds the restart while the server's process still runs; once
 # that process is gone, the restart goes ahead. Refused is told by the socket
 # error inside the exception, which Windows PowerShell 5.1 (WebException) and
-# PowerShell 7 (HttpRequestException) both carry. The same function is in
-# scripts/update.ps1 and install.ps1. Returns @(restart?, what it decided).
+# PowerShell 7 (HttpRequestException) both carry. Only a 2xx answer whose
+# mayRestart is true (JSON: spacing does not matter, case does: -cmatch) restarts;
+# any other answer, an error status included, holds whatever the pid.
+# The same function is in scripts/update.ps1 and install.ps1, and its bash twin in
+# update.sh and install.sh; scripts/update-scripts.test.ts runs all four on the same
+# answers. Returns @(restart?, what it decided).
 function Ask-MayRestart {
   if (-not $env:STAGE_UPDATE_SERVER_URL) { return @($true, "") }
   $why = $null
   try {
     $r = Invoke-WebRequest -Uri "$($env:STAGE_UPDATE_SERVER_URL)/api/update/may-restart" -TimeoutSec 10 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
-    if ($r.Content -match '"mayRestart"\s*:\s*true') { return @($true, "") }
+    if ($r.Content -cmatch '"mayRestart"\s*:\s*true') { return @($true, "") }
     $answer = [string]$r.Content
   } catch {
     $e = $_.Exception
@@ -148,24 +152,48 @@ try {
   # Decide what's actually needed. The backend runs via tsx (no build), so a
   # backend-only update just needs a restart. Reinstall only when the lockfile
   # changed; rebuild only when renderer/build inputs changed. Default to doing the
-  # work whenever we can't tell (no OLD rev, or build/ missing, or no build/servicecue:
-  # a build whose page bundle failed leaves none, and the next update tries again).
+  # work whenever we can't tell (no record of a finished build, or build/ missing, or
+  # no build/servicecue: a build whose page bundle failed leaves none, and the next
+  # update tries again).
   $newRev = (git rev-parse HEAD 2>$null); if (-not $newRev) { $newRev = "none" }
   $needInstall = $true
   $needBuild = $true
+  # What is installed and built is judged from the commit the last clean install and build
+  # finished on (build/.built-rev, removed before any install or build and written again
+  # only once both have succeeded), not from HEAD before
+  # the pull: a failed `npm ci` or build leaves HEAD on the new commit, and a retry that diffed
+  # from there would see nothing to do and restart onto a tree that never built.
+  $base = "none"
+  if (Test-Path "build/.built-rev") {
+    $base = [string](Get-Content "build/.built-rev" -TotalCount 1)
+    git cat-file -e "$base^{commit}" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+      "[update] build/.built-rev names a commit this checkout does not have - reinstalling and rebuilding" | Out-File -Append $log
+      $base = "none"
+    }
+  } else {
+    "[update] no record of a finished install and build (build/.built-rev) - reinstalling and rebuilding" | Out-File -Append $log
+  }
   # A missing page bundle is a reason to build, unless the build that left it missing says it
   # failed on the commit this update starts from (build/servicecue.failed: the commit, then why):
   # a bundle that keeps failing must not cost every update a reinstall and a build.
   $bundleKnownFailed = $false
   if (-not (Test-Path "build/servicecue/deploy.json") -and (Test-Path "build/servicecue.failed")) {
-    if ((Get-Content "build/servicecue.failed" -TotalCount 1) -eq $oldRev) { $bundleKnownFailed = $true }
+    if ((Get-Content "build/servicecue.failed" -TotalCount 1) -eq $base) { $bundleKnownFailed = $true }
   }
-  if ($oldRev -ne "none" -and $newRev -ne "none" -and (Test-Path "build") -and ((Test-Path "build/servicecue/deploy.json") -or $bundleKnownFailed)) {
-    $changed = (git diff --name-only $oldRev $newRev 2>$null)
-    "[update] changed files:" | Out-File -Append $log
-    ($changed | ForEach-Object { "[update]   $_" }) | Out-File -Append $log
-    $needInstall = $false
-    $needBuild = $false
+  if ($base -ne "none" -and $newRev -ne "none" -and (Test-Path "build") -and ((Test-Path "build/servicecue/deploy.json") -or $bundleKnownFailed)) {
+    $changed = (git diff --name-only $base $newRev 2>$null)
+    # A diff that fails is not "nothing changed": the work stays on.
+    if ($LASTEXITCODE -eq 0) {
+      "[update] changed files since the last build:" | Out-File -Append $log
+      ($changed | ForEach-Object { "[update]   $_" }) | Out-File -Append $log
+      $needInstall = $false
+      $needBuild = $false
+    } else {
+      "[update] git diff $base $newRev failed - reinstalling and rebuilding" | Out-File -Append $log
+    }
+  }
+  if (-not $needInstall) {
     # The manifests are judged by CONTENT, not filename. Every release carries a
     # version bump that rewrites package.json and package-lock.json without
     # changing a single dependency — matching on the path made this skip fire on
@@ -173,7 +201,7 @@ try {
     $manifest = '{"deps":true,"manifest":true}'
     # A failing native command does not throw, so its exit code decides: anything but 0 keeps the safe default.
     try {
-      $out = (node --no-warnings (Join-Path $repo "scripts/manifest-changed.ts") $oldRev $newRev)
+      $out = (node --no-warnings (Join-Path $repo "scripts/manifest-changed.ts") $base $newRev)
       if ($LASTEXITCODE -eq 0) { $manifest = $out } else { "[update] manifest-changed.ts exited $LASTEXITCODE - reinstalling and rebuilding" | Out-File -Append $log }
     } catch {}
     if ($manifest -match '"deps":true') { $needInstall = $true; $needBuild = $true }
@@ -194,6 +222,19 @@ try {
     "[update] the page bundle failed to build on the last build and no build input changed - not retrying (build/servicecue.failed)" | Out-File -Append $log
   }
 
+  # The record names a tree this run is about to change: gone until the work succeeds, so a
+  # failed install or build leaves none and the next run does the whole of it again, whatever
+  # the commit it lands on. A record left behind would name the last good commit over a
+  # node_modules that `npm ci` has already emptied.
+  if ($needInstall -or $needBuild) {
+    try {
+      if (Test-Path "build/.built-rev") { Remove-Item -Force "build/.built-rev" -ErrorAction Stop }
+    } catch {
+      "[update] could not remove build/.built-rev before the install and build" | Out-File -Append $log
+      throw
+    }
+  }
+
   if ($needInstall) {
     Write-Progress-Step "install"
     # --include=dev: the service runs with NODE_ENV=production, under which npm omits
@@ -210,6 +251,15 @@ try {
     npm run build *>> $log; if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
   } else {
     "[update] no renderer changes — skipping npm run build (backend runs via tsx)" | Out-File -Append $log
+  }
+  # Installed and built on this commit: the next update judges what it needs from here.
+  # A record that cannot be written costs the next update a full install and build.
+  try {
+    New-Item -ItemType Directory -Force "build" | Out-Null
+    Set-Content -Encoding ascii -Path "build/.built-rev.tmp" -Value $newRev -ErrorAction Stop
+    Move-Item -Force "build/.built-rev.tmp" "build/.built-rev" -ErrorAction Stop
+  } catch {
+    "[update] could not record $newRev as installed and built (build/.built-rev); the next update reinstalls and rebuilds" | Out-File -Append $log
   }
 } catch {
   $_ | Out-File -Append $log
