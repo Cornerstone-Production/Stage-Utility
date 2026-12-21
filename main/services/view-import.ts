@@ -30,7 +30,7 @@ import { layoutProblem } from "./servicecue-layout-shape.js";
 import { oscManager } from "./osc-manager.js";
 import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
-import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
+import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, parseTargetPatch, withoutHost, type ConfigFieldRule } from "./target-list.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
@@ -555,7 +555,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   }
 
   // Targets: add what is missing, never touch what is here. A local definition
-  // is the operator's, and an import is not a reason to lose it.
+  // is the operator's, and an import is not a reason to lose it. What is added has
+  // no host: an address in a file is the source's rig, never dialled from here.
   const targetsAdded: ImportReport["targetsAdded"] = [];
   const targetsKept: ImportReport["targetsKept"] = [];
 
@@ -569,12 +570,12 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // targets it saved off, which would go silent here. Named only once added.
   if (bundle.targets?.osc?.length) {
     const { list, switchedOn } = readAsSwitchedOn(bundle.targets.osc);
-    const r = await oscManager.importTargets(list);
+    const r = await oscManager.importTargets(list.map(withoutHost));
     note("osc", r);
     const added = new Set(r.added.map((t) => t.id));
     logSwitchedOn("view import", switchedOn.filter((t) => added.has(t.id)));
   }
-  if (bundle.targets?.rosstalk?.length) note("rosstalk", await rosstalkManager.importTargets(bundle.targets.rosstalk));
+  if (bundle.targets?.rosstalk?.length) note("rosstalk", await rosstalkManager.importTargets(bundle.targets.rosstalk.map(withoutHost)));
 
   // Images. Content-addressed, so a logo already here collapses to the same file
   // rather than duplicating.
@@ -601,6 +602,9 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
 
   for (const ref of bundle.missingImages ?? []) {
     skipped.push(`${ref} — the layout points at it, but it was missing when exported`);
+  }
+  for (const ref of bundle.omittedImages ?? []) {
+    skipped.push(`${ref} — the layout points at it, but it was left out of the file to keep it small enough to import`);
   }
 
   // ── Patch variants ────────────────────────────────────────────────────────

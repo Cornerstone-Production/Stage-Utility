@@ -21,6 +21,9 @@ import { rosstalkTargets } from "./rosstalk-store.js";
 import { settingsStore } from "./settings-store.js";
 import { readLayoutImage } from "./layout-image-store.js";
 import { pkgVersion } from "./app-version.js";
+import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
+import { scrub } from "./scrub.js";
+import { withoutHost } from "./target-list.js";
 import type { ViewBundle } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
 import type { ViewRefs } from "../types/view-bundle.js";
@@ -75,8 +78,9 @@ export async function collectBundleParts(
     ? (await serviceCueLayoutsStore.load()).filter((l) => wanted.has(l.id))
     : [];
 
-  const osc = (await oscStore.load()).filter((t) => refs.oscTargetIds.includes(t.id));
-  const rosstalk = (await rosstalkTargets.load()).filter((t) => refs.rosstalkTargetIds.includes(t.id));
+  // Without their hosts: an address is the source's rig (see withoutHost).
+  const osc = (await oscStore.load()).filter((t) => refs.oscTargetIds.includes(t.id)).map(withoutHost);
+  const rosstalk = (await rosstalkTargets.load()).filter((t) => refs.rosstalkTargetIds.includes(t.id)).map(withoutHost);
 
   // A missing image does not refuse the export — one deleted logo should not
   // block the other twenty objects — but it IS named, so the import can tell
@@ -152,6 +156,38 @@ export async function bundleEnvelope(): Promise<Pick<ViewBundle, "kind" | "versi
   };
 }
 
+/** The most a file may be: what POST /api/views/import reads, less what its wrapper adds. */
+export const BUNDLE_BYTES_MAX = MAX_CONFIG_BODY_BYTES - 1024 * 1024;
+
+/**
+ * `bundle` made to fit BUNDLE_BYTES_MAX, so every export can be imported: the
+ * images that would take it past are left out, largest first, and named in
+ * `omittedImages` (and on a [view-export] line), for the import to say which
+ * pictures did not travel. Not downscaled: an image is stored by the hash of its
+ * bytes, and a resized one is a different file that no layout points at.
+ */
+export function withinImportLimit(bundle: ViewBundle, limit = BUNDLE_BYTES_MAX): ViewBundle {
+  const bare = Buffer.byteLength(JSON.stringify({ ...bundle, images: {} }, null, 2));
+  // Indent, quotes, the colon and space, the comma and newline around the entry.
+  const cost = (ref: string, data: string) => Buffer.byteLength(JSON.stringify(ref)) + data.length + 12;
+  const keep = new Set<string>();
+  let total = bare;
+  for (const [ref, data] of Object.entries(bundle.images).sort((a, b) => a[1].length - b[1].length)) {
+    if (total + cost(ref, data) <= limit) {
+      keep.add(ref);
+      total += cost(ref, data);
+    }
+  }
+  const omitted = Object.keys(bundle.images).filter((ref) => !keep.has(ref));
+  if (omitted.length === 0) return bundle;
+  console.warn(`[view-export] ${scrub(`left ${omitted.length} image(s) out of the file, which would pass the ${limit}-byte limit an import reads: ${omitted.join(", ")}`)}`);
+  return {
+    ...bundle,
+    images: Object.fromEntries(Object.entries(bundle.images).filter(([ref]) => keep.has(ref))),
+    omittedImages: omitted,
+  };
+}
+
 export async function buildViewBundle(rootId: string): Promise<ViewBundle> {
   const all = await viewsStore.load();
   // Loudly, not an empty bundle: a file that downloads and does nothing at the
@@ -162,12 +198,12 @@ export async function buildViewBundle(rootId: string): Promise<ViewBundle> {
   const slots = pickSlots(await slotsStore.allDefaults(), parts, null);
   const boards = pickBoards(await slotsStore.listBoards(), parts);
 
-  return {
+  return withinImportLimit({
     ...(await bundleEnvelope()),
     views: parts.views,
     sideData: { slots, boards, notes: parts.notes, serviceCueLayouts: parts.serviceCueLayouts },
     targets: parts.targets,
     images: parts.images,
     ...(parts.missingImages.length ? { missingImages: parts.missingImages } : {}),
-  };
+  });
 }
