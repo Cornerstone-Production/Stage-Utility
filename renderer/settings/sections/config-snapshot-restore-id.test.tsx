@@ -26,6 +26,7 @@ const { AdvancedSection } = await import("./advanced-section.js");
 const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
+const { __resetToastsForTests } = await import("../../components/ui/toast.js");
 
 const OWN = "3f2a9c1e-5b7d-4e21-9a0c-6d8e2f41b7a3";
 const OTHER = "7c1e04ab-92f3-4d6a-b1e8-0f5c3a9d2e64";
@@ -43,7 +44,7 @@ let fetchStub: { restore: () => void } | null = null;
 /** How many screens /api/devices says are set up here. */
 let boundHere = 0;
 
-function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean } = {}) {
+function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[] } = {}) {
   restores = [];
   boundHere = opts.bound ?? 0;
   fetchStub = stubFetchWithLog((url, init) => {
@@ -52,7 +53,7 @@ function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snap
       restores.push({ url, body });
       // The server's update lock: a service under way refuses a restore without override.
       if (opts.locked && body.override !== true) return reply(409, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
-      return ok({ ok: true, applied: [], restarting: true });
+      return ok({ ok: true, applied: [], restarting: true, ...(opts.leftOut ? { leftOut: opts.leftOut } : {}) });
     }
     if (url.includes("/api/config/snapshots")) {
       return ok([{
@@ -158,6 +159,32 @@ describe("Upload & restore", () => {
     await settle();
     const dialog = await upload(null);
     assert.equal(hasCheckbox(dialog), false);
+  });
+});
+
+describe("what a restore left out", () => {
+  const LEFT = `Left out view "Odd kind": this version does not know its kind. It is still in the backup file.`;
+  const shown = () => (document.body.textContent ?? "").includes(LEFT);
+  // The toast store outlives a mount: an earlier test's toast must not answer for this one.
+  beforeEach(() => __resetToastsForTests());
+
+  test("Upload & restore shows the reply's left-out view", async () => {
+    stubFetch(null, { leftOut: [LEFT] });
+    mount();
+    await settle();
+    const dialog = await upload(OWN);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
+    await eventually(() => assert.equal(shown(), true, "the left-out view is not on screen"));
+  });
+
+  test("Recall shows it too", async () => {
+    stubFetch(OWN, { leftOut: [LEFT] });
+    mount();
+    await settle();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
+    await eventually(() => assert.equal(shown(), true, "the left-out view is not on screen"));
   });
 });
 

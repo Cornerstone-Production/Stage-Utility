@@ -566,6 +566,13 @@ are the exception: one bad field in them never refuses the restore.
   carries `views.json` as it is, so a view like this stays on the server it is
   on, and in its backups, and each of its fields is named at start-up on
   `[stage-controller] stored view …`; only a restore leaves it out or cleans it.
+  Every backup (scheduled, **Back up now**, a saved snapshot, a download) also
+  names each such view, by name and id, with the field and what a restore would
+  do with it, on one line: `[config-snapshot] backup carries views.json as it
+  is; a restore of it would clean or leave out: …`. A restore's reply names
+  each view it left out, and **Settings → Advanced → Data** shows it after
+  Restore or Recall: `Left out view "<name>": this version does not know its
+  kind. It is still in the backup file.`
   An import refuses such a view rather than storing it.
 - **Settings lists of text.** The service-type allowlist, the sound-level
   metrics and the plan-note categories and teams are held to their save bounds

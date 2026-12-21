@@ -33,12 +33,15 @@ function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string):
 export function restartResponse(
   applied: unknown,
   relaunch: RelaunchPrep,
-): { ok: true; applied: unknown; restarting: true; relaunchFailure?: string } {
+  leftOut: readonly string[] = [],
+): { ok: true; applied: unknown; restarting: true; relaunchFailure?: string; leftOut?: string[] } {
   return {
     ok: true,
     applied,
     restarting: true,
     ...(relaunch.failure ? { relaunchFailure: relaunch.failure } : {}),
+    // What a restore left out whole, one sentence each (RestoreOptions.leftOut).
+    ...(leftOut.length > 0 ? { leftOut: [...leftOut] } : {}),
   };
 }
 
@@ -213,10 +216,11 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       // A restore restarts the server, so it takes the update lock; `override` too is read only from the wrapper.
       if (!lockAllows(c, wrapped ? body : {}, "Restoring a config backup")) return;
       try {
-        const applied = await configSnapshot.apply(bundle, { replacesOriginal });
+        const leftOut: string[] = [];
+        const applied = await configSnapshot.apply(bundle, { replacesOriginal, leftOut });
         // Before the reply, so relaunchFailure reaches the operator. launchd parks a bare
         // exit, so exitForRestart kicks the service back itself.
-        json(res, restartResponse(applied, exitForRestart(1200)));
+        json(res, restartResponse(applied, exitForRestart(1200), leftOut));
       } catch (err) {
         replyFailure(res, err);
       }
@@ -263,8 +267,9 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       const body = await readBodyOrEmpty(req);
       if (!lockAllows(c, body, "Recalling a saved snapshot")) return;
       try {
-        const applied = await configSnapshot.recall(snapRecallMatch[1], { replacesOriginal: body.replacesOriginal === true });
-        json(res, restartResponse(applied, exitForRestart(1200)));
+        const leftOut: string[] = [];
+        const applied = await configSnapshot.recall(snapRecallMatch[1], { replacesOriginal: body.replacesOriginal === true, leftOut });
+        json(res, restartResponse(applied, exitForRestart(1200), leftOut));
       } catch (err) {
         replyFailure(res, err);
       }

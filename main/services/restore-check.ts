@@ -52,13 +52,7 @@ export async function checkingStoredFile<R>(fn: () => Promise<R>): Promise<R> {
  * store's reader decides how the value is used.
  */
 export function restoredAround(area: string, what: string, value: unknown, outcome: string): void {
-  let shown: string;
-  try {
-    shown = value === undefined ? "" : (JSON.stringify(value) ?? String(value));
-  } catch {
-    shown = String(value);
-  }
-  const held = value === undefined ? "is missing" : `was ${cutText(shown, 120)}`;
+  const held = heldText(value);
   if (checkingOnDisk) {
     console.warn(`[${scrub(area)}] stored ${scrub(what)} ${scrub(held)}; a restore would take it as: ${scrub(outcome)}. Left on disk as it is until that is next saved`);
   } else {
@@ -66,18 +60,39 @@ export function restoredAround(area: string, what: string, value: unknown, outco
   }
 }
 
-export type RestoreResult = { ok: true; value: unknown } | { ok: false; reason: string };
+/** A bad field's value as a restore line shows it: "was <its JSON, cut>", or "is missing". */
+export function heldText(value: unknown): string {
+  let shown: string;
+  try {
+    shown = value === undefined ? "" : (JSON.stringify(value) ?? String(value));
+  } catch {
+    shown = String(value);
+  }
+  return value === undefined ? "is missing" : `was ${cutText(shown, 120)}`;
+}
+
+/** Where a check says what it goes around: `restoredAround` for one store's area, or a collector. */
+export type RestoreSay = (what: string, value: unknown, outcome: string) => void;
+
+/**
+ * What a check returns. `leftOut` is one plain sentence for the operator per
+ * whole entry the restore leaves out, for the restore's reply; absent when none.
+ */
+export type RestoreResult = { ok: true; value: unknown; leftOut?: string[] } | { ok: false; reason: string };
 export type RestoreCheck = (raw: unknown) => RestoreResult | Promise<RestoreResult>;
 
 /**
  * A check written as a function that returns the value to write and throws to
  * refuse. Any throw is a refusal and its message the reason: the throw is
- * returned to the caller, not swallowed.
+ * returned to the caller, not swallowed. `leaveOut` takes the sentence for each
+ * whole entry the check leaves out (RestoreResult's `leftOut`).
  */
-export function checked(fn: (raw: unknown) => unknown): RestoreCheck {
+export function checked(fn: (raw: unknown, leaveOut: (sentence: string) => void) => unknown): RestoreCheck {
   return async (raw) => {
+    const leftOut: string[] = [];
     try {
-      return { ok: true, value: await fn(raw) };
+      const value = await fn(raw, (sentence) => leftOut.push(sentence));
+      return { ok: true, value, ...(leftOut.length > 0 ? { leftOut } : {}) };
     } catch (err) {
       return { ok: false, reason: errorMessage(err) };
     }
@@ -156,13 +171,18 @@ export function boundedNames(v: unknown, what: string, maxItems: number, maxLen:
  * and either change is said on one line.
  */
 export function restoredName(area: string, what: string, name: unknown, fallback: string): string {
+  return fitRestoredName((w, v, o) => restoredAround(area, w, v, o), what, name, fallback);
+}
+
+/** restoredName, saying what it fits to `say` rather than to one store's area. */
+export function fitRestoredName(say: RestoreSay, what: string, name: unknown, fallback: string): string {
   if (isOneLine(name, MAX_VIEW_NAME)) return name;
   if (typeof name !== "string") {
-    restoredAround(area, what, name, `restored as "${fallback}"`);
+    say(what, name, `restored as "${fallback}"`);
     return fallback;
   }
   const fit = fitOneLine(name, MAX_VIEW_NAME) || fallback;
-  restoredAround(area, what, name, `not one line of at most ${MAX_VIEW_NAME} characters; restored as "${fit}"`);
+  say(what, name, `not one line of at most ${MAX_VIEW_NAME} characters; restored as "${fit}"`);
   return fit;
 }
 
