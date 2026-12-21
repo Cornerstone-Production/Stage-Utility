@@ -80,16 +80,16 @@ const seeded: Seeded[] = INTEGRATION_DESCRIPTOR_FIXTURE.flatMap((d) => {
 const where = (s: Seeded) => `${s.id}.${s.key}`;
 
 describe("what a number field starts out holding", () => {
-  test("there are exactly thirteen of them", () => {
-    // EXACT, not a floor. A fourteenth number field is a field nobody has
+  test("there are exactly twelve of them", () => {
+    // EXACT, not a floor. A thirteenth number field is a field nobody has
     // decided the unset behaviour of, and the whole point of this file is that
     // the decision is made per field rather than defaulted into. Update this
     // number in the same change that adds the field, having read the rest of
     // this file first.
     assert.equal(
       seeded.length,
-      13,
-      `the app ships ${seeded.length} number fields, not 13: ${seeded.map(where).join(", ")}`,
+      12,
+      `the app ships ${seeded.length} number fields, not 12: ${seeded.map(where).join(", ")}`,
     );
   });
 
@@ -111,14 +111,14 @@ describe("what a number field starts out holding", () => {
     assert.deepEqual(bad.map(where), [], `these seed a number no service would run at: ${bad.map(where).join(", ")}`);
   });
 
-  test("exactly three of them seed blank, and these three", () => {
+  test("exactly two of them seed blank, and these two", () => {
     // Blank means "no value" — the field resolves at runtime from something
-    // else (the ProPresenter poller's own 1000ms, the Vea poll interval) or is
+    // else (the Vea poll interval) or is
     // simply not configured yet (the Ross TSL port). Named exactly, because a
     // fourth field arriving here is either a new deliberate unset field or a
     // default somebody forgot, and those need different fixes.
     const blank = seeded.filter((s) => s.seed === "").map(where).sort();
-    assert.deepEqual(blank, ["propresenter.pollMs", "ross-tsl.port", "sensource.attendancePollSeconds"]);
+    assert.deepEqual(blank, ["ross-tsl.port", "sensource.attendancePollSeconds"]);
   });
 
   test("a field seeds either a number or blank, and nothing else", () => {
@@ -137,9 +137,9 @@ const fields = INTEGRATION_DESCRIPTOR_FIXTURE.flatMap((d) =>
 );
 
 describe("which number fields say blank is a setting", () => {
-  test("exactly three declare unsetHint, and these three", () => {
+  test("exactly two declare unsetHint, and these two", () => {
     const opted = fields.filter((f) => f.field.unsetHint != null).map((f) => `${f.id}.${f.field.key}`).sort();
-    assert.deepEqual(opted, ["propresenter.pollMs", "ross-tsl.port", "sensource.attendancePollSeconds"]);
+    assert.deepEqual(opted, ["ross-tsl.port", "sensource.attendancePollSeconds"]);
   });
 
   test("no unsetHint is long enough to be clipped by its own box", () => {
@@ -175,7 +175,7 @@ describe("which number fields say blank is a setting", () => {
     //   unsetHint, seeds a number — the hint is dead text nobody will ever see,
     //     because the field is prefilled. The default and the hint disagree.
     //
-    // A fourteenth number field added with neither lands in the first half.
+    // A thirteenth number field added with neither lands in the first half.
     const seedOf = new Map(seeded.map((s) => [`${s.id}.${s.key}`, s.seed]));
     const mismatched = fields
       .map((f) => ({ at: `${f.id}.${f.field.key}`, hint: f.field.unsetHint != null, blank: seedOf.get(`${f.id}.${f.field.key}`) === "" }))
@@ -184,7 +184,7 @@ describe("which number fields say blank is a setting", () => {
     assert.deepEqual(mismatched, []);
   });
 
-  test("only those three reach NumberInput as 'no value'", () => {
+  test("only those two reach NumberInput as 'no value'", () => {
     // initialConfig is half the path; this is the other half. The bug an
     // operator SAW lived here — the render site turned "" into 0 with
     // `Number(value) || 0` — so a guard over the seeding alone was green on it.
@@ -193,7 +193,7 @@ describe("which number fields say blank is a setting", () => {
       return { at: `${f.id}.${f.field.key}`, shown: numberFieldValue(f.field, seed) };
     });
     const blank = asShown.filter((f) => f.shown === null).map((f) => f.at).sort();
-    assert.deepEqual(blank, ["propresenter.pollMs", "ross-tsl.port", "sensource.attendancePollSeconds"]);
+    assert.deepEqual(blank, ["ross-tsl.port", "sensource.attendancePollSeconds"]);
 
     const rest = asShown.filter((f) => f.shown !== null);
     const bad = rest.filter((f) => !(typeof f.shown === "number" && Number.isFinite(f.shown) && f.shown > 0));
@@ -241,7 +241,7 @@ describe("which number fields say blank is a setting", () => {
 // failure that costs something, because an invented number is only expensive
 // once it is on disk.
 //
-// The three integrations here are all left DISABLED and no credential is
+// The two integrations here are both left DISABLED and no credential is
 // entered, and nothing in this file reaches a network: the harness replaces
 // `fetch` and `EventSource` outright.
 
@@ -249,7 +249,6 @@ const UNSET: { id: string; key: string; dirtyKey: string; dirtyValue: string }[]
   // `dirtyKey` is a field OTHER than the one under test — the point is a save
   // the operator makes for some unrelated reason, with the unset field never
   // touched. That is exactly when a prefilled number gets written to disk.
-  { id: "propresenter", key: "pollMs", dirtyKey: "host", dirtyValue: "192.168.1.100" },
   { id: "ross-tsl", key: "port", dirtyKey: "host", dirtyValue: "192.168.1.60" },
   { id: "sensource", key: "attendancePollSeconds", dirtyKey: "pollSeconds", dirtyValue: "30" },
 ];
@@ -380,13 +379,13 @@ describe("an unset number field, opened and saved", () => {
 //
 // Bounds are declared on the descriptor and enforced by NumberInput's clamp, and
 // a field can be given one AFTER an operator has already stored a value outside
-// it — which is exactly what happened on this branch: propresenter.pollMs gained
-// `min: 200` and ross-tsl.port gained `min: 1, max: 65535`, with installs
-// already holding 100 and whatever else. The blur used to clamp whatever the box
-// held whether or not anything had been typed into it, so opening the card,
-// looking at the field and closing it rewrote the stored number: pollMs 100 ->
-// 200 is a five-fold request-rate increase from a gesture that changed nothing,
-// committed to disk by the next save made for any other reason.
+// it — which is exactly what happened once: a poll interval gained `min: 200`
+// and ross-tsl.port gained `min: 1, max: 65535`, with installs already holding
+// 100 and whatever else. The blur used to clamp whatever the box held whether or
+// not anything had been typed into it, so opening the card, looking at the field
+// and closing it rewrote the stored number: 100 -> 200 is a doubled request rate
+// from a gesture that changed nothing, committed to disk by the next save made
+// for any other reason.
 //
 // Driven through the real dialog rather than over NumberInput alone, because the
 // dialog is where "did this make the form dirty" is answered, and a Save button
@@ -412,18 +411,16 @@ const OUT_OF_BOUNDS: { id: string; key: string; stored: number; why: string }[] 
 });
 
 describe("a stored number outside the field's bounds", () => {
-  test("nine reachable cases, across six bounded fields", () => {
+  test("eight reachable cases, across five bounded fields", () => {
     // EXACT, like the counts above it. A new bound on a number field is a new
     // way for an already-stored value to be outside it, and it should arrive
-    // here rather than be covered by luck. Six of the thirteen number fields
-    // declare a bound: five declare both a floor and a ceiling, one
-    // (propresenter.pollMs) declares only a floor. Nine rather than eleven
+    // here rather than be covered by luck. Five of the twelve number fields
+    // declare a bound, each both a floor and a ceiling. Eight rather than ten
     // because companion.port and ross-tsl.port floor at 1, and nothing below
     // that survives initialConfig — see OUT_OF_BOUNDS.
     const bounded = [...new Set(OUT_OF_BOUNDS.map((o) => `${o.id}.${o.key}`))].sort();
     assert.deepEqual(bounded, [
       "companion.port",
-      "propresenter.pollMs",
       "ross-tsl.port",
       "sensource.attendancePollSeconds",
       "sensource.pollSeconds",
@@ -431,7 +428,7 @@ describe("a stored number outside the field's bounds", () => {
     ]);
     assert.equal(
       OUT_OF_BOUNDS.length,
-      9,
+      8,
       `out-of-bounds cases: ${OUT_OF_BOUNDS.map((o) => `${o.id}.${o.key} ${o.why}`).join(", ")}`,
     );
   });

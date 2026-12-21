@@ -75,7 +75,7 @@ class StageErrorBoundary extends Component<StageErrorBoundaryProps, ErrorBoundar
   render() {
     if (this.state.error) {
       return (
-        <div className="flex flex-col items-center justify-center h-[100dvh] kiosk-surface gap-4">
+        <div className="flex flex-col items-center justify-center su-h-viewport kiosk-surface gap-4">
           <AlertCircleIcon className="size-8 text-red-10" />
           <p className="text-headline text-fg">Display error — please reload</p>
           <p className="text-caption1 text-fg-muted">{this.state.error.message}</p>
@@ -269,7 +269,7 @@ function ScreenTopBar({ state, screen }: { state: StageState; screen: ScreenChro
 
 function KioskLoading() {
   return (
-    <div className="flex flex-col items-center justify-center h-[100dvh] kiosk-surface gap-3">
+    <div className="flex flex-col items-center justify-center su-h-viewport kiosk-surface gap-3">
       <Loader2Icon className="size-8 text-fg-subtle animate-spin" />
       <p className="text-headline text-fg-muted">Loading stage…</p>
     </div>
@@ -278,7 +278,7 @@ function KioskLoading() {
 
 function KioskNotConfigured({ state, screen }: { state: StageState; screen: ScreenChrome }) {
   return (
-    <div className="flex flex-col h-[100dvh] kiosk-surface">
+    <div className="flex flex-col su-h-viewport kiosk-surface">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
         <MonitorIcon className="size-12 text-fg-subtle" />
@@ -293,7 +293,7 @@ function KioskNotConfigured({ state, screen }: { state: StageState; screen: Scre
 
 function KioskEmpty({ state, screen }: { state: StageState; screen: ScreenChrome }) {
   return (
-    <div className="flex flex-col h-[100dvh] kiosk-surface">
+    <div className="flex flex-col su-h-viewport kiosk-surface">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
         <MonitorIcon className="size-12 text-fg-subtle" />
@@ -309,7 +309,7 @@ function KioskEmpty({ state, screen }: { state: StageState; screen: ScreenChrome
 // Shown when an output exists but has no View routed to it.
 function KioskUnrouted({ state, screen }: { state: StageState; screen: ScreenChrome }) {
   return (
-    <div className="flex flex-col h-[100dvh] kiosk-surface">
+    <div className="flex flex-col su-h-viewport kiosk-surface">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
         <MonitorIcon className="size-12 text-fg-subtle" />
@@ -337,7 +337,7 @@ function KioskUnrouted({ state, screen }: { state: StageState; screen: ScreenChr
 // could read. The fg ramp is 16.67 / 9.71 / 4.50:1 and is inside the guarantee.
 function KioskViewMissing({ state, screen }: { state: StageState; screen: ScreenChrome }) {
   return (
-    <div className="flex flex-col h-[100dvh] kiosk-surface">
+    <div className="flex flex-col su-h-viewport kiosk-surface">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
         <MonitorIcon className="size-12 text-fg-subtle" />
@@ -359,7 +359,7 @@ function KioskViewMissing({ state, screen }: { state: StageState; screen: Screen
  */
 function KioskError({ message, title = "Could not load stage state" }: { message: string; title?: string }) {
   return (
-    <div className="flex flex-col items-center justify-center h-[100dvh] kiosk-surface gap-4 px-12 text-center">
+    <div className="flex flex-col items-center justify-center su-h-viewport kiosk-surface gap-4 px-12 text-center">
       <AlertCircleIcon className="size-10 text-red-10" />
       <p className="text-title3 text-fg font-semibold">{title}</p>
       <p className="text-caption1 text-fg-muted">{message}</p>
@@ -454,7 +454,7 @@ function KioskFrame({
   // stage-view-paths.test.tsx renders all of them against it.
   if (!KIND_DRAWS_TOP_BAR[kind]) {
     return (
-      <div className="h-[100dvh] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      <div className="su-h-viewport pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
         {children}
       </div>
     );
@@ -463,7 +463,7 @@ function KioskFrame({
   // shell uses, so a view that sizes to h-full fills exactly what is left rather
   // than overflowing the viewport by the height of the bar.
   return (
-    <div className="flex flex-col h-[100dvh] overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+    <div className="flex flex-col su-h-viewport overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex-1 min-h-0">{children}</div>
     </div>
@@ -721,7 +721,7 @@ function RoutedView({
       // what a blank custom View shows.
       if (!layout) return <KioskEmpty state={state} screen={screen} />;
       return (
-        <div className="flex flex-col h-[100dvh] overflow-hidden kiosk-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+        <div className="flex flex-col su-h-viewport overflow-hidden kiosk-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
           <ScreenTopBar state={state} screen={screen} />
           <div className="flex-1 min-h-0">
             {/* Controls are live only on a screen whose view is a console. A
@@ -846,7 +846,7 @@ function RoutedView({
   }
 
   return (
-    <div className="flex flex-col h-[100dvh] overscroll-none overflow-hidden bg-transparent pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+    <div className="flex flex-col su-h-viewport overscroll-none overflow-hidden bg-transparent pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <ScreenTopBar state={state} screen={screen} />
       {/* Desktop / kiosk: fill-height columns (stacked slots share a column).
           With a slotsLayout, columns are inch-sized and centered so they line up

@@ -114,7 +114,7 @@ export function ScreenPanelHost({
   };
 
   return (
-    <div id={`${SCREEN_PANEL_ID}-host`} className="lg:flex lg:max-h-[calc(100dvh-6.5rem)] lg:w-[400px] lg:flex-col">
+    <div id={`${SCREEN_PANEL_ID}-host`} className="lg:flex lg:max-h-[calc(100vh-6.5rem)] lg:supports-[height:100dvh]:max-h-[calc(100dvh-6.5rem)] lg:w-[400px] lg:flex-col">
       <ScreenSettingsPanel
         target={target}
         outputs={outputs}
