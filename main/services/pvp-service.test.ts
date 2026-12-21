@@ -247,6 +247,24 @@ describe("command() proves the write landed", () => {
     assert.deepEqual(log.posts, [], "a POST went out while the integration was switched off");
   });
 
+  test("a verify read that lands after the integration was switched off publishes nothing", async () => {
+    const svc = serviceUnderTest();
+    const log = stubPvp(() => FIXTURE_TEXT);
+    const frames: boolean[] = [];
+    let stopped = false;
+    addBroadcastListener((channel, payload) => {
+      if (channel === "pvp:status" && stopped) frames.push((payload as PvpStatusDTO).connected);
+    });
+
+    const pending = svc.command("/clear/workspace", undefined, { what: "x", holds: () => false });
+    while (log.posts.length === 0) await new Promise((r) => setImmediate(r));
+    svc.stop();
+    stopped = true;
+    await pending;
+
+    assert.deepEqual(frames.filter(Boolean), [], "a verify read published a connected frame after stop()");
+  });
+
   test("THREE CLEAN READS SHOWING NO CHANGE OUTRANK A FOURTH THAT FAILED", async () => {
     // The two failure messages answer different questions, and this is the
     // direction that hides a failure: if reads 1-3 came back clean and showed
@@ -370,6 +388,40 @@ describe("configure() and the image duration default", () => {
     svc.configure("pvp.invalid", 1, false, null, 3601);
     await settle();
     assert.equal(svc.getLatest().imageDurationSec, 20);
+  });
+});
+
+describe("a host change forgets the old machine's playlists", () => {
+  test("the new machine's first frame names no next cue from the old machine's tree", async (t) => {
+    captureConsole(t, "warn");
+    const playlists = readFileSync(new URL("./fixtures/pvp-playlists.json", import.meta.url), "utf8");
+    const svc = new PvpService();
+    started.push(svc);
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      const json = { status: 200, headers: { "content-type": "application/json" } };
+      if (url.includes("/data/playlists")) {
+        return url.includes("old-desk.invalid") ? new Response(playlists, json) : new Response("", { status: 404 });
+      }
+      return new Response(FIXTURE_TEXT, json);
+    }) as typeof fetch;
+
+    svc.configure("old-desk.invalid", 8080, false, null, 20);
+    await settle();
+    // The tree loads after the first frame; a second read shows it decorating.
+    await svc.command("/noop", undefined, { what: "x", holds: () => true });
+    assert.ok(
+      svc.getLatest().layers.some((l) => l.nextCueName !== null),
+      "the old machine's tree never decorated a frame, so this proves nothing",
+    );
+
+    svc.configure("new-desk.invalid", 8080, false, null, 20);
+    await settle();
+    assert.deepEqual(
+      svc.getLatest().layers.filter((l) => l.nextCueName !== null).map((l) => l.nextCueName),
+      [],
+      "the new machine's layers were named from the old machine's playlists",
+    );
   });
 });
 

@@ -223,15 +223,6 @@ export class DeviceManager {
     return results;
   }
 
-  /** Summary connection state: "connected" if ANY entry is connected. */
-  getConnectionState(): ConnectionState {
-    if (this.entries.size === 0) return "disconnected";
-    for (const entry of this.entries.values()) {
-      if (entry.provider.getConnectionState() === "connected") return "connected";
-    }
-    return "disconnected";
-  }
-
   private async disconnectAll(): Promise<void> {
     for (const [id, entry] of this.entries) {
       try {

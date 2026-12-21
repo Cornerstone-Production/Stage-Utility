@@ -130,32 +130,29 @@ export function checkFavourites(
   return { favourites };
 }
 
-const store = new DataStore<ScoresConfig>("scores-favourites.json", DEFAULT, "config", { restoreCheck });
+/** Read as a save would store it: a file whose `favourites` is not a list (a
+ *  hand edit) read as undefined, and the poller's `.length` on it made every
+ *  boot exit. In memory only; the file is not written. */
+function readable(stored: ScoresConfig): ScoresConfig {
+  if (Array.isArray(stored.favourites)) return { ...stored, favourites: keepKnownFavourites(stored.favourites) };
+  console.warn("[scores] scores-favourites.json has no list of followed teams; following none until the next save");
+  return { ...stored, favourites: [] };
+}
 
-let cache: ScoresConfig = DEFAULT;
+export const scoresFavourites = new DataStore<ScoresConfig>("scores-favourites.json", DEFAULT, "config", {
+  restoreCheck,
+  normalize: readable,
+});
 
-export const scoresStore = {
-  async init(): Promise<void> {
-    // Read as a save would store it: a file whose `favourites` is not a list (a
-    // hand edit) read as undefined, and the poller's `.length` on it made every
-    // boot exit. In memory only; the file is not written.
-    const stored = await store.load();
-    const favourites = Array.isArray(stored.favourites) ? keepKnownFavourites(stored.favourites) : [];
-    if (!Array.isArray(stored.favourites)) console.warn("[scores] scores-favourites.json has no list of followed teams; following none until the next save");
-    cache = { ...stored, favourites };
-  },
-  get(): ScoresConfig {
-    return cache;
-  },
-  async setFavourites(favourites: ScoreFavourite[]): Promise<ScoresConfig> {
-    cache = await store.update((c) => ({ ...c, favourites }));
-    // ANNOUNCED, like the other three lists that are an integration's setup
-    // (wireless connections, OSC targets, RossTalk targets). This list was the
-    // odd one out: the poller was restarted by an explicit call from the one
-    // route that writes it, so a second writer that forgot it would leave scores
-    // stopped with the panel reporting teams followed. integration-manager
-    // answers this channel; see setupListRefreshers there.
-    broadcast("scores:favourites-changed", cache);
-    return cache;
-  },
-};
+/**
+ * ANNOUNCED, like the other three lists that are an integration's setup
+ * (wireless connections, OSC targets, RossTalk targets): integration-manager
+ * answers "scores:favourites-changed" by re-applying the poll (see
+ * setupListRefreshers there), so a second writer cannot leave scores stopped
+ * with the panel reporting teams followed.
+ */
+export async function setFavourites(favourites: ScoreFavourite[]): Promise<ScoresConfig> {
+  const next = await scoresFavourites.update((c) => ({ ...c, favourites }));
+  broadcast("scores:favourites-changed", next);
+  return next;
+}

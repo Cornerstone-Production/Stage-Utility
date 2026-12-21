@@ -165,6 +165,19 @@ const RULES = [
     cooldownSec: "600",
     oncePerService: "false",
   },
+  // A confirm-before-running left as text: what it asked for is unknown, so off,
+  // and the confirm asked for rather than dropped.
+  {
+    id: "rule-text-confirm",
+    name: "confirm as text",
+    enabled: true,
+    trigger: { id: "pco.service-started", params: {} },
+    conditions: [],
+    action: { id: "log.message", params: { message: "must not run" } },
+    cooldownSec: 0,
+    oncePerService: false,
+    confirmRequired: "no",
+  },
   // LAST, so everything above it on pco:live gets its chance to stop it.
   {
     id: "rule-good",
@@ -247,6 +260,7 @@ describe("a restored rules file naming prototype members", () => {
       "rule-no-action",
       "rule-no-trigger",
       "rule-null-condition",
+      "rule-text-confirm",
       "rule-text-flags",
       "rule-text-switch",
       "rule-throws",
@@ -261,7 +275,7 @@ describe("a restored rules file naming prototype members", () => {
     assert.deepEqual(noAction?.action, { id: "", params: {} }, "kept, with a step nothing runs");
   });
 
-  test("a switch, cooldown or once-per-service stored as text is off, kept as saved, and named once", async () => {
+  test("a switch, cooldown, once-per-service or confirm stored as text is off, kept as saved, and named once", async () => {
     const said = (name: string, what: string) => warned.filter((l) => l.includes(`rule "${name}" has no usable ${what}`)).length;
     assert.equal(said("switch as text", "switch"), 1, `init said:\n${warned.join("\n")}`);
     assert.equal(said("cooldown and once as text", "cooldown, once per service"), 1, `init said:\n${warned.join("\n")}`);
@@ -271,6 +285,8 @@ describe("a restored rules file naming prototype members", () => {
       [byId.get("rule-text-flags")?.enabled, byId.get("rule-text-flags")?.cooldownSec, byId.get("rule-text-flags")?.oncePerService],
       [false, 0, false],
     );
+    assert.equal(said("confirm as text", "confirm before running"), 1, `init said:\n${warned.join("\n")}`);
+    assert.deepEqual([byId.get("rule-text-confirm")?.enabled, byId.get("rule-text-confirm")?.confirmRequired], [false, true]);
     const onDisk = JSON.parse(await fs.readFile(path.join(TMP, "automation-rules.json"), "utf-8")) as { id: string; enabled: unknown }[];
     assert.equal(onDisk.find((r) => r.id === "rule-text-switch")?.enabled, "false", "the file was rewritten at load");
   });

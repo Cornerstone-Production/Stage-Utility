@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 // different programs write it: scripts/update.sh (git), install.sh (tarball),
 // install.ps1 (Windows tarball) and homebrew-strategy.ts (brew).
 //
-// Three of the four wrote {ok,error,at} while updater.ts readResult() reads
+// Three of the four wrote {ok,error,at} while the updater's readResult() (update/run-monitor.ts) reads
 // {ok,finishedAt,log}. The poller's test is
 //
 //     Date.parse(result.finishedAt || "") >= this.applyStartedAt
@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, "..", "..", "..");
 
-/** updater.ts readResult() + the startProgressPolling() match test, verbatim. */
+/** run-monitor.ts readResult() + the startProgressPolling() match test, verbatim. */
 function pollerAccepts(raw: string, applyStartedAt: number): boolean {
   const r = JSON.parse(raw) as { ok?: boolean; finishedAt?: string; log?: string };
   if (typeof r.ok !== "boolean") return false;

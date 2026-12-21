@@ -27,7 +27,7 @@ const { kioskDevicesStore, recordDisplayScreen, updateDevices, touch, BindingsRe
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
 const { oscManager } = await import("./osc-manager.js");
-const { rosstalkStore } = await import("./rosstalk-store.js");
+const { rosstalkSettings } = await import("./rosstalk-store.js");
 
 const SETTINGS = path.join(TMP, "settings.json");
 const DEVICES = path.join(TMP, "kiosk-devices.json");
@@ -100,7 +100,7 @@ describe("a restore landing while a removal's save is still owed", () => {
       files: { "osc-targets.json": restoredTargets },
     });
     // Any store's write: the disk takes writes again.
-    await rosstalkStore.saveSimulate(true);
+    await rosstalkSettings.update((c) => ({ ...c, simulate: true }));
     // Whatever that queued on the target list has run once a no-op queued after it has.
     await (oscManager as unknown as { saved: { queue: { enqueue: (fn: () => Promise<void>) => Promise<void> } } }).saved.queue.enqueue(async () => {});
     const ids = (JSON.parse(await fs.readFile(TARGETS, "utf8")) as { id: string }[]).map((x) => x.id);

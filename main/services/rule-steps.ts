@@ -10,7 +10,8 @@
 // saved that way), and the rules page lists it under Needs setup. A step with no
 // params gets empty ones. A switch, cooldown or once-per-service of the wrong
 // type (`enabled: "false"` is truthy, so it ran) is named the same way and the
-// rule is turned off, with a cooldown of 0 and once-per-service false until it
+// rule is turned off, with a cooldown of 0, once-per-service false and, for a
+// confirm-before-running that cannot be read, the confirm asked for, until it
 // is saved again. The rule is never dropped.
 
 import type { Rule } from "../types/automation.js";
@@ -49,7 +50,9 @@ export function withSteps(rule: Rule): { rule: Rule; malformed: string[] } {
   const enabled = flag("switch", raw.enabled, isBoolean, false);
   const cooldownSec = flag("cooldown", raw.cooldownSec, isCooldown, 0);
   const oncePerService = flag("once per service", raw.oncePerService, isBoolean, false);
+  // Absent stays absent (no confirm step); one that cannot be read asks for the confirm.
+  const confirm = raw.confirmRequired === undefined ? {} : { confirmRequired: flag("confirm before running", raw.confirmRequired, isBoolean, true) };
   // A flag that could not be read turns the rule off: what it was meant to do is unknown.
   const flagsRead = malformed.length === stepsMalformed;
-  return { rule: { ...rule, trigger, action, conditions, enabled: enabled && flagsRead, cooldownSec, oncePerService }, malformed };
+  return { rule: { ...rule, trigger, action, conditions, enabled: enabled && flagsRead, cooldownSec, oncePerService, ...confirm }, malformed };
 }

@@ -151,6 +151,17 @@ describe("settings.json restore check", () => {
     });
   }
 
+  test("a baptism auto-start rule that is not whole is left out, so it runs at its default, and says so", async (t) => {
+    const warnings = captureConsole(t as TestContext, "warn");
+    for (const rule of [{ enabled: true }, { testimonyKeyword: "x" }, { enabled: "yes", testimonyKeyword: "x" }, { enabled: true, testimonyKeyword: 5 }]) {
+      warnings.length = 0;
+      const result = await settingsRestoreCheck({ baptismAutoStart: rule, planMode: "auto" });
+      assert.ok(result.ok, !result.ok ? result.reason : "");
+      assert.deepEqual(result.value, { planMode: "auto" }, JSON.stringify(rule));
+      assert.equal(warnings.filter((w) => w.startsWith("[config-snapshot] restore: baptismAutoStart")).length, 1, warnings.join("\n"));
+    }
+  });
+
   test("a screen's address is stored as setOutputSlug stores it, and an empty one is removed", async () => {
     const result = await settingsRestoreCheck({ outputs: [{ ...SCREEN, slug: " Lobby-TV " }, { id: "2", name: "Two", slug: "  " }] });
     assert.ok(result.ok, !result.ok ? result.reason : "");
@@ -184,6 +195,14 @@ describe("settings.json restore check", () => {
       assert.equal((result.value as { publicUrl: unknown }).publicUrl, null, bad);
     }
     assert.equal(warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("publicUrl")).length, 2, warnings.join("\n"));
+  });
+
+  test("a relative backup destination is restored as none, as a save refuses it, and logged", async (t) => {
+    const warnings = captureConsole(t as TestContext, "warn");
+    const result = await settingsRestoreCheck({ backupSchedule: { enabled: true, destination: "backups" } });
+    assert.ok(result.ok, !result.ok ? result.reason : "");
+    assert.equal((result.value as { backupSchedule: { destination: string } }).backupSchedule.destination, "");
+    assert.equal(warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("backupSchedule.destination")).length, 1, warnings.join("\n"));
   });
 
   test("a public URL carrying a user name or password is restored as none, and the log never repeats them", async (t) => {

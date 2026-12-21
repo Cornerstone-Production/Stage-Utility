@@ -1,16 +1,10 @@
 
 import { hasContent } from "../types/pvp.js";
 import type { PvpLayerDTO, PvpLayerState, PvpStatusDTO } from "../types/pvp.js";
-import { isRecord } from "../types/is-record.js";
-
-const rec = (v: unknown): Record<string, unknown> =>
-  isRecord(v) ? v : {};
-
-const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+import { asRecord, num as finite, rec, strFilled as str } from "../types/json-read.js";
 
 /** A finite number, or the fallback. Never NaN, never Infinity. */
-const num = (v: unknown, fallback: number): number =>
-  typeof v === "number" && Number.isFinite(v) ? v : fallback;
+const num = (v: unknown, fallback: number): number => finite(v) ?? fallback;
 
 const clamp01 = (n: number): number => Math.min(1, Math.max(0, n));
 
@@ -78,7 +72,7 @@ export function parseWorkspace(json: unknown): PvpLayerDTO[] {
 }
 
 export function isPlaylistsResponse(json: unknown): boolean {
-  return isRecord(rec(json).playlist);
+  return asRecord(rec(json).playlist) !== null;
 }
 
 /** Map the last playlist entry to null so an absent key means a cache miss. */

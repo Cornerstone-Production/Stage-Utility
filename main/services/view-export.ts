@@ -17,7 +17,7 @@ import { slotsStore } from "./slots-store.js";
 import { notesStore } from "./notes-store.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { oscStore } from "./osc-store.js";
-import { rosstalkStore } from "./rosstalk-store.js";
+import { rosstalkTargets } from "./rosstalk-store.js";
 import { settingsStore } from "./settings-store.js";
 import { readLayoutImage } from "./layout-image-store.js";
 import { pkgVersion } from "./app-version.js";
@@ -76,7 +76,7 @@ export async function collectBundleParts(
     : [];
 
   const osc = (await oscStore.load()).filter((t) => refs.oscTargetIds.includes(t.id));
-  const rosstalk = (await rosstalkStore.loadTargets()).filter((t) => refs.rosstalkTargetIds.includes(t.id));
+  const rosstalk = (await rosstalkTargets.load()).filter((t) => refs.rosstalkTargetIds.includes(t.id));
 
   // A missing image does not refuse the export — one deleted logo should not
   // block the other twenty objects — but it IS named, so the import can tell

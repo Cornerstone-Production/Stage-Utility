@@ -25,7 +25,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
 
-import { installRenderDom } from "../../test-dom.js";
+import { installRenderDom, pinPageClock } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -75,6 +75,9 @@ const DETAIL = {
 };
 
 test("two runs of one item are two rows, with no duplicate-key warning", async () => {
+  // The record is open, so its chart runs its axis to the page's clock: pinned to
+  // the record's evening, or the axis reaches back to it from the host's today.
+  await pinPageClock(Date.parse("2026-09-18T23:40:00.000Z"));
   const beforeFetch = globalThis.fetch;
   // Routed by URL. A single catch-all answer handed the SERIES route the
   // visible-metrics body, and the section then read `.buckets` off it — a

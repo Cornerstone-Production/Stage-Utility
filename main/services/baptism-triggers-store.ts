@@ -49,7 +49,10 @@ export const baptismTriggersStore = {
 
   async get(planId: string | null | undefined): Promise<BaptismTriggers | null> {
     if (!planId) return null;
-    return (await this.all())[planId] ?? null;
+    // planId arrives from a request: "constructor" or "toString" must not find
+    // the object's own inherited members, only an entry that was stored.
+    const all = await this.all();
+    return Object.hasOwn(all, planId) ? all[planId] : null;
   },
 
   async set(planId: string, triggers: BaptismTriggers): Promise<void> {

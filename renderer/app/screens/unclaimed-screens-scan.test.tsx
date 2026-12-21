@@ -74,3 +74,34 @@ test("a device whose id is an Object.prototype member still lists", async () => 
     f.restore();
   }
 });
+
+test("two Screens pages hold separate scans, so one leaving does not stop the other's", async () => {
+  // Every browser sent holder "screens-page", and the server keeps one scan per
+  // holder name: a tab leaving deleted the scan another tab was still using.
+  const scans: { holder: string; stop: boolean }[] = [];
+  const f = stubFetchWithLog((url, init) => {
+    if (url.endsWith("/api/devices/scan")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { holder: string; stop?: boolean };
+      scans.push({ holder: body.holder, stop: body.stop === true });
+    }
+    return ok(NOTHING_HEARD);
+  });
+  try {
+    const props = { outputs: [], onSetUpNew: () => {} };
+    const a = render(React.createElement(UnclaimedScreens, props));
+    const b = render(React.createElement(UnclaimedScreens, props));
+    await settle();
+    await settle();
+    const started = scans.filter((s) => !s.stop).map((s) => s.holder);
+    assert.equal(new Set(started).size, 2, `both pages held "${started.join('", "')}"`);
+    a.unmount();
+    await settle();
+    const stopped = scans.filter((s) => s.stop).map((s) => s.holder);
+    assert.equal(stopped.length, 1);
+    assert.ok(started.includes(stopped[0]), "the page stopped a holder it never started");
+    assert.notEqual(stopped[0], started.find((h) => h !== stopped[0]));
+    b.unmount();
+  } finally {
+    f.restore();
+  }
+});

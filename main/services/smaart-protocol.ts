@@ -24,6 +24,7 @@
 
 import { clamp } from "./clamp.js";
 import { toError } from "./errors.js";
+import { num, str } from "../types/json-read.js";
 
 /** Flattened SPL metric values keyed exactly as Smaart names them. */
 export interface SplMetrics {
@@ -82,13 +83,6 @@ interface Pending {
   resolve: (value: Record<string, unknown>) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
-}
-
-function num(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-function str(v: unknown): string | null {
-  return typeof v === "string" ? v : null;
 }
 
 /** From a supportedApiVersions list (`[{ "3": "/api/v3/" }, …]`), the non-empty
