@@ -24,3 +24,9 @@ test("from all active, switching one off lists the others; switching off removes
   assert.deepEqual(nextAllowedTypes([], listed, "B", false), ["A", "C"]);
   assert.deepEqual(nextAllowedTypes(["A", "B"], listed, "B", false), ["A"]);
 });
+
+test("an id already in the list is not added twice, and a saved duplicate is collapsed", () => {
+  assert.deepEqual(nextAllowedTypes(["A"], listed, "A", true), ["A"]);
+  assert.deepEqual(nextAllowedTypes(["A", "A", "B"], listed, "C", false), ["A", "B"]);
+  assert.deepEqual(nextAllowedTypes(["A", "A", "B"], listed, "B", false), ["A"]);
+});
