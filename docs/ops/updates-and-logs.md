@@ -315,7 +315,7 @@ own stdout alike. A control character in what was logged (a newline, a carriage
 return, a terminal escape) is written as a visible escape such as `\n` or
 `\x1b`, so a device name or a plan title cannot forge a line, and a stack trace
 reads as one line with `\n` between its frames. Arguments are joined with a
-space and an object is written as JSON; a `%s` is never substituted.
+space and an object is written as JSON; a `%s` is never substituted. One message is held to 8 KiB: a longer one is cut and ends `… [cut: N characters in all]`.
 
 `/logs` is an alias: it redirects to `/log`, carrying the query string across, so
 a token typed against either spelling works. `/log` is the canonical URL and is
