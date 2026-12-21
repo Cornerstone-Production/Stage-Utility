@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { PUBLISH_PROTOCOL_VERSION, VIEWER_HTML, viewerBuildFromHtml } from "../main/types/servicecue-publish.js";
 import { staticHeaders } from "../publish/servicecue/src/headers.js";
-import { CARRIED_KEYS, DEPLOYED_ELSEWHERE_KEYS, bundleServiceCue, deployManifest, parseWranglerConfig } from "./servicecue-bundle.js";
+import { CARRIED_KEYS, DEPLOYED_ELSEWHERE_KEYS, bundleServiceCue, deployManifest, outDirProblem, parseWranglerConfig } from "./servicecue-bundle.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WRANGLER_TEXT = fs.readFileSync(path.join(ROOT, "publish/servicecue/wrangler.jsonc"), "utf8");
@@ -173,5 +173,33 @@ describe("parseWranglerConfig", () => {
   test("reads comments and trailing commas, and refuses what is not JSON", async () => {
     assert.deepEqual(await parseWranglerConfig('{ // note\n "a": [1, 2,], /* b */ "c": "// not a comment" }'), { a: [1, 2], c: "// not a comment" });
     await assert.rejects(parseWranglerConfig("{ nope"), /could not be read/);
+  });
+});
+
+// The output folder is deleted whole, before a build and after a failed one, so an --out that
+// is or holds the checkout would delete it. The predicate is tested here with a scratch root.
+// That bundleServiceCue and the command call it (the command before its try, whose failure
+// path deletes the folder too) is not: a test that left either call out would delete this
+// checkout, so it was proved by hand in a throwaway clone instead.
+describe("an output folder that is or holds the checkout is refused", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "servicecue-out-"));
+  const checkout = path.join(root, "repo");
+  fs.mkdirSync(path.join(checkout, "build"), { recursive: true });
+  fs.mkdirSync(path.join(root, "..repo-sibling"), { recursive: true });
+  after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  test("the checkout, an ancestor of it, or a link to one", () => {
+    fs.symlinkSync(root, path.join(root, "link-to-parent"));
+    for (const out of [checkout, root, path.join(checkout, "build", ".."), path.join(root, "link-to-parent")]) {
+      assert.match(outDirProblem(out, checkout) ?? "", /is or holds the checkout/, out);
+    }
+    // A checkout whose name starts with "..": inside the folder, though its relative path starts like a parent's.
+    assert.match(outDirProblem(root, path.join(root, "..repo-sibling")) ?? "", /is or holds the checkout/);
+  });
+
+  test("a folder inside the checkout, beside it, or elsewhere", () => {
+    for (const out of [path.join(checkout, "build", "servicecue"), path.join(root, "..repo-sibling"), path.join(root, "elsewhere"), OUT]) {
+      assert.equal(outDirProblem(out, checkout), null, out);
+    }
   });
 });

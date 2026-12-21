@@ -22,6 +22,7 @@ interface Step {
   uses?: string;
   run?: string;
   env?: Record<string, string>;
+  with?: Record<string, unknown>;
 }
 interface Workflow {
   on: Record<string, { paths?: string[]; "paths-ignore"?: string[] } | null>;
@@ -45,9 +46,12 @@ describe("public-hygiene workflow", () => {
     assert.deepEqual(doc.permissions, { contents: "read" });
   });
 
-  it("has one run step, and it is exactly the script", () => {
+  it("has one run step, and it is exactly the script, over the tree and the PR's commits", () => {
     assert.equal(check.length, 1);
-    assert.equal(check[0].run, "node scripts/check-public-hygiene.ts");
+    assert.equal(
+      check[0].run,
+      ["set -uo pipefail", 'git fetch -q origin "$BASE_REF"', 'node scripts/check-public-hygiene.ts --commits "origin/$BASE_REF"', ""].join("\n"),
+    );
     assert.ok(fs.existsSync(path.join(HERE, "check-public-hygiene.ts")), "the script the workflow runs does not exist");
   });
 
@@ -56,11 +60,14 @@ describe("public-hygiene workflow", () => {
       PRIVATE_TERMS: "${{ secrets.PRIVATE_TERMS }}",
       REQUIRE_TERMS:
         "${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && '1' || '' }}",
+      BASE_REF: "${{ github.base_ref }}",
     });
   });
 
-  it("checks the repository out before it runs", () => {
+  it("checks the repository out, with its history, before it runs", () => {
     const at = steps.findIndex((s) => s.uses?.startsWith("actions/checkout@"));
     assert.ok(at >= 0 && at < steps.indexOf(check[0]), "no checkout before the check");
+    // A shallow clone has no base to read the PR's commits from.
+    assert.equal(steps[at].with?.["fetch-depth"], 0);
   });
 });

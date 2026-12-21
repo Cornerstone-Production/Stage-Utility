@@ -31,7 +31,7 @@ import { contrastRatio, formatColor, parseColor } from "../components/ui/color-m
 import { useCorrectedNow } from "./use-corrected-now";
 import { zonedDateKey } from "@main/services/app-timezone";
 import { MAX_MONTH_OFFSET } from "@main/services/calendar-grid";
-import type { CalendarDay, CalendarEventDTO, CalendarGrid } from "@main/types/calendar";
+import type { CalendarDay, CalendarEventDTO, CalendarGrid, CalendarGridFrame } from "@main/types/calendar";
 import { plural } from "@main/services/plural";
 
 /** Sunday first, matching the grid the server builds. */
@@ -706,7 +706,7 @@ export function CalendarView({
     let pushedLive = false;
 
     const off = onNotification("calendar:grid", (p, replayed) => {
-      const next = (p as Record<string, CalendarGrid> | null)?.[viewId];
+      const next = (p as CalendarGridFrame | null)?.[viewId];
       if (!next) return;
       if (!replayed) pushedLive = true;
       setLiveGrid(next);

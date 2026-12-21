@@ -116,3 +116,42 @@ test("control: a successful toggle does not toast", async () => {
     f.restore();
   }
 });
+
+// The Public address box is a draft committed on blur. It used to be seeded once
+// from stageState and never again, so a restore, another operator's save or the
+// server's normalized form left it showing stale text, and the next blur sent
+// that text back over the newer address.
+test("the public address follows the stored address, and a blur without typing writes nothing", async () => {
+  const f = stubFetch(false);
+  const sent: (string | null)[] = [];
+  const handlers = { handleSetPublicUrl: (url: string | null) => void sent.push(url) } as unknown as SectionHandlers;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
+  const page = (publicUrl: string) =>
+    React.createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(AdvancedSection, {
+          tab: "network",
+          stageState: { kioskDiscovery: false, publicUrl } as unknown as StageState,
+          updateStatus: null,
+          handlers,
+        }),
+      ),
+    );
+  const box = () => screen.getByRole("textbox", { name: "Public address (DNS)" }) as HTMLInputElement;
+  try {
+    const ui = render(page("http://first.example"));
+    await settle();
+    ui.rerender(page("http://second.example"));
+    await settle();
+    assert.equal(box().value, "http://second.example", `the stored address changed and the box still shows ${box().value}`);
+    fireEvent.focus(box());
+    fireEvent.blur(box());
+    assert.deepEqual(sent, [], `a blur with nothing typed sent ${JSON.stringify(sent)}`);
+  } finally {
+    f.restore();
+  }
+});

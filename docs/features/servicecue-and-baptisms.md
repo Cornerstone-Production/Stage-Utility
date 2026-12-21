@@ -31,7 +31,10 @@ keeps polling from the launcher to the rundown and back, and keeps its text size
 
 An empty launcher says why and links to the fix: **Connect Planning Center** goes to
 Integrations, and with no service types enabled the message goes to the layouts page with
-Landing page open.
+Landing page open. A launcher that could not read its service types or layouts says so, and
+tries again every minute until the read succeeds (in the building; the public page reads
+again when the Worker says a document changed), so a tablet opened while Planning Center was
+still waking needs no reload.
 
 The tablet's `/servicecue` and the public page draw a brand image centred above the list:
 the Branding page's **Empty slot image**, recolored to the theme, else the **Logo** as it is
@@ -110,8 +113,8 @@ shut once one is; a notice when some category is in no role (see
 link to where it is set up. `/servicecue/presets#landing` opens the Landing page row,
 and keeps opening it on reload.
 
-A saved layout or role reaches every open ServiceCue screen and rundown page at once,
-without a reload: the server announces the save on the shared event stream
+A saved layout or role reaches every open ServiceCue screen, rundown page and launcher at
+once, without a reload: the server announces the save on the shared event stream
 (`servicecue:lists`, no contents on it) and each page reads both lists again. A read that
 failed is retried every minute until it succeeds (in the building; the public page reads when
 the Worker says a document changed), and a failure is a line on
@@ -462,7 +465,9 @@ What the public sees is what ServiceCue shows here:
   layout and **All columns**
 - the rundown each of those types opens on, and every plan of theirs in the plan
   switcher, from the last 7 days through the next 60 days: last week's rundowns stay
-  public for up to 7 days
+  public for up to 7 days. A type that opens on a plan the switcher does not offer
+  (its next plan is more than 60 days out) has no rundown on the page until it does:
+  the page says the service has not been sent yet
 - the live position and the SPL peaks, for the plan the page offers and only that one.
   Of the live position that is the current item's id, label and length, the countdown
   target, the mode, whether Live has passed the plan's **SERVICE END** header, and the
@@ -519,7 +524,9 @@ change and lost its answer therefore never shows it after the source changes bac
 | A redirect, or no answer | The address redirects, or could not be reached | Tried again, as above |
 
 A 4xx for one document, image or frame (too large, an unknown key) says nothing
-against the page: that one thing is skipped until it changes. A page that comes and
+against the page: that one thing is skipped until it changes, or until the page is
+deployed from this server, which sends it again. One refused in the two minutes after
+that deploy, while the old Worker may still answer, is tried again. A page that comes and
 goes within two minutes is one outage in the log, not one per flap.
 
 ### The token and switching off
@@ -817,10 +824,12 @@ timer:
   not survive a restart.
 - `raw: emit failed: <event> …` — the timer's own state updated, but writing its
   row failed; only the row is missing, not the action.
-- `[baptism-timer] persist failed: …` — the debounced save of the in-progress
-  state to `baptism.json` failed; nothing reaches the screen for it, since the
-  state in memory is still correct — only a restart before a later save
-  succeeds would resume from an older point than the last press.
+- `[baptism-timer] persist failed, trying again: …` — the debounced save of the
+  in-progress state to `baptism.json` failed, and is tried again every 800 ms
+  until `[baptism-timer] saved the timer state after failed writes`; nothing
+  reaches the screen for it, since the state in memory is still correct — only
+  a restart before a save lands would resume from an older point than the last
+  press.
 - `[baptism-timer] state not saved before shutdown: …` — a stop could not save
   the in-progress state first, so the restart resumes from the last save that
   succeeded.

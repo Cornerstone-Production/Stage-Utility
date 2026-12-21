@@ -497,7 +497,11 @@ export function BrandingSection({
                   <button
                     key={hex}
                     type="button"
-                    onClick={() => handlers.handleSetBranding({ accentColor: hex })}
+                    onClick={() => {
+                      // The newest pick wins: a drag still waiting would land over it.
+                      commitAccent.cancel();
+                      handlers.handleSetBranding({ accentColor: hex });
+                    }}
                     aria-pressed={chosen}
                     className={cn(
                       "size-[26px] rounded-[7px] border border-gray-a5 transition-transform hover:scale-110",
@@ -531,6 +535,10 @@ export function BrandingSection({
                       setAccentDraft(v);
                       if (v.toLowerCase() !== (stageState.accentColor ?? "").toLowerCase()) {
                         commitAccent(v);
+                      } else {
+                        // Back on the saved colour: an earlier drag value still
+                        // waiting must not land over what the swatch now shows.
+                        commitAccent.cancel();
                       }
                     }}
                     className="absolute inset-0 [&>button]:size-full [&>button]:rounded-[7px] [&>button]:border-0 [&>button]:bg-transparent [&>button]:opacity-0"
@@ -540,7 +548,10 @@ export function BrandingSection({
               <Button
                 variant="transparent"
                 size="small"
-                onClick={() => handlers.handleSetBranding({ accentColor: null })}
+                onClick={() => {
+                  commitAccent.cancel();
+                  handlers.handleSetBranding({ accentColor: null });
+                }}
               >
                 Default
               </Button>

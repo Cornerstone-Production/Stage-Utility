@@ -126,7 +126,6 @@ function BackgroundField({
         ))}
         <span
           title="Custom colour"
-          aria-pressed={isCustom}
           className={cn(
             SWATCH,
             "bg-[conic-gradient(from_180deg,#c2410c,#0d9488,#5b9bd8,#6e56cf,#c2410c)]",
@@ -137,6 +136,7 @@ function BackgroundField({
           <ColorField
             label={`${label}, custom colour`}
             allowAlpha={false}
+            pressed={isCustom}
             value={custom}
             onChange={(v: string) => {
               setCustom(v);

@@ -19,7 +19,9 @@ import { Button } from "../../components/ui/button";
 import { confirm } from "../../components/ui/confirm-dialog";
 import { Dialog } from "../../components/ui/dialog";
 import { Switch } from "../../components/ui/switch";
+import { logToServer } from "../../lib/client-log";
 import { loadPdf, type OpenPdf } from "../../lib/pdf-raster";
+import { useLatestRef } from "../../lib/use-latest-ref";
 import { formatBytes, plotsUsing } from "../../main/stageplots/doc-helpers";
 import { Mono } from "../../main/stageplots/mono";
 import { stageplotsApi } from "../../main/stageplots/stageplots-api";
@@ -49,6 +51,12 @@ interface Picking {
   pdf: OpenPdf;
   page: number;
   thumbs: (string | null)[];
+}
+
+/** Free what a pick holds: its thumbnail URLs and the open PDF. */
+function release(p: Picking | null): void {
+  for (const url of p?.thumbs ?? []) if (url) URL.revokeObjectURL(url);
+  p?.pdf.destroy();
 }
 
 function PagePicker({
@@ -233,9 +241,24 @@ export function BackgroundsCard({
   const selected = doc.backgrounds.find((b) => b.id === selectedId) ?? doc.backgrounds[0] ?? null;
 
   const closePicker = (p: Picking | null) => {
-    for (const url of p?.thumbs ?? []) if (url) URL.revokeObjectURL(url);
-    p?.pdf.destroy();
+    release(p);
     setPicking(null);
+  };
+
+  // Leaving the page with the picker open must still release the PDF and its thumbnails.
+  // An upload in flight owns its own pick (uploadingPick), which it releases when it ends.
+  const pickingNow = useLatestRef(picking);
+  useEffect(
+    () => () => {
+      release(pickingNow.current);
+    },
+    [pickingNow],
+  );
+
+  /** The PDF is on the server by now, with no background using it: say so, and that the tidy removes it. */
+  const keptWithoutPage = (file: File, problem: string) => {
+    logToServer("stageplots", `${problem}; the PDF "${file.name.slice(0, STAGEPLOT_LIMITS.nameChars)}" stays on the server until the tidy removes it`);
+    return `${problem}. The PDF stays on the server until the hourly tidy removes it; choose it again to retry.`;
   };
 
   const uploadPage = async (file: File, pdf: OpenPdf, page: number) => {
@@ -253,13 +276,13 @@ export function BackgroundsCard({
       raster = await pdf.renderPage(page, PAGE_LONG_EDGE);
     } catch (err) {
       setBusy(null);
-      setError(`Couldn't render page ${page} of ${file.name}: ${errorMessage(err)}`);
+      setError(keptWithoutPage(file, `Couldn't render page ${page} of ${file.name}: ${errorMessage(err)}`));
       return;
     }
     setBusy("Converting…");
     const made = await save(() => stageplotsApi.uploadImage(name, raster, { original: kept.value.originalHash, page, pages: pdf.pages }));
     setBusy(null);
-    setError(made.ok ? null : made.error);
+    setError(made.ok ? null : keptWithoutPage(file, made.error));
     if (made.ok) onSelect(made.value.id);
   };
 
@@ -290,8 +313,11 @@ export function BackgroundsCard({
     }
     setBusy(null);
     if (pdf.pages === 1) {
-      await uploadPage(file, pdf, 1);
-      pdf.destroy();
+      try {
+        await uploadPage(file, pdf, 1);
+      } finally {
+        pdf.destroy();
+      }
     } else {
       setPicking({ file, pdf, page: 1, thumbs: Array.from({ length: pdf.pages }, () => null) });
     }

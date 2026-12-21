@@ -5,7 +5,7 @@
 // kiosk-devices-store.ts. Modelled on display-presence.ts.
 
 import { broadcast } from "./broadcaster.js";
-import { sameOutput } from "./kiosk-discovery.js";
+import { sameJson } from "./canonical-json.js";
 import { mergeScreen, sameScreen } from "./kiosk-screen-size.js";
 import { scrub } from "./scrub.js";
 import { displaySignature, FRESH_TREND, HEALTH_TTL_MS, judge, type HealthTrend } from "./output-health.js";
@@ -131,7 +131,7 @@ export function recordSeen(
     existing.hostname !== d.hostname ||
     // A card reporting new modes, or an output renamed, is a change a person
     // reads on the row.
-    !sameOutput(existing.output, d.output) ||
+    !sameJson(existing.output, d.output) ||
     !sameScreen(existing.screen, screen);
   seen.set(d.id, { ...existing, ...d, screen, lastSeen: now });
   if (changed) announce(now);

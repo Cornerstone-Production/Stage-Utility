@@ -314,11 +314,26 @@ test("a quick message left as it was sends nothing", async () => {
   assert.equal(puts.length, 0);
 });
 
-test("removing a quick message needs no confirmation and saves the list without it", async () => {
+test("removing a quick message or reply asks first; Cancel keeps it, Remove saves the list without it", async () => {
   await mount();
-  fireEvent.click(screen.getByLabelText("Remove Walk now"));
-  await flush();
-  assert.deepEqual(puts[0].quickMessages, ["2 minutes"]);
+  for (const [name, list] of [["Walk now", "quickMessages"], ["Copy", "quickReplies"]] as const) {
+    fireEvent.click(screen.getByLabelText(`Remove ${name}`));
+    await flush();
+    assert.match(document.body.textContent ?? "", new RegExp(`Remove "${name}"\\?`));
+    assert.equal(puts.length, 0, `${name} was removed before anyone said yes`);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await flush();
+    assert.equal(puts.length, 0, `Cancel still removed ${name}`);
+    assert.ok(screen.getByLabelText(`Edit ${name}`), `Cancel took ${name} off the page`);
+
+    fireEvent.click(screen.getByLabelText(`Remove ${name}`));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await flush();
+    assert.equal(puts.length, 1);
+    assert.ok(!puts[0][list].includes(name), `${name} is still in ${list}`);
+    puts = [];
+  }
 });
 
 test("moving a quick message changes the order consoles offer, and the ends cannot move past themselves", async () => {
@@ -442,6 +457,8 @@ test("a click on another row while a save is in flight is not lost, and is built
   assert.equal(trash.disabled, false, "another row's button is off while a save is in flight");
   fireEvent.click(trash);
   await flush();
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await flush();
   assert.equal(puts.length, 1, "the second save went out before the first had landed");
 
   release();
@@ -519,6 +536,8 @@ test("the 409 reloads BEFORE the next queued save runs, so that one is built on 
   // Queued behind it while it is in flight.
   fireEvent.click(screen.getByLabelText("Remove Walk now"));
   await flush();
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await flush();
   release();
   await flush();
   assert.deepEqual(puts.map((p) => p.version), [3, 4], "the queued save did not wait for the reload and was refused the same way");
@@ -536,6 +555,8 @@ test("a save the server could not finish also reloads before the next queued sav
   fireEvent.blur(box);
   await flush();
   fireEvent.click(screen.getByLabelText("Remove Walk now"));
+  await flush();
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
   await flush();
   release();
   await flush();
@@ -566,6 +587,8 @@ test("editing a quick message and then clicking its trash can in the same breath
   await flush();
   // The click that blurred the box: the row still says "Walk now" on screen.
   fireEvent.click(screen.getByLabelText("Remove Walk now"));
+  await flush();
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
   await flush();
   release();
   await flush();

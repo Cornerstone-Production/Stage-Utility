@@ -10,7 +10,7 @@
 // failed is left to the server's own handler, which answers 500: a snooze that
 // did not save must not read as one that did.
 
-import { homeSnoozes, SnoozeRefused } from "../home-snoozes.js";
+import { homeSnoozes } from "../home-snoozes.js";
 import { stageController } from "../stage-controller.js";
 import { type RouteCtx, error, json, readJsonObject } from "./context.js";
 
@@ -24,12 +24,7 @@ export async function homeRoutes(c: RouteCtx): Promise<void> {
 
   if (method === "POST" && pathname === "/api/home/snoozes") {
     const body = await readJsonObject(req);
-    try {
-      json(res, await homeSnoozes.snooze(body.key, body.severity, stageController.getState().pcoConfigured), 201);
-    } catch (err) {
-      if (!(err instanceof SnoozeRefused)) throw err;
-      error(res, err.message);
-    }
+    json(res, await homeSnoozes.snooze(body.key, body.severity, stageController.getState().pcoConfigured), 201);
     return;
   }
 
