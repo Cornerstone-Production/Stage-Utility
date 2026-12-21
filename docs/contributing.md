@@ -787,8 +787,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
 | `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
 | `renderer/lib/zoned-time-input.ts` | A time typed into a field, in the app zone | `toZonedTimeInput`, `fromZonedTimeInput` |
-| `renderer/test-dom.ts` | A renderer test waiting for React | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper |
-| `renderer/test-dom.ts` | A renderer test whose fixtures are dated, rendering anything that reads the page's clock | `pinPageClock`, in `beforeEach`, at an instant on the fixture's day |
+| `renderer/test-dom.ts` | A renderer test waiting for React, or setting the page's clock to its fixture's day | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper. `pinPageClock` for dated fixtures that render anything reading the page's clock |
 
 ## Live data and storage
 
