@@ -145,7 +145,6 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       const name = typeof body.name === "string" ? body.name : undefined;
       const targets = await oscManager.addTarget({ name });
-      integrationManager.refreshOscSummary();
       json(res, targets, 201);
       return;
     }
@@ -194,14 +193,12 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       const rawPatch = wrappedPatch(body);
       const patch = parseTargetPatch(rawPatch, { configRules: OSC_CONFIG_RULES });
       const targets = await oscManager.updateTarget({ id, patch });
-      integrationManager.refreshOscSummary();
       json(res, targets);
       return;
     }
     // DELETE /api/osc/targets/:id
     if (method === "DELETE" && oscTargetMatch) {
       const targets = await oscManager.removeTarget({ id: oscTargetMatch[1] });
-      integrationManager.refreshOscSummary();
       json(res, targets);
       return;
     }

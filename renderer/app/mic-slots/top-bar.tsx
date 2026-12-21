@@ -86,13 +86,13 @@ export function TopBar({
       {mic.dirty && (
         <>
           <span className="text-caption1 text-fg-muted" data-mic-unsaved="true">Unsaved changes</span>
-          <Button variant="transparent" size="small" disabled={mic.saving} onClick={() => void mic.discard()}>
+          <Button variant="transparent" size="small" disabled={mic.busy} onClick={() => void mic.discard()}>
             Discard
           </Button>
         </>
       )}
       <SavedLayouts mic={mic} open={savedOpen} onOpenChange={onSavedOpen} boardId={savedBoardId} />
-      <Button variant="accent" size="medium" disabled={!mic.dirty || mic.saving} onClick={() => void mic.saveAll()}>
+      <Button variant="accent" size="medium" disabled={!mic.dirty || mic.busy} onClick={() => void mic.saveAll()}>
         {mic.saving ? "Saving…" : "Save all"}
       </Button>
       {copyAll && (

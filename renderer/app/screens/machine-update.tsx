@@ -17,13 +17,14 @@ import type { PublicDevice } from "@main/services/kiosk-devices-store";
 import type { OutputHealth } from "@main/types/output-health";
 import { LISTENING_GRACE_MS, listeningFor, refreshDevices, type DevicesPayload } from "./use-devices";
 import { logFailure } from "../../lib/report-failure";
+import { machineIdOf } from "./machine-groups";
 
 /** The machine a device id belongs to. A helper output is `<mac id>.<output key>`
  *  and the output that took over a Chrome kiosk is the bare `<mac id>`; a Windows
- *  kiosk is its own id. */
+ *  kiosk is its own id. The cut is machineIdOf's, the one Screens groups by: a
+ *  second function that cut at the first dot lost a dotted Mac its update line. */
 export function machineOf(deviceId: string): string {
-  const dot = deviceId.indexOf(".");
-  return dot < 0 ? deviceId : deviceId.slice(0, dot);
+  return machineIdOf(deviceId) ?? deviceId;
 }
 
 export type UpdateTone = "muted" | "info" | "warn" | "danger";

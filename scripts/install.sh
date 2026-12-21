@@ -39,7 +39,8 @@ while [[ $# -gt 0 ]]; do
     --user)     SERVICE_USER="$2"; shift 2 ;;
     --no-service) INSTALL_SERVICE=0; shift ;;
     -h|--help)
-      sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      # The leading comment block only: stop at the first line that is not a comment.
+      awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
       exit 0 ;;
     *) echo "error: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -48,6 +49,73 @@ done
 log()  { printf '\033[1;36m[install]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[install]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[install]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# The systemd unit. A value with a space in it (a checkout under "My Projects", a
+# data directory on a labelled volume) must survive systemd's own parsing:
+#   - ExecStart= and Environment= split on whitespace, so each word is wrapped in
+#     double quotes with \ and " escaped (systemd.syntax).
+#   - % starts a specifier in every value, so it is doubled; $ starts an
+#     environment substitution in ExecStart= only, so it is doubled there.
+#   - WorkingDirectory= takes the rest of the line as one path and does NOT unquote:
+#     a quoted value is kept literally and rejected as "not an absolute path". It is
+#     written bare, with only % doubled.
+unit_word() {
+  local w="${1//\\/\\\\}"
+  w="${w//\"/\\\"}"
+  printf '%s' "${w//%/%%}"
+}
+render_unit() {
+  local exec_node exec_server env_data work
+  exec_node="$(unit_word "${NODE_BIN}")"
+  exec_server="$(unit_word "${REPO_ROOT}/server.ts")"
+  exec_node="${exec_node//\$/\$\$}"
+  exec_server="${exec_server//\$/\$\$}"
+  env_data="$(unit_word "STAGE_UTILITY_DATA=${DATA_DIR}")"
+  work="${REPO_ROOT//%/%%}"
+  cat <<UNIT
+[Unit]
+Description=Stage Utility
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+WorkingDirectory=${work}
+Environment="${env_data}"
+Environment=NODE_ENV=production
+Environment=STAGE_UTILITY_FRIENDLY_PORT=${FRIENDLY_PORT}
+# Let the (non-root) service user bind the low friendly port (80) so the LAN URL
+# needs no port. Least-privilege: grants ONLY the bind-low-port capability.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+ExecStart="${exec_node}" --import tsx "${exec_server}"
+# Restart=always (not on-failure) so the in-app updater can restart the service by
+# exiting the process after it pulls + rebuilds.
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+# PIDs listening on $1, one per line. Returns 2 when no tool here can ask. Only
+# listeners: a browser connected to the port is not a stray server.
+listening_pids() {
+  local port="$1"
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -t -iTCP:"${port}" -sTCP:LISTEN 2>/dev/null || true
+  elif command -v fuser >/dev/null 2>&1; then
+    fuser -n tcp "${port}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' || true
+  elif command -v ss >/dev/null 2>&1; then
+    ss -H -ltnp "sport = :${port}" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u || true
+  else
+    return 2
+  fi
+}
+
+# Library mode for tests: define the functions above and stop.
+if [[ -n "${STAGE_INSTALL_SOURCED:-}" ]]; then return 0; fi
 
 # Installs the system's ffmpeg for the Video relay's audio conversion. Best
 # effort: whatever happens here, the install carries on, because video works
@@ -156,10 +224,14 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVIC
   STOPPED=1
 fi
 # Also kill any stray process holding the port (e.g. a manual server start).
-STRAY_PID="$(lsof -ti :${PORT} 2>/dev/null || true)"
-if [[ -n "${STRAY_PID}" ]]; then
-  warn "Killing stray process on port ${PORT} (PID ${STRAY_PID})..."
-  kill "${STRAY_PID}" 2>/dev/null || true
+STRAY_PIDS="$(listening_pids "${PORT}")" && SCAN_OK=1 || SCAN_OK=""
+if [[ -z "${SCAN_OK}" ]]; then
+  warn "Skipped the check for a stray process on port ${PORT}: none of lsof, fuser or ss is installed."
+elif [[ -n "${STRAY_PIDS}" ]]; then
+  while IFS= read -r pid; do
+    warn "Killing stray process on port ${PORT} (PID ${pid})..."
+    kill "${pid}" 2>/dev/null || warn "Could not stop PID ${pid}; port ${PORT} may still be busy."
+  done <<< "${STRAY_PIDS}"
   sleep 1
 fi
 
@@ -181,31 +253,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 log "Writing ${UNIT_PATH}..."
-cat > "${UNIT_PATH}" <<UNIT
-[Unit]
-Description=Stage Utility
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=${SERVICE_USER}
-WorkingDirectory=${REPO_ROOT}
-Environment=STAGE_UTILITY_DATA=${DATA_DIR}
-Environment=NODE_ENV=production
-Environment=STAGE_UTILITY_FRIENDLY_PORT=${FRIENDLY_PORT}
-# Let the (non-root) service user bind the low friendly port (80) so the LAN URL
-# needs no port. Least-privilege: grants ONLY the bind-low-port capability.
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-ExecStart=${NODE_BIN} --import tsx ${REPO_ROOT}/server.ts
-# Restart=always (not on-failure) so the in-app updater can restart the service by
-# exiting the process after it pulls + rebuilds.
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-UNIT
+render_unit > "${UNIT_PATH}"
 
 log "Enabling and (re)starting the service..."
 systemctl daemon-reload

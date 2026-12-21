@@ -4,6 +4,8 @@
 import { useCallback, useState } from "react";
 
 import { invoke } from "../../../lib/api";
+import { logToServer } from "../../../lib/client-log";
+import { errorMessage } from "@main/services/errors";
 import { useStatusChannel } from "../../../main/use-status-channel";
 import { HOME_SNOOZES_CHANNEL, type AttentionSeverity, type HomeSnoozesState } from "@main/types/home-snoozes";
 import { useLatestRef } from "../../../lib/use-latest-ref";
@@ -65,6 +67,6 @@ export async function thenRefresh(action: Promise<unknown>, refresh: () => Promi
   try {
     await refresh();
   } catch (err) {
-    console.warn("[home] saved, but re-reading the snoozes failed; the next push will show it:", err);
+    logToServer("home", `saved, but re-reading the snoozes failed; the next push will show it: ${errorMessage(err)}`);
   }
 }
