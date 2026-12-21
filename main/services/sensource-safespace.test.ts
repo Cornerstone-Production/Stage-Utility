@@ -61,7 +61,6 @@ type Poller = {
   start: () => void;
   emit: (dto: PeopleCountDTO) => void;
   last: PeopleCountDTO;
-  tokenGen: number;
   safeSpaceAt: { occupancy: number; at: number } | null;
   veaOccupancy: number | null;
   safeSpacePolledIdle: boolean;
@@ -626,16 +625,15 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // with nothing on screen or in the log saying why, and the only cures were
     // re-saving the card or restarting the box.
     //
-    // The window is not narrow: test() holds `testing` across TWO sequential
-    // round-trips while the reading ticks every 10s, and an operator debugging a
-    // space id presses Test repeatedly.
+    // Test now reads through its own session and never defers the reading, so
+    // this pins the re-arm for any tick that lands while a Test is out.
     stubFetch({ safeSpace: () => "417" });
     await poll(); // a connected snapshot, so a republish has something to republish
     const armed: number[] = [];
     svc.safeSpaceTicker.arm = (ms: number) => armed.push(ms);
 
-    // Driven through the REAL test(), which sets `testing` synchronously and
-    // then holds it across its awaits — exactly the production interleaving.
+    // Driven through the REAL test(), out across its awaits — exactly the
+    // production interleaving.
     const testing = sensourceService.test({ ...CFG });
     await svc.safeSpaceTicker.run();
     assert.deepEqual(
@@ -684,39 +682,6 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     assert.equal(svc.safeSpaceTicker.armed, true, "the deferred reading did not resume");
     assert.equal(published().total.occupancy, 417);
     svc.safeSpaceTicker.cancel(); // no real 10s timer survives the case
-  });
-
-  it("defers the VEA POLL that lands inside Test connection too", async () => {
-    // GUARD. The other half of the same window, and the one the two readings
-    // beside it were already guarded against: test() swaps `this.cfg` for the
-    // operator's UNSAVED form values and holds it across two round-trips, so a
-    // poll firing in there authenticates with unsaved credentials, publishes
-    // counts for a location scope nobody saved, and carries that scope's day
-    // aggregates for the next ten minutes.
-    //
-    // The poll could not have this guard before the ticker: with the re-arm in
-    // its own `finally`, "not this tick" was spelled either as a bare return
-    // (which left the poll unarmed for good) or as a failure (which stepped the
-    // exponential back-off while Vea was answering perfectly).
-    stubFetch({ safeSpace: () => "417" });
-    const armed: number[] = [];
-    svc.pollTicker.arm = (ms: number) => armed.push(ms);
-
-    const testing = sensourceService.test({ ...CFG, locationId: "a-location-nobody-saved" });
-    await svc.pollTicker.run();
-
-    assert.equal(
-      emitted.length,
-      0,
-      "a poll inside Test connection published counts for a scope nobody saved",
-    );
-    assert.deepEqual(reports, [], "a poll inside Test connection reported on the unsaved config");
-    assert.deepEqual(
-      armed,
-      [15_000],
-      "a deferred poll re-armed at something other than the configured cadence — a deferral is not a failure",
-    );
-    await testing;
   });
 
   it("pre-empts an IDLE SafeSpace wait, and only an idle one", async () => {
