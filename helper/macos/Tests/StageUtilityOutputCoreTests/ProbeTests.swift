@@ -192,3 +192,47 @@ import Testing
     #expect(DiscoveryReply.parse(data(big)) == nil)
   }
 }
+
+/// Anything on the LAN can answer a probe. A reply's url is loaded in a browser and
+/// its serverId goes into every later probe, so both are held to what a server sends.
+@Suite struct ReplyShapeTests {
+  func reply(url: String, serverId: String = "3f2b1c9e-0d4a-4e7b-9a51-6c2d8e4f1a07") -> DiscoveryReply? {
+    let body: [String: Any] = ["stageUtility": "server", "v": 1, "serverId": serverId, "url": url]
+    return DiscoveryReply.parse(try! JSONSerialization.data(withJSONObject: body))
+  }
+
+  @Test func takesTheAddressesAServerAdvertises() {
+    for url in ["http://192.0.2.10:8788", "http://192.0.2.10", "https://su.example", "http://booth.local:1", "http://h:65535"] {
+      #expect(reply(url: url) != nil, "refused \(url)")
+    }
+  }
+
+  @Test func refusesAPortOutsideOneTo65535() {
+    for url in ["http://192.0.2.10:0", "http://192.0.2.10:65536", "http://192.0.2.10:99999", "http://192.0.2.10:", "http://h:8a"] {
+      #expect(reply(url: url) == nil, "accepted \(url)")
+    }
+  }
+
+  @Test func refusesAHostABrowserWouldNotOpen() {
+    for url in [
+      "http://user:pw@192.0.2.10:8788", "http://[::1]:8788", "http://h.:1", "http://.h:1", "http://a..b:1",
+      "http://300.1.1.1:1", "http://1.2.3:1", "http://01.2.3.4:1", "http://0x7f:1", "http://h_x:1", "http://--disable-x",
+    ] {
+      #expect(reply(url: url) == nil, "accepted \(url)")
+    }
+  }
+
+  @Test func takesAServerIdOfTheServersShape() {
+    #expect(reply(url: "http://h:1", serverId: "3f2b1c9e-0d4a-4e7b-9a51-6c2d8e4f1a07")?.serverId == "3f2b1c9e-0d4a-4e7b-9a51-6c2d8e4f1a07")
+    #expect(reply(url: "http://h:1", serverId: "s.1_x-2") != nil)
+  }
+
+  /// A quote or a newline in the id would break the JSON of the next probe, or forge a
+  /// log line; a long one would be cut, which is a different id.
+  @Test func refusesAServerIdOfAnyOtherShape() {
+    for id in ["x\"", "a b", "line\nbreak", "é", "", String(repeating: "a", count: 129)] {
+      #expect(reply(url: "http://h:1", serverId: id) == nil, "accepted \(id.debugDescription)")
+    }
+    #expect(reply(url: "http://h:1", serverId: String(repeating: "a", count: 128)) != nil)
+  }
+}

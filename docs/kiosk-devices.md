@@ -694,6 +694,17 @@ installer on the device.
 Where broadcast does not cross a VLAN, write the server address into a `server`
 file beside the device id and discovery is skipped.
 
+Anything on the network can answer a probe, so the Mac output helper holds every
+answer to what a server sends. An answer whose `url` is not `http://` or `https://`
+with a host and a port from 1 to 65535 (no path, no user name, no IPv6 literal), or
+whose `serverId` is not 1 to 128 letters, digits, `.`, `_` and `-`, is not a reply.
+With a `server` file, the helper reads answers only from that file's host: one from
+any other address cannot bind or release the output or name its server, and the log
+says `ignored an answer from <address>, which is not the server file's host` once per
+search. A datagram that is not a reply is logged once, and the rest are counted until
+the server next answers. The `server` file is held to the same address rule, and one
+that fails it is refused with the reason in the helper's window.
+
 ## Reliability, honestly
 
 Not every platform is equal at this, and pretending otherwise is how a screen is

@@ -27,7 +27,8 @@ final class OutputDiscovery {
   private var running = false
   /// Across restarts, so trouble that has not changed is not said again.
   private var link = ProbeLinkState()
-  private var filter = ReplyFilter()
+  private var filter: ReplyFilter
+  private var junk = JunkDatagrams()
   private var server = StickyServer()
 
   /// The server answered. Called on the main queue, for every answer the filter
@@ -46,6 +47,8 @@ final class OutputDiscovery {
     self.mode = mode
     self.boundTo = boundTo
     self.makeProbe = makeProbe
+    // With a server file, only its host is heard, once it has resolved.
+    if case .unicast = mode { filter = ReplyFilter(senders: .only(nil)) } else { filter = ReplyFilter() }
   }
 
   func start() {
@@ -53,7 +56,7 @@ final class OutputDiscovery {
     running = true
     answered = false
     unanswered = 0
-    filter = ReplyFilter()
+    filter = ReplyFilter(senders: filter.senders)
     server.searchBegan()
     tick()
   }
@@ -85,7 +88,7 @@ final class OutputDiscovery {
     guard socket == nil else { return }
     do {
       let s = try ProbeSocket()
-      s.onDatagram = { [weak self] data in self?.heard(data) }
+      s.onDatagram = { [weak self] data, sender in self?.heard(data, from: sender) }
       socket = s
       report(link.socketOpened())
     } catch {
@@ -105,7 +108,10 @@ final class OutputDiscovery {
           MainActor.assumeIsolated {
             guard let self, self.running else { return }
             self.report(self.link.resolved(host: host, ok: target != nil))
-            if let target { self.sendProbe(to: [target], inferLocalNetworkDenial: false) }
+            if let target {
+              self.filter.senders = .only(target.address.s_addr)
+              self.sendProbe(to: [target], inferLocalNetworkDenial: false)
+            }
           }
         }
       }
@@ -155,16 +161,26 @@ final class OutputDiscovery {
     }
   }
 
-  private func heard(_ data: Data) {
+  private func heard(_ data: Data, from sender: UInt32) {
     guard let reply = DiscoveryReply.parse(data) else {
-      Log.notice(.discovery, "\(label): ignored a datagram that is not a server reply (\(data.count) bytes)")
+      if junk.heard() {
+        Log.notice(.discovery, "\(label): ignored a datagram that is not a server reply (\(data.count) bytes); any more are counted until the server answers")
+      }
       return
     }
     let bound = boundTo()
     let change: OutputBinding
-    switch filter.decide(reply, boundTo: bound) {
+    switch filter.decide(reply, boundTo: bound, from: sender) {
     case .accept(let c):
       change = c
+      if let more = junk.replied() {
+        Log.notice(.discovery, "\(label): ignored \(more) more datagrams that were not server replies")
+      }
+    case .stranger(let firstTime):
+      if firstTime {
+        Log.error(.discovery, "\(label): ignored an answer from \(ProbeTarget.text(in_addr(s_addr: sender))), which is not the server file's host; another host on the network may be answering for it")
+      }
+      return
     case .ignore(let firstTime):
       if firstTime {
         let from = "\(label): ignored an answer from \"\(reply.name)\" (\(reply.serverId)) at \(Redact.url(reply.url))"

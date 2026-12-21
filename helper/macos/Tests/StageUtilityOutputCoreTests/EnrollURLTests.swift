@@ -65,3 +65,26 @@ import Testing
     #expect(EnrollURL.check(server: "http://") == .failure(.noHost("http://")))
   }
 }
+
+/// The `server` file goes through `EnrollURL.check` alone, and what it names is
+/// loaded in Chromium: the same rule as a discovery reply's url.
+@Suite struct ServerFileShapeTests {
+  @Test func refusesASchemeOtherThanHttp() {
+    for given in ["file://localhost", "ftp://h", "x://h", "javascript://h", "FILE:///etc"] {
+      guard case .failure(let refusal) = EnrollURL.check(server: given) else {
+        Issue.record("accepted \(given)")
+        continue
+      }
+      #expect(refusal == .notHTTP(given: given))
+    }
+    #expect(EnrollURL.check(server: "HTTPS://su.example") == .success("HTTPS://su.example"))
+  }
+
+  @Test func refusesABadHostOrPort() {
+    #expect(EnrollURL.check(server: "http://h:0") == .failure(.badHostOrPort(given: "http://h:0")))
+    #expect(EnrollURL.check(server: "user@h:8788") == .failure(.badHostOrPort(given: "user@h:8788")))
+    #expect(EnrollURL.normalise(server: "h:70000") == nil)
+    #expect(EnrollURL.normalise(server: "999.0.0.1") == nil)
+    #expect(EnrollURL.normalise(server: "booth.local:8788") == "http://booth.local:8788")
+  }
+}

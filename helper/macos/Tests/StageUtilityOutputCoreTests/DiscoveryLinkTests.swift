@@ -340,3 +340,72 @@ import Testing
     #expect(s.choose(url: b, serverId: id, current: nil, now: t0 + 1) == .adopt)
   }
 }
+
+/// With a server file the probe goes to one host, and only that host is heard: an
+/// answer from anywhere else could otherwise unbind the output or rename its server.
+@Suite struct ReplySenderTests {
+  let server: UInt32 = 0x0A02_00C0  // 192.0.2.10, network byte order
+  let other: UInt32 = 0x6302_00C0  // 192.0.2.99
+
+  @Test func aServerFileHearsOnlyItsOwnHost() {
+    var f = ReplyFilter(senders: .only(server))
+    let forged = DiscoveryReply(serverId: "s", name: "S", url: "http://192.0.2.99:8788", claimed: false)
+    #expect(f.decide(forged, boundTo: "s", from: other) == .stranger(firstTime: true))
+    #expect(f.decide(forged, boundTo: "s", from: other) == .stranger(firstTime: false))
+    #expect(f.decide(forged, boundTo: "s", from: nil) == .stranger(firstTime: false))
+    #expect(f.decide(forged, boundTo: "s", from: server) == .accept(.forget("s")))
+  }
+
+  @Test func nobodyIsHeardBeforeTheServerFilesHostResolves() {
+    var f = ReplyFilter(senders: .only(nil))
+    let r = DiscoveryReply(serverId: "s", name: "S", url: "http://192.0.2.10:8788", claimed: true)
+    #expect(f.decide(r, boundTo: nil, from: server) == .stranger(firstTime: true))
+  }
+
+  @Test func broadcastHearsAnyone() {
+    var f = ReplyFilter()
+    let r = DiscoveryReply(serverId: "s", name: "S", url: "http://192.0.2.10:8788", claimed: true)
+    #expect(f.decide(r, boundTo: nil, from: other) == .accept(.bind("s")))
+  }
+}
+
+@Suite struct DatagramDrainTests {
+  /// A flood must not hold the main thread: a source that always has more is read
+  /// `perWakeup` times, then left for the next wakeup.
+  @Test func readsAtMostABudgetPerWakeup() {
+    var reads = 0
+    var delivered: [Int] = []
+    let n = DatagramDrain.run(
+      read: { () -> Int? in
+        reads += 1
+        return reads <= 100 ? reads : nil
+      },
+      deliver: { delivered.append($0) })
+    #expect(n == DatagramDrain.perWakeup)
+    #expect(delivered == Array(1...32))
+  }
+
+  @Test func stopsWhenNothingIsWaiting() {
+    var left = 3
+    let n = DatagramDrain.run(
+      read: { () -> Int? in
+        guard left > 0 else { return nil }
+        left -= 1
+        return left
+      },
+      deliver: { _ in })
+    #expect(n == 3)
+  }
+}
+
+@Suite struct JunkDatagramTests {
+  /// A host sending junk at the probe port says so once, not once per datagram.
+  @Test func logsTheFirstAndCountsTheRest() {
+    var j = JunkDatagrams()
+    let logged = (0..<1000).filter { _ in j.heard() }.count
+    #expect(logged == 1)
+    #expect(j.replied() == 999)
+    #expect(j.replied() == nil)
+    #expect(j.heard() == true)
+  }
+}
