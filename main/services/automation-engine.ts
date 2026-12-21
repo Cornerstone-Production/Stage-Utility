@@ -25,7 +25,7 @@ import { automationStore } from "./automation-store.js";
 import type { StoreReadError } from "./data-store.js";
 import { onceStore, oncePairs } from "./automation-once-store.js";
 import { integrationManager } from "./integration-manager.js";
-import { signalStore } from "./signal-store.js";
+import { signalSetBy, signalStore } from "./signal-store.js";
 import { obsService } from "./obs-service.js";
 import { resiService } from "./resi-service.js";
 import { youtubeService } from "./youtube-service.js";
@@ -614,6 +614,7 @@ class AutomationEngine {
     await this.saved.update(id, first.enabled === false, change, () => this.rulesChanged());
     if (!turn.saved) return this.listRules();
     const { before, after: r } = turn.saved;
+    await this.forgetSignal(before, r);
     console.log(`[automation] rule updated "${scrub(r.name)}" (${scrub(id)})${scrub(ownerNote(before.ownedBy, r.ownedBy))}`);
     // A cue's name is a URL somebody else holds. When it changes or goes, "a console
     // button reads Unbound" needs a line to be traced back to.
@@ -642,6 +643,7 @@ class AutomationEngine {
     // After the save, not before: a removal that did not save comes back at the
     // next restart, and must come back with the service it already ran in.
     await this.forgetOnce(gone);
+    await this.forgetSignal(gone);
     // A cue's name is a URL somebody else holds, and Buttons name it: say which went and how many are left pressing nothing.
     const cue = calledCueName(gone.trigger);
     const pressing = cue ? (cueUsage(stageController.getState().views)[cueKey(cue)] ?? []).length : 0;
@@ -1296,6 +1298,28 @@ class AutomationEngine {
       console.warn(
         `[automation] could not drop the once-per-service record of removed rule "${scrub(rule.name)}", the next fire drops it: ${scrubCause(errorMessage(e))}`,
       );
+    }
+  }
+
+  /**
+   * The Companion signal `before` set, taken out once no rule sets it: the rule was
+   * removed (no `after`), or saved setting another signal or none. Read after the save,
+   * against the rules saved, so a signal another rule still sets is kept, and a save
+   * refused keeps it too. A value nothing sets any more is a route Companion keeps
+   * acting on.
+   */
+  private async forgetSignal(before: Rule, after?: Rule): Promise<void> {
+    const name = signalSetBy(before.action);
+    if (!name || (after && signalSetBy(after.action) === name)) return;
+    if (this.rules.some((r) => signalSetBy(r.action) === name)) return;
+    try {
+      if (await signalStore.remove(name)) {
+        console.log(`[automation] signal "${scrub(name)}" removed: no rule sets it now that "${scrub(before.name)}" ${after ? "was changed" : "is gone"}`);
+      }
+    } catch (e) {
+      // Not returned, as forgetOnce: the rule's change is saved and is what the caller
+      // asked for. The signal stays until a rule sets it again, and this line names it.
+      console.warn(`[automation] could not remove signal "${scrub(name)}", which no rule sets: ${scrubCause(errorMessage(e))}`);
     }
   }
 
