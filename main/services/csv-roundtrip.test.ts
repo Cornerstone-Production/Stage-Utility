@@ -22,9 +22,12 @@
 // return went out unquoted and came back as two rows.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { describe, it } from "node:test";
+import ts from "typescript";
 
-import { encodeRow, parseRows, parseTable } from "./csv.js";
+import { encodeForSpreadsheet, encodeRow, parseRows, parseTable } from "./csv.js";
+import { REPO, scanSource } from "./fixtures/ast-scan.js";
 import { EXPORT_HEADERS, rowCells, type ExportRow } from "./patch-export.js";
 import { toCsv } from "./patch-export-csv.js";
 
@@ -155,5 +158,79 @@ describe("the patch export re-imports as itself", () => {
     // this went out unquoted and came back as two rows.
     const text = toCsv([row({ notes: "one\rtwo" })]);
     assert.equal(parseTable(text).rows.length, 1, "a bare CR split the row");
+  });
+});
+
+// A Planning Center label like =HYPERLINK("http://x","click") runs as a formula on
+// the machine that opens the export in Excel or Sheets. A file a person opens is
+// written with encodeForSpreadsheet, which puts a ' before such a cell; the
+// patch importer reads the export back to the values it was made from. The
+// archive's files are the app's own and are left exactly as they were.
+describe("a cell that would run as a formula", () => {
+  const row = (over: Partial<ExportRow> = {}): ExportRow => ({
+    rackCh: "1", console: "1", dir: "in", label: "Kick In", source: "e901",
+    phantom: "", rack: "Snake B", path: "Snake B 1", owner: "Band", notes: "",
+    ...over,
+  });
+  /** The label cell of the export's first data row, as the file has it. */
+  const labelInFile = (label: string) => parseRows(toCsv([row({ label })]))[1][3];
+
+  for (const [name, lead] of [["=", "="], ["+", "+"], ["-", "-"], ["@", "@"], ["tab", "\t"], ["carriage return", "\r"]]) {
+    it(`goes out with a ' before a leading ${name}, and comes back without it`, () => {
+      const label = `${lead}HYPERLINK("http://x","click")`;
+      assert.equal(labelInFile(label), `'${label}`, `a cell starting with ${name} would run as a formula`);
+      assert.equal(parseTable(toCsv([row({ label })])).rows[0][3], label, "the re-import kept the escape");
+    });
+  }
+
+  it("keeps an apostrophe the operator typed before one, both ways", () => {
+    for (const label of ["'=x", "''-3"]) {
+      assert.equal(labelInFile(label), `'${label}`);
+      assert.equal(parseTable(toCsv([row({ label })])).rows[0][3], label);
+    }
+  });
+
+  it("leaves everything else as it is", () => {
+    for (const label of ["Kick In", "'quoted", "a=b", " =x", "48V"]) {
+      assert.equal(labelInFile(label), label);
+      assert.equal(parseTable(toCsv([row({ label })])).rows[0][3], label);
+    }
+  });
+
+  it("leaves a number alone: a negative number is not a formula", () => {
+    assert.equal(encodeForSpreadsheet([[-3, 1.5]]), "-3,1.5\n");
+  });
+
+  it("is left alone in the archive's own files, which only this app reads", () => {
+    const values = ["=SUM(A1)", "-12.5", "+1", "@x", "\tx", "\rx"];
+    const text = encodeRow(values);
+    assert.ok(!text.includes("'"), "the archive encoder escaped a cell");
+    assert.deepEqual(parseRows(text)[0], values);
+  });
+
+  it("every use of an encoder outside csv.ts is one of these, so a new export cannot pick the archive's by accident", () => {
+    // Parsed, not grepped: a comment naming one is not a use. Every reference
+    // counts, not only a call: the archive bundle hands encodeRow to mergeCsv.
+    const files = execFileSync("git", ["ls-files", "main", "renderer", "publish", "scripts"], { cwd: REPO, encoding: "utf8" })
+      .split("\n")
+      .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.includes("/fixtures/") && f !== "main/services/csv.ts");
+    const calls = files
+      .flatMap((f) =>
+        scanSource(
+          f,
+          (n) => ts.isIdentifier(n) && /^(encodeRow|encodeForSpreadsheet)$/.test(n.text) && !ts.isImportSpecifier(n.parent),
+        ).map((h) => `${h.node.getText()} ${h.at}`),
+      )
+      .sort();
+    assert.deepEqual(calls, [
+      "encodeForSpreadsheet main/services/patch-export-csv.ts:toCsv",
+      "encodeForSpreadsheet renderer/settings/sections/patch-import.tsx:downloadTemplate",
+      "encodeRow main/services/archive/archive-bundle.ts:importArchive",
+      "encodeRow main/services/archive/csv-appender.ts:open",
+      "encodeRow main/services/archive/csv-appender.ts:write",
+      "encodeRow main/services/archive/csv-appender.ts:write",
+      "encodeRow main/services/archive/sample-archive.ts:mergeInto",
+      "encodeRow main/services/archive/sample-archive.ts:mergeInto",
+    ]);
   });
 });
