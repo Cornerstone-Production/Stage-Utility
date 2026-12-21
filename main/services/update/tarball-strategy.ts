@@ -45,18 +45,23 @@ function bashScript(url: string): string {
   ].join("; ");
 }
 
-/** PowerShell: the same, with Invoke-RestMethod. The result is written without a BOM, which JSON.parse refuses. */
+/**
+ * PowerShell: the same, with Invoke-RestMethod. No double quote anywhere: Node
+ * quotes a Windows argument with `\"`, which powershell.exe 5.1 does not read
+ * back reliably, so strings are single-quoted and joined with `+`. The result is
+ * written without a BOM, which JSON.parse refuses.
+ */
 function powershellScript(url: string): string {
   const fail = [
     String.raw`$reason = $reason -replace '[\x00-\x1f]', ' '`,
-    `if ($env:STAGE_UPDATE_LIVE_LOG) { Add-Content -LiteralPath $env:STAGE_UPDATE_LIVE_LOG -Value "[update] $reason" }`,
+    `if ($env:STAGE_UPDATE_LIVE_LOG) { Add-Content -LiteralPath $env:STAGE_UPDATE_LIVE_LOG -Value ('[update] ' + $reason) }`,
     `if ($env:STAGE_UPDATE_RESULT) { $json = [ordered]@{ ok = $false; finishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); log = $reason } | ConvertTo-Json -Compress; [IO.File]::WriteAllText($env:STAGE_UPDATE_RESULT, $json) }`,
     `exit 1`,
   ];
   return [
     `function Fail-Update([string]$reason) { ${fail.join("; ")} }`,
-    `try { $installer = Invoke-RestMethod -Uri '${url}' -TimeoutSec ${DOWNLOAD_TIMEOUT_S} -ErrorAction Stop } catch { Fail-Update "could not download the installer from ${url}: $($_.Exception.Message)" }`,
-    `if (-not $installer) { Fail-Update "the installer downloaded from ${url} is empty" }`,
+    `try { $installer = Invoke-RestMethod -Uri '${url}' -TimeoutSec ${DOWNLOAD_TIMEOUT_S} -ErrorAction Stop } catch { Fail-Update ('could not download the installer from ${url}: ' + $_.Exception.Message) }`,
+    `if (-not $installer) { Fail-Update 'the installer downloaded from ${url} is empty' }`,
     `Invoke-Expression $installer`,
   ].join("; ");
 }

@@ -203,6 +203,11 @@ describe("TarballStrategy — a download that fails says why, at once", () => {
     assert.match(fs.readFileSync(files.live, "utf8"), /^\[update\] could not download the installer/m);
   });
 
+  it("on Windows, the command carries no double quote, which powershell.exe 5.1 reads back unreliably from Node's quoting", () => {
+    const command = new TarballStrategy("win32").plan(base).args.at(-1)!;
+    assert.ok(!command.includes('"'), command);
+  });
+
   it("on Windows, a good download runs the installer", { skip: pwsh ? false : "pwsh is not installed" }, () => {
     const { files } = rig("exit 1");
     const plan = new TarballStrategy("win32").plan({ ...base, env: { STAGE_UPDATE_RESULT: files.result } });

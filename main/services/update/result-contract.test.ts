@@ -8,9 +8,11 @@ import { fileURLToPath } from "node:url";
 
 import { isThisRunsResult } from "./run-monitor.js";
 
-// The result file is the ONLY thing that tells the UI an apply is over, and four
+// The result file is the ONLY thing that tells the UI an apply is over, and five
 // different programs write it: scripts/update.sh (git), install.sh (tarball),
-// install.ps1 (Windows tarball) and homebrew-strategy.ts (brew).
+// install.ps1 (Windows tarball), homebrew-strategy.ts (brew), and
+// tarball-strategy.ts when the installer cannot be downloaded at all (run in
+// tarball-strategy.test.ts).
 //
 // Three of the four wrote {ok,error,at} while the updater's readResult() (update/run-monitor.ts) reads
 // {ok,finishedAt,log}. The poller's test is
