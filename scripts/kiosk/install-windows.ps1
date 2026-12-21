@@ -227,6 +227,7 @@ function Read-CarriedFile([string]$Dir, [string]$Name, [string]$Pattern, [string
 function Close-KioskBrowser {
   if (Get-ScheduledTask -TaskName 'StageUtilityKiosk' -ErrorAction SilentlyContinue) {
     Disable-ScheduledTask -TaskName 'StageUtilityKiosk' | Out-Null
+    $script:KioskTaskDisabled = $true
   }
   $profileDir = Join-Path $StateDir 'browser'
   foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 'msedge.exe'")) {
@@ -236,20 +237,28 @@ function Close-KioskBrowser {
   }
 }
 
-# The logon task enabled again, when this stops after Close-KioskBrowser disabled it.
+# The logon task enabled again, when Close-KioskBrowser disabled it: called as the
+# installer ends, however it ends.
 function Enable-KioskTask {
   if (Get-ScheduledTask -TaskName 'StageUtilityKiosk' -ErrorAction SilentlyContinue) {
     Enable-ScheduledTask -TaskName 'StageUtilityKiosk' | Out-Null
   }
 }
 
-# $Dir owned by Administrators, every ACE it had reset, inheriting nothing, and
-# $Grants only: explicit ACEs go too, which /inheritance:r alone leaves. /L: on a
-# link, the link itself, never what it points to.
+# $Dir owned by Administrators, inheriting nothing, and $Grants only. Never through
+# a state that inherits: /reset would let ProgramData's ACEs in (Users may read,
+# and create files) until the next call, so inheritance goes and the grants come
+# in one call, and then every other explicit ACE, which /inheritance:r leaves, is
+# removed. /L: on a link, the link itself, never what it points to.
 function Lock-Folder([string]$Dir, [string[]]$Grants) {
   Invoke-AclCommand -Arguments @($Dir, '/setowner', "*$AdminsSid", '/L', '/Q')
-  Invoke-AclCommand -Arguments @($Dir, '/reset', '/L', '/Q')
   Invoke-AclCommand -Arguments (@($Dir, '/inheritance:r', '/grant:r') + $Grants + @('/L', '/Q'))
+  $keep = @($Grants | ForEach-Object { ($_ -split ':')[0].TrimStart('*') })
+  $others = @((Get-Acl -LiteralPath $Dir).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+    ForEach-Object { $_.IdentityReference.Value } | Where-Object { $_ -notin $keep } | Sort-Object -Unique)
+  foreach ($sid in $others) {
+    Invoke-AclCommand -Arguments @($Dir, '/remove', "*$sid", '/L', '/Q')
+  }
 }
 
 # The old state folder, moved to $To. Its own function so that the Windows CI check
@@ -292,73 +301,75 @@ function Protect-StateDir {
       try {
         Move-StateDirAside -From $StateDir -To $aside
       } catch {
-        # The old install stays as it was, so the screen comes back with it.
-        Enable-KioskTask
-        throw "could not move $StateDir aside to $aside ($($_.Exception.Message)); the kiosk is running from it again. Close whatever has a file open in it (a console in it, say) and run this again."
+        # The old install stays as it was, and the logon task is enabled again as
+        # this installer ends, so the screen comes back with it.
+        throw "could not move $StateDir aside to $aside ($($_.Exception.Message)); the kiosk runs from it again. Close whatever has a file open in it (a console in it, say) and run this again."
       }
       Write-Output "    moved the old state folder aside to $aside; it is not used again, and once this screen works it can be deleted"
     }
   }
-  # From here a failure leaves the logon task as it was before this ran.
-  try {
-    if ($aside) {
-      # The folder moved aside still holds the token, and the old browser profile's
-      # history the enroll URL with it, under whatever ACL it had, which an older
-      # installer left readable (and some, writable) by every user. Locked first,
-      # before anything is read from it, so nobody else can rename it and put a
-      # link in its place; then checked that it is not one already. Only when an
-      # administrator owned it: another account that made the folder could read
-      # everything in it all along, and as its owner could change any ACL put on
-      # it, so locking it would prove nothing.
-      if ($asideWasAdmins) {
-        Lock-Folder -Dir $aside -Grants @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
-      } else {
-        Write-Output "    the old state folder was made by another account, which could read everything in it, so it is left as it is: treat the token it held as known to that account (see docs/kiosk-devices.md)"
-      }
-      Assert-NotLink $aside
+  if ($aside) {
+    # The folder moved aside still holds the token, and the old browser profile's
+    # history the enroll URL with it, under whatever ACL it had, which an older
+    # installer left readable (and some, writable) by every user. Locked first,
+    # before anything is read from it, so nobody else can rename it and put a
+    # link in its place; then checked that it is not one already. Only when an
+    # administrator owned it: another account that made the folder could read
+    # everything in it all along, and as its owner could change any ACL put on
+    # it, so locking it would prove nothing.
+    if ($asideWasAdmins) {
+      Lock-Folder -Dir $aside -Grants @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
+    } else {
+      Write-Output "    the old state folder was made by another account, which could read everything in it, so it is left as it is and its token is not kept"
     }
-    $fresh = -not (Test-Path -LiteralPath $StateDir)
-    # Without -Force: a folder somebody made in the moment since the move is an error.
-    if ($fresh) { New-Item -ItemType Directory -Path $StateDir | Out-Null }
-    $grants = @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
-    # Installed as SYSTEM, say by a management tool, there is no other account to name.
-    if ($KioskSid -notin @($SystemSid, $AdminsSid)) { $grants += "*${KioskSid}:(OI)(CI)RX" }
-    Lock-Folder -Dir $StateDir -Grants $grants
-    # Anything that appeared between making the folder and locking it was not ours.
-    if ($fresh -and @(Get-ChildItem -LiteralPath $StateDir -Force).Count -gt 0) {
-      throw "something was created in $StateDir while it was being made. Look at it, remove the folder, and run this again."
-    }
-    if (-not $aside) { return }
+    Assert-NotLink $aside
+  }
+  $fresh = -not (Test-Path -LiteralPath $StateDir)
+  # Without -Force: a folder somebody made in the moment since the move is an error.
+  if ($fresh) { New-Item -ItemType Directory -Path $StateDir | Out-Null }
+  $grants = @("*${SystemSid}:(OI)(CI)F", "*${AdminsSid}:(OI)(CI)F")
+  # Installed as SYSTEM, say by a management tool, there is no other account to name.
+  if ($KioskSid -notin @($SystemSid, $AdminsSid)) { $grants += "*${KioskSid}:(OI)(CI)RX" }
+  Lock-Folder -Dir $StateDir -Grants $grants
+  # Anything that appeared between making the folder and locking it was not ours.
+  if ($fresh -and @(Get-ChildItem -LiteralPath $StateDir -Force).Count -gt 0) {
+    throw "something was created in $StateDir while it was being made. Look at it, remove the folder, and run this again."
+  }
+  if (-not $aside) { return }
 
-    foreach ($name in @('device-id', 'token')) {
-      $pattern = if ($name -eq 'token') { $TokenPattern } else { $IdPattern }
-      $value = Read-CarriedFile -Dir $aside -Name $name -Pattern $pattern -Owners @($SystemSid, $AdminsSid)
-      if ($value) {
-        [IO.File]::WriteAllText((Join-Path $StateDir $name), $value)
-      } elseif (Test-Path -LiteralPath (Join-Path $aside $name)) {
-        Write-Output "    not carrying over $name from the old folder (not a file an administrator wrote in the expected shape); a new one is made"
-      }
+  foreach ($name in @('device-id', 'token')) {
+    $pattern = if ($name -eq 'token') { $TokenPattern } else { $IdPattern }
+    # Never a token from a folder another account made, whoever wrote the file:
+    # that account could read it, so it is replaced, and the end of the run says
+    # how to make the server forget the old one.
+    if ($name -eq 'token' -and -not $asideWasAdmins) {
+      if (Test-Path -LiteralPath (Join-Path $aside $name)) { $script:TokenReplaced = $true }
+      continue
     }
-    # The token now lives in the state folder alone. Only from a folder this has
-    # locked: in one another account owns, that account could have put a link
-    # here since it was read.
-    if ($asideWasAdmins -and (Read-CarriedFile -Dir $aside -Name 'token' -Pattern $TokenPattern -Owners @($SystemSid, $AdminsSid))) {
-      Remove-Item -LiteralPath (Join-Path $aside 'token') -Force
+    $value = Read-CarriedFile -Dir $aside -Name $name -Pattern $pattern -Owners @($SystemSid, $AdminsSid)
+    if ($value) {
+      [IO.File]::WriteAllText((Join-Path $StateDir $name), $value)
+    } elseif (Test-Path -LiteralPath (Join-Path $aside $name)) {
+      Write-Output "    not carrying over $name from the old folder (not a file an administrator wrote in the expected shape); a new one is made"
+      if ($name -eq 'token') { $script:TokenReplaced = $true }
     }
-    # The server binding, to the launcher's own folder, where it writes it now; the
-    # old launcher wrote it as the account installing. The new file is owned by
-    # Administrators, since this runs elevated; the account can still change it,
-    # because %LOCALAPPDATA% gives that account full control of what is made in it.
-    $bound = Read-CarriedFile -Dir $aside -Name 'bound-to' -Pattern $IdPattern -Owners @($SystemSid, $AdminsSid, $KioskSid)
-    $runDir = Join-Path $env:LOCALAPPDATA 'StageUtility'
-    $newBound = Join-Path $runDir 'bound-to'
-    if ($bound -and -not (Test-Path -LiteralPath $newBound)) {
-      New-Item -ItemType Directory -Force -Path $runDir | Out-Null
-      [IO.File]::WriteAllText($newBound, $bound)
-    }
-  } catch {
-    Enable-KioskTask
-    throw
+  }
+  # The token now lives in the state folder alone. Only from a folder this has
+  # locked: in one another account owns, that account could have put a link
+  # here since it was read.
+  if ($asideWasAdmins -and (Read-CarriedFile -Dir $aside -Name 'token' -Pattern $TokenPattern -Owners @($SystemSid, $AdminsSid))) {
+    Remove-Item -LiteralPath (Join-Path $aside 'token') -Force
+  }
+  # The server binding, to the launcher's own folder, where it writes it now; the
+  # old launcher wrote it as the account installing. The new file is owned by
+  # Administrators, since this runs elevated; the account can still change it,
+  # because %LOCALAPPDATA% gives that account full control of what is made in it.
+  $bound = Read-CarriedFile -Dir $aside -Name 'bound-to' -Pattern $IdPattern -Owners @($SystemSid, $AdminsSid, $KioskSid)
+  $runDir = Join-Path $env:LOCALAPPDATA 'StageUtility'
+  $newBound = Join-Path $runDir 'bound-to'
+  if ($bound -and -not (Test-Path -LiteralPath $newBound)) {
+    New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+    [IO.File]::WriteAllText($newBound, $bound)
   }
 }
 
@@ -395,94 +406,109 @@ if (-not $isAdmin) {
 }
 
 Write-Output '==> Installing the Stage Utility kiosk agent'
+$KioskTaskDisabled = $false
+$TokenReplaced = $false
+# Whatever stops the install from here, an exit included, the logon task
+# Close-KioskBrowser disabled is enabled again: on a failure the screen comes back
+# on whatever install is left, rather than staying dark.
 try {
-  Protect-StateDir
-} catch {
-  Write-Error $_.Exception.Message
-  exit 1
+  try {
+    Protect-StateDir
+  } catch {
+    Write-Error $_.Exception.Message
+    exit 1
+  }
+
+  # Only now: the pinned `server` file is one of the places it may download from, and
+  # until the folder was checked, anybody could have written it.
+  $Origin = Get-DownloadOrigin
+  if (-not $Origin) {
+    Write-Error 'This installer does not know which server to download from. Set STAGE_DOWNLOAD_FROM to its address (http://<server>:<port>) and run it again.'
+    exit 1
+  }
+
+  # Generated ONCE. Re-running must never mint a new id, or this screen's binding
+  # is orphaned and needs re-claiming.
+  $IdFile = Join-Path $StateDir 'device-id'
+  if (-not (Test-Path $IdFile)) { [guid]::NewGuid().ToString() | Set-Content -NoNewline $IdFile }
+
+  # The device's own secret - pinned by the server the first time it is claimed.
+  $TokenFile = Join-Path $StateDir 'token'
+  if (-not (Test-Path $TokenFile)) {
+    $bytes = New-Object byte[] 24
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    ($bytes | ForEach-Object { $_.ToString('x2') }) -join '' | Set-Content -NoNewline $TokenFile
+  }
+  if ($Server) { $Server | Set-Content -NoNewline (Join-Path $StateDir 'server') }
+  Write-Output "    device id: $(Get-Content $IdFile)"
+
+  # -- The launcher ------------------------------------------------------------
+  # Downloaded from the server rather than written from this script, so the launcher
+  # a PC runs is whatever the server has, and the updater below can replace it later.
+  # The bytes are kept exactly as served: the server's digest of the file is what the
+  # download is checked against, here and in the updater, and Set-Content would
+  # re-encode it.
+  $Launcher = Join-Path $StateDir 'kiosk.ps1'
+  try {
+    Install-Launcher -From $Origin -Machine (Get-Content $IdFile -Raw).Trim() -To $Launcher
+  } catch {
+    Write-Error "could not get the kiosk launcher from ${Origin}: $($_.Exception.Message) Set STAGE_DOWNLOAD_FROM to the server's address (http://<server>:<port>) and run this again."
+    exit 1
+  }
+  # Moved from Program Files, it kept the ACL it was staged under: give it the state
+  # folder's.
+  Invoke-AclCommand -Arguments @($Launcher, '/setowner', "*$AdminsSid", '/Q')
+  Invoke-AclCommand -Arguments @($Launcher, '/reset', '/Q')
+  [IO.File]::WriteAllText((Join-Path $StateDir 'port'), "$Port")
+
+  # -- Survive a reboot, and a browser that dies ------------------------------
+  # At logon, not at boot: this needs a desktop session to put a window on a
+  # screen, which is why automatic login is a prerequisite.
+  $action  = New-ScheduledTaskAction -Execute 'powershell.exe' `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`""
+  # TWO triggers. -AtLogOn alone has no repetition, and -RestartCount only applies
+  # when a task FAILS -- so a kiosk browser that somebody closed cleanly, or that
+  # exited zero after a display change, was never relaunched, contrary to what the
+  # comment above this block claimed. The minute repetition is what actually makes
+  # it come back.
+  $atLogon = New-ScheduledTaskTrigger -AtLogOn
+  # No -RepetitionDuration, as for the updater's: it repeats for ever.
+  $repeat  = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+
+  # IgnoreNew, or the minute trigger stacks a second browser on top of the running
+  # one every minute until the machine is unusable.
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+    -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+
+  Register-ScheduledTask -TaskName 'StageUtilityKiosk' -Action $action `
+    -Trigger @($atLogon, $repeat) -Settings $settings -Force | Out-Null
+
+  # -- Keep the launcher on the server's version --------------------------------
+  $updaterWhy = Install-Updater -From $Origin
+  if ($updaterWhy) {
+    Write-Warning "automatic launcher updates are NOT installed: $updaterWhy; run the installer again"
+  } else {
+    Write-Output "==> The launcher now follows $Origin's version: it is checked every five minutes,"
+    Write-Output '    and a new one takes effect at the next sign-in.'
+  }
+
+  # Display sleep is the difference between a display and a black rectangle.
+  powercfg /change monitor-timeout-ac 0  2>$null
+  powercfg /change standby-timeout-ac 0  2>$null
+
+  Write-Output ''
+  Write-Output "==> Done. This screen is device $(Get-Content $IdFile)"
+  Write-Output '    It starts at the next logon. Open Screens in Stage Utility and'
+  Write-Output '    set it up under "Not set up yet".'
+  Write-Output ''
+  Write-Output '    Still to do by hand, once: enable automatic login (netplwiz).'
+  if ($TokenReplaced) {
+    Write-Output ''
+    Write-Warning 'THIS SCREEN HAS A NEW TOKEN. The old one could not be kept: it was in a state folder another account made, or not a file this installer wrote. The server still accepts the old one: open Screens, Release this screen in its Screen settings, then set it up again when it appears under "Not set up yet".'
+  }
+} finally {
+  if ($KioskTaskDisabled) {
+    Enable-KioskTask
+  }
 }
-
-# Only now: the pinned `server` file is one of the places it may download from, and
-# until the folder was checked, anybody could have written it.
-$Origin = Get-DownloadOrigin
-if (-not $Origin) {
-  Write-Error 'This installer does not know which server to download from. Set STAGE_DOWNLOAD_FROM to its address (http://<server>:<port>) and run it again.'
-  exit 1
-}
-
-# Generated ONCE. Re-running must never mint a new id, or this screen's binding
-# is orphaned and needs re-claiming.
-$IdFile = Join-Path $StateDir 'device-id'
-if (-not (Test-Path $IdFile)) { [guid]::NewGuid().ToString() | Set-Content -NoNewline $IdFile }
-
-# The device's own secret - pinned by the server the first time it is claimed.
-$TokenFile = Join-Path $StateDir 'token'
-if (-not (Test-Path $TokenFile)) {
-  $bytes = New-Object byte[] 24
-  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-  ($bytes | ForEach-Object { $_.ToString('x2') }) -join '' | Set-Content -NoNewline $TokenFile
-}
-if ($Server) { $Server | Set-Content -NoNewline (Join-Path $StateDir 'server') }
-Write-Output "    device id: $(Get-Content $IdFile)"
-
-# -- The launcher ------------------------------------------------------------
-# Downloaded from the server rather than written from this script, so the launcher
-# a PC runs is whatever the server has, and the updater below can replace it later.
-# The bytes are kept exactly as served: the server's digest of the file is what the
-# download is checked against, here and in the updater, and Set-Content would
-# re-encode it.
-$Launcher = Join-Path $StateDir 'kiosk.ps1'
-try {
-  Install-Launcher -From $Origin -Machine (Get-Content $IdFile -Raw).Trim() -To $Launcher
-} catch {
-  Write-Error "could not get the kiosk launcher from ${Origin}: $($_.Exception.Message) Set STAGE_DOWNLOAD_FROM to the server's address (http://<server>:<port>) and run this again."
-  exit 1
-}
-# Moved from Program Files, it kept the ACL it was staged under: give it the state
-# folder's.
-Invoke-AclCommand -Arguments @($Launcher, '/setowner', "*$AdminsSid", '/Q')
-Invoke-AclCommand -Arguments @($Launcher, '/reset', '/Q')
-[IO.File]::WriteAllText((Join-Path $StateDir 'port'), "$Port")
-
-# -- Survive a reboot, and a browser that dies ------------------------------
-# At logon, not at boot: this needs a desktop session to put a window on a
-# screen, which is why automatic login is a prerequisite.
-$action  = New-ScheduledTaskAction -Execute 'powershell.exe' `
-  -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`""
-# TWO triggers. -AtLogOn alone has no repetition, and -RestartCount only applies
-# when a task FAILS -- so a kiosk browser that somebody closed cleanly, or that
-# exited zero after a display change, was never relaunched, contrary to what the
-# comment above this block claimed. The minute repetition is what actually makes
-# it come back.
-$atLogon = New-ScheduledTaskTrigger -AtLogOn
-# No -RepetitionDuration, as for the updater's: it repeats for ever.
-$repeat  = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
-
-# IgnoreNew, or the minute trigger stacks a second browser on top of the running
-# one every minute until the machine is unusable.
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries `
-  -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
-  -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
-
-Register-ScheduledTask -TaskName 'StageUtilityKiosk' -Action $action `
-  -Trigger @($atLogon, $repeat) -Settings $settings -Force | Out-Null
-
-# -- Keep the launcher on the server's version --------------------------------
-$updaterWhy = Install-Updater -From $Origin
-if ($updaterWhy) {
-  Write-Warning "automatic launcher updates are NOT installed: $updaterWhy; run the installer again"
-} else {
-  Write-Output "==> The launcher now follows $Origin's version: it is checked every five minutes,"
-  Write-Output '    and a new one takes effect at the next sign-in.'
-}
-
-# Display sleep is the difference between a display and a black rectangle.
-powercfg /change monitor-timeout-ac 0  2>$null
-powercfg /change standby-timeout-ac 0  2>$null
-
-Write-Output ''
-Write-Output "==> Done. This screen is device $(Get-Content $IdFile)"
-Write-Output '    It starts at the next logon. Open Screens in Stage Utility and'
-Write-Output '    set it up under "Not set up yet".'
-Write-Output ''
-Write-Output '    Still to do by hand, once: enable automatic login (netplwiz).'
