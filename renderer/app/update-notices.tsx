@@ -7,10 +7,12 @@
 // spends the announcement and Dismiss clears the dialog for everyone, neither of
 // which a volunteer's browser may do.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { invoke, onNotification } from "../lib/api";
-import { logFailure } from "../lib/report-failure";
+import { reportFailure } from "../lib/report-failure";
+import { errorMessage } from "@main/services/errors";
+import { ErrorNote } from "../components/ui/error-note";
 import { logReadFailure } from "../lib/client-log";
 import { Button, DialogRoot, DialogContent, DialogHeader, DialogTitle, DialogDescription, toast } from "../components/ui";
 import { cn } from "../lib/cn";
@@ -32,6 +34,10 @@ const SECTION_TONE: Record<string, string> = externKeyed({
 export function UpdateNotices() {
   const [justUpdated, setJustUpdated] = useState<JustUpdated | null>(null);
   const [dismissing, setDismissing] = useState(false);
+  const [dismissError, setDismissError] = useState<string | null>(null);
+  // Escape and a click outside also dismiss, and either can land while the
+  // button's request is out. State is read a render late; this is read now.
+  const inFlight = useRef(false);
 
   // The toast. Delivery is what spends the announcement, so simply being here
   // and subscribed is what makes it "seen".
@@ -55,14 +61,21 @@ export function UpdateNotices() {
   }, []);
 
   async function dismiss(): Promise<void> {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setDismissing(true);
+    setDismissError(null);
     try {
       await invoke("update:dismissNotice", {});
       setJustUpdated(null);
     } catch (e) {
       // Leave it on screen: better a dialog that will not close than one that
-      // closes and comes back on the next load.
-      logFailure("updater", "dismiss the release notice", e);
+      // closes and comes back on the next load. And say so, in the dialog and on
+      // /log: a Dismiss that does nothing reads as a broken button.
+      reportFailure("updater", "dismiss the release notice", e);
+      setDismissError(`Couldn't dismiss this: ${errorMessage(e)}`);
+    } finally {
+      inFlight.current = false;
       setDismissing(false);
     }
   }
@@ -79,6 +92,8 @@ export function UpdateNotices() {
         </DialogHeader>
 
         <ReleaseNotesBody notes={notes} lines={lines} intro={intro} className="mt-4" />
+
+        {dismissError && <ErrorNote className="mt-4">{dismissError}</ErrorNote>}
 
         <div className="mt-4 flex justify-end">
           <Button variant="accent" size="small" onClick={() => void dismiss()} disabled={dismissing}>
