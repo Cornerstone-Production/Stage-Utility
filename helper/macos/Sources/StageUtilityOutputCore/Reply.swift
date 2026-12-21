@@ -35,18 +35,28 @@ public struct DiscoveryReply: Equatable {
       EnrollURL.normalise(server: url) != nil
     else { return nil }
     return DiscoveryReply(
-      serverId: serverId, name: nonEmpty(obj["name"], max: Probe.maxString) ?? serverId, url: url,
+      serverId: serverId, name: nonEmpty(printable(obj["name"]), max: Probe.maxString) ?? serverId, url: url,
       claimed: claimedFlag(obj["claimed"]))
   }
 
   /// What a server's id can be: the server mints a UUID (`randomUUID` in
-  /// remote-server.ts), and this is the Linux agent's wider rule
-  /// (scripts/kiosk/install-linux.sh, `server_id`): 1 to 128 letters, digits, ".",
+  /// remote-server.ts), and this is meant to match the Linux agent's wider rule on
+  /// PR #1242 (scripts/kiosk/install-linux.sh, `server_id`): 1 to 128 letters, digits, ".",
   /// "_" and "-". Refused rather than clipped when longer, since a cut id is a
   /// different id.
   public static func isServerId(_ s: String) -> Bool {
     (1...Probe.maxString).contains(s.utf8.count)
       && s.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0)) }
+  }
+
+  /// `v` as a string with its control (Cc) and format (Cf: bidi overrides,
+  /// zero-width) characters removed. The name is shown in the window and written to
+  /// the log: a newline would forge a log line, a bidi override would reorder it.
+  static func printable(_ v: Any?) -> String? {
+    guard let s = v as? String else { return nil }
+    var out = String.UnicodeScalarView()
+    for c in s.unicodeScalars where ![.control, .format].contains(c.properties.generalCategory) { out.append(c) }
+    return String(out)
   }
 
   /// A JSON true or false, and nothing else: JSONSerialization hands back 0 and 1

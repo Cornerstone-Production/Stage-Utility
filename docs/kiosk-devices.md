@@ -696,16 +696,18 @@ file beside the device id and discovery is skipped.
 
 Anything on the network can answer a probe, so the Mac output helper holds every
 answer to what a server sends. An answer whose `url` is not `http://` or `https://`
-with a host and a port from 1 to 65535 (no path, no user name, no IPv6 literal), or
+with a host and a port from 1 to 65535 that browsers do not block (no path, no user
+name, no IPv6 literal), or
 whose `serverId` is not 1 to 128 letters, digits, `.`, `_` and `-`, is not a reply.
-With a `server` file, the helper reads answers only from that file's host: one from
-any other address cannot bind or release the output or name its server, and the log
+With a `server` file, the helper reads answers only from that file's host's address
+(a check of the source address, which a host on the network can forge): one from any
+other address cannot bind or release the output or name its server, and the log
 says `ignored an answer from <address>, which is not the server file's host` once per
 search. A datagram that is not a reply is logged once, and the rest are counted until
 the server next answers. The `server` file is held to the same address rule: one
-that fails it (a host with `_`, an IPv6 literal, a scheme other than http or https) is
-refused with the reason in the helper's window and log, and discovery runs as if there
-were no file.
+that fails it is refused, with what is wrong ("a host with an underscore", "an IPv6
+address", "a port outside 1-65535", "a port browsers block") as an error in the
+helper's log and a note in its window, and discovery runs as if there were no file.
 
 ## Reliability, honestly
 

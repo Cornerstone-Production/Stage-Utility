@@ -90,8 +90,8 @@ import Testing
   }
 
   @Test func theIdIsEscapedInThePath() throws {
-    let req = try #require(HealthPost.request(server: "http://h:1", deviceId: "a/b", token: "t", body: Data()))
-    #expect(req.url?.absoluteString == "http://h:1/api/devices/a%2Fb/health")
+    let req = try #require(HealthPost.request(server: "http://h:2", deviceId: "a/b", token: "t", body: Data()))
+    #expect(req.url?.absoluteString == "http://h:2/api/devices/a%2Fb/health")
   }
 }
 

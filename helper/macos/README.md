@@ -236,10 +236,14 @@ be the root of the server (`192.0.2.10:8788`): the server's redirects and assets
 with `/`, so one with a path is refused, in the window and the log, with the address to
 use, and discovery runs as if there were no file. So is one that is not `http://` or
 `https://`, or whose host is not letters, digits, dots and hyphens (no user name, no
-IPv6 literal, an IPv4 address of four 0-255 octets) or whose port is not 1 to 65535
-(`EnrollURL.check`). While there is a file, only datagrams from its host's address are
-read: an answer from any other address cannot bind or release the output or name its
-server, and is logged once per search as `not the server file's host`.
+IPv6 literal, an IPv4 address of four 0-255 octets) or whose port is not 1 to 65535,
+or is one browsers block (the Fetch standard's bad ports, such as 6667)
+(`EnrollURL.check`). The refusal names what is wrong ("a host with an underscore", "a
+port browsers block (6667)") as an error in the log and a note in the window. While
+there is a file, only datagrams whose source address is its host's are read: an answer
+from any other address cannot bind or release the output or name its server, and is
+logged once per search as `not the server file's host`. That checks the source
+address only, which a host on the same network can forge.
 
 **What a reply may say.** A reply's `url` is held to the same rule as the `server`
 file, and its `serverId` to 1 to 128 letters, digits, `.`, `_` and `-` (the server
@@ -284,9 +288,11 @@ refused site is logged once (`[cef] … cancelled …`), up to 16 per server add
 
 **Only the server it is bound to.** Once a server says an output is set up there
 (`claimed: true`), the output keeps that server's id as `boundTo`, sends it in every
-probe, and ignores answers from any other: anything on the network can answer a
-broadcast, and the answer names the address the output sends its token to. The first
-such answer is logged once. When that server answers `claimed: false` (the output was
+probe, and ignores answers that name another server id: anything on the network can
+answer a broadcast, and the answer names the address the output sends its token to.
+The first such answer is logged once. This filters by id, not by proof: with no `server`
+file, a host that echoes the bound id from a probe it heard is believed, and can
+release the output or, once its own server has been quiet, move it. When that server answers `claimed: false` (the output was
 released there) the output forgets it, logs `no longer has this output set up; forgot
 it`, and stops naming it, so any server can set it up. An output set up nowhere
 follows the first server to answer, in memory only, until a server says it is set up

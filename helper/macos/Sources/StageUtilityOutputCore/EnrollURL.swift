@@ -11,10 +11,8 @@ public enum EnrollURL {
     /// Not http or https: anything else (file:, ftp:, a custom scheme) is not a
     /// Stage Utility server, and the address is loaded in a browser.
     case notHTTP(given: String)
-    /// The host or port is not one a browser can open: a host of letters, digits,
-    /// dots and hyphens that does not end in "." (one whose last label is a number
-    /// is four 0-255 octets), and a port from 1 to 65535. No userinfo, no IPv6.
-    case badHostOrPort(given: String)
+    /// The host or port is not one a browser can open (`authorityProblem`), and why.
+    case badHostOrPort(given: String, why: String)
     /// The address has a path, a query or a fragment. Stage Utility is served from
     /// the root of its address: the redirect from /enroll to a screen, and every
     /// asset a screen loads, start with "/", so under a prefix they leave it. The
@@ -26,8 +24,7 @@ public enum EnrollURL {
       case .empty: return "the server address is empty"
       case .noHost(let given): return "\"\(Redact.url(given))\" has no host"
       case .notHTTP(let given): return "\"\(Redact.url(given))\" is not an http:// or https:// address"
-      case .badHostOrPort(let given):
-        return "\"\(Redact.url(given))\" does not have a usable host and port (a port is 1 to 65535)"
+      case .badHostOrPort(let given, let why): return "\"\(Redact.url(given))\" cannot be used: \(why)"
       case .notAtTheRoot(let given, let use):
         return "\"\(Redact.url(given))\" has a path. Stage Utility has to be served from the root of its address, because its "
           + "redirects and assets start at \"/\"; use \"\(use)\""
@@ -57,34 +54,55 @@ public enum EnrollURL {
     }
     // Read from the text, not from URL: its host and port let userinfo, brackets and
     // an out-of-range port through, or come back nil for more than one reason.
-    guard usableAuthority(String(s.dropFirst(schemeLength))) else { return .failure(.badHostOrPort(given: given)) }
+    if let why = authorityProblem(String(s.dropFirst(schemeLength))) { return .failure(.badHostOrPort(given: given, why: why)) }
     return .success(s)
   }
 
-  /// `host` or `host:port`, as `badHostOrPort` describes, and no label starting or
-  /// ending with "-". The same rule as the Linux
-  /// agent's `server_url` (scripts/kiosk/install-linux.sh).
-  static func usableAuthority(_ authority: String) -> Bool {
+  /// The ports browsers refuse to load from: the Fetch standard's "bad port" list
+  /// (https://fetch.spec.whatwg.org/#bad-port), the same list as `BAD_PORTS` in the
+  /// Linux agent's install-linux.sh (PR #1242).
+  public static let badPorts: Set<Int> = [
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110,
+    111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+    540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061,
+    6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+  ]
+
+  /// What is wrong with `host` or `host:port`, in words for the window and the log,
+  /// or nil when nothing is. Meant to match the rule of the Linux agent's
+  /// `server_url` on PR #1242 (scripts/kiosk/install-linux.sh): a host of letters,
+  /// digits, dots and hyphens, no label starting or ending with "-", no trailing
+  /// ".", a numeric last label only in four 0-255 octets; a port 1 to 65535 and not
+  /// in `badPorts`. No userinfo, no IPv6 literal.
+  static func authorityProblem(_ authority: String) -> String? {
+    if authority.contains("@") { return "it has a user name before the host" }
+    if authority.hasPrefix("[") { return "an IPv6 address is not supported; use an IPv4 address or a name" }
     let parts = authority.split(separator: ":", omittingEmptySubsequences: false)
-    guard parts.count <= 2, let host = parts.first, !host.isEmpty, !host.hasSuffix("."), !host.hasPrefix("."),
-      host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
-    else { return false }
+    guard parts.count <= 2, let host = parts.first, !host.isEmpty else { return "the host and port cannot be read" }
+    if host.contains("_") { return "a host with an underscore, which a browser does not open" }
+    guard host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
+      return "the host has characters other than letters, digits, dots and hyphens"
+    }
     if parts.count == 2 {
       let port = parts[1]
       guard (1...5).contains(port.count), port.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(port),
         (1...65535).contains(n)
-      else { return false }
+      else { return "a port outside 1-65535" }
+      if badPorts.contains(n) { return "a port browsers block (\(n))" }
+    }
+    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard labels.allSatisfy({ !$0.isEmpty && $0.first != "-" && $0.last != "-" }), let last = labels.last else {
+      return "the host has an empty part, or a part starting or ending with \"-\""
     }
     // A last label that is a number (decimal, or 0x hex) makes the whole host an IPv4
     // address to a browser, which refuses one that is not four 0-255 octets.
-    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-    guard labels.allSatisfy({ !$0.isEmpty && $0.first != "-" && $0.last != "-" }), let last = labels.last else { return false }
     let numeric = last.allSatisfy(\.isNumber) || (last.lowercased().hasPrefix("0x") && last.dropFirst(2).allSatisfy(\.isHexDigit))
-    guard numeric else { return true }
-    return labels.count == 4
+    guard numeric else { return nil }
+    let dottedQuad = labels.count == 4
       && labels.allSatisfy { label in
         label.allSatisfy(\.isNumber) && label.count <= 3 && (label.count == 1 || label.first != "0") && Int(label).map { $0 <= 255 } == true
       }
+    return dottedQuad ? nil : "an IPv4 address that is not four numbers from 0 to 255"
   }
 
   /// `check`, without the reason: nil when the address cannot be used.
