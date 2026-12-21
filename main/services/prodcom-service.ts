@@ -374,7 +374,7 @@ export class ProdComService extends ConnectionLifecycle {
   protected get probeDeadlineMs(): number {
     return PROBE_DEADLINE_MS;
   }
-  /** A REST read, whole. */
+  /** A REST read, whole: the stream's answer to its request is held to it too. */
   protected get requestTimeoutMs(): number {
     return REQUEST_TIMEOUT_MS;
   }
@@ -472,14 +472,15 @@ export class ProdComService extends ConnectionLifecycle {
     ws.close();
   }
 
-  private armSseIdleWatchdog(): void {
+  /** Armed at the request with the REST limit, so a peer that accepts and never answers is dropped too, then at the stream's idle limit. */
+  private armSseIdleWatchdog(ms = this.streamIdleMs): void {
     this.clearSseIdleWatchdog();
     this.sseIdleTimer = armTimeout(() => {
-      console.warn(`[prodcom] no transcript data for ${scrub(this.streamIdleMs / 1000)}s — treating the stream as dead`);
+      console.warn(`[prodcom] no transcript data for ${scrub(ms / 1000)}s — treating the stream as dead`);
       this.report("error", "Transcript stream went silent — reconnecting");
       this.dropFallbackStream();
       this.scheduleReconnect();
-    }, this.streamIdleMs);
+    }, ms);
     this.sseIdleTimer.unref?.();
   }
 
@@ -1294,7 +1295,6 @@ export class ProdComService extends ConnectionLifecycle {
   // ── SSE fallback transport ────────────────────────────────────────────────
 
   private connectSse(host: string, port: number): void {
-    this.clearSseIdleWatchdog();
     const req = http.get(
       {
         host,
@@ -1342,6 +1342,7 @@ export class ProdComService extends ConnectionLifecycle {
       },
     );
     this.req = req;
+    this.armSseIdleWatchdog(this.requestTimeoutMs);
     keepSocketAlive(req, SOCKET_KEEPALIVE_MS);
     req.on("error", (e) => {
       if (this.req !== req) return;

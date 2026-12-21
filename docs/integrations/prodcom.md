@@ -358,7 +358,8 @@ Smaller lines, each once per occurrence:
 - `[prodcom] connecting <host>:<port>` when the integration starts
 - `[prodcom] no transcript data for 900s — treating the stream as dead`, the SSE
   15-minute silence timer firing: the card reads *Transcript stream went silent —
-  reconnecting* and the stream is reopened
+  reconnecting* and the stream is reopened. The same line with `4s` is a stream
+  request ProdCom accepted and never answered
 - `[prodcom] websocket reported an error: …` for an `error` frame ProdCom sent over the
   socket
 - `[prodcom] websocket transcript frames carry the entry …` once per connection, where
