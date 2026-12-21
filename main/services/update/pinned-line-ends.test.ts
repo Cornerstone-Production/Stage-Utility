@@ -21,6 +21,10 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps } from "./pinned-line-ends.js";
 import { Updater } from "../updater.js";
 import { APP_ROOT } from "../app-root.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
+
+// A real data directory is never resolved by a test: see app-paths.ts.
+tempDataDir("pinned-line-ends-");
 
 let dir: string;
 let clone: string;
