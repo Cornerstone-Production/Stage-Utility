@@ -1606,7 +1606,7 @@ discover() {
 
 # More than one server can answer in the two seconds. The answer kept is the one
 # from the server this screen remembers, else one from a server that says it is
-# set up there, else the last. discover() has already dropped any reply that is
+# set up there, else the first. discover() has already dropped any reply that is
 # not a server's.
 pick() {
   bound="\$(bound)"
