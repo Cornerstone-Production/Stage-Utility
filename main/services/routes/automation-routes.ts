@@ -15,11 +15,10 @@ import {
   conditionValueProblem,
   fieldsNeedAttention,
   paramProblem,
-  ruleIssues,
   type RuleIssue,
   type RuleStepsLike,
-  type StepSpecLookup,
 } from "../automation-param-validation.js";
+import { issuesFor, listedIssues } from "../rule-registry-issues.js";
 import { reservedCueNames } from "../builtin-cues.js";
 import { cueUsage, ownerHolds } from "../button-ownership.js";
 import { viewsStore } from "../views-store.js";
@@ -35,28 +34,6 @@ import { stageController } from "../stage-controller.js";
 /** Strip functions — didFire/holds/run cannot cross the wire. */
 const shape = (o: Record<string, { id: string; label: string; params: unknown; help?: string }>) =>
   Object.values(o).map(({ id, label, params, help }) => ({ id, label, params, help }));
-
-/** Use the engine registries so new provider params are validated immediately. */
-const specLookup: StepSpecLookup = (kind, id) => {
-  const def =
-    kind === "trigger" ? AUTOMATION_TRIGGERS[id] : kind === "condition" ? AUTOMATION_CONDITIONS[id] : AUTOMATION_ACTIONS[id];
-  return def ? { label: def.label, params: def.params } : null;
-};
-
-/** Check against the current registry without mutating the rule, even when the editor is stale. */
-function issuesFor(rule: RuleStepsLike): RuleIssue[] {
-  return ruleIssues(rule, specLookup);
-}
-
-/**
- * What the rules list marks a STORED rule as needing: issuesFor, plus a step
- * this build has no entry for (a hand-edited file, a removed integration),
- * since such a rule can never run. Not on a save, where the editor judges a
- * draft without it and would be left with a rule turned off and no field marked.
- */
-function listedIssues(rule: RuleStepsLike): RuleIssue[] {
-  return ruleIssues(rule, specLookup, { unknownSteps: true });
-}
 
 /** One trigger, condition or action as the engine reads it: a string `id` and a
  *  params object. A missing `params` is `{}`; anything else wrong is the sentence. */
