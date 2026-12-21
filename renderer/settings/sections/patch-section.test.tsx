@@ -564,3 +564,55 @@ test("a channel typed then cleared, and one already empty in the file, are not s
     f.restore();
   }
 });
+
+// ---- import follows the "Editing" select ---------------------------------------
+
+test("an import made while a variant is being edited lands in that variant, not the sheet's base patch", async () => {
+  const rack = { id: "rack", name: "Rack", kind: "rack", inputs: 4, outputs: 0 } as PatchDevice;
+  const base: PatchEndpoint = { rackId: "rack", dir: "in", index: 1, label: "Kick" };
+  const file: PatchFile = { ...FILE, sheets: [{ ...FILE.sheets[0]!, devices: [rack], endpoints: [base] }] };
+  const f = stubEditable(file, { status: 200, json: file });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: /^Import/ }));
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [new File(["Ch,Source\n1,Bass\n2,Snare\n"], "patch.csv", { type: "text/csv" })] } });
+    });
+    await settle();
+    await eventually(() => assert.match(document.body.textContent ?? "", /Inputs · into Variant 1/));
+    await press(screen.getByRole("button", { name: "Apply import" }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(f.posts.length, 1));
+    const sheet = f.posts[0]!.file.sheets[0]!;
+    assert.deepEqual(sheet.endpoints, [base], "the import rewrote the sheet's base patch while a variant was being edited");
+    const overrides = JSON.stringify(sheet.variants[0]!.overrides);
+    assert.match(overrides, /Bass/);
+    assert.match(overrides, /Snare/);
+  } finally {
+    f.restore();
+  }
+});
+
+test("an import made on the default patch lands in the sheet's base patch and says so", async () => {
+  const rack = { id: "rack", name: "Rack", kind: "rack", inputs: 4, outputs: 0 } as PatchDevice;
+  const file: PatchFile = { ...FILE, sheets: [{ ...FILE.sheets[0]!, devices: [rack] }] };
+  const f = stubEditable(file, { status: 200, json: file });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /^Import/ }));
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [new File(["Ch,Source\n1,Bass\n"], "patch.csv", { type: "text/csv" })] } });
+    });
+    await settle();
+    await eventually(() => assert.match(document.body.textContent ?? "", /Inputs · into Default patch/));
+    await press(screen.getByRole("button", { name: "Apply import" }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(f.posts.length, 1));
+    assert.deepEqual(f.posts[0]!.file.sheets[0]!.endpoints.map((e) => e.label), ["Bass"]);
+  } finally {
+    f.restore();
+  }
+});

@@ -171,6 +171,10 @@ its last channel; label text around it (`Ch 3`, `#3`) is fine. A row whose chann
 is anything else (`1-2`, `1.5`, past the rack's last channel) is flagged before
 **Apply import** and left out.
 
+Rows go to the patch the **Editing** select shows, named in the import panel's
+heading: the sheet's Default patch, a variant (stored as differences from the default)
+or This week. Importing while a variant is selected leaves the default untouched.
+
 ## Export and print
 
 Three ways out, beside Import. **Export** opens a menu of the two file formats:

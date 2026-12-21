@@ -33,7 +33,7 @@ async function importCsv(csv: string, rack: PatchDevice = RACK) {
     React.createElement(
       React.Fragment,
       null,
-      React.createElement(PatchImport, { devices: [rack], dir: "in", onChange: ((c: Change) => void calls.push(c)) as never, onClose: () => undefined }),
+      React.createElement(PatchImport, { devices: [rack], dir: "in", target: "Default patch", onChange: ((c: Change) => void calls.push(c)) as never, onClose: () => undefined }),
       React.createElement(Toaster),
     ),
   );

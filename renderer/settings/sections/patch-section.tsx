@@ -377,7 +377,13 @@ export function PatchSection() {
       </div>
 
       {importing && (
-        <PatchImport devices={sheet.devices} dir={dir} onChange={changeEndpoints} onClose={() => setImporting(false)} />
+        <PatchImport
+          devices={sheet.devices}
+          dir={dir}
+          target={isWeek ? "This week" : editingVariant ? editingVariant.name : "Default patch"}
+          onChange={onTableChange}
+          onClose={() => setImporting(false)}
+        />
       )}
 
       {failed.has("plan") && (

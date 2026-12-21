@@ -69,11 +69,14 @@ function parseHops(raw: string, devices: PatchDevice[]): { hops: PatchHop[]; lef
 export function PatchImport({
   devices,
   dir,
+  target,
   onChange,
   onClose,
 }: {
   devices: PatchDevice[];
   dir: "in" | "out";
+  /** Which patch the rows land in: what the editor's "Editing" select shows (Default patch, a variant, This week). */
+  target: string;
   /** An updater, run on the endpoints as they are when it applies. */
   onChange: (change: (prev: PatchEndpoint[]) => PatchEndpoint[]) => void;
   onClose: () => void;
@@ -186,7 +189,7 @@ export function PatchImport({
   return (
     <div className="rounded-xl border border-line-strong bg-surface-raised p-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-footnote font-semibold text-fg">Import — {dir === "in" ? "Inputs" : "Outputs"}</h3>
+        <h3 className="text-footnote font-semibold text-fg">Import — {dir === "in" ? "Inputs" : "Outputs"} · into {target}</h3>
         <button type="button" onClick={onClose} className="touch-target rounded p-1 text-fg-subtle hover:text-fg" aria-label="Close import"><XIcon className="size-4" /></button>
       </div>
 
