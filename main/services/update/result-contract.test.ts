@@ -6,6 +6,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isThisRunsResult } from "./run-monitor.js";
+
 // The result file is the ONLY thing that tells the UI an apply is over, and four
 // different programs write it: scripts/update.sh (git), install.sh (tarball),
 // install.ps1 (Windows tarball) and homebrew-strategy.ts (brew).
@@ -29,12 +31,11 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, "..", "..", "..");
 
-/** run-monitor.ts readResult() + the startProgressPolling() match test, verbatim. */
+/** run-monitor.ts readResult(), verbatim, then the poller's own match test. */
 function pollerAccepts(raw: string, applyStartedAt: number): boolean {
   const r = JSON.parse(raw) as { ok?: boolean; finishedAt?: string; log?: string };
   if (typeof r.ok !== "boolean") return false;
-  const result = { ok: r.ok, finishedAt: r.finishedAt ?? "", log: r.log ?? null };
-  return Date.parse(result.finishedAt || "") >= applyStartedAt;
+  return isThisRunsResult(r.finishedAt ?? "", applyStartedAt);
 }
 
 function tmpResultPath(): string {
