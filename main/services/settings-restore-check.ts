@@ -17,7 +17,6 @@
 
 import { isRotation, isVideoMode } from "../types/output-format.js";
 import { isUpdateMode } from "../types/state.js";
-import { isOneLine, MAX_PATH_LENGTH } from "../types/is-record.js";
 import { isStorableTextSize } from "../types/text-size.js";
 import { isDisplayKind } from "../types/views.js";
 import { ICON_IMAGE_KEYS, iconPngProblem, isTabBackground, parseCrop, type IconImageField } from "./app-icon.js";
@@ -65,6 +64,7 @@ import {
   clampFields,
   clampOscFeedbackPort,
   clampSchedule,
+  isBackupDestination,
   holdStoredNumber,
   isHex6,
   isHttpBaseUrl,
@@ -320,12 +320,16 @@ const integrationEnabled: KeyCheck = (v, k) => {
   return v;
 };
 
-/** setBaptismAutoStart: a boolean, and a keyword cut to MAX_TESTIMONY_KEYWORD. */
+/** setBaptismAutoStart: a keyword cut to MAX_TESTIMONY_KEYWORD. The setter always saves both
+ *  fields, so a value without both (a boolean `enabled` and a text keyword) is left out, to run
+ *  at its default (off), rather than restored half-formed. */
 const baptismAutoStart: KeyCheck = (v, k) => {
   const b = pick(asObject(v, k), ["enabled", "testimonyKeyword"]);
-  optional(b.enabled, "boolean", `${k}.enabled`);
-  optional(b.testimonyKeyword, "string", `${k}.testimonyKeyword`);
-  return typeof b.testimonyKeyword === "string" ? { ...b, testimonyKeyword: b.testimonyKeyword.slice(0, MAX_TESTIMONY_KEYWORD) } : b;
+  if (typeof b.enabled !== "boolean" || typeof b.testimonyKeyword !== "string") {
+    restoredAround("settings", k, v, "not a whole rule (a true or false enabled and a text keyword); left out, so it runs at its default");
+    return LEFT_OUT;
+  }
+  return { ...b, testimonyKeyword: b.testimonyKeyword.slice(0, MAX_TESTIMONY_KEYWORD) };
 };
 
 /** POST /api/update/auto through setAutoUpdate's clamps. */
@@ -356,9 +360,9 @@ const backupSchedule: KeyCheck = (v, k) => {
   for (const f of ["enabled", "includeArchive"]) optional(o[f], "boolean", `${k}.${f}`);
   for (const f of ["intervalDays", "keep"]) if (o[f] !== undefined) number(o[f], `${k}.${f}`);
   optional(o.destination, "string", `${k}.destination`);
-  // A path the save would refuse (a control character, or too long) is dropped, not
-  // refused: backups go to the data directory, as with no destination at all.
-  if (o.destination !== undefined && !isOneLine(o.destination, MAX_PATH_LENGTH)) {
+  // A path the save would refuse (relative, a control character, or too long) is
+  // dropped, not refused: backups go to the data directory, as with no destination at all.
+  if (o.destination !== undefined && !isBackupDestination(o.destination as string)) {
     restoredAround("settings", `${k}.destination`, o.destination, "not a usable path; dropped, so backups go to the data directory");
     o.destination = "";
   }

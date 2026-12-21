@@ -186,3 +186,42 @@ describe("a restored slots.json", () => {
     }
   });
 });
+
+describe("a restored servicecue-publish.json", () => {
+  const restoreWith = async (t: Parameters<typeof captureConsole>[0], file: unknown) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({ "servicecue-publish.json": file }));
+    return said(lines);
+  };
+
+  it("falls back to publishing off with no address for an address a save would refuse, and the backup restores", async (t) => {
+    const lines = await restoreWith(t, { enabled: true, url: "http://cue.example.org" });
+    assert.deepEqual(await onDisk("servicecue-publish.json"), { enabled: false, url: "" });
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(lines[0]!, /^\[config-snapshot\] restore: servicecue-publish\.json url was "http:\/\/cue\.example\.org"; restored as publishing off with no page address/);
+  });
+
+  it("falls back to off with no address for an address that is not text", async (t) => {
+    const lines = await restoreWith(t, { enabled: true, url: 5 });
+    assert.deepEqual(await onDisk("servicecue-publish.json"), { enabled: false, url: "" });
+    assert.equal(lines.length, 1, lines.join("\n"));
+  });
+
+  it("turns publishing off, keeping a good address, when the switch is not a boolean", async (t) => {
+    const lines = await restoreWith(t, { enabled: "yes", url: "https://cue.example.org/page" });
+    assert.deepEqual(await onDisk("servicecue-publish.json"), { enabled: false, url: "https://cue.example.org" });
+    assert.equal(lines.length, 1, lines.join("\n"));
+  });
+
+  it("turns publishing off when it is on with no address", async (t) => {
+    const lines = await restoreWith(t, { enabled: true, url: "  " });
+    assert.deepEqual(await onDisk("servicecue-publish.json"), { enabled: false, url: "" });
+    assert.equal(lines.length, 1, lines.join("\n"));
+  });
+
+  it("restores a good file as it is, saying nothing", async (t) => {
+    const lines = await restoreWith(t, { enabled: true, url: "https://cue.example.org" });
+    assert.deepEqual(await onDisk("servicecue-publish.json"), { enabled: true, url: "https://cue.example.org" });
+    assert.equal(lines.length, 0, lines.join("\n"));
+  });
+});

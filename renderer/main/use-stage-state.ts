@@ -233,7 +233,7 @@ function hydrate(reread = false): Promise<boolean> {
       // because they are different mornings: one is a wall that is fine and a
       // read that is not, the other is a wall with nothing on it.
       if (broadcastSinceHydrateStarted) {
-        console.warn("[useStageState] hydrate failed; keeping the newer broadcast", err);
+        logReadFailure("stage", "the stage state, keeping the newer broadcast", err);
         if (snapshot.isLoading) publish({ ...snapshot, isLoading: false });
         return true;
       }
@@ -244,7 +244,7 @@ function hydrate(reread = false): Promise<boolean> {
         logReadFailure("stage", "the stage state again", err);
         return false;
       }
-      console.error("[useStageState] hydrate error", err);
+      logReadFailure("stage", "the stage state", err);
       publish({ state: snapshot.state, isLoading: false, error: errorMessage(err) });
       return false;
     });
