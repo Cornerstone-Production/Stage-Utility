@@ -234,6 +234,18 @@ describe("terms split across lines, spaces and Unicode forms", () => {
   it("is off when there is no term list", () => {
     assert.deepEqual(scan(makeRepo({ "wrap.ts": WRAPPED })), []);
   });
+
+  it("joins words only on word boundaries, so a term is not found across the inside of a word", () => {
+    const repo = makeRepo({
+      "words.ts": [
+        "const PATCH_COLOR_NAMES = [];", // joined up, "colornames" holds "olornam" mid-word
+        "load the service type names",
+        "const olorNam = 2;", // the two-word term written as one identifier
+        "the olor nam room",
+      ].join("\n"),
+    });
+    assert.deepEqual(scan(repo, ["olor nam"]), ["words.ts:3: private term #1", "words.ts:4: private term #1"]);
+  });
 });
 
 describe("a file name that contains a term", () => {

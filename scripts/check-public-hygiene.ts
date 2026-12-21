@@ -274,10 +274,10 @@ const LOWER_OR_DIGIT = /[\p{Ll}\p{N}]/u;
  * from. NFKC (full-width and other compatibility forms become plain), invisible
  * characters removed, a camelCase boundary read as a gap, lower-cased, and every
  * run of anything that is not a letter or digit (whitespace, `_`, `-`, quotes,
- * `+`, comment markers) collapsed to one space. `compact` drops the gaps too, so
- * `foobar` is found for "foo bar".
+ * `+`, comment markers) collapsed to one space. compactWords joins the words
+ * back up, so `foobar` is found for "foo bar".
  */
-export function fold(text: string, compact = false): { text: string; lines: number[] } {
+export function fold(text: string): { text: string; lines: number[] } {
   let out = "";
   const lines: number[] = [];
   let gap = false;
@@ -291,7 +291,7 @@ export function fold(text: string, compact = false): { text: string; lines: numb
         continue;
       }
       if (prev && UPPER.test(ch) && LOWER_OR_DIGIT.test(prev)) gap = true;
-      if (gap && out && !compact) {
+      if (gap && out) {
         out += " ";
         lines.push(idx + 1);
       }
@@ -328,11 +328,60 @@ export function prepareTerms(terms: string[]) {
   return { count: terms.length, lower, folded, compact };
 }
 
-/** Index `i` of every term that `folded` (and its compact form) contains. */
-function foldedHits(prepared: PreparedTerms, folded: string, compact: string): Set<number> {
+/**
+ * Each place a folded term starts in folded text, as whole words only: the folded
+ * form puts a space between words, so a short term inside a longer word ("ames"
+ * in "names") is not a hit. The compact form has no word boundaries to respect;
+ * it only holds multi-word terms long enough not to match by accident.
+ */
+function wordStarts(hay: string, term: string): number[] {
+  const at: number[] = [];
+  for (let i = hay.indexOf(term); i !== -1; i = hay.indexOf(term, i + 1)) {
+    const before = i === 0 || hay[i - 1] === " ";
+    const after = i + term.length === hay.length || hay[i + term.length] === " ";
+    if (before && after) at.push(i);
+  }
+  return at;
+}
+
+/**
+ * `folded` with the spaces between words removed, keeping which positions start
+ * and end a word, so a joined-up term ("foobar" for FooBar) can be required to
+ * begin and end on word boundaries rather than inside a word.
+ */
+function compactWords(folded: { text: string; lines: number[] }) {
+  let text = "";
+  const lines: number[] = [];
+  const starts = new Set<number>();
+  const ends = new Set<number>();
+  for (let i = 0; i < folded.text.length; i++) {
+    const ch = folded.text[i];
+    if (ch === " ") continue;
+    if (i === 0 || folded.text[i - 1] === " ") starts.add(text.length);
+    text += ch;
+    lines.push(folded.lines[i]);
+    if (i + 1 === folded.text.length || folded.text[i + 1] === " ") ends.add(text.length);
+  }
+  return { text, lines, starts, ends };
+}
+
+/** Each place a compact term starts in `compact`, beginning and ending on a word boundary. */
+function compactStarts(compact: ReturnType<typeof compactWords>, term: string): number[] {
+  const at: number[] = [];
+  for (let i = compact.text.indexOf(term); i !== -1; i = compact.text.indexOf(term, i + 1)) {
+    if (compact.starts.has(i) && compact.ends.has(i + term.length)) at.push(i);
+  }
+  return at;
+}
+
+/** Index `i` of every term that `folded` (as whole words) or its compact form contains. */
+function foldedHits(prepared: PreparedTerms, text: string): Set<number> {
+  const folded = fold(text);
+  const compact = compactWords(folded);
   const hits = new Set<number>();
   prepared.folded.forEach((t, i) => {
-    if ((t && folded.includes(t)) || (prepared.compact[i] && compact.includes(prepared.compact[i]))) hits.add(i);
+    const c = prepared.compact[i];
+    if ((t && wordStarts(folded.text, t).length > 0) || (c && compactStarts(compact, c).length > 0)) hits.add(i);
   });
   return hits;
 }
@@ -397,7 +446,7 @@ export function redactPath(file: string, prepared: PreparedTerms): string {
     if (!t) continue;
     for (let at = hay.indexOf(t); at !== -1; at = hay.indexOf(t, at + 1)) ranges.push([at, at + t.length]);
   }
-  if (ranges.length === 0) return foldedHits(prepared, fold(file).text, fold(file, true).text).size > 0 ? "<path withheld>" : file;
+  if (ranges.length === 0) return foldedHits(prepared, file).size > 0 ? "<path withheld>" : file;
   if (hay.length !== file.length) return "<path withheld>";
   ranges.sort((a, b) => a[0] - b[0]);
   let out = "";
@@ -413,7 +462,7 @@ export function redactPath(file: string, prepared: PreparedTerms): string {
 /** Findings for a private term in a file's NAME, which is as public as its content. Line 0. */
 function nameFindings(file: string, shown: string, prepared: PreparedTerms): Finding[] {
   const nameLower = file.normalize("NFC").toLowerCase();
-  const hits = foldedHits(prepared, fold(file).text, fold(file, true).text);
+  const hits = foldedHits(prepared, file);
   prepared.lower.forEach((t, i) => {
     if (nameLower.includes(t)) hits.add(i);
   });
@@ -482,14 +531,16 @@ function scanContent(shown: string, text: string, prepared: PreparedTerms, skipp
   // punctuation, wrapped across lines, or carrying invisible characters, which
   // no single line contains as written. Reported on the line the match starts.
   if (prepared.count > 0) {
-    const passes: [{ text: string; lines: number[] }, string[]][] = [
-      [fold(nfc), prepared.folded],
-      [fold(nfc, true), prepared.compact],
+    const folded = fold(nfc);
+    const compact = compactWords(folded);
+    const passes: [{ text: string; lines: number[] }, string[], (t: string) => number[]][] = [
+      [folded, prepared.folded, (t) => wordStarts(folded.text, t)],
+      [compact, prepared.compact, (t) => compactStarts(compact, t)],
     ];
-    for (const [form, terms] of passes) {
+    for (const [form, terms, startsOf] of passes) {
       terms.forEach((t, i) => {
         if (!t) return;
-        for (let at = form.text.indexOf(t); at !== -1; at = form.text.indexOf(t, at + 1)) {
+        for (const at of startsOf(t)) {
           const key = `${i + 1}:${form.lines[at]}`;
           if (reported.has(key)) continue;
           reported.add(key);
