@@ -173,41 +173,54 @@ test("a page that stays (a bfcache restore) goes back to ordinary requests", asy
   }
 });
 
-test("the echo of an earlier save does not paint over typing that is still waiting or in flight", async () => {
-  // A save settling used to mark the note as no longer being typed, whatever was
-  // typed after it, so the broadcast of that earlier save replaced the newer text.
+/** Every POST /api/notes held until the test answers it, in the order they were sent. */
+function holdSaves() {
   const answers: (() => void)[] = [];
   const net = stubFetchWithLog((url, init) => {
     if (!(url.endsWith("/api/notes") && init?.method === "POST")) return ok({});
     return new Promise((resolve) => answers.push(() => resolve(ok({}))));
   });
-  const box = () => screen.getByRole("textbox", { name: "Notes" }) as HTMLTextAreaElement;
-  const echo = (text: string) => React.createElement(NotesObject, { objectId: "note-1", config: {}, editable: true, all: { "note-1": { text } }, ts: {} });
+  return { answers, restore: net.restore };
+}
+
+const box = () => screen.getByRole("textbox", { name: "Notes" }) as HTMLTextAreaElement;
+/** The note as the server's broadcast hands it back. */
+const echo = (text: string) => React.createElement(NotesObject, { objectId: "note-1", config: {}, editable: true, all: { "note-1": { text } }, ts: {} });
+
+// A save settling used to mark the note as no longer being typed, whatever was
+// typed after it, so the broadcast of that earlier save replaced the newer text.
+test("the echo of an earlier save does not paint over typing still waiting to be saved", async () => {
+  const net = holdSaves();
   try {
     const view = render(note());
     type("Walk");
     await wait(PAST_DEBOUNCE_MS);
-    assert.equal(answers.length, 1, "the first save did not go");
-
-    // Typed while the first save is out; its own save is still in the pause.
-    type("Walk-in");
-    await act(async () => answers[0]!());
+    assert.equal(net.answers.length, 1, "the first save did not go");
+    type("Walk-in"); // its own save is still in the pause
+    await act(async () => net.answers[0]!());
     view.rerender(echo("Walk"));
     await settle();
     assert.equal(box().value, "Walk-in", "the first save's echo replaced typing still waiting to be saved");
+  } finally {
+    net.restore();
+  }
+});
 
-    // The second save goes out; a third is typed and sent while it is in flight.
+test("the echo of an earlier save does not paint over a later save still in flight, and the server is followed once all have settled", async () => {
+  const net = holdSaves();
+  try {
+    const view = render(note());
+    type("Walk");
     await wait(PAST_DEBOUNCE_MS);
-    type("Walk-in at 9");
+    type("Walk-in");
     await wait(PAST_DEBOUNCE_MS);
-    assert.equal(answers.length, 3);
-    await act(async () => answers[1]!());
-    view.rerender(echo("Walk-in"));
+    assert.equal(net.answers.length, 2, "both saves did not go");
+    await act(async () => net.answers[0]!());
+    view.rerender(echo("Walk"));
     await settle();
-    assert.equal(box().value, "Walk-in at 9", "the second save's echo replaced the third, still in flight");
+    assert.equal(box().value, "Walk-in", "the first save's echo replaced the second, still in flight");
 
-    // Everything typed has settled: the server's copy is followed again.
-    await act(async () => answers[2]!());
+    await act(async () => net.answers[1]!());
     view.rerender(echo("Changed elsewhere"));
     await settle();
     assert.equal(box().value, "Changed elsewhere", "the note stopped following the server once every save had settled");
