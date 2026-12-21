@@ -39,13 +39,24 @@ const SUBSCRIBE_INTERVAL_MS = { min: OSC_SUBSCRIBE_SEC.min * 1000, max: OSC_SUBS
 /**
  * How many arguments of one message are stored.
  *
- * There is no eviction on the feedback map — an X32 under `/xremote` already
- * fills it with several hundred addresses — so keeping every argument of every
- * message would multiply that by whatever the busiest reply carries. Eight
- * covers the shapes gear actually sends (a channel and a value; a colour, a
- * name and a level) with room to spare.
+ * An X32 under `/xremote` already fills the feedback map with several hundred
+ * addresses, so keeping every argument of every message would multiply that by
+ * whatever the busiest reply carries. Eight covers the shapes gear actually
+ * sends (a channel and a value; a colour, a name and a level) with room to spare.
  */
 const MAX_ARGS = 8;
+
+/**
+ * How many keys the feedback map holds.
+ *
+ * Any host on the LAN can send this port any address, and every new one became a
+ * key and a share of the 200 ms broadcast for the life of the process. A key is
+ * stored under the sending target and again under `*`, and arguments 1 to 7
+ * take a `#N` suffix, so an X32's several hundred addresses are well over a
+ * thousand keys: 256 would cut off the gear this exists for. At the cap a key
+ * already held keeps updating and a new one is dropped, said once.
+ */
+const MAX_FEEDBACK_KEYS = 4096;
 
 /** Senders named once for a packet that would not decode. Bounded: any LAN host can pick its own address. */
 const MAX_DECODE_FAIL_SENDERS = 256;
@@ -67,7 +78,9 @@ class OscManager {
   private sendSocket: dgram.Socket | null = null;
   private recvSocket: dgram.Socket | null = null;
   private feedbackPort = 9000;
-  private feedback: Record<string, number | string | boolean> = {};
+  private readonly feedback = new Map<string, number | string | boolean>();
+  /** Said once while the map is full: see MAX_FEEDBACK_KEYS. Cleared when a removal makes room. */
+  private warnedFeedbackFull = false;
   private subTimers = new Map<string, ReturnType<typeof setInterval>>();
   private readonly feedbackThrottle = trailing(FEEDBACK_THROTTLE_MS, () => {
     const settle = this.settleBroadcast; // before the broadcast: a re-entrant schedule makes a new one
@@ -178,7 +191,7 @@ class OscManager {
   }
 
   getFeedback(): OscFeedbackDTO {
-    return { values: { ...this.feedback } };
+    return { values: Object.fromEntries(this.feedback) };
   }
 
   /** The port feedback actually listens on: the socket's own bound port once
@@ -297,7 +310,8 @@ class OscManager {
     const saving = this.saved.withdraw(params.id, "remove");
     // Drop any feedback values held for the removed target.
     const prefix = `${params.id}::`;
-    for (const k of Object.keys(this.feedback)) if (k.startsWith(prefix)) delete this.feedback[k];
+    for (const k of [...this.feedback.keys()]) if (k.startsWith(prefix)) this.feedback.delete(k);
+    if (this.feedback.size < MAX_FEEDBACK_KEYS) this.warnedFeedbackFull = false;
     this.reapply();
     await saving;
     return this.listTargets();
@@ -639,10 +653,16 @@ class OscManager {
       const v = args[i];
       if (v === null || v === undefined) continue;
       const key = i === 0 ? base : `${base}#${i}`;
-      if (this.feedback[key] !== v) {
-        this.feedback[key] = v;
-        changed = true;
+      if (this.feedback.get(key) === v) continue;
+      if (!this.feedback.has(key) && this.feedback.size >= MAX_FEEDBACK_KEYS) {
+        if (!this.warnedFeedbackFull) {
+          this.warnedFeedbackFull = true;
+          console.warn(`[osc] the feedback map holds ${MAX_FEEDBACK_KEYS} values; values at addresses not seen before are dropped until a target is removed (said once)`);
+        }
+        continue;
       }
+      this.feedback.set(key, v);
+      changed = true;
     }
     // Stale trailing arguments. `/x 1 2 3` followed by `/x 1` would otherwise
     // leave `#1` and `#2` reading as current, and a rule watching `#1` would
@@ -651,8 +671,7 @@ class OscManager {
     // earlier message cannot strand a key above it.
     for (let i = Math.max(args.length, 1); i < MAX_ARGS; i++) {
       const key = `${base}#${i}`;
-      if (!(key in this.feedback)) continue;
-      delete this.feedback[key];
+      if (!this.feedback.delete(key)) continue;
       changed = true;
     }
     return changed;

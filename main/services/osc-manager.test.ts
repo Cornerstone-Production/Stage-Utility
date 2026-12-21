@@ -88,6 +88,26 @@ describe("a send with an argument that cannot be encoded", () => {
   });
 });
 
+describe("the feedback map is bounded", () => {
+  const held = () => Object.keys(values()).length;
+  const CAP = 4096;
+
+  test("a sender inventing addresses stops growing it at the cap, said once; held keys keep updating", async (t) => {
+    const warned = captureConsole(t, "warn");
+    const map = (oscManager as unknown as { feedback: Map<string, unknown> }).feedback;
+    t.after(() => map.clear());
+    map.clear();
+    const stranger = "192.0.2.91";
+    oscManager.receive(encodeMessage("/held", [{ type: "i", value: 1 }]), stranger);
+    for (let i = 0; i < CAP + 500; i++) oscManager.receive(encodeMessage(`/invented/${i}`, [{ type: "i", value: i }]), stranger);
+    assert.equal(held(), CAP, "the map did not stop at its cap");
+    assert.equal(warned.filter((l) => l.startsWith("[osc]") && l.includes("feedback map holds")).length, 1, warned.join("|"));
+    oscManager.receive(encodeMessage("/held", [{ type: "i", value: 2 }]), stranger);
+    assert.equal(values()["*::/held"], 2, "a key already held stopped updating at the cap");
+    assert.equal(values()[`*::/invented/${CAP + 400}`], undefined, "a new key was stored past the cap");
+  });
+});
+
 describe("a packet that will not decode", () => {
   test("is named once per sender on [osc], not once per packet", (t) => {
     const warned = captureConsole(t, "warn");

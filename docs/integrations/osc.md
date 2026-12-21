@@ -87,6 +87,12 @@ the attribution and the rest reach only the wildcard, which a button tolerates
 and a rule scoped to one of them does not. This is logged on an `[osc]` line
 when it happens.
 
+The feedback map holds at most 4096 values, so a host on the LAN inventing
+addresses cannot grow the server without end (an X32's several hundred addresses
+come to well under that). At the limit a value already held keeps updating and a
+value at a new address is dropped, with one `[osc]` line; removing a target frees
+the values held for it.
+
 Target changes are broadcast on `osc:targets-changed`; targets and the feedback
 port persist on disk (no secrets involved).
 
