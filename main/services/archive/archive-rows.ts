@@ -61,16 +61,27 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
 }
 
 /**
- * Stable sort; an unparseable stamp stays beside its neighbours. Shared so the
- * timing rebuild and the baptism replay order rows identically.
+ * Rows in time order. Shared so the timing rebuild and the baptism replay order
+ * rows identically.
+ *
+ * Stable, and a row whose stamp cannot be read takes the time of the readable
+ * row before it as given (the very start, when there is none), so it stays
+ * beside the rows it was written among: a `finish` whose stamp was torn still
+ * closes its own session rather than whichever is open at the end. One key per
+ * row is what makes the order total. A comparator answering 0 whenever either
+ * stamp was unreadable is not transitive, and the engine's sort then put such a
+ * row, and rows around it, wherever its algorithm happened to.
  */
 export function rowsByTime<T extends ArchiveRow>(rows: T[]): T[] {
-  return [...rows].sort((a, b) => {
-    const ta = Date.parse(a.at ?? "");
-    const tb = Date.parse(b.at ?? "");
-    if (!Number.isFinite(ta) || !Number.isFinite(tb)) return 0;
-    return ta - tb;
+  let last = -Infinity;
+  const keyed = rows.map((row) => {
+    const t = Date.parse(row.at ?? "");
+    if (Number.isFinite(t)) last = t;
+    return { row, t: last };
   });
+  // Compared, not subtracted: two rows before any readable stamp are both -Infinity.
+  keyed.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
+  return keyed.map((k) => k.row);
 }
 
 /** The rolled filenames actually present for one source, in roll order. Throws

@@ -673,3 +673,17 @@ describe("baptismLaneSpans: a damaged file says what it left out", () => {
     ]);
   });
 });
+
+describe("baptismLaneSpans: rows that are no press", () => {
+  it("still reads a boundary as the session's closing act with a junk row before its finish", () => {
+    // Looking at the raw next row, the junk hid the finish, and the grouped
+    // testimony-end opened a testimony for a person 2 who was never there.
+    const spans = baptismLaneSpans([
+      row(0, { event: "start", phase: "testimony", personNumber: "1" }),
+      row(10, { event: "testimony-end", phase: "testimony", personNumber: "1", segmentMs: "10000" }),
+      row(10, { event: "", mode: "" }),
+      row(10, { event: "finish", phase: "idle" }),
+    ]);
+    assert.deepEqual(spans.map((s) => [s.kind, s.person, sec(s)]), [["testimony", 1, 10]]);
+  });
+});

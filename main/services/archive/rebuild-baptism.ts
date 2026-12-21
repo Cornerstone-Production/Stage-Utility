@@ -34,7 +34,7 @@
 // their own stamp through emitRaw to the row (sample-archive.ts's recordBaptism),
 // so replayed stamps are the store's own strings.
 
-import { baptismSessionId, type BaptismMode, type BaptismPerson, type BaptismSession } from "../../types/stage.js";
+import { BAPTISM_RAW_EVENTS, baptismSessionId, type BaptismMode, type BaptismRawEvent, type BaptismPerson, type BaptismSession } from "../../types/stage.js";
 import { scrub } from "../scrub.js";
 import { readArchiveRows, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 import { serviceDirPath } from "./archive-paths.js";
@@ -56,6 +56,28 @@ export interface BaptismIdentity {
 export function cellNumber(v: string | undefined): number {
   const n = Number(v ?? "");
   return Number.isFinite(n) ? n : 0;
+}
+
+const RAW_EVENTS: ReadonlySet<string> = new Set(BAPTISM_RAW_EVENTS);
+
+/** The row's event, or null for a name this version never writes — a torn last
+ *  line, say. Narrowed to BaptismRawEvent so the lane's switch is exhaustive: an
+ *  event added to BAPTISM_RAW_EVENTS fails `tsc` there until the lane handles it. */
+export function rawEvent(v: string | undefined): BaptismRawEvent | null {
+  return v !== undefined && RAW_EVENTS.has(v) ? (v as BaptismRawEvent) : null;
+}
+
+/**
+ * The presses among these rows, in time order: both walks (this replay and the
+ * lane, baptism-lane.ts) read rows through here. A row whose event this version
+ * never writes (a torn line, the halves of two glued together) is no press and
+ * is dropped first. Left in, it sat between two presses, and each walk reads the
+ * row after a press to decide what that press did: the lane opened a span for a
+ * person never there when one sat between a closing boundary and its `finish`,
+ * and the replay stopped reading an `undo` as reopening the `finish` before it.
+ */
+export function baptismPresses(rows: BaptismRow[]): BaptismRow[] {
+  return rowsByTime(rows).filter((r) => rawEvent(r.event) !== null);
 }
 
 /** The session being replayed: the timer's own state, minus everything the
@@ -86,6 +108,8 @@ interface Skips {
    *  it), so the closing row can go missing though everything before it wrote.
    *  A session with no presses is not counted: `finish` logs nothing for it. */
   neverFinished: number;
+  /** Rows whose event this version never writes; see baptismPresses. */
+  unknownEvent: number;
 }
 
 /**
@@ -102,10 +126,18 @@ interface Skips {
  */
 export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIdentity): BaptismSession[] {
   const out: BaptismSession[] = [];
-  const skips: Skips = { unreadableStart: 0, noSession: 0, missingIndex: 0, unknownMode: 0, neverFinished: 0 };
+  const presses = baptismPresses(rows);
+  const skips: Skips = {
+    unreadableStart: 0,
+    noSession: 0,
+    missingIndex: 0,
+    unknownMode: 0,
+    neverFinished: 0,
+    unknownEvent: rows.length - presses.length,
+  };
   let open: OpenSession | null = null;
 
-  for (const r of rowsByTime(rows)) {
+  for (const r of presses) {
     const at = r.at ?? "";
 
     if (r.event === "start") {
@@ -253,6 +285,7 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
   if (skips.noSession) notes.push(`${skips.noSession} row(s) belonging to no started session`);
   if (skips.missingIndex) notes.push(`${skips.missingIndex} row(s) naming a baptismIndex with nobody at it`);
   if (skips.unknownMode) notes.push(`${skips.unknownMode} start row(s) with an unreadable mode, replayed as grouped`);
+  if (skips.unknownEvent) notes.push(`${skips.unknownEvent} row(s) with an event this version does not write`);
   if (skips.neverFinished) notes.push(`${skips.neverFinished} session(s) with presses recorded but no finish row to close them`);
   if (notes.length > 0) {
     // serviceKey arrives verbatim in an HTTP body: scrubbed, or a newline in it

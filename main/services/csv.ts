@@ -42,8 +42,10 @@ export function encodeRows(rows: (string | number | null | undefined)[][]): stri
  * taken verbatim, including CR and LF, so a cell holding a line break survives
  * exactly as written.
  */
-function scan(text: string): { rows: string[][]; partial: string[] | null } {
+function scan(text: string): { rows: string[][]; partial: string[] | null; end: number } {
   const rows: string[][] = [];
+  /** Where the last complete row ends: everything after it is the partial. */
+  let end = 0;
   let row: string[] = [];
   let cell = "";
   let quoted = false;
@@ -75,12 +77,13 @@ function scan(text: string): { rows: string[][]; partial: string[] | null } {
       row = [];
       cell = "";
       started = false;
+      end = i + 1;
     } else {
       cell += c;
       started = true;
     }
   }
-  return { rows, partial: started || row.length > 0 ? [...row, cell] : null };
+  return { rows, partial: started || row.length > 0 ? [...row, cell] : null, end };
 }
 
 /**
@@ -92,6 +95,15 @@ function scan(text: string): { rows: string[][]; partial: string[] | null } {
  */
 export function parseRows(text: string): string[][] {
   return scan(text).rows;
+}
+
+/**
+ * How much of `text` is complete rows: the index just past the last row's
+ * terminator, so `text.slice(end)` is the line parseRows drops. Equal to the
+ * length when the text ends on a terminator.
+ */
+export function completeRowsEnd(text: string): number {
+  return scan(text).end;
 }
 
 /** Is every cell in this row blank? A file's trailing blank lines are not data. */

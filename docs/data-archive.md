@@ -40,6 +40,12 @@ Nothing is written outside a service.
 
 Rows are only ever whole: each ends in a newline and the parser stops at the last
 one, so a file cut short by a power loss reads back as every complete row it had.
+The incomplete line such a cut leaves is removed before the writer next appends to
+that file, so the next row, or the header of a file whose very first write was
+cut, starts on a line of its own; an `[archive]` line says how many bytes went.
+Readers walk rows in time order. A row whose `at` cannot be read keeps its place
+after the row written before it, so a Finish with a damaged stamp still closes its
+own baptism session.
 If a meter starts reporting a new metric mid-service the writer moves to
 `spl.2.csv` rather than leaving earlier rows misaligned. A file that is there and
 cannot be read, or stops taking rows, is passed over the same way and left as it
