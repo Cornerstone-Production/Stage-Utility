@@ -146,6 +146,15 @@ export function googleReason(body: string): string {
   }
 }
 
+/** YouTube says the daily quota is spent. Its own type so the poll that hit it
+ *  waits it out, and a Test click that hits it changes nothing for the poll. */
+class QuotaSpentError extends Error {
+  constructor() {
+    super("YouTube's daily API quota is spent — it resets at midnight Pacific");
+    this.name = "QuotaSpentError";
+  }
+}
+
 /** Does this error mean the daily quota is spent? */
 export function isQuotaError(status: number, body: string): boolean {
   return status === 403 && /quota/i.test(body);
@@ -172,7 +181,6 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
 
   private accessToken: string | null = null;
   private accessExpiresAt = 0;
-  private quotaSpent = false;
   /** Resolved once per channel and kept: it does not change, and asking again
    *  every poll would double the quota cost of the cheap path. */
   private uploadsPlaylist: string | null = null;
@@ -201,7 +209,6 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       // Anything cached belongs to the old credentials or the old channel.
       this.accessToken = null;
       this.accessExpiresAt = 0;
-      this.quotaSpent = false;
       this.uploadsPlaylist = null;
     }
     this.cfg = { ...next };
@@ -218,7 +225,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
   async test(cfg: YouTubeConfig): Promise<{ ok: boolean; message?: string }> {
     try {
       if (!configComplete(cfg)) return { ok: false, message: "Fill in the fields for the chosen mode first" };
-      const { live, detail } = await this.look(cfg, { fresh: true });
+      const { live, detail } = await this.look(cfg, true);
       return {
         ok: true,
         message: live ? `Connected — live now: ${detail ?? "untitled"}` : "Connected to YouTube — nothing live right now",
@@ -239,10 +246,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      if (isQuotaError(res.status, text)) {
-        this.quotaSpent = true;
-        throw new Error("YouTube's daily API quota is spent — it resets at midnight Pacific");
-      }
+      if (isQuotaError(res.status, text)) throw new QuotaSpentError();
       if (res.status === 400 || res.status === 401 || res.status === 403) {
         const hint = apiKey ? "check the API key and channel" : "check the OAuth client, its scope and the refresh token";
         const message = `YouTube rejected the request (HTTP ${res.status}${googleReason(text)}) — ${hint}`;
@@ -250,9 +254,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       }
       throw new Error(`YouTube returned HTTP ${res.status}`);
     }
-    const body = (await parseJsonResponse(res, "YouTube's answer")) as T;
-    this.quotaSpent = false;
-    return body;
+    return (await parseJsonResponse(res, "YouTube's answer")) as T;
   }
 
   private async exchangeRefresh(clientId: string, clientSecret: string, refreshToken: string): Promise<string> {
@@ -292,9 +294,9 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
 
   // ── The two ways to look ──────────────────────────────────────────────────
 
-  /** The channel's uploads playlist: one unit, cached for the process (`channels.list` takes an id or an @handle). */
-  private async resolveUploads(cfg: YouTubeConfig): Promise<string> {
-    if (this.uploadsPlaylist) return this.uploadsPlaylist;
+  /** The channel's uploads playlist: one unit, cached for the process (`channels.list` takes an id or an @handle). `fresh` asks without reading the cache. */
+  private async resolveUploads(cfg: YouTubeConfig, fresh: boolean): Promise<string> {
+    if (!fresh && this.uploadsPlaylist) return this.uploadsPlaylist;
     const channel = cfg.channel.trim();
     const by = channel.startsWith("@")
       ? `forHandle=${encodeURIComponent(channel)}`
@@ -310,8 +312,8 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
   }
 
   /** Public path: recent uploads, then their live details. Two units. */
-  private async lookPublic(cfg: YouTubeConfig): Promise<Seen> {
-    const uploads = await this.resolveUploads(cfg);
+  private async lookPublic(cfg: YouTubeConfig, fresh: boolean): Promise<Seen> {
+    const uploads = await this.resolveUploads(cfg, fresh);
 
     const playlist = await this.json<{ items?: { contentDetails?: { videoId?: string } }[] }>(
       `${API}/playlistItems?part=contentDetails&playlistId=${encodeURIComponent(uploads)}&maxResults=${RECENT_UPLOADS}`,
@@ -370,11 +372,9 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
     };
   }
 
-  /** Whichever way this connection is set up to ask. */
-  private async look(cfg: YouTubeConfig, opts: { fresh?: boolean } = {}): Promise<Seen> {
-    // Clear the uploads cache for a fresh connection test.
-    if (opts.fresh) this.uploadsPlaylist = null;
-    return cfg.mode === "oauth" ? this.lookOwn(cfg) : this.lookPublic(cfg);
+  /** Whichever way this connection is set up to ask. A Test asks `fresh`: past the poll's channel cache, without clearing it. */
+  private async look(cfg: YouTubeConfig, fresh = false): Promise<Seen> {
+    return cfg.mode === "oauth" ? this.lookOwn(cfg) : this.lookPublic(cfg, fresh);
   }
 
   // ── Poll ──────────────────────────────────────────────────────────────────
@@ -398,7 +398,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       }
       const msg = errorMessage(err);
       // Quota is not a connection problem: wait it out rather than re-asking every 3 seconds.
-      this.failAttempt(run, `${msg} — backing off quietly`, msg, this.quotaSpent ? QUOTA_BACKOFF_MS : undefined);
+      this.failAttempt(run, `${msg} — backing off quietly`, msg, err instanceof QuotaSpentError ? QUOTA_BACKOFF_MS : undefined);
     }
   }
 

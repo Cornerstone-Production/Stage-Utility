@@ -15,12 +15,25 @@ type Inner = {
 };
 const inner = youtubeService as unknown as Inner;
 
+/** The quota wait in youtube-service.ts. */
+const QUOTA_BACKOFF_MS = 1_800_000;
+
+const QUOTA = { error: { code: 403, message: "quota", errors: [{ reason: "quotaExceeded", message: "You have exceeded your quota." }] } };
+
 function answer(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
 let n = 0;
 const oauth = (): YouTubeConfig => ({ mode: "oauth", apiKey: "", channel: "", clientId: `client-${++n}`, clientSecret: "s", refreshToken: "r" });
+const key = (apiKey: string): YouTubeConfig => ({ mode: "key", apiKey, channel: `UC${"a".repeat(21)}${++n}`, clientId: "", clientSecret: "", refreshToken: "" });
+
+/** The public path's three calls: the channel, its recent uploads, their live details (none live). */
+function publicChannel(path: string): Response {
+  if (path.endsWith("/channels")) return answer({ items: [{ contentDetails: { relatedPlaylists: { uploads: "UUuploads" } } }] });
+  if (path.endsWith("/playlistItems")) return answer({ items: [{ contentDetails: { videoId: "v1" } }] });
+  return answer({ items: [{ id: "v1", snippet: { liveBroadcastContent: "none" } }] });
+}
 
 /** A fake Google. `api` answers every YouTube Data API call; returns every path asked for. */
 function fakeGoogle(api: (path: string, apiKey: string | null) => Response): string[] {
@@ -74,4 +87,35 @@ test("a 401 drops the access token: the next attempt exchanges again", async () 
   await settle();
   await pollAgain();
   assert.equal(exchanges(paths), 2, "an access token YouTube refused was sent again on the retry");
+});
+
+test("a Test click that hits the quota does not put the live poll on the quota wait", async () => {
+  console.warn = () => {};
+  let liveUp = true;
+  fakeGoogle((path, apiKey) => {
+    if (apiKey === "spent") return answer(QUOTA, 403);
+    return liveUp ? publicChannel(path) : answer({}, 500);
+  });
+  youtubeService.configure(key("live"));
+  await settle();
+  assert.equal(youtubeService.getLatest().connected, true);
+
+  const tested = await youtubeService.test(key("spent"));
+  assert.equal(tested.ok, false, "the Test click was meant to hit the quota");
+
+  const waits: number[] = [];
+  inner.scheduleIn = (ms: number) => void waits.push(ms);
+  liveUp = false;
+  await pollAgain();
+  assert.ok(!waits.includes(QUOTA_BACKOFF_MS), "a live poll's 500 waited half an hour because a Test click had hit the quota");
+});
+
+test("a Test click does not clear the live poll's channel cache", async () => {
+  const paths = fakeGoogle((path) => publicChannel(path));
+  youtubeService.configure(key("live"));
+  await settle();
+  await youtubeService.test(key("other"));
+  await pollAgain();
+  const lookups = paths.filter((p) => p.endsWith("/channels")).length;
+  assert.equal(lookups, 2, `the live poll looked its channel up again after a Test click (${lookups} lookups, want the poll's one and the Test's one)`);
 });
