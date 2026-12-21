@@ -12,9 +12,10 @@
 //
 // A pinned release is checked before the checkout moves: its signed manifest
 // (release-commit.txt) is downloaded from GitHub and verified against the release signing
-// key of the tree installed now. GitHub is the one thing stood in for: a `curl` first on
-// the PATH serves each release's assets from the case's folder, the way GitHub does (a
-// redirect to its asset host, then the file), and hands every other URL to the real curl.
+// key of the tree installed now, by scripts/verify-release.ts. GitHub is the one thing
+// stood in for: a module every node of the run loads first (NODE_OPTIONS=--import)
+// replaces fetch, and serves each release's assets from the case's folder the way GitHub
+// does (a redirect to its asset host, then the file).
 // The key pair is made for this run (main/services/fixtures/test-signing-key.ts) and its
 // public half committed into the scratch checkout, where a real install has the real one.
 
@@ -25,7 +26,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { FIRST_SIGNED } from "./update-gate.ts";
@@ -51,7 +52,6 @@ const UNSIGNED_ERA = "v0.1.0";
 const TIP_INSTALL = "1.0.0";
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const REAL_CURL = spawnSync("sh", ["-c", "command -v curl"], { encoding: "utf8" }).stdout.trim();
 const DOWNLOAD = "https://github.com/Cornerstone-Production/Stage-Utility/releases/download/";
 
 const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" }).status === 0;
@@ -70,42 +70,10 @@ const write = (root: string, file: string, text: string) => {
 
 /** A stand-in for npm: records its arguments, one call per line, and succeeds, unless
  *  they are the line in `npm-fails`, which it fails as a dropped connection or a broken
- *  build would. And a stand-in for GitHub's release downloads in front of curl: a
- *  download from DOWNLOAD/<tag>/<name> answers with a redirect to the asset host (or to
- *  `assets/.redirect`'s host), and the asset host serves `assets/<tag>/<name>` or a 404.
- *  `assets/.unreachable` makes GitHub fail as an outage would (curl exit 28). Each call
- *  it answers is recorded in `curl-calls`; any other URL goes to the real curl. Named
- *  curl.exe too, for update.ps1. */
+ *  build would. */
 function stubBin(dir: string): string {
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin, { recursive: true });
-  const assets = path.join(dir, "assets");
-  fs.mkdirSync(assets, { recursive: true });
-  const curl = `#!/bin/sh
-url=""; out=""; prev=""
-for a in "$@"; do
-  [ "$prev" = "-o" ] && out="$a"
-  case "$a" in https://*) url="$a" ;; esac
-  prev="$a"
-done
-[ -n "$url" ] || exec "${REAL_CURL}" "$@"
-echo "$*" >> "${path.join(dir, "curl-calls")}"
-case "$url" in
-  ${DOWNLOAD}*)
-    [ -f "${assets}/.unreachable" ] && exit 28
-    rest="\${url#${DOWNLOAD}}"
-    : > "$out"
-    if [ ! -f "${assets}/$rest" ]; then printf '404 '; exit 0; fi
-    host="release-assets.githubusercontent.com"
-    [ -f "${assets}/.redirect" ] && host="$(cat "${assets}/.redirect")"
-    printf '302 https://%s/%s?sig=signed-url-token' "$host" "$rest"; exit 0 ;;
-  https://release-assets.githubusercontent.com/*)
-    rest="\${url#https://release-assets.githubusercontent.com/}"; rest="\${rest%%\\?*}"
-    if [ -f "${assets}/$rest" ]; then cp "${assets}/$rest" "$out"; printf 200; else : > "$out"; printf 404; fi; exit 0 ;;
-  *) : > "$out"; printf 200; exit 0 ;;
-esac
-`;
-  for (const name of ["curl", "curl.exe"]) fs.writeFileSync(path.join(bin, name), curl, { mode: 0o755 });
   const fails = path.join(dir, "npm-fails");
   fs.writeFileSync(
     path.join(bin, "npm"),
@@ -113,6 +81,47 @@ esac
     { mode: 0o755 },
   );
   return bin;
+}
+
+/** A stand-in for GitHub's release downloads, as a module node loads before the script:
+ *  it replaces fetch. A download from DOWNLOAD/<tag>/<name> answers with a redirect to the
+ *  asset host (or to `assets/.redirect`'s host), and the asset host serves
+ *  `assets/<tag>/<name>` or a 404. `assets/.unreachable` makes GitHub fail as an outage
+ *  would (a refused connection). Every https request is recorded in `fetch-calls`, with
+ *  how it was asked to treat a redirect and whether it carried a timeout; one to any other
+ *  host is answered 200 and empty, so a download steered there would show. */
+function stubFetch(dir: string): string {
+  const assets = path.join(dir, "assets");
+  fs.mkdirSync(assets, { recursive: true });
+  const file = path.join(dir, "fetch-stub.mjs");
+  fs.writeFileSync(
+    file,
+    `import fs from "node:fs";
+const assets = ${JSON.stringify(assets)};
+const calls = ${JSON.stringify(path.join(dir, "fetch-calls"))};
+const DOWNLOAD = ${JSON.stringify(DOWNLOAD)};
+const ASSET = "https://release-assets.githubusercontent.com/";
+const real = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = String(input);
+  if (!url.startsWith("https://")) return real(input, init);
+  fs.appendFileSync(calls, url + " redirect=" + init?.redirect + " signal=" + Boolean(init?.signal) + "\\n");
+  if (url.startsWith(DOWNLOAD)) {
+    if (fs.existsSync(assets + "/.unreachable")) throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) });
+    const rest = url.slice(DOWNLOAD.length);
+    if (!fs.existsSync(assets + "/" + rest)) return new Response("", { status: 404 });
+    const host = fs.existsSync(assets + "/.redirect") ? fs.readFileSync(assets + "/.redirect", "utf8") : "release-assets.githubusercontent.com";
+    return new Response(null, { status: 302, headers: { location: "https://" + host + "/" + rest + "?sig=signed-url-token" } });
+  }
+  if (url.startsWith(ASSET)) {
+    const rest = url.slice(ASSET.length).replace(/\\?.*/, "");
+    return fs.existsSync(assets + "/" + rest) ? new Response(fs.readFileSync(assets + "/" + rest)) : new Response("", { status: 404 });
+  }
+  return new Response("", { status: 200 });
+};
+`,
+  );
+  return file;
 }
 
 /** A stand-in for the running server: a process the script may signal. Started
@@ -260,6 +269,8 @@ interface Case {
   aheadOfOrigin?: boolean;
   /** The installed release check cannot decide: it exits with this status and says nothing, as a crash or a node too old to run it does. */
   brokenGate?: number;
+  /** The installed signature check exits with this status and says nothing. */
+  brokenVerifier?: number;
   /** The run is expected to fail: exit non-zero with ok:false. */
   fails?: boolean;
   /** Restart for real: no auto-install deferral, a stand-in server pid to signal,
@@ -288,7 +299,7 @@ interface Release {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   c: Case,
-): { calls: string[]; curlCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -311,10 +322,11 @@ function runUpdate(
     write(repo, "scripts/build-inputs.ts", "process.exit(4);\n");
   }
   // What the release check runs from the installed tree, and the key it trusts.
-  for (const f of ["update-gate.ts", "release-manifest.sh"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
+  for (const f of ["update-gate.ts", "update-log-text.ts", "verify-release.ts"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
   write(repo, "main/services/release-tags.ts", fs.readFileSync(path.join(SCRIPTS, "..", "main", "services", "release-tags.ts"), "utf8"));
   write(repo, "scripts/kiosk/release-signing.pub.pem", KEY.publicPem);
   if (c.brokenGate !== undefined) write(repo, "scripts/update-gate.ts", `process.exit(${c.brokenGate});\n`);
+  if (c.brokenVerifier !== undefined) write(repo, "scripts/verify-release.ts", `process.exit(${c.brokenVerifier});\n`);
   write(repo, "package.json", `{"name":"x","version":"${c.installed ?? (c.tag ? INSTALLED : TIP_INSTALL)}","scripts":{}}\n`);
   write(repo, "package-lock.json", '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0"}}}\n');
   write(repo, "README.md", "first\n");
@@ -380,6 +392,7 @@ function runUpdate(
   const env = {
     ...process.env,
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    NODE_OPTIONS: `--import=${pathToFileURL(stubFetch(dir)).href}`,
     STAGE_UPDATE_REPO: repo,
     STAGE_UPDATE_BRANCH: "main",
     STAGE_UPDATE_RESULT: path.join(dir, "result.json"),
@@ -424,10 +437,10 @@ function runUpdate(
   const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
   const marker = path.join(repo, "build/servicecue.failed");
   const builtRev = path.join(repo, "build/.built-rev");
-  const curlCalls = path.join(dir, "curl-calls");
+  const fetchCalls = path.join(dir, "fetch-calls");
   return {
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
-    curlCalls: fs.existsSync(curlCalls) ? fs.readFileSync(curlCalls, "utf8").trim().split("\n") : [],
+    fetchCalls: fs.existsSync(fetchCalls) ? fs.readFileSync(fetchCalls, "utf8").trim().split("\n") : [],
     ancestor,
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
     builtRev: fs.existsSync(builtRev) ? fs.readFileSync(builtRev, "utf8").trim() : null,
@@ -588,15 +601,14 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.equal(r.head, r.second);
       assert.match(r.log, new RegExp(`\\[update\\] release-commit\\.txt is signed by the installed release signing key and names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
       // GitHub, then its asset host, for each of the two files; never more than one hop, never unbounded.
-      assert.deepEqual(r.curlCalls.map((c) => c.split(" ").at(-1)?.replace(/\?.*/, "")), [
+      assert.deepEqual(r.fetchCalls.map((c) => c.split(" ")[0].replace(/\?.*/, "")), [
         `${DOWNLOAD}${NEXT}/release-commit.txt`,
         `https://release-assets.githubusercontent.com/${NEXT}/release-commit.txt`,
         `${DOWNLOAD}${NEXT}/release-commit.txt.sig`,
         `https://release-assets.githubusercontent.com/${NEXT}/release-commit.txt.sig`,
       ]);
-      for (const call of r.curlCalls) {
-        for (const flag of ["--proto =https", "--max-redirs 0", "--max-time 30", "--max-filesize 4096"]) assert.ok(call.includes(flag), `${flag} in: ${call}`);
-      }
+      // Redirects by hand, under a timeout: the cap and the timeout themselves are scripts/verify-release.test.ts's.
+      for (const call of r.fetchCalls) assert.match(call, / redirect=manual signal=true$/);
     });
 
     /** A refused release: the run fails, the checkout stays where it was, nothing is built, and the log says why. */
@@ -640,12 +652,12 @@ for (const [script, available] of SCRIPT_LIST) {
     });
 
     test("a download that fails is refused: no way past a check that could not be made", () => {
-      refused({ ...next, release: { unreachable: true } }, new RegExp(`could not download release-commit\\.txt for ${esc(NEXT)} \\(curl exit 28\\) ${refusing}`));
+      refused({ ...next, release: { unreachable: true } }, new RegExp(`could not download release-commit\\.txt for ${esc(NEXT)} \\(ECONNREFUSED\\) ${refusing}`));
     });
 
     test("a redirect anywhere but GitHub's asset host is refused, and not followed", () => {
       const r = refused({ ...next, release: { redirectTo: "release-assets.githubusercontent.com.example.net" } }, /GitHub sent the download of release-commit\.txt for .* to https:\/\/release-assets\.githubusercontent\.com\.example\.net\/.*, which is not its release asset host - refusing/);
-      assert.equal(r.curlCalls.length, 1, "only the GitHub request was made");
+      assert.equal(r.fetchCalls.length, 1, "only the GitHub request was made");
       assert.doesNotMatch(r.log, /signed-url-token/, "the redirect's query string is not logged");
     });
 
@@ -663,7 +675,7 @@ for (const [script, available] of SCRIPT_LIST) {
       const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: true }, release: { missing: "release-commit.txt" }, allowUnsigned: true });
       assert.equal(r.head, r.second);
       assert.match(r.log, new RegExp(`\\[update\\] ${esc(UNSIGNED_ERA)} is older than ${esc(FIRST_SIGNED)}, the first release with a signed manifest: installing it unverified over v${esc(INSTALLED)} because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`));
-      assert.deepEqual(r.curlCalls, [], "nothing to download: no release before the first signed one has a manifest");
+      assert.deepEqual(r.fetchCalls, [], "nothing to download: no release before the first signed one has a manifest");
     });
 
     test("a release older than the installed version is refused, signed or not", () => {
@@ -740,11 +752,17 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.match(r.log, /release-commit\.txt is signed by the installed release signing key/, "exit 0 still verifies the release");
     });
 
+    test("a signature check that cannot decide refuses, and says so, whatever it exits with, a silent 0 included", () => {
+      for (const status of [0, 1, 3]) {
+        refused({ ...next, brokenVerifier: status }, new RegExp(`\\[update\\] the signature check \\(scripts/verify-release\\.ts\\) exited ${status} without deciding ${refusing}`));
+      }
+    });
+
     test("with no release tag, a track that has never released follows its tip, and says it is unverified", () => {
       const r = runUpdate(script, { changes: ["renderer/app/x.tsx"] });
       assert.equal(r.head, r.second);
       assert.match(r.log, /\[update\] following the tip of origin\/main, which has never released: unverified, since no signed release exists to check it against/);
-      assert.deepEqual(r.curlCalls, []);
+      assert.deepEqual(r.fetchCalls, []);
     });
   });
 }

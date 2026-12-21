@@ -160,10 +160,6 @@ describe("sign-release-assets.sh", () => {
 
 describe("release-manifest.sh", () => {
   const SHA = "0123456789abcdef0123456789abcdef01234567";
-  const manifest = (bytes: string) => payload("release-commit.txt", bytes);
-  const check = (file: string, bytes: string, tag = "v1.2.3", commit = SHA) =>
-    spawnSync("bash", [MANIFEST, "check", file, payload("release-commit.txt.sig", KEY.sign(bytes)), KEY.publicFile(), tag, commit], { encoding: "utf8" });
-
   it("writes one line, the tag and the full commit, and refuses anything else", () => {
     const r = spawnSync("bash", [MANIFEST, "write", "1.2.3-beta.4", SHA], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
@@ -173,23 +169,8 @@ describe("release-manifest.sh", () => {
     }
   });
 
-  it("accepts the signed line for the tag and commit, and refuses a signed manifest that says anything more", () => {
-    const line = `v1.2.3 ${SHA}\n`;
-    assert.equal(check(manifest(line), line).status, 0);
-    // Signed, so only the parse can refuse these: a second line, a trailing blank line, no newline.
-    for (const bytes of [`${line}v9.9.9 ${SHA}\n`, `${line}\n`, line.trimEnd()]) {
-      const r = check(manifest(bytes), bytes);
-      assert.equal(r.status, 1, JSON.stringify(bytes));
-      assert.match(r.stdout, /^the signed manifest names '.*', not v1\.2\.3 at 0123456789abcdef0123456789abcdef01234567$/m);
-    }
-  });
-
-  it("refuses a manifest whose signature is not the installed key's, and never reads it", () => {
-    const line = `v1.2.3 ${SHA}\n`;
-    const r = spawnSync("bash", [MANIFEST, "check", manifest(line), payload("release-commit.txt.sig", OTHER_KEY.sign(line)), KEY.publicFile(), "v1.2.3", SHA], { encoding: "utf8" });
-    assert.equal(r.status, 1);
-    assert.equal(r.stdout, "release-commit.txt.sig does not verify against the installed release signing key\n");
-  });
+  // The check a git install runs is scripts/verify-release.ts, tested in
+  // scripts/verify-release.test.ts; the dry run below runs it on a signed manifest.
 });
 
 describe("release.yml", () => {
@@ -325,8 +306,8 @@ describe("release.yml", () => {
     assert.equal(manifest, `v1.2.3 ${taggedCommit()}\n`);
     const sig = path.join(tree, "sig-dist", "release-commit.txt.sig");
     assert.ok(crypto.verify("sha256", Buffer.from(manifest), KEY.publicPem, fs.readFileSync(sig)));
-    // What update.sh runs on it, with the installed key.
-    const check = spawnSync("bash", [MANIFEST, "check", path.join(tree, "payloads", "release-commit.txt"), sig, KEY.publicFile(), "v1.2.3", taggedCommit()], { encoding: "utf8" });
+    // The check update.sh and update.ps1 run on it, with the installed key.
+    const check = spawnSync(process.execPath, ["--no-warnings", path.join(HERE, "verify-release.ts"), "check", path.join(tree, "payloads", "release-commit.txt"), sig, KEY.publicFile(), "v1.2.3", taggedCommit()], { encoding: "utf8" });
     assert.equal(check.status, 0, check.stdout + check.stderr);
   });
 

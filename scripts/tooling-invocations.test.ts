@@ -137,9 +137,11 @@ describe("how the scripts are started", () => {
       "scripts/update.ps1: node --no-warnings scripts/build-inputs.ts",
       "scripts/update.ps1: node --no-warnings scripts/manifest-changed.ts",
       "scripts/update.ps1: node --no-warnings scripts/update-gate.ts",
+      "scripts/update.ps1: node --no-warnings scripts/verify-release.ts",
       "scripts/update.sh: node --no-warnings scripts/build-inputs.ts",
       "scripts/update.sh: node --no-warnings scripts/manifest-changed.ts",
       "scripts/update.sh: node --no-warnings scripts/update-gate.ts",
+      "scripts/update.sh: node --no-warnings scripts/verify-release.ts",
     ]);
   });
 

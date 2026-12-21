@@ -7,7 +7,8 @@
 # (scripts/release-manifest.sh write), signs it the way that job does
 # (scripts/sign-release-assets.sh, with this run's key standing in for the
 # RELEASE_SIGNING_KEY secret and its public half for the committed one), and checks
-# it the way a git install does (scripts/release-manifest.sh check). Then it
+# it the way a git install does (scripts/verify-release.ts check, the check
+# scripts/update.sh and scripts/update.ps1 run). Then it
 # tampers with the manifest, checks against another key, another tag and another
 # commit, and requires each to be refused. Exit 0 only when the genuine manifest
 # passes and every tampered one is refused.
@@ -41,7 +42,7 @@ RELEASE_SIGNING_KEY="$(cat "$work/key.pem")" SIGN_TEST_PUBLIC_KEY="$work/pub.pem
 sig="$work/sig/release-commit.txt.sig"
 
 check() { # manifest key tag commit
-  "$here/release-manifest.sh" check "$1" "$sig" "$2" "$3" "$4"
+  node --no-warnings "$here/verify-release.ts" check "$1" "$sig" "$2" "$3" "$4"
 }
 
 said="$(check "$work/release-commit.txt" "$work/pub.pem" "v$version" "$commit")" ||
@@ -51,9 +52,11 @@ echo "accepted: $said"
 refused() { # label manifest key tag commit
   local label="$1"
   shift
-  if said="$(check "$@")"; then
-    fail "$label was accepted: $said"
-  fi
+  local rc=0
+  said="$(check "$@")" || rc=$?
+  [ "$rc" -ne 0 ] || fail "$label was accepted: $said"
+  # A refusal is exit 1 with its reason; anything else is the check failing to run.
+  [ "$rc" -eq 1 ] && [ -n "$said" ] || fail "the check of $label exited $rc without deciding"
   echo "refused, $label: $said"
 }
 

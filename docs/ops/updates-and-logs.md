@@ -36,9 +36,10 @@ against it this time`. The signed manifest below is the check that decides.
 Every release publishes `release-commit.txt`, one line naming its tag and the commit
 it is at (`v1.32.0 <commit>`), and that line's signature by the release signing key
 ([Releases and distribution](distribution.md#what-a-release-contains)). After the
-fetch and before it moves anything, the update script downloads both from the
-release, verifies the signature with `openssl` against the key in the tree the box
-runs now (`git show HEAD:scripts/kiosk/release-signing.pub.pem`), never one that came
+fetch and before it moves anything, the update script runs
+`scripts/verify-release.ts` from the tree the box runs now (the fetch has not touched
+it). That downloads both from the release and verifies the signature with Node's
+crypto, which every git install already has, against the key in that tree (`git show HEAD:scripts/kiosk/release-signing.pub.pem`), never one that came
 with the fetch, and requires the line to name exactly the tag it is about to check
 out, at the commit the fetched tag is at:
 
@@ -54,17 +55,17 @@ was, and one line saying why, ending `- refusing v1.32.0; nothing was changed`:
 | The signature is not the installed key's, or the manifest changed after signing | `[update] release-commit.txt.sig does not verify against the installed release signing key` |
 | The manifest names another tag or commit | `[update] the signed manifest names '<line>', not v1.32.0 at <commit>` |
 | The release has no manifest or no signature (a release whose sign job failed) | `[update] could not download release-commit.txt for v1.32.0 (HTTP 404)` |
-| GitHub cannot be reached | `[update] could not download release-commit.txt for v1.32.0 (curl exit N)` |
+| GitHub cannot be reached, or does not answer in 30 seconds | `[update] could not download release-commit.txt for v1.32.0 (ENOTFOUND)`, or `(no answer within 30 s)` |
 | GitHub's redirect points anywhere but its release asset host | `[update] GitHub sent the download of … to <url>, which is not its release asset host` |
 | A file over 4096 bytes | `[update] release-commit.txt.sig for v1.32.0 is larger than 4096 bytes` |
-| No `openssl` (Windows: none on the `PATH` and none beside Git for Windows' `git`) | `[update] openssl is not installed …` |
-| No `curl.exe` (Windows 10 and later ship it) | `[update] curl.exe is not on this machine …` |
+| The check itself failed to run (a crash, a Node too old to run it) | `[update] the signature check (scripts/verify-release.ts) exited N without deciding` |
 
 There is no way past a check that could not be made: an outage leaves the box on the
 version it has, and the next update tries again. The download follows GitHub's one
-redirect by hand, only to `objects.githubusercontent.com` or
-`release-assets.githubusercontent.com`, over HTTPS, with a 30-second limit per file.
-Windows runs the same steps with the `curl.exe` and `openssl` it finds.
+redirect by hand, once, only to `objects.githubusercontent.com` or
+`release-assets.githubusercontent.com` over HTTPS, with a 30-second limit per file
+covering both requests and the body, and a 4096-byte cap on what arrives. Windows runs
+the same script.
 
 The script also refuses to move a box backwards, before it downloads anything
 (`scripts/update-gate.ts`, with the server's own version ordering, reading the

@@ -112,64 +112,6 @@ may_restart() {
   return 0
 }
 
-# Where a release's assets download from. main/services/github-repo.ts spells the
-# same place for the server; this script cannot import it.
-RELEASE_DOWNLOAD="https://github.com/Cornerstone-Production/Stage-Utility/releases/download"
-# The manifest is one line and its signature a few hundred bytes.
-ASSET_CAP=4096
-
-# One asset of release $TAG into a file, or WHY says why not. GitHub answers a release
-# download with a redirect to its asset host: that redirect is followed by hand,
-# only to that host and only once, so a download cannot be steered anywhere else.
-# The same function, in PowerShell, is Get-ReleaseAsset in scripts/update.ps1.
-fetch_asset() { # name dest
-  local out rc code loc
-  out="$(curl -sS --proto =https --max-redirs 0 --connect-timeout 10 --max-time 30 --max-filesize "$ASSET_CAP" \
-    -o "$2" -w '%{http_code} %{redirect_url}' "$RELEASE_DOWNLOAD/$TAG/$1" 2>/dev/null)" ||
-    { rc=$?; WHY="could not download $1 for $TAG (curl exit $rc)"; return 1; }
-  code="${out%% *}"
-  loc="${out#* }"
-  case "$code" in
-    200) ;;
-    301 | 302 | 303 | 307 | 308)
-      case "$loc" in
-        https://objects.githubusercontent.com/* | https://release-assets.githubusercontent.com/*) ;;
-        *)
-          WHY="GitHub sent the download of $1 for $TAG to $(printf '%s' "${loc%%\?*}" | LC_ALL=C tr -cd '[:alnum:]:/._-' | cut -c 1-120), which is not its release asset host"
-          return 1
-          ;;
-      esac
-      out="$(curl -sS --proto =https --max-redirs 0 --connect-timeout 10 --max-time 30 --max-filesize "$ASSET_CAP" \
-        -o "$2" -w '%{http_code}' "$loc" 2>/dev/null)" ||
-        { rc=$?; WHY="could not download $1 for $TAG from GitHub's asset host (curl exit $rc)"; return 1; }
-      [ "$out" = 200 ] || { WHY="could not download $1 for $TAG (HTTP ${out:0:3} from GitHub's asset host)"; return 1; }
-      ;;
-    *) WHY="could not download $1 for $TAG (HTTP ${code:0:3})"; return 1 ;;
-  esac
-  [ "$(wc -c <"$2" | tr -d ' ')" -le "$ASSET_CAP" ] || { WHY="$1 for $TAG is larger than $ASSET_CAP bytes"; return 1; }
-}
-
-# Is release $TAG ours? Its signed manifest (release-commit.txt) must verify against
-# the release signing key of the tree installed now, never the fetched one, and name
-# $TAG at the commit the fetched tag is at. WHY says why not; nothing is left behind.
-verify_release() {
-  local dir have
-  dir="$(mktemp -d)" || { WHY="could not make a temporary folder to check $TAG in"; return 1; }
-  have="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")"
-  if ! git show "HEAD:scripts/kiosk/release-signing.pub.pem" >"$dir/key.pem" 2>/dev/null; then
-    WHY="the installed tree has no release signing key (scripts/kiosk/release-signing.pub.pem) to check $TAG against"
-  elif fetch_asset release-commit.txt "$dir/release-commit.txt" && fetch_asset release-commit.txt.sig "$dir/release-commit.txt.sig"; then
-    if WHY="$(bash "$REPO/scripts/release-manifest.sh" check "$dir/release-commit.txt" "$dir/release-commit.txt.sig" "$dir/key.pem" "$TAG" "$have")"; then
-      rm -rf "$dir"
-      echo "[update] $WHY"
-      return 0
-    fi
-    [ -n "$WHY" ] || WHY="scripts/release-manifest.sh could not check release-commit.txt"
-  fi
-  rm -rf "$dir"
-  return 1
-}
-
 write_result() {
   node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log}))' \
     "$1" "$RESULT" "$LOG" 2>/dev/null || true
@@ -212,8 +154,18 @@ write_result() {
   [ -z "$GATE" ] || printf '%s\n' "$GATE"
   case "$GATE_RC" in
     0)
-      if ! verify_release; then
-        echo "[update] $WHY - refusing $TAG; nothing was changed"
+      # Is it ours? Its signed manifest must verify against the release signing key
+      # of the tree installed now and name $TAG at the commit the fetched tag is at
+      # (scripts/verify-release.ts, run from this working tree, which the fetch has
+      # not touched). Only its own exit 0 goes ahead.
+      if WHY="$(node --no-warnings "$REPO/scripts/verify-release.ts" "$TAG" 2>/dev/null)"; then VERIFY_RC=0; else VERIFY_RC=$?; fi
+      if [ "$VERIFY_RC" = 0 ] && [ -n "$WHY" ]; then
+        echo "[update] $WHY"
+      else
+        if [ "$VERIFY_RC" != 1 ] || [ -z "$WHY" ]; then
+          WHY="the signature check (scripts/verify-release.ts) exited $VERIFY_RC without deciding"
+        fi
+        echo "[update] ${WHY%%$'\n'*} - refusing $TAG; nothing was changed"
         write_result false; exit 1
       fi
       ;;

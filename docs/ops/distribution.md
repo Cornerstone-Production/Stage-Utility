@@ -192,7 +192,8 @@ commit and checks the signature against those bytes before it attaches the two. 
 checkout verifies it before every update ([A release must be
 signed](updates-and-logs.md#a-release-must-be-signed)). The release gate runs
 `scripts/release-signing-dry-run.sh` before anything is tagged: a manifest signed with
-a key made for the run must verify, and a tampered one, another key, another tag and
+a key made for the run must verify with the check a git install runs
+(`scripts/verify-release.ts check`), and a tampered one, another key, another tag and
 another commit must each be refused.
 
 Each is RSA-3072, PKCS#1 v1.5 over SHA-256, made by

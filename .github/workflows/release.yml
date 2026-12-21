@@ -127,7 +127,8 @@ jobs:
           node-version: 24
       # The release manifest a git install checks before it moves to a tag, signed
       # and checked with a key made for this run, and refused once tampered with.
-      # No secret, no npm: it runs the shell the sign job and update.sh run.
+      # No secret, no npm: it runs the shell the sign job runs and the check
+      # (scripts/verify-release.ts) update.sh and update.ps1 run.
       - name: Signing dry run
         run: scripts/release-signing-dry-run.sh
       - name: Lint, type-check, build

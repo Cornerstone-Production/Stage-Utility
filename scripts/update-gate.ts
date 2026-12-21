@@ -40,6 +40,7 @@
 import { execFileSync } from "node:child_process";
 import { compareTags, isOnTrack, latestOnTrack, parseTag, type ParsedTag } from "../main/services/release-tags.ts";
 import { isMain } from "./is-main.ts";
+import { shown } from "./update-log-text.ts";
 
 /** The first release that publishes a signed manifest. Every tag from here on is verified. */
 export const FIRST_SIGNED = "v1.31.0-beta.12";
@@ -70,15 +71,6 @@ export interface GateInput {
 export interface GateDecision {
   status: typeof GO_VERIFY | typeof REFUSE | typeof GO_UNVERIFIED;
   lines: string[];
-}
-
-/** Text from outside this script fitted to one short printable line for the log.
- *  Not main/services/scrub.ts: plain node runs this script (an install may not have
- *  fetched its dependencies yet), and scrub.ts imports by `.js` specifiers that only
- *  tsx resolves. Stricter than scrub(): an allowlist, so nothing but a tag's or a
- *  branch's characters can reach the line. */
-function shown(text: string): string {
-  return text.replace(/[^0-9A-Za-z._/+-]/g, "?").slice(0, 80);
 }
 
 export function decide(i: GateInput): GateDecision {
