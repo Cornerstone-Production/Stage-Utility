@@ -1310,6 +1310,34 @@ describe("one run, one publish at a time", () => {
     );
   });
 
+  it("a re-run the old stream queued does not publish the new run's empty frames", async () => {
+    // GUARD. The other half of the case above: a re-run queued by the stream
+    // being LEFT must die with it. Carried across the restart, it publishes the
+    // new run's frames before its stream has sent any, which is a connected
+    // payload with nothing in it over the OFFLINE that stop() just published.
+    holdPlaylist = true;
+    burstOn = false;
+    heartbeatOn = false;
+    await streaming();
+    push(frame(WIRE.playlist, PLAYLIST_FRAME)); // the change -> one playlist read, parked
+    await until(() => heldPlaylist.length === 1, "the playlist read to park on the stub");
+    push(frame(WIRE.slide, SLIDE_FRAME)); // queues a re-run behind it
+    await until(() => inner(propresenterService).publishAgain, "the old frame to queue behind the busy publisher");
+
+    propresenterService.stop();
+    propresenterService.start();
+    await until(() => subscribes().length === 2 && streams.length === 1, "the new run's stream");
+    published = [];
+    releasePlaylist(); // the old run's read lands, stale
+    await sleep(PUBLISH_SETTLE_MS * 3);
+
+    assert.deepEqual(
+      published,
+      [],
+      "a re-run queued by the old stream survived the restart and published the new run before its stream said anything",
+    );
+  });
+
   it("a publish that throws is logged once, and never escapes as an unhandled rejection", async () => {
     // GUARD. The coalescing timer fires publishSerially() with nothing to catch
     // what it returns, so a throw anywhere in publish (here: the emit listener the
