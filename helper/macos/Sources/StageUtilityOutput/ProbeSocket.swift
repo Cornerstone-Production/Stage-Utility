@@ -13,8 +13,9 @@ final class ProbeSocket {
   private let fd: Int32
   private let source: DispatchSourceRead
   private var closed = false
-  /// Called on the main queue with each datagram that arrives.
-  var onDatagram: (@MainActor (Data) -> Void)?
+  /// Called on the main queue with each datagram that arrives and its source
+  /// address (`in_addr.s_addr`, network byte order).
+  var onDatagram: (@MainActor (Data, UInt32) -> Void)?
 
   init() throws {
     let fd = socket(AF_INET, SOCK_DGRAM, 0)
@@ -53,13 +54,21 @@ final class ProbeSocket {
     source.cancel()
   }
 
+  /// A few datagrams per wakeup, not every one waiting: see `DatagramDrain`.
   private func drain() {
     var buffer = [UInt8](repeating: 0, count: 4096)
-    while !closed {
-      let n = recv(fd, &buffer, buffer.count, 0)
-      if n <= 0 { return }
-      onDatagram?(Data(buffer[0..<n]))
-    }
+    DatagramDrain.run(
+      read: { () -> (Data, UInt32)? in
+        guard !closed else { return nil }
+        var from = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let n = withUnsafeMutablePointer(to: &from) {
+          $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buffer, buffer.count, 0, $0, &length) }
+        }
+        guard n > 0, from.sin_family == sa_family_t(AF_INET) else { return nil }
+        return (Data(buffer[0..<n]), from.sin_addr.s_addr)
+      },
+      deliver: { onDatagram?($0.0, $0.1) })
   }
 
   /// Send `data` to each target; returns the targets that failed, with errno.
@@ -144,7 +153,7 @@ struct ProbeTarget: Equatable, Sendable {
     ]
   }
 
-  private static func text(_ a: in_addr) -> String {
+  static func text(_ a: in_addr) -> String {
     var a = a
     var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
     inet_ntop(AF_INET, &a, &buf, socklen_t(INET_ADDRSTRLEN))
