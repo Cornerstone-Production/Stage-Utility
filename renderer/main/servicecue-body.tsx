@@ -125,7 +125,7 @@ export type ServiceCueRender = ReturnType<typeof useServiceCueRender>;
  *
  * The class list is deliberately UNCHANGED from the page it came out of. An
  * earlier draft added `h-full` so it would fill a box on its own — which inside
- * the page's `h-[100dvh]` column means 100% of the FULL height rather than the
+ * the page's `su-h-viewport` column means 100% of the FULL height rather than the
  * height left under the header, quietly pushing the last rows past the clip.
  * The `sticky bottom-0` footer hides that, so it looks fine and scrolls short.
  * Height belongs to the parent; the caller supplies it.

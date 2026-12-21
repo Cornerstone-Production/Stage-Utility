@@ -118,6 +118,18 @@ export function emptyDraft(kind: CueKind | null = null): CueDraft {
   };
 }
 
+/**
+ * The draft with its kind chosen. Switching to a different kind drops what was set
+ * for the previous one (the cooldown, Enabled, Once per service): a manual cue has no
+ * cooldown field, so one carried over from an automatic draft was written with the
+ * cue and could never be seen. Choosing the kind it already has changes nothing.
+ */
+export function withKind(d: CueDraft, kind: CueKind): CueDraft {
+  if (d.kind === kind) return d;
+  const fresh = emptyDraft(kind);
+  return { ...d, kind, cooldownSec: fresh.cooldownSec, enabled: fresh.enabled, oncePerService: fresh.oncePerService };
+}
+
 export const enabledOf = (d: CueDraft): boolean => d.enabled ?? d.kind === "manual";
 
 export const cooldownOf = (d: CueDraft): number =>

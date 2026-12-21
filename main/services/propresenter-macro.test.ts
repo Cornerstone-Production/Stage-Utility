@@ -132,7 +132,7 @@ after(() => {
 /**
  * A configured, ENABLED, timer-free primary instance.
  *
- * stop() first, so no poll and no stream is left running — every case here is
+ * stop() first, so no stream is left running — every case here is
  * about one request. Then `running` is set back by hand, because triggerMacro
  * now refuses while the integration is switched off and `running` is exactly
  * that question since start()/stop() started carrying enablement alone (see
@@ -168,8 +168,8 @@ function unconfigured(): void {
  *  service now separates WHERE (setTarget) from WHETHER (start/stop), because
  *  the two disable paths call stop() without ever revisiting the target — see
  *  ProPresenterService.setTarget. */
-function point(host: string, port: number, pollMs?: number): void {
-  propresenterService.setTarget(host, port, pollMs);
+function point(host: string, port: number): void {
+  propresenterService.setTarget(host, port);
   if (host && port > 0) propresenterService.start();
   else propresenterService.stop();
 }
@@ -269,10 +269,10 @@ describe("propresenterService.listMacros", () => {
     assert.deepEqual(macroPaths(), ["/v1/macros"]);
   });
 
-  it("an interval-only save does not make a healthy machine read as unreachable", async () => {
+  it("a save that keeps the target does not make a healthy machine read as unreachable", async () => {
     // GUARD. listMacros compared the EPOCH, which moves on any stop() — so with
-    // the old configure() (unconditionally restart()) a save that changed only
-    // the fallback poll interval landed inside the round trip and the editor was
+    // the old configure() (unconditionally restart()) a save that kept the
+    // target landed inside the round trip and the editor was
     // told "ProPresenter was reconfigured while its macros were being read". The
     // machine was perfectly healthy and the list came back empty.
     configured();
@@ -283,8 +283,8 @@ describe("propresenterService.listMacros", () => {
     await until(() => heldMacros.length > 0, "the macro read to reach the stub");
     assert.equal(heldMacros.length, 1, "more than one macro read reached the stub");
 
-    // The interval edit, landing inside the round trip. Same host, same port.
-    propresenterService.setTarget("127.0.0.1", port, 900);
+    // The save, landing inside the round trip. Same host, same port.
+    propresenterService.setTarget("127.0.0.1", port);
     holdMacros = false;
     releaseMacros();
 

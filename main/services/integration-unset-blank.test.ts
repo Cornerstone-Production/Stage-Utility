@@ -8,10 +8,10 @@
 // something nothing was checking: every reader of an `unsetHint` field must
 // resolve `""` to whatever it resolves a missing key to.
 //
-// The three that ship today all happen to. Each spells the same ladder —
+// The two that ship today both happen to. Each spells the same ladder —
 // `typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ?
 // parseInt(raw, 10) : NaN`, then a `Number.isFinite && > 0` test — and `""`
-// falls out of it as NaN. A FOURTH field whose reader spelled `cfg.x ?? DEFAULT`
+// falls out of it as NaN. A THIRD field whose reader spelled `cfg.x ?? DEFAULT`
 // would resolve to the empty string instead of the default and nothing would
 // say so: `""` is falsy, so a service would run at whatever `Number("")` or a
 // truthiness test made of it, and the card would still look configured.
@@ -34,7 +34,6 @@ const { integrationManager, INTEGRATION_DESCRIPTORS } = await import("./integrat
  *  header. */
 type Manager = {
   states: Map<string, { id: string; enabled: boolean; connection: string; message: string | null; config: Record<string, unknown> }>;
-  getPropresenterTarget: () => unknown;
   getRossTslConfig: () => unknown;
   getSensourceConfig: () => Promise<unknown>;
 };
@@ -44,10 +43,6 @@ const mgr = integrationManager as unknown as Manager;
  *  field, and the rest of a config realistic enough that the resolution is not
  *  trivially empty on both sides. */
 const RESOLVE: Record<string, { base: Record<string, unknown>; resolve: () => unknown | Promise<unknown> }> = {
-  propresenter: {
-    base: { name: "Main", host: "192.168.1.100", port: 1025 },
-    resolve: () => mgr.getPropresenterTarget(),
-  },
   "ross-tsl": {
     base: { host: "192.168.1.60", feeds: [] },
     resolve: () => mgr.getRossTslConfig(),
@@ -68,7 +63,7 @@ function put(id: string, config: Record<string, unknown>): void {
 }
 
 describe("a number field the form can leave blank", () => {
-  it("has exactly three of them, and a resolver for each", () => {
+  it("has exactly two of them, and a resolver for each", () => {
     // EXACT, and both halves matter. The first is the same count
     // integration-number-fields.test.tsx asserts from the renderer's side. The
     // second is what stops a FOURTH unsettable field being added with nobody
@@ -76,7 +71,7 @@ describe("a number field the form can leave blank", () => {
     // this fails until somebody writes one down.
     assert.deepEqual(
       UNSETTABLE.map((u) => `${u.id}.${u.key}`).sort(),
-      ["propresenter.pollMs", "ross-tsl.port", "sensource.attendancePollSeconds"],
+      ["ross-tsl.port", "sensource.attendancePollSeconds"],
     );
     const missing = [...new Set(UNSETTABLE.map((u) => u.id))].filter((id) => RESOLVE[id] == null);
     assert.deepEqual(missing, [], `no resolver in this file for: ${missing.join(", ")}`);
@@ -115,9 +110,6 @@ describe("a number field the form can leave blank", () => {
   it("resolves something real, so the comparison above is not two empty objects", async () => {
     // A resolver that threw, or a state map the test never populated, would make
     // every deepEqual above pass on `{}` against `{}`.
-    put("propresenter", { ...RESOLVE.propresenter.base });
-    assert.deepEqual(await RESOLVE.propresenter.resolve(), { host: "192.168.1.100", port: 1025, pollMs: null });
-
     put("ross-tsl", { ...RESOLVE["ross-tsl"].base });
     assert.deepEqual(await RESOLVE["ross-tsl"].resolve(), { host: "192.168.1.60", port: null, feeds: [] });
 

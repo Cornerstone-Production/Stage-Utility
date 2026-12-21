@@ -16,6 +16,7 @@ import * as crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
+import * as https from "node:https";
 import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1940,5 +1941,69 @@ describe("the names the installer and the helper share", () => {
     assert.equal(`${shell.label}.plist`, agentName, "the label names the plist");
     assert.equal(bundleId, shell.label, "the bundle id is the launchd label");
     assert.equal(subsystem, shell.label, "the log subsystem is the label, as the docs tell an operator");
+  });
+});
+
+// fetch_to follows a redirect, since GitHub's release downloads are one, but no
+// more than five and only to https. Run against a real HTTPS server on loopback
+// with a certificate made for this run, which curl is told to trust.
+describe("following a redirect while downloading", { skip: !has("openssl") && "openssl is not installed" }, () => {
+  let dir: string;
+  let tls: https.Server;
+  let plain: http.Server;
+  let base: string;
+  let plainBase: string;
+
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-redirect-"));
+    const made = spawnSync("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+      "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "cert.pem"),
+    ], { encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+    // /hop/<n>/<last> redirects n times, then to <last>: "ok" on this server, or
+    // "plain" for the same file over http.
+    tls = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFileSync(path.join(dir, "cert.pem")) }, (req, res) => {
+      const m = /^\/hop\/(\d+)\/(ok|plain)$/.exec(req.url ?? "");
+      if (m && Number(m[1]) > 0) {
+        res.writeHead(302, { location: `/hop/${Number(m[1]) - 1}/${m[2]}` });
+        res.end();
+      } else if (m?.[2] === "plain") {
+        res.writeHead(302, { location: `${plainBase}/file` });
+        res.end();
+      } else {
+        res.end("the file\n");
+      }
+    });
+    plain = http.createServer((_req, res) => res.end("the file over http\n"));
+    await new Promise<void>((resolve) => tls.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => plain.listen(0, "127.0.0.1", resolve));
+    base = `https://127.0.0.1:${(tls.address() as AddressInfo).port}`;
+    plainBase = `http://127.0.0.1:${(plain.address() as AddressInfo).port}`;
+  });
+  after(async () => {
+    await new Promise((r) => tls.close(r));
+    await new Promise((r) => plain.close(r));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** fetch_to on `url`: whether it got the file, and the reason when it did not. */
+  const fetch = (url: string) =>
+    sh(`. "${SCRIPT}"; out="$(mktemp)"; if fetch_to "$1" "$out" 20 0; then printf 'got %s' "$(cat "$out")"; else printf 'refused: %s' "$WHY"; fi`,
+      { STAGE_INSTALL_SOURCED: "1", STAGE_INSTALL_TEST_ROOT: scratch, CURL_CA_BUNDLE: path.join(dir, "cert.pem") }, [url]);
+
+  it("follows up to five https redirects", async () => {
+    const r = await fetch(`${base}/hop/5/ok`);
+    assert.equal(r.out, "got the file", r.err);
+  });
+
+  it("refuses a sixth", async () => {
+    const r = await fetch(`${base}/hop/6/ok`);
+    assert.equal(r.out, "refused: could not reach it (curl exit 47)", r.err);
+  });
+
+  it("refuses a redirect from https to plain http", async () => {
+    const r = await fetch(`${base}/hop/0/plain`);
+    assert.equal(r.out, "refused: could not reach it (curl exit 1)", r.err);
   });
 });

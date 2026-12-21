@@ -20,6 +20,15 @@ const ITEM = {
 } as PcoLiveDTO;
 
 describe("computePcoTimer", () => {
+  test("a malformed live start shows no timer, not NaN", () => {
+    assert.equal(computePcoTimer({ ...ITEM, liveStartAt: "not a date" }, NOW), null);
+  });
+
+  test("a malformed pre-service target shows no timer, not NaN", () => {
+    const pre = { ...ITEM, mode: "preservice", liveStartAt: null, targetAt: "not a date" } as PcoLiveDTO;
+    assert.equal(computePcoTimer(pre, NOW), null);
+  });
+
   test("a running item counts down", () => {
     assert.equal(computePcoTimer(ITEM, NOW)?.seconds, 60);
   });
