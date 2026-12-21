@@ -72,3 +72,14 @@ describe("a note whose save is still being written", () => {
     }
   });
 });
+
+describe("an imported view's notes", () => {
+  test("reach the state every console is sent, without a restart", async () => {
+    const report = await applyViewBundle(bundle());
+    await stageController.reloadViews();
+    const imported = stageController.getState().views.find((v) => v.id === report.views[0]?.id);
+    const objectId = imported?.layout?.objects[0]?.id;
+    assert.ok(objectId && objectId !== "n1", "the imported object did not get an id of its own");
+    assert.deepEqual(stageController.getState().notesByObject[objectId], { text: "from the file" });
+  });
+});
