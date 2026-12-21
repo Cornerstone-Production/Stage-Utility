@@ -181,7 +181,9 @@ function ShellFrame() {
   if (isSharedChromelessPage) {
     return (
       <div className="h-[100dvh] overflow-hidden bg-bg">
-        <UpdateNotices />
+        {/* No UpdateNotices here: these pages are links handed to volunteers, and
+            a volunteer's tab would spend the one update announcement and could
+            dismiss the release dialog for every operator. */}
         {/* The same flex column the shell's content area uses: `content` is
             `flex-1 min-h-0`, which only bounds its height inside a flex
             column. Dropped straight into this block wrapper it grew to its

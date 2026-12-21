@@ -14,11 +14,16 @@
 //
 // jsdom lays out nothing and loads no stylesheet, so nothing here asserts
 // layout, size or color — only what rendered.
+//
+// The page's clock is pinned to the fixture's morning (pinPageClock). The
+// arriving record has no endedAt, so its chart is live and runs its axis to the
+// clock; on the host's clock that axis spanned every day since 2026-09-03, each
+// render slowed with every day that passed, and (b2) timed out at 120 s in CI.
 
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -26,6 +31,8 @@ const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const TODAY = "2026-09-03";
+/** The page's clock: just after the last pre-service sample. */
+const FIXTURE_NOW = Date.parse(`${TODAY}T09:26:00Z`);
 const SERVICE_KEY = "weekend:plan-1:2026-09-03";
 
 /** Six pre-service samples, occupancy climbing — the last one (42) is what the
@@ -146,8 +153,9 @@ describe("History: a service still in its arrival ramp", () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     cleanup();
+    await pinPageClock(FIXTURE_NOW);
   });
 
   test("(a) shows one row, captioned 'arriving' with the last occupancy, and the day count is 1", async (t) => {

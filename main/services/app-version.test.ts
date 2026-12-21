@@ -69,3 +69,13 @@ process.stdout.write(JSON.stringify({
   assert.equal(res.status, 0, res.stderr);
   assert.deepEqual(JSON.parse(res.stdout), { archive: "7.8.9", snapshot: "7.8.9", view: "7.8.9", feeds: "7.8.9" });
 });
+
+test("a version that is not text is no version", () => {
+  const root = tmp("app-version-");
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: 1 }));
+  fs.writeFileSync(path.join(root, "VERSION"), "1.2.3\n");
+  assert.equal(pkgVersion(root), "1.2.3");
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: { major: 1 } }));
+  assert.equal(pkgVersion(root), "1.2.3");
+  assert.equal(pkgVersion(tmp("app-version-empty-")), "0.0.0");
+});

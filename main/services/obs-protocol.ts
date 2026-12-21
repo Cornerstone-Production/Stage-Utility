@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { toError } from "./errors.js";
 import { scrubError } from "./scrub.js";
+import { str } from "../types/json-read.js";
 
 /** op codes used by obs-websocket v5. */
 const OP_HELLO = 0;
@@ -96,10 +97,6 @@ interface Pending {
 export function computeAuthString(password: string, salt: string, challenge: string): string {
   const secret = createHash("sha256").update(password + salt).digest("base64");
   return createHash("sha256").update(secret + challenge).digest("base64");
-}
-
-function str(v: unknown): string | null {
-  return typeof v === "string" ? v : null;
 }
 
 export class ObsWebSocketAdapter implements ObsAdapter {
