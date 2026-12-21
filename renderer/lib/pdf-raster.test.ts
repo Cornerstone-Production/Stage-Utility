@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { JPEG_RASTER_QUALITY, PNG_RASTER_MAX_BYTES, loadPdf, pageIn, sendAsJpeg, sizeForLongEdge } from "./pdf-raster";
+import { JPEG_RASTER_QUALITY, PNG_RASTER_MAX_BYTES, loadPdf, loadPdfjs, pageIn, rasterizePdf, sendAsJpeg, sizeForLongEdge } from "./pdf-raster";
 
 describe("sizeForLongEdge", () => {
   test("a landscape Letter page comes out 2400 on its long edge", () => {
@@ -84,5 +84,28 @@ describe("renderPage", () => {
     const { blob, asked } = await render(PNG_RASTER_MAX_BYTES + 1);
     assert.equal(blob.type, "image/jpeg");
     assert.deepEqual(asked, ["image/png", `image/jpeg@${JPEG_RASTER_QUALITY}`]);
+  });
+});
+
+describe("a PDF that cannot be loaded", () => {
+  test("rasterizePdf releases the loading task when the document is bad", async () => {
+    // loadingTask.promise rejects on a corrupt file; the task and its worker
+    // were only destroyed on the render path.
+    let destroyed = 0;
+    const fakePdfjs = {
+      getDocument: () => ({ promise: Promise.reject(new Error("Invalid PDF structure")), destroy: async () => void destroyed++ }),
+    } as unknown as Pick<typeof import("pdfjs-dist"), "getDocument">;
+    await assert.rejects(rasterizePdf(new ArrayBuffer(8), 1, async () => fakePdfjs), /Invalid PDF structure/);
+    assert.equal(destroyed, 1, "the loading task was leaked");
+  });
+});
+
+describe("loadPdfjs", () => {
+  test("a failed load is retried by the next call, not cached for good", async () => {
+    const lib = { name: "pdfjs" } as unknown as typeof import("pdfjs-dist");
+    await assert.rejects(loadPdfjs(async () => Promise.reject(new Error("chunk failed"))), /chunk failed/);
+    assert.equal(await loadPdfjs(async () => lib), lib, "the rejection was cached");
+    // And a success is kept: the importer is not asked again.
+    assert.equal(await loadPdfjs(async () => Promise.reject(new Error("never asked"))), lib);
   });
 });

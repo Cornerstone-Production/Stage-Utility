@@ -82,4 +82,24 @@ describe("copyText in a non-secure context", () => {
     await copyText("http://stage.local/display-1");
     assert.ok(document.querySelector("textarea") === null, "the fallback textarea was left in the document");
   });
+
+  test("a select() that throws still removes the textarea and returns focus", async () => {
+    // iOS and some embedded browsers throw from select() on a readonly field.
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    opener.focus();
+    const proto = window.HTMLTextAreaElement.prototype;
+    const realSelect = proto.select;
+    proto.select = () => {
+      throw new Error("select refused");
+    };
+    try {
+      document.execCommand = () => true;
+      assert.equal(await copyText("x"), false, "a throwing select() is a failed copy");
+    } finally {
+      proto.select = realSelect;
+    }
+    assert.ok(document.querySelector("textarea") === null, "the textarea was left in the document");
+    assert.ok(document.activeElement === opener, "focus was not returned to where the operator left it");
+  });
 });
