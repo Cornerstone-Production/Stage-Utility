@@ -30,6 +30,16 @@ const STALL_LINES: Record<SplStreamStall, string> = {
   idle: `a meter stream went silent for ${STREAM_IDLE_MS / 1000} s — reconnecting`,
 };
 
+/** The one reading of the settings, so Test connection and the live connection
+ *  dial the same host and send the same password. */
+function normalise(host: string, port: number, password: string | null) {
+  return {
+    host: host?.trim() || null,
+    port: port > 0 ? Math.floor(port) : null,
+    password: password?.trim() || null,
+  };
+}
+
 function meterId(deviceName: string, channelName: string): string {
   return `${deviceName}::${channelName}`;
 }
@@ -58,9 +68,7 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
   }
 
   configure(host: string, port: number, password: string | null): void {
-    this.host = host?.trim() || null;
-    this.port = port > 0 ? Math.floor(port) : null;
-    this.password = password?.trim() || null;
+    ({ host: this.host, port: this.port, password: this.password } = normalise(host, port, password));
     this.resetReport();
     this.restart();
   }
@@ -83,9 +91,11 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
     port: number,
     password: string | null,
   ): Promise<{ ok: boolean; message?: string }> {
-    const adapter = new ModernSmaartAdapter(host, port);
+    const target = normalise(host, port, password);
+    if (!target.host || !target.port) return { ok: false, message: "Host and Port are required" };
+    const adapter = smaartDeps.adapter(target.host, target.port);
     try {
-      await adapter.connect({ password });
+      await adapter.connect({ password: target.password });
       const inputs = await adapter.listInputs();
       const app = adapter.serverInfo?.applicationName ?? "Smaart";
       const ver = adapter.serverInfo?.applicationVersion ?? `API v${adapter.apiVersion}`;

@@ -234,3 +234,24 @@ test("Smaart: a reading forgives the back-off", async (t) => {
 
   assert.equal(delays[1], delays[0], "a stream that read before stalling kept the back-off");
 });
+
+test("Smaart: Test connection sends the password the live connection sends", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  quiet(t);
+  const sent: (string | null | undefined)[] = [];
+  smaartDeps.adapter = () => {
+    const a = new ScriptedSmaart("4", [input(1)]);
+    a.connect = (opts?: { password?: string | null }) => {
+      sent.push(opts?.password);
+      return Promise.resolve();
+    };
+    return a;
+  };
+
+  smaartService.configure("smaart.example", 26000, "  secret  ");
+  await settle();
+  await smaartService.test("smaart.example", 26000, "  secret  ");
+
+  assert.equal(sent.length, 2, `expected a live connect and a test connect, saw ${sent.length}`);
+  assert.equal(sent[1], sent[0], "Test connection and the live connection sent different passwords");
+});
