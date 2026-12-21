@@ -82,6 +82,25 @@ beforeEach(() => setTargets(TARGETS));
 
 const values = () => oscManager.getFeedback().values;
 
+describe("a send with an argument that cannot be encoded", () => {
+  test("rejects, so the route replies with the reason and nothing goes out", async () => {
+    await assert.rejects(oscManager.send(BY_IP, "/ch/01/mix/fader", [{ type: "i", value: 2 ** 31 }]), /OSC argument 1 \(i\)/);
+  });
+});
+
+describe("a packet that will not decode", () => {
+  test("is named once per sender on [osc], not once per packet", (t) => {
+    const warned = captureConsole(t, "warn");
+    const whole = encodeMessage("/x", [{ type: "i", value: 1 }]);
+    const truncated = whole.subarray(0, whole.length - 2);
+    for (let i = 0; i < 5; i++) oscManager.receive(truncated, "192.0.2.77");
+    oscManager.receive(truncated, "192.0.2.78");
+    const lines = warned.filter((l) => l.startsWith("[osc]") && l.includes("would not decode"));
+    assert.equal(lines.length, 2, warned.join("|"));
+    assert.ok(lines[0].includes("192.0.2.77") && lines[1].includes("192.0.2.78"), lines.join("|"));
+  });
+});
+
 describe("which target a packet is attributed to", () => {
   test("an IP-configured target keeps its own key", () => {
     oscManager.receive(encodeMessage("/ch/01/mix/on", [{ type: "i", value: 1 }]), IP_HOST);

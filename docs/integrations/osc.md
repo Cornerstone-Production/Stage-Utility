@@ -21,6 +21,13 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   still sends its one probe to a target that is off, so an address can be checked
   before it is switched on. A new target is made switched on.
 
+  An argument that cannot be sent as given is refused, and the request fails
+  with the reason (`OSC argument 2 (i) must be from -2147483648 to 2147483647,
+  not 2147483648`) rather than sending a different number: an `i` outside the
+  32-bit range or with a fractional part, an `f` too large for 32 bits, and an
+  `i` or `f` with no value, blank text or text that is not a number. A real `0`
+  is sent.
+
   A target saved without `"offMeansOff": true` was saved by an older release
   and is read as switched on, so none of those goes silent; `[osc]
   osc-targets.json: switched on N target(s) an earlier release saved switched
@@ -57,6 +64,7 @@ leaving every target reading a false "connected".
 | Argument 8 and up | dropped, with one `[osc]` warning per run |
 | No arguments at all | stored as `true` — a bang |
 | A null argument (`N`, or a blob) | skipped. The last real value for that slot stands |
+| A packet that will not decode | dropped, with one `[osc]` line per sender address naming the cause |
 | A shorter message than the last one | clears the `#N` keys the longer one left, so nothing stale reads as current |
 
 Every value is stored twice: once under the sending target's id and once under

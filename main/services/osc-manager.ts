@@ -47,6 +47,9 @@ const SUBSCRIBE_INTERVAL_MS = { min: OSC_SUBSCRIBE_SEC.min * 1000, max: OSC_SUBS
  */
 const MAX_ARGS = 8;
 
+/** Senders named once for a packet that would not decode. Bounded: any LAN host can pick its own address. */
+const MAX_DECODE_FAIL_SENDERS = 256;
+
 class OscManager {
   private targets: OscTarget[] = [];
   /** Every change to `targets` after init goes through here: see saved-list.ts. */
@@ -106,6 +109,9 @@ class OscManager {
   /** Said once per process: a device sending more than MAX_ARGS is a standing
    *  condition, not an event, and one line per packet would bury the log. */
   private warnedLongMessage = false;
+  /** Senders already named for an undecodable packet, so a device sending one
+   *  every second is one line, not one per packet. */
+  private readonly decodeFailedFrom = new Set<string>();
 
   // ── Init ──────────────────────────────────────────────────────────────
 
@@ -581,7 +587,7 @@ class OscManager {
   receive(msg: Buffer, sourceIp: string): void {
     const tid = this.resolveTargetId(sourceIp);
     let changed = false;
-    for (const m of decodePacket(msg)) {
+    for (const m of decodePacket(msg, (err) => this.reportDecodeFailure(sourceIp, err))) {
       // A message with NO arguments is a bang: `true`, exactly as before.
       const args = m.args.length > 0 ? m.args.slice(0, MAX_ARGS) : [true];
       if (m.args.length > MAX_ARGS && !this.warnedLongMessage) {
@@ -594,6 +600,20 @@ class OscManager {
       for (const prefix of [tid, "*"]) changed = this.store(`${prefix}::${m.address}`, args) || changed;
     }
     if (changed) this.scheduleBroadcast();
+  }
+
+  /** Say once per sender that a packet from it would not decode. */
+  private reportDecodeFailure(sourceIp: string, err: unknown): void {
+    if (this.decodeFailedFrom.has(sourceIp)) return;
+    if (this.decodeFailedFrom.size >= MAX_DECODE_FAIL_SENDERS) {
+      if (this.decodeFailedFrom.size === MAX_DECODE_FAIL_SENDERS) {
+        this.decodeFailedFrom.add(""); // sentinel: the cap was announced
+        console.warn(`[osc] more than ${MAX_DECODE_FAIL_SENDERS} senders have sent packets that would not decode; no more are named`);
+      }
+      return;
+    }
+    this.decodeFailedFrom.add(sourceIp);
+    console.warn(`[osc] a packet from ${scrub(sourceIp)} would not decode and was dropped (${scrubCause(errorMessage(err))}); said once per sender`);
   }
 
   /**
