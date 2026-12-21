@@ -635,7 +635,8 @@ rest.
 **The plot** draws one line per series with no fill behind the plot area. The
 time axis is ticked every thirty minutes — every ten on a service under ninety —
 on the clock's own half hours, so a service starting at 19:47 is ticked at 20:00
-and 20:30.
+and 20:30. An axis that would carry more than forty ticks that way is ticked every
+hour, then at midnight every whole number of days, labelled with the date.
 
 Time before and after the service proper is hatched at 45°, with a hairline at
 each boundary, so the arrival ramp and the emptying-room taper are visibly not
@@ -747,7 +748,10 @@ While a service is recording, the chart grows with it: new samples extend the li
 in place, the newest stretch draws in, the live edge carries a pulsing dot, the
 current item's block grows, and the time axis widens in ten-minute steps rather
 than sliding on every sample. All of that motion is off when the machine asks for
-reduced motion; the live edge itself stays, because it is information.
+reduced motion; the live edge itself stays, because it is information. A chart is
+live only while its recorder is writing that record: a record still open that no
+recorder is writing (one a crash left open, until a start closes it and saves the
+close, or one an archive import brought in open) ends at its last sample, not now.
 
 ### Recent services on Home
 
