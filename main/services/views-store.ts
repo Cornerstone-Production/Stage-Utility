@@ -28,10 +28,10 @@ const restoreCheck = checked((raw, leaveOut) =>
 
 /**
  * What a restore makes of `raw` as views.json: the views to write, each change
- * told to `say` (which view, the value, what is done with it) and each view left
- * out whole told to `leaveOut` as a sentence for the operator. The one verdict a
- * restore writes by and a backup reports by (config-snapshot's buildNow), so the
- * two cannot disagree. Synchronous, and changes nothing it is given. Throws only
+ * told to `say` (which view, the value, what is done with it) and the views left
+ * out whole told to `leaveOut` once, in one sentence for the operator. The one
+ * verdict a restore writes by and a backup reports by (config-snapshot's
+ * buildNow), so the two cannot disagree. Synchronous, and changes nothing it is given. Throws only
  * when `raw` is not a list, which refuses a restore.
  */
 export function restoreViews(raw: unknown, say: RestoreSay, leaveOut: (sentence: string) => void): unknown[] {
@@ -47,14 +47,15 @@ export function restoreViews(raw: unknown, say: RestoreSay, leaveOut: (sentence:
   // screen can use (an id that is not allowed, or twice, or a kind this app
   // does not have) is left out. Nothing here refuses the backup.
   const seen = new Set<string>();
-  return views.flatMap((raw) => {
+  const leftViews: LeftOutView[] = [];
+  const kept = views.flatMap((raw) => {
     if (!isViewEntry(raw)) return [raw];
     const entry = raw as Record<string, unknown>;
     const id = entry.id as string;
     const named = typeof entry.name === "string" && entry.name ? entry.name.slice(0, 40) : "";
     const what = named ? `view "${named}" (${id.slice(0, 40)})` : `view "${id.slice(0, 40)}"`;
     const left = (why: string): [] => {
-      leaveOut(`Left out view "${named || id.slice(0, 40)}": ${why}. It is still in the backup file.`);
+      leftViews.push({ name: named || id.slice(0, 40), why });
       return [];
     };
     // slots.json, notes and screens key on a view's id.
@@ -68,11 +69,37 @@ export function restoreViews(raw: unknown, say: RestoreSay, leaveOut: (sentence:
       return left(`its id is numbered past ${MAX_ID_NUMBER}`);
     }
     const v = checkViewFields(entry, (field, value, _problem, outcome) => say(`${what}'s ${field}`, value, outcome));
-    if (!v) return left(isDisplayKind(entry.kind) ? "no screen can use it" : "this version does not know its kind");
+    if (!v) return left(isDisplayKind(entry.kind) ? "no screen can use it" : UNKNOWN_KIND);
     seen.add(id);
     v.name = fitRestoredName(say, `${what}'s name`, v.name, id);
     return [v];
   });
+  if (leftViews.length > 0) leaveOut(leftOutSentence(leftViews));
+  return kept;
+}
+
+/** A view a restore left out whole: its name (or id) and why, in words. */
+type LeftOutView = { name: string; why: string };
+
+const UNKNOWN_KIND = "this version does not know its kind";
+/** Views named in the sentence; the rest are counted. */
+const NAMED_LEFT_OUT = 5;
+
+/**
+ * Every view a restore left out, as ONE sentence for the operator: a toast
+ * holding a sentence per view was an unreadable block. One view keeps its own
+ * reason; several are named (the first five, then a count) under the reason
+ * they share when every one is a kind this version does not know, and under
+ * "cannot use" when the reasons differ or are another (an id twice, an id not
+ * allowed, an id numbered too high, a kind no screen can use), which stays true
+ * of each.
+ */
+function leftOutSentence(left: readonly LeftOutView[]): string {
+  if (left.length === 1) return `Left out view "${left[0].name}": ${left[0].why}. It is still in the backup file.`;
+  const names = left.slice(0, NAMED_LEFT_OUT).map((v) => `"${v.name}"`).join(", ");
+  const more = left.length > NAMED_LEFT_OUT ? ` and ${left.length - NAMED_LEFT_OUT} more` : "";
+  const why = left.every((v) => v.why === UNKNOWN_KIND) ? "does not know" : "cannot use";
+  return `Left out ${left.length} views this version ${why}: ${names}${more}. They are still in the backup file.`;
 }
 
 /** One field of a view that a save would not take: its name, the value, what is wrong with it, and what a restore does with it. */

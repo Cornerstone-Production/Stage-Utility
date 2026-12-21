@@ -614,8 +614,8 @@ export interface RestoreOptions {
   /** This box replaces that server: take its server id, and with it its screens
    *  and Mac outputs. Anything other than an explicit yes keeps this server's own. */
   replacesOriginal: boolean;
-  /** Filled, once the restore lands, with one sentence per entry it left out
-   *  whole (a view of a kind this build does not have), for the reply to show. */
+  /** Filled, once the restore lands, with a sentence naming the entries it left
+   *  out whole (views of a kind this build does not have), for the reply to show. */
   leftOut?: string[];
 }
 

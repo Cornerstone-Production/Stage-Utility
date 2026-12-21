@@ -76,7 +76,8 @@ export type RestoreSay = (what: string, value: unknown, outcome: string) => void
 
 /**
  * What a check returns. `leftOut` is one plain sentence for the operator per
- * whole entry the restore leaves out, for the restore's reply; absent when none.
+ * check that leaves whole entries out, naming them all, for the restore's
+ * reply; absent when none.
  */
 export type RestoreResult = { ok: true; value: unknown; leftOut?: string[] } | { ok: false; reason: string };
 export type RestoreCheck = (raw: unknown) => RestoreResult | Promise<RestoreResult>;
@@ -84,8 +85,8 @@ export type RestoreCheck = (raw: unknown) => RestoreResult | Promise<RestoreResu
 /**
  * A check written as a function that returns the value to write and throws to
  * refuse. Any throw is a refusal and its message the reason: the throw is
- * returned to the caller, not swallowed. `leaveOut` takes the sentence for each
- * whole entry the check leaves out (RestoreResult's `leftOut`).
+ * returned to the caller, not swallowed. `leaveOut` takes the sentence naming
+ * the whole entries the check leaves out (RestoreResult's `leftOut`).
  */
 export function checked(fn: (raw: unknown, leaveOut: (sentence: string) => void) => unknown): RestoreCheck {
   return async (raw) => {

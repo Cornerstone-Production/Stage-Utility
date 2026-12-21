@@ -40,7 +40,7 @@ export function restartResponse(
     applied,
     restarting: true,
     ...(relaunch.failure ? { relaunchFailure: relaunch.failure } : {}),
-    // What a restore left out whole, one sentence each (RestoreOptions.leftOut).
+    // What a restore left out whole, a sentence per store (RestoreOptions.leftOut).
     ...(leftOut.length > 0 ? { leftOut: [...leftOut] } : {}),
   };
 }
