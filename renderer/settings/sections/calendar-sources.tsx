@@ -105,7 +105,7 @@ export function CalendarSources({ view, pcoConfigured }: { view: View; pcoConfig
   const tags = view.calendarTags ?? [];
   // What the last save sent, until the view's own lists change: two quick ticks
   // must not each start from the same stale view.
-  const sentRef = useSentPair(view.calendarSources, view.calendarTags);
+  const sent = useSentPair(view.calendarSources, view.calendarTags);
   const sources = load.at === "loaded" ? load.sources : null;
 
   /**
@@ -144,18 +144,19 @@ export function CalendarSources({ view, pcoConfigured }: { view: View; pcoConfig
     },
   ) => {
     const { calendars: nextCalendars, tags: nextTags } = next({
-      calendars: sentRef.current.a ?? [],
-      tags: sentRef.current.b ?? [],
+      calendars: sent.read().a ?? [],
+      tags: sent.read().b ?? [],
     });
-    sentRef.current = { a: nextCalendars, b: nextTags };
     // REPORTED, not dropped. A rejected save leaves the picker showing a choice
     // the server does not have, which the next broadcast silently undoes — the
     // operator sees their tick appear and then vanish for no stated reason.
-    void invoke("views:setCalendarFilters", {
+    const request = invoke("views:setCalendarFilters", {
       id: view.id,
       calendarSources: nextCalendars,
       calendarTags: nextTags,
-    }).catch((e: unknown) => reportFailure("calendar", "save what this calendar shows", e));
+    });
+    sent.send({ a: nextCalendars, b: nextTags }, request);
+    request.catch((e: unknown) => reportFailure("calendar", "save what this calendar shows", e));
   };
 
   const status =

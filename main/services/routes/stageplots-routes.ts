@@ -312,7 +312,7 @@ async function deleteVenue(c: RouteCtx, id: string): Promise<void> {
           })
         : Promise.resolve(null),
   );
-  if (doc) console.log(`[stageplots] venue ${scrub(id)} deleted, with its plots and plan overrides${drafts > 0 ? ` and ${scrub(drafts)} unsaved drafts` : ""}`);
+  if (doc) console.log(`[stageplots] venue ${scrub(id)} deleted, with its plots and plan overrides${scrub(drafts > 0 ? ` and ${drafts} unsaved drafts` : "")}`);
 }
 
 async function setDefault(c: RouteCtx, id: string): Promise<void> {
@@ -527,7 +527,7 @@ async function deletePlot(c: RouteCtx, id: string): Promise<void> {
     console.log(`[stageplots] plot ${scrub(id)} deleted; ${scrub(cleared.length)} plan overrides cleared (plans ${scrub(cleared.join(", "))}), which show the default now`);
   }
   if (wasDefault) {
-    console.log(`[stageplots] plot ${scrub(id)} was its venue's default; ${nowDefault ? `plot ${scrub(nowDefault)} is the default now` : "the venue has no plots left"}`);
+    console.log(`[stageplots] plot ${scrub(id)} was its venue's default; ${scrub(nowDefault ? `plot ${nowDefault} is the default now` : "the venue has no plots left")}`);
   }
 }
 
@@ -688,7 +688,7 @@ async function saveOverride(c: RouteCtx): Promise<void> {
  * after the name, and answered as it is unless `answer` says it better.
  */
 function refuseUpload(name: string, size: number | null, why: string, opts: { status?: number; answer?: string } = {}): never {
-  console.warn(`[stageplots] upload refused: "${scrub(name)}"${size === null ? "" : ` (${scrub(formatBytes(size))})`} ${scrub(why)}`);
+  console.warn(`[stageplots] upload refused: "${scrub(name)}"${scrub(size === null ? "" : ` (${formatBytes(size)})`)} ${scrub(why)}`);
   throw new Refused(opts.status ?? 400, opts.answer ?? why);
 }
 
@@ -721,7 +721,7 @@ async function sniffOrSay(bytes: Buffer): ReturnType<typeof sniffUpload> {
     return await sniffUpload(bytes);
   } catch (err) {
     const cause = (err as { cause?: unknown }).cause;
-    console.error(`[stageplots] ${scrubCause(errorMessage(err))}${cause ? `: ${scrub(errorMessage(cause), 600)}` : ""}`);
+    console.error(`[stageplots] ${scrubCause(errorMessage(err))}${scrub(cause ? `: ${errorMessage(cause)}` : "", 600)}`);
     throw err;
   }
 }

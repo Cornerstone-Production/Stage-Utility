@@ -500,7 +500,7 @@ async function saveSettings(c: RouteCtx, body: SaveBody): Promise<void> {
   if (dropDeploy) {
     // The operator's work, removed: said on the log and in the answer, which the card shows.
     console.warn(
-      `[servicecue-deploy] the page address changed${beforeParsed.ok ? ` from ${scrub(new URL(beforeParsed.origin).host)}` : ""}${target.ok ? ` to ${scrub(new URL(target.origin).host)}` : " to none"}, so the Cloudflare account ID and API token saved for the old address were removed; the page is no longer updated from this server until new ones are entered`,
+      `[servicecue-deploy] the page address changed${scrub(beforeParsed.ok ? ` from ${new URL(beforeParsed.origin).host}` : "")}${scrub(target.ok ? ` to ${new URL(target.origin).host}` : " to none")}, so the Cloudflare account ID and API token saved for the old address were removed; the page is no longer updated from this server until new ones are entered`,
     );
     await servicecueDeployer.credentialsChanged();
   }

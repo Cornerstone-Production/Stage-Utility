@@ -11,10 +11,15 @@
 // Reads the BUILT output, not the source: what matters is what the page loads, after the bundler
 // has decided which modules reach which chunk. From each page in DISPLAY_PAGES it follows the
 // entry and modulepreload scripts, then every chunk those import (static `from "./x.js"` and
-// `import "./x.js"`, dynamic `import("./x.js")`) or name by asset URL (`"/assets/x.js"`: the
-// SSE SharedWorker, pdf.js's worker). It scans each, and the page's inline scripts, as raw text
-// for `(?<=` and `(?<!`, which covers a regex literal and a RegExp source string alike; a named
-// group `(?<name>` is neither.
+// `import "./x.js"`, dynamic `import("./x.js")`, with or without a `?v=1` after the name) or name
+// by asset URL (`"/assets/x.js"`: the SSE SharedWorker, pdf.js's worker) or by
+// `new URL("x.js", import.meta.url)`. It scans each, and the page's inline scripts, as raw text
+// for `(?<=` and `(?<!`, which covers a regex literal and a RegExp source string alike, the
+// string with any of those characters escaped (`"\x28?<=a)"`); a named group `(?<name>` is neither.
+//
+// Not followed, because there is nothing to resolve: a chunk named by an expression
+// (`import(this.workerSrc)`, `new URL(name, import.meta.url)`). The real build has a few, none of
+// them a chunk the literal references above do not already reach.
 //
 // Fails closed: no build, a page with no entry script, or an import naming a file that is not
 // there is an error, so a change in how the bundler writes its output cannot turn this green by
@@ -30,16 +35,26 @@ import { isMain } from "./is-main.ts";
  *  /servicecue. control.html is not here: it is the phone fallback for an install with no build. */
 export const DISPLAY_PAGES = ["app.html", "index.html"] as const;
 
-/** `(?<=` or `(?<!`, with the `<` as written or escaped in a string. */
-const LOOKBEHIND = /\(\?(?:<|\\x3c|\\u003c|\\u\{3c\})[=!]/gi;
+/** A character as source text can spell it: itself, or a \xNN, \uNNNN or \u{N} escape. */
+const spelled = (ch: string) => {
+  const hex = ch.charCodeAt(0).toString(16).padStart(2, "0");
+  return `(?:${ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|\\\\x${hex}|\\\\u00${hex}|\\\\u\\{0*${hex}\\})`;
+};
+/** `(?<=` or `(?<!`, each character as written or escaped in a string: `"\x28?<=a)"` is the same
+ *  regex as `/(?<=a)/`. A backslash before a plain character is not told apart from a literal's own
+ *  escape, so `"\(?<=a)"` and `/\(?<=a/` both count: a false alarm fails loudly, a miss would not. */
+const LOOKBEHIND = new RegExp(`${spelled("(")}${spelled("?")}${spelled("<")}(?:${spelled("=")}|${spelled("!")})`, "gi");
 /** An external script or modulepreload in a page. */
 const PAGE_SCRIPT = /<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"']+\.m?js)["']/gi;
 /** An inline script's text. */
 const INLINE_SCRIPT = /<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
-/** A static or dynamic import of a sibling chunk. */
-const IMPORT = /\b(?:from|import)\s*\(?\s*(["'`])(\.{1,2}\/[^"'`\s]+?\.m?js)\1/g;
+/** A static or dynamic import of a sibling chunk, with or without a `?v=1` or `#x` after it. */
+const IMPORT = /\b(?:from|import)\s*\(?\s*(["'`])(\.{1,2}\/[^"'`\s?#]+?\.m?js)(?:[?#][^"'`\s]*)?\1/g;
 /** A chunk named by its asset URL (a worker, pdf.js's worker). */
-const ASSET_URL = /(["'`])(\/assets\/[^"'`\s]+?\.m?js)\1/g;
+const ASSET_URL = /(["'`])(\/assets\/[^"'`\s?#]+?\.m?js)(?:[?#][^"'`\s]*)?\1/g;
+/** A chunk named relative to the one that names it: `new URL("w.js", import.meta.url)`, which is
+ *  how a bundler writes a worker, and what `new Worker(...)` is handed. */
+const URL_FROM_META = /\bnew\s+URL\(\s*(["'`])([^"'`\s?#]+?\.m?js)(?:[?#][^"'`\s]*)?\1\s*,\s*(?:(["'`])\3\s*\+\s*)?import\.meta\.url/g;
 
 export interface Finding {
   /** The chunk, relative to the renderer build, or `<page> inline script`. */
@@ -72,7 +87,9 @@ export function scanDisplayBundle(buildDir: string, pages: readonly string[] = D
   const visit = (file: string, from: string) => {
     if (seen.has(file)) return;
     if (!fs.existsSync(file)) {
-      errors.push(`${from} loads ${rel(file)}, which is not in the build`);
+      // One chunk can be named two ways in a file (an asset URL and a new URL), so say it once.
+      const error = `${from} loads ${rel(file)}, which is not in the build`;
+      if (!errors.includes(error)) errors.push(error);
       return;
     }
     seen.add(file);
@@ -80,6 +97,10 @@ export function scanDisplayBundle(buildDir: string, pages: readonly string[] = D
     findings.push(...lookbehinds(rel(file), text));
     for (const m of text.matchAll(IMPORT)) visit(path.resolve(path.dirname(file), m[2]!), rel(file));
     for (const m of text.matchAll(ASSET_URL)) visit(path.join(rendererDir, m[2]!), rel(file));
+    for (const m of text.matchAll(URL_FROM_META)) {
+      const at = m[2]!;
+      visit(at.startsWith("/") ? path.join(rendererDir, at) : path.resolve(path.dirname(file), at), rel(file));
+    }
   };
 
   for (const page of pages) {

@@ -1,8 +1,9 @@
 // sample-archive.ts — the raw layer's front door.
 //
-// Called on the live tick: never blocks or throws; no serviceKey means a no-op.
-// Every record method returns void, writes queue on the appender's chain, and a
-// failure is logged there. See docs/data-archive.md.
+// The record methods are called on the live tick: they never block or throw,
+// no serviceKey means a no-op, writes queue on the appender's chain, and a
+// failure is logged there. Closing a service waits for those writes; see
+// closeService. See docs/data-archive.md.
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -179,6 +180,8 @@ class SampleArchive {
     const tgtDir = serviceDirPath(target.serviceKey, target.serviceDate);
     if (srcDir === tgtDir) return {};
 
+    // Rows still queued land before the read, so they are merged, not lost.
+    await Promise.all([this.closeService(source.serviceKey), this.closeService(target.serviceKey)]);
     const plan: { base: string; srcRows: ArchiveRow[]; tgtRows: ArchiveRow[]; tgtRolled: string[] }[] = [];
     for (const base of ARCHIVE_SOURCES) {
       const srcRows = await readArchiveRows(srcDir, base);
@@ -201,9 +204,9 @@ class SampleArchive {
       moved[base] = srcRows.length;
     }
 
-    // Both: the target's appender holds the pre-merge header.
-    this.closeService(source.serviceKey);
-    this.closeService(target.serviceKey);
+    // Again, for a writer opened during the merge: the target's would hold
+    // the pre-merge header.
+    await Promise.all([this.closeService(source.serviceKey), this.closeService(target.serviceKey)]);
     await fs.rm(srcDir, { recursive: true, force: true });
     await this.rewriteManifest(target, tgtDir);
     return moved;
@@ -225,9 +228,32 @@ class SampleArchive {
     );
   }
 
-  /** Drop the in-memory appenders for a finalised record. */
-  closeService(serviceKey: string): void {
+  /**
+   * Release a finalised service's writers once every row queued on them has
+   * landed. Resolves true when they were released, false when there was
+   * nothing to release or `keepOpen` said the record is open again. Never
+   * rejects: an append logs its own failure.
+   *
+   * Dropping them with a write still queued lost it from every later flush(),
+   * and the next row for the service (the attendance taper writes on after SPL
+   * closes) built a second writer on the same file while the first was still
+   * appending. So this waits until no writer of the entry has moved, then
+   * checks `keepOpen` and deletes with no await in between; a row arriving
+   * after that opens a fresh writer, with the old one already quiet.
+   */
+  async closeService(serviceKey: string, keepOpen: () => boolean = () => false): Promise<boolean> {
+    const e = this.services.get(serviceKey);
+    if (!e) return false;
+    for (;;) {
+      const seen = [...e.appenders].map(([base, a]) => [base, a.settled()] as const);
+      await Promise.all(seen.map(([, chain]) => chain));
+      const quiet = e.appenders.size === seen.length && seen.every(([base, chain]) => e.appenders.get(base)?.settled() === chain);
+      if (quiet) break;
+    }
+    // Another close, or a merge, released this entry meanwhile.
+    if (this.services.get(serviceKey) !== e || keepOpen()) return false;
     this.services.delete(serviceKey);
+    return true;
   }
 }
 

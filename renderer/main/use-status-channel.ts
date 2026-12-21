@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { onNotification } from "../lib/api";
+import { logReadFailure } from "../lib/client-log";
 import { useLatestRef } from "../lib/use-latest-ref";
 import { useResyncOn } from "../lib/use-resync-on";
 
@@ -65,9 +66,10 @@ import { useResyncOn } from "../lib/use-resync-on";
  *   when the answer's scope does (wireless: connections added or removed). A real
  *   input, not a `void rev` inside `read`: the React Compiler drops that and
  *   hoists `read`, so nothing would ever re-run this.
- * @param options.onReadFailure  told why a hydrate failed, beside the [status-channel]
- *   console line: for a caller that says it on /log (logReadFailure), as the stage
- *   plots document does. Read when the failure lands, so it need not be memoised.
+ * @param options.onReadFailure  told why a hydrate failed, INSTEAD of the generic
+ *   [status-channel] /log line: for a caller that says it in its own words
+ *   (logReadFailure), as the stage plots document does. Read when the failure
+ *   lands, so it need not be memoised.
  * @param options.clearOnReadFailure  drop back to null when the hydrate fails,
  *   instead of keeping whatever was already there. OFF by default, which is what
  *   every integration status wants: a value that was true a moment ago is better
@@ -216,8 +218,10 @@ export function useStatusChannel<T extends object>(
         // return `{ value, error }` and let useStatusChannel keep the plain
         // shape as a wrapper — not to add a tenth hand-rolled hydrate.
         if (cancelled) return;
-        console.warn(`[status-channel] hydrate failed for ${pushChannel}`, err);
-        onReadFailure.current?.(err);
+        // One line per failure: a caller with its own wording says it itself, every
+        // other caller gets this one, which names the channel.
+        if (onReadFailure.current) onReadFailure.current(err);
+        else logReadFailure("status-channel", `the ${pushChannel} channel`, err);
         // A failed read still SETTLES the window: an operator staring at a
         // placeholder because the server is unreachable is worse than the best
         // available answer, which is whatever `value` already holds (or the

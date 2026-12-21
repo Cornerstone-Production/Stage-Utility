@@ -47,6 +47,7 @@ const rulesRestoreCheck = checked(async (raw) => {
     }
     optional(rule.enabled, "boolean", `${what}'s enabled`);
     optional(rule.oncePerService, "boolean", `${what}'s oncePerService`);
+    optional(rule.confirmRequired, "boolean", `${what}'s confirmRequired`);
     if (rule.cooldownSec !== undefined && !isCooldown(rule.cooldownSec)) refuse(`${what}'s cooldownSec must be a number of seconds, 0 or more`);
     if (rule.conditions !== undefined) {
       asArray(rule.conditions, `${what}'s conditions`).forEach((entry, j) => {
