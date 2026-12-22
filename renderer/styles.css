@@ -461,17 +461,15 @@
     0%, 100% { opacity: 0.25; }
     50%      { opacity: 1; }
   }
-  .video-connecting-pulse {
+  .video-connecting-pulse,
+  .video-probe-checking-dot {
     animation: video-connecting-pulse 1.2s ease-in-out infinite;
   }
   /* The Video feeds list's "Checking" pill dot (the approved status design:
      1.2s, down to 0.25 and back). Held still, not collapsed to one flash, when
      the operating system asks for reduced motion. */
-  .video-probe-checking-dot {
-    animation: video-connecting-pulse 1.2s ease-in-out infinite;
-  }
   @media (prefers-reduced-motion: reduce) {
-    .video-probe-checking-dot { animation: none !important; }
+    .video-probe-checking-dot { animation: none; }
   }
   /* The stage-message alert banner arriving: it rises into place over 260ms. The
      global reduced-motion rule below collapses it to one frame. */
@@ -563,17 +561,23 @@
    * positioned already, so the pseudo still anchors. The -y and -x variants
    * below follow the same rule.
    */
-  .touch-target:where(:not(.absolute, .fixed, .sticky)) {
+  :is(.touch-target, .touch-target-y, .touch-target-x):where(:not(.absolute, .fixed, .sticky)) {
     position: relative;
   }
+  .touch-target,
+  .touch-target-y,
+  .touch-target-x {
+    --tt-w: max(44px, 100%);
+    --tt-h: max(44px, 100%);
+  }
   @media (pointer: coarse) {
-    .touch-target::after {
+    :is(.touch-target, .touch-target-y, .touch-target-x)::after {
       content: "";
       position: absolute;
       inset: 50% auto auto 50%;
       translate: -50% -50%;
-      width: max(44px, 100%);
-      height: max(44px, 100%);
+      width: var(--tt-w);
+      height: var(--tt-h);
     }
   }
 
@@ -589,19 +593,7 @@
    * mouse no-op, same overflow-hidden gap as `.touch-target` above — swap this
    * in for that one, never add both to the same host.
    */
-  .touch-target-y:where(:not(.absolute, .fixed, .sticky)) {
-    position: relative;
-  }
-  @media (pointer: coarse) {
-    .touch-target-y::after {
-      content: "";
-      position: absolute;
-      inset: 50% auto auto 50%;
-      translate: -50% -50%;
-      width: 100%;
-      height: max(44px, 100%);
-    }
-  }
+  .touch-target-y { --tt-w: 100%; }
 
   /* `.touch-target-y` rotated: for icon buttons stacked in a tight VERTICAL
    * column instead — the collapsed rail's `ThemeTogglePill` at `vertical`, a
@@ -609,19 +601,7 @@
    * past the gap into the button ABOVE or BELOW it, the exact bug that class
    * exists to avoid on a row. This grows width only, and stays the host's own
    * height, for the same reason in the other axis. */
-  .touch-target-x:where(:not(.absolute, .fixed, .sticky)) {
-    position: relative;
-  }
-  @media (pointer: coarse) {
-    .touch-target-x::after {
-      content: "";
-      position: absolute;
-      inset: 50% auto auto 50%;
-      translate: -50% -50%;
-      width: max(44px, 100%);
-      height: 100%;
-    }
-  }
+  .touch-target-x { --tt-h: 100%; }
 }
 
 /* Radix ScrollArea wraps content in a `display:table; min-width:100%` element,
@@ -1271,7 +1251,7 @@ body {
   font-size: 10px;
   font-weight: 600;
   background: var(--score-disc);
-  color: var(--score-disc-ink, #0a0a0a);
+  color: var(--score-disc-ink, var(--kiosk-bg));
 }
 /* THE MARK IS INSCRIBED IN THE DISC, not stretched across it.
    It used to be `width: 100%; height: 100%`, which sizes a SQUARE image box to
@@ -1497,6 +1477,8 @@ body {
   font: inherit;
   padding: 0;
   transition: box-shadow 420ms var(--score-ease), border-color 160ms var(--score-ease);
+  --score-feather-r: linear-gradient(to right, #000 0%, #000 55%, rgba(0,0,0,.92) 66%, rgba(0,0,0,.74) 76%, rgba(0,0,0,.5) 84%, rgba(0,0,0,.28) 90%, rgba(0,0,0,.12) 95%, rgba(0,0,0,.04) 98%, transparent 100%);
+  --score-feather-l: linear-gradient(to left,  #000 0%, #000 55%, rgba(0,0,0,.92) 66%, rgba(0,0,0,.74) 76%, rgba(0,0,0,.5) 84%, rgba(0,0,0,.28) 90%, rgba(0,0,0,.12) 95%, rgba(0,0,0,.04) 98%, transparent 100%);
 }
 button.score-capsule {
   cursor: pointer;
@@ -1518,10 +1500,6 @@ button.score-capsule:focus-visible {
    at 0.50-0.63 backing behind the score where the shipped capsule has 0.74. The
    stops are shifted to match, so the number's backing comes out at 0.83: better
    than what shipped, on a capsule 24px narrower. */
-.score-capsule {
-  --score-feather-r: linear-gradient(to right, #000 0%, #000 55%, rgba(0,0,0,.92) 66%, rgba(0,0,0,.74) 76%, rgba(0,0,0,.5) 84%, rgba(0,0,0,.28) 90%, rgba(0,0,0,.12) 95%, rgba(0,0,0,.04) 98%, transparent 100%);
-  --score-feather-l: linear-gradient(to left,  #000 0%, #000 55%, rgba(0,0,0,.92) 66%, rgba(0,0,0,.74) 76%, rgba(0,0,0,.5) 84%, rgba(0,0,0,.28) 90%, rgba(0,0,0,.12) 95%, rgba(0,0,0,.04) 98%, transparent 100%);
-}
 .score-capsule .score-side {
   flex: 0 0 auto;
   gap: 6px;
