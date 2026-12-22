@@ -782,6 +782,42 @@ describe("a saved layout's name", () => {
     assert.equal(patches().length, 0);
     assert.ok(screen.getByText("Opening"));
   });
+
+  test("Rename from the menu leaves the caret in the field, so typing needs no click and Enter saves", async () => {
+    presets = [preset()];
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    await openMenu(screen.getByRole("button", { name: "More for Opening" }));
+    await choose(screen.getByRole("menuitem", { name: "Rename" }));
+    const field = screen.getByLabelText("Rename Opening") as HTMLInputElement;
+    // Radix hands focus back to the trigger a tick after the menu closes; settle() has let that tick pass.
+    assert.ok(document.activeElement === field, "focus is on the name field, not back on the menu's trigger");
+    const typedInto = document.activeElement as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(typedInto, { target: { value: "Welcome" } });
+      fireEvent.keyDown(typedInto, { key: "Enter" });
+    });
+    await settle();
+    assert.deepEqual(patches().map((r) => JSON.parse(r.body!)), [{ name: "Welcome" }]);
+  });
+
+  test("Escape in the field keeps the old name", async () => {
+    presets = [preset()];
+    await mount();
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    await openMenu(screen.getByRole("button", { name: "More for Opening" }));
+    await choose(screen.getByRole("menuitem", { name: "Rename" }));
+    const typedInto = document.activeElement as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(typedInto, { target: { value: "Welcome" } });
+      fireEvent.keyDown(typedInto, { key: "Escape" });
+    });
+    await settle();
+    assert.equal(patches().length, 0);
+    // The Escape also dismisses the popover the field is in, so open it again to read the name.
+    await click(screen.getByRole("button", { name: "Saved layouts" }));
+    assert.ok(screen.getByText("Opening"));
+  });
 });
 
 describe("which side of the plan the page edits", () => {
