@@ -1,18 +1,5 @@
-// integration-base.ts — shared lifecycle for the LAN integrations.
-//
-// Every integration that talks to a box on the network (OBS, REAPER, Smaart,
-// ProdCom, Ross TSL, ProPresenter) had grown its own copy of the same scaffold:
-// a `running` flag, an exponential reconnect with a window-aware cap, a
-// de-duplicated connection-state report, and — for the ones that publish a
-// snapshot — a `last` DTO plus a broadcast on change. Five copies of
-// `scheduleReconnect()` had drifted into three different clamping idioms.
-//
-// Two layers, because the integrations genuinely come in two shapes:
-//   ConnectionLifecycle   — connect/retry/report only. Enough for the ones that
-//                           push data outward (TSL) or stream it (ProdCom).
-//   StatusIntegration<T>  — adds the "latest snapshot" contract: hydrate a
-//                           freshly-loaded display via getLatest(), broadcast on
-//                           change, and fall back to an OFFLINE DTO on drop.
+// ConnectionLifecycle owns start, stop, retries and connection reports.
+// StatusIntegration adds demand tracking and change-driven status snapshots.
 
 import {
   addChannelDemandSource,
@@ -20,9 +7,11 @@ import {
   channelHasSubscribers,
   channelInDemand,
 } from "./broadcaster.js";
+import { errorMessage } from "./errors.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
+import { scrubCause } from "./scrub.js";
 import { serviceWindow } from "./service-window.js";
-import { backoffMs, cleared } from "./timers.js";
+import { armTimeout, backoffMs, cleared } from "./timers.js";
 
 /** Connection state as reported to the Integrations panel. */
 export type ConnState = "connected" | "error" | "disconnected";
@@ -34,25 +23,27 @@ const RECONNECT_BASE_MS = 3000;
 /** The fixed reconnect ceiling of an OUTPUT (RossTalk, TSL); see reconnectCeilingMs. */
 export const OUTPUT_RECONNECT_CEILING_MS = 30_000;
 
+/** A host and port to dial, or null when either is missing. */
+export function dialTarget(host: string | null | undefined, port: number | null | undefined): { host: string; port: number } | null {
+  const h = host?.trim();
+  return h && port && port > 0 ? { host: h, port: Math.floor(port) } : null;
+}
+
 /** The one key this integration's outage log keeps its run under. */
 const OUTAGE_KEY = "connection";
 
-export abstract class ConnectionLifecycle {
+/**
+ * @typeParam S what this integration connects to (host, port, credentials), for
+ *   the integrations whose whole configuration is one value. The others keep
+ *   their own fields and override `configured`.
+ */
+export abstract class ConnectionLifecycle<S = never> {
   protected running = false;
 
-  /**
-   * Which run of this integration is current. Bumped by every stop(); capture
-   * it (`const run = this.run`) before an await and ask `current(run)` after it.
-   *
-   * `running` cannot answer that. restart() is stop() then start() in the same
-   * tick, so `running` goes false and back to true while a read against the OLD
-   * host is still in flight; the read resumes, sees `running`, and acts for the
-   * new host. A failure wrote "Can't reach <old host>" on the new host's row,
-   * blanked its displays and replaced its healthy poll timer with a back-off; a
-   * success was published as the new box's state. PVP, ProPresenter and OBS
-   * each carried a guard of their own for it, and REAPER, Resi, YouTube and
-   * Smaart did not.
-   */
+  /** Where to connect, or null when the operator has not said. Set by retarget(). */
+  protected target: S | null = null;
+
+  /** Restart stops and starts in one tick. Capture run before an await and check current(run) afterward to discard an old answer. */
   private runId = 0;
 
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -62,6 +53,8 @@ export abstract class ConnectionLifecycle {
    * noteOutage. One run at a time, under one key; a kind per distinct line.
    */
   private readonly connectionOutages = new OutageLog();
+  /** Fire-and-forget work that threw, keyed by what it was: see settle(). */
+  private readonly backgroundFailures = new OutageLog();
   /** Re-asks whether a recovery has held, for an integration whose success is
    *  a single event (a socket that connects and stays up). See noteHealthy. */
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -87,7 +80,14 @@ export abstract class ConnectionLifecycle {
   protected abstract connect(): Promise<void>;
 
   /** True when configured enough to attempt a connection at all. */
-  protected abstract get configured(): boolean;
+  protected get configured(): boolean {
+    return this.target !== null;
+  }
+
+  /** The line start() logs, after `[tag]`, or null for none. */
+  protected get startNote(): string | null {
+    return null;
+  }
 
   /** Extra teardown on stop() — poll timers, stream closers. */
   protected teardown(): void {}
@@ -127,12 +127,15 @@ export abstract class ConnectionLifecycle {
 
   start(): void {
     if (this.running || !this.configured) return;
+    const note = this.startNote;
+    if (note) console.log(`[${this.log}] ${note}`);
     this.running = true;
     this.reconnectAttempt = 0;
     // A start is a fresh look: nothing learned about the old target or the old
     // credentials is true of the new ones, and a run carried across would
     // swallow the first line of the next outage.
     this.connectionOutages.forget();
+    this.backgroundFailures.forget();
     this.connectionOutages.settleAfter(this.outageSettleMs);
     this.begin();
   }
@@ -144,7 +147,32 @@ export abstract class ConnectionLifecycle {
    * poll the ticker knows nothing about and so never re-arms.
    */
   protected begin(): void {
-    void this.connect();
+    this.launch();
+  }
+
+  /** One connect(), whose throw outside its own try is a failed attempt like any other: reported and retried. */
+  private launch(): void {
+    const run = this.runId;
+    this.connect().catch((err: unknown) => {
+      const msg = errorMessage(err);
+      this.failAttempt(run, `the connection attempt failed before it started (${scrubCause(msg)}) — backing off quietly`, `Can't connect — ${msg}`);
+    });
+  }
+
+  /**
+   * Run `task` with nothing awaiting it: a timer tick or an event handler that
+   * has no caller to hand a failure to. A rejection is said once per distinct
+   * reason on this integration's line, as `<what> failed: <reason>`, instead of
+   * escaping as an unhandled rejection.
+   */
+  protected settle(task: Promise<unknown>, what: string): void {
+    task.catch((err: unknown) => this.sayBackgroundFailure(what, err));
+  }
+
+  private sayBackgroundFailure(what: string, err: unknown): void {
+    const reason = scrubCause(errorMessage(err));
+    const said = this.backgroundFailures.fail(what, reason, Date.now());
+    if (said.log) console.warn(`[${this.log}] ${what} failed: ${reason}${said.note}`);
   }
 
   stop(): void {
@@ -160,6 +188,25 @@ export abstract class ConnectionLifecycle {
     if (this.configured) this.start();
   }
 
+  /** Point at `target` (null: nowhere) and start over. */
+  protected retarget(target: S | null): void {
+    this.target = target;
+    this.reconfigure();
+  }
+
+  /** After a settings change: forget what was learned about the old target, let the next report through, and restart. */
+  protected reconfigure(): void {
+    this.forgetTarget();
+    this.resetReport();
+    this.restart();
+  }
+
+  /** Clear what is cached about the old target (a host's playlists, an account's token). Runs on every reconfigure. */
+  protected forgetTarget(): void {}
+
+  /** Publish the offline state, for an integration that has one. */
+  protected goOffline(): void {}
+
   /** The current run, to capture before an await. See `runId`. */
   protected get run(): number {
     return this.runId;
@@ -172,37 +219,7 @@ export abstract class ConnectionLifecycle {
     return this.running && run === this.runId;
   }
 
-  /**
-   * Report a change once — a repeat of the same state AND the same message is
-   * dropped, so a quiet retry loop doesn't spam the Integrations panel.
-   *
-   * THE MESSAGE COUNTS, not just the state. This compared the state alone and
-   * ignored the message entirely, so the FIRST message of a run was the one the
-   * row kept, however long the run went on and however much the message changed
-   * underneath it. OBS reported "OBS connection dropped — reconnecting" and then
-   * "OBS rejected the password. Not reconnecting" — the second never reached the
-   * badge, which went on offering a retry that was never coming. SenSource
-   * reports `… occ via safespace/space×1/minute` on every connected poll and the
-   * source genuinely varies, so the grid said the count came from SafeSpace for
-   * hours after SafeSpace stopped answering and the occupancy reverted to Vea.
-   * That is a badge asserting something no longer true, which is the class of
-   * defect the badge was rewritten to fix.
-   *
-   * Measured before changing it, because this app is deliberately change-driven
-   * and subscriber-gated and every report that passes costs a full
-   * `integrations:state-changed` broadcast. Instrumented report() and ran the
-   * whole suite: of 351 calls across 11 integrations, the ones whose message
-   * changed while the state did not were obs (5 of 21) and sensource (34 of
-   * 137); the other nine integrations had ZERO. Every obs case was a real
-   * transition. SenSource's error message was the only thing that varied per
-   * POLL — it carried an auth countdown, so a failing box produced a fresh
-   * string every 15s — and that message was made stable rather than this dedupe
-   * being weakened. See sensource-service.authHeader/exchangeToken.
-   *
-   * Re-measured with the change in: 261 reports pass where 220 did, 41 more
-   * over the whole suite, and every one of them is the row saying something
-   * different. Nothing left changes per poll.
-   */
+  /** A changed message matters even when the state is unchanged, such as OBS reporting a rejected password after a drop. */
   protected report(state: ConnState, message: string | null): void {
     if (this.reported === state && this.reportedMessage === message) return;
     this.reported = state;
@@ -217,14 +234,25 @@ export abstract class ConnectionLifecycle {
     this.reportedMessage = null;
   }
 
-  // NOTE: there is deliberately no `attempt` getter any more.
-  //
-  // It was read by twelve copies of `if (this.attempt === 0) console.warn(...)`.
-  // The counter resets on every success, so an upstream that flaps made every
-  // failure a fresh "first failure" and wrote a line per flap, indefinitely —
-  // the rule repeat-log.ts records costing 3,527 lines in five days. Say a
-  // failure through noteOutage instead; without the getter the old gate does
-  // not compile.
+  /** A good answer: forgive the back-off and report connected. Called on every one; report() drops a repeat. */
+  protected reachable(message: string): void {
+    this.resetBackoff();
+    this.report("connected", message);
+  }
+
+  /**
+   * A failed attempt of `run`: said once per outage, reported, offline, and
+   * retried with back-off (or after `retryInMs`). Nothing when `run` has been
+   * replaced, since the failure belongs to a target the operator moved away from.
+   */
+  protected failAttempt(run: number, line: string, message: string, retryInMs?: number): void {
+    if (!this.current(run)) return;
+    this.noteOutage(line);
+    this.report("error", message);
+    this.goOffline();
+    if (retryInMs === undefined) this.scheduleReconnect(run);
+    else this.scheduleIn(retryInMs, run);
+  }
 
   /** The connection is answering: forgive the back-off, and let the outage log
    *  see the recovery. Call it on a success, as every integration already did. */
@@ -267,7 +295,7 @@ export abstract class ConnectionLifecycle {
     // Never asked on the success itself: OutageLog measures from the last
     // FAILURE, so after a retry gap as long as the window the first success
     // would be "recovered" at once and the next failure a fresh outage.
-    this.settleTimer = setTimeout(() => {
+    this.settleTimer = armTimeout(() => {
       this.settleTimer = null;
       if (this.running) this.sayRecovered();
     }, this.outageSettleMs);
@@ -297,14 +325,6 @@ export abstract class ConnectionLifecycle {
     this.settleTimer = cleared(this.settleTimer);
   }
 
-  // NOTE: there is deliberately no `hasSubscribers` here any more.
-  //
-  // It answered "is a BROWSER watching", every polling integration reached for it
-  // as if it meant "is anyone using this", and that is the whole bug: REAPER's
-  // cadence and ProPresenter's both ignored in-process consumers, as smaart's
-  // broadcast had before them. `inDemand` below is the question a subclass
-  // actually wants; a genuinely browser-only gate calls channelHasSubscribers
-  // directly, where reading it says so.
 
   /**
    * Register a consumer that needs this channel produced even with no browser
@@ -315,7 +335,7 @@ export abstract class ConnectionLifecycle {
     addChannelDemandSource(this.channel, wantsBroadcast);
   }
 
-  /** Is anything — a browser or an in-process consumer — actually using this? */
+  /** Browser-only gates call channelHasSubscribers directly. */
   protected get inDemand(): boolean {
     return channelInDemand(this.channel);
   }
@@ -326,12 +346,12 @@ export abstract class ConnectionLifecycle {
    * dormant ceiling otherwise). The raw delay is deliberately unbounded — the
    * clamp is what keeps it finite, and service-window.test.ts pins that.
    */
-  protected scheduleReconnect(): void {
-    if (!this.running) return;
+  protected scheduleReconnect(run: number = this.runId): void {
+    if (!this.current(run)) return;
     // A retry means the connection did not hold, whether or not a failure was
     // said first (a socket the far end closes cleanly says none).
     this.clearSettle();
-    this.scheduleIn(this.nextReconnectDelayMs());
+    this.scheduleIn(this.nextReconnectDelayMs(), run);
   }
 
   /**
@@ -358,11 +378,14 @@ export abstract class ConnectionLifecycle {
    * Queue the next connect() at an explicit delay. Polling integrations (REAPER)
    * drive their steady cadence through this so the poll and the back-off share
    * ONE timer — two timers would double the poll rate after a reconnect.
+   *
+   * `run` is the run asking, captured before its await: a replaced run cannot
+   * arm the timer of the run that replaced it. Omitted, it is the current run.
    */
-  protected scheduleIn(delayMs: number): void {
-    if (!this.running) return;
+  protected scheduleIn(delayMs: number, run: number = this.runId): void {
+    if (!this.current(run)) return;
     this.clearReconnect();
-    this.reconnectTimer = setTimeout(() => void this.connect(), delayMs);
+    this.reconnectTimer = armTimeout(() => this.launch(), delayMs);
     if (this.unrefReconnect) this.reconnectTimer.unref();
   }
 
@@ -372,7 +395,7 @@ export abstract class ConnectionLifecycle {
 }
 
 /** An integration that publishes a status snapshot on its channel. */
-export abstract class StatusIntegration<T extends { connected: boolean; rev?: number }> extends ConnectionLifecycle {
+export abstract class StatusIntegration<T extends { connected: boolean; rev?: number }, S = never> extends ConnectionLifecycle<S> {
   protected last: T;
 
   protected constructor(log: string, channel: string, protected readonly offline: T) {
@@ -380,30 +403,7 @@ export abstract class StatusIntegration<T extends { connected: boolean; rev?: nu
     this.last = offline;
   }
 
-  /**
-   * Monotonic version of what this integration has published, bumped ONLY when a
-   * frame actually goes out on the channel.
-   *
-   * It exists to order the two ways a client learns the truth. A status hook
-   * hydrates with a one-shot read and subscribes to this channel; if a push lands
-   * before the read resolves, the older read overwrote the newer push — and
-   * because the channel broadcasts only on change, the wrong value then stuck
-   * until the next real change, which in a quiet building is hours.
-   *
-   * Both halves carry the same counter (`getLatest()` stamps it too, and every
-   * hydrate route answers from `getLatest()`), so the client can compare them and
-   * drop a read that is older than a push it already applied.
-   *
-   * "Only on a real change" is what makes the comparison meaningful: two frames
-   * with the same rev describe the same published value, whichever arrived first.
-   * A read may legitimately be FRESHER than the last push at the same rev —
-   * Smaart keeps `last` current between throttled broadcasts — which is why the
-   * client's rule is "apply unless strictly older" rather than "strictly newer".
-   *
-   * Deliberately NOT stored on `this.last`: emitIfChanged() compares every key of
-   * the DTO, so a rev living inside the snapshot would differ on every comparison
-   * and turn a change-driven channel into an unconditional one.
-   */
+  /** Keep rev off last because emitIfChanged compares snapshot keys. Clients apply frames unless rev is strictly older. */
   private rev = 0;
 
   /** Copy of a snapshot stamped with the current published version. */
@@ -424,28 +424,6 @@ export abstract class StatusIntegration<T extends { connected: boolean; rev?: nu
     return this.stamped(this.last);
   }
 
-  /**
-   * Is `next` worth a frame?
-   *
-   * THE ONLY THING A SUBCLASS OVERRIDES. The tail below — emit, or else keep
-   * `last` current silently — was copied verbatim into three of them, and the
-   * `else this.last = next` half is easy to read as dead code and drop: it is
-   * what lets a display connecting between changes hydrate with the truth
-   * instead of a stale snapshot, and nothing about the line says so where it is
-   * written out for the fourth time. A pure predicate has nowhere to put that
-   * mistake.
-   *
-   * Shallow, over every key of the DTO. Resi and YouTube each carried a
-   * hand-written copy comparing the same four fields by name, which is a list to
-   * forget to extend the next time a field is added to the DTO. It is also the
-   * wrong answer for any DTO holding an array — a fresh array is never `===` its
-   * predecessor — which is why PVP and scores override it.
-   *
-   * Three integrations override this today: REAPER ticks every poll while
-   * recording on purpose so a timecode display advances; PVP compares a
-   * signature that deliberately omits every time-varying field; scores compares
-   * the games rather than the fetch timestamp.
-   */
   protected changed(prev: T, next: T): boolean {
     const keys = new Set([...Object.keys(prev), ...Object.keys(next)]) as Set<keyof T>;
     for (const k of keys) {
@@ -454,17 +432,7 @@ export abstract class StatusIntegration<T extends { connected: boolean; rev?: nu
     return false;
   }
 
-  /**
-   * Broadcast only when something actually changed; otherwise keep `last` fresh
-   * silently.
-   *
-   * Both halves matter. Skipping the frame is the house SSE rule -- a poll every
-   * few seconds must not be an SSE frame every few seconds. Keeping `last`
-   * current is what lets a display that connects between changes hydrate with
-   * the truth instead of a stale snapshot.
-   *
-   * Not overridden anywhere: subclasses override `changed`.
-   */
+  /** Refresh last even when there is no change worth broadcasting. */
   protected emitIfChanged(next: T): void {
     if (this.changed(this.last, next)) this.emit(next);
     else this.last = next;
@@ -480,7 +448,7 @@ export abstract class StatusIntegration<T extends { connected: boolean; rev?: nu
 
   /** Drop to OFFLINE, but only if we were connected — avoids re-broadcasting
    *  the same offline snapshot on every failed retry. */
-  protected goOffline(): void {
+  protected override goOffline(): void {
     if (this.last.connected) this.emit(this.offline);
   }
 

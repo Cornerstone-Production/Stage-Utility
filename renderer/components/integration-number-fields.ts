@@ -10,8 +10,7 @@
 // A MODULE, not two exports off a 1100-line component. Both were exported from
 // integrations-panel.tsx purely so integration-number-fields.test.tsx could
 // reach them — the test file's name has promised this module since it was
-// written. Extracting it also lets wireless-connections-panel.tsx import
-// `numberFieldValue` instead of carrying the older expression by hand.
+// written.
 
 import { FORM_MASK } from "@main/services/mask";
 import type { ConfigField } from "@main/types/integrations";
@@ -35,8 +34,9 @@ export function isSecretField(field: Pick<ConfigField, "type">): boolean {
  * initialConfig nothing seeds one — integration-number-fields.test.tsx asserts
  * that over every field.
  *
- * Two call sites: the integrations panel's config form, and the wireless
- * panel's, which carried the older expression by hand until this module existed.
+ * One call site: the integrations panel's config form. (The wireless panel does not
+ * use it: every number a provider asks for there falls back to its own default when
+ * absent, so its fields show empty and the placeholder.)
  *
  * integration-number-fields.test.tsx runs it beside initialConfig over
  * INTEGRATION_DESCRIPTOR_FIXTURE — the renderer's copy of the shipped

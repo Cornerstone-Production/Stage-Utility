@@ -1,12 +1,6 @@
-// tsl-service.ts — Pushes live people counts to a Ross multiviewer as on-tile
-// text using the TSL UMD 3.1 protocol over TCP.
-//
-// RossTalk can't set arbitrary multiviewer text — TSL UMD is the protocol that
-// overwrites a tile's source label. Each "feed" maps a count (attendance or
-// occupancy, building total or one zone) to a TSL display address; on every
-// people:count update (and a periodic refresh so the label persists) we format
-// the number and send an 18-byte TSL 3.1 packet per feed.
-//
+// Pushes live people counts to a Ross multiviewer as on-tile text over TCP
+// (TSL UMD 3.1; RossTalk cannot set arbitrary text). Each feed maps a count to a
+// TSL display address, re-sent periodically so the label persists.
 // TSL 3.1 packet (zero-dep): [ 0x80|address ][ control ][ 16 ASCII bytes ]
 //   header  = display address 0..126 + 0x80
 //   control = bits0-3 tally, bits4-5 brightness (11 = full = 0x30), bits6-7 = 0
@@ -16,7 +10,7 @@ import { clamp } from "./clamp.js";
 import * as net from "node:net";
 
 import type { PeopleCountDTO } from "../types/stage.js";
-import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
+import { ConnectionLifecycle, dialTarget, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { sensourceService } from "./sensource-service.js";
 import { scrubCause } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
@@ -73,9 +67,7 @@ function labelFor(feed: TslFeed, value: number | null): string {
   return `${feed.prefix ?? ""}${n}${feed.suffix ?? ""}`;
 }
 
-class TslService extends ConnectionLifecycle {
-  private host: string | null = null;
-  private port: number | null = null;
+class TslService extends ConnectionLifecycle<{ host: string; port: number }> {
   private feeds: TslFeed[] = [];
 
   private socket: net.Socket | null = null;
@@ -83,13 +75,7 @@ class TslService extends ConnectionLifecycle {
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
-    // No SSE channel: TSL is an OUTPUT (tally to a Ross switcher), so nothing
-    // subscribes to it. That is also why it sets its own reconnect ceiling below.
     super("tsl", "tsl:status");
-  }
-
-  protected get configured(): boolean {
-    return !!this.host && !!this.port;
   }
 
   /** Is a scoreboard connected and being fed people counts right now? Read by
@@ -99,11 +85,8 @@ class TslService extends ConnectionLifecycle {
   }
 
   configure(host: string, port: number, feeds: TslFeed[]): void {
-    this.host = host?.trim() || null;
-    this.port = port > 0 ? Math.floor(port) : null;
     this.feeds = feeds;
-    this.resetReport();
-    this.restart();
+    this.retarget(dialTarget(host, port));
   }
 
   /** Update only the feed list (e.g. when zones/mappings change). */
@@ -112,9 +95,12 @@ class TslService extends ConnectionLifecycle {
     if (this.connected) this.sendAll(sensourceService.getLatest());
   }
 
+  protected override get startNote(): string | null {
+    return this.target && `connecting ${this.target.host}:${this.target.port}`;
+  }
+
   override start(): void {
     if (this.running || !this.configured) return;
-    console.log(`[tsl] connecting ${this.host}:${this.port}`);
     super.start();
     if (!this.refreshTimer) {
       this.refreshTimer = setInterval(() => {
@@ -136,19 +122,7 @@ class TslService extends ConnectionLifecycle {
     if (this.connected) this.sendAll(people);
   }
 
-  /**
-   * One-shot reachability test for the Integrations "Test connection" button.
-   *
-   * CONNECTS AND SENDS NOTHING. This used to write `STAGE UTILITY` to display
-   * address 0, which is not a probe — it is a UMD write to whatever tile the
-   * multiviewer has on address 0, and nothing repaints that tile afterwards
-   * unless address 0 happens to be one of the configured feeds. A button an
-   * operator presses to ask "can I reach this?" must not change what is on a
-   * screen in front of the room.
-   *
-   * The same reasoning is written on rosstalkManager.testTarget, which has
-   * always connected and sent nothing. This is the second of two.
-   */
+  /** Test connects without sending because a write would repaint tile 0. */
   async test(host: string, port: number): Promise<{ ok: boolean; message?: string }> {
     return new Promise((resolve) => {
       const sock = net.connect({ host, port }, () => {
@@ -165,33 +139,26 @@ class TslService extends ConnectionLifecycle {
   }
 
   protected async connect(): Promise<void> {
-    if (!this.running || !this.host || !this.port) return;
-    // `close` asks whether its socket's run is still current: a restart destroys
-    // this socket, and its `close` lands after start() has set `running` back to
-    // true. A `running` check marked the NEW socket disconnected and queued a
-    // reconnect that opened a second one over it. `connect` and `error` need no
-    // check: a destroyed socket emits neither, and a replaced run's socket has
-    // always been destroyed (teardown).
+    const t = this.target;
+    if (!this.running || !t) return;
+    // close checks current(run) because an old socket can close after restart.
     const run = this.run;
-    const sock = net.connect({ host: this.host, port: this.port });
+    const sock = net.connect({ host: t.host, port: t.port });
     this.socket = sock;
     sock.on("connect", () => {
       this.connected = true;
-      this.resetBackoff();
-      this.report("connected", `Sending to ${this.host}:${this.port}`);
+      this.reachable(`Sending to ${t.host}:${t.port}`);
       this.sendAll(sensourceService.getLatest());
     });
     sock.on("error", (err) => {
-      // Said here as well as reported: the manager stores the state without
-      // logging it, so a dark tally output was silent in /log.
-      this.noteOutage(`${this.host}:${this.port} unreachable (${err.message})`);
-      this.report("error", `Can't reach ${this.host}:${this.port} — ${err.message}`);
+      this.noteOutage(`${t.host}:${t.port} unreachable (${err.message})`);
+      this.report("error", `Can't reach ${t.host}:${t.port} — ${err.message}`);
     });
     sock.on("close", () => {
       if (this.socket === sock) this.socket = null;
       if (!this.current(run)) return;
       this.connected = false;
-      this.scheduleReconnect();
+      this.scheduleReconnect(run);
     });
   }
 
@@ -208,12 +175,7 @@ class TslService extends ConnectionLifecycle {
     }
   }
 
-  /**
-   * TSL's own fixed 30s ceiling instead of the base's window-aware cap. Nothing
-   * subscribes to a tally output, so the shared cap would read it as "dormant"
-   * and stretch retries to 30 minutes — meaning a switcher powered on mid-week
-   * could sit dark for half an hour. Deliberate divergence.
-   */
+  /** Use a fixed ceiling because TSL is an output with no SSE subscribers. */
   protected override get reconnectCeilingMs(): number {
     return OUTPUT_RECONNECT_CEILING_MS;
   }

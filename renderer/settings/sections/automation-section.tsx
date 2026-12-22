@@ -60,6 +60,7 @@ import { logReadFailure, logToServer } from "../../lib/client-log";
 import { CueAccessCard, CueButtonStatus, ImportPairsDialog } from "./companion-cues";
 import { PageSearchBox, PageTabBar } from "../../components/page-tabs";
 import { usePageTabs } from "../../lib/use-page-tabs";
+import { useResyncOn } from "../../lib/use-resync-on";
 import {
   AUTOMATION_SEARCH_TAB_ID,
   AUTOMATION_TABS,
@@ -102,14 +103,44 @@ const OUTCOME_STYLE: Record<AutomationOutcome, string> = {
   failed: "text-red-10",
 };
 
+/** How many entries the page keeps and draws. The server holds up to 500. */
+const LOG_DRAWN = 60;
+
+/**
+ * The drawn list after a push. A push carries the newest 50, so what it adds is
+ * everything ahead of the entry this list already starts with. When that entry is
+ * not in the push (a gap of 50 or more, or a clear and a refill) the list cannot be
+ * built from it: null, and the caller refetches.
+ */
+function withPush(drawn: LogEntry[], pushed: LogEntry[]): LogEntry[] | null {
+  if (pushed.length === 0) return [];
+  if (drawn.length === 0) return pushed.slice(0, LOG_DRAWN);
+  const first = drawn[0];
+  const known = pushed.findIndex((e) => e.at === first.at && e.ruleName === first.ruleName && e.actionId === first.actionId && e.detail === first.detail);
+  if (known < 0) return null;
+  return [...pushed.slice(0, known), ...drawn].slice(0, LOG_DRAWN);
+}
+
 function ActivityLog() {
   const qc = useQueryClient();
   const { data } = useQuery({
     queryKey: ["automation:log"],
-    queryFn: () => invoke<{ entries: LogEntry[] }>("automation:log"),
+    queryFn: async () => ({ entries: (await invoke<{ entries: LogEntry[] }>("automation:log")).entries.slice(0, LOG_DRAWN) }),
   });
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ["automation:log"] }), [qc]);
-  useEffect(() => onNotification("automation:log", refresh), [refresh]);
+  useEffect(
+    () =>
+      onNotification("automation:log", (payload) => {
+        const pushed = (payload as { entries?: LogEntry[] } | null)?.entries;
+        const drawn = qc.getQueryData<{ entries: LogEntry[] }>(["automation:log"]);
+        // Not read yet: the read in flight will have it.
+        if (!drawn && qc.isFetching({ queryKey: ["automation:log"] }) > 0) return;
+        const next = pushed && drawn ? withPush(drawn.entries, pushed) : null;
+        if (next) qc.setQueryData(["automation:log"], { entries: next });
+        else refresh();
+      }),
+    [qc, refresh],
+  );
 
   const entries = data?.entries ?? [];
 
@@ -122,7 +153,7 @@ function ActivityLog() {
             Nothing yet. Rules log here when they fire — and when they are suppressed, with the reason.
           </p>
         ) : (
-          entries.slice(0, 60).map((e, i) => (
+          entries.map((e, i) => (
             <div
               key={`${e.at}-${i}`}
               className="flex items-baseline gap-2 border-b border-line px-3 py-2 text-caption1 last:border-b-0"
@@ -287,8 +318,8 @@ function runResultText(r: RunResult): string {
  * One rule's Run, shared by a single rule's row and each half of a pair's.
  *
  * A confirm rule's first press arms the button; a second within RUN_CONFIRM_MS
- * fires. The timer is the only thing that resets it. Disarming while armed
- * cancels the question at once (`asking`), and the timer clears the state.
+ * fires. The timer resets it, and so does Disarm: Re-arm starts clean, so the
+ * next press asks again rather than finding the old question still open.
  */
 function useRunByHand(
   rule: { id: string; confirmRequired?: boolean },
@@ -302,7 +333,10 @@ function useRunByHand(
     const t = setTimeout(() => setArmed(false), RUN_CONFIRM_MS);
     return () => clearTimeout(t);
   }, [armed]);
-  const asking = armed && !disarmed;
+  useResyncOn([disarmed], () => {
+    if (disarmed) setArmed(false);
+  });
+  const asking = armed;
 
   async function run() {
     if (rule.confirmRequired && !asking) {
@@ -1206,7 +1240,7 @@ export function AutomationSection({
         idPrefix="automation-tab"
         panelId="automation-tab-panel"
         markFor={(id) =>
-          id in counts
+          Object.hasOwn(counts, id)
             ? {
                 said: String(counts[id]),
                 mark: (

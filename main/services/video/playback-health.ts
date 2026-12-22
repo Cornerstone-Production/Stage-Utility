@@ -1,72 +1,35 @@
-// main/services/video/playback-health.ts — a rolling one-minute window of
-// each (output, feed) pair's playback deltas, and whether that pair is
-// struggling or lagging. Struggling is about dropped frames and stalls;
-// lagging is about delay the screen's own browser is holding (the WebRTC
-// receive-delay figure a report may carry) — separate flags, so a pair can
-// be either, both or neither.
-//
-// video-service.ts is the one caller: recordPlaybackReports() there parses a
-// presence heartbeat's `video` field with parseVideoReports() below, drops
-// any feed id this build no longer holds, then hands the rest to record().
-// snapshot() is read into a CACHED VideoState.screens exactly when record()
-// (or the one-shot expiry timer, over tick()) says something changed — never
-// on every publish, which used to make the relay's own 3 s status poll a
-// video:state broadcast on almost every heartbeat (`reportedAt` and the
-// window totals move every heartbeat and as samples age out, and the plain
-// diff every publish() already does saw that as a real change).
+// main/services/video/playback-health.ts — a rolling one-minute window of each (output, feed) pair's playback
+// deltas, and whether the pair is struggling (dropped frames, stalls) or lagging (delay held in the screen's own
+// browser): independent flags. video-service.ts is the one caller; it reads snapshot() into a cached
+// VideoState.screens only when record() or the expiry timer says something changed.
 
 import type { ScreenVideoHealth, VideoPlaybackReport } from "../../types/video.js";
 
-/** How far back a pair's samples are summed for the fraction/stall checks
- *  below, and how long a stale pair is still carried in `snapshot()` before
- *  it is read as gone rather than merely quiet. */
+/** How far back samples are summed, and how long a stale pair stays in snapshot() before it reads as gone. */
 export const WINDOW_MS = 60_000;
-/** `dropped / decoded` strictly ABOVE this is struggling — 51 dropped of
- *  1000 decoded (5.1%) is; 50 (exactly 5%) is not. See classifyWindow()'s
- *  own comment for why this is `>`, not `>=`. */
+/** `dropped / decoded` strictly above this is struggling: 5.1% is, exactly 5% is not (see classifyWindow). */
 export const DROPPED_FRACTION = 0.05;
-/** This many stalls or more within the window is struggling on its own,
- *  whatever the dropped fraction says. */
+/** This many stalls in the window is struggling whatever the dropped fraction says. */
 export const STALLS_IN_WINDOW = 3;
-/** How long `struggling` stays true after the last sample that kept the
- *  window's own fraction/stall check bad — see the sticky-flag comment on
- *  `Sticky.lastBadAt` for why this is a separate constant from WINDOW_MS
- *  rather than the same read twice. Currently equal in value; the two mean
- *  different things and are named separately on purpose. */
+/** How long `struggling` stays true after the last bad sample; equal to WINDOW_MS today but a separate concept. */
 export const CLEAR_AFTER_MS = 60_000;
-/** A window whose worst `jitterBufferMs` is strictly ABOVE this is lagging:
- *  over a second of delay held inside the screen's own browser. Held for
- *  CLEAR_AFTER_MS after the last report over it, the same hold struggling has. */
+/** A window whose worst jitterBufferMs is strictly above this is lagging, held for CLEAR_AFTER_MS like struggling. */
 export const LAGGING_MS = 1_000;
 
-/** A heartbeat's own cap — see parseVideoReports(). A screen reports one
- *  entry per currently-playing widget instance, so this is generous for any
- *  real layout while still refusing a body trying to make the server hold an
- *  unbounded array. */
+/** A heartbeat's cap (see parseVideoReports): refuses a body trying to make the server hold an unbounded array. */
 export const MAX_REPORTS = 32;
 
-/** The most decoded, dropped or stalls one report may carry. A heartbeat every
- *  10 s at 240 fps is 2400 frames, so this is far above anything real, and it
- *  keeps a window's sums exact: two reports of 1e308 used to sum to Infinity. */
+/** The most decoded, dropped or stalls one report may carry; keeps window sums exact (two 1e308 reports sum to Infinity). */
 export const MAX_COUNT_PER_REPORT = 100_000;
 /** The largest width or height one report may carry. */
 export const MAX_DIMENSION = 16_384;
-/** The most `jitterBufferMs` one report may carry: ten minutes, a bound on
- *  what the server will hold, far past anything real. The page sends null for
- *  a reading past it (see reportedMs in playback-stats.ts), so one over it is
- *  not from this build's page and is refused whole like any other bad field. */
+/** The most jitterBufferMs one report may carry; the page sends null past it, so a larger value is refused whole. */
 export const MAX_LAG_MS = 600_000;
 
-/** Samples held per pair, capped — see the merge branch in record(). A LAN
- *  client posting a valid outputId and feed id in a tight loop would
- *  otherwise grow one pair's own array for a full WINDOW_MS, and every
- *  record() call for it is linear in that array's length. 30 is generous for
- *  the real cadence (one heartbeat per ~10 s, so a full 60 s window holds
- *  about 6 in practice) while still bounding a hostile burst. */
+/** Samples held per pair, so a LAN client posting in a tight loop cannot grow one array for a full window (a real one holds ~6). */
 export const MAX_SAMPLES_PER_PAIR = 30;
 
-/** One report's deltas, timestamped — never a running total, the same way
- *  VideoPlaybackReport itself never is. */
+/** One report's deltas, timestamped. */
 interface Sample {
   at: number;
   decoded: number;
@@ -76,7 +39,7 @@ interface Sample {
 }
 
 /** A lagging pair's peak: the worst `jitterBufferMs` since it started lagging. */
-export interface LagPeak {
+interface LagPeak {
   jitterBufferMs: number;
 }
 
@@ -87,24 +50,16 @@ function maxOrNull(a: number | null, b: number | null): number | null {
   return Math.max(a, b);
 }
 
-/** The one sentence the Screens card, the `[video]` lagging line and the docs
- *  all say about a lagging pair. It claims only what the figure shows: this
- *  screen's own browser is holding the delay. It does not say the relay or the
- *  encoder are fine — a jitter buffer over a second can come from bursty
- *  delivery on the path to the screen — so the advice stops at this screen. */
+/** The one sentence the card, the log line and the docs say about a lagging pair; it claims only that this screen's browser holds the delay. */
 export const LAGGING_ADVICE = "The delay is held on this screen: check its network or decoding.";
 
-/** A figure in the tenths of a second the card and the log line state it in,
- *  so a peak creeping up inside one displayed tenth is not a moved peak. */
+/** A figure in displayed tenths of a second, so a peak creeping inside one tenth is not a moved peak. */
 function tenths(ms: number): number {
   return Math.round(ms / 100);
 }
 
-/** The lagging peak after one more window. Returns `held` itself unless the
- *  figure rose by a whole displayed tenth of a second — a creeping 1001, 1002,
- *  1003 ms would otherwise be a new episode object, and so a published
- *  `video:state` frame, on every heartbeat for a number that reads "1.0 s"
- *  throughout. */
+/** The lagging peak after one more window; returns `held` itself unless it rose a whole displayed tenth, so a creeping
+ *  1001, 1002 ms is not a new episode (and a video:state frame) per heartbeat. */
 function raisePeak(held: LagPeak, fresh: LagPeak): LagPeak {
   return tenths(fresh.jitterBufferMs) > tenths(held.jitterBufferMs) ? { jitterBufferMs: Math.max(held.jitterBufferMs, fresh.jitterBufferMs) } : held;
 }
@@ -116,56 +71,18 @@ function worstJitter(samples: readonly Sample[]): number | null {
   return worst;
 }
 
-/**
- * One sticky flag with its episode — what `struggling` and `lagging` both are.
- * The two differ only in what makes a report bad and in how their peak moves;
- * the hold, the clear by time and the episode identity are this one piece of
- * code, so they cannot drift apart.
- */
+/** One sticky flag with its episode, shared by struggling and lagging so the hold, the time clear and the episode identity cannot drift. */
 interface Sticky<E> {
-  /**
-   * The last time a report was itself bad AND its check held — null if never.
-   * The flag is read off THIS, not off a fresh check of the window: a clean
-   * report arriving while a bad one is still inside the window adds its own
-   * (large) counts to the sums, which would otherwise DILUTE the check back
-   * under threshold long before the bad report itself ages out, clearing the
-   * flag on a technicality rather than on 60 clean seconds. Recording
-   * `lastBadAt` and comparing it to `now` directly is what makes "a clean
-   * report 30 s later keeps it on; clean reports until 60 s after the last
-   * bad one clear it" true however much clean traffic arrives in between.
-   */
+  /** Last time a report was itself bad and held; null if never. The flag reads off this, not a fresh window check:
+   *  a clean report's large counts would DILUTE the window back under threshold before the bad one ages out. */
   lastBadAt: number | null;
-  /**
-   * `isHeldAt(lastBadAt, at)` as advanceSticky() last computed it, or false
-   * once sweepSticky() has seen it run out by time — read back as the next
-   * call's "was it on", never re-derived fresh against the new `now`. The
-   * flag clears purely from elapsed wall-clock time, with no call landing at
-   * the exact moment it happens; the first call to notice is whichever one
-   * happens next, however much later that is. A FRESH recompute of the old
-   * state (the OLD `lastBadAt` against the NEW `now`) would already read
-   * past the clear boundary on both sides of the comparison, matching each
-   * other and reporting no flip, so neither `changed` nor the clear log line
-   * would ever fire. A stored fact is immune to how much time has passed.
-   */
+  /** Stored, not recomputed: the old lastBadAt against the new now reads past the clear boundary on both sides,
+   *  reports no flip, and neither `changed` nor the clear log line would fire. */
   on: boolean;
-  /**
-   * The peak since the flag last turned on, null whenever it is off. Reset to
-   * a fresh reading (never merged with the old one) the moment the flag turns
-   * on from off — a NEW episode's peak must never start from a cleared
-   * episode's numbers. Replaced, never mutated, so a new object is exactly
-   * "the peak moved". Each flag supplies its own rule for when it moves.
-   */
+  /** Peak since the flag last turned on, null when off. Reset (never merged) on a new episode; replaced, never mutated. */
   episode: E | null;
-  /**
-   * This episode's identity — minted only the moment the flag turns on from
-   * off, null whenever `episode` is. UNLIKE `episode`'s own object identity,
-   * it does NOT change when the peak merely moves inside an ongoing episode:
-   * video-service.ts's log uses this, not `episode`'s reference, to tell a
-   * genuinely new episode from a worsening one, including a flag that reads
-   * on both before and after one record() call because sweep() cleared it
-   * and the same call's report re-armed it, with nothing outside ever seeing
-   * the flip.
-   */
+  /** This episode's identity, minted only when the flag turns on. Unlike `episode`'s object it survives a peak moving, so
+   *  video-service.ts's log tells a new episode from a worsening one (including a sweep clear plus same-call re-arm). */
   episodeId: number | null;
 }
 
@@ -173,8 +90,7 @@ function newSticky<E>(): Sticky<E> {
   return { lastBadAt: null, on: false, episode: null, episodeId: null };
 }
 
-/** Clears a flag whose hold has run out by time alone, so the next bad report
- *  seeds a NEW episode. Returns whether it cleared. */
+/** Clears a flag whose hold ran out by time alone, so the next bad report seeds a new episode. Returns whether it cleared. */
 function sweepSticky(s: Sticky<unknown>, now: number): boolean {
   if (!s.on || isHeldAt(s.lastBadAt, now)) return false;
   s.on = false;
@@ -183,17 +99,9 @@ function sweepSticky(s: Sticky<unknown>, now: number): boolean {
   return true;
 }
 
-/**
- * Folds one report into a flag. `bad` is the caller's own verdict on THIS
- * report (and, for struggling, on the window it leaves) — it re-arms the hold
- * only when true, never off the window alone (see Sticky.lastBadAt). `fresh`
- * is the episode this call's window would seed; `peak` decides, once the flag
- * was already on, whether the held episode or `fresh` stands, and must return
- * the held object itself when nothing got worse.
- *
- * @returns the new state, and whether the flag flipped or the held peak moved
- *   — the part of `changed` this flag contributes.
- */
+/** Folds one report into a flag. `bad` is the verdict on THIS report; only it re-arms the hold, never the window alone.
+ *  `peak` must return the held object itself when nothing got worse. Returns the new state and whether the flag
+ *  flipped or the peak moved. */
 function advanceSticky<E>(
   prev: Sticky<E>,
   bad: boolean,
@@ -247,18 +155,8 @@ export interface Totals {
   stalls: number;
 }
 
-/**
- * A single comparable measure of how bad ONE window's totals are, used only
- * to decide whether a later window inside the same episode becomes the new
- * peak (see Sticky.episode's own comment) — never to decide struggling itself,
- * which stays classifyWindow()'s own `>`/`>=` rules.
- *
- * Both axes are normalized against their OWN threshold (1.0 is exactly the
- * line classifyWindow() draws on that axis), so a window that is mildly over
- * on both counts can still lose to one that is badly over on just one, and a
- * stall-only episode's peak is judged purely on stalls without a zero
- * dropped-fraction pulling it down.
- */
+/** One comparable measure of a window's badness, for choosing a new episode peak only (never struggling itself).
+ *  Each axis is normalized to its own threshold so a stall-only episode is not pulled down by a zero dropped fraction. */
 function severity(totals: Totals): number {
   const droppedRatio =
     totals.decoded === 0
@@ -280,17 +178,8 @@ function sumSamples(samples: readonly Sample[]): Totals {
   return { decoded, dropped, stalls };
 }
 
-/**
- * Which of the two thresholds one window's totals cross: more than
- * DROPPED_FRACTION of decoded frames dropped, and STALLS_IN_WINDOW stalls or
- * more. The one statement of the struggle rule — isBadWindow() below arms the
- * sticky flag on either, and the Screens card (outputs-section.tsx) picks its
- * sentences by which, so the two cannot disagree on where the lines are.
- *
- * `>`, not `>=`: 50 dropped of 1000 decoded is exactly 5% and must read as
- * NOT struggling; 51 is 5.1% and must. Flip this to `>=` and the "50
- * dropped: not struggling" case goes red — that is the guard's own proof.
- */
+/** Which thresholds a window crosses: the one statement of the struggle rule, shared by record() and the Screens card.
+ *  `>`, not `>=`: 50 of 1000 dropped is exactly 5% and must not read as struggling. */
 export function classifyWindow(totals: Totals): { droppedBad: boolean; stallsBad: boolean } {
   return {
     droppedBad: totals.decoded === 0 ? totals.dropped > 0 : totals.dropped / totals.decoded > DROPPED_FRACTION,
@@ -298,70 +187,30 @@ export function classifyWindow(totals: Totals): { droppedBad: boolean; stallsBad
   };
 }
 
-/** Whether this window's own totals are bad enough to (re)arm the sticky
- *  flag — never read directly as `struggling` itself; see `Sticky.lastBadAt`. */
-function isBadWindow(totals: Totals): boolean {
-  const { droppedBad, stallsBad } = classifyWindow(totals);
-  return droppedBad || stallsBad;
-}
-
-/** Whether a sticky flag reads true AT `at`, given the last time its own
- *  check was bad (`Sticky.lastBadAt`) — the one place record(), sweep() and
- *  snapshot() do this for BOTH flags, so they can never drift on what "held for
- *  CLEAR_AFTER_MS" means. */
+/** Whether a sticky flag reads true at `at`: the one definition record(), sweep() and snapshot() share. */
 function isHeldAt(lastBadAt: number | null, at: number): boolean {
   return lastBadAt !== null && at - lastBadAt < CLEAR_AFTER_MS;
 }
 
-/** A `snapshot()` entry's own (outputId, feedId) identity, as a Map key —
- *  video-service.ts uses this to diff a before/after snapshot pair and log
- *  the flip. Exported rather than reimplemented there so the two files
- *  cannot disagree on what identifies a pair. */
+/** A pair's Map key; exported so video-service.ts's before/after snapshot diff agrees on what identifies a pair. */
 export function pairKey(outputId: string, feedId: string): string {
   return `${outputId}\u0000${feedId}`;
 }
 
 export class PlaybackHealth {
-  /** outputId -> feedId -> that pair's state. A composite string key over
-   *  two Maps rather than one flat `Map<string, Pair>` keyed on
-   *  `pairKey()` would also satisfy "never a plain object", but nesting by
-   *  outputId is what lets a screen's own pairs be pruned and read without
-   *  scanning every OTHER screen's entries too. Both outputId and feedId
-   *  arrive on an unauthenticated LAN POST — a plain object keyed by either
-   *  is exactly the request-keyed-property-injection shape this repo fixes
-   *  with Maps. */
+  /** outputId -> feedId -> pair state. Maps, never plain objects: both ids arrive on an unauthenticated LAN POST
+   *  (property injection). Nested so one screen's pairs prune without scanning the rest. */
   private readonly pairs = new Map<string, Map<string, Pair>>();
-  /** The next Sticky.episodeId to mint — see its own field comment. A plain
-   *  incrementing counter, never a timestamp: two episodes starting from
-   *  record() calls at the exact same `now` (the sweep-then-reflag scenario
-   *  this exists for is precisely that) must still mint DIFFERENT ids. */
+  /** Next Sticky.episodeId. A counter, not a timestamp: two episodes minted at the same `now` must differ. */
   private nextEpisodeId = 1;
 
   private pruneSamples(samples: readonly Sample[], now: number): Sample[] {
     return samples.filter((s) => now - s.at < WINDOW_MS);
   }
 
-  /**
-   * Brings every pair (any output, not only the one reporting) up to `now`
-   * without a report of its own: removes a pair whose last report is
-   * WINDOW_MS or older, and clears the sticky flag and episode of a pair
-   * whose flag has run out by time alone. Run at the start of every record()
-   * call and by tick() — presence heartbeats arrive roughly every 10 s from
-   * any screen currently playing something (see VideoPlaybackReport's own
-   * comment), so in a building with more than one screen live this doubles
-   * as the sweep that notices ANOTHER screen going quiet, not only the one
-   * that just called in. A lone screen that stops reporting entirely is still
-   * caught the next time anything reads `snapshot()` — its own defensive age
-   * check does not depend on this sweep having run.
-   *
-   * Clearing each flag and its episode here, not only in record() for the
-   * pair reporting, is what makes the next bad report on a time-cleared pair
-   * a NEW episode: advanceSticky() reads "was it on" off the stored flag, and
-   * a stale `true` kept the cleared episode's numbers as the new one's peak.
-   *
-   * @returns whether `snapshot()` now reads differently — a pair left, or a
-   *   flag cleared — folded into record()'s own `changed` result.
-   */
+  /** Brings every pair (any output) up to `now`: drops pairs aged past WINDOW_MS and clears flags that ran out by time.
+   *  Clearing here, not only for the reporting pair, makes the next bad report a NEW episode (a stale `on` kept the old peak).
+   *  Returns whether snapshot() now reads differently. */
   private sweep(now: number): boolean {
     let changed = false;
     for (const [outputId, byFeed] of this.pairs) {
@@ -380,22 +229,9 @@ export class PlaybackHealth {
     return changed;
   }
 
-  /**
-   * Records one heartbeat's reports for one screen. `reports` must already
-   * be refusal-checked (parseVideoReports) and filtered to feed ids this
-   * server currently holds — record() trusts both, the same contract
-   * markRequested() documents in video-service.ts for its own caller.
-   *
-   * @returns whether `snapshot()` would now read differently: a struggling
-   *   flag flipped (here, or cleared by time in this call's sweep), a pair
-   *   appeared, a pair left (aged out, this call or a previous one this
-   *   call's sweep just noticed), or a currently-struggling pair's
-   *   `episode` moved. A struggling pair's live window moving while its
-   *   episode holds is not a change: the Screens card and the log line read
-   *   the episode. video-service.ts publishes only then — never on every
-   *   heartbeat from a screen playing cleanly, nor from one struggling no
-   *   worse than its worst minute.
-   */
+  /** Records one heartbeat's reports for one screen; `reports` must already be parseVideoReports-checked and filtered to known feed ids.
+   *  Returns whether snapshot() would read differently (flag flipped, pair appeared or left, an episode moved):
+   *  video-service.ts publishes only then. A live window moving while the episode holds is not a change. */
   record(outputId: string, reports: readonly VideoPlaybackReport[], now: number): boolean {
     let changed = this.sweep(now);
     if (reports.length === 0) return changed;
@@ -403,14 +239,8 @@ export class PlaybackHealth {
     const byFeed = this.pairs.get(outputId) ?? new Map<string, Pair>();
     if (!this.pairs.has(outputId)) this.pairs.set(outputId, byFeed);
 
-    // Two widgets on the same screen can report the same feed id — folded
-    // together here so a pair stays one entry regardless of how many
-    // widgets on this screen are showing it. Order within the heartbeat
-    // decides which report's via/width/height wins for a shared feed; there
-    // is no single "right" answer when two widgets genuinely differ; both
-    // report the same decoder's own frame size in every real case.
-    // The receive-delay figure folds as a MAX, not a sum: it is not a count,
-    // and the worse of two widgets' views of one feed is the one to act on.
+    // Two widgets on one screen can report the same feed: folded into one pair (the last report's via/width/height wins).
+    // The receive-delay figure folds as a MAX: the worse view is the one to act on.
     const merged = new Map<string, { via: "webrtc" | "hls"; width: number; height: number; decoded: number; dropped: number; stalls: number; jitterBufferMs: number | null }>();
     for (const r of reports) {
       const acc = merged.get(r.feedId);
@@ -438,10 +268,7 @@ export class PlaybackHealth {
     for (const [feedId, r] of merged) {
       const existing = byFeed.get(feedId);
       const samples = this.pruneSamples(existing?.samples ?? [], now);
-      // At the cap, merge into the newest held sample rather than growing
-      // further — see MAX_SAMPLES_PER_PAIR's own comment. Summing the counts
-      // keeps sumSamples() exact; the merged entry's own `at` becomes `now`,
-      // which is what "the newest" means for a future prune.
+      // At the cap, merge into the newest sample (see MAX_SAMPLES_PER_PAIR); its `at` becomes now.
       if (samples.length >= MAX_SAMPLES_PER_PAIR) {
         const newest = samples[samples.length - 1]!;
         samples[samples.length - 1] = {
@@ -455,31 +282,20 @@ export class PlaybackHealth {
         samples.push({ at: now, decoded: r.decoded, dropped: r.dropped, stalls: r.stalls, jitterBufferMs: r.jitterBufferMs });
       }
       const totals = sumSamples(samples);
-      // Re-arm only when THIS sample itself is bad — not merely when the
-      // cumulative window still reads bad, which a clean sample can do for
-      // as long as an OLDER bad one is still inside it. Without the
-      // `sampleIsBad` half, a single stall (or dropped frame) at t0 followed
-      // by clean heartbeats every 10 s keeps re-arming on EVERY one of them
-      // for as long as isBadWindow() stays true from the original sample
-      // alone — pushing the clear boundary out well past 60 s after the
-      // actual last bad sample, exactly the "clears 80 s after the last
-      // dropping sample" bug this guards.
+      // Re-arm only when THIS sample is bad, not when the window still reads bad: otherwise one old bad sample plus
+      // clean heartbeats re-arms on every one, and the flag clears 80 s after the last bad sample instead of 60.
       const sampleIsBad = r.dropped > 0 || r.stalls > 0;
+      const crossed = classifyWindow(totals);
       const struggle = advanceSticky(
         existing?.struggle ?? newSticky<StruggleEpisode>(),
-        sampleIsBad && isBadWindow(totals),
+        sampleIsBad && (crossed.droppedBad || crossed.stallsBad),
         now,
         { dropped: totals.dropped, decoded: totals.decoded, stalls: totals.stalls, width: r.width, height: r.height },
-        // Only a window STRICTLY worse than the held peak replaces it — see
-        // severity()'s own comment.
         (held, fresh) => (severity(fresh) > severity(held) ? fresh : held),
         () => this.nextEpisodeId++,
       );
 
-      // Lagging: re-armed only by THIS report's own figure (the window's
-      // worst is over the line exactly when some report in it was, so
-      // reading the window instead would re-arm on every clean heartbeat for
-      // as long as one old bad report stayed inside it).
+      // Lagging: re-armed only by THIS report's figure; the window's worst would re-arm on every clean heartbeat.
       const lag = advanceSticky(
         existing?.lag ?? newSticky<LagPeak>(),
         (r.jitterBufferMs ?? 0) > LAGGING_MS,
@@ -491,26 +307,14 @@ export class PlaybackHealth {
 
       byFeed.set(feedId, { via: r.via, width: r.width, height: r.height, reportedAt: now, samples, struggle: struggle.next, lag: lag.next });
 
-      // A pair appearing, a flag flipping or a held peak moving is a change.
-      // The episode is replaced, never mutated, so a new object is exactly
-      // "the peak moved"; the live window moving alone is not: the card and
-      // the log read the episode.
+      // A pair appearing, a flag flipping or a held peak moving is a change; the live window moving alone is not.
       if (!existing || struggle.changed || lag.changed) changed = true;
     }
     return changed;
   }
 
-  /**
-   * Removes every pair naming `feedId`, whichever output reported it —
-   * video-service.ts's removeFeed() calls this alongside its own cleanup of
-   * lastPaths/bframesMarks/lastLoggedState/etc. for the same feed id. Without
-   * it, a feed deleted while struggling and then RE-ADDED under the same
-   * name (feedIdFor() is deterministic from the name, so this is not a rare
-   * shape) would read as struggling again for up to WINDOW_MS on a build
-   * that has never actually measured the new feed's playback at all — the
-   * old feed's history, not its own, the same failure mode the other
-   * per-feed maps are already cleared for.
-   */
+  /** Removes every pair naming `feedId`: a feed deleted while struggling and re-added under the same name (ids are
+   *  deterministic) would otherwise read as struggling with no measurement of its own. */
   forgetFeed(feedId: string): void {
     for (const [outputId, byFeed] of this.pairs) {
       byFeed.delete(feedId);
@@ -523,30 +327,18 @@ export class PlaybackHealth {
     return this.pairs.get(outputId)?.get(feedId)?.samples.length ?? 0;
   }
 
-  /** A pair's current lagging-episode identity, or null when not lagging —
-   *  video-service.ts's logLaggingFlips reads this the way logPlaybackFlips
-   *  reads episodeIdFor(), for the same reason: a clear and re-flag inside one
-   *  record() call never shows as a flip in a before/after of `lagging`. */
+  /** A pair's lagging-episode identity, or null; read by video-service.ts's logLaggingFlips, since a clear and re-flag
+   *  inside one record() never shows as a flip in a before/after of `lagging`. */
   laggingEpisodeIdFor(outputId: string, feedId: string): number | null {
     return this.pairs.get(outputId)?.get(feedId)?.lag.episodeId ?? null;
   }
 
-  /** A pair's current episode identity, or null when not struggling —
-   *  video-service.ts's logPlaybackFlips reads this, never `snapshot()`'s own
-   *  `episode` (a fresh object every call, so never comparable by reference
-   *  across calls, and equal-by-value even for two genuinely different
-   *  episodes that happen to share the same numbers). See Sticky.episodeId's
-   *  own comment. */
+  /** A pair's struggling-episode identity, or null; compared instead of snapshot()'s `episode`, a fresh object every call. */
   episodeIdFor(outputId: string, feedId: string): number | null {
     return this.pairs.get(outputId)?.get(feedId)?.struggle.episodeId ?? null;
   }
 
-  /** Every currently-live pair's health, in no particular order —
-   *  video-service.ts and the Screens page both filter/group by outputId or
-   *  feedId themselves. A pair whose last report is
-   *  WINDOW_MS old or older is left out even if record() has not run since
-   *  (and so never swept it out of the underlying map) — this is the
-   *  correctness backstop sweep() does not have to be relied on for. */
+  /** Every live pair's health, in no particular order. A pair whose last report is WINDOW_MS old is left out even if never swept. */
   snapshot(now: number): ScreenVideoHealth[] {
     const out: ScreenVideoHealth[] = [];
     for (const [outputId, byFeed] of this.pairs) {
@@ -554,10 +346,7 @@ export class PlaybackHealth {
         if (now - pair.reportedAt >= WINDOW_MS) continue;
         const inWindow = this.pruneSamples(pair.samples, now);
         const totals = sumSamples(inWindow);
-        // Recomputed fresh, the same way each flag itself always is — never a
-        // bare read of the stored episode, which would still show a stale
-        // peak for however long it takes the NEXT record() call to notice
-        // the sticky flag has actually cleared by elapsed time alone.
+        // Recomputed fresh, never a bare read of the stored episode, which stays stale until the next record() notices the clear.
         const struggling = isHeldAt(pair.struggle.lastBadAt, now);
         const lagging = isHeldAt(pair.lag.lastBadAt, now);
         const struggleEpisode = struggling ? pair.struggle.episode : null;
@@ -591,32 +380,19 @@ export class PlaybackHealth {
     return out;
   }
 
-  /**
-   * The earliest future moment ANY held pair's own state would change with
-   * NO further heartbeat: either it ages out of `snapshot()` entirely
-   * (`reportedAt + WINDOW_MS`), or a currently-struggling or lagging pair's
-   * sticky flag clears (`lastBadAt + CLEAR_AFTER_MS`) — whichever comes first, over every
-   * pair. `null` with nothing held. video-service.ts arms its one expiry
-   * timer to this and re-arms after every record() and after the timer
-   * itself fires — see its own comment for why this is a single timer over
-   * every pair rather than one per pair.
-   */
+  /** Earliest future moment a pair's state changes with no heartbeat (it ages out, or a flag clears); null with nothing held.
+   *  video-service.ts arms its one expiry timer to this. */
   nextExpiryAt(now: number): number | null {
     let earliest: number | null = null;
     for (const byFeed of this.pairs.values()) {
       for (const pair of byFeed.values()) {
         const ageOutAt = pair.reportedAt + WINDOW_MS;
-        // No "still in the future" check here, unlike clearAt below: a past
-        // ageOutAt is a pair still waiting to be swept, so firing at once is
-        // right, and the sweep removes it, so it cannot fire again.
+        // A past ageOutAt fires at once, and the sweep then removes it.
         if (earliest === null || ageOutAt < earliest) earliest = ageOutAt;
         for (const flag of [pair.struggle, pair.lag]) {
           if (flag.lastBadAt === null) continue;
           const clearAt = flag.lastBadAt + CLEAR_AFTER_MS;
-          // Only while still in the future: a flag that is not currently on
-          // already has clearAt in the past, and scheduling a timer for a
-          // moment that has already happened would fire at once, forever,
-          // for a fact nothing needs telling again.
+          // Only while in the future: a past clearAt would fire a timer at once, forever.
           if (clearAt > now && (earliest === null || clearAt < earliest)) earliest = clearAt;
         }
       }
@@ -624,17 +400,8 @@ export class PlaybackHealth {
     return earliest;
   }
 
-  /**
-   * Runs sweep() — actually removing stale pairs from the map, not merely
-   * excluding them from what is returned, and clearing a flag that has run
-   * out by time — and returns what `snapshot()` now says. This is the ONE
-   * caller with no heartbeat of its own behind it (video-service.ts's
-   * one-shot expiry timer): every other caller reaches `sweep()` through
-   * `record()`, which always has a fresh report to fold in. Without an
-   * actual sweep here, a pair nothing ever heartbeats again (a struggling
-   * screen that goes dark) would sit in memory forever — `snapshot()`'s own
-   * age check keeps it out of what any READER sees, but never frees it.
-   */
+  /** sweep() then snapshot(): the one caller with no heartbeat behind it (the expiry timer). Without an actual sweep,
+   *  a pair that never reports again would sit in memory forever. */
   tick(now: number): ScreenVideoHealth[] {
     this.sweep(now);
     return this.snapshot(now);
@@ -646,27 +413,15 @@ function isCountUpTo(max: number): (n: unknown) => n is number {
 }
 const isReportCount = isCountUpTo(MAX_COUNT_PER_REPORT);
 const isDimension = isCountUpTo(MAX_DIMENSION);
-/** A receive-delay figure: absent or null (a page older than the figure, HLS,
- *  or a browser that cannot measure it) reads as null; anything else must be
- *  a finite number from 0 to MAX_LAG_MS, or the whole array is refused. */
+/** A receive-delay figure: absent/null reads as null; otherwise a finite 0..MAX_LAG_MS, or the whole array is refused. */
 function lagFigure(n: unknown): number | null | undefined {
   if (n === undefined || n === null) return null;
   return typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= MAX_LAG_MS ? n : undefined;
 }
 
-/**
- * `body.video`'s refusal rules: a non-array, more than MAX_REPORTS entries,
- * or any single entry with a non-string/empty `feedId`, a `via` other than
- * "webrtc"/"hls", a decoded/dropped/stalls that is not a whole number from 0
- * to MAX_COUNT_PER_REPORT, or a width/height that is not a whole number from
- * 0 to MAX_DIMENSION, or a `jitterBufferMs` that is neither absent/null nor a
- * finite number from 0 to MAX_LAG_MS, refuses the WHOLE array — `null`, never
- * a partial one. A malformed screen must not be able to poison one pair's
- * numbers while its others look normal, and the caller reads `null` the
- * same way it reads "no `video` field at all": nothing to record this
- * heartbeat. The heartbeat's PRESENCE half (displayHeartbeat) is untouched
- * either way — refusing `video` is not refusing that the screen is alive.
- */
+/** `body.video`'s refusal rules: a non-array, over MAX_REPORTS, or any bad entry (shape, via, counts, dimensions, lag figure)
+ *  refuses the WHOLE array (null), so a malformed screen cannot poison one pair while its others look normal.
+ *  The heartbeat's presence half is unaffected. */
 export function parseVideoReports(body: unknown): VideoPlaybackReport[] | null {
   if (!Array.isArray(body) || body.length > MAX_REPORTS) return null;
   const out: VideoPlaybackReport[] = [];

@@ -24,18 +24,26 @@ import { before, beforeEach, describe, it } from "node:test";
 import type { CalendarGrid } from "../types/calendar.js";
 import type { View } from "../types/stage.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-cal-cast-", { home: true });
 
 const { calendarBroadcaster, CALENDAR_CHANNEL } = await import("./calendar-broadcaster.js");
 const { stageController } = await import("./stage-controller.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoLive } = await import("./pco-live.js");
 const { addBroadcastListener, setSubscriberCheck } = await import("./broadcaster.js");
+const { settingsStore } = await import("./settings-store.js");
+const { captureConsole } = await import("./fixtures/capture-console.js");
 
 /** Every frame that actually went out, in order. */
 let frames: { channel: string; payload: unknown }[] = [];
 
 /** What getCalendarGrid will answer with next, by view id. */
 let answer: (viewId: string | null) => CalendarGrid | Promise<CalendarGrid> = () => grid([]);
+
+/** Called on every frame, for a test that acts the moment one goes out. */
+let onFrame: ((channel: string) => void) | null = null;
 
 /** How many times Planning Center was actually asked. */
 let reads = 0;
@@ -70,6 +78,7 @@ function grid(names: string[], monthLabel = "August 2026"): CalendarGrid {
 before(() => {
   addBroadcastListener((channel: string, payload: unknown) => {
     frames.push({ channel, payload });
+    onFrame?.(channel);
   });
   // Pretend a display is watching, so the demand gate is not what makes these
   // pass — the gate has its own test below.
@@ -304,6 +313,40 @@ describe("two refreshes at once", () => {
     assert.equal(calendarBroadcaster.getLatest()["v-cal"].days[0].events[0].name, "Fresh");
   });
 
+  // A refresh landing in the microtasks between the last pass's trailing check
+  // and the clearing of the in-flight mark joined a pass that had finished:
+  // no read happened, and a filter change resolved with the old grid. Every
+  // depth from the broadcast on is tried, since which one is the gap depends
+  // on how many awaits sit between the broadcast and the return.
+  for (let depth = 0; depth <= 6; depth++) {
+    it(`a refresh ${depth} microtasks after a broadcast still reads (no gap after the last pass)`, async () => {
+      answer = () => grid(["Before"]);
+      let late: Promise<unknown> | null = null;
+      onFrame = (channel) => {
+        if (channel !== CALENDAR_CHANNEL || late) return;
+        answer = () => grid(["After"]);
+        let hop = () => {
+          late = calendarBroadcaster.refresh(true);
+        };
+        for (let i = 0; i < depth; i++) {
+          const next = hop;
+          hop = () => queueMicrotask(next);
+        }
+        queueMicrotask(hop);
+      };
+      try {
+        await calendarBroadcaster.refresh(true);
+        for (let i = 0; i < 20 && !late; i++) await Promise.resolve();
+        assert.ok(late, "precondition: the late refresh was made");
+        await late;
+      } finally {
+        onFrame = null;
+      }
+      assert.equal(reads, 2, `the late refresh joined a finished pass and read nothing (${reads} reads)`);
+      assert.equal(calendarBroadcaster.getLatest()["v-cal"].days[0].events[0].name, "After");
+    });
+  }
+
   it("a forced arrival still forces the pass it is folded into", async () => {
     // The gate is shut, so only `force` can make the trailing pass read at all.
     // Losing the flag on the way through the coalesce would leave the operator's
@@ -328,5 +371,147 @@ describe("two refreshes at once", () => {
     } finally {
       setSubscriberCheck(() => true);
     }
+  });
+});
+
+describe("what the grid is built from changing", () => {
+  // The grid is built under one Planning Center organization and one zone's day
+  // buckets. Connecting or clearing credentials, or moving the app time zone,
+  // left the walls on the old grid for up to three minutes. Driven through the
+  // real controller setters; only the read of Planning Center is replaced.
+  const ctl = stageController as unknown as {
+    refreshServiceWindows: () => Promise<void>;
+  };
+
+  /** The read a change started, if one did. refresh() sets inFlight synchronously. */
+  /** Waits out a pass still running and says whether Planning Center was read
+   *  since `reads` was last reset. A pass can finish before the caller looks,
+   *  so the in-flight mark alone cannot say a read happened. */
+  async function startedRead(): Promise<boolean> {
+    const running = (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    if (running) await running;
+    return reads > 0;
+  }
+
+  beforeEach(() => {
+    ctl.refreshServiceWindows = async () => {};
+    setPcoAccount(pcoHttp, null, null);
+  });
+
+  it("connecting credentials refreshes the grid once", async () => {
+    pcoHttp.configure("app-1", "secret-1");
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+    assert.equal(frames.length, 1);
+  });
+
+  it("clearing credentials refreshes the grid once", async () => {
+    pcoHttp.configure("app-1", "secret-1");
+    await startedRead();
+    reads = 0;
+    pcoHttp.configure(null, null);
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+  });
+
+  it("applying the same credentials again refreshes nothing", async () => {
+    pcoHttp.configure("app-1", "secret-1");
+    await startedRead();
+    reads = 0;
+    pcoLive.setCountdownTarget("service-time");
+    pcoHttp.configure("app-1", "secret-1");
+    assert.equal(await startedRead(), false);
+    assert.equal(reads, 0);
+  });
+
+  it("changing the app time zone refreshes the grid once; saving the same zone again does not", async () => {
+    await stageController.setTimezone("America/Chicago");
+    await startedRead();
+    reads = 0;
+    await stageController.setTimezone("America/New_York");
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+    reads = 0;
+    await stageController.setTimezone("America/New_York");
+    assert.equal(await startedRead(), false);
+    assert.equal(reads, 0);
+  });
+
+  it("a change does not force past the subscriber gate", async () => {
+    setSubscriberCheck(() => false);
+    pcoHttp.configure("app-2", "secret-2");
+    await startedRead();
+    setSubscriberCheck(() => true);
+    assert.equal(reads, 0);
+  });
+
+  it("a secret rotated under the same app id refreshes the grid", async () => {
+    pcoHttp.configure("app-1", "secret-1");
+    await startedRead();
+    reads = 0;
+    pcoHttp.configure("app-1", "secret-2");
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+  });
+
+  it("Refresh now refreshes the grid; the unattended tick does not", async (t) => {
+    captureConsole(t, "log");
+    (stageController as unknown as { state: Record<string, unknown> }).state = {
+      ...stageController.getState(),
+      planMode: "manual",
+      planId: null,
+      serviceTypeId: null,
+      views: [{ id: "v-cal", name: "Office Calendar", kind: "calendar", createdAt: "" }],
+    };
+    await stageController.refresh(false);
+    assert.equal(await startedRead(), false);
+    await stageController.refresh(true);
+    await startedRead();
+    assert.equal(reads, 1);
+  });
+
+  it("Refresh now's wall refresh reads after the calendar cache was cleared", async (t) => {
+    captureConsole(t, "log");
+    (stageController as unknown as { state: Record<string, unknown> }).state = {
+      ...stageController.getState(),
+      planMode: "manual",
+      planId: null,
+      serviceTypeId: null,
+      views: [{ id: "v-cal", name: "Office Calendar", kind: "calendar", createdAt: "" }],
+    };
+    const { pcoCalendarService } = await import("./pco-calendar-service.js");
+    let cleared = false;
+    const realClear = pcoCalendarService.clearCache.bind(pcoCalendarService);
+    pcoCalendarService.clearCache = () => {
+      cleared = true;
+      realClear();
+    };
+    let clearedAtRead: boolean | null = null;
+    answer = () => {
+      clearedAtRead ??= cleared;
+      return grid([]);
+    };
+    try {
+      await stageController.refresh(true);
+      await startedRead();
+    } finally {
+      pcoCalendarService.clearCache = realClear;
+    }
+    assert.equal(clearedAtRead, true, "the walls read the calendar client's stale cache");
+  });
+
+  it("any settings write that moves the zone refreshes the grid, not only the zone route", async () => {
+    // Every path in and out of settings funnels through syncTimeZone. A restore is
+    // not driven here: it writes the file and the process exits about a second
+    // later, so there is no live grid left to tell.
+    await settingsStore.patch({ timezone: "America/Chicago" });
+    await startedRead();
+    reads = 0;
+    await settingsStore.patch({ timezone: "Pacific/Auckland" });
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+    reads = 0;
+    await settingsStore.patch({ timezone: "Pacific/Auckland" });
+    assert.equal(await startedRead(), false);
   });
 });

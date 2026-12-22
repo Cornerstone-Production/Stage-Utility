@@ -171,7 +171,8 @@ describe("fetching the helper from the release", () => {
     assert.ok(lines.some((l) => l === `[output-helper] read the SHA-256 of ${ZIP.name} from the release record for v${VERSION}`), lines.join("\n"));
 
     assert.ok(lines.some((l) => l.startsWith("[output-helper] fetched StageUtilityOutput-arm64.zip") && l.includes("verified its SHA-256")), lines.join("\n"));
-    assert.ok(lines.some((l) => l.startsWith("[output-helper] serving StageUtilityOutput-arm64.zip from the cache")), lines.join("\n"));
+    // A cache hit is a success every Mac's every request makes: not logged.
+    assert.ok(!lines.some((l) => l.includes("from the cache")), lines.join("\n"));
   });
 
   it("refuses a download whose digest is not the published one, and caches nothing", async (t) => {

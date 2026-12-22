@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { ServiceSplHistory } from "../types/history.js";
 
 tempDataDir("stage-spl-summary-", { home: true });
 
@@ -129,5 +130,17 @@ describe("a legacy record", () => {
     // "SPL A Fast" is the record's own key, so it is offered from the item's
     // legacy fields — which is exactly what a legacy reader showed.
     assert.equal(metrics["SPL A Fast"].max, 999);
+  });
+});
+
+describe("a summary keyed by stored metric names", () => {
+  it("has no prototype, and a metric named __proto__ neither sets one nor lands in it", async () => {
+    // As a stored record reads back: JSON.parse makes "__proto__" an own key.
+    const metrics = JSON.parse('{"__proto__": {"max": 96, "avg": null, "leq": 90, "count": 5}, "toString": {"max": 94, "avg": null, "leq": 88, "count": 5}}');
+    await splHistoryStore.upsert(record("proto-summary", [metrics]));
+    const row = (await splHistoryStore.summary()).find((r) => r.serviceKey === "proto-summary")!;
+    assert.equal(Object.getPrototypeOf(row.metrics), null);
+    assert.equal(Object.hasOwn(row.metrics, "__proto__"), false);
+    assert.equal(row.metrics["toString"]?.max, 94);
   });
 });

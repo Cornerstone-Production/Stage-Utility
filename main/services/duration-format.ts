@@ -31,13 +31,13 @@ export interface HmsOptions {
   zero?: string;
 }
 
-export const MINUS = "−";
+const MINUS = "−";
 
 /** Seconds as "m:ss" or "h:mm:ss". See HmsOptions for the deliberate variants. */
 export function formatHms(sec: number, opts: HmsOptions = {}): string {
   const { round = "round", hours = "auto", padHours = false, negative = "clamp", days = false, zero } = opts;
   const rounded = round === "floor" ? Math.floor(sec) : Math.round(sec);
-  const neg = negative === "minus" && sec < 0;
+  const neg = negative === "minus" && rounded < 0;
   const s = negative === "minus" ? Math.abs(rounded) : Math.max(0, rounded);
   if (s === 0 && zero !== undefined) return zero;
   const sign = neg ? MINUS : "";

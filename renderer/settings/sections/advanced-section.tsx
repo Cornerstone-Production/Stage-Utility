@@ -3,7 +3,9 @@ import { availableCount } from "@main/services/update/availability";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, RefreshCwIcon, DownloadIcon, CheckCircle2Icon, AlertTriangleIcon, XIcon, RotateCwIcon, LockIcon, FileTextIcon } from "lucide-react";
-import { invoke, onNotification, type ApiError } from "../../lib/api";
+import { fetchDownload, invoke, lockedReasons, onNotification } from "../../lib/api";
+import { downloadBlob } from "../../lib/download";
+import { logFailure, reportFailure } from "../../lib/report-failure";
 import { useServerNow } from "../../lib/server-clock";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import {
@@ -35,6 +37,8 @@ import { logReadFailure } from "../../lib/client-log";
 import { DataArchivePanel } from "./data-archive-panel";
 import { SERVER_ID_FLASH, ServerIdStatus } from "./server-id-field";
 import { HostNamesCard } from "./host-names-card";
+import { listLoadState, useLogLoadFailure } from "../../components/integration-row-list";
+import { useSavedState } from "../../lib/use-resync-on";
 import { HistoryMilestonesPanel } from "./history-milestones-panel";
 import { WhatsNewButton } from "./whats-new";
 import { GuardedButton } from "./guarded-button";
@@ -46,8 +50,9 @@ import { clockOptions, displayTimeZone, formatClock, formatDate, formatDateTime,
 import { appZoneOf } from "../../lib/app-zone";
 import { weekdayOf } from "@main/services/app-timezone";
 import type { BackupSchedule } from "../../../main/services/backup-scheduler";
+import type { ClearedCredential } from "@main/services/restore-credentials";
 import type { SectionProps } from "../types";
-import { restartConsequence, restartOutcome } from "../../lib/restart-warning";
+import { clearedCredentialsMessage, restartConsequence, restartOutcome } from "../../lib/restart-warning";
 import { useUpdateStatus } from "../../app/queries";
 import { plural } from "@main/services/plural";
 import { useRevealTarget } from "../../app/flash";
@@ -93,6 +98,38 @@ export function offersServerLog(query: string): boolean {
  */
 
 /** An install with no usable updater draws only the status line. Gated on a check having confirmed it. */
+/**
+ * What the operator is asked before an action overrides a service under way:
+ * `consequence` opens the sentence the reasons finish, `verb` ends the button.
+ */
+function confirmServiceOverride(consequence: string, reasons: string[], verb: string): Promise<boolean> {
+  return confirm({
+    title: "Service in progress",
+    message: `${consequence} ${reasons.join(", ")}. It's safest to wait until the service is over.`,
+    confirmLabel: `Override & ${verb}`,
+    destructive: true,
+  });
+}
+
+/**
+ * Send an action the server refuses (409 `locked`) while a service is under way. A
+ * refusal is asked about once, with confirmServiceOverride, and sent again with
+ * `override` only if confirmed. Undefined when the operator kept the service; any
+ * other failure is thrown.
+ */
+async function sendUnderLock<T>(send: (override: boolean) => Promise<T>, consequence: string, verb: string): Promise<T | undefined> {
+  try {
+    return await send(false);
+  } catch (e) {
+    const reasons = lockedReasons(e);
+    if (!reasons) throw e;
+    return (await confirmServiceOverride(consequence, reasons, verb)) ? send(true) : undefined;
+  }
+}
+
+const SWITCH_INTERRUPTS = "Switching tracks reinstalls, rebuilds, and restarts the server, interrupting:";
+const RESTORE_INTERRUPTS = "Restoring restarts the server and would interrupt:";
+
 function hasNoUpdater(s: SectionProps["updateStatus"]): boolean {
   return !!s && s.canUpdate === false && !!s.lastCheckedAt;
 }
@@ -114,7 +151,9 @@ export type ShowRow = (id: AdvancedSettingId) => boolean;
 const SHOW_ALL: ShowRow = () => true;
 
 /** What a call that restarts the server answers: why it could not arrange its own relaunch, if it could not. */
-type RestartAnswer = { relaunchFailure?: string };
+/** `leftOut`: a restore's sentence naming the views it left out whole; `credentialsCleared`:
+ *  the stored credentials it cleared that can be entered again, each with why (restartResponse). */
+type RestartAnswer = { relaunchFailure?: string; leftOut?: string[]; credentialsCleared?: ClearedCredential[] };
 
 const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ANY_DAY = "any";
@@ -326,33 +365,20 @@ export function UpdatesPanel({
   const restartGuard = guard ?? (lockUnread ? ["the service state could not be checked"] : null);
 
   async function onUpdateNow() {
+    const confirmOverride = (reasons: string[]) => confirmServiceOverride("Updating restarts the server and would interrupt:", reasons, "update anyway");
     if (lock?.active) {
-      if (
-        await confirm({
-          title: "Service in progress",
-          message: `Updating restarts the server and would interrupt: ${lock.reasons.join(", ")}. It's safest to wait until the service is over.`,
-          confirmLabel: "Override & update anyway",
-          destructive: true,
-        })
-      ) {
-        handlers.handleApplyUpdate(true);
-      }
+      if (await confirmOverride(lock.reasons)) await handlers.handleApplyUpdate(true);
       return;
     }
     if (await confirm({ title: "Update now?", message: "The displays will go blank and reload for a few seconds while the server restarts.", confirmLabel: "Update now" })) {
-      handlers.handleApplyUpdate();
+      // A lock the page had not read is refused by the server with its reasons, and asked about then, once.
+      const reasons = await handlers.handleApplyUpdate();
+      if (reasons && (await confirmOverride(reasons))) await handlers.handleApplyUpdate(true);
     }
   }
 
   async function onRestart() {
-    /** What the operator is asked before a restart overrides a service under way. */
-    const confirmOverride = (reasons: string[]) =>
-      confirm({
-        title: "Service in progress",
-        message: `Restarting the server would interrupt: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
-        confirmLabel: "Override & restart anyway",
-        destructive: true,
-      });
+    const confirmOverride = (reasons: string[]) => confirmServiceOverride("Restarting the server would interrupt:", reasons, "restart anyway");
     // `override` is sent only after a confirm said so. A lock that started after it was read is refused by the
     // server with its reasons, and asked about then; asked once, never in a loop.
     const doRestart = (override = false): void =>
@@ -361,8 +387,7 @@ export function UpdatesPanel({
           if (r?.relaunchFailure) window.alert(restartOutcome(s?.selfRecovers, "Restarting.", r.relaunchFailure));
         })
         .catch(async (e: unknown) => {
-          const refused = e as Partial<ApiError>;
-          const reasons = refused.status === 409 && Array.isArray(refused.body?.reasons) ? refused.body.reasons.map(String) : null;
+          const reasons = lockedReasons(e);
           if (reasons && !override) {
             if (await confirmOverride(reasons)) doRestart(true);
             return;
@@ -397,25 +422,20 @@ export function UpdatesPanel({
     const branch = trackSel ?? s?.branch ?? null;
     if (!branch || branch === s?.branch) return;
     const locked = lock?.active ?? false;
-    const ok = await confirm(
-      locked
-        ? {
-            title: "Service in progress",
-            message: `Switching tracks reinstalls, rebuilds, and restarts the server, interrupting: ${lock!.reasons.join(", ")}. It's safest to wait until the service is over.`,
-            confirmLabel: "Override & switch",
-            destructive: true,
-          }
-        : {
-            title: `Switch to "${branch}"?`,
-            message: `The server will reinstall + rebuild and restart (displays go blank for a few seconds), then follow the ${branch} branch.`,
-            confirmLabel: "Switch track",
-          },
-    );
-    if (ok) {
-      void invoke("update:setTrack", { branch, override: locked }).catch((e) =>
-        window.alert(`Track switch failed: ${errorMessage(e)}`),
-      );
-    }
+    const ok = locked
+      ? await confirmServiceOverride(SWITCH_INTERRUPTS, lock!.reasons, "switch")
+      : await confirm({
+          title: `Switch to "${branch}"?`,
+          message: `The server will reinstall + rebuild and restart (displays go blank for a few seconds), then follow the ${branch} branch.`,
+          confirmLabel: "Switch track",
+        });
+    if (!ok) return;
+    // Overridden already when the page read the lock; one it had not read is asked about once.
+    const send = (override: boolean) => invoke("update:setTrack", { branch, override: locked || override });
+    await (locked ? send(true) : sendUnderLock(send, SWITCH_INTERRUPTS, "switch")).catch((e: unknown) => {
+      logFailure("updater", "switch the update track", e);
+      window.alert(`Track switch failed: ${errorMessage(e)}`);
+    });
   }
 
   // No usable updater → say so. Gated on canUpdate, NOT on isGitRepo: a Homebrew
@@ -758,27 +778,34 @@ async function boundScreens(): Promise<number | null> {
 // archive, since "did my backups run" should have one answer, not two.
 function AutoBackupPanel() {
   const queryClient = useQueryClient();
-  const { data: sched } = useQuery({
+  const schedule = useQuery({
     queryKey: ["backup:schedule"],
     queryFn: () => invoke<BackupSchedule>("backup:getSchedule"),
     staleTime: 10_000,
   });
+  const sched = schedule.data;
+  useLogLoadFailure("backup", "the backup schedule", schedule.error);
   const [busy, setBusy] = useState(false);
-  const [dest, setDest] = useState("");
   const stored = sched?.destination ?? "";
-  const [lastDest, setLastDest] = useState(stored);
-  if (stored !== lastDest) {
-    setLastDest(stored);
-    setDest(stored);
-  }
+  const [dest, setDest] = useSavedState(stored);
 
-  async function patch(partial: Partial<BackupSchedule>) {
-    try {
-      const next = await invoke<BackupSchedule>("backup:setSchedule", partial);
-      queryClient.setQueryData(["backup:schedule"], next);
-    } catch (e) {
-      toast.error(`Couldn't save: ${errorMessage(e)}`);
-    }
+  // This schedule has no push to put right a save that reached the server out of
+  // order, so saves go out one at a time, in the order made: the server and the
+  // last answer painted both end on the newest. The numeric fields save when
+  // settled (blur or a stepper), not per keystroke: every save restarts the
+  // scheduler, and the "1" of a "14" typed into Every could run a backup early.
+  const saves = useRef(Promise.resolve());
+  function patch(partial: Partial<BackupSchedule>): Promise<void> {
+    saves.current = saves.current.then(async () => {
+      try {
+        const next = await invoke<BackupSchedule>("backup:setSchedule", partial);
+        queryClient.setQueryData(["backup:schedule"], next);
+      } catch (e) {
+        toast.error(`Couldn't save: ${errorMessage(e)}`);
+        logFailure("backup", "save the backup schedule", e);
+      }
+    });
+    return saves.current;
   }
 
   async function runNow() {
@@ -790,12 +817,30 @@ function AutoBackupPanel() {
       else toast.success("Backup written.");
     } catch (e) {
       toast.error(`Backup failed: ${errorMessage(e)}`);
+      logFailure("backup", "run a backup", e);
     } finally {
       setBusy(false);
     }
   }
 
-  if (!sched) return null;
+  if (!sched) {
+    // A schedule that could not be read is not one that is unset: say so where the
+    // control would be, rather than drawing no backup setting at all.
+    if (!schedule.error) return null;
+    return (
+      <FieldSet flat data-setting-id="auto-backups">
+        <div className="px-4">
+          {listLoadState({
+            loading: schedule.isFetching,
+            error: schedule.error,
+            hasRows: false,
+            onRetry: () => void schedule.refetch(),
+            noun: "the automatic backup schedule",
+          })}
+        </div>
+      </FieldSet>
+    );
+  }
 
   const text = settingText("auto-backups");
   return (
@@ -826,7 +871,8 @@ function AutoBackupPanel() {
                 <FieldDescription>1 = daily, 7 = weekly, 30 = monthly.</FieldDescription>
               </FieldContent>
               <NumberInput value={sched.intervalDays} min={1} max={365} className="w-28"
-                onChange={(v) => { if (v !== sched.intervalDays) void patch({ intervalDays: Math.round(v) }); }}
+                onChange={() => {}}
+                onCommit={(v) => { if (v !== sched.intervalDays) void patch({ intervalDays: Math.round(v) }); }}
                 aria-label="Backup interval (days)" />
             </Field>
 
@@ -836,7 +882,8 @@ function AutoBackupPanel() {
                 <FieldDescription>How many of each to keep. Older ones are deleted.</FieldDescription>
               </FieldContent>
               <NumberInput value={sched.keep} min={1} max={100} className="w-28"
-                onChange={(v) => { if (v !== sched.keep) void patch({ keep: Math.round(v) }); }}
+                onChange={() => {}}
+                onCommit={(v) => { if (v !== sched.keep) void patch({ keep: Math.round(v) }); }}
                 aria-label="How many backups to keep" />
             </Field>
 
@@ -896,28 +943,45 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   // Read here rather than threaded down: the warning belongs beside the button
   // that causes it, and this is the same query the update panel already polls.
   const selfRecovers = useUpdateStatus().data?.selfRecovers;
-  const { data: snapshots } = useQuery({
+  const { data: snapshots, error: snapshotsError, isFetching: snapshotsFetching, refetch: refetchSnapshots } = useQuery({
     queryKey: ["config:listSnapshots"],
     queryFn: () => invoke<SnapshotMeta[]>("config:listSnapshots"),
     retry: 1,
   });
+  useLogLoadFailure("config-snapshot", "the saved snapshots", snapshotsError);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["config:listSnapshots"] });
 
-  /** Say a restore was accepted: as an error when the server could not arrange its own relaunch. */
+  /** Say a restore was accepted: as an error when the server could not arrange its own
+   *  relaunch. What it left out, and the credentials it cleared, each on an error toast
+   *  of its own that stays until dismissed: the server restarts under it, and it must
+   *  not be missed. */
   function toastRestored(answer: RestartAnswer | undefined) {
     const message = restartOutcome(selfRecovers, "Restored.", answer?.relaunchFailure);
     if (answer?.relaunchFailure) toast.error(message);
     else toast.success(message);
+    if (answer?.leftOut?.length) toast.error(answer.leftOut.join(" "), { sticky: true });
+    if (answer?.credentialsCleared?.length) toast.error(clearedCredentialsMessage(answer.credentialsCleared), { sticky: true });
   }
 
-  function download() {
-    // The export route sets Content-Disposition: attachment, so this downloads
-    // without navigating away.
-    window.location.assign("/api/config/export");
+  async function download() {
+    // Fetched, not navigated to: a refusal (a restore landing, a backup that cannot
+    // be read) is a toast with the server's reason, not its JSON in place of the page.
+    // The button is held while it runs: a config with every image is slow on a Pi, and
+    // a second click would build a second one.
+    setDownloading(true);
+    try {
+      const { filename, blob } = await fetchDownload("/api/config/export", "stage-utility-config.json");
+      downloadBlob(filename, blob);
+    } catch (e) {
+      reportFailure("config-snapshot", "download the config", e);
+    } finally {
+      setDownloading(false);
+    }
   }
 
   async function saveCurrent() {
@@ -929,6 +993,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
       toast.success("Snapshot saved.");
     } catch (e) {
       toast.error(`Save failed: ${errorMessage(e)}`);
+      logFailure("config-snapshot", "save a snapshot", e);
     } finally {
       setBusy(false);
     }
@@ -953,9 +1018,11 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
     });
     if (!answer.ok) return;
     try {
-      toastRestored(await invoke<RestartAnswer>("config:recallSnapshot", { id, replacesOriginal: answer.checked }));
+      const restored = await sendUnderLock((override) => invoke<RestartAnswer>("config:recallSnapshot", { id, replacesOriginal: answer.checked, override }), RESTORE_INTERRUPTS, "restore anyway");
+      if (restored) toastRestored(restored);
     } catch (e) {
       toast.error(`Recall failed: ${errorMessage(e)}`);
+      logFailure("config-snapshot", "recall a snapshot", e, id);
     }
   }
 
@@ -966,6 +1033,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
       await refresh();
     } catch (e) {
       toast.error(`Delete failed: ${errorMessage(e)}`);
+      logFailure("config-snapshot", "delete a snapshot", e, id);
     }
   }
 
@@ -990,10 +1058,12 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
         ...restoreQuestion(facts, "Restore as replacement"),
       });
       if (answer.ok) {
-        toastRestored(await invoke<RestartAnswer>("config:import", { bundle, replacesOriginal: answer.checked }));
+        const restored = await sendUnderLock((override) => invoke<RestartAnswer>("config:import", { bundle, replacesOriginal: answer.checked, override }), RESTORE_INTERRUPTS, "restore anyway");
+        if (restored) toastRestored(restored);
       }
     } catch (err) {
       toast.error(`Import failed: ${errorMessage(err)}`);
+      logFailure("config-snapshot", "import a snapshot", err);
     } finally {
       if (fileRef.current) fileRef.current.value = "";
     }
@@ -1010,8 +1080,8 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
           </FieldContent>
 
           <div className="flex flex-wrap gap-2">
-            <Button variant="filled" size="small" onClick={download}>
-              <DlIcon className="size-3.5 text-gray-9" /> Download config
+            <Button variant="filled" size="small" onClick={download} disabled={downloading}>
+              <DlIcon className="size-3.5 text-gray-9" /> {downloading ? "Downloading…" : "Download config"}
             </Button>
             <Button variant="filled" size="small" onClick={() => fileRef.current?.click()}>
               <UploadIcon className="size-3.5 text-gray-9" /> Upload &amp; restore
@@ -1056,9 +1126,18 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
                 </div>
               ))}
             </div>
-          ) : (
+          ) : snapshotsError ? (
+            // A list that could not be read is not an empty one.
+            listLoadState({
+              loading: snapshotsFetching,
+              error: snapshotsError,
+              hasRows: false,
+              onRetry: () => void refetchSnapshots(),
+              noun: "the saved snapshots",
+            })
+          ) : snapshots ? (
             <p className="mt-2 text-caption2 text-gray-9">No saved snapshots yet.</p>
-          )}
+          ) : null}
         </Field>
       </FieldGroup>
     </FieldSet>
@@ -1089,9 +1168,11 @@ function TimezoneField({
     // zones we can name rather than rendering an empty picker.
     const f = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf;
     const all = typeof f === "function" ? f("timeZone") : [];
-    if (all.length) return all;
     const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return Array.from(new Set([hostTimezone, browser, "UTC"].filter(Boolean)));
+    // The stored zone is always offered: the server took it, and a browser's
+    // list can lack one (most omit "UTC"), which drew it as "not found".
+    const listed = all.length ? all : [hostTimezone, browser, "UTC"];
+    return Array.from(new Set([...listed, timezone].filter((z): z is string => Boolean(z))));
   })();
 
   const effective = timezone ?? hostTimezone;
@@ -1309,8 +1390,9 @@ export function AdvancedSection({
   /** Called when the operator picks a tab, which the URL then hands back as `tab`. Without it the page keeps its own tab, starting at `tab`. */
   onTabChange?: (tab: AdvancedPageTab) => void;
 }) {
-  // Local field state so typing doesn't fight the live store; commit on blur.
-  const [publicUrl, setPublicUrl] = useState(stageState.publicUrl ?? "");
+  // A draft committed on blur, that follows the stored address whenever it changes
+  // (the server's normalized form after a save, a restore, another operator's save).
+  const [publicUrl, setPublicUrl] = useSavedState(stageState.publicUrl ?? "");
   const customize = useCustomize();
   // Bulky and rarely needed — collapsed by default, expanded with a plain
   // inline text button rather than a Collapsible.
@@ -1420,7 +1502,7 @@ export function AdvancedSection({
                 checked={stageState.autoUpdateMachines ?? true}
                 onCheckedChange={(on: boolean) =>
                   void invoke("stage:setAutoUpdateMachines", { enabled: on })
-                    .catch((e: unknown) => toast.error(`Could not change this setting: ${errorMessage(e)}`))
+                    .catch((e: unknown) => reportFailure("stage", "change this setting", e, "autoUpdateMachines"))
                 }
                 aria-label="Update Mac output helpers and Windows kiosks with this server"
               />
@@ -1556,7 +1638,7 @@ export function AdvancedSection({
               checked={stageState.kioskDiscovery ?? false}
               onCheckedChange={(on: boolean) =>
                 void invoke("stage:setKioskDiscovery", { enabled: on })
-                  .catch((e: unknown) => toast.error(`Could not change this setting: ${errorMessage(e)}`))
+                  .catch((e: unknown) => reportFailure("stage", "change this setting", e, "kioskDiscovery"))
               }
               aria-label="Answer kiosk devices looking for a server"
             />

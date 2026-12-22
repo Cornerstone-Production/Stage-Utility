@@ -110,7 +110,7 @@ import { AlignmentGuides } from "./alignment-guides";
 const ALIGN_TOLERANCE_PX = 8;
 
 import { uid, dashboardTemplate, confidenceMonitorTemplate, ultritouchTemplate, ultritouchCanvas, type UltritouchModel, CANVAS_PRESETS, isUltritouchCanvas, canvasAfterPreset } from "./layout-templates";
-import type { PressSettle } from "./button-presses";
+import { PressSettles } from "./button-presses";
 import { VisualScale } from "../lib/visual-scale";
 import { Inspector } from "./inspector";
 import { SavedGroupsLibrary, useSavedGroups } from "./saved-groups";
@@ -119,6 +119,7 @@ import {
 } from "./inspector-rows";
 export { dashboardTemplate, confidenceMonitorTemplate, ultritouchTemplate, ultritouchCanvas, type UltritouchModel };
 import { readHideUnconfigured, writeHideUnconfigured } from "./hide-unconfigured";
+import { observeResize } from "../lib/use-element-size";
 
 // ── object metadata ──────────────────────────────────────────────────────────
 
@@ -605,13 +606,12 @@ export function EditorCanvas({
     m();
     const raf = requestAnimationFrame(m);
     const t = setTimeout(m, 80);
-    const ro = new ResizeObserver(m);
-    ro.observe(wrap);
+    const stop = observeResize(wrap, m);
     window.addEventListener("resize", m);
     return () => {
       cancelAnimationFrame(raf);
       clearTimeout(t);
-      ro.disconnect();
+      stop();
       window.removeEventListener("resize", m);
     };
   }, [wrap]);
@@ -1255,7 +1255,8 @@ export function LayoutEditor({
   templates: LayoutTemplate[];
   /** Tells the operator, and logs, when it fails, then rejects: the Save pill reports nothing itself. */
   onSave: (layout: LayoutDTO) => Promise<void>;
-  onSaveTemplate: (name: string, layout: LayoutDTO) => Promise<void>;
+  /** Resolves false when the save failed (already told): the dialog stays open on the name. */
+  onSaveTemplate: (name: string, layout: LayoutDTO) => Promise<boolean | void>;
   onUpdateTemplate: (id: string, patch: { name?: string; layout?: LayoutDTO }) => Promise<void>;
   /** Open straight into editing, for callers that arrived to edit. */
   startEditing?: boolean;
@@ -1279,8 +1280,9 @@ export function LayoutEditor({
   const initial = view.layout ?? { version: 1 as const, canvas: { width: 1920, height: 1080, background: null }, objects: [] };
   const [canvas, setCanvas] = useState<LayoutCanvas>(initial.canvas);
   const [objects, setObjects] = useState<LayoutObject[]>(initial.objects);
-  // Filled by the selected Button's Presses control: what Save waits on before it reads the layout.
-  const pressSettle = useRef<PressSettle | null>(null);
+  // Joined by every Button's Presses control, the selected one and any with a write still out:
+  // what Save waits on before it reads the layout.
+  const [pressSettles] = useState(() => new PressSettles());
   // Multi-selection is the source of truth; `selectedId` is the single primary
   // (for the inspector + resize handles) and is null unless exactly one is picked.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
@@ -1323,7 +1325,9 @@ export function LayoutEditor({
   // before the target" rule left the top of the list unreachable: you had to drop
   // below the second row and then drag the former top one down past it.
   const [dragLayerOver, setDragLayerOver] = useState<{ id: string; edge: "above" | "below" } | null>(null);
-  const [history, setHistory] = useState<LayoutObject[][]>([]);
+  // An Undo step holds everything Undo puts back: a starter replaces the canvas with the
+  // objects, and a canvas edit is an edit like any other.
+  const [history, setHistory] = useState<{ objects: LayoutObject[]; canvas: LayoutCanvas }[]>([]);
   const [dirty, setDirty] = useState(false);
   // Once this editor's save is back in the view (its revision past the one the
   // save started from), a slots widget sent as "Define here" or "Embed a view"
@@ -1511,9 +1515,8 @@ export function LayoutEditor({
     measure();
     window.addEventListener("resize", measure);
     // Observe the row (parent) for width changes; not `el` itself (we set its height).
-    const ro = new ResizeObserver(measure);
-    if (el.parentElement) ro.observe(el.parentElement);
-    return () => { window.removeEventListener("resize", measure); ro.disconnect(); };
+    const stop = el.parentElement ? observeResize(el.parentElement, measure) : undefined;
+    return () => { window.removeEventListener("resize", measure); stop?.(); };
   }, [isEditing, canvas.width, canvas.height, canvas.fit]);
 
   const currentLayout = (): LayoutDTO => ({ version: 1, canvas, objects });
@@ -1661,10 +1664,29 @@ export function LayoutEditor({
   // async caller (a Button pick, an image upload, Fit box to file) holds the pushHistory
   // of the click and would otherwise push the layout as it was then, over edits made since.
   const objectsNow = useLatestRef(objects);
+  const canvasNow = useLatestRef(canvas);
   const pushHistory = useCallback(() => {
-    setHistory((h) => [...h.slice(-49), objectsNow.current]);
+    const step = { objects: objectsNow.current, canvas: canvasNow.current };
+    setHistory((h) => [...h.slice(-49), step]);
     setDirty(true);
-  }, [objectsNow]);
+    return step;
+  }, [objectsNow, canvasNow]);
+  // One Undo step for a run of changes to one field. Each keystroke in a label and each
+  // tick of a held stepper is a change, and a step apiece pushed every earlier edit off
+  // the 50-step history. The run ends when another field changes, a second passes with
+  // no change, or anything else takes the top of the history (another step, Undo, a save).
+  const historyNow = useLatestRef(history);
+  const historyRun = useRef<{ field: string; step: unknown; at: number } | null>(null);
+  const pushHistoryFor = useCallback((field: string) => {
+    const now = Date.now();
+    const run = historyRun.current;
+    if (run && run.field === field && now - run.at < 1000 && historyNow.current.at(-1) === run.step) {
+      run.at = now;
+      setDirty(true);
+      return;
+    }
+    historyRun.current = { field, step: pushHistory(), at: now };
+  }, [pushHistory, historyNow]);
 
   function update(id: string, patch: Partial<LayoutObject>) {
     setObjects((prev) => mapById(prev, id, (o) => ({ ...o, ...patch })));
@@ -1694,7 +1716,7 @@ export function LayoutEditor({
     if (cue !== null) {
       const bind = (list: LayoutObject[]) => mapById(list, id, (o) => ({ ...o, config: { ...o.config, cue } as LayoutObjectConfig }));
       setObjects(bind);
-      setHistory((h) => h.map(bind));
+      setHistory((h) => h.map((e) => ({ ...e, objects: bind(e.objects) })));
     }
     if (layoutRev !== undefined) onServerBound?.(layoutRev);
   }
@@ -2012,13 +2034,12 @@ export function LayoutEditor({
     });
   }
   function undo() {
-    setHistory((h) => {
-      if (h.length === 0) return h;
-      const prev = h[h.length - 1];
-      setObjects(prev);
-      setDirty(true);
-      return h.slice(0, -1);
-    });
+    const prev = history.at(-1);
+    if (!prev) return;
+    setHistory(history.slice(0, -1));
+    setObjects(prev.objects);
+    setCanvas(prev.canvas);
+    setDirty(true);
   }
 
   /**
@@ -2035,7 +2056,7 @@ export function LayoutEditor({
       // A Button pick, or an action field still waiting out its typing delay, is written and
       // bound first: a Save that raced it stored the Button unbound, and the command's own
       // onConfig then landed on an editor that had left edit mode.
-      const failed = await pressSettle.current?.();
+      const failed = await pressSettles.settle();
       if (failed) {
         // A Button's command write failed, so the layout is not saved: its reason is the message.
         toast.error(failed);
@@ -2045,15 +2066,22 @@ export function LayoutEditor({
       // That bind is a state update that has not rendered yet, so `objects` here is the layout
       // from before it. An updater reads the state after every update queued ahead of it.
       const latest = await new Promise<LayoutObject[]>((resolve) => setObjects((prev) => { resolve(prev); return prev; }));
-      setAdoptAfterRev(view.layoutRev ?? 0);
+      const savedCanvas = canvasNow.current;
+      const startRev = view.layoutRev ?? 0;
       try {
-        await onSave({ version: 1, canvas, objects: latest });
+        await onSave({ version: 1, canvas: savedCanvas, objects: latest });
       } catch {
         // onSave has told the operator (see above); the editor stays as it is.
         return false;
       }
-      setDirty(false);
-      setHistory([]);
+      // Only a save that landed has a revision of its own to adopt from.
+      setAdoptAfterRev(startRev);
+      // Editing stays live while the save is out. An edit made in that window is not in
+      // what was saved: it stays unsaved, and its Undo steps stay with it.
+      if (objectsNow.current === latest && canvasNow.current === savedCanvas) {
+        setDirty(false);
+        setHistory([]);
+      }
       return true;
     } finally {
       setSaving(false);
@@ -2065,9 +2093,11 @@ export function LayoutEditor({
     if (await save()) after();
   }
 
-  // commit-before-edit wrapper for inspector edits
-  function withHistory<T extends unknown[]>(fn: (...a: T) => void) {
-    return (...a: T) => { pushHistory(); fn(...a); };
+  /** The keys of a config or style that an edit changed: which field a run of edits is in. */
+  function changedKeys(before: object, after: object): string {
+    const a = before as Record<string, unknown>;
+    const b = after as Record<string, unknown>;
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => a[k] !== b[k]).sort().join(",");
   }
 
   const layerRows = flattenLayers(objects);
@@ -2218,7 +2248,7 @@ export function LayoutEditor({
                       <Tooltip key={p.id} label={p.label}>
                         <button
                           type="button"
-                          onClick={() => { setCanvas(canvasAfterPreset(canvas, p)); setDirty(true); }}
+                          onClick={() => { pushHistory(); setCanvas(canvasAfterPreset(canvas, p)); }}
                           className={`rounded-md px-2 py-1 text-caption2 tabular-nums transition-colors ${active ? "bg-accent text-on-accent" : "bg-fill text-fg-muted hover:bg-fill-hover hover:text-fg"}`} aria-label={p.label}>
                           {p.id}
                         </button>
@@ -2234,9 +2264,9 @@ export function LayoutEditor({
                     so without min-w-0 the second field ran off the popover's
                     right edge. */}
                 <div className="flex items-center gap-1">
-                  <NumberField aria-label="Canvas width" className="min-w-0 flex-1" value={canvas.width} step={10} min={100} onChange={(w) => { if (w >= 100) { setCanvas({ ...canvas, width: Math.round(w) }); setDirty(true); } }} />
+                  <NumberField aria-label="Canvas width" className="min-w-0 flex-1" value={canvas.width} step={10} min={100} onChange={(w) => { if (w >= 100) { pushHistoryFor("canvas:width"); setCanvas({ ...canvas, width: Math.round(w) }); } }} />
                   <span className="text-caption2 text-fg-subtle">×</span>
-                  <NumberField aria-label="Canvas height" className="min-w-0 flex-1" value={canvas.height} step={10} min={100} onChange={(h) => { if (h >= 100) { setCanvas({ ...canvas, height: Math.round(h) }); setDirty(true); } }} />
+                  <NumberField aria-label="Canvas height" className="min-w-0 flex-1" value={canvas.height} step={10} min={100} onChange={(h) => { if (h >= 100) { pushHistoryFor("canvas:height"); setCanvas({ ...canvas, height: Math.round(h) }); } }} />
                 </div>
               </div>
               <div className="flex flex-col gap-1.5">
@@ -2252,7 +2282,7 @@ export function LayoutEditor({
                     variant={effectiveFit === "contain" ? "accent" : "filled"}
                     size="small"
                     disabled={isUltritouchCanvas(canvas.width, canvas.height)}
-                    onClick={() => { setCanvas({ ...canvas, fit: "contain" }); setDirty(true); }}
+                    onClick={() => { pushHistory(); setCanvas({ ...canvas, fit: "contain" }); }}
                     tooltip="Letterbox: keep the design's shape exactly, with bars on a screen of a different shape. Right for a wall screen, and locked on for an Ultritouch panel."
                   >
                     Letterbox
@@ -2261,7 +2291,7 @@ export function LayoutEditor({
                     variant={effectiveFit === "responsive" ? "accent" : "filled"}
                     size="small"
                     disabled={isUltritouchCanvas(canvas.width, canvas.height)}
-                    onClick={() => { setCanvas({ ...canvas, fit: "responsive" }); setDirty(true); }}
+                    onClick={() => { pushHistory(); setCanvas({ ...canvas, fit: "responsive" }); }}
                     tooltip="Responsive: use the whole window. Objects hold their anchors, keep their shape where asked, and stack into a column when the window is a very different shape."
                   >
                     Responsive
@@ -2334,7 +2364,7 @@ export function LayoutEditor({
           description="Save this design by name so you can reuse it on other custom displays."
           confirmLabel="Save"
           confirmDisabled={tplName.trim().length === 0}
-          onConfirm={async () => { await onSaveTemplate(tplName.trim(), currentLayout()); setTplName(""); }}
+          onConfirm={async () => { if ((await onSaveTemplate(tplName.trim(), currentLayout())) === false) return false; setTplName(""); }}
         >
           <Input
             aria-label="Layout name"
@@ -2622,17 +2652,17 @@ export function LayoutEditor({
                 viewId={view.id}
                 viewName={view.name}
                 draftObjects={objects}
-                pressSettleRef={pressSettle}
+                pressSettles={pressSettles}
                 onBound={(cue, rev) => bindButton(selected.id, cue, rev)}
                 canvas={canvas}
                 parentW={selParentAbs.w * canvas.width}
                 parentH={selParentAbs.h * canvas.height}
                 nested={selDepth > 0}
                 locked={isLockedInTree(objects, selected.id)}
-                onGeom={(g) => { /* numeric position edits */ pushHistory(); update(selected.id, g); }}
-                onStyle={withHistory((patch: Partial<LayoutStyle>) => updateStyle(selected.id, patch))}
-                onResetLook={withHistory(() => resetLook(selected.id))}
-                onConfig={withHistory((config: LayoutObjectConfig) => updateConfig(selected.id, config))}
+                onGeom={(g) => { /* numeric position edits */ pushHistoryFor(`${selected.id}:geom:${changedKeys(selected, { ...selected, ...g })}`); update(selected.id, g); }}
+                onStyle={(patch: Partial<LayoutStyle>) => { pushHistoryFor(`${selected.id}:style:${Object.keys(patch).sort().join(",")}`); updateStyle(selected.id, patch); }}
+                onResetLook={() => { pushHistory(); resetLook(selected.id); }}
+                onConfig={(config: LayoutObjectConfig) => { pushHistoryFor(`${selected.id}:config:${changedKeys(selected.config, config)}`); updateConfig(selected.id, config); }}
                 onReorder={(d) => reorder(selected.id, d)}
                 onDuplicate={() => duplicateIds(new Set([selected.id]))}
                 onRemove={() => removeIds(new Set([selected.id]))}

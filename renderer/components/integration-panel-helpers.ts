@@ -5,7 +5,7 @@ import { useState } from "react";
 import { sameJson } from "@main/services/canonical-json";
 import { applyReplyUnlessPushed, invoke } from "../lib/api";
 import { reportFailure } from "../lib/report-failure";
-import { uid } from "../lib/uid";
+import { uid } from "@main/services/uid";
 import { toast } from "./ui";
 import { useReportUnsavedWork } from "./unsaved-work";
 
@@ -32,7 +32,7 @@ export function sameRows(a: unknown, b: unknown): boolean {
 /** A saved repeater row in the shape its editor works in.
  *
  *  A row's optional fields are absent in storage but always SHOWN — the
- *  ProPresenter poll interval renders `?? 500`, a TSL prefix renders `?? ""`.
+ *  TSL prefix renders `?? ""`.
  *  Nudging such a field back to the value already on screen still WRITES the
  *  key, so the buffer stops matching the saved copy, `sameRows` reports unsaved
  *  work, and the dialog raises its modal over a row nothing has changed. That is
@@ -59,7 +59,7 @@ interface RepeaterRowsOptions<T extends object> {
   state: IntegrationState;
   onStateChange: (next: IntegrationState) => void;
   /** Optional fields the editor always shows; see withDefaults. */
-  defaults: Partial<T>;
+  defaults?: Partial<T>;
   /** The id the panel reports its unsaved buffer under. */
   unsavedId: string;
   /** The success toast ("TSL feeds saved."). */
@@ -82,7 +82,7 @@ interface RepeaterRowsOptions<T extends object> {
  */
 export function useRepeaterRows<T extends { id: string }>(o: RepeaterRowsOptions<T>) {
   const saved = o.state.config[o.configKey];
-  const initial = withDefaults(Array.isArray(saved) ? (saved as T[]) : [], o.defaults);
+  const initial = withDefaults(Array.isArray(saved) ? (saved as T[]) : [], o.defaults ?? {});
   const [rows, setRows] = useState<T[]>(initial);
   const [saving, setSaving] = useState(false);
 

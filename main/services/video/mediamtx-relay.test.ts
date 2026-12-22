@@ -57,6 +57,8 @@ let rawPathsListBody: string | null = null;
 /** When set, an add or replace of this path answers 400, as the relay does
  *  for a config it will not accept. */
 let rejectWritesTo: string | null = null;
+/** When true, the global users patch answers 400, as the relay does for a users config it will not accept. */
+let rejectUsersPatch = false;
 
 function bootState(): void {
   configPaths = new Map();
@@ -66,6 +68,7 @@ function bootState(): void {
   failPathsListWith = null;
   rawPathsListBody = null;
   rejectWritesTo = null;
+  rejectUsersPatch = false;
 }
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
@@ -140,6 +143,7 @@ function handle(method: string, url: string, body: unknown, res: http.ServerResp
     return send(res, 200, redacted);
   }
   if (method === "PATCH" && url === "/v3/config/global/patch") {
+    if (rejectUsersPatch) return send(res, 400, { error: "users refused" });
     // The real v1.21.1 binary canonicalizes a bare IP in `ips` to CIDR on
     // every read ("127.0.0.1" -> "127.0.0.1/32"), confirmed by driving it
     // directly — reproduced here so the "no writes" tests below exercise
@@ -254,6 +258,45 @@ describe("MediaMtxRelay.reconcile", () => {
       },
     );
     assert.deepEqual([...configPaths.keys()], ["obs1"], "obs1 added and orphan removed despite cam1 failing");
+  });
+
+  it("a refused users patch does not keep the paths from being added or removed, and reconcile still rejects naming it", async () => {
+    configPaths.set("orphan", { ...PATH_EXTRAS, source: "publisher" });
+    rejectUsersPatch = true;
+    const relay = new MediaMtxRelay(port, API_PASSWORD);
+    await assert.rejects(
+      () => relay.reconcile([PULL, PUSH]),
+      (err: Error) => {
+        assert.ok(err instanceof RelayReconcileError, "the failure is the reconcile's own, not a bare Error");
+        assert.match(err.message, /could not update relay users \(users refused\)/);
+        assert.deepEqual([...(err as RelayReconcileError).failedPaths].sort(), ["cam1", "obs1"], "a relay with no reader user reads no feed");
+        return true;
+      },
+    );
+    assert.deepEqual([...configPaths.keys()].sort(), ["cam1", "obs1"], "paths added and the orphan removed despite the refused users patch");
+  });
+
+  it("a refused users patch fails only the paths it would have given a user, judged against the users the relay holds", async () => {
+    const PUSH2: RelayFeed = { id: "obs2", kind: "push", password: "new-one" };
+    const relay = new MediaMtxRelay(port, API_PASSWORD);
+    await relay.reconcile([PULL, PUSH]);
+    rejectUsersPatch = true;
+    // obs1's password rotates, obs2 is new, cam1 is a pull feed with no user of its own and gains a listen path.
+    const listening: RelayFeed = { ...PULL, listenCommand: "ffmpeg -i x" };
+    await assert.rejects(
+      () => relay.reconcile([listening, { ...PUSH, password: "rotated" }, PUSH2]),
+      (err: Error) => {
+        assert.ok(err instanceof RelayReconcileError);
+        assert.match(err.message, /could not update relay users \(users refused\)/);
+        assert.deepEqual(
+          [...(err as RelayReconcileError).failedPaths].sort(),
+          ["cam1-listen", "obs2"],
+          "only the new push feed and the new listen path lack a user: cam1 needs none, and obs1's old user still stands",
+        );
+        return true;
+      },
+    );
+    assert.equal(globalConfig.authInternalUsers.find((u) => u.permissions.some((p) => p.path === "obs1"))?.pass, "hunter2", "the refused patch changed nothing");
   });
 
   it("the same failing path reads as the same failure on a retry, so it is one outage", async () => {

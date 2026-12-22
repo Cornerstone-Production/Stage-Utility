@@ -23,6 +23,7 @@ import {
 import { invoke } from "../../lib/api";
 import { logReadFailure } from "../../lib/client-log";
 import { reportFailure } from "../../lib/report-failure";
+import { useSentPair } from "../../lib/use-sent-pair";
 import { optionsFor as pcoOptions } from "./pco-options";
 import type { CalendarSelection, CalendarSourceDTO, CalendarTagDTO } from "@main/types/calendar";
 import type { View } from "@main/types/stage";
@@ -102,6 +103,9 @@ export function CalendarSources({ view, pcoConfigured }: { view: View; pcoConfig
 
   const calendars = view.calendarSources ?? [];
   const tags = view.calendarTags ?? [];
+  // What the last save sent, until the view's own lists change: two quick ticks
+  // must not each start from the same stale view.
+  const sent = useSentPair(view.calendarSources, view.calendarTags);
   const sources = load.at === "loaded" ? load.sources : null;
 
   /**
@@ -133,15 +137,26 @@ export function CalendarSources({ view, pcoConfigured }: { view: View; pcoConfig
     };
   }, []);
 
-  const save = (nextCalendars: CalendarSelection[], nextTags: CalendarSelection[]) => {
+  const save = (
+    next: (current: { calendars: CalendarSelection[]; tags: CalendarSelection[] }) => {
+      calendars: CalendarSelection[];
+      tags: CalendarSelection[];
+    },
+  ) => {
+    const { calendars: nextCalendars, tags: nextTags } = next({
+      calendars: sent.read().a ?? [],
+      tags: sent.read().b ?? [],
+    });
     // REPORTED, not dropped. A rejected save leaves the picker showing a choice
     // the server does not have, which the next broadcast silently undoes — the
     // operator sees their tick appear and then vanish for no stated reason.
-    void invoke("views:setCalendarFilters", {
+    const request = invoke("views:setCalendarFilters", {
       id: view.id,
       calendarSources: nextCalendars,
       calendarTags: nextTags,
-    }).catch((e: unknown) => reportFailure("calendar", "save what this calendar shows", e));
+    });
+    sent.send({ a: nextCalendars, b: nextTags }, request);
+    request.catch((e: unknown) => reportFailure("calendar", "save what this calendar shows", e));
   };
 
   const status =
@@ -184,7 +199,9 @@ export function CalendarSources({ view, pcoConfigured }: { view: View; pcoConfig
             label="Calendars"
             options={listing(sources?.calendars, calendars)}
             selected={idsOf(calendars)}
-            onChange={(next) => save(toSelections(next, sources?.calendars ?? [], calendars), tags)}
+            onChange={(next) =>
+              save((cur) => ({ ...cur, calendars: toSelections(next, sources?.calendars ?? [], cur.calendars) }))
+            }
             placeholder="All calendars"
           />
         </Field>
@@ -203,7 +220,9 @@ export function CalendarSources({ view, pcoConfigured }: { view: View; pcoConfig
             label="Tags"
             options={listing(sources?.tags, tags)}
             selected={idsOf(tags)}
-            onChange={(next) => save(calendars, toSelections(next, sources?.tags ?? [], tags))}
+            onChange={(next) =>
+              save((cur) => ({ ...cur, tags: toSelections(next, sources?.tags ?? [], cur.tags) }))
+            }
             placeholder="All tags"
           />
         </Field>

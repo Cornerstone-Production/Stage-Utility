@@ -1,93 +1,42 @@
 // rebuild-baptism.ts — recompute a service's baptism sessions from its raw rows.
 //
-// `baptism.json` is a REWRITABLE array: finalize() replaces a session's entry
-// every time it closes, the persist behind it is debounced, and a file that will
-// not parse is renamed aside and started from defaults (see data-store.ts). Any
-// of those loses the session outright, and a baptism happens once. `baptism.csv`
-// is append-only and holds every press the operator made, so the sessions can be
-// re-derived instead of lost.
+// `baptism.json` is rewritable (finalize() replaces an entry, the persist is
+// debounced, an unparseable file is renamed aside), so a session can be lost and
+// a baptism happens once. `baptism.csv` is append-only and holds every press, so
+// sessions are re-derived from it.
 //
 // PURE, like rebuildTimelineRecord: no disk, no store. That lets it COMPARE a
 // stored record against the rows as well as replace one.
 //
-// ── The replay rules, and the emitter behaviour each one exists for ─────────
+// ── The replay rules (read off baptism-timer-service.ts) ────────────────────
 //
-// Read off baptism-timer-service.ts rather than reasoned about, because most of
-// them are counter-intuitive:
+//  • Mode comes from the `start` row: setMode() writes no row and reset() keeps
+//    the mode, so a session's first row can carry the previous session's.
+//  • The last `person-complete` for an index wins (undo can re-baptise): grouped
+//    completions ASSIGN baptizeMs at the index, never append.
+//  • `baptisms-armed` carries a person: its segmentMs is the only place the
+//    folded testimony's duration exists.
+//  • Key on `baptismIndex`, never `personNumber`: that is the testimony counter
+//    and freezes at the section total once baptisms arm.
+//  • A per-person `testimony-end` is split by `phase`: `baptism` only BANKS the
+//    testimony (baptized()); `testimony` (finish()) has already pushed a person.
+//    Grouped `testimony-end` always pushes.
+//  • An undo's effect follows from (mode, the phase it landed IN, whether it
+//    reopens a finish), never from `detail`: the same (phase, detail) pair means
+//    opposite things in the two modes. Nine (mode, phase, from) triples exist.
+//  • An undo reopens a finish only as the row right after that `finish`: the idle
+//    timer writes no row except for Undo, Start or Reset.
+//  • Two `finish` rows make ONE session: replace by id, as addSession does.
+//  • Each `finish` logs a COPY of the people: undo() does not rewrite the store.
+//  • A `finish` with nobody in `people` logs nothing, as finalize() does.
 //
-//  • MODE comes from the `start` row, never from the first row of the file.
-//    setMode() changes it with no row of its own — reset() is not the reason:
-//    it PRESERVES the mode (idleState(this.state.mode)), clearing nothing but
-//    the run in progress. So any row emitted before the next setMode() call —
-//    a `reset` closing out the prior session included — still carries the OLD
-//    mode: the first row of a per-person session is commonly a `reset` still
-//    reading `mode=grouped`, the mode of the session before it, not something
-//    reset erased.
-//
-//  • `person-complete` is NOT unique per person. undo() lets an operator
-//    re-baptise the same `baptismIndex`, and both attempts are in the file. The
-//    LAST row for an index is the real one, so grouped completions ASSIGN
-//    `baptizeMs` at the row's index rather than appending. Counting rows counts
-//    baptisms that were undone.
-//
-//  • `baptisms-armed` carries a PERSON. startBaptisms() folds the testimony that
-//    was still running into `people` as the section arms, and that row's
-//    `segmentMs` is the only structured place that duration exists.
-//
-//  • A grouped row is keyed on `baptismIndex`, never `personNumber`.
-//    personNumber is the testimony counter and freezes at the section total once
-//    the baptisms arm, so every `person-complete` in a 2-person session reads
-//    `personNumber=2`.
-//
-//  • A per-person `testimony-end` means one of two different things, told apart
-//    by `phase`: baptized() emits it with the state already moved on
-//    (`phase=baptism`) and only BANKS the testimony, while finish()'s testimony
-//    branch emits it before finalize() runs (`phase=testimony`) and has already
-//    pushed a person. Grouped `testimony-end` always pushes.
-//
-//  • An `undo` row's `phase` is the phase it landed IN; its `detail` names the
-//    phase it came FROM. The people effect follows from the mode, that phase,
-//    and whether the undo reopens a finish — never from `detail`, which is
-//    corroborating only, because the same (phase, detail) pair means opposite
-//    things in the two modes: `phase=testimony detail="from baptism"` pops the
-//    folded person in grouped mode and pops NOBODY in per-person mode. There
-//    are nine (mode, phase, from) triples in the emitter, five grouped and
-//    four per-person.
-//
-//  • Undo after Finish reopens the session where Finish was pressed, so a
-//    per-person `phase=testimony` undo is one of two things: baptized() taken
-//    back, which pops nobody, or a Finish pressed mid-testimony taken back,
-//    which pops the person finish() pushed. Row order tells them apart.
-//    finish() leaves the timer idle, where no press but Undo, Start or Reset
-//    writes a row, so the undo that reopens a finish is always the row right
-//    after that `finish`.
-//
-//  • A session can carry TWO `finish` rows — finish, undo out of idle, finish
-//    again — and is ONE session. baptismStore.addSession replaces by id rather
-//    than prepending for exactly this reason, so the replay replaces too.
-//
-//  • A `finish` that is undone and never re-finished still leaves the earlier
-//    session in the store; undo() writes nothing. So each `finish` logs a COPY
-//    of the people as they stood at that moment, and later presses cannot reach
-//    back and alter it.
-//
-//  • `person-complete` is never emitted while the section is still armed —
-//    nobody's clock has run — so there is no "completion with no clock" shape to
-//    tolerate.
-//
-//  • `finish` with nobody in `people` logs no session, matching finalize().
-//
-// What it reconstructs exactly: everything, including `startedAt`, `finishedAt`
-// and therefore `id`. start() and finalize() pass their own stamp through
-// emitRaw to the row (see sample-archive.ts's recordBaptism) instead of letting
-// the archive read its own clock a moment later, so a replayed session's stamps
-// are the same string the store holds, not a separate read of it. The
-// per-person splits, which is what the feature exists to record, come back
-// exactly too.
+// Everything is reconstructed exactly, `id` included: start() and finalize() pass
+// their own stamp through emitRaw to the row (sample-archive.ts's recordBaptism),
+// so replayed stamps are the store's own strings.
 
-import { baptismSessionId, type BaptismMode, type BaptismPerson, type BaptismSession } from "../../types/stage.js";
+import { BAPTISM_RAW_EVENTS, baptismSessionId, type BaptismMode, type BaptismRawEvent, type BaptismPerson, type BaptismSession } from "../../types/stage.js";
 import { scrub } from "../scrub.js";
-import { readArchiveRows, rowsByTime, type ArchiveRow } from "./archive-rows.js";
+import { readArchiveRows, readableStamp, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 import { serviceDirPath } from "./archive-paths.js";
 
 /** One row of `baptism.csv`, as readArchiveRows hands it back. */
@@ -109,11 +58,35 @@ export function cellNumber(v: string | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+const RAW_EVENTS: ReadonlySet<string> = new Set(BAPTISM_RAW_EVENTS);
+
+/** The row's event, or null for a name this version never writes — a torn last
+ *  line, say. Narrowed to BaptismRawEvent so the lane's switch is exhaustive: an
+ *  event added to BAPTISM_RAW_EVENTS fails `tsc` there until the lane handles it. */
+export function rawEvent(v: string | undefined): BaptismRawEvent | null {
+  return v !== undefined && RAW_EVENTS.has(v) ? (v as BaptismRawEvent) : null;
+}
+
+/**
+ * The presses among these rows, in time order: both walks (this replay and the
+ * lane, baptism-lane.ts) read rows through here. A row whose event this version
+ * never writes (a torn line, the halves of two glued together) is no press and
+ * is dropped first. Left in, it sat between two presses, and each walk reads the
+ * row after a press to decide what that press did: the lane opened a span for a
+ * person never there when one sat between a closing boundary and its `finish`,
+ * and the replay stopped reading an `undo` as reopening the `finish` before it.
+ */
+export function baptismPresses(rows: BaptismRow[]): BaptismRow[] {
+  return rowsByTime(rows).filter((r) => rawEvent(r.event) !== null);
+}
+
 /** The session being replayed: the timer's own state, minus everything the
  *  totals do not depend on. */
 interface OpenSession {
   mode: BaptismMode;
   startedAt: string;
+  /** 0 for the first start in its millisecond, then 1, 2 … (see baptismSessionId). */
+  ordinal: number;
   people: BaptismPerson[];
   /** per-person only: the testimony baptized() banked, awaiting its baptism. */
   pendingTestimonyMs: number | null;
@@ -132,60 +105,54 @@ interface Skips {
   noSession: number;
   missingIndex: number;
   unknownMode: number;
-  /** A session with at least one press recorded (armed, a testimony, a
-   *  baptism) whose rows simply stop — no `finish` and no `reset` ever
-   *  closed it. A full or read-only disk drops a failed CSV append
-   *  silently (csv-appender logs and discards it), so the one row that
-   *  would have turned these presses into a session can go missing even
-   *  though everything before it wrote fine. Distinct from a session with
-   *  no presses at all: `finish` itself logs nothing for one of those, so
-   *  its own missing row would have changed nothing either way. */
+  /** A session with at least one press whose rows stop: no `finish` or `reset`
+   *  closed it. A failed CSV append is dropped (csv-appender logs and discards
+   *  it), so the closing row can go missing though everything before it wrote.
+   *  A session with no presses is not counted: `finish` logs nothing for it. */
   neverFinished: number;
+  /** Rows whose event this version never writes; see baptismPresses. */
+  unknownEvent: number;
 }
 
 /**
  * Replay rows into the sessions they describe.
  *
  * One session per `start`, logged by each `finish` that closes it with at least
- * one person. A `reset` abandons whatever was underway — that is what reset
- * means — without disturbing a session the same rows already logged.
+ * one person. A `reset` abandons whatever was underway without disturbing a
+ * session the same rows already logged. Rows before the first `start`, or after a
+ * `reset`, belong to no session and are ignored.
  *
- * Rows before the first `start`, or after a `reset`, belong to no session and
- * are ignored: the timer had no session to record them against either.
- *
- * THE IDS THIS PRODUCES MATCH THE STORE'S EXACTLY. `start()` stamps
- * `sessionStartedAt` and passes that same string through `emitRaw` to the
- * `start` row's `at`; `finalize()` does the same with `finishedAt` on the
- * `finish` row (see sample-archive.ts's recordBaptism). Neither row is a
- * separate read of the clock, so `baptismStore.addSessions`, which
- * de-duplicates on id, recognises a rebuilt session as the one it already
- * holds rather than landing it beside that session as a second copy.
+ * The ids match the store's exactly (the `start` and `finish` rows carry the
+ * store's own stamps), so `baptismStore.addSessions` recognises a rebuilt
+ * session as the one it holds rather than landing a second copy.
  */
 export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIdentity): BaptismSession[] {
   const out: BaptismSession[] = [];
-  const skips: Skips = { unreadableStart: 0, noSession: 0, missingIndex: 0, unknownMode: 0, neverFinished: 0 };
+  const presses = baptismPresses(rows);
+  const skips: Skips = {
+    unreadableStart: 0,
+    noSession: 0,
+    missingIndex: 0,
+    unknownMode: 0,
+    neverFinished: 0,
+    unknownEvent: rows.length - presses.length,
+  };
   let open: OpenSession | null = null;
+  // Starts seen per millisecond: a second start in the same millisecond gets an
+  // ordinal, or both sessions would share one id and the store drops one.
+  const startsAtMs = new Map<number, number>();
 
-  for (const r of rowsByTime(rows)) {
+  for (const r of presses) {
     const at = r.at ?? "";
 
     if (r.event === "start") {
-      // The session this `start` is about to replace, if any, never reached a
-      // `finish` — the row that would have closed it (see the neverFinished
-      // check at the bottom of this walk) is simply not there, the same way a
-      // dropped session at the very end of the file is not. Without this, that
-      // exact defect was counted only when the dropped session happened to be
-      // the LAST one — followed by a normal session that keeps replaying, it
-      // was silently ignored: `open` was overwritten below with no count and
-      // no warning, so an operator asking why the count came up short had
-      // nothing to read.
+      // A session replaced by this `start` without ever reaching a `finish` is
+      // counted here, not only when it is the last one.
       if (open && open.logged === null && open.people.length > 0) skips.neverFinished += 1;
 
-      // Without a readable stamp there is no startedAt and therefore no id —
-      // and finalize() itself logs nothing without a sessionStartedAt. The
-      // whole session is dropped rather than logged under `bap-NaN`, which
-      // every later rebuild would mint again as a fresh duplicate.
-      if (!Number.isFinite(Date.parse(at))) {
+      // No readable stamp, no startedAt, no id: dropped rather than logged under
+      // `bap-NaN`, which every rebuild would mint again as a duplicate.
+      if (readableStamp(at) === null) {
         skips.unreadableStart += 1;
         open = null;
         continue;
@@ -196,7 +163,10 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
         skips.unknownMode += 1;
         mode = "grouped";
       }
-      open = { mode, startedAt: at, people: [], pendingTestimonyMs: null, logged: null, justFinished: false };
+      const ms = Date.parse(at);
+      const ordinal = startsAtMs.get(ms) ?? 0;
+      startsAtMs.set(ms, ordinal + 1);
+      open = { mode, startedAt: at, ordinal, people: [], pendingTestimonyMs: null, logged: null, justFinished: false };
       continue;
     }
 
@@ -232,11 +202,8 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
       case "person-complete":
         if (open.mode === "per-person") {
           open.people.push({ testimonyMs: open.pendingTestimonyMs ?? 0, baptizeMs: cellNumber(r.segmentMs) });
-          // Belt and braces, mirroring next()'s own `pendingTestimonyMs: null`.
-          // Nothing reads it before the next testimony-end overwrites it, so
-          // removing this line changes no result today — it is here so the
-          // replay's state transitions match the emitter's one for one, not
-          // because a rule depends on it.
+          // Cleared so a lost testimony-end reads 0, not the previous person's
+          // testimony.
           open.pendingTestimonyMs = null;
         } else {
           // ASSIGN, never append: a re-baptised index has two rows and the last
@@ -258,10 +225,8 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
             // running clock. Otherwise this is baptized() taken back, which
             // pops nobody.
             if (reopening) open.people.pop();
-            // Either way the banked testimony went back into the running clock
-            // and a later testimony-end re-banks the corrected total. Belt and
-            // braces like the clear in person-complete above — the corrected
-            // total always overwrites this before anything reads it.
+            // Cleared so a lost testimony-end reads 0, not the previous person's
+            // testimony.
             open.pendingTestimonyMs = null;
           } else {
             // Stepped back into the person just completed (from the next
@@ -289,8 +254,11 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
         // it already logged alone.
         if (open.people.length === 0) break;
         const session: BaptismSession = {
-          id: baptismSessionId(open.startedAt),
+          id: baptismSessionId(open.startedAt, open.ordinal),
           startedAt: open.startedAt,
+          // As the row has it, even unreadable: planBaptismRebuild (history-edit.ts)
+          // counts such a session `invalid` and neither adds it nor lets it
+          // change a stored one. A finish time put in its place would be added.
           finishedAt: at,
           // A COPY: a later undo must not reach back into a session this row
           // already logged, because undo() does not rewrite the store either.
@@ -319,10 +287,8 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
     }
   }
 
-  // A session still open when the rows run out, with something in it a
-  // `finish` row would have logged: the row that would have closed it is
-  // simply not there, not a session the operator is still mid-way through
-  // (that only exists live, never in a closed archive file being replayed).
+  // Still open when the rows run out with something a `finish` would have
+  // logged: the closing row is missing (a closed archive has no live session).
   if (open && open.logged === null && open.people.length > 0) skips.neverFinished += 1;
 
   const notes: string[] = [];
@@ -330,13 +296,12 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
   if (skips.noSession) notes.push(`${skips.noSession} row(s) belonging to no started session`);
   if (skips.missingIndex) notes.push(`${skips.missingIndex} row(s) naming a baptismIndex with nobody at it`);
   if (skips.unknownMode) notes.push(`${skips.unknownMode} start row(s) with an unreadable mode, replayed as grouped`);
+  if (skips.unknownEvent) notes.push(`${skips.unknownEvent} row(s) with an event this version does not write`);
   if (skips.neverFinished) notes.push(`${skips.neverFinished} session(s) with presses recorded but no finish row to close them`);
   if (notes.length > 0) {
-    // The serviceKey arrives verbatim in an HTTP body wherever a rebuild is
-    // triggered, the same way history-edit.ts's does — scrubbed, or a newline
-    // in it forges a `/log` entry. The notes are fixed prose and counts, and
-    // are scrubbed anyway: the barrier is applied at the logger, so no reader
-    // has to re-derive which half of a line came from outside.
+    // serviceKey arrives verbatim in an HTTP body: scrubbed, or a newline in it
+    // forges a `/log` entry. The notes are scrubbed too, so the barrier is at the
+    // logger.
     console.warn(`[baptism-replay] ${scrub(identity.serviceKey)}: skipped ${scrub(notes.join("; "))}`);
   }
   return out;
@@ -345,11 +310,9 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
 /**
  * The rows for one service, or null when it has no baptism archive.
  *
- * `readArchiveRows`'s contract, passed straight through: null means no file,
- * and `[]` means a file that recorded a header and no rows. `rebuildSplItems`
- * collapses those two into one null; this does not, so a caller can tell "never
- * recorded" from "recorded nothing" and leave a stored record alone in the
- * first case without claiming the second is damage.
+ * `readArchiveRows`'s contract: null is no file, `[]` a header and no rows.
+ * `rebuildSplItems` collapses the two; this keeps them apart so "never recorded"
+ * leaves a stored record alone without calling "recorded nothing" damage.
  */
 export async function readBaptismRows(serviceKey: string, serviceDate: string): Promise<BaptismRow[] | null> {
   return readArchiveRows(serviceDirPath(serviceKey, serviceDate), "baptism");

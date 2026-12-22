@@ -20,6 +20,17 @@ const make = (dir: string, legacy: string) =>
 
 const rec = (key: string, startedAt: string, title = "x"): Rec => ({ serviceKey: key, startedAt, title });
 
+// get() hands out a copy, so an edit made to it before a save that fails is not
+// served as saved. The history edits rely on it rather than each cloning.
+test("an edit to a record from get() is not in the store until it is saved", async () => {
+  const s = make("t-copy", "t-copy.json");
+  await s.upsert(rec("c:1", "2026-07-26T09:00:00.000Z", "stored"));
+  const edited = await s.get("c:1");
+  edited!.title = "edited, not saved";
+  assert.equal((await s.get("c:1"))?.title, "stored");
+  assert.equal((await s.list())[0]?.title, "stored");
+});
+
 test("a record round-trips through its own file", async () => {
   const s = make("t1", "t1.json");
   await s.upsert(rec("st:p:1", "2026-07-26T09:00:00.000Z", "hello"));
@@ -110,6 +121,18 @@ test("an unparseable legacy file is left in place rather than lost", async () =>
   const s = make("t8", "t8.json");
   assert.deepEqual(await s.list(), []);
   await fs.stat(path.join(dataDir, "t8.json")); // still there for recovery
+});
+
+test("a legacy file of valid JSON that is not an object is left in place, and a null record is skipped", async () => {
+  // `parsed.services` on a null legacy file threw out of every read of the history.
+  for (const [i, json] of ["null", "5", "[1, null]"].entries()) {
+    await fs.writeFile(path.join(dataDir, `t8n${i}.json`), json);
+    assert.deepEqual(await make(`t8n${i}`, `t8n${i}.json`).list(), []);
+    assert.equal(await fs.readFile(path.join(dataDir, `t8n${i}.json`), "utf8"), json);
+  }
+  await fs.mkdir(path.join(dataDir, "t8r"), { recursive: true });
+  await fs.writeFile(path.join(dataDir, "t8r", "a.json"), "null");
+  assert.deepEqual(await make("t8r", "t8r.json").list(), []);
 });
 
 test("one unreadable record does not take the rest of the history with it", async () => {
@@ -231,6 +254,57 @@ test("invalidate() beats a load already in flight", async () => {
   await inFlight;
 
   assert.equal((await fresh.get("a"))?.title, "after", "the stale load was cached over the import");
+});
+
+test("a load that finishes after invalidate() leaves the newer one shared", async () => {
+  // invalidate() starts a second load beside the first. The first's clean-up
+  // cleared the field holding the second, so a reader arriving then ran a third
+  // full scan, legacy migration included, beside it.
+  const seed = make("t15b", "t15b.json");
+  await seed.upsert(rec("a", "2026-01-01T00:00:00.000Z"));
+
+  const fresh = make("t15b", "t15b.json");
+  const spy = fresh as unknown as { loadOnce: () => Promise<unknown> };
+  const real = spy.loadOnce.bind(fresh);
+  const gates: (() => void)[] = [];
+  let loads = 0;
+  // The first load starts before its hold, so it reads the generation from
+  // before invalidate(); the second is held before it starts, so it is still out
+  // (no cache installed) when the first finishes.
+  spy.loadOnce = async () => {
+    loads += 1;
+    const held = new Promise<void>((r) => gates.push(r));
+    if (loads === 1) {
+      const load = real();
+      await held;
+      return load;
+    }
+    await held;
+    return real();
+  };
+
+  const first = fresh.list();
+  fresh.invalidate();
+  const second = fresh.list();
+  gates[0]();
+  await first;
+  const third = fresh.list();
+  for (const open of gates.slice(1)) open();
+  await Promise.all([second, third]);
+  assert.equal(loads, 2, `a reader after the first load finished started load ${loads}`);
+});
+
+test("a delete whose file cannot be removed fails, and the record is still there", async () => {
+  const s = make("t-rm", "t-rm.json");
+  await s.upsert(rec("r:1", "2026-01-01T00:00:00.000Z", "kept"));
+  // A directory where the file was: rm without `recursive` refuses it, as a
+  // read-only or busy disk refuses the file.
+  const file = path.join(dataDir, "t-rm", "r-1.json");
+  await fs.rm(file);
+  await fs.mkdir(file);
+  await assert.rejects(s.delete("r:1"));
+  assert.equal((await s.get("r:1"))?.title, "kept", "the record read as deleted though its file was not removed");
+  assert.equal((await s.list()).length, 1);
 });
 
 // ── A record file that is there and cannot be read ──

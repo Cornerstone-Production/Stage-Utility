@@ -33,10 +33,14 @@ export interface ListsFailures {
   clear: (...which: ("layouts" | "roles")[]) => void;
 }
 
+/**
+ * `what.roles` absent: the roles are not read (null), for a page that draws only the
+ * layouts; on the public page each read is one against the Worker's allowance.
+ */
 export function useLiveServiceCueLists(
   enabled: boolean,
   { fail, clear }: ListsFailures,
-  what: { layouts: string; roles: string },
+  what: { layouts: string; roles?: string },
 ): { layouts: ServiceCueLayout[] | null; roles: CategoryRole[] | null } {
   const [layouts, setLayouts] = useState<ServiceCueLayout[] | null>(null);
   const [roles, setRoles] = useState<CategoryRole[] | null>(null);
@@ -68,14 +72,16 @@ export function useLiveServiceCueLists(
         });
     };
     const loadLayouts = () => read<ServiceCueLayout[]>("layouts", "servicecue:listLayouts", layoutsWhat, setLayouts);
-    const loadRoles = () => read<CategoryRole[]>("roles", "servicecue:listRoles", rolesWhat, setRoles);
+    const loadRoles = () => {
+      if (rolesWhat !== undefined) read<CategoryRole[]>("roles", "servicecue:listRoles", rolesWhat, setRoles);
+    };
     const load = () => {
       loadLayouts();
       loadRoles();
     };
     load();
     // Public: the Worker's doc notices. In the building: the server's frame, and the retry.
-    const stopDocs = refreshWhileMounted(load, ["servicecue-layouts", "servicecue-roles"], null);
+    const stopDocs = refreshWhileMounted(load, rolesWhat === undefined ? ["servicecue-layouts"] : ["servicecue-layouts", "servicecue-roles"], null);
     const building = !isPublicMode();
     const stopFrames = building
       ? onNotification(SERVICECUE_LISTS_CHANNEL, (_payload, replayed) => {

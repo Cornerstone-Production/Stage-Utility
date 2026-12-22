@@ -7,8 +7,8 @@
 //
 // finalize() fires the save and returns, so nothing a test can read off the
 // timer says when the save has landed. Guessing — a fixed sleep, a bounded
-// poll, listSessions() showing the session (the store caches a write before it
-// reaches disk) — is how baptism-actions.test.ts flaked: its "finish" row's
+// poll, listSessions() showing the session — is how baptism-actions.test.ts
+// flaked: its "finish" row's
 // real save was still in flight when the next row's stubbed save failed, and a
 // session's id is `bap-<start ms>`, so two rows a fraction of a millisecond
 // apart shared one. The late success then cleared the failed save's saveErrors
@@ -64,6 +64,18 @@ export function interceptAddSession(store: { addSession: AddSession }, impl?: Ad
  *  this module touches no store, so it carries none of the ordering risk
  *  interceptAddSession's own doc comment warns about. */
 export { sleep } from "./fixtures/within.js";
+
+/** Remove these sessions (null: every one) in one write, for a test's cleanup.
+ *  A deleteSession per session is a whole-file write flushed to disk, and a test
+ *  at the cap has thousands: minutes of a run for cleanup alone. Takes the store,
+ *  as above, and reaches its DataStore the way baptism-store.test.ts's write spy does. */
+export async function dropSessions(baptismStore: object, ids: Iterable<string> | null): Promise<void> {
+  const drop = ids === null ? null : new Set(ids);
+  const { store } = baptismStore as {
+    store: { update(fn: (f: { sessions: { id: string }[] }) => { sessions: { id: string }[] }): Promise<unknown> };
+  };
+  await store.update((f) => ({ ...f, sessions: drop === null ? [] : f.sessions.filter((s) => !drop.has(s.id)) }));
+}
 
 /** Spies on console.log for lines starting with `prefix`, so a silent no-op
  *  guard can be proven to say why it did nothing rather than just that it

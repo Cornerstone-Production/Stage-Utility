@@ -20,10 +20,14 @@ import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, after } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { PcoReadCache } from "./pco-read-cache.js";
+import type { Slot, UpcomingPlan } from "../types/pco.js";
 
 tempDataDir("stage-slot-targets-", { home: true });
 
-const { stageController } = await import("./stage-controller.js");
+const { stageController, upcomingKept } = await import("./stage-controller.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { setPcoAccount } = await import("./fixtures/pco-request.js");
 const { slotsStore } = await import("./slots-store.js");
 
 const VIEW = "v-slots";
@@ -41,7 +45,7 @@ type Mutable = {
   applyPlan: (plan: { id: string; title: string; seriesTitle: string | null; sortDate: string | null; dates: string | null }) => Promise<void>;
   fetchTeamMembers: (serviceTypeId: string, planId: string) => Promise<void>;
   rawSlotsByBoard: Map<string, Slot[]>;
-  upcomingCache: { at: number; days: number; allowed: string[]; plans: UpcomingPlan[] } | null;
+  reads: PcoReadCache;
 };
 const ctl = stageController as unknown as Mutable;
 
@@ -290,14 +294,14 @@ describe("the editor's two boards", () => {
   // after saving a Weekend board, and named the wrong type in the revert and
   // promote confirmations — both of which delete or overwrite a board.
   it("names the service type of a DEFAULT target it is not currently on", async () => {
-    ctl.upcomingCache = {
-      at: Date.now(),
-      days: 60,
-      allowed: [TYPE, OTHER_TYPE],
+    // The last good upcoming list of the account in use, as a read keeps it.
+    const was = setPcoAccount(pcoHttp, "app-slot-targets", "secret");
+    await ctl.reads.read("upcoming-list", async () => ({
+      incomplete: [],
       plans: [
         { serviceTypeId: OTHER_TYPE, serviceTypeName: "Youth", planId: "y1", title: "Youth", sortDate: null, dates: null, isCurrent: false },
       ] as unknown as UpcomingPlan[],
-    };
+    }), { keepLastGood: upcomingKept("app-slot-targets") });
     const targets = await stageController.getSlotTargets("view", VIEW, {
       serviceTypeId: OTHER_TYPE,
       planId: null,
@@ -307,11 +311,12 @@ describe("the editor's two boards", () => {
       "Youth",
       "naming another type's default with the live type's name mislabels a save that deletes a board",
     );
-    ctl.upcomingCache = null;
+    ctl.reads.clear();
+    setPcoAccount(pcoHttp, ...was);
   });
 
   it("says nothing rather than guessing when the type is in no list at all", async () => {
-    ctl.upcomingCache = null;
+    ctl.reads.clear();
     const targets = await stageController.getSlotTargets("view", VIEW, {
       serviceTypeId: "st-never-seen",
       planId: null,

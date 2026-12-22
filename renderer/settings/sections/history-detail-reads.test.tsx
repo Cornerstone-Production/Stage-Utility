@@ -124,8 +124,9 @@ function stubFetch({ failing, recordFor, attendanceFor, splFor }: Setup = {}) {
     if (url === "/api/service-timeline") return ok([A.timeline, B.timeline]);
     if (url === "/api/attendance/history?summary=1") return ok([A.attendance, B.attendance]);
     if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/spl/visible-metrics") return ok({ metrics: [] });
     if (url === "/api/history/milestones") return ok([]);
+    // Which record each recorder holds open: none, so an open record here is not live.
+    if (url === "/api/attendance/history/current" || url === "/api/spl/history/current") return ok(null);
     if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
     const tl = keyed("/api/service-timeline");
     if (tl) return recordFor ? recordFor(tl.key) : read("record", tl.timeline);

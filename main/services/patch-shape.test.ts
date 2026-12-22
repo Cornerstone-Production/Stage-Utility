@@ -35,6 +35,7 @@ const { exportRows } = await import("./patch-export.js");
 const { callRoute } = await import("./routes/route-harness.js");
 const { serviceCueRoutes } = await import("./routes/servicecue-routes.js");
 const { patchStore } = await import("./patch-store.js");
+const { addBroadcastListener } = await import("./broadcaster.js");
 
 import type { PatchEndpoint, PatchFile, PatchSheet } from "../types/patch.js";
 
@@ -68,6 +69,19 @@ const MALFORMED: [string, Record<string, unknown>][] = [
   ["an override a list", { variants: [{ id: "v1", name: "Week", overrides: { "r1:in:1": ["x", "y"] } }] }],
   ["a tweak a list", { assignments: { byServiceType: {}, byPlan: { p1: { tweaks: { "r1:in:2": ["x"] } } } } }],
   ["devices null", { devices: null }],
+  // A stored endpoint field the readers take as text, holding something that is not: each was
+  // trimmed, searched or sorted, and threw in the export and on /patch alike. A number is read as
+  // its digits instead (below).
+  ["an endpoint's console channel true", { endpoints: [{ ...endpoint(1, "Kick"), consoleChannel: true }] }],
+  ["an endpoint's label an object", { endpoints: [{ ...endpoint(1, "Kick"), label: {} }] }],
+  ["an endpoint's mic a list", { endpoints: [{ ...endpoint(1, "Kick"), mic: ["SM58"] }] }],
+  ["an endpoint's feed type an object", { endpoints: [{ rackId: "r1", dir: "out", index: 1, label: "Wedge", feedType: { t: 5 } }] }],
+  ["an endpoint's notes true", { endpoints: [{ ...endpoint(1, "Kick"), notes: true }] }],
+  ["an endpoint's owner a list", { endpoints: [{ ...endpoint(1, "Kick"), owner: ["FOH"] }] }],
+  ["an endpoint's rack id a list", { endpoints: [{ ...endpoint(1, "Kick"), rackId: ["r1"] }, { ...endpoint(2, "Snare"), rackId: {} }] }],
+  ["an override's owner an object", { variants: [{ id: "v1", name: "Week", overrides: { "r1:in:1": { owner: {} } } }] }],
+  ["an override's rack id a list", { variants: [{ id: "v1", name: "Week", overrides: { "r1:in:1": { rackId: ["r2"] }, "r1:in:2": { rackId: {} } } }] }],
+  ["a tweak's label true", { assignments: { byServiceType: {}, byPlan: { p1: { variantId: "v1", tweaks: { "r1:in:2": { label: true } } } } } }],
 ];
 
 describe("patch.json on disk", () => {
@@ -102,9 +116,41 @@ describe("the one reader", () => {
       // Every consumer, on what the reader leaves: none throws.
       resolvePatch(read, { serviceTypeId: "st1", planId: "p1" });
       exportRows(read, "v1", { plan: { serviceTypeId: "st1", planId: "p1" } });
+      exportRows(read, "v1");
       assert.equal(normalizePatch(file(read as unknown as Record<string, unknown>)).dropped.length, 0, "what the reader leaves is not clean");
     });
   }
+
+  test("a text field left out takes only that field: the rest of the endpoint stays, and null is still unset", () => {
+    const read = normalizePatch(file(sheet({ endpoints: [{ ...endpoint(1, "Kick"), owner: ["FOH"], mic: "SM58", notes: null }] }))).file.sheets[0]!;
+    assert.deepEqual(read.endpoints, [{ ...endpoint(1, "Kick"), mic: "SM58", notes: null }]);
+    assert.deepEqual(normalizePatch(file(sheet({ endpoints: [{ ...endpoint(1, "Kick"), notes: null }] }))).dropped, []);
+  });
+
+  test("a number where text belongs reads as its digits, unsaid, and every reader takes it", () => {
+    // Two rack ids that are numbers, so the rack sort compares one with the other rather than with text it coerces.
+    const odd = sheet({
+      endpoints: [
+        { rackId: 9, dir: "in", index: 1, consoleChannel: 3, label: 7, owner: 1 },
+        { rackId: 7, dir: "in", index: 2, label: "Snare" },
+      ],
+      variants: [{ id: "v1", name: "Week", overrides: { "9:in:1": { owner: 2, rackId: 8 } } }],
+    });
+    const { file: read, dropped } = normalizePatch(file(odd));
+    assert.deepEqual(dropped, []);
+    const s = read.sheets[0]!;
+    assert.deepEqual(s.endpoints[0], { rackId: "9", dir: "in", index: 1, consoleChannel: "3", label: "7", owner: "1" });
+    assert.deepEqual(s.variants[0]!.overrides, { "9:in:1": { owner: "2", rackId: "8" } });
+    assert.deepEqual(exportRows(s).map((r) => [r.console, r.label, r.owner]), [["", "Snare", ""], ["3", "7", "1"]]);
+    exportRows(s, "v1");
+    resolvePatch(s, { serviceTypeId: "st1", planId: "p1" });
+  });
+
+  test("two sheets with one name are still read whole, and are not a shape problem", () => {
+    const twice = file(sheet(), sheet({ id: "s2", name: " Analog" }));
+    assert.equal(normalizePatch(twice).file.sheets.length, 2, "a file already holding them must still load whole");
+    assert.equal(patchShapeProblem(twice), null, "a kept duplicate must not block a save");
+  });
 
   test("an override that is a list is left out, not spread as fields 0 and 1", () => {
     const merged = mergeOverrides([endpoint(1, "Kick")], { "r1:in:1": ["x", "y"] } as never);
@@ -126,3 +172,26 @@ describe("POST /api/patch", () => {
   });
 });
 
+
+describe("a save that sends a number where text belongs", () => {
+  // POST /api/patch takes a number (it reads as its digits), so the file the save stores, answers and broadcasts on
+  // patch:updated must already be the read one: every open /patch page runs trim() on the broadcast as it arrives.
+  test("stores, answers and broadcasts text, so the export and the /patch headings cannot throw", async () => {
+    const heard: unknown[] = [];
+    addBroadcastListener((channel, payload) => {
+      if (channel === "patch:updated") heard.push(payload);
+    });
+    {
+      const odd = file(sheet({ endpoints: [{ rackId: 9, dir: "in", index: 1, consoleChannel: 3, label: 7, owner: 1 }] as never }));
+      const r = await callRoute(serviceCueRoutes, "/api/patch", { method: "POST", body: { file: odd } });
+      assert.equal(r.status, 200);
+      const want = { rackId: "9", dir: "in", index: 1, consoleChannel: "3", label: "7", owner: "1" };
+      const answered = r.json as PatchFile;
+      assert.deepEqual(answered.sheets[0]!.endpoints[0], want, "the save answered the number");
+      assert.deepEqual((heard.at(-1) as PatchFile).sheets[0]!.endpoints[0], want, "the broadcast carried the number");
+      assert.deepEqual((await patchStore.load()).sheets[0]!.endpoints[0], want);
+      exportRows(answered.sheets[0]!);
+      exportRows((heard.at(-1) as PatchFile).sheets[0]!);
+    }
+  });
+});

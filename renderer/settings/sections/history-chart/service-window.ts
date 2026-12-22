@@ -51,9 +51,11 @@ export function serviceWindowOf({ timeline, attendance }: ServiceWindowSources):
 
   // The END is the attendance record's, when there is one: it is the taper
   // boundary the recorder wrote, and the post-service samples run past it. With
-  // no attendance end, the last item to have ENDED stands in.
+  // no attendance end, the last item to have ENDED stands in — by INSTANT, not
+  // by string: an operator-edited item time may carry an offset or no
+  // milliseconds, and those do not sort as text.
   const lastEnded = items.reduce<string | null>(
-    (best, it) => (it.endedAt && (!best || it.endedAt > best) ? it.endedAt : best),
+    (best, it) => (it.endedAt && (!best || Date.parse(it.endedAt) > Date.parse(best)) ? it.endedAt : best),
     null,
   );
   const endedAt = attendance?.endedAt ?? lastEnded ?? null;

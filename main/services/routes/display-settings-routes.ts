@@ -7,8 +7,12 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { errorMessage } from "../errors.js";
-import { isStringList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, readJsonObject, replyFailure } from "./context.js";
+import { isNameList, isOneLine, storedOr } from "../../types/is-record.js";
+import { isSafeKey } from "../safe-key.js";
+import { CAPTION_COLOR, MAX_CAPTION_CHANNEL } from "../settings-rules.js";
+import { isColorText, MAX_COLOR_LENGTH } from "../../types/css-color.js";
+import { barConfigStore, MAX_BAR_ITEM_LENGTH, MAX_BAR_ITEMS } from "../bar-config-store.js";
+import { type RouteCtx, json, error, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
 import { hostNames } from "../host-names.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { stageController } from "../stage-controller.js";
@@ -28,13 +32,12 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // rejected now that its absence is legal.
     if (method === "POST" && pathname === "/api/bar-items") {
       const body = await readJsonObject(req);
-      if (body.items !== undefined && !isStringList(body.items)) {
-        error(res, "body.items must be a string[]");
-        return;
-      }
-      if (body.mobileItems !== undefined && !isStringList(body.mobileItems)) {
-        error(res, "body.mobileItems must be a string[]");
-        return;
+      // Bounded: both sets ride every state broadcast.
+      for (const key of ["items", "mobileItems"] as const) {
+        if (body[key] !== undefined && !isNameList(body[key], MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH, barConfigStore.get()[key])) {
+          error(res, `body.${key} must be at most ${MAX_BAR_ITEMS} item ids of up to ${MAX_BAR_ITEM_LENGTH} characters`);
+          return;
+        }
       }
       if (body.items === undefined && body.mobileItems === undefined) {
         error(res, "body.items or body.mobileItems (string[]) required");
@@ -70,26 +73,23 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // The operator's own palette, kept beside the app's. Global config.
     if (method === "POST" && pathname === "/api/saved-colors") {
       const body = await readJsonObject(req);
-      if (typeof body.color !== "string" || !body.color.trim()) {
-        error(res, "body.color (string) required");
+      const keep = requiredField(body, "keep", "boolean");
+      const color = typeof body.color === "string" ? body.color.trim() : "";
+      // A colour kept is one the picker can read back. One stored before this
+      // check, whatever it holds, can still be forgotten.
+      if (!(keep ? isColorText(color) : storedOr(color, stageController.getState().savedColors, isColorText))) {
+        error(res, `body.color must be a color the picker reads (#rgb, #rrggbb, #rrggbbaa, rgb() or rgba()) of at most ${MAX_COLOR_LENGTH} characters`);
         return;
       }
-      if (typeof body.keep !== "boolean") {
-        error(res, "body.keep (boolean) required");
-        return;
-      }
-      json(res, await stageController.setSavedColor(body.color.trim(), body.keep));
+      json(res, await stageController.setSavedColor(color, keep));
       return;
     }
 
     // ── Kiosk discovery ───────────────────────────────────────────────────
     if (method === "POST" && pathname === "/api/kiosk-discovery") {
       const body = await readJsonObject(req);
-      if (typeof body.enabled !== "boolean") {
-        error(res, "body.enabled (boolean) required");
-        return;
-      }
-      json(res, await stageController.setKioskDiscovery(body.enabled));
+      const enabled = requiredField(body, "enabled", "boolean");
+      json(res, await stageController.setKioskDiscovery(enabled));
       return;
     }
 
@@ -103,22 +103,16 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // ── Mac helpers and Windows kiosks follow this server's version ───────
     if (method === "POST" && pathname === "/api/machine-updates/auto") {
       const body = await readJsonObject(req);
-      if (typeof body.enabled !== "boolean") {
-        error(res, "body.enabled (boolean) required");
-        return;
-      }
-      json(res, await stageController.setAutoUpdateMachines(body.enabled));
+      const enabled = requiredField(body, "enabled", "boolean");
+      json(res, await stageController.setAutoUpdateMachines(enabled));
       return;
     }
 
     // ── QR visibility ─────────────────────────────────────────────────────
     if (method === "POST" && pathname === "/api/show-qr") {
       const body = await readJsonObject(req);
-      if (typeof body.show !== "boolean") {
-        error(res, "body.show (boolean) required");
-        return;
-      }
-      const state = await stageController.setShowQr(body.show);
+      const show = requiredField(body, "show", "boolean");
+      const state = await stageController.setShowQr(show);
       json(res, state);
       return;
     }
@@ -126,11 +120,8 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // ── Onboarding checklist dismissal ─────────────────────────────────────
     if (method === "POST" && pathname === "/api/onboarding-dismissed") {
       const body = await readJsonObject(req);
-      if (typeof body.dismissed !== "boolean") {
-        error(res, "body.dismissed (boolean) required");
-        return;
-      }
-      const state = await stageController.setOnboardingDismissed(body.dismissed);
+      const dismissed = requiredField(body, "dismissed", "boolean");
+      const state = await stageController.setOnboardingDismissed(dismissed);
       json(res, state);
       return;
     }
@@ -149,11 +140,8 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // ── NDI visibility ──────────────────────────────────────────────────────
     if (method === "POST" && pathname === "/api/ndi-enabled") {
       const body = await readJsonObject(req);
-      if (typeof body.enabled !== "boolean") {
-        error(res, "body.enabled (boolean) required");
-        return;
-      }
-      const state = await stageController.setNdiEnabled(body.enabled);
+      const enabled = requiredField(body, "enabled", "boolean");
+      const state = await stageController.setNdiEnabled(enabled);
       json(res, state);
       return;
     }
@@ -166,10 +154,8 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // persisted. Filed here beside the other settings setters rather than under
     // /api/settings/, which was a path shape nothing else in this app uses.
     if (method === "POST" && pathname === "/api/baptism-auto-start") {
-      const body = await readJsonObject(req);
-      const patch: Parameters<typeof stageController.setBaptismAutoStart>[0] = {};
-      if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
-      if (typeof body.testimonyKeyword === "string") patch.testimonyKeyword = body.testimonyKeyword;
+      const patch = typedFields(res, await readJsonObject(req), { enabled: "boolean", testimonyKeyword: "string" });
+      if (!patch) return;
       if (Object.keys(patch).length === 0) {
         error(res, "body.enabled (boolean) or body.testimonyKeyword (string) required");
         return;
@@ -225,9 +211,24 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // ── Caption channel colors ──────────────────────────────────────────────
     if (method === "POST" && pathname === "/api/caption-colors") {
       const body = await readJsonObject(req);
-      const channel = typeof body.channel === "string" ? body.channel : "";
-      const color = typeof body.color === "string" ? body.color : null;
-      const state = await stageController.setCaptionChannelColor(channel, color);
+      const channel = typeof body.channel === "string" ? body.channel.trim() : "";
+      // A name of one line the controller can key a map by. One already saved past the cap or
+      // holding a character the rule forbids can still be cleared: only a new pick is held to it.
+      const saved = Object.keys(stageController.getState().captionChannelColors);
+      if (!storedOr(channel, saved, (c) => c !== "" && isOneLine(c, MAX_CAPTION_CHANNEL) && isSafeKey(c))) {
+        error(res, `body.channel must be a channel name of one line, 1 to ${MAX_CAPTION_CHANNEL} characters`);
+        return;
+      }
+      // null (or blank) clears the channel back to automatic. Any other value is a color the
+      // channel will keep, so one that is not a hex color is refused rather than read as a clear:
+      // it used to answer 200 and delete the color the channel had.
+      const raw = body.color;
+      const clears = raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "");
+      if (!clears && !(typeof raw === "string" && CAPTION_COLOR.test(raw.trim()))) {
+        error(res, "body.color must be a hex color (#rgb or #rrggbb), or null to go back to automatic");
+        return;
+      }
+      const state = await stageController.setCaptionChannelColor(channel, clears ? null : (raw as string));
       json(res, state);
       return;
     }
@@ -235,11 +236,8 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // Whether a channel with no custom pick above follows ProdCom's own color.
     if (method === "POST" && pathname === "/api/caption-colors/follow-prodcom") {
       const body = await readJsonObject(req);
-      if (typeof body.on !== "boolean") {
-        error(res, "body.on (boolean) required");
-        return;
-      }
-      json(res, await stageController.setFollowProdcomColors(body.on));
+      const on = requiredField(body, "on", "boolean");
+      json(res, await stageController.setFollowProdcomColors(on));
       return;
     }
 

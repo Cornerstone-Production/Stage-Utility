@@ -20,8 +20,9 @@
 // until it had them.
 
 import { HYDRATED_SET, staleByRemoval, withRemovalChannels } from "./sse-channels";
-import { uid } from "./uid";
+import { uid } from "@main/services/uid";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "../../main/types/sse";
+import { withJitter } from "./retry-delay";
 import { SUBSCRIBE_REPORT_TIMEOUT_MS, createSubscribeReporter } from "./subscribe-reporter";
 
 // The renderer tsconfig uses the DOM lib (self: Window), so type the shared-worker
@@ -128,16 +129,19 @@ function attach(channel: string): void {
   if (attached.has(channel) || !es) return;
   attached.add(channel);
   es.addEventListener(channel, (e) => {
+    let data: unknown;
     try {
-      const data = JSON.parse((e as MessageEvent).data);
-      if (HYDRATED_SET.has(channel)) lastPayload.set(channel, { data, at: Date.now() });
-      // A record removed: its frame is no longer anybody's current state.
-      const stale = staleByRemoval(channel, data, (h) => lastPayload.get(h)?.data);
-      if (stale) lastPayload.delete(stale);
-      fanout(channel, data);
+      data = JSON.parse((e as MessageEvent).data);
     } catch {
-      /* malformed frame — ignore */
+      return; // a malformed frame: nothing in it to cache or hand on
     }
+    // Outside the try: a failure in the cache or in handing the frame to a tab is a bug in the
+    // worker, and surfaces as the worker's own uncaught error rather than as a dropped frame.
+    if (HYDRATED_SET.has(channel)) lastPayload.set(channel, { data, at: Date.now() });
+    // A record removed: its frame is no longer anybody's current state.
+    const stale = staleByRemoval(channel, data, (h) => lastPayload.get(h)?.data);
+    if (stale) lastPayload.delete(stale);
+    fanout(channel, data);
   });
 }
 
@@ -202,7 +206,7 @@ function scheduleReconnect(): void {
     reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_MAX_MS);
     ensureEs();
     report();
-  }, reconnectDelayMs);
+  }, withJitter(reconnectDelayMs));
 }
 
 function ensureEs(): void {

@@ -33,6 +33,54 @@ func withTempDir<T>(_ body: (URL) throws -> T) rethrows -> T {
   }
 }
 
+/// A `server` file the helper refuses fails closed (Henry, 20 Dec 2026): no probe,
+/// no page, the reason in the window and the log, until it is fixed. AppModel's
+/// beginDiscovery starts no OutputDiscovery for `.refused`; that switch is in the
+/// app target, so these test the decision it switches on, from the file on disk.
+@Suite struct ServerSourceTests {
+  func source(_ server: String?) -> MacIdentity.ServerSource {
+    var result = MacIdentity.ServerSource.discovery
+    withTempDir { dir in
+      try! "mac-id-1".write(to: dir.appendingPathComponent("device-id"), atomically: true, encoding: .utf8)
+      if let server { try! server.write(to: dir.appendingPathComponent("server"), atomically: true, encoding: .utf8) }
+      result = MacIdentity.load(paths: HelperPaths(systemDir: dir, userDir: dir)).serverSource
+    }
+    return result
+  }
+
+  @Test func aRefusedFileLooksForNothingAndSaysWhy() {
+    for (file, why) in [
+      ("booth_mac:8788", "a host with an underscore"), ("http://[fe80::1]:8788", "an IPv6 address"),
+      ("h:70000", "a port outside 1-65535"), ("h:6667", "a port browsers block"), ("ftp://h", "not an http"),
+      ("192.0.2.10:8788/su", "has a path"),
+    ] {
+      guard case .refused(let reason) = source(file) else {
+        Issue.record("\(file) was not refused: \(source(file))")
+        continue
+      }
+      #expect(reason.contains(why), "\(file): \(reason)")
+    }
+  }
+
+  /// The helper reads the file at launch: the same folder read again, with the
+  /// file fixed, uses it.
+  @Test func aFixedFileIsUsed() {
+    withTempDir { dir in
+      let paths = HelperPaths(systemDir: dir, userDir: dir)
+      try! "mac-id-1".write(to: dir.appendingPathComponent("device-id"), atomically: true, encoding: .utf8)
+      try! "booth_mac:8788".write(to: dir.appendingPathComponent("server"), atomically: true, encoding: .utf8)
+      #expect(MacIdentity.load(paths: paths).serverSource != .discovery)
+      try! "booth-mac:8788".write(to: dir.appendingPathComponent("server"), atomically: true, encoding: .utf8)
+      #expect(MacIdentity.load(paths: paths).serverSource == .file(server: "http://booth-mac:8788", probeHost: "booth-mac"))
+    }
+  }
+
+  @Test func noFileMeansDiscovery() {
+    #expect(source(nil) == .discovery)
+    #expect(source("  \n") == .discovery)
+  }
+}
+
 @Suite struct MacIdentityTests {
   @Test func readsTheInstallersFiles() {
     withTempDir { dir in
@@ -47,8 +95,8 @@ func withTempDir<T>(_ body: (URL) throws -> T) rethrows -> T {
     }
   }
 
-  /// A prefixed server file would load a page that half works. It is ignored, so
-  /// discovery runs, and the reason is kept for the window.
+  /// A prefixed server file would load a page that half works. It is refused, and
+  /// the reason is kept for the window.
   @Test func aServerFileWithAPathIsIgnoredAndSaysWhy() {
     withTempDir { dir in
       try! "mac-id-1".write(to: dir.appendingPathComponent("device-id"), atomically: true, encoding: .utf8)

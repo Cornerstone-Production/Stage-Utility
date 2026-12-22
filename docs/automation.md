@@ -53,6 +53,24 @@ coming back on the same airing. An item put live after those ten minutes is the
 next service's (see
 [Back-to-back services on one plan](features/attendance-and-history.md#back-to-back-services-on-one-plan)).
 
+Only a real run uses up a once-per-service rule's run. A run in
+[Simulate](#safety) sends nothing, so it does not count and the real run
+still happens later in the service; `/log` says
+`[automation] rule "<name>" ran simulated: not counted against once per service`
+for each one. A run that failed does count.
+
+Which service a once-per-service rule has run in is saved as it fires, so a
+restart or an update partway through the service does not let it run again. The
+record is one per rule, replaced when the rule next fires, and dropped with the
+rule. If it cannot be
+saved, the rule still runs, the record is held in memory until the next restart,
+and the Activity log and `/log` say
+`[automation] rule "<name>" failed: ran, but could not save that it ran this service …`.
+An entry in the record that is not a rule and a service (a hand edit) is skipped at
+start, and `/log` says
+`[automation] once-per-service record: N unreadable entries skipped`; those rules
+may run again in the service under way.
+
 ![The Automation page: Simulate and Disarm above the tabs, and the Commands tab listing each command with its badges, the screens it is used on and a Run button](images/automation-rules.png)
 
 A rule is made with **New command** (Commands tab) or **New rule** (Rules tab),
@@ -90,6 +108,27 @@ yourself, or one that was never turned on in the first place, stays off — fixi
 the field only clears the badge, and the switch in front of you is always the
 last word on whether the rule runs.
 
+A text param is one line of at most 500 characters, and a number the field calls
+a count or coordinate (a Companion page, row or column, a number of minutes) is a
+whole number. `POST /api/action/invoke` applies the same checks to its `params`
+but refuses instead of saving: a `400` whose `error` names each field.
+
+A stored rule whose trigger, condition or action is missing, or names one this
+build does not have (a hand-edited rules file, or a step a later release
+removed), is kept and never runs. The list counts that step as a field needing
+setup (*Choose a trigger*, or *"x" is not a trigger this version has*), and the
+server logs `[automation] rule "<name>" has no usable trigger` at every start.
+A save that asks for such a rule to be on is refused with that step as the
+reason, whatever else it changes, unless the same save sets the step.
+
+A stored rule whose switch, cooldown or once-per-service is not the type a save
+takes (`"enabled": "false"` as text, a cooldown that is not a number of seconds,
+0 or more) is kept but turned off, with a cooldown of 0 and once per service
+off, and the server logs `[automation] rule "<name>" has no usable switch` (or
+`cooldown`, `once per service`) at every start until it is saved again. A save
+or a restore that sends one of those of the wrong type is refused with a `400`
+naming the field.
+
 The rules list marks a rule with a problem **Needs setup: N fields**, naming
 them, and its switch will not turn it on — turning ON a rule that still has a
 problem is the one thing this refuses, both in the editor and from the list,
@@ -102,7 +141,8 @@ config — keeps running exactly as it did.** Loading it, restoring it, or a
 background pass (the Companion reconcile, learning a state source) touching an
 unrelated field never turns it off. The list still shows the badge; the switch
 still refuses to re-enable it if you turn it off yourself. It is enforced the
-next time *you* save or enable it, not the moment this build starts.
+next time *you* save or enable it, not the moment this build starts. Invalid stored
+time and day conditions block the rule when evaluated, as described below.
 
 The layout editor's **Button**, when set to **App action**, follows the same check, live as you
 edit — there is no Save step there. A required field left blank is marked in the
@@ -130,7 +170,7 @@ stage message's groups are required, so a blank one needs setup.
 | People count rises above | attendance or occupancy crosses a threshold upward |
 | People count falls below | crosses it downward |
 | OBS starts recording | OBS begins recording |
-| OBS stops recording | it stops. A recorder going offline does not count — that is unknown, not stopped |
+| OBS stops recording | it stops. A recorder going offline does not count — that is unknown, not stopped. The start triggers hold the same line from the other side: a recorder, stream or virtual camera that comes back already running is not a start |
 | REAPER starts / stops recording | REAPER's own transport, read from its web interface. Same rule about offline |
 | *X* connects / disconnects | any integration's link comes up or drops. One pair per integration, named for it — "OBS connects", "Smaart disconnects" |
 | Resi goes live / stops streaming | a watched Resi encoder starts or stops. Unreachable does not count |
@@ -145,8 +185,8 @@ stage message's groups are required, so a blank one needs setup.
 | A display connects / disconnects | a display arrives or goes, or any when left blank. Pick it from the list of screens — the field stores the display's id, not the name on its card |
 | Every display has disconnected | the last display drops off — fires once, not repeatedly while none are connected |
 | SPL rises above / falls below | a Smaart meter crosses a level. Name the meter `device::channel`; leave the metric blank for the usual one |
-| A pack's battery falls below | a wireless pack crosses a percentage, for one mic or any |
-| A pack's RF falls below | the same for RF bars (0-5) |
+| A pack's battery falls below | a wireless pack crosses a percentage, for one mic or any. Name the mic as its receiver channel names it; it is read from the device a Mic slot is bound to, so a pack on no slot is never watched |
+| A pack's RF falls below | the same for RF bars (0-5), named the same way |
 | The service runs over plan by | cumulative overrun across finished items passes your margin — checked as each item ends |
 | An update becomes available | a new release appears, not repeatedly while one waits |
 | Before a rehearsal or service | a set number of minutes before any rehearsal or service time on the plan |
@@ -208,6 +248,9 @@ consequences worth knowing before you build a rule:
 - For the same reason the first message on any address after a restart is a
   baseline, not an event. A rule on `/record` will not fire on the `1` that was
   already there when the app came back up — it fires on the next change.
+- An equals rule fires when the value goes from not matching to matching. A
+  value that only changes how it is written (`1` to `1.0` or `true`, `ON` to
+  `on`) was already a match and fires nothing.
 - Feedback is broadcast at most every 200 ms. Two changes inside that window
   arrive as one snapshot, so `/x 1` immediately followed by `/x 0` is a single
   change to `0` and the `1` never happened as far as a rule is concerned.
@@ -248,12 +291,19 @@ Conditions only **hold** or don't — unlike a trigger they never fire on their 
 "OBS is recording" qualifies a rule that some other trigger started; it is not a
 way to act the moment recording begins. Use the matching trigger for that.
 
-A time window may cross midnight, and day-of-week and time-of-day both read the
-app's time zone (Settings → Advanced → General), not the server's clock. An unconfigured
-condition holds rather than blocking, so a half-built rule does not silently never
-fire — with one deliberate exception: a ProVideoPlayer layer condition with no
-layer named does **not** hold, because "some layer, I did not say which" would
-qualify a rule against a layer nobody chose. That question is **ProVideoPlayer has
+A time window requires two 24-hour times in `HH:MM` format (`00:00` through
+`23:59`). It may cross midnight, for example `22:00` to `02:00`. Day-of-week
+uses the days you tick and matches every day when no days are selected. Both
+conditions use the app's time zone (Settings → Advanced → General). A save with
+invalid time or day values is refused. The editor and New cue name the field, a blank one
+included, and send nothing until it is fixed; the footer reads **Fix it to save**.
+That holds for a value an older release stored, too, whatever else is being edited. A malformed condition already stored on
+disk does not hold and writes one `[automation]` warning per rule per server run
+when evaluated.
+
+A ProVideoPlayer layer condition with no layer named does **not** hold, because
+"some layer, I did not say which" would qualify a rule against a layer nobody
+chose. That question is **ProVideoPlayer has
 something on screen**, which exists separately. For the same reason a layer name
 two PVP layers share does not hold either (see
 [ProVideoPlayer](integrations/provideoplayer.md#rules)). None of them hold while PVP has
@@ -427,12 +477,14 @@ switch or Run — opens the editor in a dialog over the list, so the list and th
 tabs stay where they are. **Test** and **Delete** are in its footer beside
 **Cancel** and **Save**; Escape, the overlay and Cancel all discard the draft, and
 a save the server refuses leaves the dialog open with the change still in it.
-Deleting asks first, naming the commands that go and the screens whose Buttons press them. The editor's header repeats **Used on**. Where a command is used is read again
+Deleting asks first, naming the commands that go and the screens whose Buttons press them. A pair is deleted `_on` rule first; if the `_off` rule then fails, the toast says so, the list shows the half that is left, and it is deleted from its own row. The editor's header repeats **Used on**. Where a command is used is read again
 whenever any view is added, removed, renamed or saved, from this page or anywhere
 else, after a short pause, so the chips follow a Button as it is added or deleted.
 
 Adds, edits and deletes are each logged on `/log` under `[automation]`, with the
-rule's name and id, so a bulk delete leaves a record of exactly which rules went.
+rule's name and id, so a bulk delete leaves a record of exactly which rules went. A
+save, delete or **Test** the editor could not complete is logged there too, as
+`could not save a rule (<id>): <reason>`, with the id of the half that failed.
 A command's name is on its add line, and a line of its own says when a command's name
 changes or a rule stops being a command, which is where to look when a console button
 reads **Unbound**.
@@ -463,7 +515,7 @@ name it. A pair shows whenever either half matches.
 |---|---|
 | **Command name** | `lower_snake_case`, unique across rules — and across every command's former names. This is the URL |
 | **Former names** | names this command still answers to, kept when its Companion button was relabelled and the command renamed to match. Up to five, oldest dropped first. Remove one and that URL stops resolving |
-| **Spoken as** | what you say to the assistant. Becomes the name the Home Assistant integration shows and the friendly name in the generated Home Assistant config. A trailing "on" is taken off, because Home Assistant supplies the verb. Left blank, the integration calls the command by its command name with capitals (`foyer_tvs` is *Foyer Tvs*). The generated config keeps the naming it has always had, so a regenerated file renames nothing already in Home Assistant: blank falls back to the rule's name, then the command name as typed, and the trailing "on" comes off a switch's name only, never a script's |
+| **Spoken as** | what you say to the assistant. Becomes the name the Home Assistant integration shows and the friendly name in the generated Home Assistant config. A trailing "on" is taken off, because Home Assistant supplies the verb. Left blank, the integration calls the command by its command name with capitals (`foyer_tvs` is *Foyer Tvs*). The generated config keeps the naming it has always had, so a regenerated file renames nothing already in Home Assistant: blank falls back to the rule's name, then the command name as typed, and the trailing "on" comes off a switch's name only, never a script's. Text is written into the file as typed: control characters are escaped, and `{{`, `{%` or `{#` in a switch's name is wrapped in `{% raw %}` because Home Assistant reads a switch's name as a template |
 | **Name** | a rule's name cannot be blank or only spaces; the server refuses one with a `400` |
 | **Room** | where the thing is. Recorded in the log; nothing routes on it |
 | **Home Assistant** | on by default for a command imported from Companion, and off for one made with [New command](#creating-a-command). Off keeps the command out of Home Assistant and Apple Home entirely, leaving it callable by voice and by HTTP. A pair's two halves share one setting, stored on the `_on` half |
@@ -477,16 +529,25 @@ as they do to a trigger — a command is a rule, not a second path through the e
 Every call, allowed or refused, is in the Activity log with the calling token's
 label.
 
+A call that reaches the action answers `200 {ok, detail, outcome}`: `outcome`
+is `fired`, `simulated` or `failed`, the same words as [Run by hand](#run-by-hand),
+and Home Assistant reads it. A refused call answers `409 {error, reason}` (see
+[API](reference/api.md)).
+
 **A bound command only presses when it needs to.** When a command is half of a pair with
 a [State variable](integrations/companion.md#real-state), the variable is read
 before the press. If it already says what the call is asking for, nothing is
 pressed and the answer is `200 {ok: true, detail: "already on", state: "on",
 skipped: true}` — mirrored for off. This is checked before the command's cooldown,
 so a repeated call is answered "already on" rather than refused `cooldown`.
-Within eight seconds of a press the last press is what a repeat is compared
-against rather than the variable, which lags it by however long Companion takes
-to poll the device — the same state answers `already on (just pressed)`, the
-opposite presses. See [The settle
+From the moment a press is sent until eight seconds after it, the last press is
+what a repeat is compared against rather than the variable, which lags it by
+however long Companion takes to poll the device — the same state answers
+`already on (just pressed)` (a repeat that arrives while the press is still
+being sent waits for it, and answers `ok: false` with its failure if it fails),
+the opposite presses. Every guard (disarm, the
+command's switch, its conditions) is asked again after the variable is read, so
+disarming while a call waits on the read stops it. See [The settle
 window](integrations/companion.md#the-settle-window). The Activity log records it as its own
 outcome, `skipped`, not as a suppression: nothing refused the call.
 
@@ -686,7 +747,7 @@ Buttons, which are momentary:
 |---|---|---|
 | `pvp_<layer>_clear` | takes everything off that layer | ProVideoPlayer is on |
 | `pvp_clear_workspace` | blanks every PVP layer at once | ProVideoPlayer is on |
-| `pco_advance` | steps Planning Center Live forward one item | Planning Center is connected |
+| `pco_advance` | steps Planning Center Live forward one item | Planning Center has credentials saved. While it is not connected the command stays listed as unavailable, and pressing it answers `409 integration-offline` |
 | `display_refresh` | reloads every display | always |
 
 Each switch reports what the gear is doing, from the same connection that drives
@@ -810,9 +871,12 @@ arithmetic, so an item's time is one of two things:
 
 - **Exact** — a **plan time** whose name matches the item's title. Add one in PCO
   (Plan → Times) called `Doors` and the item called `Doors` is pinned to a real
-  clock that holds even when the service runs long.
+  clock that holds even when the service runs long. When several services share a
+  plan time name, the item takes the one nearest its own service start: the latest
+  at or before it, else the earliest after.
 - **Estimated** — otherwise, the service time plus the running total of item
-  lengths, anchored on the `SERVICE START` header. This matches the plan editor,
+  lengths, anchored on the `SERVICE START` header (a header whose title contains "service start", unless
+  PRE, POST, BEFORE or COUNTDOWN TO comes directly before it). This matches the plan editor,
   and it drifts exactly as the plan does: an item that runs four minutes long
   pushes everything after it four minutes late.
 
@@ -831,6 +895,13 @@ Because of that, set **Only if the next item is** on the action. If the plan is 
 sitting where the rule expected, it does nothing and logs why. Leave it blank only
 when you genuinely want an unconditional single step.
 
+The check asks Planning Center where Live is at the moment of the step, not the
+last poll, and steps run one at a time in the order they fired. Two rules firing
+together cannot both see the same item next: the second sees where the first left
+the plan and skips. If Planning Center cannot be read, the step fails rather than
+trusting an older reading. A simulated run asks Planning Center nothing and judges
+the last poll.
+
 **It never takes control.** The action is permission-gated, not possession-gated:
 the connected account has to be permitted to control Live for that service type,
 and if it is not, PCO's own refusal appears in the Activity log. Stage will not
@@ -844,7 +915,10 @@ outcome is recorded, including skips and the reason for them.
 ## Safety
 
 **Simulate mode** (on by default) — rules evaluate fully and the resolved action is
-logged, but nothing reaches a device. Leave it on while you build.
+logged, but nothing reaches a device. An action still checks what it would refuse live
+(an OSC address that does not start with `/`, a RossTalk command with a bad parameter, an
+unknown or switched-off target), so a rule that would fail on air fails in simulate too, with
+the same reason. Leave it on while you build.
 
 **A failed save** — removing a rule or switching it off applies at once and stays in effect if its save fails; it is saved again when the disk takes a write ([When a target or rule will not save](ops/reliability.md#when-a-target-or-rule-will-not-save)).
 
@@ -852,8 +926,14 @@ logged, but nothing reaches a device. Leave it on while you build.
 **Run** button. See [Run by hand](#run-by-hand).
 
 **Disarm all** — stops every rule at once regardless of its own switch, and persists
-across a restart, and refuses a manual run too. Simulate is for building; disarm
-is for stopping.
+across a restart, and refuses a manual run too. It takes effect the moment it is
+asked for, including on a rule partway through a pass or a command waiting on its
+state read. If the setting cannot be saved, automation stays disarmed, the
+request fails with the reason, and `/log` says
+`[automation] settings not saved`; the next settings save that lands writes the
+disarm with it, and until one does, a restart forgets it. Arming waits for its
+save, so a failed one leaves it disarmed. Turning **Simulate** on behaves the same way. Simulate is for
+building; disarm is for stopping.
 
 ### Run by hand
 
@@ -887,13 +967,22 @@ suppressed. It does not use up **once per service**.
 
 **Test** in the editor's footer is the same run, by the same route, for the saved
 rule: it respects simulate and disarm, and asks first when the rule is set to
-**Ask twice**.
+**Ask twice**. While the half on screen has unsaved changes it is disabled,
+and its tooltip says to save first: it would fire the saved version, not the one
+being edited.
 
 A pair's row has one Run button per half, **Run on** and **Run off**, stacked on
 a narrow screen. Each runs its own rule exactly as above: it asks first when that
 half is set to **Ask twice** (the other half is not armed by it), is
 disabled while disarmed, and reports under the row on its own line, prefixed
 *On:* or *Off:*.
+
+On a pair bound to a state, a Run is the same press a call makes. A Run while a
+call's press of the same state is still being sent waits for that press and
+reports how it ended (*done*, or the failure), rather than pressing a toggle
+twice, and a call in the eight seconds after a Run's press is compared against
+that press, not against a reading that has not caught up. A Run reads no state
+itself: it presses whatever the device is doing.
 
 **Cooldown** — a value oscillating across a threshold produces real crossings each
 time. The cooldown stops one flapping sensor firing repeatedly.

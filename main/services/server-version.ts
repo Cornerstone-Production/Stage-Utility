@@ -24,12 +24,8 @@ import { APP_ROOT } from "./app-root.js";
  */
 export function computeServerVersion(root: string = APP_ROOT): string {
   try {
-    // Is THIS DIRECTORY a checkout — not merely inside somebody's? `git
-    // rev-parse` walks UP the tree, and a Homebrew keg lives inside
-    // /opt/homebrew, which is a git repository. Without the toplevel check a
-    // brew install advertised HOMEBREW'S commit as its version — and since
-    // displays reload when this id changes, every `brew update` (of anything)
-    // reloaded every screen in the building. Same trap, same fix as updater.ts.
+    // Use only this directory's own checkout. `git rev-parse` walks up, and a
+    // Homebrew keg can sit inside the /opt/homebrew repository.
     const git = (args: string[]) =>
       execFileSync("git", args, { cwd: root, stdio: ["ignore", "pipe", "ignore"] })
         .toString()

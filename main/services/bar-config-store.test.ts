@@ -19,7 +19,7 @@ const DIR = tempDataDir("bar-config-");
 
 const { displaySettingsRoutes } = await import("./routes/display-settings-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
-const { barConfigStore } = await import("./bar-config-store.js");
+const { barConfigStore, MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH } = await import("./bar-config-store.js");
 
 const save = (body: unknown) =>
   callRoute(displaySettingsRoutes, "/api/bar-items", { method: "POST", body: body as never });
@@ -84,6 +84,22 @@ describe("the context bar's two saved orders", () => {
     assert.deepEqual(saved().items, ["plan", "spacer", "recording"]);
   });
 
+  test("the two lists saved at the same moment both land", async () => {
+    // Each save builds on what the store holds. Built from a cache that moves only
+    // once a write lands, the second save started during the first one's write and
+    // erased its list, both answering 200.
+    await save({ items: ["clock"], mobileItems: ["clock"] });
+    const [a, b] = await Promise.all([
+      save({ items: ["plan", "spacer"] }),
+      save({ mobileItems: ["live-timer"] }),
+    ]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    const onDisk = JSON.parse(fs.readFileSync(path.join(DIR, "bar-config.json"), "utf8"));
+    assert.deepEqual([onDisk.items, onDisk.mobileItems], [["plan", "spacer"], ["live-timer"]], "a list saved at the same moment was lost");
+    assert.deepEqual([saved().items, saved().mobileItems], [["plan", "spacer"], ["live-timer"]]);
+  });
+
   test("a body naming neither list is refused", async () => {
     const out = await save({});
     assert.equal(out.status, 400);
@@ -98,4 +114,27 @@ describe("the context bar's two saved orders", () => {
       assert.equal(out.status, 400, `accepted ${JSON.stringify(body)}`);
     }
   });
+
+  test("a set past the bounds is refused, and changes nothing", async () => {
+    // Both sets ride every state broadcast; an unbounded one bloated every client's state.
+    const before = saved();
+    const bodies = [
+      { items: Array.from({ length: MAX_BAR_ITEMS + 1 }, (_, i) => `item-${i}`) },
+      { mobileItems: ["x".repeat(MAX_BAR_ITEM_LENGTH + 1)] },
+      { items: ["clock\nforged"] },
+    ];
+    for (const body of bodies) {
+      const out = await save(body);
+      assert.equal(out.status, 400, `accepted ${JSON.stringify(body).slice(0, 80)}`);
+    }
+    assert.deepEqual(saved(), before, "a refused body still reached the store");
+  });
+
+  test("an item stored before the bounds does not block a later save that keeps it", async () => {
+    const old = "o".repeat(MAX_BAR_ITEM_LENGTH + 1);
+    await barConfigStore.set({ items: [old] });
+    assert.equal((await save({ items: [old, "clock"] })).status, 200);
+    assert.deepEqual(saved().items, [old, "clock"]);
+  });
 });
+

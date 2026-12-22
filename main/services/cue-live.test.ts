@@ -31,7 +31,7 @@ tempDataDir("cue-live-");
 const { cueLive, cueLiveDeps, CUES_POLL_MS, CUES_CHANNEL, CUES_ALL_CHANNEL } = await import(
   "./cue-live.js"
 );
-const { cueStates } = await import("./cue-states.js");
+const { cueStates, cueStatesDeps } = await import("./cue-states.js");
 const { setSubscriberCheck, setSubscriberCount } = await import("./broadcaster.js");
 type CuesEvent = import("./cue-live.js").CuesEvent;
 
@@ -310,6 +310,65 @@ describe("a pair hidden from Home Assistant", () => {
 // `cues` is what the Home Assistant integration has always read and must stay
 // exactly that. `cues:all` is the app's own cue buttons: every pair, hidden from
 // Home Assistant or not, each hidden one saying so.
+describe("a round read under the old rules", () => {
+  test("is not pushed when the rules change while it is out: its pairs may be gone", async () => {
+    const held: (() => void)[] = [];
+    cueLiveDeps.read = async () => {
+      reads++;
+      const snapshot = new Map(Object.entries(STATES));
+      await new Promise<void>((resolve) => held.push(resolve));
+      return { states: snapshot };
+    };
+    STATES = { projectors: { state: "on" } };
+    subscribed = true;
+    try {
+      cueLive.subscriptionsChanged();
+      await settle();
+      // The pair is deleted while the round is out.
+      STATES = {};
+      cueLive.rulesChanged();
+      held.shift()?.();
+      await settle();
+      held.shift()?.();
+      await settle();
+      assert.deepEqual(
+        events.filter((e) => e.type === "state"),
+        [],
+        "a state event went out for a pair the new manifest does not have",
+      );
+    } finally {
+      for (const release of held) release();
+      await stopEverything();
+    }
+  });
+});
+
+describe("a round read before the poll stopped", () => {
+  test("pushes nothing and fills no comparison for the next session", async () => {
+    const held: (() => void)[] = [];
+    cueLiveDeps.read = async () => {
+      reads++;
+      const snapshot = new Map(Object.entries(STATES));
+      await new Promise<void>((resolve) => held.push(resolve));
+      return { states: snapshot };
+    };
+    STATES = { projectors: { state: "on" } };
+    subscribed = true;
+    try {
+      cueLive.subscriptionsChanged();
+      await settle();
+      await stopEverything();
+      held.shift()?.();
+      await settle();
+      assert.deepEqual(events, [], "a round read before the stop was pushed after it");
+      assert.equal(String(reads), "1", "a stopped poll read again");
+    } finally {
+      for (const release of held) release();
+      await stopEverything();
+    }
+  });
+});
+
 describe("the all-cues channel", () => {
   test("a hidden pair is pushed on cues:all and not on cues", async () => {
     STATES = {
@@ -570,6 +629,69 @@ describe("a pair settling from a press", () => {
     assert.equal(String(reads), "2", "the settled value waited for the next poll");
     assert.deepEqual(events[1], { type: "state", id: "projectors", state: "on" });
     await stopEverything();
+  });
+
+  test("a value that lands while a poll is reading is read again once it finishes, not dropped", async () => {
+    const held: (() => void)[] = [];
+    cueLiveDeps.read = async () => {
+      reads++;
+      const snapshot = new Map(Object.entries(STATES));
+      await new Promise<void>((resolve) => held.push(resolve));
+      return { states: snapshot };
+    };
+    STATES = { projectors: { state: "off", settling: true, commanded: "on" } };
+    subscribed = true;
+    try {
+      cueLive.subscriptionsChanged();
+      await settle();
+      STATES = { projectors: { state: "on" } };
+      cueLive.settled();
+      held.shift()?.();
+      await settle();
+      assert.equal(String(reads), "2", "the settled value waited for the next poll");
+      held.shift()?.();
+      await settle();
+      assert.deepEqual(events.at(-1), { type: "state", id: "projectors", state: "on" });
+    } finally {
+      for (const release of held) release();
+      await stopEverything();
+    }
+  });
+
+  test("cue-states' own settle announcement reaches this channel", async () => {
+    // Every case above calls settled() by hand, and cue-states' tests register a
+    // listener of their own, so the one line joining the two (cue-live's
+    // addSettleListener) was exercised by nothing: without it a value that
+    // landed was never announced here, and no test said so.
+    const real = { read: cueStatesDeps.read, setTimeout: cueStatesDeps.setTimeout };
+    let rereads: (() => void)[] = [];
+    cueStatesDeps.setTimeout = (fn) => {
+      rereads.push(fn);
+      return { unref: () => undefined } as unknown as NodeJS.Timeout;
+    };
+    cueStatesDeps.read = async () => ({ value: "on" });
+    try {
+      STATES = { projectors: { state: "off" } };
+      subscribed = true;
+      cueLive.subscriptionsChanged();
+      await settle();
+      assert.equal(String(reads), "1");
+
+      cueStates.noteCommand({
+        base: "projectors",
+        want: "on",
+        binding: { variable: "projectors_state", onValue: "on", offValue: "off" },
+      });
+      rereads.shift()?.();
+      await new Promise((resolve) => setImmediate(resolve));
+      await settle();
+      assert.equal(String(reads), "2", "a value that landed in cue-states was not announced to the channel");
+    } finally {
+      Object.assign(cueStatesDeps, real);
+      rereads = [];
+      cueStates.__resetSettle();
+      await stopEverything();
+    }
   });
 
   test("with nobody subscribed a settled value reads nothing", async () => {

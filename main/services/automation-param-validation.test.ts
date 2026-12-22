@@ -49,6 +49,45 @@ describe("validateParams — string", () => {
   });
 });
 
+describe("validateParams — a string is one bounded line", () => {
+  const spec: ParamDef = { key: "message", label: "Message", type: "string" };
+  const optional: ParamDef = { ...spec, optional: true };
+
+  test("a line break is refused, required or optional", () => {
+    for (const s of [spec, optional]) {
+      assert.deepEqual(validateParams([s], { message: "one\ntwo" }), [
+        { key: "message", message: "Must be one line of at most 500 characters" },
+      ]);
+    }
+  });
+
+  test("past 500 characters is refused, exactly 500 is not", () => {
+    assert.equal(validateParams([spec], { message: "a".repeat(501) }).length, 1);
+    assert.deepEqual(validateParams([spec], { message: "a".repeat(500) }), []);
+  });
+});
+
+describe("validateParams — an integer param is a whole number", () => {
+  const spec: ParamDef = { key: "row", label: "Row", type: "number", integer: true, min: 0, max: 99 };
+
+  test("a fraction is refused, a whole number and its text are not", () => {
+    assert.deepEqual(validateParams([spec], { row: 1.5 }), [{ key: "row", message: "Must be a whole number" }]);
+    assert.deepEqual(validateParams([spec], { row: "2.5" }), [{ key: "row", message: "Must be a whole number" }]);
+    assert.deepEqual(validateParams([spec], { row: 2 }), []);
+    assert.deepEqual(validateParams([spec], { row: "2" }), []);
+  });
+
+  test("a param that does not say integer still takes a fraction", () => {
+    assert.deepEqual(validateParams([{ ...spec, integer: undefined }], { row: 1.5 }), []);
+  });
+
+  test("a blank of spaces is missing, not zero; true and a list are not numbers", () => {
+    assert.deepEqual(validateParams([spec], { row: "  " }), [{ key: "row", message: "Required" }]);
+    assert.deepEqual(validateParams([spec], { row: true }), [{ key: "row", message: "Must be a number" }]);
+    assert.deepEqual(validateParams([spec], { row: [] }), [{ key: "row", message: "Must be a number" }]);
+  });
+});
+
 describe("validateParams — number", () => {
   const spec: ParamDef = { key: "threshold", label: "Threshold (dB)", type: "number", min: 0, max: 140 };
 
@@ -442,5 +481,54 @@ describe("validateParams — companion.press's real shape, unpicked", () => {
     // clean). The fix is that companion.press is never handed these values
     // until an operator actually picks a button, not a change here.
     assert.deepEqual(validateParams(specs, { page: 1, row: 0, col: 0 }), []);
+  });
+});
+
+// The server refuses a malformed time window or day list with a 400 for the
+// whole write (conditionValueProblem in automation-routes.ts). The editor asks
+// ruleIssues for the same check, marked refused, so it can say so on the field
+// instead of sending a save that is refused whole. The server's own calls do not
+// pass the option and judge exactly as before.
+describe("ruleIssues with conditionValues", () => {
+  const conditions = new Map(Object.values(AUTOMATION_CONDITIONS).map((c) => [c.id, c]));
+  const lookup: StepSpecLookup = (kind, id) => {
+    const c = kind === "condition" ? conditions.get(id) : undefined;
+    if (c) return { label: c.label, params: c.params };
+    return kind === "condition" ? null : { label: id, params: [] };
+  };
+  const withWindow = (from: string, to: string): RuleStepsLike => ({
+    trigger: { id: "t", params: {} },
+    conditions: [{ id: "time.between", params: { from, to } }],
+    action: { id: "a", params: {} },
+  });
+
+  test("a time the server refuses is an issue on its own field, marked refused", () => {
+    assert.deepEqual(ruleIssues(withWindow("9am", "17:00"), lookup, { conditionValues: true }), [
+      {
+        key: "from",
+        message: "From must be a 24-hour time in HH:MM format (00:00–23:59).",
+        step: "condition",
+        index: 0,
+        label: "From",
+        refused: true,
+      },
+    ]);
+    assert.deepEqual(ruleIssues(withWindow("9am", "17:00"), lookup), [], "the server's own judgement changed");
+  });
+
+  test("each bad field is named once; a blank one stays Required, and is refused too", () => {
+    const issues = ruleIssues(withWindow("", "5pm"), lookup, { conditionValues: true });
+    assert.deepEqual(
+      issues.map((i) => [i.key, i.message.slice(0, 8), i.refused === true]),
+      [["from", "Required", true], ["to", "To must ", true]],
+    );
+  });
+
+  test("a day list the server refuses is marked on Days", () => {
+    const r: RuleStepsLike = { ...withWindow("09:00", "10:00"), conditions: [{ id: "time.day-of-week", params: { days: "1,1" } }] };
+    assert.deepEqual(
+      ruleIssues(r, lookup, { conditionValues: true }).map((i) => [i.key, i.refused]),
+      [["days", true]],
+    );
   });
 });

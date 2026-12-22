@@ -2,9 +2,10 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { isRecord } from "../../types/is-record.js";
-import { type RouteCtx, error, json, readObjectBody, replyFailure } from "./context.js";
+import { isRecord, storedOr } from "../../types/is-record.js";
+import { type RouteCtx, error, json, readObjectBody, replyFailure, typedFields, requiredField } from "./context.js";
 import { replyMessage } from "../reply-error.js";
+import { Refused } from "../refused.js";
 import { AUTOMATION_ACTIONS } from "../automation-actions.js";
 import { invokeAction } from "../action-invoke.js";
 import { AUTOMATION_CONDITIONS } from "../automation-conditions.js";
@@ -12,20 +13,22 @@ import { automationEngine } from "../automation-engine.js";
 import { automationLog } from "../automation-log.js";
 import { AUTOMATION_TRIGGERS } from "../automation-triggers.js";
 import {
+  conditionValueProblem,
   fieldsNeedAttention,
-  ruleIssues,
+  paramProblem,
   type RuleIssue,
   type RuleStepsLike,
-  type StepSpecLookup,
 } from "../automation-param-validation.js";
+import { issuesFor, listedIssues } from "../rule-registry-issues.js";
 import { reservedCueNames } from "../builtin-cues.js";
 import { cueUsage, ownerHolds } from "../button-ownership.js";
 import { viewsStore } from "../views-store.js";
 import { cueManifest } from "../cue-manifest.js";
-import { planOwnedPress, type DraftButton, type OwnedPressRequest } from "../owned-press-plan.js";
-import type { OwnedBy } from "../../types/automation.js";
+import { planOwnedPress, rewriteOf, type DraftButton, type OwnedPressRequest } from "../owned-press-plan.js";
+import { ruleNameProblem, type OwnedBy, type Rule } from "../../types/automation.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
 import { propresenterManager } from "../propresenter-service.js";
+import { isCooldown } from "../rule-steps.js";
 import { scrub } from "../scrub.js";
 import { stageController } from "../stage-controller.js";
 
@@ -33,50 +36,49 @@ import { stageController } from "../stage-controller.js";
 const shape = (o: Record<string, { id: string; label: string; params: unknown; help?: string }>) =>
   Object.values(o).map(({ id, label, params, help }) => ({ id, label, params, help }));
 
-/**
- * Every trigger/condition/action's own label and params, off the SAME three
- * registries the engine fires from — not a copy, so a param added to a
- * provider is validated here the moment it exists.
- */
-const specLookup: StepSpecLookup = (kind, id) => {
-  const def =
-    kind === "trigger" ? AUTOMATION_TRIGGERS[id] : kind === "condition" ? AUTOMATION_CONDITIONS[id] : AUTOMATION_ACTIONS[id];
-  return def ? { label: def.label, params: def.params } : null;
-};
-
-/**
- * A rule's issues against the CURRENT registry — authoritative, so a stale
- * browser tab holding an old registry cannot save around a field this
- * version now requires. Never mutates anything; a caller decides what to do
- * with an empty or non-empty result. See docs/automation.md.
- */
-function issuesFor(rule: RuleStepsLike): RuleIssue[] {
-  return ruleIssues(rule, specLookup);
-}
-
 /** One trigger, condition or action as the engine reads it: a string `id` and a
- *  params object. A missing `params` is `{}`; anything else wrong is the sentence. */
+ *  params object, and nothing else. A missing `params` is `{}`; anything else wrong
+ *  is the sentence. */
 function stepOf(field: string, v: unknown): { id: string; params: Record<string, unknown> } | string {
   if (!isRecord(v) || typeof v.id !== "string" || !v.id.trim()) {
     return `body.${field} must be an object with a string id`;
   }
-  if (v.params === undefined) return { ...v, id: v.id, params: {} };
+  if (v.params === undefined) return { id: v.id, params: {} };
   if (!isRecord(v.params)) return `body.${field}.params must be an object`;
-  return { ...v, id: v.id, params: v.params };
+  return { id: v.id, params: v.params };
 }
 
+/** The fields of a rule a body may set. */
+const RULE_FIELDS = new Set([
+  "action",
+  "conditions",
+  "confirmRequired",
+  "cooldownSec",
+  "enabled",
+  "name",
+  "oncePerService",
+  "ownedBy",
+  "trigger",
+]);
+/** What the server's own replies add to a rule, so a rule read and sent back whole is
+ *  taken: dropped, never stored. The id is the path's (or a new one), the rest computed. */
+const REPLY_FIELDS = new Set(["id", "issues", "ownerMissing"]);
+
 /**
- * The name and steps of a rule body, checked and normalised BEFORE anything reads them:
+ * The name, flags and steps of a rule body, checked and normalised BEFORE anything reads them:
  * the engine, ruleIssues and the validators all assume trigger and action are
  * objects and conditions an array, so a body that is not is the caller's
  * mistake, a 400 here, not a TypeError out of them.
  *
  * Only the keys the body carries are judged, so a PATCH is held to what it
- * changes. `conditions` is optional on a create, per docs/automation.md ("zero or
+ * changes. A key that is not a field of a rule is refused, and a step keeps only
+ * its id and params: anything else was stored as sent. `conditions` is optional on a create, per docs/automation.md ("zero or
  * more"): `forCreate` saves a missing one as [].
  *
- * One of the two places a rule's step shape is checked: rulesRestoreCheck in
- * automation-store.ts is the other, for a restored file. Change one, change both.
+ * One of three places a rule's shape is checked: rulesRestoreCheck in
+ * automation-store.ts is another, for a restored file, and withSteps in
+ * rule-steps.ts the third, for whatever the file holds at boot. Change one,
+ * change all three.
  */
 function normalizeSteps(
   body: Record<string, unknown>,
@@ -86,7 +88,20 @@ function normalizeSteps(
   if ((forCreate || "name" in body) && (typeof body.name !== "string" || !body.name.trim())) {
     return { problem: "body.name must be text that is not blank" };
   }
-  const out = { ...body };
+  // A create holds the name to one short line. A PATCH is judged where the stored rule is at hand.
+  if (forCreate) {
+    const named = ruleNameProblem(body.name);
+    if (named) return { problem: `body.name: ${named}` };
+  }
+  const unknown = Object.keys(body).filter((key) => !RULE_FIELDS.has(key) && !REPLY_FIELDS.has(key));
+  if (unknown.length > 0) return { problem: `body.${unknown[0]} is not a field of a rule` };
+  for (const key of ["enabled", "oncePerService", "confirmRequired"] as const) {
+    if (key in body && typeof body[key] !== "boolean") return { problem: `body.${key} must be true or false` };
+  }
+  if ("cooldownSec" in body && !isCooldown(body.cooldownSec)) {
+    return { problem: "body.cooldownSec must be a number of seconds, 0 or more" };
+  }
+  const out = Object.fromEntries(Object.entries(body).filter(([key]) => RULE_FIELDS.has(key)));
   for (const key of ["trigger", "action"] as const) {
     if (!(key in body)) continue;
     const step = stepOf(key, body[key]);
@@ -99,6 +114,8 @@ function normalizeSteps(
     for (const [i, c] of body.conditions.entries()) {
       const step = stepOf(`conditions[${i}]`, c);
       if (typeof step === "string") return { problem: step };
+      const problem = conditionValueProblem(step.id, step.params);
+      if (problem) return { problem };
       steps.push(step);
     }
     out.conditions = steps;
@@ -188,6 +205,16 @@ function ownedPressRequest(body: Record<string, unknown>): OwnedPressRequest | s
   };
 }
 
+/**
+ * The rule as it stands now. Read after an await, so a DELETE that landed in between
+ * is a 404 naming it, not a TypeError off the missing rule.
+ */
+function ruleNow(id: string): Rule {
+  const rule = automationEngine.listRules().find((r) => r.id === id);
+  if (!rule) throw new Refused(`Automation: rule ${id} was deleted`, 404);
+  return rule;
+}
+
 /** Two requests for one Button must not both read "no command yet" and each mint `btn_x`. */
 let ownedPressChain: Promise<unknown> = Promise.resolve();
 function inOrder<T>(job: () => Promise<T>): Promise<T> {
@@ -228,13 +255,13 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
   const usage = new Map(Object.entries(cueUsage(await viewsStore.loadStrict())));
   const plan = await planOwnedPress(req, { rules: automationEngine.listRules(), usage, manifest: () => cueManifest() });
   if (plan.kind === "update") {
-    const existing = automationEngine.listRules().find((r) => r.id === plan.id)!;
+    const existing = ruleNow(plan.id);
     const issues = issuesFor({ ...existing, ...plan.patch } as unknown as RuleStepsLike);
     // Refused as a make is: a stale tab's action list can be older than this server's, and a
     // Button's command must not be saved turned off under it.
     if (issues.length > 0) return refusedForSetup(req, issues);
-    await automationEngine.updateRule(plan.id, plan.patch as never);
-    const rule = automationEngine.listRules().find((r) => r.id === plan.id)!;
+    await automationEngine.updateRule(plan.id, (rule) => rewriteOf(plan, rule));
+    const rule = ruleNow(plan.id);
     return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) }, ...(await bindStored(req, plan.cue)) } };
   }
   const issues = issuesFor(plan.rule as unknown as RuleStepsLike);
@@ -259,16 +286,9 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
 export async function automationRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
 
-  // POST /api/action/invoke — { actionId, params? }
-  // An operator pressed a control on a console. The SAME registry the automation
-  // engine fires from: one place to add a capability, two ways to reach it.
+  // POST /api/action/invoke uses the same action registry as the engine.
   if (method === "POST" && pathname === "/api/action/invoke") {
-    // A write from the app's own pages carries an Origin naming this server, and
-    // remote-server has already refused it if that Origin was somebody else's —
-    // so a browser here is an operator at the console and passes as it always
-    // has. Anything else is curl, a script, or a voice assistant, and this route
-    // runs actions that press buttons on real gear: it needs the same bearer
-    // token a cue call needs. See isSameOriginBrowser. docs/reference/api.md.
+    // Same-origin browsers can invoke actions on gear. Other callers need a cue bearer token.
     if (!isSameOriginBrowser(req.headers)) {
       const caller = await cueTokens.verify(bearerOf(req.headers.authorization));
       if (!caller) {
@@ -280,16 +300,23 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     }
     const body = await readObjectBody(req, res);
     if (!body) return;
-    if (typeof body.actionId !== "string") {
-      error(res, "body.actionId (string) required");
-      return;
-    }
+    const actionId = requiredField(body, "actionId", "string");
     const params = (body.params && typeof body.params === "object" && !Array.isArray(body.params))
       ? body.params as Record<string, unknown>
       : {};
+    // The same check a rule save runs, so a blank, fractional or multi-line value
+    // is refused here rather than read as something it is not. An unknown id has no
+    // spec: invokeAction names it.
+    const spec = Object.hasOwn(AUTOMATION_ACTIONS, actionId) ? AUTOMATION_ACTIONS[actionId] : undefined;
+    const sentence = spec ? paramProblem(spec.params, params) : null;
+    if (sentence) {
+      console.warn(`[action] ${scrub(actionId)} refused: ${scrub(sentence)}`);
+      error(res, sentence);
+      return;
+    }
     // invokeAction never throws: a failure returns { ok: false, detail } and is
     // reported to the operator rather than swallowed or turned into a 500.
-    json(res, await invokeAction(body.actionId, params));
+    json(res, await invokeAction(actionId, params));
     return;
   }
 
@@ -328,28 +355,8 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     return;
   }
 
-  // Options for params declaring optionsFrom: "propresenter-macros", unioned by
-  // NAME across every configured instance. The value IS the name: uuids are
-  // per-machine and die on a re-import, so a macro picked on Tuesday would be
-  // gone by Sunday — the same reasoning as plan-items above.
-  //
-  // Empty (never an error) when a booth machine is off: the rule editor has to
-  // open regardless. The label says which instance a name is missing from, so
-  // an operator can see that a macro only half the building has is only half
-  // the building's.
-  //
-  // `unreachable` IS CARRIED, and was being destructured away. Two consequences,
-  // the second worse than the first: a single-instance site with the machine off
-  // rendered "Pick one…" and nothing else, with nothing anywhere saying why —
-  // and with two instances where one is off, `instanceCount` counts every
-  // instance with a target INCLUDING the one that did not answer, so every macro
-  // the reachable machine reported was labelled "SONG INTRO (Main only)". That is
-  // a positive false statement — the macro does not exist on the other machine —
-  // when the truth is that the other machine was not asked successfully.
-  //
-  // So the suffix is suppressed outright while anything is unreachable. "Only"
-  // is a claim about the machines that ANSWERED, and it cannot be made about a
-  // set that is incomplete.
+  // Macro options use names because UUIDs vary by instance and change on re-import.
+  // Omit the "only" suffix while an instance is unreachable, since it describes the machines that answered.
   if (method === "GET" && pathname === "/api/automation/propresenter-macros") {
     const { names, instanceCount, unreachable } = await propresenterManager.allMacros();
     const complete = unreachable.length === 0;
@@ -368,21 +375,14 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     return;
   }
 
-  // GET's issues are read-only and computed fresh every call — never stored,
-  // never written back. This is what lets a restore or an import land a rule
-  // with problems exactly as saved (enabled, if that is what was saved) while
-  // the list still shows "Needs setup": the badge comes from here, not from a
-  // flag the write path set.
+  // Saved rules keep their settings, with setup issues recomputed on every GET.
   if (method === "GET" && pathname === "/api/automation/rules") {
-    // `ownerMissing` is computed here, never stored: whether a rule's Button is
-    // still on its view is a fact about the views, which change without the rules
-    // file hearing of it. Left off (not false) when the views could not be read,
-    // because "its Button is gone" cannot be said of a list that was not read.
+    // Omit ownerMissing when the views could not be read.
     const owned = automationEngine.listRules().some((r) => r.ownedBy);
     const views = owned && !viewsStore.unreadable() ? await viewsStore.load() : null;
     const rules = automationEngine.listRules().map((rule) => ({
       ...rule,
-      issues: issuesFor(rule),
+      issues: listedIssues(rule),
       ...(views && !ownerHolds(rule, views) ? { ownerMissing: true as const } : {}),
     }));
     json(res, { rules, settings: automationEngine.getSettings() });
@@ -397,25 +397,16 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     const issues = issuesFor(body as unknown as RuleStepsLike);
-    // An explicit ask to CREATE it enabled while it still has issues is refused
-    // outright — nothing this app creates today does that (New cue does not let
-    // a step be passed with a required field empty, and the Companion imports
-    // always fill every field), so this is a stale-tab or hand-built-request
-    // backstop.
+    // Refuse an explicit request to create an enabled rule with setup issues.
     if (issues.length > 0 && body.enabled === true) {
       json(res, { error: "This rule needs setup before it can be turned on", code: "invalid-params", issues }, 409);
       return;
     }
-    // Otherwise issues never block the save — they force it OFF instead, per
-    // docs/automation.md: "saved turned off, it runs once these are fixed".
     const toSave = forcedOff(body, issues);
     try {
       const rule = await automationEngine.addRule(toSave as never);
       logSavedOff(rule.name, issues);
-      // The SAME shape GET's list items already carry (Rule & { issues }), not
-      // a wrapper — a script reading `.id` or `.enabled` off what POST/PATCH
-      // answer with must not break the moment this feature ships. The 409
-      // refusal below is a different response entirely and keeps its own body.
+      // Same shape as a GET list item.
       json(res, { ...rule, issues }, 201);
     } catch (err) {
       // A duplicate or malformed cue name is the caller's problem, not a 500.
@@ -456,33 +447,33 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
       error(res, `Automation: unknown rule ${idMatch[1]}`, 400);
       return;
     }
+    // A name the rule already holds saves back with the rest of an edit, whatever a rule needed when it was made.
+    if ("name" in body && !storedOr(body.name, existing.name, (n) => ruleNameProblem(n) === null)) {
+      error(res, `body.name: ${ruleNameProblem(body.name)}`);
+      return;
+    }
     const candidate = { ...existing, ...body } as unknown as RuleStepsLike;
     const issues = issuesFor(candidate);
-    // The one refusal: a patch whose ONLY content is turning a broken rule ON
-    // — the rules list's switch (`patch: { enabled: true }`, nothing else), or
-    // an editor Save where nothing else was touched either. A patch that ALSO
-    // fixes fields is a normal Save with the Enabled switch left on, and must
-    // not be bounced just because one OTHER field is still bad — it saves,
-    // turned off, same as any other save with issues (see below).
+    // An enable-only patch with issues is refused. A patch that also edits fields can save the rule off.
     //
-    // This route is the ONLY caller that can reach here: the Companion
-    // reconcile pass and the state-learning probe both patch a rule through
-    // automationEngine.updateRule directly, never through HTTP, and neither
-    // patch ever touches `enabled` — so a legacy rule this version newly
-    // considers invalid keeps firing exactly as it did before this feature,
-    // right up until an operator next saves or enables it by hand. That is
-    // "enforced when next saved or enabled", not a regression on upgrade.
+    // Judged as the list judges the rule AFTER the patch. A step this build does
+    // not have (no trigger, an unknown id) is refused on ANY patch that asks for
+    // enabled: true, not only the switch's: forcing such a save off would mean the
+    // plain issues, which cannot see it, and it saved turned on. A patch that
+    // fixes the step in the same save is judged fixed, and turns on.
     const onlyAsksToEnable = body.enabled === true && Object.keys(body).length === 1;
-    if (issues.length > 0 && onlyAsksToEnable) {
+    const listed = body.enabled === true ? listedIssues(candidate) : [];
+    const unknownStep = listed.length > issues.length;
+    if (listed.length > 0 && (onlyAsksToEnable || unknownStep)) {
       console.warn(
-        `[automation] refused to enable "${scrub(existing.name)}": ${scrub(fieldsNeedAttention(issues.length))}`,
+        `[automation] refused to enable "${scrub(existing.name)}": ${scrub(fieldsNeedAttention(listed.length))}`,
       );
       json(
         res,
         {
-          error: `Can't turn on "${existing.name}": ${fieldsNeedAttention(issues.length)}. Open it to fix them.`,
+          error: `Can't turn on "${existing.name}": ${fieldsNeedAttention(listed.length)}. Open it to fix them.`,
           code: "invalid-params",
-          issues,
+          issues: listed,
         },
         409,
       );
@@ -491,9 +482,9 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     const patch = forcedOff(body, issues);
     try {
       await automationEngine.updateRule(idMatch[1], patch as never);
-      const rule = automationEngine.listRules().find((r) => r.id === idMatch[1])!;
+      const rule = ruleNow(idMatch[1]);
       logSavedOff(rule.name, issues);
-      json(res, { ...rule, issues: issuesFor(rule) });
+      json(res, { ...rule, issues: listedIssues(rule) });
     } catch (err) {
       replyFailure(res, err);
     }
@@ -537,9 +528,8 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
   if (method === "POST" && pathname === "/api/automation/settings") {
     const body = await readObjectBody(req, res);
     if (!body) return;
-    const patch: Record<string, boolean> = {};
-    if (typeof body.simulate === "boolean") patch.simulate = body.simulate;
-    if (typeof body.disarmed === "boolean") patch.disarmed = body.disarmed;
+    const patch = typedFields(res, body, { simulate: "boolean", disarmed: "boolean" });
+    if (!patch) return;
     json(res, await automationEngine.setSettings(patch));
     return;
   }

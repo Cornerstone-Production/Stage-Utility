@@ -19,7 +19,8 @@ const {
   readOverrideChange,
   normalizeStagePlots,
 } = await import("./stageplots-store.js");
-const { SYMBOL_KINDS } = await import("../types/stageplots.js");
+const { SYMBOL_KINDS, STAGEPLOT_LIMITS } = await import("../types/stageplots.js");
+const { CONVERTED_LONG_EDGE } = await import("./stageplots-convert.js");
 const { restoreCheckFor } = await import("./store-registry.js");
 
 const HASH = "0123456789abcdef";
@@ -59,6 +60,103 @@ describe("stageplots store restore check", () => {
     const check = restoreCheckFor("stageplots.json");
     assert.ok(check, "stageplots.json has no restore check");
     assert.deepEqual(await check(goodDoc()), { ok: true, value: { ...goodDoc(), venues: goodDoc().venues.map((v) => ({ ...v, slug: null, oldSlugs: [] })), overrides: [], pendingRemovals: [] } });
+  });
+
+  test("a name already stored with a line break still loads", () => {
+    // Only a SAVE is held to one line (inputNameProblem); a document an older
+    // build wrote, or a backup, is never refused for it.
+    const doc = goodDoc();
+    doc.venues[0].name = "Main\nroom";
+    doc.plots[0].name = "Standard\r\nplot";
+    doc.backgrounds[0].name = "Plan\t1";
+    const out = checkStagePlotsDoc(doc);
+    assert.equal(out.venues[0].name, "Main\nroom");
+    assert.equal(out.plots[0].name, "Standard\r\nplot");
+    assert.equal(out.backgrounds[0].name, "Plan\t1");
+  });
+
+  test("a restored background with a size no upload makes is fitted, not refused, and the log says so", async (t) => {
+    const doc = goodDoc();
+    Object.assign(doc.backgrounds[0].converted, { width: 1e12, height: 1e12, bytes: 1e12 });
+    Object.assign(doc.backgrounds[0], { pdfPage: 1e9, pdfPages: 1e9 });
+    doc.backgrounds[0].original.bytes = 1e12;
+    const logged = captureConsole(t, "warn");
+    const check = restoreCheckFor("stageplots.json");
+    assert.ok(check);
+    const r = await check(doc);
+    assert.ok(r.ok, "the restore was refused");
+    const b = (r.value as typeof doc).backgrounds[0];
+    assert.deepEqual(
+      [b.converted.width, b.converted.height, b.converted.bytes, b.original.bytes, b.pdfPage, b.pdfPages],
+      [CONVERTED_LONG_EDGE, CONVERTED_LONG_EDGE, STAGEPLOT_LIMITS.imageBytes, STAGEPLOT_LIMITS.pdfBytes, STAGEPLOT_LIMITS.pdfPages, STAGEPLOT_LIMITS.pdfPages],
+    );
+    assert.deepEqual(
+      logged.filter((l) => l.startsWith("[stageplots] ")),
+      [
+        "[stageplots] background b-1 converted.width was 1000000000000, converted.height was 1000000000000, original.bytes was 1000000000000, " +
+          "converted.bytes was 1000000000000, pdfPage was 1000000000, pdfPages was 1000000000: a size no upload can make, fitted to the nearest one that can be",
+      ],
+    );
+  });
+
+  test("a restored size that reaches the public page is the fitted one, not the stored 1e12", async () => {
+    // The sink: publishedPlot is what the Worker is sent. Driven from the restore check's output.
+    const { publishedPlot } = await import("./stageplots-publish.js");
+    const doc = goodDoc();
+    Object.assign(doc.backgrounds[0].converted, { width: 1e12, height: 1e12 });
+    const check = restoreCheckFor("stageplots.json");
+    assert.ok(check);
+    const r = await check(doc);
+    assert.ok(r.ok, "the restore was refused");
+    const restored = r.value as ReturnType<typeof checkStagePlotsDoc>;
+    const sent = JSON.stringify(publishedPlot(restored.plots[0], restored.backgrounds[0], true, []));
+    assert.equal(sent.includes("1000000000000"), false, sent);
+    assert.deepEqual(JSON.parse(sent).background, { hash: "fedcba9876543210", width: CONVERTED_LONG_EDGE, height: CONVERTED_LONG_EDGE });
+  });
+
+  test("a restored byte count below 0 and a page below 1 are reset, not refused", async (t) => {
+    const doc = goodDoc();
+    doc.backgrounds[0].converted.bytes = -5;
+    doc.backgrounds[0].original.bytes = 2.5;
+    Object.assign(doc.backgrounds[0], { pdfPage: 0, pdfPages: -3 });
+    const logged = captureConsole(t, "warn");
+    const check = restoreCheckFor("stageplots.json");
+    assert.ok(check);
+    const r = await check(doc);
+    assert.ok(r.ok, "the restore was refused");
+    const b = (r.value as typeof doc).backgrounds[0];
+    assert.deepEqual([b.converted.bytes, b.original.bytes, b.pdfPage, b.pdfPages], [0, 0, null, null]);
+    assert.equal(logged.filter((l) => l.startsWith("[stageplots] ")).length, 1, logged.join("\n"));
+  });
+
+  test("a document that skipped the fitting is still refused for a size no upload makes", () => {
+    // The backstop: a write that does not go through normalizeStagePlots never carries one to the page.
+    for (const [put, says] of [
+      [(d: ReturnType<typeof goodDoc>) => { d.backgrounds[0].converted.height = 1e12; }, /height must be at most 2400/],
+      [(d: ReturnType<typeof goodDoc>) => { d.backgrounds[0].converted.width = 2401; }, /width must be at most 2400/],
+      [(d: ReturnType<typeof goodDoc>) => { d.backgrounds[0].converted.bytes = 1e12; }, /converted size must be at most/],
+      [(d: ReturnType<typeof goodDoc>) => { d.backgrounds[0].original.bytes = 1e12; }, /original size must be at most/],
+      [(d: ReturnType<typeof goodDoc>) => { Object.assign(d.backgrounds[0], { pdfPage: 10_001 }); }, /PDF page must be at most 10000/],
+    ] as const) {
+      const doc = goodDoc();
+      put(doc);
+      assert.match(refusal(doc), says);
+    }
+  });
+
+  test("a restored background with a side below 1 is reset to a 16:9 box, not refused", async (t) => {
+    for (const bad of [0, -5, 1.5]) {
+      const doc = goodDoc();
+      Object.assign(doc.backgrounds[0].converted, { width: 2400, height: bad });
+      const logged = captureConsole(t, "warn");
+      const check = restoreCheckFor("stageplots.json");
+      assert.ok(check);
+      const r = await check(doc);
+      assert.ok(r.ok, `height ${bad} was refused`);
+      const c = (r.value as typeof doc).backgrounds[0].converted;
+      assert.deepEqual([c.width, c.height], [2400, 1350], `height ${bad}`);
+      assert.equal(logged.filter((l) => l.startsWith("[stageplots] ")).length, 1, `height ${bad}`);
+    }
   });
 
   test("restore check accepts the empty doc", () => {

@@ -3,8 +3,8 @@
 // The workflow is parsed, not searched, and its one step's shell is run as written, with
 // `date`, `sleep` and `gh` stood in for on PATH: the test and the workflow cannot drift,
 // because there is no second copy of the arithmetic. What this cannot drive is a real push
-// to beta, or GitHub's cancelling of a waiting run; those are GitHub's, and are pinned
-// here only as the configuration that asks for them.
+// to beta, the repository_dispatch it sends, or GitHub's cancelling of a waiting run; those
+// are GitHub's, and are pinned here only as the configuration that asks for them.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -25,18 +25,22 @@ interface Step {
   env?: Record<string, string>;
 }
 interface Job {
+  if?: string;
   "timeout-minutes"?: number;
+  concurrency?: unknown;
   permissions?: Record<string, string>;
   steps?: Step[];
 }
 const doc = parse(fs.readFileSync(path.join(WORKFLOWS, "beta-release-wait.yml"), "utf8")) as {
-  on: Record<string, { branches?: string[] }>;
+  on: Record<string, { branches?: string[]; types?: string[] }>;
   concurrency?: unknown;
   permissions?: unknown;
   jobs: Record<string, Job>;
 };
 const job = doc.jobs["wait"];
 const step = job?.steps?.find((st) => st.run !== undefined);
+const signal = doc.jobs["signal"];
+const signalStep = signal?.steps?.find((st) => st.run !== undefined);
 
 const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-beta-wait-"));
 after(() => fs.rmSync(bin, { recursive: true, force: true }));
@@ -51,7 +55,7 @@ function at(h: number, m: number, s: number, ghExit = 0) {
   fs.writeFileSync(calls, "");
   const r = spawnSync("bash", ["-c", step.run], {
     encoding: "utf8",
-    env: { PATH: `${bin}:${process.env.PATH}`, FAKE_NOW: String(Date.UTC(2026, 11, 5, h, m, s) / 1000), GITHUB_SHA: "0123456789abcdef", GH_EXIT: String(ghExit) },
+    env: { PATH: `${bin}:${process.env.PATH}`, FAKE_NOW: String(Date.UTC(2026, 11, 5, h, m, s) / 1000), MERGE_SHA: "0123456789abcdef", GH_EXIT: String(ghExit) },
   });
   return { status: r.status, calls: fs.readFileSync(calls, "utf8").trim().split("\n"), log: r.stdout.trim().split("\n"), err: r.stderr };
 }
@@ -88,22 +92,38 @@ describe("the wait runs to the next top of the hour, at least two minutes away",
 });
 
 describe("it only waits and dispatches", () => {
-  it("starts on a push to beta, and on nothing else", () => {
-    assert.deepEqual(Object.keys(doc.on), ["push"]);
+  it("a push to beta only signals; the wait starts from the repository_dispatch it sends", () => {
+    assert.deepEqual(Object.keys(doc.on).sort(), ["push", "repository_dispatch"]);
     assert.deepEqual(doc.on.push.branches, ["beta"]);
+    assert.deepEqual(doc.on.repository_dispatch.types, ["beta-merged"]);
+    assert.equal(signal.if, "github.event_name == 'push'");
+    assert.equal(job.if, "github.event_name == 'repository_dispatch'");
   });
 
-  it("a newer merge cancels the run still waiting", () => {
-    assert.deepEqual(doc.concurrency, { group: "beta-release-wait", "cancel-in-progress": true });
+  it("the push sends the dispatch with the merge's sha, and nothing else", () => {
+    assert.ok(signalStep?.run, "the signal job has no step with a run");
+    fs.writeFileSync(calls, "");
+    const r = spawnSync("bash", ["-c", signalStep.run], { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, GH_REPO: "o/r", GITHUB_SHA: "0123456789abcdef" } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(fs.readFileSync(calls, "utf8").trim().split("\n"), ["gh api repos/o/r/dispatches -f event_type=beta-merged -f client_payload[sha]=0123456789abcdef"]);
+    assert.deepEqual(signal.permissions, { contents: "write" });
+    assert.equal(signal.steps?.length, 1);
+  });
+
+  it("a newer merge cancels the run still waiting, and never the signal", () => {
+    assert.equal(doc.concurrency, undefined);
+    assert.equal(signal.concurrency, undefined);
+    assert.deepEqual(job.concurrency, { group: "beta-release-wait", "cancel-in-progress": true });
   });
 
   it("checks out nothing and runs no action, with the dispatch its one permission", () => {
-    assert.deepEqual(Object.keys(doc.jobs), ["wait"]);
+    assert.deepEqual(Object.keys(doc.jobs).sort(), ["signal", "wait"]);
     assert.deepEqual(doc.permissions, {});
     assert.deepEqual(job.permissions, { actions: "write" });
     assert.equal(job.steps?.length, 1, "a second step can check out or run code");
     assert.equal(step?.uses, undefined);
-    assert.deepEqual(step?.env, { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" });
+    assert.equal(signalStep?.uses, undefined);
+    assert.deepEqual(step?.env, { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", MERGE_SHA: "${{ github.event.client_payload.sha }}" });
   });
 
   it("dispatches a workflow that takes a dispatch on beta", () => {

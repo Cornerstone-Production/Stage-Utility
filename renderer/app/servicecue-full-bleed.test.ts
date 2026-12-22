@@ -5,7 +5,7 @@
 // under the strip. So a dark slab rendered inside a light border on all four
 // sides, which is what was reported.
 //
-// It also asked for `h-[100dvh]`. It was written as a standalone full-screen page
+// It also asked for the viewport's height (`su-h-viewport`). It was written as a standalone full-screen page
 // and it does not own the viewport here: it sits below a 44px context bar, so it
 // came out 60px taller than the space it was given and scrolled by exactly the
 // height of the chrome above it. Measured in a browser at 713x820: slot 760px,
@@ -32,6 +32,13 @@ describe("which routes paint their own surface", () => {
   it("the rundown does", () => {
     assert.equal(isFullBleedPath("/servicecue/weekend/audio", VIEWS), true);
     assert.equal(isFullBleedPath("/servicecue/youth-night/full", VIEWS), true);
+  });
+
+  it("a rundown URL with the router's trailing slash is just as full-bleed", () => {
+    // The router reports `/servicecue/1/all/` with its slash; hidesChrome forgave it
+    // but this did not, so the chrome hid and the 16px band under the strip came back.
+    assert.equal(isFullBleedPath("/servicecue/weekend/audio/", VIEWS), true);
+    assert.equal(isFullBleedPath("/servicecue/presets/", VIEWS), false);
   });
 
   it("and so does a console — the rule generalises rather than replacing it", () => {
@@ -77,7 +84,7 @@ describe("the page and the shell each do their half", () => {
   it("the page sizes to its slot, not to the viewport", () => {
     assert.doesNotMatch(
       page,
-      /h-\[100dvh\]/,
+      /su-h-viewport|h-\[100dvh\]/,
       "the rundown asks for the whole viewport again — below a 44px bar that is 60px of overflow",
     );
     assert.match(page, /flex flex-col h-full overflow-hidden kiosk-surface/, "the rundown no longer fills its slot");

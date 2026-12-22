@@ -18,47 +18,51 @@ import { layoutGroupsStore } from "./layout-groups-store.js";
 import { layoutTemplatesStore } from "./layout-templates-store.js";
 import { scrub } from "./scrub.js";
 
+/** A saved layout or group that is not there: a 404, answered by the dispatcher
+ *  (replyStatus reads `status`). */
+export class LibraryEntryNotFoundError extends Error {
+  readonly status = 404;
+}
+
+/** `list` without the entry `id`, or a 404 when it has none. */
+function without<T extends { id: string }>(list: readonly T[], id: string, what: string): T[] {
+  if (!list.some((e) => e.id === id)) throw new LibraryEntryNotFoundError(`no ${what} ${id}`);
+  return list.filter((e) => e.id !== id);
+}
+
 export async function listLayoutTemplates(): Promise<LayoutTemplate[]> {
   return layoutTemplatesStore.load();
 }
 
 export async function saveLayoutTemplate(name: string, layout: LayoutDTO): Promise<LayoutTemplate[]> {
-  const list = await layoutTemplatesStore.load();
   const tpl: LayoutTemplate = {
     id: randomUUID(),
     name: name.trim() || "Layout",
     layout: cloneLayout(layout),
     createdAt: new Date().toISOString(),
   };
-  console.log(`[stage-controller] saveLayoutTemplate "${scrub(tpl.name)}" (${tpl.layout.objects.length} objects)`);
-  const updated = [...list, tpl];
-  await layoutTemplatesStore.save(updated);
-  return updated;
+  console.log(`[layout-library] saveLayoutTemplate "${scrub(tpl.name)}" (${scrub(tpl.layout.objects.length)} objects)`);
+  return layoutTemplatesStore.update((list) => [...list, tpl]);
 }
 
 export async function updateLayoutTemplate(id: string, patch: { name?: string; layout?: LayoutDTO }): Promise<LayoutTemplate[]> {
-  const list = await layoutTemplatesStore.load();
-  if (!list.find((t) => t.id === id)) throw new Error(`layout template ${id} not found`);
-  const updated = list.map((t) =>
-    t.id === id
-      ? {
-          ...t,
-          name: patch.name !== undefined ? (patch.name.trim() || t.name) : t.name,
-          layout: patch.layout ? cloneLayout(patch.layout) : t.layout,
-        }
-      : t,
-  );
-  console.log(`[stage-controller] updateLayoutTemplate ${id}`);
-  await layoutTemplatesStore.save(updated);
+  const layout = patch.layout ? cloneLayout(patch.layout) : undefined;
+  const updated = await layoutTemplatesStore.update((list) => {
+    if (!list.some((t) => t.id === id)) throw new LibraryEntryNotFoundError(`no saved layout ${id}`);
+    return list.map((t) =>
+      t.id === id
+        ? { ...t, name: patch.name !== undefined ? (patch.name.trim() || t.name) : t.name, layout: layout ?? t.layout }
+        : t,
+    );
+  });
+  console.log(`[layout-library] updateLayoutTemplate ${scrub(id)}`);
   return updated;
 }
 
 export async function deleteLayoutTemplate(id: string): Promise<LayoutTemplate[]> {
-  console.log(`[stage-controller] deleteLayoutTemplate ${id}`);
-  const list = await layoutTemplatesStore.load();
-  const updated = list.filter((t) => t.id !== id);
-  await layoutTemplatesStore.save(updated);
-  return updated;
+  const list = await layoutTemplatesStore.update((list) => without(list, id, "saved layout"));
+  console.log(`[layout-library] deleteLayoutTemplate ${scrub(id)}`);
+  return list;
 }
 
 // ── Layout groups (reusable object/container library) ───────────────────
@@ -71,23 +75,18 @@ export async function listLayoutGroups(): Promise<LayoutGroup[]> {
 }
 
 export async function saveLayoutGroup(name: string, object: LayoutObject): Promise<LayoutGroup[]> {
-  const list = await layoutGroupsStore.load();
   const group: LayoutGroup = {
     id: randomUUID(),
     name: name.trim() || "Group",
     object: cloneLayoutObject(object), // fresh ids so the library copy is isolated
     createdAt: new Date().toISOString(),
   };
-  console.log(`[stage-controller] saveLayoutGroup "${scrub(group.name)}" (${scrub((group.object.children?.length ?? 0))} children)`);
-  const updated = [...list, group];
-  await layoutGroupsStore.save(updated);
-  return updated;
+  console.log(`[layout-library] saveLayoutGroup "${scrub(group.name)}" (${scrub((group.object.children?.length ?? 0))} children)`);
+  return layoutGroupsStore.update((list) => [...list, group]);
 }
 
 export async function deleteLayoutGroup(id: string): Promise<LayoutGroup[]> {
-  console.log(`[stage-controller] deleteLayoutGroup ${id}`);
-  const list = await layoutGroupsStore.load();
-  const updated = list.filter((g) => g.id !== id);
-  await layoutGroupsStore.save(updated);
-  return updated;
+  const list = await layoutGroupsStore.update((list) => without(list, id, "saved group"));
+  console.log(`[layout-library] deleteLayoutGroup ${scrub(id)}`);
+  return list;
 }

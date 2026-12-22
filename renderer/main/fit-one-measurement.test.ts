@@ -53,6 +53,11 @@ function isResizeObserver(n: ts.Node): n is ts.NewExpression {
   return (ts.isIdentifier(e) && e.text === "ResizeObserver") || (ts.isPropertyAccessExpression(e) && e.name.text === "ResizeObserver");
 }
 
+/** A call to the one guarded observer, `observeResize(el, cb)` (lib/use-element-size.ts). */
+function isObserveResize(n: ts.Node): n is ts.CallExpression {
+  return ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "observeResize";
+}
+
 /** The nearest named declaration around a node: the component or hook an effect lives in. */
 function declaration(node: ts.Node): ts.Node | undefined {
   for (let n: ts.Node | undefined = node; n; n = n.parent) {
@@ -70,10 +75,10 @@ function declaredName(node: ts.Node): string {
 const rel = (file: string) => path.relative(RENDERER, file).split(path.sep).join("/");
 
 /**
- * Every place that observes a box AND reads a content size back, as `file:name`.
+ * Every place that observes a box (through observeResize, or a raw ResizeObserver) AND reads a content size back, as `file:name`.
  *
  * Per DECLARATION, not per file: a second fit added as one more function inside a
- * file that already measures (layout-renderer.tsx has three observers) is a new
+ * file that already measures (layout-renderer.tsx has several) is a new
  * entry, where a per-file list would not notice. For each `new ResizeObserver`, the
  * declaration around it counts when anything inside it (the measure callbacks live
  * in closures) reads a size property. A second observer in one declaration is
@@ -88,7 +93,7 @@ function measurements(file: string): string[] {
   const out: string[] = [];
   const seen = new Map<string, number>();
   walk(parse(file), (n) => {
-    if (!isResizeObserver(n)) return;
+    if (!isResizeObserver(n) && !isObserveResize(n)) return;
     const around = declaration(n);
     if (!around) return;
     let reads = false;
@@ -138,6 +143,23 @@ describe("one fit-to-box measurement", () => {
       // a line wraps taller, reading scrollHeight for where the bottom is.
       "main/transcript-feed.tsx:useFollowNewest",
       "settings/brand-header.tsx:BrandHeader",
+    ]);
+  });
+
+  test("a ResizeObserver is constructed only inside observeResize", () => {
+    // observeResize is the guarded one: a browser without a ResizeObserver (a
+    // panel's fallback engine) throws from `new ResizeObserver` at mount, and the
+    // widget, or the whole layout, blanks. Per declaration, not per file, so a
+    // second raw observer beside it in use-element-size.ts is a new entry too.
+    // no-resize-observer.test.tsx mounts a layout with the global deleted.
+    const found: string[] = [];
+    for (const f of sources(RENDERER)) {
+      walk(parse(f), (n) => {
+        if (isResizeObserver(n)) found.push(`${rel(f)}:${declaredName(n)}`);
+      });
+    }
+    assert.deepEqual(found.sort(), [
+      "lib/use-element-size.ts:observeResize",
     ]);
   });
 

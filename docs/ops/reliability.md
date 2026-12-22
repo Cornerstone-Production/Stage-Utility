@@ -11,9 +11,13 @@ Built for a room full of always-on screens.
   heartbeat that reaps dead clients. See [network traffic](network-traffic.md).
 - **Planning Center requests are pooled and cached** in tiers, with backoff on rate
   limits. The live countdown stays uncached.
-- **Writes are atomic** — temp file then rename — and a file that will not parse is
-  backed up rather than overwritten. One that cannot be read at all is never
-  taken for empty: see
+- **Writes are atomic and durable** — temp file, flushed to disk, then rename,
+  then the directory flushed — so a power cut leaves the old file or the new one,
+  never an empty one. A store's readers see an edit only once it is on disk. A
+  file that will not parse is backed up rather than overwritten, and the log says
+  where it broke (its line and column, unless the text is too short to place
+  the fault for certain) but never quotes it: a store, a snapshot or an integration's answer can hold a
+  credential. One that cannot be read at all is never taken for empty: see
   [When a store file cannot be read](#when-a-store-file-cannot-be-read), and
   for recordings,
   [When a recorded file cannot be read](#when-a-recorded-file-cannot-be-read).
@@ -21,7 +25,8 @@ Built for a room full of always-on screens.
   rewrite your whole history, and one that cannot be saved does not stop the next
   from recording: see
   [When a recorded service cannot be saved](#when-a-recorded-service-cannot-be-saved).
-- **Disk caches are pruned.** Photos and plan attachments go by age and size, and
+- **Disk caches are pruned.** Photos and plan attachments go by age and size, the
+  photo cache's size and file count also as each photo is written, and
   the Mac output helper's downloads (`cache/output-helper/`) are cut back to the
   running version. Images are served immutable so a screen fetches each one once.
 - **Updates skip what they can** — no reinstall unless dependencies changed, no
@@ -122,6 +127,7 @@ machine's history rather than how you set it up:
 | `messages.json` | the day's stage messages: a message describes one day, and last winter's would only reappear on this Sunday's screens |
 | `checklist-ticks.json` | which checklist rows are ticked, per plan |
 | `automation-log.json` | the Activity log |
+| `automation-once-per-service.json` | which service each **Once per service** rule has already run in |
 | `signals.json` | the values Companion reads |
 | `stream-starts.json` | when each platform was first seen live |
 | `update-notices.json` | which release has been announced, the after-update notice until it is dismissed, and the running release's notes for What's new |
@@ -138,7 +144,7 @@ machine's history rather than how you set it up:
 | `update-track`, `update-progress.json`, `update-result.json`, `update-live.log`, `update-restart-pending` | the updater's own state: the track this install follows, and the files an update in flight and one waiting for its restart leave |
 | `server.log`, `update.log` | log history, replayed into `/log` on boot |
 | `secrets.bin` | integration and wireless credentials and the ServiceCue publishing token, AES-256-GCM encrypted |
-| `encryption.key` | 32-byte key, generated on first run, mode `600` |
+| `encryption.key` | 32-byte key, generated on a fresh install (no key and no `secrets.bin`), mode `600` |
 | `snapshots/`, `backups/` | saved config snapshots, and what the scheduler wrote |
 
 Which half a file lands in is declared where the file is defined and checked by
@@ -155,28 +161,98 @@ they wrote themselves (`config-<stamp>.json`, `archive-<stamp>.zip`). Pointing
 the destination at a folder that already holds other files is safe — anything
 this app did not write is left alone.
 
+### When a save fails after its file landed
+
+A store file is written to a temp file, flushed, renamed into place, and then its
+directory is flushed so the rename survives a power cut. If that last flush fails
+with a real error (`EIO`: a failing card), the save is reported as failed although
+the new file is already on disk: the running server keeps serving the value from
+before, and a restart reads the new file. Treat it as a failing card. A filesystem
+that does not flush directories (some network and FUSE mounts), or a data
+directory the service can write but not read, is said once on `[atomic-write]` and
+saves go on, without that last guarantee.
+
 ### When credentials all read as "not configured"
 
 Usually the key, not the file. `secrets.bin` is only readable with the key that
-wrote it, so a wrong or missing one makes every integration look disconnected at
-once — most often `$STAGE_UTILITY_KEY` set on a box that already has an
-`encryption.key`, or a key file on a mount that was not up at boot.
+wrote it, so a wrong one makes every integration look disconnected at once —
+most often `$STAGE_UTILITY_KEY` set on a box that already has an
+`encryption.key`.
 
-The file is left untouched when it cannot be read, so **restore the original key
-and restart** and everything comes back in place. Re-entering credentials instead
-writes a new file and sets the old one aside as `secrets.bin.unreadable-*` — still
-recoverable with the right key, but only from that copy. Check `/log` first: the
-reason is logged at startup.
+The file is left untouched when it will not decrypt, so **restore the original key
+and restart** and everything comes back in place. Until then, saving a credential
+fails with the reason (`Saved secrets are unavailable: the encryption key does not
+decrypt secrets.bin …`, a 503) and nothing is written: not `secrets.bin`, which is
+never set aside or written under the wrong key, and not the rest of the save (a host
+or port typed with the password stays as it was). To give up the stored credentials
+instead, move `secrets.bin` aside and restart. `/log` says which on one
+`[encryption]` line at startup.
+
+A `secrets.bin` that cannot be opened at all (`EACCES` after a restore changed its
+owner, `EIO` on a failing card) is handled the same way: secrets read as unset, one
+`[encryption]` line says to fix its permissions or its mount and restart, and a
+credential save answers 503 without touching the file. A config restore is refused
+the same way (`The restore was refused: secrets.bin cannot be read … Fix
+secrets.bin's permissions or the mount it is on and restart`).
 
 A file that decrypts but holds something other than text where a credential
 belongs (a hand edit, a damaged write) reads that one credential as not set, and
-`/log` names it once under `[secrets]`, for example `[secrets] planning-center.secret
-(number) in secrets.bin is not text`. The value is never logged and the file is left
-as it is until a save replaces the slot it sits in. That save drops the entry and
-logs it, once the write lands, naming the key (`[secrets] dropped
-planning-center.secret (number) from secrets.bin: the save replaced its slot`);
-saving a different integration's credential keeps it. A file that is not a JSON object at all is damaged whatever the
-key, is logged as that, and is treated like an unreadable one.
+`/log` says so once under `[secrets]`, for example `[secrets] the planning-center
+slot in secrets.bin has 1 field(s) that are not text (number)`. Only the slot is
+named, and only when it is one the app writes: a wireless connection's or a video
+feed's slot is named by its kind, any other as `a slot this version does not use`.
+No field name and no value is logged, since a damaged file can hold credential
+text in either place, and the file is left as it is until a save replaces the slot
+it sits in. That save drops the entry and says so once the write lands (`[secrets]
+replaced the planning-center slot, which has 1 field(s) that are not text
+(number): the save wrote text over it in secrets.bin`); saving a different
+integration's credential keeps it.
+
+A file that decrypts with the right key to something that is not JSON, or not a
+JSON object, is damaged, never a wrong key, and `/log` says so in a fixed sentence
+under `[secrets]` that quotes nothing from the file. The next credential save sets it aside by
+renaming it to `secrets.bin.unreadable-<time>`, names where it went on
+`[encryption]`, and then writes the new file. If the rename fails, the save is
+refused (503) and the file is not written over: move it aside by hand and save
+again.
+
+### When the encryption key cannot be used
+
+With a `secrets.bin` in the data directory, the server never makes a new key: one
+would make every stored credential unreadable. So when the key file is missing,
+not 32 bytes or unreadable, `$STAGE_UTILITY_KEY` does not decode to 32 bytes, or
+the key is 32 bytes but does not decrypt `secrets.bin` (a different key),
+the server starts and runs as usual with saved secrets unset: integrations that
+need a credential read as not configured, and saving a credential fails with the
+reason (`Saved secrets are unavailable: the encryption key …`). Nothing is written
+and `secrets.bin` is left exactly as it was. One `[encryption]` line at startup
+names the key's file or variable and what to do.
+
+Until then, anything that would leave a stored credential bound to an address it
+was not entered for is refused the same way (503), before it writes: moving the
+host or port of an integration that keeps a credential, moving a pull feed's
+address, adding a pull or push feed (an earlier feed's password may sit in its
+slot), deleting or importing feeds, and a config restore (`The restore was
+refused: the encryption key cannot be read (encryption.key) … Fix the encryption
+key and restart, then restore this backup again.`). Nothing is left to undo: once
+the key is fixed and the server restarted, the same save or restore goes through.
+A push feed with no publish password stored is not given to the relay until then,
+said once on `[video]`.
+
+What to do about the key:
+
+- **missing** — often a key file on a mount that was not up at boot. Put the key
+  file back and restart; to give up the stored credentials instead, move
+  `secrets.bin` aside and restart.
+- **not 32 bytes** — put the original back and restart.
+- **unreadable** — fix its permissions (the service user must read it) or its
+  mount, and restart.
+
+With no `secrets.bin`, nothing was encrypted with the key, so a short or unreadable
+key file is moved aside as `encryption.key.invalid-<time>` (kept, not deleted), a new
+key is generated, and one `[encryption]` line names both. A `$STAGE_UTILITY_KEY` that
+does not decode to 32 bytes is never replaced, `secrets.bin` or not: secrets stay
+unavailable, as above, until the variable is fixed and the server restarted.
 
 ### When a credential will not save
 
@@ -243,6 +319,12 @@ restart.
 Fix the cause, then restart the server. A read after the fix logs
 `[data-store] … is readable again; restart the server to save to it`, and some
 pages show the real data from then on, but saves stay refused until the restart.
+
+A file that reads but will not parse, or holds valid JSON of a kind the store
+does not keep (`null`, a number, a list where it keeps an object), is different:
+it is moved aside whole as `<file>.corrupt-<time>`, named on a `[data-store]`
+line, and the store starts from its defaults and takes saves at once. Recover
+what it held from that copy.
 
 ### When a recorded file cannot be read
 
@@ -330,6 +412,17 @@ before it lands loses that service.
 
 The "still could not save" line repeats every ten minutes while it fails.
 
+The open record is saved a few seconds after each change while the service runs.
+One of those saves that fails is tried again on the same delay until one lands,
+so the disk catches up without waiting for the next item:
+
+```
+[service-timeline-recorder] persist failed for st1:p1:t1: EACCES: …; trying again every 4 s
+[service-timeline-recorder] saved st1:p1:t1 after failed writes
+```
+
+The first line repeats every ten minutes while it fails.
+
 ### When a setting, view or screen will not save
 
 A change to a setting, a view or a screen stays in memory only once it is on disk.
@@ -409,30 +502,191 @@ Two backups exist in the app, and they cover different things:
 
 - **Settings → Advanced → Data → Backups → Config snapshot** — a config snapshot, saved
   in-app or downloaded as a file, for moving a configuration between machines.
-  Credentials are deliberately excluded, so the file is safe to store.
+  Passwords and keys are deliberately excluded, but each published stage plot's secret link
+  is included: anyone with the file can open those plots, so keep it as private as the links.
 - **Settings → Advanced → Data → Data archive** — recorded services and their
   raw samples. See [data archive](../data-archive.md).
 
 ### Restoring a config snapshot
 
+A restore restarts the server, so it takes the [update lock](updates-and-logs.md#the-update-lock):
+while a service is under way, or its state is not known (for at most 30 minutes
+from the start or the last time the service state was known; see
+[The update lock](updates-and-logs.md#the-update-lock)), Advanced asks before it
+goes ahead, and the API answers `409 locked` unless the request says
+`override: true`.
+
 A restore is checked the way a save is. Every file in the snapshot goes through
 the rules its settings page applies — a video feed's address, a command's name, a
 screen's address, a port range, a color. Where a save trims, lowercases, clamps
 or leaves out a value rather than refusing it, the restore does the same to that
-value; where a save refuses, the restore refuses. A value of a type no settings
-page sends (text where a number belongs, say) is refused. Every uploaded image in it must
+value. A restore does not refuse a backup for one bad value: it clamps, drops or
+keeps that value, as fits it, says so on one `[config-snapshot]` line, and restores
+the rest. Only a value of a type no settings page sends (text where a number
+belongs, say), or a key that cannot be read, is refused. The size bounds a save
+holds to follow this rule: a checklist list past 200 names or 100 characters a
+name, and a context bar set past 100 items, are cut to the bounds; a backup
+destination that is not a usable path is dropped, so backups go to the data
+directory; a feed address over 2,048 characters, and more than 200 feeds, are
+kept (no feed can be added until some are removed); a screen binding whose
+device id is longer than a claim takes, or that repeats an earlier binding's
+device id or screen, is left out, to be set up again from Screens; a sidebar section name holding a
+line break, control or text-direction character has it taken out (an empty name
+becomes *Section n*). Older rules still refuse where
+a save refuses: a feed whose address is not one this build plays, for one. Every uploaded image in it must
 have the name saving it would give it (its own content hash and a known image
 extension) and be within 12 MB; a branding image must also be the type its name
 says, as a branding upload is checked, while a layout image is held to only what
 a layout upload checks, which has never included its contents. If any file or
 image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
-cleared, and nothing that runs in the background is paused. Once the files pass, the
+cleared, and nothing that runs in the background is paused.
+
+The ServiceCue layouts, landing page settings, category roles and publishing settings, the mic slots
+and saved layouts, the views, the screens' names, the settings lists of text, the
+notes, the saved colors, the saved layout and group libraries and the context bar
+are the exception: one bad field in them never refuses the restore.
+
+- **Settings maps.** One bad entry in the icon colors, icon glyphs, caption
+  channel colors, integration switches or integration configs is dropped, with one
+  `[config-snapshot]` line naming the field and the stored value. Only a wrong
+  type for the map itself refuses the restore.
+- **Mic slots.** A slot, a slot list, a plan's slot exception or a board entry that
+  no reader can use is kept as stored for the reader to skip. A slot board's blank
+  name is restored as its id and any other cut to one line of 80 characters, and
+  its column width held to 48 inches (none, if it is not more than 0). A pending
+  board merge that names no board is dropped, as a load drops it.
+- **Saved layouts.** One with no id is left out, a blank name is restored as
+  `Saved layout <n>`, and slots that are not a list are kept, with that layout's
+  recall refused until it is saved over.
+- **Layout library.** A saved layout or group with no text id, or whose layout
+  or object no reader can use, is left out. A name that is not one line of at
+  most 80 characters is cut to one, and a name that is not text is restored as
+  the id.
+- **Views.** A view whose id is not allowed or listed twice, or whose kind this
+  app does not have, is left out; any other field that fails its check (a flag
+  that is not true or false, a surface, a layout, a board id) is dropped back to
+  its default. A layout revision that is not a whole number is restored as the
+  number it spells (`"3"` as `3`), else `0`, never dropped, since an unset one
+  is what marks Home as never edited. A `views.json` already holding one is read
+  the same way when it loads, and written so on the next save. A name that is not one line of at most 80 characters is cut to
+  one, as a screen's is (a screen with no name at all is restored under its id).
+  An entry that is not a view at all is kept for the reader to skip. A backup
+  carries `views.json` as it is, so a view like this stays on the server it is
+  on, and in its backups, and each of its fields is named at start-up on
+  `[stage-controller] stored view …`; only a restore leaves it out or cleans it.
+  Every backup (scheduled, **Back up now**, a saved snapshot, a download) also
+  names each such view, by name and id, with the field and what a restore would
+  do with it, on one line: `[config-snapshot] backup carries views.json as it
+  is; a restore of it would clean or leave out: …`. A restore's reply names
+  the views it left out in one sentence, and **Settings → Advanced → Data**
+  shows it after Restore or Recall on a toast that stays until dismissed (its
+  X, or F8 then Escape): `Left out view "<name>": this version does not know
+  its kind. It is still in the backup file.` for one; for several, `Left out 7
+  views this version does not know: "A", "B", "C", "D", "E" and 2 more. They
+  are still in the backup file.` (the first five named, the rest counted, and
+  `cannot use` in place of `does not know` when any was left out for another
+  reason, such as an id twice).
+  An import refuses such a view rather than storing it.
+- **Settings lists of text.** The service-type allowlist, the sound-level
+  metrics and the plan-note categories and teams are held to their save bounds
+  (the allowlist to 500 ids of up to 64 characters): an entry that is not text, or
+  not one line within the length, is dropped, and so is the tail past the count,
+  all said on one line per list. An allowlist or metrics value that is not a list
+  is left out, so it runs at its default. A service-type allowlist already on disk with such an
+  entry is named at start-up on `[settings]` and read without it; the file loses
+  it the next time the allowlist is saved.
+- **Notes.** A note's text that is not text, or checklist rows that are not
+  `{id, text, done}`, is dropped and the rest of that note kept; an entry whose
+  key is not an object id is left out.
+- **Saved colors.** An entry that is not a color the picker reads is dropped.
+- **Baptism auto-start.** A rule that is not whole (a true or false `enabled` and a text
+  keyword) is left out, so it runs at its default, off; a keyword is cut to 80 characters.
+- **Layout library.** A saved custom layout whose layout is not one, or a saved
+  group whose object is not an object, or either with no text id, is left out; a
+  name that is not text is restored as the id.
+- **Context bar.** An item set that is not a list is kept as stored and read as no
+  items; in one that is, an item that is not text, or past the bar's bounds, is
+  dropped.
+- **ServiceCue.** A field that fails its check is dropped (a malformed layout
+  address or `autoNamed`, a service type id or a role member that is not text, a
+  role with no id or name), restored as empty (service type ids or members that are
+  not a list), or kept as stored for the reader to skip (a layout whose columns are
+  not a list).
+- **ServiceCue publishing.** A page address a save would refuse, or one that is not
+  text, restores as publishing off with no address; a switch that is not true or false
+  restores as off, keeping a good address; on with no address restores as off. A
+  restore never turns publishing on from a value it could not check.
+
+Each is named, with the value it held, on a `[config-snapshot]` line, and every
+other part of the backup restores. Only a file that is not that store's file at
+all is refused: views, saved layouts, layouts or roles that are not a list,
+settings that are not an object, a `slots.json` that is a number or text, or a
+slot board, service type or plan key that reaches the prototype chain
+(`__proto__`, `constructor`, `prototype`). A file listed with no contents (`null`)
+is left as it is. Once the files pass, the
 live poller, the stage controller's timers, the stage plots publisher, writes to the
-screen bindings and the late save of a removed or switched-off target or rule
-([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are
-paused before anything is written; if any of them cannot be, the restore is refused, the
-others are resumed, nothing is written, and `[config-snapshot]` names which.
+screen bindings, the late save of a removed or switched-off target or rule
+([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) and
+automatic backups are paused before anything is written; if any of them cannot be, the
+restore is refused, the others are resumed, nothing is written, and `[config-snapshot]`
+names which. A restore that arrives while an automatic or **Back up now** backup is
+being written is refused with `409` ("a backup is being written") before anything is
+paused, and logged on `[config-snapshot]`: the backup's destination may be a share or
+a stick whose write never returns, and the restore does not wait on it. Try it again
+when the backup finishes; if it never does (the write has no time limit), check the
+backup destination, or restart the server. A saved snapshot or a download being read finishes first.
+No backup starts (automatic, **Back up now**, a saved snapshot or a download, each
+answering `409`) until the restore is over, so no backup holds half of each config. One restore lands at a
+time: a second, or a recall, while one is landing is refused with `409` and changes
+nothing. A restore that lands holds both refusals until the server exits to restart,
+about a second later, and the `409` then says a restart is pending: a second restore
+in that window would be cut off part-way by the exit. The exit happens even when the
+server cannot arrange its own relaunch, so nothing stays refused past the restart.
+
+Saves made from the settings pages are not held. One that lands while a restore is
+landing can write a store's settings from before the restore over a restored file;
+a rollback leaves a file such a save changed as it is and names it.
+
+A restore lands whole or not at all. A file or image that already holds what the
+backup has for it is left alone, so recalling a snapshot needs disk only for what
+changes. Every other one is written beside its place first, and only once all of
+them are does any replace what is there. A write that fails before that point (a
+full disk, a directory where a file belongs) changes nothing. Stored credentials
+the restore would move are then cleared, in one write. Where they would go is read
+from the config files on disk: one that is not there, or does not parse (named on
+`[config-snapshot]`), places none, so each credential the backup names in it is
+cleared. One that is there and cannot be read (its permissions, a failing disk)
+fails the restore with `503` and changes nothing, no credential included, naming
+the file and the error. A restore that lands names each credential it cleared that
+can be entered again, and **Settings → Advanced → Data** shows them after Restore or
+Recall on a toast that stays until dismissed, one sentence for each reason present,
+each naming only its own. One whose address moved, or whose slot a new pull feed
+took: `Enter the password or key for OBS Studio again. The restore cleared it so it
+could not be sent to a different address.`, or for several `Enter the passwords or
+keys for OBS Studio, Smaart (SPL) and Sennheiser Spectera connection "Base 1" again.
+…`. One cleared because its live file did not parse: `The saved settings for OBS
+Studio could not be read, so its password or key was cleared; enter it again.` One
+whose base station's certificate changed at the same address: `The certificate for
+Sennheiser Spectera connection "Base" changed, so its password was cleared; enter it
+again.` Each sentence names the first five and counts the rest (`and 2 more`). One whose connection or feed the restore removed,
+or turned into another kind (another receiver model, a pull feed into a push feed),
+has nowhere to be entered again and is said on `[config-snapshot]` only, as every
+clear is. One that fails while the
+files are put in place puts back the exact bytes of every file already replaced,
+removes every file the restore created, and puts back every credential it cleared;
+the restore answers `503` saying so, and the server keeps running on the config
+it had. A file that could not be put back is named in the answer and on
+`[config-snapshot]` by what it holds: the backup's version (restore the backup
+again to finish it, or an older one to go back), its own again but not confirmed
+by the disk, or a save made while the restore ran, which is left as it is. A
+credential whose file was not put back as it was stays cleared, as does one the
+put-back itself could not write, and the answer names each to enter again. A
+credential field saved again while the restore ran (a new password entered in
+Settings before the put-back) is kept as saved, not put back over, and the answer
+names it and the field as kept; the credential's other fields still go back. Screens released, the server id taken and stage
+plots links unpublished are said on `[config-snapshot]` only once the restore has
+landed.
 
 - A restore never writes `secrets.bin` or `encryption.key`. A credential found
   inside a config file (a wireless password, an integration's API key) is dropped
@@ -455,7 +709,9 @@ others are resumed, nothing is written, and `[config-snapshot]` names which.
   differ. A restore through the API keeps this server's id unless it says
   otherwise ([API](../reference/api.md)).
 - **Screen bindings follow the id.** A config's bindings are written only when
-  its id is taken (this server's own config, or ticked). A restore that keeps
+  its id is taken (this server's own config, or ticked). Bindings it carries
+  otherwise, including in a backup with no `settings.json`, are not restored, and
+  `[config-snapshot]` says so and why. A restore that keeps
   this server's id but brings the config's screens (its `settings.json`), or
   takes another server's id from a config with no bindings in it, **releases**
   every screen set up on this server: screen ids are counters
@@ -509,6 +765,14 @@ others are resumed, nothing is written, and `[config-snapshot]` names which.
   address with an `@` in it.
 - A snapshot listing more than 500 files, or more than 2000 images, is refused
   outright. No backup the app writes comes near either.
+- Ids are numbered (`view-3`, `display-4`), and the next one counts on from the
+  highest. An id floor in `settings.json` that is not a whole number from 0 to
+  1,000,000,000 is dropped and logged, and the floor is worked out from the ids in
+  the backup. A view numbered past that is left out and logged, and does not count
+  toward the floor; a screen, or a legacy display, numbered past it refuses the
+  restore. No install the app has made comes near it. A floor already in
+  `settings.json` that is not one (a hand edit, or a restore on an older build) is
+  ignored and logged, and replaced by the next floor written.
 
 Four things a save checks are not checked on a restore, because the snapshot
 cannot answer them: whether a service type or plan still exists in Planning
@@ -528,16 +792,22 @@ edit or an older build's file is reported, never taken out of service.
 
 **Settings → Advanced → Data → Automatic backups.** Writes a config snapshot, and
 optionally the data archive, on an interval you choose — keeping the most recent
-few and deleting the rest.
+few and deleting the rest. Switching the schedule on writes the first backup
+straight away, with the options and destination set at that moment, so set the
+destination before switching it on.
 
 Leaving the destination blank keeps them in the data directory, which does not
 survive a disk failure. Point it at a mounted network share and the copies land
 off the machine; the app only writes to a path, so anything the OS can mount
-works — SMB, NFS, an external disk — with no credentials stored here.
+works — SMB, NFS, an external disk — with no credentials stored here. The
+destination is an absolute path (`/mnt/nas/stage-backups`); a relative one is
+refused, since it would resolve against wherever the service was started.
 
 A failed run leaves the existing backups untouched and is retried on the next
 check rather than skipping an interval. A config file or uploaded image that is
-there but cannot be read fails the run rather than being left out of it. A
+there but cannot be read, or a config file that does not parse, fails the run
+rather than being left out of it, and the run's error names the file. Saving a
+snapshot or downloading one is refused the same way. A
 machine that was switched off runs one backup when it returns rather than one per
 interval it missed.
 
@@ -545,5 +815,9 @@ interval it missed.
 `secrets.bin` so the service can decrypt unattended at boot, which means it travels
 with any copy of the directory. To separate them, set `STAGE_UTILITY_KEY_FILE` to a
 path you control, or `STAGE_UTILITY_KEY` to a raw 32-byte key in the environment
-(`openssl rand -base64 32`), in which case no key file is written. Threat model is
-in [SECURITY.md](../../SECURITY.md).
+(`openssl rand -base64 32`), in which case no key file is written. On a box that
+already has a `secrets.bin`, move the existing `encryption.key` to that path first
+(or put its bytes in `STAGE_UTILITY_KEY`): a new key cannot read the stored
+credentials, and until the key is where the setting points they stay unavailable
+— see [When the encryption key cannot be used](#when-the-encryption-key-cannot-be-used).
+Threat model is in [SECURITY.md](../../SECURITY.md).

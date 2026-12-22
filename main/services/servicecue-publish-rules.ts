@@ -58,6 +58,9 @@ export function parsePublishUrl(raw: unknown, allowLocal: boolean = localAllowed
   return { ok: true, origin: url.origin as PublishOrigin };
 }
 
+/** The longest token taken. Generate makes 43 characters; the Cloudflare deploy token is capped at 256 the same way. */
+export const PUBLISH_MAX_TOKEN_LENGTH = 512;
+
 /**
  * Why a token cannot be used, or null when it can.
  *
@@ -71,6 +74,9 @@ export function checkPublishToken(token: string): string | null {
   }
   if (token.length < PUBLISH_MIN_TOKEN_LENGTH) {
     return `The publishing token has to be at least ${PUBLISH_MIN_TOKEN_LENGTH} characters: the page treats a shorter one as not set.`;
+  }
+  if (token.length > PUBLISH_MAX_TOKEN_LENGTH) {
+    return `The publishing token can be at most ${PUBLISH_MAX_TOKEN_LENGTH} characters: it goes in a header on every push, and a longer one is turned away before it reaches the page.`;
   }
   return null;
 }

@@ -3,22 +3,13 @@
 // out short-lived S3 links, so we download once on first request and reuse the
 // file for every kiosk display — and for every week the same plan is loaded.
 //
-// The version is there because it is not known that Planning Center gives a
-// re-uploaded file a new id. Keyed by id alone, a stage plot replaced on the same
-// plan would be served from the old bytes for as long as the file stayed on disk.
-// With the version in the name a replaced file is a different file, downloaded
-// fresh, and the older versions of that id are removed once it is written.
+// The version is in the name because it is not known whether Planning Center gives
+// a re-uploaded file a new id; a replaced file is then a different file, downloaded
+// fresh, and older versions of that id are removed once it is written.
 //
-// Two things a cache miss has to survive, both measured on a live server:
-//   * The signed link dies before we expect it to. Measured 2026-09-03 against a
-//     live plan, a link worked at +1, +2 and +3 minutes and answered HTTP 403 at
-//     +4 — so a download can fail on a link we still believe is good. A 401/403
-//     re-opens the attachment once and retries.
-//   * Two surfaces miss at the same instant. The layout editor and an open stage
-//     display both request a fresh stage plot; without dedupe both download and
-//     both write the same path, and a third reader can read a half-written file.
-//     Work is deduped per cache path and written to a temp file + renamed, so the
-//     final path only ever exists complete.
+// A signed link can die before its TTL, so a 401/403 re-opens the attachment once
+// and retries. Misses are deduped per cache path and written to a temp file and
+// renamed, so the final path only ever exists complete.
 
 import { formatBytes } from "./bytes-format.js";
 import * as fs from "fs/promises";
@@ -61,14 +52,21 @@ async function getCacheDir(): Promise<string> {
   return cacheDir;
 }
 
+/** The types an attachment is served as. Not image-files.ts's table: that one
+ *  includes svg, which must never be served for an attachment. */
+const TYPES: readonly (readonly [ext: string, mime: string, needles: readonly string[]])[] = [
+  ["pdf", "application/pdf", ["pdf"]],
+  ["png", "image/png", ["png"]],
+  ["jpg", "image/jpeg", ["jpeg", "jpg"]],
+  ["gif", "image/gif", ["gif"]],
+  ["webp", "image/webp", ["webp"]],
+];
+
 /** Best-effort file extension from the MIME type, falling back to the filename. */
 function extFor(contentType: string | null, filename: string): string {
   const ct = (contentType ?? "").toLowerCase();
-  if (ct.includes("pdf")) return "pdf";
-  if (ct.includes("png")) return "png";
-  if (ct.includes("jpeg") || ct.includes("jpg")) return "jpg";
-  if (ct.includes("gif")) return "gif";
-  if (ct.includes("webp")) return "webp";
+  const known = TYPES.find((t) => t[2].some((n) => ct.includes(n)));
+  if (known) return known[0];
   const m = filename.match(/\.(\w{2,5})$/);
   return m ? m[1].toLowerCase() : "bin";
 }
@@ -76,7 +74,7 @@ function extFor(contentType: string | null, filename: string): string {
 /** Evict stale/oversized cached attachments. Safe — pruned files re-download on demand. */
 export async function pruneAttachmentCache(): Promise<void> {
   const dir = await getCacheDir();
-  const r = await pruneCacheDir(dir, { maxAgeMs: MAX_AGE_MS, maxBytes: MAX_BYTES });
+  const r = await pruneCacheDir(dir, { label: "attachments", maxAgeMs: MAX_AGE_MS, maxBytes: MAX_BYTES });
   if (r.removed > 0) {
     console.log(`[attachment-cache] pruned ${r.removed} file(s), freed ${formatBytes(r.freedBytes)}`);
   }
@@ -84,15 +82,8 @@ export async function pruneAttachmentCache(): Promise<void> {
 
 /** MIME type to serve a cached attachment with, from its extension. */
 export function mimeForExt(ext: string): string {
-  switch (ext) {
-    case "pdf": return "application/pdf";
-    case "png": return "image/png";
-    case "jpg":
-    case "jpeg": return "image/jpeg";
-    case "gif": return "image/gif";
-    case "webp": return "image/webp";
-    default: return "application/octet-stream";
-  }
+  const key = ext === "jpeg" ? "jpg" : ext;
+  return TYPES.find(([e]) => e === key)?.[1] ?? "application/octet-stream";
 }
 
 type CachedFile = { path: string; ext: string };
@@ -133,12 +124,9 @@ function safeName(s: string): string {
 }
 
 /**
- * Attachments that will not download, said once per outage. A display asks again
- * for a file it could not get, so one refused or failing attachment used to write a
- * line, and for a thrown error a stack, for every request from every display.
- * Keyed by attachment id, with the reason as the kind: a new reason for the same
- * file is news, the same one is not, and a success that holds ends the run with
- * one "loading again" line.
+ * Attachments that will not download, said once per outage. Keyed by attachment id,
+ * with the reason as the kind: a new reason for the same file is news, the same one
+ * is not, and a success that holds ends the run with one "loading again" line.
  */
 const outage = new OutageLog();
 
@@ -210,9 +198,7 @@ async function download(
     let resp = await fetch(await open(), { signal: watchdog.signal });
     if (resp.status === 401 || resp.status === 403) {
       // The cached signed link expired ahead of its TTL; one re-open, one retry.
-      // Said while the file is still downloading, not while it is already in a
-      // failing run: a link that is dead every time would otherwise add this line
-      // to the one outage line on every request from every display.
+      // Said only outside a failing run, so a link dead every time adds no line.
       if (!outage.failing(id)) console.warn(`[attachment-cache] link for ${scrub(id)} rejected (HTTP ${resp.status}); re-opening`);
       await resp.body?.cancel().catch(() => {});
       resp = await fetch(await open({ fresh: true }), { signal: watchdog.signal });

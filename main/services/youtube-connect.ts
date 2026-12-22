@@ -1,23 +1,10 @@
-// youtube-connect.ts — Google's OAuth 2.0 device flow for the YouTube "My
-// broadcasts" mode: a code the operator types at google.com/device from a
-// phone, in place of a refresh token minted by hand in the OAuth Playground.
-//
-// ONE PENDING ATTEMPT AT MOST, held in module state rather than persisted — a
-// restart forgets it and the operator presses Connect again, which is fine:
-// the device code is only useful for the few minutes someone is actually
-// typing it in. What IS persisted, through integration-manager's normal
-// setConfig path, is the outcome: the refresh token (a secret) and the
-// channel title (ordinary config).
-//
-// Every request Google answers is read for its `error` field before anything
-// else, because the pending case is not a failure — `authorization_pending`
-// arrives on every poll until the operator finishes on their phone, and
-// treating it as one would end the attempt the moment it started.
+// Google's authorization_pending means the user has yet to finish the device flow.
 
 import { scrub, scrubCause } from "./scrub.js";
 import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 import { integrationManager } from "./integration-manager.js";
+import { armTimeout } from "./timers.js";
 
 const DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -26,11 +13,7 @@ const SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
 const GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 
 const REQUEST_TIMEOUT_MS = 10_000;
-/** Google's own floor is looser than this in practice, but polling faster than
- *  every 5 seconds is a good way to earn a `slow_down`. */
 const MIN_INTERVAL_S = 5;
-/** `slow_down` means "you are polling too fast" — this is by how much the
- *  interval widens each time it is said. */
 const SLOW_DOWN_STEP_MS = 5_000;
 
 export interface ConnectStatus {
@@ -42,28 +25,23 @@ export interface ConnectStatus {
   channelTitle?: string | null;
 }
 
-/** I/O the state machine needs, injected so a test never touches the network,
- *  a real clock, or integration-manager's config store. Mutable, like the
- *  equivalent `stateProbeDeps` — a test overwrites a function here and
- *  restores it in `afterEach`. */
+/** I/O the state machine needs, injected so a test never touches the network or a real clock. Mutable: tests overwrite a function and restore it. */
 export const youtubeConnectDeps: {
   now: () => number;
   fetch: typeof fetch;
   /** Runs `fn` after `ms`; returns a canceller. Never keeps the process alive. */
   schedule: (fn: () => void, ms: number) => () => void;
-  /** Stores the result of a successful attempt, through setConfig's ordinary
-   *  secret path, and runs the integration's test. */
-  saveConnection: (refreshToken: string, channelTitle: string) => Promise<void>;
+  /** Stores the result of a successful attempt through setConfig's secret path, and answers the integration's test. */
+  saveConnection: (refreshToken: string, channelTitle: string) => Promise<{ ok: boolean; message?: string }>;
   /** Clears the stored refresh token and channel title, and stops the poll. */
   clearConnection: () => Promise<void>;
-  /** Whether a refresh token is on file right now, read from storage rather
-   *  than from this module's own memory — see getYouTubeConnectionInfo. */
+  /** Whether a refresh token is on file now, read from storage rather than this module's memory (a pasted token can land without this module). */
   connectionInfo: () => Promise<{ connected: boolean; channelTitle: string | null }>;
 } = {
   now: () => Date.now(),
   fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
   schedule: (fn, ms) => {
-    const t = setTimeout(fn, ms);
+    const t = armTimeout(fn, ms);
     t.unref();
     return () => clearTimeout(t);
   },
@@ -91,14 +69,19 @@ function stopPolling(): void {
   pollCancel = null;
 }
 
+/** Forget any attempt in flight and the last error. */
+function reset(): void {
+  stopPolling();
+  attempt = null;
+  lastError = null;
+}
+
 function schedulePoll(delayMs: number): void {
   stopPolling();
   pollCancel = youtubeConnectDeps.schedule(() => void doPoll(), delayMs);
 }
 
-/** Google's device/code error, mapped to a sentence an operator can act on.
- *  Used at the START step only — the one place a wrong client TYPE (Web /
- *  Desktop rather than TV & Limited Input) shows up. */
+/** Google's device/code error as an operator-actionable sentence; START step only (a wrong client TYPE shows up there). */
 function describeStartError(body: { error?: string; error_description?: string }): string {
   if (body.error === "invalid_client" || body.error === "unauthorized_client") {
     return "This OAuth client cannot use the device flow. Create one of type TVs and Limited Input devices.";
@@ -107,9 +90,7 @@ function describeStartError(body: { error?: string; error_description?: string }
 }
 
 export async function start(clientId: string, clientSecret: string): Promise<ConnectStatus> {
-  stopPolling();
-  attempt = null;
-  lastError = null;
+  reset();
 
   const res = await youtubeConnectDeps.fetch(DEVICE_CODE_URL, {
     method: "POST",
@@ -164,14 +145,7 @@ function endWithError(message: string, logLine: string): void {
   console.warn(`[youtube] connect: ${scrub(logLine)}`);
 }
 
-/**
- * `a` is the attempt that was pending when this poll started. Every await
- * below is a window where Cancel or Disconnect can run to completion — both
- * set `attempt` to something other than `a` — and nothing here may act (save
- * a token, log approval, or touch `attempt`/`lastError`) once that has
- * happened: the operator already ended this attempt, and finishing it anyway
- * would resurrect a connection they walked away from.
- */
+/** A poll's attempt is stale once attempt !== a. */
 async function finishSuccess(a: Attempt, accessToken: string, refreshToken: string): Promise<void> {
   let channelTitle: string | null;
   try {
@@ -185,19 +159,15 @@ async function finishSuccess(a: Attempt, accessToken: string, refreshToken: stri
     };
     channelTitle = body.items?.[0]?.snippet?.title ?? null;
   } catch (err) {
-    // The refresh token is the thing that matters; a channel name it could not
-    // fetch just stays unknown until the next Connect, per the descriptor doc.
-    // Still a step of the flow, and the docs promise every one of them is on
-    // /log — an operator wondering why the row never learned a channel name
-    // deserves a line to read, not a silent gap.
     channelTitle = null;
     console.warn(`[youtube] connect: channel name unavailable: ${scrubCause(errorMessage(err))}`);
   }
 
   if (attempt !== a) return; // cancelled or disconnected while fetching the channel title
 
+  let checked: { ok: boolean; message?: string };
   try {
-    await youtubeConnectDeps.saveConnection(refreshToken, channelTitle ?? "");
+    checked = await youtubeConnectDeps.saveConnection(refreshToken, channelTitle ?? "");
   } catch (err) {
     if (attempt !== a) return; // cancelled or disconnected while saving
     const message = `The token could not be saved: ${replyText(errorMessage(err))}`;
@@ -209,9 +179,14 @@ async function finishSuccess(a: Attempt, accessToken: string, refreshToken: stri
 
   attempt = null;
   lastError = null;
-  console.log(
-    `[youtube] connect: approved, refresh token stored for ${scrub(channelTitle ?? "an unnamed channel")}`,
-  );
+  const who = channelTitle ?? "an unnamed channel";
+  if (checked.ok) {
+    console.log(`[youtube] connect: approved, refresh token stored for ${scrub(who)}`);
+  } else {
+    console.warn(
+      `[youtube] connect: ${scrub(`approved and stored for ${who}, but the first check failed: ${checked.message ?? "no reason given"}`)}`,
+    );
+  }
 }
 
 async function doPoll(): Promise<void> {
@@ -244,15 +219,10 @@ async function doPoll(): Promise<void> {
     body = (await res.json().catch(() => ({}))) as typeof body;
   } catch {
     if (attempt !== a) return; // cancelled or disconnected while the request was in flight
-    // A network blip does not end an attempt the operator's code is still
-    // good for at Google — poll again at the same interval rather than
-    // reporting an error over what may be a one-off DNS hiccup.
     schedulePoll(a.intervalMs);
     return;
   }
 
-  // Same reason as above: Cancel or Disconnect may have run while the /token
-  // request was in flight. `a` is stale the moment `attempt` no longer is it.
   if (attempt !== a) return;
 
   if (body.access_token && body.refresh_token) {
@@ -291,47 +261,29 @@ export async function status(): Promise<ConnectStatus> {
       expiresAt: attempt.expiresAt,
     };
   }
-  // Storage, before the stale error. A refresh token can land without ever
-  // going through this module — the "Paste a token instead" disclosure writes
-  // straight through integration-manager's setConfig — so a failed attempt
-  // from five minutes ago must not keep reporting "error" over a token that
-  // arrived afterward. `lastError` is only ever the right answer once nothing
-  // is actually connected.
+  // Check storage first because a token can be pasted without going through the device flow.
   const info = await youtubeConnectDeps.connectionInfo();
   if (info.connected) return { status: "connected", channelTitle: info.channelTitle };
   if (lastError) return { status: "error", message: lastError };
   return { status: "idle" };
 }
 
-/** DELETE with no `disconnect` flag: give up on a pending attempt. A no-op
- *  when nothing is pending. */
+/** DELETE without `disconnect`: give up on a pending attempt; a no-op when none. */
 export function cancel(): void {
   if (!attempt) {
     lastError = null;
     return;
   }
-  stopPolling();
-  attempt = null;
-  lastError = null;
+  reset();
   console.log("[youtube] connect: cancelled");
 }
 
-/** DELETE with `{ disconnect: true }`: clear the stored refresh token and
- *  channel title, and stop the service. Through the same setConfig path every
- *  integration write uses, so the refresh token leaves secrets.bin the same
- *  way it arrived. */
+/** DELETE with `{ disconnect: true }`: clear the stored refresh token and channel title and stop the service, through setConfig. */
 export async function disconnect(): Promise<void> {
-  stopPolling();
-  attempt = null;
-  lastError = null;
+  reset();
   await youtubeConnectDeps.clearConnection();
   console.log("[youtube] disconnected, refresh token cleared");
 }
 
-/** Test-only: the module holds a singleton attempt, and nothing else resets
- *  it between test files. */
-export function __resetForTests(): void {
-  stopPolling();
-  attempt = null;
-  lastError = null;
-}
+/** Test-only: resets the singleton attempt between test files. */
+export const __resetForTests = reset;

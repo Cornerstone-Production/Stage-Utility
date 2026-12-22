@@ -26,6 +26,7 @@ import { SLUG_PATTERN, isReservedSlug, validateSlug } from "./reserved-slugs.js"
 import {
   asArray,
   asObject,
+  boundedNames,
   checked,
   optional,
   refuse,
@@ -33,24 +34,39 @@ import {
   safeKeys,
   textList,
   textOrNull,
+  restoredAround,
+  restoredName,
   uniqueIds,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
+import { isRecord } from "../types/is-record.js";
+import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
+import { isWireKey } from "./field-rules.js";
 import { scrub } from "./scrub.js";
+import type { Range } from "./clamp.js";
 import type { SettingsData } from "./settings-store.js";
 import {
   CAPTION_COLOR,
   ICON_COLOR,
   ICON_GLYPH,
+  MAX_CHECKLIST_NAME_LENGTH,
+  MAX_CHECKLIST_NAMES,
+  MAX_SERVICE_TYPE_ID,
+  MAX_SERVICE_TYPE_IDS,
+  MAX_SPL_METRIC,
+  MAX_SPL_METRICS,
   MAX_TESTIMONY_KEYWORD,
+  METER_RATE_MS,
+  PCO_REFRESH_MIN,
   RECONNECT_RANGES,
   TAPER_RANGES,
   clampAutoUpdateDay,
   clampAutoUpdateHour,
   clampFields,
-  clampMeterRate,
   clampOscFeedbackPort,
   clampSchedule,
+  isBackupDestination,
+  holdStoredNumber,
   isHex6,
   isHttpBaseUrl,
   isIconKey,
@@ -75,7 +91,20 @@ const text: KeyCheck = (v, k) => {
   return v;
 };
 
-const texts: KeyCheck = (v, k) => textList(v, k);
+/** A settings list of names held to `maxItems` of `maxLen` (boundedNames), and
+ *  left out, so it runs at its default, when it is not a list at all: a route
+ *  once stored a number in the service-type allowlist, and every backup after it
+ *  was refused. */
+const namesOrDefault =
+  (maxItems: number, maxLen: number): KeyCheck =>
+  (v, k) => {
+    if (Array.isArray(v)) return boundedNames(v, k, maxItems, maxLen, "settings");
+    restoredAround("settings", k, v, "not a list; left out, so it runs at its default");
+    return LEFT_OUT;
+  };
+
+/** POST /api/checklist-sources' bounds, restored around: see boundedNames. */
+const checklistNames: KeyCheck = (v, k) => boundedNames(v, k, MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH, "settings");
 
 const oneOf =
   (...allowed: string[]): KeyCheck =>
@@ -119,35 +148,48 @@ function iconSetProblem(settings: Record<string, unknown>): string | null {
   return set.length === 0 || set.length === keys.length ? null : `the app icon has ${set.join(", ")} but not all of ${keys.join(", ")}`;
 }
 
-/** POST /api/branding reads a crop with parseCrop, which makes a bad one null. */
-const crop: KeyCheck = (v) => (v === null ? null : parseCrop(v));
+/** Keep the crop shape used by older backups. New uploads also validate the numbers. */
+const crop: KeyCheck = (v) => parseCrop(v, { stored: true });
 
 const hex6: KeyCheck = (v, k) => {
   if (!isHex6(v)) refuse(`${k} must be a #rrggbb hex`);
   return v;
 };
 
-/** setIconColor / setIconGlyph: writeIconEntry's key rule and the setter's value rule. */
+/** setIconColor / setIconGlyph: writeIconEntry's key rule and the setter's value rule.
+ *  An entry that breaks either is dropped with one [config-snapshot] line, never a refusal. */
 const iconMap =
   (valueRule: RegExp, what: string): KeyCheck =>
   (v, k) => {
-    for (const [key, value] of Object.entries(asObject(v, k))) {
-      if (!isIconKey(key)) refuse(`${k} has a key that is not an id or a tool path`);
-      if (typeof value !== "string" || !valueRule.test(value)) refuse(`${k}.${key} must be ${what}`);
-    }
-    return v;
+    const kept = Object.entries(asObject(v, k)).filter(([key, value]) => {
+      if (!isIconKey(key)) {
+        restoredAround("settings", `${k}.${key}`, value, "its key is not an id or a tool path; dropped");
+        return false;
+      }
+      if (typeof value !== "string" || !valueRule.test(value)) {
+        restoredAround("settings", `${k}.${key}`, value, `not ${what}; dropped`);
+        return false;
+      }
+      return true;
+    });
+    return Object.fromEntries(kept);
   };
 
-/** setCaptionChannelColor: a channel name and CAPTION_COLOR, stored with its `#`. */
+/**
+ * setCaptionChannelColor: a channel name and CAPTION_COLOR, stored with its `#`. A pick
+ * that is neither (a key that reaches the prototype chain, a value that is not a hex color)
+ * is dropped and said, as the reader would leave it out, never refusing the backup.
+ */
 const captionColors: KeyCheck = (v, k) => {
   const map = asObject(v, k);
-  safeKeys(map, k);
-  return Object.fromEntries(
-    Object.entries(map).map(([channel, c]) => {
-      if (typeof c !== "string" || !CAPTION_COLOR.test(c.trim())) refuse(`${k}.${channel} must be a hex color`);
-      return [channel, normalizeCaptionColor(c)];
-    }),
-  );
+  const kept = Object.entries(map).flatMap(([channel, c]): [string, string][] => {
+    if (!isSafeKey(channel) || typeof c !== "string" || !CAPTION_COLOR.test(c.trim())) {
+      restoredAround("settings", `${k}.${channel}`, c, "not a hex color for a channel name this app keeps; dropped, so the channel is automatic");
+      return [];
+    }
+    return [[channel, normalizeCaptionColor(c)]];
+  });
+  return Object.fromEntries(kept);
 };
 
 /** Every other screen's address. */
@@ -157,9 +199,6 @@ function addressesBesides(list: readonly Record<string, unknown>[], self: Record
     .map((other) => (typeof other.slug === "string" ? other.slug.trim().toLowerCase() : ""))
     .filter((s) => s !== "");
 }
-
-/** An output id: what the allocator and every older build gave one. */
-const OUTPUT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
  * The screens, as the Outputs routes keep them: a unique id of the allocator's
@@ -177,8 +216,10 @@ const outputs: KeyCheck = (v, k) => {
   const out = list.map((o, i) => {
     const what = `screen "${typeof o.name === "string" ? o.name.slice(0, 40) : i + 1}"`;
     required(o.id, "string", `${what}'s id`);
-    if (!OUTPUT_ID.test(o.id as string) || !isSafeKey(o.id as string)) refuse(`${what}'s id is not allowed`);
-    required(o.name, "string", `${what}'s name`);
+    if (!isWireKey(o.id)) refuse(`${what}'s id is not allowed`);
+    if (idNumberTooLarge("output", o.id as string)) refuse(`${what}'s id is numbered past ${MAX_ID_NUMBER}, which adding a screen cannot count on from`);
+    // Fitted, never refused: a name a save would not take is restored as one it would.
+    const name = restoredName("settings", `${what}'s name`, o.name, o.id as string);
     optional(o.slug, "string", `${what}'s address`);
     const slug = typeof o.slug === "string" ? o.slug.trim().toLowerCase() : "";
     if (slug) {
@@ -202,7 +243,7 @@ const outputs: KeyCheck = (v, k) => {
     if (o.rotation !== undefined && !isRotation(o.rotation)) refuse(`${what}'s rotation is not one a screen takes`);
     if (o.videoMode !== undefined && !isVideoMode(o.videoMode)) refuse(`${what}'s video mode is not one a screen takes`);
     const { slug: _slug, ...rest } = o;
-    return slug ? { ...rest, slug } : rest;
+    return slug ? { ...rest, name, slug } : { ...rest, name };
   });
   uniqueIds(out, "the screens");
   return out;
@@ -220,6 +261,10 @@ const displays: KeyCheck = (v, k) => {
     const d = asObject(entry, what);
     required(d.id, "string", `${what}'s id`);
     if (!isSafeKey(d.id as string)) refuse(`${what}'s id is not allowed`);
+    // It becomes a screen's id and a view's: held to both bounds.
+    if (idNumberTooLarge("output", d.id as string) || idNumberTooLarge("view", d.id as string)) {
+      refuse(`${what}'s id is numbered past ${MAX_ID_NUMBER}, which adding a screen or view cannot count on from`);
+    }
     required(d.name, "string", `${what}'s name`);
     if (d.kind !== undefined && !isDisplayKind(d.kind)) refuse(`${what} has a kind this app does not have`);
     textOrNull(d.ndiSource, `${what}'s NDI source`);
@@ -233,33 +278,81 @@ const displays: KeyCheck = (v, k) => {
  * POST /api/integrations/:id/config, through the save's own foldConfigEntries:
  * a key of the shape config keys have, and never a credential, which that route
  * puts in secrets.bin and a restore cannot write. What it drops it logs, as on
- * a save. Imported lazily: integration-manager imports the settings store.
+ * a save. Planning Center's refresh interval goes through timerSetting.
+ * Imported lazily: integration-manager imports the settings store.
  */
 const integrationConfigs: KeyCheck = async (v, k) => {
   const all = asObject(v, k);
   safeKeys(all, k);
   const { foldConfigEntries, secretKeysFor } = await import("./integration-manager.js");
   return Object.fromEntries(
-    Object.entries(all).map(([id, config]) => [
-      id,
-      { ...foldConfigEntries(asObject(config, `${k}.${id}`), secretKeysFor(id), id).config },
-    ]),
+    Object.entries(all).flatMap(([id, config]) => {
+      if (!isRecord(config)) {
+        restoredAround("settings", `${k}.${id}`, config, "not an object; dropped");
+        return [];
+      }
+      const folded = { ...foldConfigEntries(config, secretKeysFor(id), id).config };
+      const refresh = folded.refreshIntervalMin;
+      if (id === "planning-center" && Object.hasOwn(folded, "refreshIntervalMin") && refresh !== null && refresh !== "") {
+        const held = timerSetting(refresh, `${k}.${id}.refreshIntervalMin`, PCO_REFRESH_MIN, true);
+        if (held === LEFT_OUT) delete folded.refreshIntervalMin;
+        else folded.refreshIntervalMin = held;
+      }
+      return [[id, folded]];
+    }),
   );
 };
+
+/** A key a check leaves out of the restored settings, so it runs at its default. */
+const LEFT_OUT = Symbol("left out");
+
+/**
+ * A timer setting in a backup. Never refused: before the ranges existed a route
+ * stored whatever it was sent, so an old backup can hold anything, and refusing
+ * one setting refused the whole restore. A number in any form a route took is
+ * rounded and held to `hold` (a string stays a string when `keepString`);
+ * anything else is LEFT_OUT. Either change is one [config-snapshot] line.
+ */
+function timerSetting(v: unknown, where: string, range: Range, keepString = false): unknown {
+  const held = holdStoredNumber(v, range);
+  if (held.kind === "left-out") {
+    console.warn(`[config-snapshot] settings.json: ${scrub(describeHeld(where, v))}`);
+    return LEFT_OUT;
+  }
+  const out = keepString && typeof v === "string" ? String(held.value) : held.value;
+  if (out !== v) console.warn(`[config-snapshot] settings.json: ${scrub(describeHeld(where, v, out))}`);
+  return out;
+}
+
+/** "<where> held <value>" and what became of it: restored as `out`, or, with
+ *  no `out`, left out because it was not a number. */
+function describeHeld(where: string, v: unknown, out?: unknown): string {
+  const was = `${where} held ${JSON.stringify(v) ?? String(v)}`;
+  return out === undefined ? `${was}, which is not a number; left out, so it runs at its default` : `${was}; restored as ${JSON.stringify(out)}`;
+}
 
 const integrationEnabled: KeyCheck = (v, k) => {
   const map = asObject(v, k);
   safeKeys(map, k);
-  for (const [id, on] of Object.entries(map)) required(on, "boolean", `${k}.${id}`);
-  return v;
+  return Object.fromEntries(
+    Object.entries(map).filter(([id, on]) => {
+      if (typeof on === "boolean") return true;
+      restoredAround("settings", `${k}.${id}`, on, "not true or false; dropped");
+      return false;
+    }),
+  );
 };
 
-/** setBaptismAutoStart: a boolean, and a keyword cut to MAX_TESTIMONY_KEYWORD. */
+/** setBaptismAutoStart: a keyword cut to MAX_TESTIMONY_KEYWORD. The setter always saves both
+ *  fields, so a value without both (a boolean `enabled` and a text keyword) is left out, to run
+ *  at its default (off), rather than restored half-formed. */
 const baptismAutoStart: KeyCheck = (v, k) => {
   const b = pick(asObject(v, k), ["enabled", "testimonyKeyword"]);
-  optional(b.enabled, "boolean", `${k}.enabled`);
-  optional(b.testimonyKeyword, "string", `${k}.testimonyKeyword`);
-  return typeof b.testimonyKeyword === "string" ? { ...b, testimonyKeyword: b.testimonyKeyword.slice(0, MAX_TESTIMONY_KEYWORD) } : b;
+  if (typeof b.enabled !== "boolean" || typeof b.testimonyKeyword !== "string") {
+    restoredAround("settings", k, v, "not a whole rule (a true or false enabled and a text keyword); left out, so it runs at its default");
+    return LEFT_OUT;
+  }
+  return { ...b, testimonyKeyword: b.testimonyKeyword.slice(0, MAX_TESTIMONY_KEYWORD) };
 };
 
 /** POST /api/update/auto through setAutoUpdate's clamps. */
@@ -290,6 +383,12 @@ const backupSchedule: KeyCheck = (v, k) => {
   for (const f of ["enabled", "includeArchive"]) optional(o[f], "boolean", `${k}.${f}`);
   for (const f of ["intervalDays", "keep"]) if (o[f] !== undefined) number(o[f], `${k}.${f}`);
   optional(o.destination, "string", `${k}.destination`);
+  // A path the save would refuse (relative, a control character, or too long) is
+  // dropped, not refused: backups go to the data directory, as with no destination at all.
+  if (o.destination !== undefined && !isBackupDestination(o.destination as string)) {
+    restoredAround("settings", `${k}.destination`, o.destination, "not a usable path; dropped, so backups go to the data directory");
+    o.destination = "";
+  }
   // What runNow writes after a run: an ISO time, and the failure's message.
   if (o.lastRunAt !== undefined && o.lastRunAt !== null && !(typeof o.lastRunAt === "string" && !Number.isNaN(Date.parse(o.lastRunAt)))) {
     refuse(`${k}.lastRunAt must be a time or null`);
@@ -327,7 +426,8 @@ const timezone: KeyCheck = (v, k) => {
 };
 
 /** The id high-water marks: mergeIdFloors in config-snapshot reads each one
- *  and drops, with a log line, any that is not a number. */
+ *  and drops, with a log line, any that is not a whole number up to
+ *  MAX_ID_NUMBER (isUsableFloor). */
 const idFloors: KeyCheck = (v, k) => asObject(v, k);
 
 const SERVER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -405,7 +505,7 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   // Plans and service types
   planSwitcherMode: oneOf("within-type", "upcoming"),
   planMode: oneOf("auto", "manual"),
-  allowedServiceTypeIds: texts,
+  allowedServiceTypeIds: namesOrDefault(MAX_SERVICE_TYPE_IDS, MAX_SERVICE_TYPE_ID),
   serviceTypeId: text,
   serviceTypeName: text,
   planId: text,
@@ -416,8 +516,8 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   autoUpdate,
   reconnectSchedule: clampedFields(RECONNECT_RANGES, ["enabled"]),
   taperWindow: clampedFields(TAPER_RANGES),
-  checklistNoteCategories: texts,
-  checklistNoteTeams: texts,
+  checklistNoteCategories: checklistNames,
+  checklistNoteTeams: checklistNames,
   timezone,
   hourCycle: oneOf("12h", "24h"),
   backupSchedule,
@@ -428,9 +528,9 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   displays,
   integrationConfigs,
   integrationEnabled,
-  splVisibleMetrics: texts,
+  splVisibleMetrics: namesOrDefault(MAX_SPL_METRICS, MAX_SPL_METRIC),
   oscFeedbackPort: (v, k) => clampOscFeedbackPort(number(v, k)),
-  wirelessMeterRateMs: (v, k) => clampMeterRate(number(v, k)),
+  wirelessMeterRateMs: (v, k) => timerSetting(v, k, METER_RATE_MS),
   // Start-up migrations that have run: see above.
   layoutDefaultsCleaned: bool,
   cardHairlineRaised: bool,
@@ -453,7 +553,8 @@ export const settingsRestoreCheck = checked(async (raw) => {
       dropped.push(key);
       continue;
     }
-    out[key] = await KEYS[key as keyof SettingsData](value, key);
+    const checked = await KEYS[key as keyof SettingsData](value, key);
+    if (checked !== LEFT_OUT) out[key] = checked;
   }
   const iconProblem = iconSetProblem(out);
   if (iconProblem) refuse(iconProblem);

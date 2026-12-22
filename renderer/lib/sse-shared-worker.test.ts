@@ -395,3 +395,70 @@ test("a stream that comes back refreshes a cached frame nobody is reading", asyn
   assert.deepEqual(late(), [null], "a page opened after the stream's own retry was handed the frame from before it");
   page.port.onmessage!({ data: { type: "bye" } });
 });
+
+// After a server restart every tab on every display has a stream the browser gave up on,
+// and each one reopens it. The wait is jittered (withJitter: never longer than the base,
+// so the cap holds) or they all come back in the same second. The delay is read off the
+// setTimeout call rather than ticked out: the worker's timers are module state that
+// earlier cases leave armed, and a mocked clock cannot be told apart from theirs.
+test("a closed stream reopens after a jittered wait, never later than the cap", async (t) => {
+  await import("./sse-shared-worker.js");
+  const realSetTimeout = globalThis.setTimeout;
+  const asked: number[] = [];
+  const fire: Array<() => void> = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    asked.push(ms ?? 0);
+    fire.push(fn);
+    return fire.length as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = realSetTimeout;
+  });
+  let draw = 0.999_999;
+  t.mock.method(Math, "random", () => draw);
+
+  // Start from the short delay with no wait pending, whatever an earlier case left behind.
+  const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self.onconnect;
+  const tab = fakePort();
+  onconnect({ ports: [tab.port] });
+  FakeUpstreamEventSource.instances.at(-1)!.close();
+  tab.port.onmessage!({ data: { type: "wake" } });
+
+  type Upstream = FakeUpstreamEventSource & { onerror: () => void };
+  /** The stream gives up; the wait it schedules, run. */
+  const giveUp = (): number => {
+    const es = FakeUpstreamEventSource.instances.at(-1)! as Upstream;
+    es.close();
+    const before = asked.length;
+    es.onerror();
+    assert.equal(asked.length, before + 1, "giving up scheduled no reconnect");
+    fire[fire.length - 1]!();
+    return asked[asked.length - 1]!;
+  };
+  assert.equal(giveUp(), 501, "the first reconnect waited the bare 1 s, so every display reconnects in lockstep");
+
+  draw = 0;
+  const waits = Array.from({ length: 8 }, giveUp);
+  assert.deepEqual(waits, [2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000, 30_000], "the backoff did not double to its 30 s cap and stay there");
+});
+
+// The listener's try used to wrap fanout() too, so a tab whose port refused a message made the
+// frame vanish with no trace. Only the parse is guarded now.
+test("a malformed frame is dropped quietly, but a failure handing a frame to a tab is not swallowed", async () => {
+  await import("./sse-shared-worker.js");
+  const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self.onconnect;
+  const ch = "x:fanout-failure";
+  const tab = fakePort();
+  onconnect({ ports: [tab.port] });
+  tab.port.onmessage!({ data: { type: "subscribe", channels: [ch] } });
+  const es = FakeUpstreamEventSource.instances.at(-1)!;
+
+  assert.doesNotThrow(() => es.listeners.get(ch)!({ data: "{not json" }), "a malformed frame must be ignored");
+  assert.equal(tab.posted.length, 0);
+
+  tab.port.postMessage = () => {
+    throw new Error("port is gone");
+  };
+  assert.throws(() => es.push(ch, { n: 1 }), /port is gone/, "a failing postMessage was swallowed as a malformed frame");
+  tab.port.onmessage!({ data: { type: "bye" } });
+});

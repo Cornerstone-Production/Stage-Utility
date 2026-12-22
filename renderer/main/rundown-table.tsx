@@ -6,6 +6,7 @@ import { resolveItemColor, mapPcoColor, washFor, stripeFor } from "./item-color"
 import { categoryColor } from "./category-color";
 import { resolveRole } from "./role-resolve";
 import type { CategoryRole } from "../../main/types/servicecue-roles.js";
+import { contentBox, observeResize } from "../lib/use-element-size";
 
 // Shared PCO plan rundown table. Both the "script" View-kind (ServiceCue on a
 // display) and the standalone ServiceCue pages render through this so column
@@ -13,7 +14,7 @@ import type { CategoryRole } from "../../main/types/servicecue-roles.js";
 // one place. Callers supply the column spec; this owns the row structure.
 
 /** SERVICE START / END headers get a stronger band than ordinary section rows.
- *  Mirrors the server-side detection in pco-service (kept loose on purpose). */
+ *  Mirrors the server-side detection in pco-plan-markers (kept loose on purpose). */
 export function rundownHeaderKind(title: string): "start" | "end" | null {
   const t = title.trim().toUpperCase();
   if (/\bSERVICE\s+(START|BEGIN)\b|\bSTART OF SERVICE\b/.test(t)) return "start";
@@ -240,10 +241,9 @@ export function RundownTable({
   const [width, setWidth] = useState(1280);
   useEffect(() => {
     const el = wrapRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(([e]) => setWidth(e.contentRect.width));
-    ro.observe(el);
-    return () => ro.disconnect();
+    if (!el) return;
+    // A box with no width yet (no layout, or not shown) keeps the default shape.
+    return observeResize(el, (entry) => setWidth(contentBox(el, entry).width || 1280));
   }, []);
   // No page max-width anywhere: a centerd column leaves dead margins on a stage panel
   // and shrinks the text relative to the viewport. The SHAPE changes instead.
@@ -425,7 +425,7 @@ export function RundownTable({
       {footer != null && (
         <tfoot className="sticky bottom-0 z-10 bg-[var(--kiosk-surface-1)]">
           <tr>
-            <td colSpan={columns.length} className="px-3 py-2 border-t border-line text-caption1 font-semibold uppercase tracking-wider text-fg-muted">
+            <td colSpan={shownColumns.length} className="px-3 py-2 border-t border-line text-caption1 font-semibold uppercase tracking-wider text-fg-muted">
               {footer}
             </td>
           </tr>

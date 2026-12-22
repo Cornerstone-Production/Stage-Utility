@@ -7,6 +7,7 @@
 // draftSource() switches over every VideoSourceKind, so a new kind does not
 // compile until it has a field group here.
 
+import { EyeIcon, EyeOffIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { errorMessage } from "@main/services/errors";
@@ -42,11 +43,14 @@ import {
 } from "../../components/ui";
 import { Segmented } from "../../editor/inspector-rows";
 import { invoke } from "../../lib/api";
+import { copyText } from "../../lib/clipboard";
 import { logReadFailure } from "../../lib/client-log";
+import { useLatestRef } from "../../lib/use-latest-ref";
 import { VideoObject } from "../../main/video/video-object";
 import { bFramesSentence, isObsWhipFeed } from "./b-frames-copy";
 import { SIDE_PANE } from "./side-pane";
 import { plural } from "@main/services/plural";
+import { FORM_MASK } from "@main/services/mask";
 import { droppedCredentialMessage } from "../../lib/dropped-credentials";
 
 const KIND_LABEL: Record<VideoSourceKind, string> = {
@@ -257,13 +261,13 @@ function draftAddress(d: Draft): string {
 function draftSource(d: Draft): VideoSource {
   switch (d.kind) {
     case "pull":
-      return { kind: "pull", url: d.pullUrl, username: d.pullUsername };
+      return { kind: "pull", url: d.pullUrl.trim(), username: d.pullUsername.trim() };
     case "push":
       return { kind: "push", protocol: d.pushProtocol };
     case "embed":
-      return { kind: "embed", player: d.embedPlayer, ref: d.embedRef };
+      return { kind: "embed", player: d.embedPlayer, ref: d.embedRef.trim() };
     case "external":
-      return { kind: "external", url: d.externalUrl };
+      return { kind: "external", url: d.externalUrl.trim() };
   }
 }
 
@@ -298,7 +302,7 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
     // The server answers an empty address with a bare "invalid" and accepts a
     // scheme-only one ("rtsp://") as a feed that can never play; the empty
     // field used to be pre-filled with that scheme, so both are caught here.
-    if ((source.kind === "pull" || source.kind === "external") && /^([a-z][a-z0-9+.-]*:\/\/)?$/i.test(source.url.trim())) {
+    if ((source.kind === "pull" || source.kind === "external") && /^([a-z][a-z0-9+.-]*:\/\/)?$/i.test(source.url)) {
       setError("Enter the address, including what comes after the scheme (for example rtsp://192.0.2.10/stream)");
       return;
     }
@@ -452,6 +456,7 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
               <Input
                 aria-label="Password"
                 type="password"
+                autoComplete="new-password"
                 placeholder="Password"
                 value={draft.pullPassword}
                 onChange={(e) => {
@@ -646,13 +651,15 @@ export const COPIED_LABEL_MS = 1400;
  * protocol's address with the SAME stored password, via the server's own
  * `protocolOverride`, without saving anything.
  *
- * Copy never throws: `navigator.clipboard` is undefined outside a secure
- * context, which is how Stage Utility is normally served on a LAN (plain
- * HTTP) — the fallback selects the address so Ctrl+C/Cmd+C still works,
- * rather than reaching for the same silent execCommand trick
- * renderer/lib/clipboard.ts uses elsewhere; the design calls for the
- * operator to see and confirm the selection, not a copy that happened
- * invisibly.
+ * The password is hidden until the operator asks: the Password field and the
+ * password inside the SRT and RTMP address both read as a mask, and one
+ * Show/Hide toggle reveals both. The real value is not in the DOM while
+ * hidden. Copy (address and password) always copies the real value through
+ * renderer/lib/clipboard.ts, which works over plain HTTP, so copying never
+ * needs the value shown. Only when even that fails does the editor reveal
+ * the address and select it, so Ctrl+C / Cmd+C still works. Nothing about
+ * the toggle is persisted: closing the editor, or opening another feed (the
+ * route keys the editor by feed id, so it remounts), hides the password again.
  */
 function PushAddressFields({ feedId, protocol, relayRunning }: { feedId: string; protocol: PushProtocol; relayRunning: boolean }) {
   const [data, setData] = useState<PushAddress | null>(null);
@@ -663,7 +670,12 @@ function PushAddressFields({ feedId, protocol, relayRunning }: { feedId: string;
   const [rotating, setRotating] = useState(false);
   const [rotation, setRotation] = useState<RotationResult | null>(null);
   const [copyHint, setCopyHint] = useState<string | null>(null);
-  const [justCopied, setJustCopied] = useState(false);
+  /** Which Copy button just succeeded, for its "Copied" label. */
+  const [justCopied, setJustCopied] = useState<"address" | "password" | null>(null);
+  /** Whether the stored password is shown. Local on purpose: never persisted, and reset by the editor's remount per feed. */
+  const [revealed, setRevealed] = useState(false);
+  /** Set when a copy failed and the address is being revealed for a manual copy: the effect below selects it once it is on screen. */
+  const selectOnReveal = useRef(false);
   const addressRef = useRef<HTMLInputElement>(null);
   /** The timer that turns "Copied" back into "Copy": a second copy restarts
    *  it, and leaving the editor cancels it. */
@@ -674,27 +686,40 @@ function PushAddressFields({ feedId, protocol, relayRunning }: { feedId: string;
     },
     [],
   );
-  /** Every request this component makes — a preview
-   *  load() or a rotation — takes a ticket, and a response is applied only
-   *  if its own ticket is still the newest one issued. Without this, two
-   *  requests in flight together apply in WHATEVER ORDER THEY RESOLVE, not
-   *  the order they were ISSUED in: flipping the segmented control to
-   *  preview a protocol, then clicking New password before that preview's
-   *  own GET has returned, could have the (fast) rotation land first and
-   *  then the (slower) STALE preview overwrite it right back — showing an
-   *  address the rotation had already replaced. */
-  const requestSeq = useRef(0);
+  useEffect(() => {
+    if (!revealed || !selectOnReveal.current) return;
+    selectOnReveal.current = false;
+    addressRef.current?.select();
+  }, [revealed]);
+  /** The password on screen is whichever answer is newest AND not older than a
+   *  rotation. Three counters say so:
+   *  - `loadSeq`: preview reads. A read answers only if no newer read has begun,
+   *    so flipping the protocol twice cannot paint the first answer last.
+   *  - `rotationSeq`: rotations. Only the newest one's answer, report or
+   *    failure is shown; an older one that lands late is ignored.
+   *  - `dataEpoch`: bumped when a rotation starts and when the newest one
+   *    settles. A read that began before either may have been served before the
+   *    new password existed, so it is dropped, and the rotation's own settle
+   *    puts the fresh value on screen (its answer, or a re-read). Without it a
+   *    read begun mid-rotation landed last and showed the revoked password with
+   *    no error. */
+  const loadSeq = useRef(0);
+  const rotationSeq = useRef(0);
+  const dataEpoch = useRef(0);
+  const currentProtocol = useLatestRef(protocol);
 
   const load = useCallback(() => {
-    const seq = ++requestSeq.current;
+    const seq = ++loadSeq.current;
+    const epoch = dataEpoch.current;
+    const current = () => seq === loadSeq.current && epoch === dataEpoch.current;
     return invoke<PushAddress>("video:pushAddress", { id: feedId, protocol }).then(
       (r) => {
-        if (seq !== requestSeq.current) return; // superseded by a newer request — drop it
+        if (!current()) return;
         setData(r);
         setLoadError(null);
       },
       (err: unknown) => {
-        if (seq !== requestSeq.current) return;
+        if (!current()) return;
         logReadFailure("video", "the push address", err);
         setLoadError("Couldn't read the push address.");
       },
@@ -704,68 +729,64 @@ function PushAddressFields({ feedId, protocol, relayRunning }: { feedId: string;
   useEffect(() => {
     void load();
   }, [load]);
+  // A rotation outlives the render that started it, so its re-read must use the
+  // protocol the control shows when it lands, not the one at the click.
+  const latestLoad = useLatestRef(load);
 
   async function handleNewPassword() {
     setRotating(true);
-    const seq = ++requestSeq.current;
+    const seq = ++rotationSeq.current;
+    dataEpoch.current++;
+    // Settling: the newest rotation ends the epoch it began, so a read that
+    // overlapped it is dropped. Returns false for a rotation a newer one replaced.
+    const finish = () => {
+      if (seq !== rotationSeq.current) return false;
+      dataEpoch.current++;
+      setRotating(false);
+      return true;
+    };
     try {
       const r = await invoke<PushAddress & RotationResult>("video:newPushPassword", { id: feedId });
-      // The rotation's own report — what happened to whoever was
-      // publishing — describes THIS call, never "whatever the control
-      // currently shows," so it must never be dropped just because the
-      // control was flipped to a different protocol while the request was
-      // in flight. Only the DATA a later request
-      // could already have replaced is gated by the counter below.
+      if (!finish()) return;
+      // What happened to whoever was publishing describes THIS call, so it
+      // shows whatever the control is previewing by now.
       setRotation({ applied: r.applied, kicked: r.kicked });
       setRotationError(null);
       setCopyHint(null);
-      if (seq !== requestSeq.current) return; // a newer request already owns the data shown now
-      if (protocol === r.protocol) {
-        // The control is showing the feed's own saved protocol — r's own
-        // answer already IS that protocol's fresh address; no second round
-        // trip needed.
+      // r answers for the feed's SAVED protocol. If the control still shows
+      // that one it is the fresh address already; if the operator flipped to a
+      // different, unsaved one, re-read that preview now the password has moved.
+      if (currentProtocol.current === r.protocol) {
         setData({ protocol: r.protocol, address: r.address, password: r.password });
+        setLoadError(null);
       } else {
-        // The control is previewing a DIFFERENT, unsaved protocol. Showing
-        // r's own (saved-protocol) address here would show an address for a
-        // protocol the control does not even have selected, so the control
-        // and the address field would stop matching. Re-preview the protocol the control shows, now with the
-        // fresh password. Safe to land out of order: the request counter
-        // above drops it if a newer request has since started.
-        void load();
+        void latestLoad.current();
       }
     } catch (err) {
-      // Same reasoning as above: a rotation failure IS the report worth
-      // showing, regardless of what is being previewed by the time it
-      // arrives.
+      if (!finish()) return;
       setRotationError(errorMessage(err));
-    } finally {
-      setRotating(false);
+      // Whether the password moved is not known: re-read what the relay holds.
+      void latestLoad.current();
     }
   }
 
-  function handleCopy() {
+  async function handleCopy(what: "address" | "password") {
     if (!data) return;
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        navigator.clipboard.writeText(data.address).then(
-          () => {
-            setCopyHint(null);
-            setJustCopied(true);
-            if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
-            copiedTimer.current = setTimeout(() => setJustCopied(false), COPIED_LABEL_MS);
-          },
-          () => {
-            addressRef.current?.select();
-            setCopyHint("Press Ctrl+C / Cmd+C to copy");
-          },
-        );
-        return;
-      }
-    } catch {
-      /* fall through to the select-and-prompt fallback below */
+    const copied = await copyText(what === "address" ? data.address : data.password);
+    if (copied) {
+      setCopyHint(null);
+      setJustCopied(what);
+      if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setJustCopied(null), COPIED_LABEL_MS);
+      return;
     }
-    addressRef.current?.select();
+    // Nothing reached the clipboard: show the address, selected, so the
+    // operator can copy it by hand.
+    if (revealed) addressRef.current?.select();
+    else {
+      selectOnReveal.current = true;
+      setRevealed(true);
+    }
     setCopyHint("Press Ctrl+C / Cmd+C to copy");
   }
 
@@ -791,6 +812,11 @@ function PushAddressFields({ feedId, protocol, relayRunning }: { feedId: string;
     else if (rotation.kicked === "failed") rotationNote = "The device already sending could not be dropped; it keeps sending until it reconnects";
   }
 
+  // The password sits inside the SRT and RTMP address as-is, so hiding it
+  // there is replacing that text. WHIP's address carries none.
+  const shownAddress = revealed || !data.password ? data.address : data.address.split(data.password).join(FORM_MASK);
+  const shownPassword = revealed ? data.password : FORM_MASK;
+
   return (
     <>
       <StackedField label="Paste this into the device" description={PUSH_DESCRIPTION[data.protocol]}>
@@ -800,11 +826,11 @@ function PushAddressFields({ feedId, protocol, relayRunning }: { feedId: string;
             aria-label="Paste this into the device"
             readOnly
             className="min-w-0 flex-1 font-mono text-caption1"
-            value={data.address}
+            value={shownAddress}
             onBlur={() => setCopyHint(null)}
           />
-          <Button type="button" variant="filled" size="small" className="shrink-0" onClick={handleCopy}>
-            {justCopied ? "Copied" : "Copy"}
+          <Button type="button" variant="filled" size="small" className="shrink-0" onClick={() => void handleCopy("address")}>
+            {justCopied === "address" ? "Copied" : "Copy"}
           </Button>
         </div>
         {copyHint && <span className="text-caption1 text-fg-subtle">{copyHint}</span>}
@@ -812,7 +838,22 @@ function PushAddressFields({ feedId, protocol, relayRunning }: { feedId: string;
 
       <StackedField label="Password">
         <div className="flex gap-2">
-          <Input aria-label="Password" readOnly className="min-w-0 flex-1 font-mono text-caption1" value={data.password} />
+          <Input aria-label="Password" readOnly className="min-w-0 flex-1 font-mono text-caption1" value={shownPassword} />
+          <Button
+            type="button"
+            variant="filled"
+            size="small"
+            iconOnly
+            className="shrink-0"
+            aria-label={revealed ? "Hide password" : "Show password"}
+            aria-pressed={revealed}
+            onClick={() => setRevealed((v) => !v)}
+          >
+            {revealed ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
+          </Button>
+          <Button type="button" variant="filled" size="small" className="shrink-0 whitespace-nowrap" onClick={() => void handleCopy("password")}>
+            {justCopied === "password" ? "Copied" : "Copy password"}
+          </Button>
           <Button
             type="button"
             variant="filled"

@@ -25,6 +25,7 @@
 // view's own `showInSidebar` switch (Screens has it too), and a second copy here
 // would disagree with it. `hidden` holds pages only.
 
+import { UNSAFE_TEXT } from "../types/is-record.js";
 import { screensListViews } from "./home-view.js";
 import { refuse } from "./restore-check.js";
 import { viewShownInSidebar, viewSurface, type View } from "../types/views.js";
@@ -287,13 +288,6 @@ const SECTION_ID = /^[A-Za-z0-9_-]{1,40}$/;
 const KINDS = new Set<string>(["top", "consoles", "pages"]);
 /** A page's id: lower-case words joined by hyphens. */
 const PAGE_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-/**
- * Characters a heading may not hold: control characters (a newline among them)
- * and the bidirectional overrides and isolates, which can make a heading read
- * as something other than what it holds.
- */
-// eslint-disable-next-line no-control-regex
-const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 
 /**
  * A saved arrangement, checked and tidied, or a refusal saying what is wrong.
@@ -402,6 +396,11 @@ export function keepKnownConsoles(
   return { arrangement: { sections, hidden: arrangement.hidden }, dropped };
 }
 
+/** A section name with every character UNSAFE_TEXT refuses taken out, trimmed. */
+export function cleanSectionLabel(label: string): string {
+  return label.replace(new RegExp(UNSAFE_TEXT.source, "g"), "").trim();
+}
+
 /**
  * What can be drawn from a saved file that breaks the save rules: its sections
  * that have the right shape, and its hidden ids, for the resolver to place. The
@@ -414,7 +413,7 @@ export function readSidebarLeniently(raw: unknown): SidebarArrangement {
   const text = (v: unknown): v is string => typeof v === "string";
   const sections = (Array.isArray(raw.sections) ? raw.sections : []).flatMap((s: unknown): SidebarSection[] => {
     if (!isRecord(s) || !text(s.id) || !text(s.kind) || !KINDS.has(s.kind) || !Array.isArray(s.members)) return [];
-    const label = text(s.label) ? s.label.replace(new RegExp(UNSAFE_TEXT.source, "g"), "").trim().slice(0, MAX_SECTION_LABEL) : "";
+    const label = text(s.label) ? cleanSectionLabel(s.label).slice(0, MAX_SECTION_LABEL) : "";
     return [{ id: s.id, label, kind: s.kind as SidebarSectionKind, members: s.members.filter(text) }];
   });
   const hidden = (Array.isArray(raw.hidden) ? raw.hidden : []).filter(text);

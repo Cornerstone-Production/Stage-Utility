@@ -123,6 +123,10 @@ class CueLive {
   private lastAll = new Map<string, string>();
   /** One read at a time: a slow Companion must not stack ticks. */
   private reading = false;
+  /** A settled value, or a round thrown away, asked for another read while one was out. */
+  private again = false;
+  /** Bumped when the rules change or the poll stops: a round read before either is not pushed. */
+  private generation = 0;
 
   /**
    * Start or stop polling, from the subscriber set as it is right now.
@@ -146,7 +150,7 @@ class CueLive {
    */
   settled(): void {
     if (!cueLiveDeps.watched()) return;
-    void this.tick();
+    void this.tick(true);
   }
 
   /** The rules changed: the manifest has a new version, and anything watching
@@ -160,6 +164,7 @@ class CueLive {
     // can be trusted against.
     this.last.clear();
     this.lastAll.clear();
+    this.generation++;
   }
 
   private start(): void {
@@ -182,15 +187,29 @@ class CueLive {
     this.timer = null;
     this.last.clear();
     this.lastAll.clear();
+    this.generation++;
     console.log(`[cues] live channel: polling stopped`);
   }
 
-  /** One round of reads, with only what changed pushed. */
-  private async tick(): Promise<void> {
-    if (this.reading) return;
+  /**
+   * One round of reads, with only what changed pushed. A poll that lands while
+   * one is out is dropped; a settled value is not, and reads again once it lands.
+   */
+  private async tick(settled = false): Promise<void> {
+    if (this.reading) {
+      this.again ||= settled;
+      return;
+    }
     this.reading = true;
+    const generation = this.generation;
     try {
       const answer = await cueLiveDeps.read();
+      // Read under rules since changed, or before a stop: its rows can name a
+      // pair the new manifest dropped. Not pushed; read again if anyone watches.
+      if (generation !== this.generation) {
+        this.again = true;
+        return;
+      }
       // HIDDEN PAIRS ARE NOT ON `cues`. The manifest omits a hidden pair
       // entirely — `/api/cues/manifest` says it does not exist — so pushing
       // state for it is this server telling an integration about an entity it
@@ -206,8 +225,8 @@ class CueLive {
       // channel was actually sent rather than against the whole answer.
       const all = [...answer.states];
       const shown = all.filter(([, row]) => !row.hiddenFromHome);
-      this.push(shown, this.last, cueLiveDeps.emit, false);
-      this.push(all, this.lastAll, cueLiveDeps.emitAll, true);
+      this.push(shown, this.last, cueLiveDeps.emit);
+      this.push(all, this.lastAll, cueLiveDeps.emitAll);
     } catch (err) {
       // NOT swallowed: cueStates.read is documented as never throwing, so this
       // is the case where that contract broke. Logged and the poll carries on,
@@ -217,21 +236,23 @@ class CueLive {
       console.error(`[cues] live channel read failed: ${scrubCause(errorMessage(err))}`);
     } finally {
       this.reading = false;
+      if (this.again) {
+        this.again = false;
+        if (cueLiveDeps.watched()) void this.tick();
+      }
     }
   }
 
   /**
    * Push what changed since the last round on one channel.
    *
-   * `sayHidden` is what separates the two: on `cues:all` a hidden pair carries
-   * `hiddenFromHome: true` so a cue button can draw it as what it is, and on
-   * `cues` a hidden pair never reaches here at all.
+   * On `cues:all` a hidden pair carries `hiddenFromHome: true` so a cue button
+   * can draw it as what it is; on `cues` a hidden pair never reaches here.
    */
   private push(
     rows: [string, LiveRow][],
     last: Map<string, string>,
     emit: (event: CuesEvent) => void,
-    sayHidden: boolean,
   ): void {
     for (const [id, row] of rows) {
       // The REASON is part of the comparison: a pair that goes from
@@ -257,7 +278,7 @@ class CueLive {
         event.settling = true;
         event.commanded = row.commanded;
       }
-      if (sayHidden && row.hiddenFromHome) event.hiddenFromHome = true;
+      if (row.hiddenFromHome) event.hiddenFromHome = true;
       emit(event);
     }
     // A pair that has gone away — deleted, unbound, or hidden — stops being

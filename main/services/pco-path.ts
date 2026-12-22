@@ -3,26 +3,31 @@
 // The services API is addressed by ids spliced into the path:
 // /service_types/<id>/plans/<id>/items. Most of those ids come from a request
 // (?serviceTypeId=, ?planId=, a body field), and the URL carries the operator's
-// App ID and secret. An id of `1/../../../people/v2/people?x=` is then a request
-// for another endpoint made with the church's credentials; `1/plans`, `1?x=` and
-// `1%2F2` do the same inside Services. Checked per route that was one regex in one
-// of five routes, so the check is made where the string is built instead: a path
-// is written with the `pcoUrl` tag, and the tag takes nothing that has not been
-// through `pcoId` (a value that must look like a PCO id), `pcoAttachmentId` (the
-// one other shape Planning Center issues, an attachment id) or `pcoSegment` (a
-// fixed word of the code's own).
+// App ID and secret. An id of `1/../../../people/v2/people?x=` is then a
+// request for another endpoint made with the church's credentials; `1/plans`,
+// `1?x=` and `1%2F2` do the same inside Services. The check is made where the
+// string is built: a path is written with the `pcoUrl` tag, and the tag takes
+// nothing that has not been through `pcoId` (a value that must look like a PCO
+// id), `pcoAttachmentId` (the one other shape Planning Center issues, an
+// attachment id) or `pcoSegment` (a fixed word of the code's own).
 //
-// What the compiler enforces: `pcoUrl` returns a `PcoUrl`, a branded string, and
-// every credentialed request entry point in pco-service.ts takes a `PcoUrl`. A
-// plain string, including PCO_BASE + "/service_types/" + id, does not type-check
-// there. A `PcoUrl` is made in two places: the `pcoUrl` tag, and `pcoUrlOf` (a URL
-// object rebuilt on PCO's own origin, which pcoUrlFrom, pinnedToPco and
-// withOffset use for strings that came from a response or a caller).
+// What the compiler enforces: `pcoUrl` returns a `PcoUrl`, a branded string,
+// and every credentialed request entry point in pco-http.ts takes a
+// `PcoUrl`. A plain string, including PCO_BASE + "/service_types/" + id, does
+// not type-check there. A `PcoUrl` is made in two places: the `pcoUrl` tag, and
+// `pcoUrlOf` (a URL object rebuilt on PCO's own origin, which pcoUrlFrom and
+// pinnedToPco use for strings from a response or a caller, and withOffset to
+// re-set the query on our own).
 //
 // What it does not enforce: a cast (`as PcoUrl`) gets past any brand, and
-// `pcoUrlOf` checks the origin, not the ids in the path. pco-link-safety.test.ts
-// scans the source for a cast and for PCO_BASE written into a string by hand, as
-// a backstop to the type and not a substitute for it.
+// `pcoUrlOf` keeps whatever path it is handed; only pcoUrlFrom refuses another
+// origin. pco-link-safety.test.ts scans the source for a cast and for PCO_BASE
+// written into a string by hand, as a backstop to the type and not a substitute
+// for it.
+
+import { Refused } from "./refused.js";
+import { isPcoId } from "./field-rules.js";
+import { onOrigin } from "./pinned-origin.js";
 
 export const PCO_BASE = "https://api.planningcenteronline.com/services/v2";
 
@@ -32,11 +37,15 @@ export const PCO_BASE = "https://api.planningcenteronline.com/services/v2";
  * id, which the route layer answers as a 400 rather than a 500 or a retried 502.
  * Deterministic, so the request loop never retries it.
  */
-export class PcoUrlRefused extends Error {
-  readonly status = 400;
-  constructor(message: string) {
+export class PcoUrlRefused extends Refused {}
+
+/**
+ * Planning Center has no App ID or secret yet. A 400 wherever it reaches a reply: it is
+ * the operator's setup, not this app failing (500) or Planning Center being down (502).
+ */
+export class PcoNotConfigured extends Refused {
+  constructor(message = "Planning Center is not configured: add its App ID and secret in Integrations.") {
     super(message);
-    this.name = "PcoUrlRefused";
   }
 }
 
@@ -62,23 +71,15 @@ export class PcoPathPart {
   }
 }
 
-/** The shape of every id Planning Center issues: a run of digits. */
-const PCO_ID = /^\d{1,20}$/;
-
 /**
  * An attachment id from `all_attachments`. Almost always a run of digits, but a
  * plan's stage plot comes back with a suffixed id: `50001234-stage`, observed on
  * a live plan in Oct 2026, listed as a "Plan file". The suffix is a short
  * lowercase word. Only attachment ids take this shape, which is why it is its own
- * check and not a loosening of PCO_ID: a service type or plan id with a suffix is
+ * check and not a loosening of isPcoId: a service type or plan id with a suffix is
  * still refused.
  */
 const PCO_ATTACHMENT_ID = /^\d{1,20}(?:-[a-z]{1,20})?$/;
-
-/** Is `value` shaped like an id Planning Center issues? */
-export function isPcoId(value: unknown): value is string {
-  return typeof value === "string" && PCO_ID.test(value);
-}
 
 /**
  * `value` as a path part, or a PcoUrlRefused naming `name` (the parameter, never
@@ -133,10 +134,7 @@ export type PcoUrl = string & { readonly [PCO_URL]: true };
  * touch the origin.
  */
 export function pcoUrlOf(parsed: URL): PcoUrl {
-  const rebuilt = new URL(PCO_BASE);
-  rebuilt.pathname = parsed.pathname;
-  rebuilt.search = parsed.search;
-  return rebuilt.toString() as PcoUrl;
+  return onOrigin(PCO_BASE, parsed) as PcoUrl;
 }
 
 /**

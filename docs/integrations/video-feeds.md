@@ -164,7 +164,9 @@ actually change.
 ## Ports and the firewall
 
 The relay listens on seven ports, all editable on that same card in
-**Advanced**:
+**Advanced**. A running relay restarts on changed ports and drops every publisher, so
+**Save** asks first, naming how many live feeds drop and that they reconnect. It does
+not ask when no feed is live or nothing changed:
 
 | Port | Default | Protocol | Reaches | Carries |
 |---|---|---|---|---|
@@ -189,6 +191,10 @@ since nothing outside this machine ever reaches them:
   A push feed's device connects to these directly to send SRT or RTMP.
 
 ## What a feed is
+
+A server keeps at most 200 feeds: every feed rides each video state push and the
+relay's config, so an add or an import that would pass 200 is refused with the
+reason, and nothing changes. A pull or external address is at most 2,048 characters. Spaces around an address, a pull feed's username or an embed reference are removed when it is saved.
 
 A feed is a name (up to 60 characters) and a source, `{id, name, source}`, and for a pull or push feed two audio settings (see [Listening to a feed's audio](#listening-to-a-feeds-audio)). The `id` is a slug of the
 name it was given when created and never changes, even across a rename — so
@@ -278,6 +284,14 @@ A drop is a dropped or refused connection, no picture within 5 seconds of connec
 element erroring; a session that plays for 10 seconds starts the count over. Listening
 keeps its own count and its own log streak, so asking for sound never changes the
 picture's retry delay or its log lines.
+
+What the browser itself refuses is on `[video]` too, once per cause for as long as
+the page is open (a reminder at most every 15 minutes if it goes on): `the browser
+would not play sound for "<feed>" (<its reason>)`, which the button shows as "The
+browser would not play sound", and, for the level meter, `this browser has no Web
+Audio`, `no audio context for the Listen meter (…)`, `the Listen meter's audio
+context would not start (…)`, `… would not close (…)` and `the Listen meter could not
+read the sound (…)`. Without a meter the sound and the volume slider still work.
 
 **Measuring.** `scripts/listen-measure.ts` reports what a feed's `-listen` path
 costs on a running server. Run it on the server itself, from its install folder,
@@ -411,8 +425,9 @@ or another box's relay. An address ending in `.m3u8` plays over HLS, anything
 else over WebRTC. Stage Utility plays the address exactly as given and cannot
 see whether it is up, so this kind carries no live/offline status and no pill:
 it plays, or it retries. A failed attempt retries the same way after a delay
-that starts at 1 second and doubles to 30, and never gives up; playback that
-holds for 10 seconds starts the delay over.
+that starts at 1 second and doubles to 30, each wait shortened at random by up
+to half so that screens which dropped together do not retry together, and never
+gives up; playback that holds for 10 seconds starts the delay over.
 
 The address may not carry a username or password (`https://user:pass@…`):
 browsers refuse to play one, so it is refused when the feed is saved.
@@ -458,6 +473,13 @@ each one looks like. Saving the feed mints a random 16-character password, shown
 feed exists under **Paste this into the device** — the exact address to
 paste, with **Copy** (its label reads "Copied" for a moment after) — and
 **Password**.
+
+The password is hidden until you press **Show password**: it reads as a row
+of dots in its own field and where it sits inside the SRT and RTMP address.
+**Copy** and **Copy password** put the real value on the clipboard without
+showing it (if the browser refuses the copy, the address is shown and selected
+so Ctrl+C or Cmd+C works). Closing the editor or opening another feed hides it
+again; nothing about it is saved.
 
 The password is part of the SRT and RTMP addresses already (a device pushing
 without it is refused); for WHIP it is OBS's Bearer Token, entered separately
@@ -630,7 +652,9 @@ on this server, each tagged:
   feed is skipped.
 
 An import never removes a feed: the ones the file does not have are named and
-left alone. It never touches the **Video feeds** on/off switch, and it works
+left alone. A file of more than 200 feeds is refused, and so is an import whose
+new feeds would take this server past 200; replacing feeds already here is not
+limited. It never touches the **Video feeds** on/off switch, and it works
 with the switch off. A file that carries ports shows a **Use the file's relay
 ports** box, off by default; ticking it saves them, which restarts a running
 relay. A file with no passwords leaves this server's passwords alone on a feed
@@ -878,10 +902,15 @@ from the server:
   written, and `saving the last-seen time is working again`.
 - The relay's own bookkeeping failing, each once per outage and once more
   when it works again: `could not stop the relay` and `stopping the relay is
-  working again`; a start or stop step that could not run while the relay
+  working again`. A relay that would not stop reads as failing with that
+  reason, is stopped again on the backoff, and nothing starts until it has
+  stopped; a start or stop step that could not run while the relay
   was up (reading the feed list, say) and `the relay's start and stop steps
   are working again`; `could not read`, `write` or `remove relay.pid` and
-  `relay.pid can be read`, `written` or `removed again`.
+  `relay.pid can be read`, `written` or `removed again`; `could not tell
+  whether a relay left over from the last run (pid …) is still running` when
+  `ps` fails (the start goes on, and every start looks again) and `the check
+  for a relay left over from the last run is working again`.
 - `the relay is not answering`: a running relay whose API has not answered a
   status read for 10 seconds, and `the relay is answering again`.
 - `could not reconcile the relay`: its paths or publish users could not be
@@ -889,7 +918,12 @@ from the server:
   moment of a start, before it has opened), and `reconciling the relay is
   working again` on the next success. When the relay rejects only some paths
   the line names them, every other feed still plays, and the named ones read
-  offline until a retry sets them up.
+  offline until a retry sets them up. When it rejects the publish users, the
+  paths are still added and removed, the line says `could not update relay
+  users`, and every user the relay already held still stands: pull feeds and
+  push feeds it already had keep playing (a changed push password takes
+  effect only once a retry sets it), and only a push feed or Listen path new
+  since reads offline until a retry sets the users.
 - `proxy to relay failed for <feed>`: a screen's or OBS's request the relay
   did not answer, once per outage per feed, and `is answering again`.
 - Each feed going live or delayed, and `went offline` once per outage, only
@@ -905,7 +939,10 @@ from the server:
   It shares the dial line's one-per-outage rule and its recovery, so a camera
   that is down writes one line whether the relay's dial or a check found it
   first, and `the device is answering again` once. The address is logged
-  without any username or password. `could not check the pulled feeds` when a
+  without any username or password, and a query value named like a credential
+  (password, token, key, sig, signature, secret and the rest, in any case,
+  including `authToken`-style names) is hidden too. A secret in the URL path
+  is not hidden, so do not put one there. `could not check the pulled feeds` when a
   round cannot read the feed list.
 - B-frames detected on a feed, with which setting to change.
 - A push feed's password rotating, and whether it dropped the device that
@@ -950,7 +987,7 @@ Each screen writes its own `[video]` lines from the browser:
   browser's own words.
 - A relay feed falling back to HLS on a screen because WebRTC did not carry
   it there, once per outage, and a line when WebRTC is carrying it again.
-  Its retries every 5 minutes are not logged.
+  Its retries, every 2.5 to 5 minutes, are not logged.
 - An HLS picture jumping back to live after falling behind, with how many
   seconds it skipped. At most one every 10 seconds per feed on a screen.
 - A feed that needs HLS refused by a screen's own **Use HLS** switch (Screen

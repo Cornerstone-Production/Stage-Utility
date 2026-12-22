@@ -15,6 +15,9 @@
 //
 // Every test file's process preloads test-reads.ts, and the run fails when a test reads
 // a file scripts/ci-scope.ts would let a pull request skip the tests for.
+//
+// tsx is loaded through tsx-cached.mjs, which keeps its compiled output in this
+// checkout's node_modules/.cache/tsx rather than the machine-wide temporary directory.
 
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -35,6 +38,13 @@ export const TEST_PATTERNS = [
 ];
 
 /**
+ * What is a test file: the one definition, shared with scripts/ci-scope.ts. It is the
+ * extensions TEST_PATTERNS name. A `.test.mjs` is not one: nothing runs it under
+ * `npm test`, a CI shard or coverage, so a change to it must not be scoped as tests.
+ */
+export const isTestFile = (name: string): boolean => /\.test\.tsx?$/.test(name);
+
+/**
  * The longest one test may run. A test awaiting something that never comes (a
  * write's answer held by a mutation, a stub that never resolves) fails with a
  * name and a reason instead of hanging the suite, and CI, with no output. Far
@@ -43,23 +53,48 @@ export const TEST_PATTERNS = [
 const TEST_TIMEOUT_MS = 120_000;
 
 /**
+ * Test files run at once. Node's default is one fewer than the cores, so two runs side by
+ * side (su-heavy's two slots) put 18 processes on a 10-core machine. Three keeps a run
+ * near the same wall time on its own and leaves cores for a second run and the agents
+ * beside it. A later --test-concurrency in the extra arguments wins.
+ */
+const TEST_CONCURRENCY = 3;
+
+/**
+ * What loads tsx in each test file's process: tsx itself, with its transform cache moved
+ * into this checkout (see tsx-cached.mjs for why).
+ */
+export const TSX_PRELOAD = pathToFileURL(path.join(import.meta.dirname, "tsx-cached.mjs")).href;
+
+/**
  * The runner's command line for run-tests.ts's own arguments. A test file named among
  * them replaces the patterns; everything else is the runner's, in its order, so a flag's
  * value given after a space stays with it and the patterns stay.
  */
 export function runnerArgs(args: readonly string[], preload: string): string[] {
-  const isFile = (a: string) => !a.startsWith("-") && /\.test\.(?:ts|tsx|mjs)$/.test(a);
+  const isFile = (a: string) => !a.startsWith("-") && isTestFile(a);
+  // A file named like a test the suite does not run would be handed to Node as a flag's
+  // value or ignored by the patterns; say so instead.
+  const refused = args.find((a) => !a.startsWith("-") && /\.test\.[cm]?[jt]sx?$/.test(a) && !isTestFile(a));
+  if (refused !== undefined) throw new Error(`${refused} is not a test file this suite runs: only *.test.ts and *.test.tsx are (TEST_PATTERNS)`);
   const files = args.filter(isFile);
   // The runner passes its flags on to each test file's process. The preload comes after tsx:
   // a TypeScript module Node loads on its own ahead of tsx breaks the router tests.
-  return ["--import", "tsx", "--import", preload, "--test", `--test-timeout=${TEST_TIMEOUT_MS}`, ...args.filter((a) => !isFile(a)), ...(files.length > 0 ? files : TEST_PATTERNS)];
+  return ["--import", TSX_PRELOAD, "--import", preload, "--test", `--test-timeout=${TEST_TIMEOUT_MS}`, `--test-concurrency=${TEST_CONCURRENCY}`, ...args.filter((a) => !isFile(a)), ...(files.length > 0 ? files : TEST_PATTERNS)];
 }
 
 function main(): void {
   // Where test-reads.ts writes what it finds, one file per process.
   const reads = fs.mkdtempSync(path.join(os.tmpdir(), "su-test-reads-"));
   const preload = pathToFileURL(path.join(import.meta.dirname, "test-reads.ts")).href;
-  const result = spawnSync(process.execPath, runnerArgs(process.argv.slice(2), preload), {
+  let argv: string[];
+  try {
+    argv = runnerArgs(process.argv.slice(2), preload);
+  } catch (err) {
+    console.error(String(err));
+    process.exit(1);
+  }
+  const result = spawnSync(process.execPath, argv, {
     stdio: "inherit",
     env: { ...process.env, STAGE_UTILITY_TEST_READS: reads },
   });

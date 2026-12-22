@@ -25,7 +25,8 @@ export function PatchWeekly({
   variants: PatchVariant[];
   assignments: PatchAssignments;
   plan: { serviceTypeId: string | null; planId: string | null; planTitle: string | null } | null;
-  onChange: (a: PatchAssignments) => void;
+  /** An updater, run on the assignments as they are when it applies: two changes before a re-render both land. */
+  onChange: (change: (prev: PatchAssignments) => PatchAssignments) => void;
 }) {
   // Null until read, so "none" is never drawn for a list still on its way.
   const [types, setTypes] = useState<ServiceTypeDTO[] | null>(null);
@@ -69,22 +70,26 @@ export function PatchWeekly({
   const visibleTypes = !types ? [] : allowed.length === 0 ? types : types.filter((t) => allowed.includes(t.id));
 
   function setStanding(stId: string, variantId: string) {
-    const byServiceType = { ...assignments.byServiceType };
-    if (variantId) byServiceType[stId] = variantId;
-    else delete byServiceType[stId];
-    onChange({ ...assignments, byServiceType });
+    onChange((a) => {
+      const byServiceType = { ...a.byServiceType };
+      if (variantId) byServiceType[stId] = variantId;
+      else delete byServiceType[stId];
+      return { ...a, byServiceType };
+    });
   }
 
   // Per-plan override: set/clear the variant for this specific plan (keeps any
   // week tweaks already stored under it). Empty = fall back to the service-type.
   function setPlanVariant(planId: string, variantId: string) {
-    const byPlan = { ...assignments.byPlan };
-    const entry = { ...(byPlan[planId] ?? {}) };
-    if (variantId) entry.variantId = variantId;
-    else delete entry.variantId;
-    if (Object.keys(entry).length) byPlan[planId] = entry;
-    else delete byPlan[planId];
-    onChange({ ...assignments, byPlan });
+    onChange((a) => {
+      const byPlan = { ...a.byPlan };
+      const entry = { ...(byPlan[planId] ?? {}) };
+      if (variantId) entry.variantId = variantId;
+      else delete entry.variantId;
+      if (Object.keys(entry).length) byPlan[planId] = entry;
+      else delete byPlan[planId];
+      return { ...a, byPlan };
+    });
   }
 
   const standingForPlan = plan?.serviceTypeId ? assignments.byServiceType[plan.serviceTypeId] : undefined;
@@ -128,10 +133,8 @@ export function PatchWeekly({
               lines beside its select. */}
           <div className="flex flex-col gap-1 text-caption1">
             <span className="min-w-0 font-medium text-fg">This week{plan.planTitle ? ` · ${plan.planTitle}` : ""}</span>
-            {/* The per-plan override is the one assignment no delete path
-                cleans up: removing a variant clears it from byServiceType and
-                leaves byPlan pointing at it. The Select keeps that id visible
-                rather than reading as "Use standing". */}
+            {/* A file saved before deleting a variant cleared its plans' overrides can still name
+                one that is gone. The Select keeps that id visible rather than reading as "Use standing". */}
             <Select value={planEntry?.variantId ?? ""} onValueChange={(v) => setPlanVariant(plan.planId!, v)}>
               <SelectTrigger className="h-6 w-full px-2"><SelectValue /></SelectTrigger>
               <SelectContent>

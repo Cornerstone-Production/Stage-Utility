@@ -20,9 +20,10 @@ const { stageController } = await import("../stage-controller.js");
 const { slotsStore } = await import("../slots-store.js");
 const { presetsStore } = await import("../presets-store.js");
 import type { SlotBoardDTO, SlotBoardMeta, StageState, View } from "../../types/stage.js";
+import type { Slot } from "../../types/pco.js";
 
-const TYPE = "st-b";
-const PLAN = "plan-b";
+const TYPE = "1101";
+const PLAN = "2101";
 
 type Mutable = {
   state: StageState;
@@ -294,6 +295,15 @@ describe("creating, changing and copying boards", () => {
     assert.equal((await slotsStore.getDefault(id, TYPE)).length, 1);
   });
 
+  it("a duplicate of a board named at the cap is named within it, \" copy\" kept", async () => {
+    const full = "r".repeat(80);
+    assert.equal((await call(boardRoutes, "/api/boards/b-right", "PATCH", { name: full })).status, 200);
+    const r = await call(boardRoutes, "/api/boards/b-right/duplicate", "POST", {});
+    assert.equal(r.status, 201);
+    assert.equal(ctl.boards.get((r.json as { id: string }).id)?.name, `${"r".repeat(75)} copy`);
+    await call(boardRoutes, "/api/boards/b-right", "PATCH", { name: "Right" });
+  });
+
   it("a body that is not JSON is refused with a 400 and changes nothing", async () => {
     // bodyOf once read through readBodyOrEmpty, so junk read as {} and the
     // duplicate went ahead and made a board.
@@ -350,7 +360,7 @@ describe("copying from a source with no layout", () => {
     const r = await call(boardRoutes, "/api/boards/b-left/copy-from", "POST", { fromBoardId: "b-right", target: { kind: "default", serviceTypeId: TYPE } });
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.deepEqual(ids(await slotsStore.getDefault("b-left", TYPE)), ["keep1", "keep2"], "a copy of nothing blanked the target");
-    const byType = await call(boardRoutes, "/api/boards/b-left/copy-from", "POST", { fromServiceTypeId: "st-other", target: { kind: "default", serviceTypeId: TYPE } });
+    const byType = await call(boardRoutes, "/api/boards/b-left/copy-from", "POST", { fromServiceTypeId: "1109", target: { kind: "default", serviceTypeId: TYPE } });
     assert.equal(byType.status, 200);
     assert.deepEqual(ids(await slotsStore.getDefault("b-left", TYPE)), ["keep1", "keep2"], "same for a service type with no layout");
   });
@@ -487,6 +497,19 @@ describe("one plan's layout on a board", () => {
     assert.deepEqual(ids(await slotsStore.getDefault("b-right", TYPE)), ["week"]);
     assert.equal((await call(boardRoutes, `/api/boards/b-right/override/${PLAN}`, "DELETE")).status, 404, "a revert with nothing to revert succeeded");
   });
+
+  it("a promote of slots saved but not a list says they are saved, not that there are none", async () => {
+    const { promises: fs } = await import("node:fs");
+    const pathMod = await import("node:path");
+    const file = pathMod.join(process.env.STAGE_UTILITY_DATA!, "slots.json");
+    const doc = JSON.parse(await fs.readFile(file, "utf8"));
+    doc.overrides["b-right"] = { [PLAN]: { serviceTypeId: TYPE, sortDate: null, slots: "x" } };
+    await fs.writeFile(file, JSON.stringify(doc));
+    await slotsStore.reload();
+    const r = await call(boardRoutes, `/api/boards/b-right/promote`, "POST", { planId: PLAN });
+    assert.equal(r.status, 409);
+    assert.match(String((r.json as { error: string }).error), /slots saved for that plan .* not a list the server can read/);
+  });
 });
 
 describe("GET /api/boards/check", () => {
@@ -594,6 +617,31 @@ describe("the older routes, as aliases onto the board a screen shows", () => {
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.deepEqual(ctl.state.views.find((v) => v.id === "wall-1")!.slotsLayout, { displayWidthIn: 30 });
     assert.equal((await slotsStore.listBoards()).get("b-left")?.columnWidthIn, 3.8);
+  });
+
+  // A board's width is at most 48 inches, as a PATCH, a restore and an import
+  // hold it: an old slotsLayout wider than that sets 48, and says so.
+  const held = (lines: string[]) => lines.filter((l) => l.startsWith('[boards] "Left" (b-left): a column width of 60in was held to 48in'));
+
+  it("PATCH /api/views/:id with a column width over 48 holds the board to 48, on a [boards] line", async (t) => {
+    const { captureConsole } = await import("../fixtures/capture-console.js");
+    const lines = captureConsole(t, "log");
+    const r = await call(viewRoutes, "/api/views/wall-1", "PATCH", { slotsLayout: { displayWidthIn: 30, columnWidthIn: 60 } });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal((await slotsStore.listBoards()).get("b-left")?.columnWidthIn, 48);
+    assert.equal(held(lines).length, 1, lines.join("\n"));
+  });
+
+  it("a layout save whose widget's old slotsLayout is wider than 48 holds its board to 48, on a [boards] line", async (t) => {
+    const { captureConsole } = await import("../fixtures/capture-console.js");
+    const lines = captureConsole(t, "log");
+    const layout = { version: 1, canvas: { width: 1920, height: 1080 }, objects: [
+      { id: "g-1", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "slots-grid", boardId: "b-left", slotsLayout: { displayWidthIn: 20, columnWidthIn: 60 } } },
+    ] };
+    const r = await call(viewRoutes, "/api/views/pad", "PATCH", { layout });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal((await slotsStore.listBoards()).get("b-left")?.columnWidthIn, 48);
+    assert.equal(held(lines).length, 1, lines.join("\n"));
   });
 });
 

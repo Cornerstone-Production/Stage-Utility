@@ -1,21 +1,16 @@
 // state-routes.ts — Health + stage state
 //
 // The health probe and the full StageState snapshot.
-//
-// Extracted verbatim from remote-server.ts's route chain; a bare `return` still
-// means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { type RouteCtx, json, error, pcoReadFailed, queryFlag, queryNumber } from "./context.js";
 import { stageController } from "../stage-controller.js";
 import { SERVER_VERSION } from "../server-version.js";
 import { UPCOMING_DEFAULT_DAYS, UPCOMING_MAX_DAYS } from "../upcoming-plans.js";
-import { isPcoId } from "../pco-path.js";
+import { isPcoId } from "../field-rules.js";
 
 export async function stateRoutes(c: RouteCtx): Promise<void> {
   const { res, pathname, url, method } = c;
-    // ── Health ────────────────────────────────────────────────────────────
-    // Identity payload: lets an external client (e.g. the Bitfocus Companion
-    // module) confirm it reached a Stage Utility server and show its version/name.
+    // The health probe identifies the Stage Utility server to external clients.
     if (method === "GET" && pathname === "/api/health") {
       json(res, {
         ok: true,
@@ -36,22 +31,14 @@ export async function stateRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.listServiceTypes());
       } catch (err) {
-      // 502, not 500: the request was well-formed, so reaching Planning Center
-      // is the only way this fails, and a 500 tells the operator this app broke
-      // when the upstream is down. The calendar routes make the same argument
-      // the other way round: a 400 would blame the caller. Without a try this
-      // reached the dispatcher's generic arm, which is 500 by design because a
-      // status is opt-in.
+      // A 502 here means reaching Planning Center failed.
         pcoReadFailed(res, "service types", err);
       }
       return;
     }
 
     if (method === "GET" && pathname === "/api/team-positions") {
-      // `?all=1` (or `true`): every service type's positions, each tagged with its
-      // type. A type that cannot be read comes back in `failed`, so this is a 200
-      // unless the type list itself is unreachable. A value that is not a flag is
-      // a 400: `all=yes` used to fall back to one type's positions and look right.
+      // `?all=1` returns positions for every type and lists unreadable types in `failed`.
       const wantsAll = queryFlag(url, "all", false);
       if (wantsAll === null) {
         error(res, "all must be 1 or true");
@@ -84,11 +71,7 @@ export async function stateRoutes(c: RouteCtx): Promise<void> {
     // body carries `unavailable` and the editor stays usable on the plan the
     // machine is already on, where a 502 would read as "this app is broken".
     if (method === "GET" && pathname === "/api/plans/upcoming") {
-      // FLOOR FIRST, then test the range. `?days=0.5` passed `> 0` and floored to
-      // zero afterwards, so the window was one day and the switcher could offer
-      // nothing past tonight — a nonsense value that read as a working list.
-      // Anything under a whole day now falls back to the default rather than
-      // being rounded up, the same answer `?days=banana` gets.
+      // Floor first so anything under a whole day uses the default.
       const asked = queryNumber(url, "days");
       const whole = asked === null ? 0 : Math.floor(asked);
       const days = whole > 0 ? Math.min(whole, UPCOMING_MAX_DAYS) : UPCOMING_DEFAULT_DAYS;

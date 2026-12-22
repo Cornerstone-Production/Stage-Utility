@@ -5,7 +5,7 @@
 // On each live tick with an item in progress it samples the current SPL meter
 // and folds it into that item's running max/avg. Item transitions finalize the
 // prior item; a plan change / auto-advance rollover (a new serviceKey) finalizes
-// the whole record. Records are keyed `${serviceTypeId}:${planId}:${YYYY-MM-DD}`
+// the whole record. Records are keyed ${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}
 // and persisted to disk, so a mid-service restart resumes the same record.
 
 import type { ServiceSplHistory, SplItemHistory, SplMetricsDTO } from "../types/stage.js";
@@ -14,7 +14,8 @@ import { sampleArchive } from "./archive/sample-archive.js";
 import { addLeqSample } from "./spl-leq.js";
 import { broadcast } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
-import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { isSafeFieldName } from "./safe-key.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { smaartService } from "./smaart-service.js";
 import { splHistoryStore } from "./spl-history-store.js";
 import {
@@ -30,13 +31,6 @@ import {
   type RecorderStore,
 } from "./service-recorder.js";
 
-// How long a change may sit in memory before it is written.
-//
-// This was 4s, when the debounced write was the only durability guarantee — a
-// crash lost whatever had not been flushed. Every sample is now appended to the
-// raw archive as it arrives, and `ensureRecord` rebuilds from it on resume, so the
-// window costs nothing and the store is rewritten ~75 times per service instead of
-// ~1125. The UI never waits on this: it reads the in-memory record over SSE.
 /** Max cadence for pushing the live record to viewers between item changes. */
 const LIVE_BROADCAST_MS = 5_000;
 
@@ -44,11 +38,6 @@ const LIVE_BROADCAST_MS = 5_000;
  *  that names no metric picks the same one the recorder does. */
 export const PREFERRED_METRICS = ["SPL A Slow", "SPL A Fast", "LAeq 10", "SPL Slow", "SPL Fast"];
 
-// Whether a live tick may be recorded is decided by live-service-gate.ts
-// (serviceRunning and shouldRecordLive, asked by ItemRecorder.recordsLiveItem),
-// so the recorders cannot drift into disagreeing about when a service is
-// happening. It replaced a local-date comparison that stopped every recorder
-// mid-service at midnight UTC (19:00 in Chicago).
 
 interface MeterSample {
   meterId: string;
@@ -76,6 +65,8 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
   protected readonly persistDebounceMs = 60_000;
 
   private lastBroadcastAt = 0;
+  /** Every close's archive work so far, in order (see closeArchive). */
+  private archiveClosing: Promise<void> = Promise.resolve();
 
   protected createRecord(ctx: NewRecordContext): ServiceSplHistory {
     return { ...ctx, meterId: null, metricKey: null, endedAt: null, items: [] };
@@ -86,8 +77,6 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
     broadcast("spl:history", record);
   }
 
-  /** An SPL entry closes with an end and nothing else: the boot-time close uses
-   *  the same closer. */
   protected closeItems(items: SplItemHistory[], endIso: string): void {
     stampItemEnds(items, endIso);
   }
@@ -167,10 +156,6 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
   ): void {
     if (!this.current) return;
     const nowIso = new Date().toISOString();
-    // The LAST entry for this id, not the first: an item can run more than once,
-    // and `find` folded a re-run's samples into a run that finished hours ago.
-    // Mirrors openItem in service-timeline-recorder.ts, down to the clock the
-    // decision is made against.
     const prior = lastItemEntry(this.current.items, itemId);
     let item = prior && isStepBackTo(prior, goingLiveAtMs) ? prior : undefined;
     if (item) {
@@ -196,7 +181,8 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
         title: title ?? "",
         itemType,
         sequence: this.nextSequence++,
-        metrics: {},
+        // Keyed by the meter's metric names: no prototype for one to reach.
+        metrics: Object.create(null) as SplItemHistory["metrics"],
         maxSpl: null,
         sampleCount: 0,
         startedAt: nowIso,
@@ -204,7 +190,12 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
       };
       this.current.items.push(item);
     }
-    if (!item.metrics) item.metrics = {}; // resumed legacy record
+    // A resumed record's metrics came off disk as a plain object: copied onto
+    // one with no prototype, so a meter's "toString" is a metric, not
+    // Object.prototype.toString. (Absent on a resumed legacy record.)
+    if (!item.metrics || Object.getPrototypeOf(item.metrics) !== null) {
+      item.metrics = Object.assign(Object.create(null) as SplItemHistory["metrics"], item.metrics);
+    }
 
     if (sample) {
       if (this.current.meterId == null) {
@@ -216,7 +207,10 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
       // energy-weighted (see spl-leq.ts): a plain average of decibels understates
       // a dynamic item badly, and for LAeq/LCeq it would be an average of averages.
       for (const [key, v] of Object.entries(sample.metrics)) {
-        let st = item.metrics[key];
+        // Passed over: an import refuses a record holding either name, and a
+        // box's own export must import (archive-check.ts).
+        if (!isSafeFieldName(key)) continue;
+        let st = Object.hasOwn(item.metrics, key) ? item.metrics[key] : undefined;
         if (!st) {
           st = { max: null, avg: null, leq: null, count: 0 };
           item.metrics[key] = st;
@@ -251,17 +245,35 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
   }
 
   /** Close every open item and the record (ItemRecorder), then the raw-archive
-   *  files. */
+   *  files. Only an open record: a second finalize of a closed one (a split
+   *  after a stop) would close its archive again mid-taper. */
   protected override finalizeRecord(iso?: string): void {
-    if (!this.current) return;
+    const open = this.getOpenRecord();
+    if (!open) return;
     super.finalizeRecord(iso);
-    // The record is closed: name what the raw layer captured, then release the
-    // appenders. A later item going live reopens the record and the files resume.
-    const ctx = { serviceKey: this.current.serviceKey, serviceDate: this.current.serviceDate };
-    void sampleArchive
-      .writeManifest(ctx)
-      .then(() => sampleArchive.closeService(ctx.serviceKey))
-      .catch((err) => console.error("[spl-recorder] archive close failed:", scrubError(err)));
+    const ctx = { serviceKey: open.serviceKey, serviceDate: open.serviceDate };
+    // Not awaited: this runs on the live tick. Chained, so a close, reopen and
+    // close again cannot land an older manifest over a newer one.
+    this.archiveClosing = this.archiveClosing.then(() => this.closeArchive(ctx)).catch((err: unknown) => {
+      console.error(
+        `[spl-recorder] could not write the archive manifest for ${scrub(ctx.serviceKey)} (${scrubCause(errorMessage(err))}); its rows are on disk and are read without it`,
+      );
+    });
+  }
+
+  /**
+   * Name what the raw layer captured, then release its writers once their
+   * queued rows land, unless the record reopened meanwhile (the mode dropped
+   * and the same item came back a tick later): its writers are in use again.
+   * Throws when the manifest could not be written; the writers are released
+   * either way.
+   */
+  private async closeArchive(ctx: { serviceKey: string; serviceDate: string }): Promise<void> {
+    try {
+      await sampleArchive.writeManifest(ctx);
+    } finally {
+      await sampleArchive.closeService(ctx.serviceKey, () => this.getOpenRecord()?.serviceKey === ctx.serviceKey);
+    }
   }
 }
 

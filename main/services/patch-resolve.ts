@@ -1,9 +1,7 @@
 // Patch resolution: layer variant overlays + per-week tweaks over the default
 // endpoint patch, and flag which endpoints differ from the default.
 //
-// Lives in main/ rather than renderer/ because the export builds on it too: the
-// exported file has to be the patch that is on the screen, and two copies of this
-// merge would eventually disagree about which one that is. Pure — no I/O, no React.
+// In main/ so the export and the editor resolve with one copy. Pure: no I/O, no React.
 // Consumed by the variant editor, the /patch volunteer view, and patch-export.ts.
 
 import type { PatchEndpoint, PatchSheet } from "../types/stage.js";
@@ -13,17 +11,9 @@ export function endpointKey(e: { rackId: string; dir: "in" | "out"; index: numbe
   return `${e.rackId}:${e.dir}:${e.index}`;
 }
 
-// Content fields an override/tweak may change (identity — rackId/dir/index — excluded).
-// Every content field an operator can edit. A field missing here is not a
-// cosmetic gap: diffEndpoints builds a variant's overrides from exactly this
-// list, so an edit to a field it omits diffs to {} and is discarded on save.
-// `owner` was missing — an ownership band typed into a variant or a week's
-// tweaks vanished on the next render, with no error — and endpointsEqual reads
-// the same list, so the /patch "what changed" highlight missed it too.
-//
-// If you add a field to PatchEndpoint that an operator can type into, add it
-// here in the same change. patch-resolve.test.ts asserts this list covers every
-// content field on the type, so the type checker and the test will tell you.
+// Every operator-editable field (identity rackId/dir/index excluded). diffEndpoints
+// and endpointsEqual read only these, and patch-resolve.test.ts checks the list
+// covers the type: a field missing here is dropped on save.
 export const CONTENT_FIELDS = ["label", "mic", "phantom", "feedType", "consoleChannel", "path", "unused", "notes", "micSlotRef", "pcoPosition", "owner"] as const;
 
 /** Empty-ish (null/undefined/"") values compare equal so "" vs undefined isn't a diff. */
@@ -69,6 +59,53 @@ export function diffEndpoints(next: PatchEndpoint[], base: PatchEndpoint[]): Rec
     if (Object.keys(changed).length) out[k] = { rackId: e.rackId, dir: e.dir, index: e.index, ...changed } as Partial<PatchEndpoint>;
   }
   return out;
+}
+
+/**
+ * A sheet with a device's endpoints and every hop through it taken out, wherever they are: the default
+ * patch, each variant's overrides and each plan's one-off tweaks. Removing only the device would leave
+ * endpoints on a rack that is gone and hops naming an id that matches nothing. `endpoints` counts the
+ * default patch's endpoints removed, `hops` the hops removed from the endpoints that stay. The device
+ * itself is left to the caller, which has already decided to remove it. `variants` and `plans` count
+ * the variants and the plans (by their tweaks) that had something taken out, not those that merely exist.
+ */
+export function withoutDevice(sheet: PatchSheet, deviceId: string): { sheet: PatchSheet; endpoints: number; hops: number; variants: number; plans: number } {
+  let hops = 0;
+  const stripHops = <T extends Partial<PatchEndpoint>>(e: T): T => {
+    if (!Array.isArray(e.path)) return e;
+    const path = e.path.filter((h) => h.deviceId !== deviceId);
+    hops += e.path.length - path.length;
+    return path.length === e.path.length ? e : { ...e, path };
+  };
+  /** The overrides without the device, and whether anything came out of them. */
+  const overrides = (ov: Record<string, Partial<PatchEndpoint>>) => {
+    const before = hops;
+    const all = Object.entries(readOverrides(ov));
+    const kept = all.filter(([, o]) => o.rackId !== deviceId).map(([k, o]) => [k, stripHops(o)] as const);
+    return { kept: Object.fromEntries(kept), changed: kept.length < all.length || hops > before };
+  };
+  let variantsChanged = 0;
+  let plansChanged = 0;
+  const stay = sheet.endpoints.filter((e) => e.rackId !== deviceId);
+  const byPlan: PatchSheet["assignments"]["byPlan"] = {};
+  for (const [planId, entry] of Object.entries(sheet.assignments.byPlan)) {
+    const { tweaks, ...rest } = entry;
+    const { kept, changed } = tweaks ? overrides(tweaks) : { kept: {}, changed: false };
+    if (changed) plansChanged++;
+    const next: PatchSheet["assignments"]["byPlan"][string] = Object.keys(kept).length ? { ...rest, tweaks: kept } : rest;
+    if (Object.keys(next).length) byPlan[planId] = next;
+  }
+  const out: PatchSheet = {
+    ...sheet,
+    endpoints: stay.map(stripHops),
+    variants: sheet.variants.map((v) => {
+      const { kept, changed } = overrides(v.overrides);
+      if (changed) variantsChanged++;
+      return { ...v, overrides: kept };
+    }),
+    assignments: { ...sheet.assignments, byPlan },
+  };
+  return { sheet: out, endpoints: sheet.endpoints.length - stay.length, hops, variants: variantsChanged, plans: plansChanged };
 }
 
 export interface ResolvedPatch {

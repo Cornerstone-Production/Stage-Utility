@@ -17,9 +17,9 @@
 
 import { useState } from "react";
 import { screenName, type CreateScreenInput, type ViewSurface } from "@main/types/views";
-import type { Rotation } from "@main/types/output-format";
+import type { Rotation, VideoMode } from "@main/types/output-format";
 import { useQueryClient } from "@tanstack/react-query";
-import { invoke as ipc, type ApiError, type IpcChannel } from "../lib/api";
+import { invoke as ipc, lockedReasons, type ApiError, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
 import { installReply, writeOptimistic, writeTo as writeToKey } from "../lib/optimistic";
 import { toast, confirm } from "../components/ui";
@@ -262,7 +262,7 @@ export function useStageSettings(pinnedViewId?: string) {
     }
   }
 
-  async function handleApplyUpdate(override = false) {
+  async function handleApplyUpdate(override = false): Promise<string[] | null> {
     try {
       const status = await ipc<UpdateStatus>("update:apply", { override });
       queryClient.setQueryData(["update:status"], status);
@@ -271,13 +271,19 @@ export function useStageSettings(pinnedViewId?: string) {
       // reload this page to pick up the new assets and show a success banner.
       markUpdatePending();
       toast.success("Updating… this page will reload automatically when it's done.");
+      return null;
     } catch (err) {
+      // A lock the page had not read (it began after, or the service state became
+      // unknown) is the server's to name; the page asks the override question then.
+      const reasons = override ? null : lockedReasons(err);
+      if (reasons) return reasons;
       toast.error(`Failed to start update: ${errorMessage(err)}`);
       logFailure("settings", "start update", err);
+      return null;
     }
   }
 
-  async function handleSetAutoUpdate(partial: { mode?: "manual" | "auto-install" | "auto-full"; enabled?: boolean; dayOfWeek?: number | null; hour?: number }) {
+  async function handleSetAutoUpdate(partial: { mode?: "manual" | "auto-install" | "auto-full"; dayOfWeek?: number | null; hour?: number }) {
     await writeState("update:setAuto", partial, { fail: "Failed to update auto-update settings" });
   }
 
@@ -291,8 +297,8 @@ export function useStageSettings(pinnedViewId?: string) {
   }
 
   /** Which plan notes feed the pre-service checklist. */
-  async function handleSetChecklistSources(categories: string[], teams: string[]) {
-    await writeState(
+  async function handleSetChecklistSources(categories: string[], teams: string[]): Promise<boolean> {
+    return writeState(
       "settings:setChecklistSources",
       { categories, teams },
       { fail: "Failed to save which notes feed the checklist" },
@@ -308,8 +314,8 @@ export function useStageSettings(pinnedViewId?: string) {
     await writeState("settings:setHourCycle", { hourCycle: cycle }, { fail: "Failed to set the clock format" });
   }
 
-  async function handleSetAllowedServiceTypes(ids: string[]) {
-    await writeState("stage:setAllowedServiceTypes", { ids }, { fail: "Failed to update allowed service types" });
+  async function handleSetAllowedServiceTypes(ids: string[]): Promise<boolean> {
+    return writeState("stage:setAllowedServiceTypes", { ids }, { fail: "Failed to update allowed service types" });
   }
 
   /** How the slot editors' plan switcher steps. Editor-only — it changes nothing
@@ -442,11 +448,13 @@ export function useStageSettings(pinnedViewId?: string) {
     }
   }
 
-  async function handleSaveLayoutTemplate(name: string, layout: LayoutDTO) {
-    await writeTo<LayoutTemplate[]>(["layoutTemplates:list"], "layoutTemplates:save", { name, layout }, {
+  /** Resolves false when the save failed (already toasted), so the Save as layout dialog stays open on the typed name. */
+  async function handleSaveLayoutTemplate(name: string, layout: LayoutDTO): Promise<boolean> {
+    const saved = await writeTo<LayoutTemplate[]>(["layoutTemplates:list"], "layoutTemplates:save", { name, layout }, {
       fail: "Failed to save layout",
       ok: `Saved layout "${name}".`,
     });
+    return saved != null;
   }
 
   async function handleUpdateLayoutTemplate(id: string, patch: { name?: string; layout?: LayoutDTO }) {
@@ -589,7 +597,7 @@ export function useStageSettings(pinnedViewId?: string) {
   }
 
   /** Choose the video mode a DeckLink port sends one screen in. */
-  async function handleSetOutputVideoMode(id: string, videoMode: string) {
+  async function handleSetOutputVideoMode(id: string, videoMode: VideoMode) {
     await setOutputField("outputs:setVideoMode", id, { videoMode }, "Failed to change the screen's video mode");
   }
 

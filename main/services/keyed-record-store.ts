@@ -1,15 +1,4 @@
-// keyed-record-store.ts — one file per service record, instead of one file for all.
-//
-// The history stores held every service in a single JSON document, and DataStore
-// rewrites the whole document on every save. Persisting one live service therefore
-// rewrote the entire history — every four seconds, for the length of the service.
-// The cost grew with the archive rather than the change: about 35 MB of writes per
-// service today, ~600 MB after a year, ~3 GB after five, for the same handful of
-// numbers changing each time.
-//
-// Splitting by key makes a write O(one service). It stays that size forever, which
-// is the point: the previous shape got worse every week whether or not anything
-// else changed.
+// One file per service record keeps each save to a single service's data.
 //
 // Records are cached in memory after the first read, so `list()` is no more
 // expensive than it was — the saving is entirely on the write side.
@@ -24,8 +13,10 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { getUserDataPath } from "./app-paths.js";
+import { isRecord } from "../types/is-record.js";
 import { StoreReadError } from "./data-store.js";
 import { errorMessage, isNotFound } from "./errors.js";
+import { parseJson } from "./parse-json.js";
 import { scrub } from "./scrub.js";
 import { registerStore, type StoreClass } from "./store-registry.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
@@ -69,17 +60,10 @@ export class KeyedRecordStore<T extends Keyed> {
   private heldLogged = new Set<string>();
 
   /**
-   * @param dirName   directory under the data dir, e.g. "spl-history"
-   * @param legacyFile the single-document file this replaces, migrated on first use
-   * @param startedAt  sort key for `list()` — newest first
-   */
-  /**
-   * @param classification See DataStore. Registered under the LEGACY
-   *   single-document filename, which still exists on older installs — so a
-   *   snapshot reading it by name would silently capture that stale document and
-   *   none of the per-service files. `kind: "directory"` is what lets
-   *   configSnapshot refuse that rather than write a backup missing most of its
-   *   content.
+   * @param dirName Directory under the data dir.
+   * @param legacyFile Single-document file this replaces on first use.
+   * @param startedAt Sort key for list(), newest first.
+   * @param classification Registered under the legacy filename as a directory so snapshots refuse a file read.
    */
   constructor(
     private readonly dirName: string,
@@ -119,14 +103,20 @@ export class KeyedRecordStore<T extends Keyed> {
     // The split files are written into a directory that could not be listed,
     // over files that may be there unread. Left for a start that can list it.
     if (this.dirFailure) return;
-    let parsed: { services?: Record<string, T> };
+    let parsed: unknown;
     try {
-      parsed = JSON.parse(raw);
+      parsed = parseJson(raw, this.legacyFile) as typeof parsed;
     } catch (err) {
       this.legacyUnread(new StoreReadError(this.legacyFile, err, "will not parse"));
       return;
     }
-    const records = Object.values(parsed.services ?? {});
+    // Valid JSON that is not the old file's object (`null`, a number, a list):
+    // reading `services` off it made every start exit. Left in place, said once.
+    if (!isRecord(parsed)) {
+      this.legacyUnread(new StoreReadError(this.legacyFile, new Error(parsed === null ? "null" : Array.isArray(parsed) ? "a list" : `a ${typeof parsed}`), "is not an object"));
+      return;
+    }
+    const records = Object.values(isRecord(parsed.services) ? (parsed.services as Record<string, T>) : {});
     await fs.mkdir(this.dir(), { recursive: true });
     let leftUnread = 0;
     for (const r of records) {
@@ -151,25 +141,19 @@ export class KeyedRecordStore<T extends Keyed> {
   private async writeOne(record: T): Promise<void> {
     const dir = this.dir();
     await fs.mkdir(dir, { recursive: true });
-    // Through the shared helper, which names its scratch file uniquely. The
-    // fixed `${file}.tmp` this used is the exact shape write-queue.ts exists to
-    // remove: two writers to one key share the temp path, writeFile is not
-    // atomic, and the first rename promotes a spliced file. DataStore and
-    // secrets were converted; the store holding every recorded service was
-    // missed — the same fix applied to two of its three call sites.
     await atomicWrite(path.join(dir, safeName(record.serviceKey)), JSON.stringify(record, null, 2));
   }
 
   private async loadAll(): Promise<Map<string, T>> {
     if (this.cache) return this.cache;
-    // Concurrent callers share one load. list() and get() are not on the write
-    // queue, so two arriving together each ran the whole read AND migrateLegacy
-    // — which renames the legacy file out from under the other and writes the
-    // same per-key files twice.
+    // Share the load so concurrent callers run migrateLegacy once.
     if (!this.loading) {
-      this.loading = this.loadOnce().finally(() => {
-        this.loading = null;
+      // Cleared only while it is still this load: after invalidate() a newer
+      // load holds the field, and clearing that let a third start beside it.
+      const load: Promise<Map<string, T>> = this.loadOnce().finally(() => {
+        if (this.loading === load) this.loading = null;
       });
+      this.loading = load;
     }
     return this.loading;
   }
@@ -203,7 +187,7 @@ export class KeyedRecordStore<T extends Keyed> {
         continue;
       }
       try {
-        const r = JSON.parse(raw) as T;
+        const r = parseJson(raw, name) as T;
         if (r?.serviceKey) map.set(r.serviceKey, r);
       } catch (err) {
         this.markUnread(name, new StoreReadError(`${name} in ${this.dirName}`, err, "will not parse"));
@@ -266,14 +250,21 @@ export class KeyedRecordStore<T extends Keyed> {
     if (failure) throw failure;
   }
 
-  /** All records, newest first. */
+  /** All records, newest first: the cached records themselves, so they are
+   *  read, never edited. A caller that edits one fetches it with get(). */
   async list(): Promise<T[]> {
     const map = await this.loadAll();
     return [...map.values()].sort((a, b) => Date.parse(this.startedAt(b)) - Date.parse(this.startedAt(a)));
   }
 
+  /**
+   * One record, as a copy the caller may edit. The cache changes only when
+   * upsert's write lands: an edit made in place on the cached record and then
+   * refused by the disk was served as saved, and a restart undid it.
+   */
   async get(serviceKey: string): Promise<T | null> {
-    return (await this.loadAll()).get(serviceKey) ?? null;
+    const record = (await this.loadAll()).get(serviceKey);
+    return record ? structuredClone(record) : null;
   }
 
   /**
@@ -344,7 +335,9 @@ export class KeyedRecordStore<T extends Keyed> {
   }
 
   /** Delete one record. Returns true if it existed. Throws, removing nothing,
-   *  when its file could not be read. */
+   *  when its file could not be read, or could not be removed: the record
+   *  leaves the cache only once its file is gone, or it read as deleted until
+   *  a restart brought it back. */
   async delete(serviceKey: string): Promise<boolean> {
     return this.enqueue(async () => {
       const map = await this.loadAll();
@@ -357,8 +350,8 @@ export class KeyedRecordStore<T extends Keyed> {
         );
       }
       if (!map.has(serviceKey)) return false;
-      map.delete(serviceKey);
       await fs.rm(path.join(this.dir(), safeName(serviceKey)), { force: true });
+      map.delete(serviceKey);
       return true;
     });
   }

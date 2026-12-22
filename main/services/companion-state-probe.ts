@@ -24,15 +24,14 @@
 // probe on the first failure — every name would fail the same way, and 19
 // three-second timeouts is a minute of nothing.
 
-import { companionApi } from "./companion-api.js";
+import { companionApi, type VariableResult } from "./companion-api.js";
+import { readEach } from "./companion-read-each.js";
 import { errorMessage } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
 import {
   type LearningState,
-  type LearnedBinding,
   candidateRefs,
   gaveUpLog,
-  learnAgainParams,
   learnedLog,
   LEARN_MAX_PROBES,
   learningParams,
@@ -42,11 +41,11 @@ import {
   parseLearning,
   shouldProbe,
 } from "./companion-state-learn.js";
-import { stateBindingParams, type CuePair } from "./cue-pairs.js";
+import { sameJson } from "./canonical-json.js";
+import { cuePairs, stateBindingParams, type CuePair } from "./cue-pairs.js";
 import { SETTLE_MS, SETTLE_POLL_MS } from "./cue-states.js";
 import type { CompanionButton } from "./companion-export.js";
-
-export { learnAgainParams };
+import { armTimeout } from "./timers.js";
 
 /** How often one pair's candidates are re-probed. */
 export const PROBE_EVERY_MS = 60 * 60 * 1000;
@@ -68,32 +67,45 @@ export const stateProbeDeps: {
   read: (ref: string) => Promise<{ value: string } | { error: string }>;
   setTimeout: (fn: () => void, ms: number) => NodeJS.Timeout;
   clearTimeout: (t: NodeJS.Timeout) => void;
-  /** Merge these trigger params onto one cue. Rejects when the write failed. */
-  updateTrigger: (ruleId: string, patch: Record<string, string>) => Promise<void>;
+  /**
+   * Merge what `build` makes of the `_on` half's trigger params, as they stand
+   * when the save's turn comes, onto it. Nothing is written while the pair is
+   * bound or is no longer a pair, or when `build` returns null. Resolves to
+   * whether it wrote; rejects when the write failed.
+   */
+  updateTrigger: (
+    ruleId: string,
+    base: string,
+    build: (params: Record<string, string | number>) => Record<string, string> | null,
+  ) => Promise<boolean>;
 } = {
   now: () => Date.now(),
   read: (ref) => companionApi.readVariable(ref),
   setTimeout: (fn, ms) => {
-    const t = setTimeout(fn, ms);
+    const t = armTimeout(fn, ms);
     // A watch that lasts eight seconds must never be what keeps the process
     // alive, and it must never delay a shutdown.
     t.unref();
     return t;
   },
   clearTimeout: (t) => clearTimeout(t),
-  updateTrigger: async (ruleId, patch) => {
+  updateTrigger: async (ruleId, base, build) => {
     const { automationEngine } = await import("./automation-engine.js");
-    // RE-READ immediately before the write, never from a snapshot: the watch
-    // runs eight seconds after the press and an operator may have saved the
-    // rule in between. Every other field of the trigger goes back as it is now.
-    const rule = automationEngine.listRules().find((r) => r.id === ruleId);
-    if (!rule) throw new Error("the command was deleted while its state source was being learned");
-    await automationEngine.updateRule(rule.id, {
-      trigger: {
-        ...rule.trigger,
-        params: { ...rule.trigger.params, ...patch },
-      },
+    if (!automationEngine.listRules().some((r) => r.id === ruleId)) {
+      throw new Error("the command was deleted while its state source was being learned");
+    }
+    // In the save's turn, never from a snapshot: the watch writes eight seconds
+    // after the press, and an operator may have bound the pair or pressed Learn
+    // again in between. The last call is the turn's (the first is updateRule's
+    // check), so `written` is what the turn decided.
+    let written = false;
+    const rules = await automationEngine.updateRule(ruleId, (rule, list) => {
+      const pair = cuePairs(list).find((p) => p.base === base && p.on.id === ruleId);
+      const patch = pair && !pair.binding ? build(rule.trigger.params) : null;
+      written = patch !== null;
+      return patch && { trigger: { ...rule.trigger, params: { ...rule.trigger.params, ...patch } } };
     });
+    return written && rules.some((r) => r.id === ruleId);
   },
 };
 
@@ -177,38 +189,22 @@ export async function probeRefs(
   // `constructor` are both legal Companion variable names. See
   // LearningState.observed.
   const values = new Map<string, string>();
-  let unreachable = "";
-
-  for (let i = 0; i < refs.length && !unreachable; i += PROBE_CONCURRENCY) {
-    const batch = refs.slice(i, i + PROBE_CONCURRENCY);
-    const results = await Promise.all(
-      batch.map(async (ref) => {
-        try {
-          return { ref, result: await stateProbeDeps.read(ref) };
-        } catch (err) {
-          // readVariable is documented as never throwing; a rejection here is
-          // still returned rather than thrown on, because one bad name must not
-          // abandon the batch.
-          return {
-            ref,
-            result: { error: errorMessage(err) } as { error: string },
-          };
-        }
-      }),
-    );
-    for (const { ref, result } of results) {
-      if ("value" in result) {
-        existing.push(ref);
-        values.set(ref, result.value);
-        continue;
-      }
-      // "no such variable X in Companion" is the 404 sentence companion-api
-      // writes for a name that does not exist. Anything else is the transport.
-      if (!result.error.startsWith("no such variable")) unreachable = result.error;
+  // "no such variable X in Companion" is the 404 sentence companion-api writes
+  // for a name that does not exist. Anything else is the transport, and stops
+  // the pass after the batch it was found in.
+  const isTransport = (r: VariableResult) =>
+    "error" in r && !r.error.startsWith("no such variable");
+  const results = await readEach(refs, stateProbeDeps.read, {
+    batch: PROBE_CONCURRENCY,
+    stop: (batch) => batch.some(isTransport),
+  });
+  for (const { ref, result } of results) {
+    if ("value" in result) {
+      existing.push(ref);
+      values.set(ref, result.value);
     }
   }
-
-  if (unreachable) return null;
+  if (results.some((r) => isTransport(r.result))) return null;
   // The order of `refs` is preserved: `existing` is pushed batch by batch and
   // Promise.all keeps a batch in order, so a candidate list reads in
   // CANDIDATE_VARIABLES order and pickCandidate's "else the first" is the
@@ -232,7 +228,12 @@ export async function probeStateCandidates(
   found: ReadonlyMap<string, CompanionButton>,
 ): Promise<ProbeOutcome[]> {
   const out: ProbeOutcome[] = [];
-  for (const { pair, labels } of probeTargets(pairs, found, stateProbeDeps.now())) {
+  // The pass's start, read once and used for the stamp too. Stamped after the
+  // reads, a pass of a few seconds put `probedAt` past the next hourly pass's
+  // own start, so `now - probedAt < PROBE_EVERY_MS` skipped it and the probe
+  // ran every two hours.
+  const startedAt = stateProbeDeps.now();
+  for (const { pair, labels } of probeTargets(pairs, found, startedAt)) {
     const probed = await probeRefs(candidateRefs(labels));
     // Companion unreachable. Nothing recorded and nothing logged: the export
     // fetch already wrote `[companion] export unavailable` if it is down, and a
@@ -248,7 +249,7 @@ export async function probeStateCandidates(
       observed: new Map(
         probed.existing.map((ref) => [ref, { values: [probed.values.get(ref)!] }]),
       ),
-      probedAt: new Date(stateProbeDeps.now()).toISOString(),
+      probedAt: new Date(startedAt).toISOString(),
       probes,
       // A connection that has answered for NONE of the names three times over
       // is a connection that does not publish one. Stopped, so it is not asked
@@ -281,15 +282,6 @@ interface Watch {
   base: string;
   want: "on" | "off";
   candidates: string[];
-  /**
-   * What learning knew when the press was dispatched.
-   *
-   * Carried on the watch rather than re-read eight seconds later, because
-   * nothing else writes it in between — the only writer is this file, one watch
-   * per pair at a time — and reaching the engine for it would be a second
-   * dependency on the engine in a path that already has one for the write.
-   */
-  previous: LearningState;
   before: Map<string, string>;
   after: Map<string, string>;
   startedAt: number;
@@ -345,7 +337,6 @@ export function notePressForLearning(input: {
     base: input.base,
     want: input.want,
     candidates,
-    previous: state,
     before: new Map(),
     after: new Map(),
     startedAt: stateProbeDeps.now(),
@@ -373,24 +364,11 @@ export function notePressForLearning(input: {
 /** Every candidate's value, the ones that could be read. */
 async function readAll(refs: readonly string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  for (let i = 0; i < refs.length; i += PROBE_CONCURRENCY) {
-    const batch = refs.slice(i, i + PROBE_CONCURRENCY);
-    const results = await Promise.all(
-      batch.map(async (ref) => {
-        try {
-          return { ref, result: await stateProbeDeps.read(ref) };
-        } catch (err) {
-          return {
-            ref,
-            result: { error: errorMessage(err) } as { error: string },
-          };
-        }
-      }),
-    );
-    // A ref that could not be read is ABSENT rather than "": the pure fold
-    // treats an absent reading as "no evidence" and an empty string as a real
-    // value a module writes for a device it has not heard from.
-    for (const { ref, result } of results) if ("value" in result) out.set(ref, result.value);
+  // A ref that could not be read is ABSENT rather than "": the pure fold
+  // treats an absent reading as "no evidence" and an empty string as a real
+  // value a module writes for a device it has not heard from.
+  for (const { ref, result } of await readEach(refs, stateProbeDeps.read, { batch: PROBE_CONCURRENCY })) {
+    if ("value" in result) out.set(ref, result.value);
   }
   return out;
 }
@@ -402,14 +380,16 @@ function schedule(watch: Watch): void {
 }
 
 /**
- * One re-read of every candidate that has not moved yet.
+ * One re-read of every candidate.
  *
- * A candidate that HAS moved is dropped from the polling: its settled value is
- * the first one that differs from before the press, and re-reading it for the
- * rest of the window costs seven more GETs to learn nothing. That also makes a
- * variable that flickers back — a momentary `last_command` — read as having
- * moved, which is correct: it moved, and whether it moved in both directions to
- * two values is what decides the binding.
+ * Every candidate is read to the end of the window, moved or not, because what
+ * a press teaches is the value the device SETTLED to and the first value that
+ * differs from before is not that: a recorder goes Stopped, Starting,
+ * Recording, and a read that stopped at Starting would bind a state the device
+ * leaves a second later. The last good read wins, so a variable that flickers
+ * and returns ends equal to its pre-press value, and a late failed read keeps
+ * the one before it. A pair is watched for at most three presses, so the polls
+ * this costs are bounded.
  *
  * Never throws: it is a timer callback and there is nobody to return a failure
  * to. Every failure ends the watch with a line.
@@ -417,43 +397,41 @@ function schedule(watch: Watch): void {
 async function poll(watch: Watch): Promise<void> {
   if (watching.get(watch.base) !== watch) return;
   watch.timer = null;
-  const pending = watch.candidates.filter((ref) => watch.after.get(ref) === undefined);
-  const values = await readAll(pending);
+  const values = await readAll(watch.candidates);
   if (watching.get(watch.base) !== watch) return;
-  for (const [ref, value] of values) {
-    const before = watch.before.get(ref);
-    if (before !== undefined && value !== before) watch.after.set(ref, value);
-  }
+  for (const [ref, value] of values) watch.after.set(ref, value);
 
-  const done =
-    stateProbeDeps.now() - watch.startedAt >= SETTLE_MS ||
-    watch.candidates.every((ref) => watch.after.get(ref) !== undefined);
-  if (!done) {
+  if (stateProbeDeps.now() - watch.startedAt < SETTLE_MS) {
     schedule(watch);
     return;
   }
 
   watching.delete(watch.base);
-  // Every candidate that never moved settles to its pre-press value, which is
-  // what the fold compares: absent would read as "could not be read" and a
+  // A candidate with no read after the press keeps its pre-press value, which
+  // is what the fold compares: absent would read as "could not be read" and a
   // static candidate would never be ruled out.
   const after = new Map([...watch.before, ...watch.after]);
   await finish(watch, after);
 }
 
-/** Fold the readings in, write the result, log what it decided. */
+/**
+ * Fold the readings into learning as it stands when the write's turn comes, write
+ * the result, log what it decided. A pair whose candidates changed in the window
+ * (Learn again, or a new probe) learned nothing from this press.
+ */
 async function finish(watch: Watch, after: ReadonlyMap<string, string>): Promise<void> {
-  const outcome = observePress(
-    watch.previous,
-    { want: watch.want, before: watch.before, after },
-    watch.candidates,
-  );
-  const patch: Record<string, string> = {
-    ...learningParams(outcome.binding ? [] : watch.candidates, outcome.state),
-    ...(outcome.binding ? stateBindingParams(outcome.binding) : {}),
-  };
+  const turn: { outcome?: ReturnType<typeof observePress> } = {};
+  let written: boolean;
   try {
-    await stateProbeDeps.updateTrigger(watch.ruleId, patch);
+    written = await stateProbeDeps.updateTrigger(watch.ruleId, watch.base, (params) => {
+      if (!sameJson(parseCandidates(params), watch.candidates)) return null;
+      const outcome = observePress(parseLearning(params), { want: watch.want, before: watch.before, after }, watch.candidates);
+      turn.outcome = outcome;
+      return {
+        ...learningParams(outcome.binding ? [] : watch.candidates, outcome.state),
+        ...(outcome.binding ? stateBindingParams(outcome.binding) : {}),
+      };
+    });
   } catch (err) {
     // NOT swallowed: nothing downstream is waiting on this, so the failure is
     // said on the log with what was lost — the observation is gone and the next
@@ -461,6 +439,11 @@ async function finish(watch: Watch, after: ReadonlyMap<string, string>): Promise
     console.warn(
       `[cues] pair ${scrub(watch.base)}: could not record what it learned: ${scrubCause(errorMessage(err))}`,
     );
+    return;
+  }
+  const outcome = turn.outcome;
+  if (!written || !outcome) {
+    console.warn(`[cues] pair ${scrub(watch.base)}: changed while learning (bound, or Learn again); this press's observation was dropped`);
     return;
   }
   if (outcome.binding) {
@@ -476,6 +459,3 @@ async function finish(watch: Watch, after: ReadonlyMap<string, string>): Promise
     console.warn(scrub(gaveUpLog(watch.base), 600));
   }
 }
-
-/** Re-exported so the engine and the editor agree on one binding shape. */
-export type { LearnedBinding };

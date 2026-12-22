@@ -36,13 +36,13 @@ afterEach(() => {
 
 const att = (serviceKey: string) => ({ serviceKey, samples: [] }) as unknown as ServiceAttendance;
 
-/** The attendance list and the failed set, drawn as text, and the re-read. */
+/** The lists and the failed set, drawn as text, and the timeline re-read. */
 function Probe() {
-  const { list, attList, failed, reloadAttendance } = useHistoryLists({ spl: false });
+  const { list, attList, failed, reload } = useHistoryLists({ spl: false });
   return React.createElement(
     "div",
     null,
-    React.createElement("button", { onClick: reloadAttendance }, "re-read"),
+    React.createElement("button", { onClick: reload }, "re-read"),
     React.createElement("output", { "aria-label": "list" }, attList.map((a) => a.serviceKey).join(",") || "empty"),
     React.createElement("output", { "aria-label": "timeline" }, list?.map((r) => r.serviceKey).join(",") || "empty"),
     React.createElement("output", { "aria-label": "failed" }, [...failed].sort().join(",") || "none"),
@@ -50,37 +50,14 @@ function Probe() {
 }
 const shown = (label: string) => screen.getByLabelText(label).textContent;
 
-test("a re-read that fails keeps the list it would have replaced, and logs", async () => {
-  let failing = false;
-  const f = stubFetchWithLog((url) => {
-    if (url.startsWith("/api/attendance/history")) {
-      if (failing) throw new TypeError("fetch failed");
-      return ok([att("st1:a"), att("st1:b")]);
-    }
-    return ok([]);
-  });
-  try {
-    render(React.createElement(Probe));
-    await eventually(() => assert.equal(shown("list"), "st1:a,st1:b"));
-
-    failing = true;
-    fireEvent.click(screen.getByRole("button", { name: "re-read" }));
-    await settle();
-
-    await eventually(() => assert.equal(shown("failed"), "attendance"));
-    assert.equal(shown("list"), "st1:a,st1:b", "a failed re-read emptied the list");
-    assert.ok(f.logs.some((l) => l.tag === "history"), "the failure was not logged on [history]");
-  } finally {
-    f.restore();
-  }
-});
+const tl = (serviceKey: string) => ({ serviceKey, items: [] }) as unknown as ServiceTimeline;
 
 test("a push kept for a read still out survives a second read sent before it answered", async () => {
   let release!: () => void;
   const held = new Promise<void>((r) => { release = r; });
   let call = 0;
   const f = stubFetchWithLog(async (url) => {
-    if (url.startsWith("/api/attendance/history")) {
+    if (url === "/api/service-timeline") {
       call += 1;
       if (call === 1) return held.then(() => ok([])); // the first read, still out
       throw new TypeError("fetch failed"); // the re-read
@@ -90,22 +67,20 @@ test("a push kept for a read still out survives a second read sent before it ans
   try {
     render(React.createElement(Probe));
     await settle();
-    act(() => { FakeEventSource.last!.push("attendance:history", att("st1:arriving")); });
+    act(() => { FakeEventSource.last!.push("service-timeline:history", tl("st1:arriving")); });
     await settle();
 
     fireEvent.click(screen.getByRole("button", { name: "re-read" }));
     await settle();
-    await eventually(() => assert.equal(shown("failed"), "attendance"));
+    await eventually(() => assert.equal(shown("failed"), "timeline"));
     release();
     await settle();
 
-    assert.equal(shown("list"), "st1:arriving", "the push kept for the first read was dropped by the second");
+    assert.equal(shown("timeline"), "st1:arriving", "the push kept for the first read was dropped by the second");
   } finally {
     f.restore();
   }
 });
-
-const tl = (serviceKey: string) => ({ serviceKey, items: [] }) as unknown as ServiceTimeline;
 
 test("a removal drops the row from a list already drawn, on either list", async () => {
   const f = stubFetchWithLog((url) => {

@@ -1,0 +1,417 @@
+[
+  {
+    "commit": "025a4e2af",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in f06a223: fix(cues): Next item stays in the manifest while Planning Center reconnects."
+  },
+  {
+    "commit": "074a9fc22",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in cd5e92e: fix(kiosk): a late error from a stopped socket leaves the new responder up."
+  },
+  {
+    "commit": "07f4afb3a",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e6c994f: fix(app-paths): a legacy migration that fails part-way is tried again whole."
+  },
+  {
+    "commit": "089e40afb",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 034ac9d: fix(stageplots): a restored background is fitted to the sizes an upload can make."
+  },
+  {
+    "commit": "099e26cb1",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 8284ea2: fix(pvp): a missing opacity percent is refused, not set to 0%."
+  },
+  {
+    "commit": "0e19a8ed4",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 73d9631: fix(servicecue): a migrated layout never names a role that is not stored."
+  },
+  {
+    "commit": "100e43a8c",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 88de054: fix: a second confirm answers the first instead of orphaning it."
+  },
+  {
+    "commit": "13a734438",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 08f92ab: fix(updater): an unknown service state holds a restart for 30 minutes, then not."
+  },
+  {
+    "commit": "15ecf062a",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 3a476f4: fix(screens): releasing a screen's device asks first, naming the device."
+  },
+  {
+    "commit": "1818bde0e",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 71f9a04: fix(mac-helper): health posts never follow a redirect with the output's token."
+  },
+  {
+    "commit": "1869dfb6f",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in c1b96e6: fix(deps): keep archive refusal reasons and the empty-workbook test working on fflate 0.8.4 and write-excel-file 4.1.7."
+  },
+  {
+    "commit": "1bd02f6b7",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in d5cc844: fix: turning on one service type no longer switches on the ones left off."
+  },
+  {
+    "commit": "1d1c600dc",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 9f4bf61: fix(pco): a live item cut to 0:00 or below counts into over, not up."
+  },
+  {
+    "commit": "21c271d78",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in d9f0940: fix(integrations): a wireless password typed into its mask no longer replaces the stored one."
+  },
+  {
+    "commit": "25e285d36",
+    "betaOnly": true,
+    "reason": "Lists a helper the public bundle imports only since this cycle; the guard list it corrects is for new code."
+  },
+  {
+    "commit": "2d1e9865f",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 95013b6: fix(obs): seed reads are said and retried, a dead link is dropped, and Test matches the connection."
+  },
+  {
+    "commit": "31a24ff85",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 2b711c0: fix(companion+cues): a read out across an invalidate is never cached or served."
+  },
+  {
+    "commit": "3d0a050e7",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in cf10d64: fix(kiosk): the Linux installer writes the state files as the kiosk user, and both address checks refuse a trailing dot and hex."
+  },
+  {
+    "commit": "3d5e6aaf2",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in d24fd0c: fix: the plan dropdown no longer names a held plan with the live plan's date and type."
+  },
+  {
+    "commit": "40b382afb",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 6a3a30f: fix(pco): only the service-start header anchors the service, not 'Pre-Service Start'."
+  },
+  {
+    "commit": "4469bfa43",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in de6866b: fix(backup): one restore lands at a time, and no backup reads one half-landed."
+  },
+  {
+    "commit": "44e8591ed",
+    "betaOnly": true,
+    "reason": "Corrects the failure line 29eafe8 added this cycle (the tap read now refuses redirects and caps its body); the CodeQL finding on it never reached a release."
+  },
+  {
+    "commit": "466b0a4d2",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e2cf4d1: fix(updater): retry an update whose npm ci or build failed."
+  },
+  {
+    "commit": "4d5d9dc3a",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 07a936c: refactor: a refusal carries its status, and routes stop translating it."
+  },
+  {
+    "commit": "4e05d294f",
+    "betaOnly": true,
+    "reason": "Corrects 15e218318 from the same branch, which moved the subscriber checks to load; neither reached main, and the trailer was missed before the push."
+  },
+  {
+    "commit": "5a6186529",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 5bd5bc0: fix(servicecue): stored layouts and roles keep working through the new limits."
+  },
+  {
+    "commit": "5b6b0767c",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in c967e23: fix(renderer): own-key checks for keys that come from data, not `in`."
+  },
+  {
+    "commit": "5c97f5fc4",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in f4c9a1c: fix(server): the timeline rebuild warns once per message, not once per title."
+  },
+  {
+    "commit": "5f738c2ff",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 7bffde3: fix(integrations): the ProPresenter instances payload says the primary is connecting or in error."
+  },
+  {
+    "commit": "61480f1f6",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in b583c39: fix(kiosk): no inheriting moment for the Windows state folder, no foreign token, and the logon task always back."
+  },
+  {
+    "commit": "72d8f71d7",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 80e23a2: refactor(pco): the controller's plan reads go through the read cache."
+  },
+  {
+    "commit": "7ebed3319",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 27fd39e: fix(secrets): a JSON parse error says where, never the text it failed on."
+  },
+  {
+    "commit": "7fe6b3e66",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in d03b2ab: fix(settings): two quick ticks in the calendar and checklist pickers both land."
+  },
+  {
+    "commit": "830fb447a",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 66ee160: fix(history): a record no recorder is writing is not drawn live."
+  },
+  {
+    "commit": "83fbf6b0f",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in cd95dd2: fix(servicecue): name a type's rundown in the manifest only after this run has read it."
+  },
+  {
+    "commit": "8407ce07f",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 95c728c: fix(smaart): a stalled meter stream reconnects through the backoff."
+  },
+  {
+    "commit": "845a97f36",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in c790cc0: fix(home): a new card's id is one no card has, and a stored repeat is split."
+  },
+  {
+    "commit": "84a49affa",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in fe641ee: fix(kiosk): the Linux launcher refuses a discovery reply that is not a server's."
+  },
+  {
+    "commit": "85a9d5751",
+    "betaOnly": true,
+    "reason": "Restores docs and a test cleanup that a commit from this cycle had rewritten."
+  },
+  {
+    "commit": "872fd15fd",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in f460a9c: fix(presets): a saved layout that does not exist is a 404 naming it."
+  },
+  {
+    "commit": "8abb856f1",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 34615c7: fix(mac-helper): hold discovery replies and the server file to a server's shape."
+  },
+  {
+    "commit": "8cab5340c",
+    "betaOnly": true,
+    "reason": "Rewrites the upload size check that fix 'reject undecodable image uploads with 400' added this cycle; v1.30.0 branding-routes.ts decodes and bounds nothing."
+  },
+  {
+    "commit": "8cdce6190",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 3132773: fix(history): a merge into itself answers 400, and into a missing recording 404."
+  },
+  {
+    "commit": "8f9d568e9",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 7a65e81: fix(pco): Planning Center requests time out and a stall reads as an outage."
+  },
+  {
+    "commit": "97d9ef9c0",
+    "omit": true,
+    "reason": "046ec89ca reverts it before 1.31: an unknown SPL record answers 200 null, as it did in 1.30, so the change is not in the release."
+  },
+  {
+    "commit": "981014164",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 25ea83c: fix(patch): a stored endpoint value that is not text no longer fails every export."
+  },
+  {
+    "commit": "9a2ce2655",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in a509802: fix(update): a check that settles during an update no longer reports it over."
+  },
+  {
+    "commit": "a139529a8",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in dc435de: fix(kiosk): lock the Windows kiosk's state folder, move a reused one aside, and register its tasks."
+  },
+  {
+    "commit": "a1fccad11",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in ad799d5: fix(displays): one guarded ResizeObserver, so a browser without one still draws."
+  },
+  {
+    "commit": "a65a2d1a9",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 2b0ee38: fix(shell): the fit observer follows the strip through Customize."
+  },
+  {
+    "commit": "a8395ca15",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in dc435de: fix(kiosk): lock the Windows kiosk's state folder, move a reused one aside, and register its tasks."
+  },
+  {
+    "commit": "ae55452fb",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e9c96f5: fix(archive): refuse an archive that unpacks too far or carries a dangerous key or a broken shape."
+  },
+  {
+    "commit": "af90c7b38",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 2d24620: fix(history): a session with no start no longer crashes the export, and undated ones left out are counted."
+  },
+  {
+    "commit": "b32da6c06",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 04d5330: refactor(server): share the one-line-text check between the sidebar and other writers."
+  },
+  {
+    "commit": "b431fecbd",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in ca9bf2b: fix(helper): a card page that loads but never draws is reloaded until it does."
+  },
+  {
+    "commit": "b45cbe329",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 3811a35: fix(encryption): the key is written atomically, and a lost or damaged key is caught at boot."
+  },
+  {
+    "commit": "b5288d601",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 023ecb0: fix(hygiene): the public-hygiene check fails on what it was missing."
+  },
+  {
+    "commit": "b583c3971",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in a8395ca: fix(kiosk): lock the Windows folder moved aside fully, first, and only when an administrator owned it."
+  },
+  {
+    "commit": "b8a6ecb1c",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 023ecb0: fix(hygiene): the public-hygiene check fails on what it was missing."
+  },
+  {
+    "commit": "bd87be0d8",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e663b0e: fix(encryption): a key that does not decrypt secrets.bin leaves it untouched. At v1.30.0 an unreadable secrets.bin was set aside and replaced on the next save, so no credential stayed recoverable to be bound to a moved address."
+  },
+  {
+    "commit": "bf423b395",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 7a65e81: fix(pco): Planning Center requests time out and a stall reads as an outage."
+  },
+  {
+    "commit": "c1b96e6c3",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e9c96f5: fix(archive): refuse an archive that unpacks too far or carries a dangerous key or a broken shape."
+  },
+  {
+    "commit": "c55caed6f",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 5f3d647: fix(updater): only a refused connection lets an update script restart a server it could not ask."
+  },
+  {
+    "commit": "c57fe6dcb",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 40f1a54: fix(update): a one-line install's failed installer download ends the update with curl's error."
+  },
+  {
+    "commit": "c87463ef9",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 9828435: fix(slots): creating a board keeps edits made while it was being created."
+  },
+  {
+    "commit": "ca9bf2be1",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 42ec066: fix(helper): a card output's stalled page is reloaded until it draws again."
+  },
+  {
+    "commit": "cc200724d",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in cf10d64: fix(kiosk): the Linux installer writes the state files as the kiosk user, and both address checks refuse a trailing dot and hex."
+  },
+  {
+    "commit": "cef6a670a",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 72d8f71: fix(pco): the controller's Planning Center keys carry the account."
+  },
+  {
+    "commit": "d379ea6d8",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e129ec5: fix(history): a Trends tile compares against exactly the days the chart draws."
+  },
+  {
+    "commit": "d3ad03507",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 27487f6: fix: removing the last screen, or one that is gone, answers why instead of a server error."
+  },
+  {
+    "commit": "d802c5418",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 0d9ccdf: fix(automation): a repeat that joins a failed press says it failed."
+  },
+  {
+    "commit": "da7d7cf05",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 8c12306: fix(branding): reject undecodable image uploads with 400."
+  },
+  {
+    "commit": "dff0f3ff0",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 252f1b4: fix: the context menu works from the keyboard."
+  },
+  {
+    "commit": "e062b9497",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in c55caed: fix(updater): every update script reads the may-restart answer alike."
+  },
+  {
+    "commit": "eab8f5951",
+    "betaOnly": true,
+    "reason": "The fifth saved-layout route to take the unknown-layout 404 that 872fd15fd gave the other four; that 404 is new this cycle."
+  },
+  {
+    "commit": "ecdf3adb9",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 97f8da6: fix(history): an archive import closes a record that arrived open."
+  },
+  {
+    "commit": "ef26fd184",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e93ec15: fix(history): closing Edit times asks before it drops typed item times."
+  },
+  {
+    "commit": "f054416ac",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in c53676f: fix(mic-slots): saved layouts are written one at a time, and a refused reorder reads the bank back."
+  },
+  {
+    "commit": "f696d5f34",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in b3a9f51: fix(companion): ignore disabled layers in exported button styles."
+  },
+  {
+    "commit": "f9641b5df",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 0164ea2: fix(kiosk): the Linux installer runs the display as one resolved user and protects the token from its first write."
+  },
+  {
+    "commit": "f97c72cad",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e194726: fix(youtube): a device-flow connect whose first check fails says so."
+  },
+  {
+    "commit": "f9e71884e",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in 034ac9d: fix(stageplots): a restored background is fitted to the sizes an upload can make."
+  },
+  {
+    "commit": "fedbf0d87",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e72942c: fix(archive): key file-derived names with Maps and prototype-free objects, and make a box's own export re-import."
+  }
+]

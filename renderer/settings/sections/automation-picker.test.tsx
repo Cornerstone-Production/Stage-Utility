@@ -170,6 +170,19 @@ describe("oneLine", () => {
     assert.equal(oneLine("Reads /ch/01/mix/on. Blank means any."), "Reads /ch/01/mix/on.");
   });
 
+  test("cuts where the lookbehind split it did, on every help and on generated text", () => {
+    // The split it replaced, kept as the oracle: Node can run a lookbehind, a panel cannot.
+    const old = (help: string) => help.split(/(?<=[.!?])\s+(?=[A-Z])/)[0] ?? help;
+    const helps = [...triggers, ...actions, ...conditions].map((d) => d.help);
+    const pieces = ["a", "B", ".", "!", "?", " ", "  ", "\n", "x.", "e.g."];
+    let state = 7;
+    const next = () => (state = (state * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (let i = 0; i < 20_000; i++) {
+      helps.push(Array.from({ length: Math.floor(next() * 10) }, () => pieces[Math.floor(next() * pieces.length)]).join(""));
+    }
+    for (const help of helps) assert.equal(oneLine(help), old(help), JSON.stringify(help));
+  });
+
   test("every definition's first sentence is shown on its row, and the whole help is its tooltip", async () => {
     render(React.createElement(AutomationPicker, { kind: "action", defs: actions, value: "", onChange: () => {} }));
     await press(document.querySelector('[data-picker-group="OBS"]'), "OBS");

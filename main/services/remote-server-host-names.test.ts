@@ -17,6 +17,9 @@ tempDataDir("stage-host-check-", { home: true });
 const { RemoteServer } = await import("./remote-server.js");
 const { configSnapshot } = await import("./config-snapshot.js");
 const { stageController } = await import("./stage-controller.js");
+const { pcoHttp } = await import("./pco-http.js");
+// As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
+pcoHttp.configure(null, null);
 const { hostNames, hostNamesConfigStore, hostNamesSeenStore } = await import("./host-names.js");
 
 const REBIND = "rebind-7f3a.attacker.example";
@@ -196,7 +199,7 @@ describe("turning refusal on through the route", () => {
   test("from a listed name, leaving that name out is refused: the operator would be locked out", async () => {
     await post({ add: "stage.example.org" });
     const r = await post({ enforce: true, names: [] }, "stage.example.org");
-    assert.equal(r.status, 400);
+    assert.equal(r.status, 409);
     assert.match(r.body, /lock you out/);
     assert.equal(hostNames.enforcing, false);
     assert.equal((await post({ enforce: true, names: ["stage.example.org"] }, "stage.example.org")).status, 200);
@@ -223,6 +226,62 @@ describe("turning refusal on through the route", () => {
     });
     assert.equal(r.status, 403);
     assert.equal(hostNames.enforcing, false);
+  });
+});
+
+// Removing a name is the other way into the state turning refusal on guards: the
+// operator's own name off the list while refusal is on.
+describe("removing a name through the route", () => {
+  const json = { "Content-Type": "application/json" };
+  const post = (body: unknown, host?: string) =>
+    server.send("POST", "/api/security/host-names", { headers: { ...json, ...(host ? { Host: `${host}:${server.port}` } : {}) }, body: JSON.stringify(body) });
+  const listed = () => hostNames.view().accepted.map((a) => a.name).sort();
+
+  beforeEach(async () => {
+    for (const host of ["stage.example.org", "ha.example.org"]) await server.send("GET", "/api/version", { headers: { Host: `${host}:${server.port}` } });
+    assert.equal((await post({ enforce: true, names: ["stage.example.org", "ha.example.org"] })).status, 200);
+  });
+
+  test("with refusal on, the name the request arrived by is refused with a 409, logged, and stays", async () => {
+    const lines: string[] = [];
+    console.log = (...args: unknown[]) => void lines.push(args.join(" "));
+    let r;
+    try {
+      r = await post({ remove: "stage.example.org" }, "stage.example.org");
+    } finally {
+      console.log = () => {};
+    }
+    assert.equal(r.status, 409);
+    assert.match(r.body, /lock you out/);
+    assert.deepEqual(listed(), ["ha.example.org", "stage.example.org"]);
+    assert.equal((await server.send("GET", "/api/version", { headers: { Host: `stage.example.org:${server.port}` } })).status, 200);
+    assert.deepEqual(
+      lines.filter((l) => l.startsWith("[security]")),
+      ['[security] host names: refused to remove "stage.example.org": the request arrived by that name and refusal is on'],
+    );
+  });
+
+  test("the Host header's case, port and trailing dot are read as the refusal check reads them", async () => {
+    const r = await post({ remove: "stage.example.org" }, "Stage.Example.org.");
+    assert.equal(r.status, 409);
+    assert.deepEqual(listed(), ["ha.example.org", "stage.example.org"]);
+  });
+
+  test("another name is removed from the name in use", async () => {
+    const r = await post({ remove: "ha.example.org" }, "stage.example.org");
+    assert.equal(r.status, 200);
+    assert.deepEqual(listed(), ["stage.example.org"]);
+  });
+
+  test("the name in use is removed from the server's IP address", async () => {
+    assert.equal((await post({ remove: "stage.example.org" })).status, 200);
+    assert.deepEqual(listed(), ["ha.example.org"]);
+  });
+
+  test("with refusal off, the name in use can be removed: it is still answered", async () => {
+    assert.equal((await post({ enforce: false })).status, 200);
+    assert.equal((await post({ remove: "stage.example.org" }, "stage.example.org")).status, 200);
+    assert.deepEqual(listed(), ["ha.example.org"]);
   });
 });
 

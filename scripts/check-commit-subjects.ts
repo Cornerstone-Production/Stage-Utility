@@ -28,9 +28,9 @@ const ALL_TYPES = [...BREAKABLE, ...COMMIT_TYPE_FILE.revert];
 
 const SCOPE = "(?:\\([a-z0-9.+/-]+\\))?";
 
-/** type(scope)!: subject — scope is lower-case and takes no spaces or commas. */
+/** type(scope)!: subject — scope is lower-case and takes no spaces or commas; the subject starts with a non-space and does not end in a period. */
 export const SUBJECT_PATTERN = new RegExp(
-  `^(?:(?:${BREAKABLE.join("|")})${SCOPE}!?|(?:${COMMIT_TYPE_FILE.revert.join("|")})${SCOPE}): .+`,
+  `^(?:(?:${BREAKABLE.join("|")})${SCOPE}!?|(?:${COMMIT_TYPE_FILE.revert.join("|")})${SCOPE}): (?=\\S).*[^.]$`,
 );
 
 /**
@@ -40,7 +40,7 @@ export const SUBJECT_PATTERN = new RegExp(
  * to rewrite the branch, and beta and main are never force-pushed. The generated
  * form is unambiguous.
  */
-export const REVERT_PATTERN = /^Revert ".+"/;
+export const REVERT_PATTERN = /^Revert ".+"$/;
 
 export function subjectIsValid(subject: string): boolean {
   return SUBJECT_PATTERN.test(subject) || REVERT_PATTERN.test(subject);

@@ -89,7 +89,8 @@ browser. The Chromium line appears there at every panel start.
   buffering the event stream. Add `?transport=poll` to the URL —
   [The panel's browser](#the-panels-browser). The server's
   [`/log`](../ops/updates-and-logs.md) confirms it took:
-  `[events] poll client <id> started`.
+  the `[events]` count line names one more poll client, as in
+  `[events] 2 streams, 1 poll client (was 2 streams, 0 poll clients)`.
 - A clock or countdown reading wrong is not the panel's own clock showing
   through: the page renders the server's time, not the panel's. The panel has no
   NTP and its clock drifts freely, which is expected and does not reach the

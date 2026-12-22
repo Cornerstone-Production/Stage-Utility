@@ -20,6 +20,8 @@
 // view or service type is called "__proto__", so a request using one is not a
 // request worth guessing the intent of.
 
+import { Refused } from "./refused.js";
+
 /** Keys that reach the prototype chain instead of the object. */
 const FORBIDDEN = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -27,6 +29,10 @@ const FORBIDDEN = new Set(["__proto__", "constructor", "prototype"]);
 export function isSafeKey(key: string): boolean {
   return !FORBIDDEN.has(key);
 }
+
+/** A key refused by assertSafeKey. Every such key arrives from a request or a
+ *  file, so it is the caller's input that is wrong: a 400, not a 500. */
+export class UnsafeKeyError extends Refused {}
 
 /**
  * Throw if `key` would write through to the prototype chain.
@@ -36,7 +42,7 @@ export function isSafeKey(key: string): boolean {
  */
 export function assertSafeKey(key: string, what: string): void {
   if (!isSafeKey(key)) {
-    throw new Error(`${what}: "${key}" is not an allowed identifier`);
+    throw new UnsafeKeyError(`${what}: "${key}" is not an allowed identifier`);
   }
 }
 
@@ -54,4 +60,17 @@ export function withoutUnsafeKeys<T extends object>(obj: T): T {
     delete clean[k];
   }
   return (clean ?? obj) as T;
+}
+
+/**
+ * Is this name safe as a field of a plain data object built from a file (a CSV
+ * column, a meter's metric name)?
+ *
+ * Narrower than isSafeKey: "prototype" is an ordinary name on an object that
+ * is not a function, and a meter or a CSV may use it. "__proto__" reaches the
+ * object's prototype on any write, and "constructor" reads as Object itself,
+ * so writing through `obj[name].x` lands on Object.
+ */
+export function isSafeFieldName(key: string): boolean {
+  return key !== "__proto__" && key !== "constructor";
 }

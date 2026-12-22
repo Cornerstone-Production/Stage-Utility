@@ -13,7 +13,7 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { routerWithBaptismDestination } from "../../test-fixtures/router.js";
 import { fmtTime } from "./overview-data.js";
@@ -126,7 +126,6 @@ function installFetch(opts: { baptisms?: boolean; timelineRecords?: unknown[] } 
     if (url === "/api/service-timeline") return ok(opts.timelineRecords ?? [timeline()]);
     if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
     if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/spl/visible-metrics") return ok({ metrics: [] });
     if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
     // Null when the list is empty: that is the arrival-ramp state — attendance
     // is recording and no plan item has gone live, so no timeline record
@@ -185,7 +184,13 @@ describe("the History service page", () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
   });
 
-  beforeEach(() => cleanup());
+  // The page's clock is pinned to the fixture's day (pinPageClock): a live chart
+  // runs its axis to the clock, and on the host's an axis back to this date grew
+  // slower to draw every day the suite ran.
+  beforeEach(async () => {
+    cleanup();
+    await pinPageClock(Date.parse(iso("21:00:00")));
+  });
 
   test("composes a header and three cards, in the nav's order", async (t) => {
     installFetch();
@@ -326,7 +331,6 @@ describe("the History service page", () => {
       if (url === "/api/service-timeline") return ok([tl]);
       if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
       if (url === "/api/spl/summary") return ok([]);
-      if (url === "/api/spl/visible-metrics") return ok({ metrics: [] });
       if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
       if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(tl);
       if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
@@ -417,7 +421,6 @@ describe("the History service page", () => {
       if (url === "/api/service-timeline") return ok([tl]);
       if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
       if (url === "/api/spl/summary") return ok([]);
-      if (url === "/api/spl/visible-metrics") return ok({ metrics: [] });
       if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
       if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(tl);
       if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
@@ -481,7 +484,6 @@ describe("the History service page", () => {
       if (url === "/api/service-timeline") return ok([tl]);
       if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
       if (url === "/api/spl/summary") return ok([]);
-      if (url === "/api/spl/visible-metrics") return ok({ metrics: [] });
       if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
       if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(tl);
       if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
@@ -530,7 +532,6 @@ describe("the History service page", () => {
       if (url === "/api/service-timeline") return ok([timeline()]);
       if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
       if (url === "/api/spl/summary") return ok([]);
-      if (url === "/api/spl/visible-metrics") return ok({ metrics: [] });
       if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
       if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline());
       if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
@@ -563,7 +564,6 @@ describe("the History service page", () => {
       if (url === "/api/service-timeline") return ok([timeline()]);
       if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
       if (url === "/api/spl/summary") return ok([]);
-      if (url === "/api/spl/visible-metrics") return ok({ metrics: [] });
       if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
       if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline());
       if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
@@ -596,7 +596,6 @@ describe("the History service page", () => {
       if (url === "/api/service-timeline") return ok([timeline()]);
       if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
       if (url === "/api/spl/summary") return ok([]);
-      if (url === "/api/spl/visible-metrics") return ok({ metrics: [] });
       if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
       if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline());
       if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
@@ -864,7 +863,6 @@ describe("the History service page", () => {
       // asked it again (matching the bug's own "until the page is reopened").
       if (url === "/api/attendance/history?summary=1") return ok([attendance(), sourceAttendance()]);
       if (url === "/api/spl/summary") return ok([]);
-      if (url === "/api/spl/visible-metrics") return ok({ metrics: [] });
       if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
       if (url === `/api/service-timeline/${encodeURIComponent(SOURCE_KEY)}`) return ok(sourceTimeline());
       if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline());

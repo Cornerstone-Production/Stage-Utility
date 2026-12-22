@@ -6,7 +6,7 @@ import { after, beforeEach, describe, test } from "node:test";
 import { installDom } from "../../../test-dom.js";
 
 const teardown = installDom();
-const { addDefaultOnce, hasStoredChoice, readStoredKeys, seedStoredKeys } = await import("./prefs.js");
+const { addDefaultOnce, readStoredKeys } = await import("./prefs.js");
 
 const KEY = "attendance:visibleMetrics";
 const ALLOWED = ["occupancy", "attendance", "avg", "items", "peak", "lowest", "samples"] as const;
@@ -93,38 +93,6 @@ describe("addDefaultOnce", () => {
     addDefaultOnce(KEY, "average");
     addDefaultOnce(KEY, "lowest");
     assert.deepEqual(JSON.parse(localStorage.getItem(KEY) as string), ["peak", "average", "lowest"]);
-  });
-});
-
-describe("seedStoredKeys", () => {
-  test("writes into a browser that has never chosen", () => {
-    seedStoredKeys(KEY, ["peak", "samples"]);
-    assert.deepEqual(readStoredKeys(KEY, ALLOWED, FALLBACK), ["peak", "samples"]);
-  });
-
-  test("NEVER over an existing choice", () => {
-    // The seed carries a server-side setting into this browser once. Written
-    // again it would overwrite the operator's own selection with whatever the
-    // server still holds, every time the page was opened.
-    localStorage.setItem(KEY, JSON.stringify(["lowest"]));
-    seedStoredKeys(KEY, ["peak", "samples"]);
-    assert.deepEqual(readStoredKeys(KEY, ALLOWED, FALLBACK), ["lowest"]);
-  });
-
-  test("an EMPTY existing choice is still a choice", () => {
-    // Unticking everything is what an empty list means. Seeding over it would
-    // undo it — the same bug one level down.
-    localStorage.setItem(KEY, JSON.stringify([]));
-    seedStoredKeys(KEY, ["peak"]);
-    assert.deepEqual(readStoredKeys(KEY, ALLOWED, FALLBACK), []);
-  });
-});
-
-describe("hasStoredChoice", () => {
-  test("false before, true after — including for an empty choice", () => {
-    assert.equal(hasStoredChoice(KEY), false);
-    localStorage.setItem(KEY, JSON.stringify([]));
-    assert.equal(hasStoredChoice(KEY), true);
   });
 });
 

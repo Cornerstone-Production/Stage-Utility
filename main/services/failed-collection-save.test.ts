@@ -34,7 +34,7 @@ const TMP = tempDataDir("stage-failed-list-", { home: true });
 const { oscManager } = await import("./osc-manager.js");
 const { oscStore } = await import("./osc-store.js");
 const { rosstalkManager } = await import("./rosstalk-manager.js");
-const { rosstalkStore } = await import("./rosstalk-store.js");
+const { rosstalkSettings, rosstalkTargets } = await import("./rosstalk-store.js");
 const { wirelessManager } = await import("./wireless-manager.js");
 const { wirelessStore } = await import("./wireless-store.js");
 const { automationEngine } = await import("./automation-engine.js");
@@ -170,8 +170,8 @@ const lists: List[] = [
   },
   {
     name: "rosstalk targets",
-    owner: rosstalkStore,
-    method: "saveTargets",
+    owner: rosstalkTargets,
+    method: "save",
     rows: () => rosstalkManager.listTargets().map(configRow),
     saved: (p) => p as Record<string, unknown>[],
     seed: () => {
@@ -356,8 +356,8 @@ const withdrawals: Withdrawal[] = [
   {
     name: "removing a RossTalk target",
     tag: "[rosstalk]",
-    owner: rosstalkStore,
-    method: "saveTargets",
+    owner: rosstalkTargets,
+    method: "save",
     saved: (p) => p as Record<string, unknown>[],
     seed: () => {
       clearWithdrawals(rosstalkManager);
@@ -372,8 +372,8 @@ const withdrawals: Withdrawal[] = [
   {
     name: "switching off a RossTalk target",
     tag: "[rosstalk]",
-    owner: rosstalkStore,
-    method: "saveTargets",
+    owner: rosstalkTargets,
+    method: "save",
     saved: (p) => p as Record<string, unknown>[],
     seed: () => {
       clearWithdrawals(rosstalkManager);
@@ -534,9 +534,9 @@ for (const w of withdrawals) {
 
 describe("beside an edit whose save is out", () => {
   it("a connection state reported meanwhile is kept when the edit lands", async (t) => {
-    internals<unknown>(rosstalkManager).targets = [rossTarget("a"), rossTarget("b")];
+    internals<unknown>(rosstalkManager).targets = [rossTarget("a"), rossTarget("b", true)];
     clearWithdrawals(rosstalkManager);
-    const pending = holdSaves(t, rosstalkStore, "saveTargets");
+    const pending = holdSaves(t, rosstalkTargets, "save");
     const call = rosstalkManager.updateTarget({ id: "b", patch: { name: "B2" } });
     await heldSave(pending, 0);
     // What a socket's state callback does: it writes the row in memory by id.
@@ -555,7 +555,7 @@ describe("beside an edit whose save is out", () => {
     internals<unknown>(rosstalkManager).targets = [rossTarget("a", true), rossTarget("b")];
     clearWithdrawals(rosstalkManager);
     (rosstalkManager as unknown as { reapply: () => void }).reapply();
-    const pending = holdSaves(t, rosstalkStore, "saveTargets");
+    const pending = holdSaves(t, rosstalkTargets, "save");
     const ahead = rosstalkManager.updateTarget({ id: "b", patch: { name: "B2" } });
     await heldSave(pending, 0);
     const off = settled(rosstalkManager.updateTarget({ id: "a", patch: { enabled: false, name: "A2" } }));
@@ -682,12 +682,12 @@ describe("against the real stores", () => {
       const drained = () =>
         internals<{ queue: { enqueue: (fn: () => Promise<void>) => Promise<void> } }>(oscManager).saved.queue.enqueue(async () => {});
       for (let i = 0; i < 3; i++) {
-        await rosstalkStore.saveSimulate(true);
+        await rosstalkSettings.update((c) => ({ ...c, simulate: true }));
         await drained();
       }
       assert.equal(warned.filter((l) => /still not saved/.test(l)).length, 1, `said more than once: ${warned.join("|")}`);
       await heal();
-      await rosstalkStore.saveSimulate(true);
+      await rosstalkSettings.update((c) => ({ ...c, simulate: true }));
       await drained();
       assert.ok(!(await onDisk("osc-targets.json")).includes(id));
     });
@@ -702,9 +702,12 @@ describe("against the real stores", () => {
         await heal();
         assert.ok((await onDisk(c.file)).includes(id), "the failed removal reached the file after all");
         // Any store's write landing: the disk takes writes again. Not this list's.
-        await rosstalkStore.saveSimulate(true);
+        await rosstalkSettings.update((c) => ({ ...c, simulate: true }));
         const deadline = Date.now() + 2000;
-        while ((await onDisk(c.file)).includes(id) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+        // The file is in place at the rename; the save resolves, and logs, once the
+        // directory is flushed after it. So wait for both.
+        const savedNow = () => logged.some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l));
+        while (((await onDisk(c.file)).includes(id) || !savedNow()) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
         assert.ok(!(await onDisk(c.file)).includes(id), "the removal was still owed to the file, so a restart would bring it back");
         assert.ok(
           logged.some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l)),

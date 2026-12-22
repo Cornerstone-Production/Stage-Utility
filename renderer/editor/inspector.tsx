@@ -4,7 +4,8 @@
 // type is added. It has nothing to do with the canvas beside it: it reads the
 // selection and writes config and style back.
 
-import { useState, useEffect, type MutableRefObject } from "react";
+import { useState, useEffect } from "react";
+import { useLatestRef } from "../lib/use-latest-ref";
 import {
   Trash2Icon,
   CopyIcon,
@@ -95,7 +96,7 @@ import { ResponsiveControls } from "./responsive-controls";
 import { MessagesGroupsPicker } from "./messages-groups-picker";
 import { ButtonInspector } from "./button-inspector";
 import { EmbeddedViewRows } from "./embedded-view-rows";
-import type { PressSettle } from "./button-presses";
+import type { PressSettles } from "./button-presses";
 import { cn } from "../lib/cn";
 import { ColorField } from "../components/ui/color-field";
 import {
@@ -328,9 +329,10 @@ export function RossTalkButtonConfig({
             label={p.label}
             hint={p.help}
             value={Number(c.params[p.key] ?? numberParamDefault(p))}
+            step={1}
             min={p.min}
             max={p.max}
-            onChange={(n) => onConfig({ ...c, params: { ...c.params, [p.key]: n } })}
+            onChange={(n) => onConfig({ ...c, params: { ...c.params, [p.key]: Math.round(n) } })}
           />
         ) : p.type === "enum" ? (
           <RowSelect
@@ -549,6 +551,8 @@ export function PlanAttachmentConfig({
   // both it and a thrown fetch used to read "No documents on the current plan".
   const { failed, fail, clear } = useFailedReads<"files">("layout-editor");
   const [fitting, setFitting] = useState(false);
+  // The box may be dragged or resized while the file loads.
+  const latest = useLatestRef({ o, canvas });
   // The files are the current plan's, from Planning Center, so they are asked
   // for only once it is connected, and until then the picker says to connect
   // it rather than that the plan has none (see pcoConnected).
@@ -613,8 +617,9 @@ export function PlanAttachmentConfig({
       );
       if (r && typeof r === "object" && r.height > 0) {
         const aspect = r.width / r.height; // w:h of the image in px
-        const newH = (o.w * canvas.width) / aspect / canvas.height;
-        onGeom({ h: clamp(newH, MIN, 1 - o.y) });
+        const { o: now, canvas: cv } = latest.current;
+        const newH = (now.w * cv.width) / aspect / cv.height;
+        onGeom({ h: clamp(newH, MIN, 1 - now.y) });
       } else {
         // Nothing to size the box to. Doing nothing read as a button that does not work.
         toast.error(r === "empty" ? `No file matching "${match}" is on the current plan, so the box was left as it is.` : couldNotLoad);
@@ -838,7 +843,7 @@ export function ReaperLiveLabel() {
 }
 
 export function Inspector({
-  o, viewId, viewName, draftObjects, pressSettleRef, onBound, canvas, parentW, parentH, nested, locked, onGeom, onStyle, onResetLook, onConfig, onReorder, onDuplicate, onRemove, onReparentOut, onToggleLock, onSaveGroup, onSnapToGrid,
+  o, viewId, viewName, draftObjects, pressSettles, onBound, canvas, parentW, parentH, nested, locked, onGeom, onStyle, onResetLook, onConfig, onReorder, onDuplicate, onRemove, onReparentOut, onToggleLock, onSaveGroup, onSnapToGrid,
 }: {
   o: LayoutObject;
   /** The view being edited (`"home"` for Home) and its name: which Buttons' own commands are this one's. */
@@ -846,8 +851,8 @@ export function Inspector({
   viewName: string;
   /** Every object of the layout being edited, as drafted, nested ones inside their parents. */
   draftObjects: readonly LayoutObject[];
-  /** Filled by a Button's Presses control with the wait the editor's Save does first. */
-  pressSettleRef?: MutableRefObject<PressSettle | null>;
+  /** Joined by every Button's Presses control: what the editor's Save waits on first. */
+  pressSettles?: PressSettles;
   /** A Button's pick, bound by the server: see ButtonPresses. */
   onBound: (cue: string | null, layoutRev: number | undefined) => void;
   canvas: LayoutCanvas;
@@ -1534,7 +1539,7 @@ export function Inspector({
               </span>
               {args.map((a, i) => (
                 <div key={i} className="flex items-center gap-1">
-                  <Select value={a.type} onValueChange={(v: string) => setArg(i, { type: v as OscArg["type"] })}>
+                  <Select value={a.type} onValueChange={(v: string) => setArg(i, { type: v as OscArg["type"], ...(v === "i" || v === "f" ? { value: Number.isFinite(Number(a.value)) ? Number(a.value) : 0 } : {}) })}>
                     <SelectTrigger aria-label={`Argument ${i + 1} type`} className="w-20"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="i">int</SelectItem>
@@ -1544,19 +1549,28 @@ export function Inspector({
                       <SelectItem value="F">false</SelectItem>
                     </SelectContent>
                   </Select>
-                  {a.type !== "T" && a.type !== "F" && (
+                  {(a.type === "i" || a.type === "f") && (
+                    <NumberField
+                      aria-label={`Argument ${i + 1} value`}
+                      value={Number(a.value)}
+                      step={a.type === "i" ? 1 : 0.01}
+                      className="flex-1 min-w-0"
+                      onChange={(n) => setArg(i, { value: a.type === "i" ? Math.round(n) : n })}
+                    />
+                  )}
+                  {a.type === "s" && (
                     <Input aria-label={`Argument ${i + 1} value`} value={String(a.value ?? "")} onChange={(e) => setArg(i, { value: e.target.value })} placeholder="value" className="flex-1 min-w-0 text-fg" />
                   )}
                   <Button variant="transparent" size="small" iconOnly onClick={() => onConfig({ ...c, args: args.filter((_, idx) => idx !== i) })} aria-label="Remove argument"><Trash2Icon className="size-3.5 text-fg-muted" /></Button>
                 </div>
               ))}
-              <Button variant="transparent" size="small" className="self-start" onClick={() => onConfig({ ...c, args: [...args, { type: "i", value: "1" }] })}>Add argument</Button>
+              <Button variant="transparent" size="small" className="self-start" onClick={() => onConfig({ ...c, args: [...args, { type: "i", value: 1 }] })}>Add argument</Button>
             </div>
             <RowSwitch label="Feedback" hint="Reflect the device's state on the button: watch a return OSC address and recolor the button when its value matches (e.g. light up when the channel is live)." checked={!!fb} onChange={(v) => onConfig({ ...c, feedback: v ? { address: c.address || "/", equals: 1 } : null })} />
             {fb && (
               <>
                 <RowText label="Watch address" value={fb.address} placeholder="/ch/01/mix/on" onChange={(v) => onConfig({ ...c, feedback: { ...fb, address: v } })} />
-                <RowText label="Active when =" value={String(fb.equals ?? "")} placeholder="1 (blank = any truthy)" onChange={(v) => onConfig({ ...c, feedback: { ...fb, equals: v } })} />
+                <RowText label="Active when =" value={String(fb.equals ?? "")} placeholder="1 (blank = any truthy)" onChange={(v) => onConfig({ ...c, feedback: { ...fb, equals: v === "" ? undefined : v } })} />
                 <RowText label="Active color" value={fb.activeColor ?? ""} placeholder="var(--red-9)" onChange={(v) => onConfig({ ...c, feedback: { ...fb, activeColor: v } })} />
               </>
             )}
@@ -1564,7 +1578,7 @@ export function Inspector({
         );
       })()}
       {c.type === "cue-button" && (
-        <ButtonInspector c={c} cues={cues} viewId={viewId} viewName={viewName} objectId={o.id} draftObjects={draftObjects} settleRef={pressSettleRef} onConfig={onConfig} onBound={onBound} />
+        <ButtonInspector c={c} cues={cues} viewId={viewId} viewName={viewName} objectId={o.id} draftObjects={draftObjects} settles={pressSettles} onConfig={onConfig} onBound={onBound} />
       )}
       {c.type === "people-counter" && (() => {
         const zones = peopleCount?.zones ?? [];

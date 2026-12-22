@@ -13,26 +13,31 @@
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import type { PcoReadCache } from "../pco-read-cache.js";
+import type { UpcomingList } from "../upcoming-plans.js";
+import type { PlanDTO, ServiceTypeDTO, UpcomingPlansDTO } from "../../types/pco.js";
+import type { StageState } from "../../types/state.js";
 
 tempDataDir("stage-plans-upcoming-", { home: true });
 
 const { stateRoutes } = await import("./state-routes.js");
 const { viewRoutes } = await import("./view-routes.js");
 const { callRoute } = await import("./route-harness.js");
-const { stageController } = await import("../stage-controller.js");
+const { stageController, upcomingKept } = await import("../stage-controller.js");
+const { pcoHttp } = await import("../pco-http.js");
+const { setPcoAccount } = await import("../fixtures/pco-request.js");
 
+const APP_ID = "app-plans-upcoming";
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.now();
 
 type Mutable = {
   state: Record<string, unknown>;
   broadcast: () => void;
-  // Typed rather than `unknown`, so a change to the cache's shape — the allowlist
-  // joined its key — fails tsc here instead of throwing at runtime inside a case
-  // about something else entirely.
-  upcomingCache: { at: number; days: number; allowed: string[]; plans: UpcomingPlan[]; incomplete: string[] } | null;
-  /** The unavailable answer held for thirty seconds: each case starts without one. */
-  upcomingOutage: { at: number; days: number; allowed: string[]; reason: string } | null;
+  // Typed rather than `unknown`, so a change to the cache's shape fails tsc here instead
+  // of throwing at runtime inside a case about something else entirely. Each case starts
+  // with no list and no held unavailable answer.
+  reads: PcoReadCache;
   listServiceTypes: () => Promise<ServiceTypeDTO[]>;
   readPlans: (serviceTypeId: string) => Promise<{ plans: PlanDTO[]; recentFailed: boolean }>;
 };
@@ -57,10 +62,14 @@ const TYPES: ServiceTypeDTO[] = [
 
 /** Per-type answers the fake `readPlans` serves; a case rewrites this. */
 let byType: Record<string, PlanDTO[] | Error> = {};
+/** How many times the list was built from Planning Center: the fake `listServiceTypes` is
+ *  its first call, so this counts reads that reached Planning Center rather than the cache. */
+let typeReads = 0;
 
 before(() => {
+  // The list is read for the account in use, so one is set.
+  setPcoAccount(pcoHttp, APP_ID, "secret");
   ctl.broadcast = () => {};
-  ctl.listServiceTypes = async () => TYPES;
   ctl.readPlans = async (id: string) => {
     const answer = byType[id] ?? [];
     if (answer instanceof Error) throw answer;
@@ -79,8 +88,14 @@ beforeEach(() => {
     views: [],
     outputs: [],
   };
-  ctl.upcomingCache = null;
-  ctl.upcomingOutage = null;
+  ctl.reads.clear();
+  // Set per case, so a case that replaced it and failed before putting it back does not
+  // leave the next one talking to a broken Planning Center.
+  typeReads = 0;
+  ctl.listServiceTypes = async () => {
+    typeReads++;
+    return TYPES;
+  };
   byType = {
     "st-sun": [plan("sun-now", 5, "Sunday morning"), plan("sun-next", 12, "Sunday morning")],
     "st-youth": [plan("youth-next", 2, "Youth night")],
@@ -166,19 +181,31 @@ describe("GET /api/plans/upcoming", () => {
     );
   });
 
+  // The age is measured on Date.now, so the clock is held still: on the real one a read
+  // that crosses a millisecond between writing its entry and reporting its age answers 1,
+  // which a loaded CI runner did.
   it("reports the cache age, in the body and in a header", async () => {
-    const first = await callRoute(stateRoutes, "/api/plans/upcoming");
-    assert.equal((first.json as UpcomingPlansDTO).cacheAgeMs, 0, "a fresh read is not cached");
-    assert.equal(first.headers["X-Plans-Cache-Age-Ms"], "0");
+    const realNow = Date.now;
+    let clock = NOW;
+    Date.now = () => clock;
+    try {
+      const first = await callRoute(stateRoutes, "/api/plans/upcoming");
+      assert.equal((first.json as UpcomingPlansDTO).cacheAgeMs, 0, "a fresh read is not cached");
+      assert.equal(first.headers["X-Plans-Cache-Age-Ms"], "0");
 
-    // The second read must not reach the fake at all — that is what the cache is
-    // for, and a quota spent per switcher open is what it exists to avoid.
-    byType["st-youth"] = new Error("should not be asked again");
-    const second = await callRoute(stateRoutes, "/api/plans/upcoming");
-    const body = second.json as UpcomingPlansDTO;
-    assert.equal(body.plans.length, 3);
-    assert.ok(body.cacheAgeMs >= 0);
-    assert.equal(body.unavailable, undefined);
+      // The second read must not reach the fake at all — that is what the cache is
+      // for, and a quota spent per switcher open is what it exists to avoid.
+      byType["st-youth"] = new Error("should not be asked again");
+      clock += 90_000;
+      const second = await callRoute(stateRoutes, "/api/plans/upcoming");
+      const body = second.json as UpcomingPlansDTO;
+      assert.equal(body.plans.length, 3);
+      assert.equal(body.cacheAgeMs, 90_000, "the age is how long ago the entry was read");
+      assert.equal(second.headers["X-Plans-Cache-Age-Ms"], "90000");
+      assert.equal(body.unavailable, undefined);
+    } finally {
+      Date.now = realNow;
+    }
   });
 });
 
@@ -194,21 +221,22 @@ describe("when the allowlist changes", () => {
 
     await stageController.setAllowedServiceTypes(["st-youth"]);
 
+    // Counted, not read off cacheAgeMs: a stale entry written in the same millisecond is
+    // age 0 too, and a fresh one that crosses a millisecond is not.
     const second = await callRoute(stateRoutes, "/api/plans/upcoming");
+    assert.equal(typeReads, 2, "it really refetched rather than filtering a stale list");
     const body = second.json as UpcomingPlansDTO;
     assert.deepEqual(
       body.plans.map((p) => p.planId),
       ["youth-next"],
       "a switcher still walking a type the operator turned off saves overrides nothing will ever read",
     );
-    assert.equal(body.cacheAgeMs, 0, "and it really refetched rather than filtering a stale list");
   });
 
   // The two halves are not the same guard. Keying on the allowlist stops a stale
   // entry being served on the FRESH path; dropping the entry outright is what
   // stops it being served on the UNAVAILABLE path, which hands back the last good
-  // list whatever its key. Without the clear, turning a service type off and then
-  // losing Planning Center left the switcher still walking that type's plans.
+  // list whatever window it was read for, less the types now turned off.
   it("and a Planning Center outage right afterwards does not resurrect the old list", async () => {
     ctl.state.planMode = "manual";
     await callRoute(stateRoutes, "/api/plans/upcoming");
@@ -232,6 +260,35 @@ describe("when the allowlist changes", () => {
     }
   });
 
+  // The clear above runs while a read made under the OLD allowlist can still be in
+  // flight, and that read lands afterwards and is kept as the last good list. Losing
+  // Planning Center next then answered with the type the operator had just turned off.
+  it("and a read still running when the allowlist changes does not come back in an outage", async () => {
+    ctl.state.planMode = "manual";
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    ctl.listServiceTypes = async () => {
+      await held;
+      return TYPES;
+    };
+    const running = callRoute(stateRoutes, "/api/plans/upcoming");
+    await new Promise((resolve) => setImmediate(resolve)); // the read has started
+    await stageController.setAllowedServiceTypes(["st-youth"]);
+    release();
+    await running;
+
+    ctl.listServiceTypes = async () => {
+      throw new Error("connect ECONNREFUSED");
+    };
+    const body = (await callRoute(stateRoutes, "/api/plans/upcoming")).json as UpcomingPlansDTO;
+    assert.equal(body.unavailable, "connect ECONNREFUSED");
+    assert.deepEqual(
+      body.plans.map((p) => p.serviceTypeId),
+      ["st-youth"],
+      "the outage answer still walks a service type the operator turned off",
+    );
+  });
+
   it("and a cache entry made under a different allowlist is never served", async () => {
     // The allowlist moved WITHOUT going through setAllowedServiceTypes — a
     // restore, or a future writer. The cache key has to carry it too, or the
@@ -241,9 +298,9 @@ describe("when the allowlist changes", () => {
     ctl.state.allowedServiceTypeIds = ["st-youth"];
 
     const r = await callRoute(stateRoutes, "/api/plans/upcoming");
+    assert.equal(typeReads, 2, "the entry made under the old allowlist answered instead of a read");
     const body = r.json as UpcomingPlansDTO;
     assert.deepEqual(body.plans.map((p) => p.planId), ["youth-next"]);
-    assert.equal(body.cacheAgeMs, 0);
   });
 });
 
@@ -257,15 +314,13 @@ describe("when Planning Center cannot answer", () => {
     const body = r.json as UpcomingPlansDTO;
     assert.deepEqual(body.plans, []);
     assert.equal(body.unavailable, "Planning Center is not configured");
-    ctl.listServiceTypes = async () => TYPES;
   });
 
   it("serves the last good list, aged, when there is one", async () => {
     await callRoute(stateRoutes, "/api/plans/upcoming");
-    ctl.upcomingCache = {
-      at: NOW - 10 * 60 * 1000,
-      days: 60,
-      allowed: [],
+    // The list read ten minutes ago, kept as the last good one and no longer served.
+    ctl.reads.clear();
+    const list: UpcomingList = {
       incomplete: [],
       plans: [
         {
@@ -279,6 +334,14 @@ describe("when Planning Center cannot answer", () => {
         },
       ],
     };
+    // Kept with the clock ten minutes back, so it is kept as read then.
+    const realNow = Date.now;
+    Date.now = () => NOW - 10 * 60 * 1000;
+    try {
+      await ctl.reads.read("upcoming-list", async () => list, { keepLastGood: upcomingKept(APP_ID) });
+    } finally {
+      Date.now = realNow;
+    }
     ctl.listServiceTypes = async () => {
       throw new Error("connect ECONNREFUSED");
     };
@@ -287,7 +350,6 @@ describe("when Planning Center cannot answer", () => {
     assert.deepEqual(body.plans.map((p) => p.planId), ["sun-now"]);
     assert.equal(body.unavailable, "connect ECONNREFUSED");
     assert.ok(body.cacheAgeMs >= 10 * 60 * 1000, "an operator must be able to see how stale this is");
-    ctl.listServiceTypes = async () => TYPES;
   });
 
   it("one unreachable service type does not empty the whole list", async () => {

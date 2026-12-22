@@ -17,19 +17,15 @@
 //
 // and every <tableColumn name> must match the header cell's text exactly.
 //
-// All of it is therefore done in one pass in `write`, which runs last and can both
-// read and overwrite the parts the writer already produced. Spreading it across
-// per-file transforms meant depending on the order those fire in, which is how the
-// first attempt ended up with table columns named "Column1".
-//
-// The headers are passed IN rather than read back out of the sheet. Header text
-// lives in xl/sharedStrings.xml, which does not exist yet when this runs — reading
-// it returns undefined, which is the second way those columns ended up as
-// "Column1". The caller builds the sheets and already knows every heading.
+// Patch all workbook parts in the final write pass, when they can be read and overwritten.
+// Supply the headers because xl/sharedStrings.xml is unavailable during that pass.
+
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 
 import { escapeHtml } from "./html-escape.js";
 
-function columnName(index: number): string {
+/** A 1-based column number as its letters: 1 is A, 27 is AA, 16384 is XFD. */
+export function columnName(index: number): string {
   let out = "";
   let n = index;
   while (n > 0) {
@@ -73,9 +69,7 @@ export function tableFeature(specs: readonly TableSpec[], namePrefix = "Data") {
           sheetsOptions: unknown[],
           properties: { read(path: string): unknown },
         ): Record<string, string> | undefined {
-          // `read` hands back whatever the writer stored — a Buffer for the node
-          // build, not a string. Reading it as a string silently matched nothing,
-          // which is how the table columns first came out named "Column1".
+          // `read` returns a Buffer under Node.
           const read = (path: string): string | undefined => {
             const raw = properties.read(path);
             return raw == null ? undefined : typeof raw === "string" ? raw : String(raw);
@@ -149,4 +143,22 @@ export function tableFeature(specs: readonly TableSpec[], namePrefix = "Data") {
       },
     },
   };
+}
+
+/**
+ * write-excel-file writes a carriage return as itself, and every XML reader turns a
+ * line end in text into a bare line feed, so "a\r\nb" would come back "a\nb", from
+ * this app's import and from Excel alike. Excel writes one as `_x000D_`, which any
+ * spreadsheet reader turns back into the character. Every cell the app writes is a shared
+ * string, so that part is the one to rewrite; the writer has already escaped any
+ * `_x000D_` the text held, so the new ones are unambiguous.
+ */
+export function keepCarriageReturns(book: Buffer): Buffer {
+  const parts = unzipSync(book);
+  const strings = parts["xl/sharedStrings.xml"];
+  if (!strings) throw new Error("the workbook has no shared strings to carry its carriage returns");
+  const text = strFromU8(strings);
+  if (!text.includes("\r")) return book;
+  parts["xl/sharedStrings.xml"] = strToU8(text.replaceAll("\r", "_x000D_"));
+  return Buffer.from(zipSync(parts));
 }

@@ -18,6 +18,7 @@ import { TargetBadge } from "./connection-badge";
 import { IntegrationRowList, ListSettingRow } from "./integration-row-list";
 import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { errorMessage } from "@main/services/errors";
+import { TARGET_NAME_MAX, TARGET_TEXT_MAX } from "@main/services/target-list";
 import { logFailure } from "../lib/report-failure";
 
 /** Where the server pushes the list each save also answers with. */
@@ -74,6 +75,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
           value={name.draft}
           onChange={(e: ChangeEvent<HTMLInputElement>) => name.setDraft(e.target.value)}
           onBlur={name.commit}
+          maxLength={TARGET_NAME_MAX}
           placeholder="Target name"
           className="w-40 min-w-0"
           aria-label="Target name"
@@ -91,11 +93,12 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
           value={host}
           onChange={(e: ChangeEvent<HTMLInputElement>) => setHost(e.target.value)}
           onBlur={() => patchConfig({ host: host.trim() })}
+          maxLength={TARGET_TEXT_MAX}
           placeholder="192.168.1.50"
           className="flex-1 min-w-0"
           aria-label="Host"
         />
-        <NumberInput value={port} onChange={setPort} onCommit={() => patchConfig({ port })} min={1} max={65535} className="w-44" aria-label="Port" />
+        <NumberInput value={port} onChange={setPort} onCommit={(n) => patchConfig({ port: n })} min={1} max={65535} className="w-44" aria-label="Port" />
       </div>
 
       <div className="flex items-center gap-2 pl-1">
@@ -103,11 +106,12 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
           value={sub}
           onChange={(e: ChangeEvent<HTMLInputElement>) => setSub(e.target.value)}
           onBlur={() => patchConfig({ subscribeAddress: sub.trim() })}
+          maxLength={TARGET_TEXT_MAX}
           placeholder="Subscribe/keepalive address (optional, e.g. /xremote)"
           className="flex-1 min-w-0"
           aria-label="Subscribe address"
         />
-        <NumberInput value={subSec} onChange={setSubSec} onCommit={() => patchConfig({ subscribeIntervalSec: subSec })} min={1} max={60} suffix="s" className="w-28" aria-label="Subscribe interval seconds" />
+        <NumberInput value={subSec} onChange={setSubSec} onCommit={(n) => patchConfig({ subscribeIntervalSec: n })} min={1} max={60} suffix="s" className="w-28" aria-label="Subscribe interval seconds" />
         <InfoHint>
           Optional. Some gear (e.g. Behringer/Midas) only sends feedback while it keeps hearing from a
           subscriber — enter the address it expects (like /xremote) and how often to send it. Leave blank
@@ -163,10 +167,10 @@ export function OscTargetsPanel({ className }: { className?: string }) {
     }
   }
 
-  async function commitPort() {
-    if (portInput === portQuery.data?.port) return;
+  async function commitPort(port: number) {
+    if (port === portQuery.data?.port) return;
     try {
-      const next = await ipc<{ port: number }>("osc:setFeedbackPort", { port: portInput });
+      const next = await ipc<{ port: number }>("osc:setFeedbackPort", { port });
       queryClient.setQueryData(["osc:getFeedbackPort"], next);
       setPortInput(next.port);
       toast.success(`OSC feedback port set to ${next.port}`);

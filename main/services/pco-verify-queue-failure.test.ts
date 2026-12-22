@@ -17,7 +17,7 @@ const { integrationManager } = await import("./integration-manager.js");
 const { stageController } = await import("./stage-controller.js");
 const { settingsStore } = await import("./settings-store.js");
 const { secretsStore } = await import("./secrets.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { livePoller } = await import("./live-poller.js");
 
 after(() => {
@@ -35,9 +35,11 @@ test("a switch that will not load while the check lands is an error on the tile,
   const onUnhandled = (reason: unknown) => unhandled.push(reason);
   process.on("unhandledRejection", onUnhandled);
   const warned = captureConsole(t, "warn");
-  const realTypes = pcoService.listServiceTypes.bind(pcoService);
+  const realTypes = pcoServicesApi.listServiceTypes.bind(pcoServicesApi);
+  const realCheck = pcoServicesApi.checkCredentials;
+  pcoServicesApi.checkCredentials = async () => (await pcoServicesApi.listServiceTypes()).length;
   const realLoad = settingsStore.load.bind(settingsStore);
-  pcoService.listServiceTypes = async () => {
+  pcoServicesApi.listServiceTypes = async () => {
     // The check was answered; from here the queue's read of the saved switch fails.
     settingsStore.load = async () => {
       throw new Error("settings.json is unreadable");
@@ -55,7 +57,8 @@ test("a switch that will not load while the check lands is an error on the tile,
     assert.ok(warned.some((l) => l.startsWith("[integration-manager]") && l.includes("settings.json is unreadable")), warned.join(" / "));
   } finally {
     process.off("unhandledRejection", onUnhandled);
-    pcoService.listServiceTypes = realTypes;
+    pcoServicesApi.listServiceTypes = realTypes;
+    pcoServicesApi.checkCredentials = realCheck;
     settingsStore.load = realLoad;
   }
 });
@@ -64,10 +67,12 @@ test("credentials that work but a live poller that will not start is an error on
   await settingsStore.patchIntegrationEnabled("planning-center", true);
   const states = (integrationManager as unknown as { states: Map<string, { connection: string; message: string | null }> }).states;
   states.set("planning-center", { id: "planning-center", enabled: true, connection: "connecting", message: null, config: {} } as never);
-  const realTypes = pcoService.listServiceTypes.bind(pcoService);
+  const realTypes = pcoServicesApi.listServiceTypes.bind(pcoServicesApi);
+  const realCheck = pcoServicesApi.checkCredentials;
+  pcoServicesApi.checkCredentials = async () => (await pcoServicesApi.listServiceTypes()).length;
   const realStart = livePoller.start.bind(livePoller);
   const errors = captureConsole(t, "error");
-  pcoService.listServiceTypes = async () => [];
+  pcoServicesApi.listServiceTypes = async () => [];
   livePoller.start = () => {
     throw new Error(`poller exploded reading '${dataDir}/live-state.json'`);
   };
@@ -81,7 +86,8 @@ test("credentials that work but a live poller that will not start is an error on
     assert.ok(!(tile.message ?? "").includes(dataDir), `the tile names the data folder: ${tile.message}`);
     assert.ok(errors.some((l) => l.startsWith("[integration-manager] could not restart the live poller")), errors.join(" / "));
   } finally {
-    pcoService.listServiceTypes = realTypes;
+    pcoServicesApi.listServiceTypes = realTypes;
+    pcoServicesApi.checkCredentials = realCheck;
     livePoller.start = realStart;
   }
 });

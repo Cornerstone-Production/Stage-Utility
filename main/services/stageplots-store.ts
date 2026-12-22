@@ -7,6 +7,7 @@
 // resolves: a plot's venue and background exist, a venue lists exactly its own
 // plots, and its default is one of them.
 
+import { UNSAFE_TEXT } from "../types/is-record.js";
 import { STAGEPLOTS_HASH, STAGEPLOTS_ID, isStagePlotsSecret } from "../types/servicecue-publish.js";
 import {
   PENDING_REASONS,
@@ -28,9 +29,11 @@ import { DataStore } from "./data-store.js";
 import { firstFree, truncatingJoin } from "./first-free.js";
 import { slugText } from "./slug.js";
 import { errorMessage } from "./errors.js";
-import { isRecord } from "../types/is-record.js";
+import { canonicalInstant } from "./field-rules.js";
+import { cutText, isRecord } from "../types/is-record.js";
 import { asArray, asObject, checked, refuse, required, textList, uniqueIds } from "./restore-check.js";
 import { scrub } from "./scrub.js";
+import { CONVERTED_LONG_EDGE } from "./stageplots-convert.js";
 import { fitToHeight, plotHeight, sortPending } from "./stageplots-doc.js";
 import { checkId, checkItems, text } from "./stageplot-items.js";
 
@@ -53,13 +56,6 @@ function planIdProblem(v: unknown): string | null {
   return typeof v === "string" && STAGEPLOT_ID.test(v) ? null : "the plan id must be 1 to 80 letters, digits, - or _";
 }
 
-/** The longest plan date taken, in characters: an ISO instant with an offset is 29. */
-const PLAN_DATE_CHARS = 40;
-
-/** An ISO date with a time on it. A bare date would be read as midnight UTC,
- *  which is the evening before across the Americas. */
-const PLAN_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
-
 /** A plan date as stored: null, or the ISO instant `v` names (isoInstant). */
 function planDateOf(v: unknown): string | null {
   return v === null || v === undefined ? null : isoInstant(v, "the plan date", ", or null");
@@ -70,6 +66,19 @@ export function nameProblem(v: unknown, what: string): string | null {
   if (typeof v !== "string" || v.trim() === "") return `${what} needs a name`;
   if (v.trim().length > STAGEPLOT_LIMITS.nameChars) return `${what}'s name is longer than ${STAGEPLOT_LIMITS.nameChars} characters`;
   return null;
+}
+
+/**
+ * Why `v` cannot be SAVED as a name, or null: nameProblem's rules, and one line.
+ * A name an operator types holds no line break, control character or text-
+ * direction override. checkStagePlotsDoc keeps to nameProblem, so a name already
+ * stored with one still loads.
+ */
+export function inputNameProblem(v: unknown, what: string): string | null {
+  return (
+    nameProblem(v, what) ??
+    (typeof v === "string" && UNSAFE_TEXT.test(v) ? `${what}'s name holds a line break, control or text-direction character` : null)
+  );
 }
 
 function notesProblem(v: unknown, what: string): string | null {
@@ -90,7 +99,7 @@ function fadeProblem(v: unknown, what: string): string | null {
 export function validateVenueInput(body: unknown, { partial }: { partial: boolean }): string | null {
   if (!isRecord(body)) return "the venue must be an object";
   if (!partial || body.name !== undefined) {
-    const p = nameProblem(body.name, "the venue");
+    const p = inputNameProblem(body.name, "the venue");
     if (p) return p;
   }
   if ((!partial || body.kind !== undefined) && !KINDS.includes(body.kind as VenueKind)) return "the venue's kind must be home or offsite";
@@ -106,7 +115,7 @@ export function validateVenueInput(body: unknown, { partial }: { partial: boolea
 export function validatePlotInput(body: unknown, { partial }: { partial: boolean }): string | null {
   if (!isRecord(body)) return "the plot must be an object";
   if (!partial || body.name !== undefined) {
-    const p = nameProblem(body.name, "the plot");
+    const p = inputNameProblem(body.name, "the plot");
     if (p) return p;
   }
   if (body.bgFade !== undefined) {
@@ -169,6 +178,15 @@ export function slugFromName(name: string, taken: (slug: string) => boolean): st
   return firstFree(base, (s) => !usable(s), truncatingJoin(STAGEPLOT_LIMITS.slugChars));
 }
 
+/** The largest value a stored background may carry in each size field: what an upload can make. */
+const BACKGROUND_MAX = {
+  width: CONVERTED_LONG_EDGE,
+  height: CONVERTED_LONG_EDGE,
+  convertedBytes: STAGEPLOT_LIMITS.imageBytes,
+  originalBytes: STAGEPLOT_LIMITS.pdfBytes,
+  pages: STAGEPLOT_LIMITS.pdfPages,
+};
+
 /** What each limit says when it is reached, for a save and a restore alike. */
 const LIMIT_SAYS = {
   venue: `there can be at most ${STAGEPLOT_LIMITS.venues} venues`,
@@ -194,29 +212,26 @@ function checkHash(v: unknown, what: string): string {
   return v;
 }
 
-function checkCount(v: unknown, what: string): number {
+/** A whole number from 0 to `max`: what an upload can make (BACKGROUND_MAX), so no document carries a size the public page is then sent. */
+function checkCount(v: unknown, what: string, max = Number.MAX_SAFE_INTEGER): number {
   if (typeof v !== "number" || !Number.isInteger(v) || v < 0) refuse(`${what} must be a whole number`);
+  if (v > max) refuse(`${what} must be at most ${max}`);
   return v;
 }
 
 function pageOrNull(v: unknown, what: string): number | null {
   if (v === null) return null;
   if (typeof v !== "number" || !Number.isInteger(v) || v < 1) refuse(`${what} must be a page number or null`);
+  if (v > BACKGROUND_MAX.pages) refuse(`${what} must be at most ${BACKGROUND_MAX.pages}`);
   return v;
 }
 
 /** The longest last-error sentence kept. */
 const PUBLISH_ERROR_CHARS = 600;
 
-/**
- * The ISO instant `v` names, in toISOString's one spelling, so the same instant always compares
- * equal. A string over 40 characters, without a time, or one Date cannot read, is a refusal
- * (thrown): "<what> must be an ISO date and time<or>".
- */
+/** canonicalInstant, with anything it does not read a refusal (thrown): "<what> must be an ISO date and time<or>". */
 export function isoInstant(v: unknown, what: string, or = ""): string {
-  const at = typeof v === "string" && v.length <= PLAN_DATE_CHARS && PLAN_DATE_TIME.test(v) ? Date.parse(v) : NaN;
-  if (!Number.isFinite(at)) refuse(`${what} must be an ISO date and time${or}`);
-  return new Date(at).toISOString();
+  return canonicalInstant(v) ?? refuse(`${what} must be an ISO date and time${or}`);
 }
 
 /** A list of `what`, each passing `ok`, at most `max`, sorted and without repeats. */
@@ -333,14 +348,14 @@ function checkBackground(raw: unknown, i: number): Background {
     original: {
       hash: checkHash(original.hash, `${what}'s original`),
       mime: original.mime as BackgroundOriginalMime,
-      bytes: checkCount(original.bytes, `${what}'s original size`),
+      bytes: checkCount(original.bytes, `${what}'s original size`, BACKGROUND_MAX.originalBytes),
     },
     source: { hash: checkHash(source.hash, `${what}'s source`), ext: source.ext as BackgroundSourceExt },
     converted: {
       hash: checkHash(converted.hash, `${what}'s converted image`),
-      width: checkCount(converted.width, `${what}'s width`),
-      height: checkCount(converted.height, `${what}'s height`),
-      bytes: checkCount(converted.bytes, `${what}'s converted size`),
+      width: checkCount(converted.width, `${what}'s width`, BACKGROUND_MAX.width),
+      height: checkCount(converted.height, `${what}'s height`, BACKGROUND_MAX.height),
+      bytes: checkCount(converted.bytes, `${what}'s converted size`, BACKGROUND_MAX.convertedBytes),
     },
     cleanup: b.cleanup as boolean,
     pdfPage: pageOrNull(b.pdfPage, `${what}'s PDF page`),
@@ -521,6 +536,59 @@ export function applyOverride(
 }
 
 /**
+ * A backup can carry sizes no upload makes (a 1e12-unit plot, which the public page is then
+ * sent). Every whole-number size over what an upload can produce is brought down to it; a byte
+ * count that is below 0 or not whole is 0 and a page that is below 1 or not whole is none; a
+ * side that is 0, negative or not a whole number resets both sides to a 16:9 box. The restore is
+ * not refused for any of it: each background that changed is said on one [stageplots] line
+ * naming every field and what it held. Anything that is not a number is left for
+ * checkStagePlotsDoc to refuse.
+ */
+function fitBackgrounds<T extends StagePlotsDoc>(doc: T): T {
+  if (!Array.isArray(doc.backgrounds)) return doc;
+  const said: string[] = [];
+  const backgrounds = doc.backgrounds.map((b) => {
+    if (!isRecord(b) || !isRecord(b.converted) || !isRecord(b.original)) return b;
+    const changes: string[] = [];
+    const held = (field: string, v: unknown) => changes.push(`${field} was ${cutText(String(v), 40)}`);
+    const size = (field: string, v: unknown, max: number): unknown => {
+      if (typeof v !== "number" || (Number.isInteger(v) && v >= 0 && v <= max)) return v;
+      held(field, v);
+      return Number.isInteger(v) && v > max ? max : 0;
+    };
+    const page = (field: string, v: unknown): unknown => {
+      if (typeof v !== "number" || (Number.isInteger(v) && v >= 1 && v <= BACKGROUND_MAX.pages)) return v;
+      held(field, v);
+      return Number.isInteger(v) && v > BACKGROUND_MAX.pages ? BACKGROUND_MAX.pages : null;
+    };
+    // A side below 1 (or not a whole number) gives a plot no height an item fits in; both sides
+    // are reset to the 16:9 box plotHeight already falls back to, as the stored image's real size
+    // cannot be read here.
+    const unusable = (v: unknown) => typeof v === "number" && (!Number.isInteger(v) || v < 1);
+    const reset = unusable(b.converted.width) || unusable(b.converted.height);
+    if (reset) {
+      held("converted.width", b.converted.width);
+      held("converted.height", b.converted.height);
+    }
+    const width = reset ? BACKGROUND_MAX.width : size("converted.width", b.converted.width, BACKGROUND_MAX.width);
+    const height = reset ? Math.round((BACKGROUND_MAX.height * 9) / 16) : size("converted.height", b.converted.height, BACKGROUND_MAX.height);
+    const next = {
+      ...b,
+      original: { ...b.original, bytes: size("original.bytes", b.original.bytes, BACKGROUND_MAX.originalBytes) },
+      converted: { ...b.converted, width, height, bytes: size("converted.bytes", b.converted.bytes, BACKGROUND_MAX.convertedBytes) },
+      pdfPage: page("pdfPage", b.pdfPage),
+      pdfPages: page("pdfPages", b.pdfPages),
+    };
+    if (changes.length === 0) return b;
+    said.push(`background ${scrub(String(b.id))} ${scrub(changes.join(", "))}`);
+    return next as unknown as typeof b;
+  });
+  if (said.length === 0) return doc;
+  console.warn(`[stageplots] ${said.join("; ")}: a size no upload can make, fitted to the nearest one that can be`);
+  return { ...doc, backgrounds } as T;
+}
+
+/**
  * A document as read from disk, with `overrides` as a list: a file saved
  * before overrides existed has no key for them and reads as []. One whose
  * `overrides` is there but not a list reads as [] too, and says so on
@@ -557,6 +625,7 @@ export function normalizeStagePlots(doc: StagePlotsDoc): StagePlotsDoc {
       }),
     };
   }
+  out = fitBackgrounds(out);
   const pending = (out as { pendingRemovals?: unknown }).pendingRemovals;
   if (pending === undefined) out = { ...out, pendingRemovals: [] };
   // Never read as none: each may be a link still live on a page, and forgetting it would leave

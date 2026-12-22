@@ -6,6 +6,7 @@
 // tile behaves the same.
 
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { observeResize } from "../lib/use-element-size";
 
 /**
  * MEASURED, not derived. The obvious arithmetic — `o.h * ctx.H`, or the placed
@@ -37,9 +38,7 @@ export function useEmbedBoxHeight(resetKey: string | null): {
     if (!el) return;
     const measure = () => setHeight(el.clientHeight);
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeResize(el, measure);
   }, [resetKey]);
   return { ref, height };
 }

@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { pushedTag } from "./release-tag-test-helpers.ts";
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW = path.join(HERE, "..", ".github", "workflows", "release.yml");
 
@@ -189,7 +191,7 @@ describe("the release itself is unchanged by the helper", () => {
     const release = jobs["release"];
     assert.deepEqual(needsOf(release).sort(), ["target", "verify-checks", "verify-tests"]);
     const push = release.steps?.find((s) => s.id === "push");
-    assert.ok(push?.run?.includes('git push "$REMOTE" "HEAD:${GITHUB_REF_NAME}"'), "the bump is still pushed fast-forward only");
+    assert.ok(push?.run?.includes('git push --atomic "$REMOTE" "HEAD:${GITHUB_REF_NAME}" "v$V"'), "the bump is still pushed fast-forward only, with its tag");
     assert.ok(!push?.run?.includes("--force"));
   });
 
@@ -288,6 +290,8 @@ describe("the helper's download reaches the release", () => {
       fs.mkdirSync(path.join(tree, "dist"));
       for (const n of ["stage-utility-1.2.3-linux-x64.tar.gz", "stage-utility-1.2.3-darwin-arm64.tar.gz"]) fs.writeFileSync(path.join(tree, "dist", n), "x");
       populate(tree);
+      // The create step checks the tag on GitHub; here it is where the release job pushed it.
+      const { commit } = pushedTag(tree);
       // The step writes its notes to /tmp/notes.md; keep that inside the temp tree.
       const script = create.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md"));
       const r = spawnSync("bash", ["-c", script], {
@@ -295,7 +299,7 @@ describe("the helper's download reaches the release", () => {
         encoding: "utf8",
         // No signatures here (scripts/release-signing-workflow.test.ts covers them):
         // the release is still created, which is what these test.
-        env: { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tree },
+        env: { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tree, COMMIT: commit },
       });
       const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
       return { status: r.status, err: r.stderr, attached: args.filter((a) => !a.startsWith("-") && /\.(tar\.gz|zip|sha256)$/.test(a)).sort() };

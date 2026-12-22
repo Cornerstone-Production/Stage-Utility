@@ -12,7 +12,9 @@
 // half passes.
 
 import assert from "node:assert/strict";
-import { beforeEach, describe, test } from "node:test";
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-utility-resi-", { home: true });
@@ -24,8 +26,22 @@ const { streamStartStore } = await import("./stream-start-store.js");
 type Inner = {
   startedFor(live: { uuid: string; status?: string | null }[]): string | null;
   sawOffAir: boolean;
+  connect(): Promise<void>;
 };
 const inner = resiService as unknown as Inner;
+
+/** Fails, saying what it holds, unless stream-starts.json holds `start` for Resi. */
+async function persistedStart(start: string): Promise<void> {
+  const { getUserDataPath } = await import("./app-paths.js");
+  let held = "(no file)";
+  try {
+    held = readFileSync(path.join(getUserDataPath(), "stream-starts.json"), "utf8");
+    if ((JSON.parse(held) as Record<string, string>).resi === start) return;
+  } catch {
+    /* no file: said below */
+  }
+  assert.fail(`the observed start never reached stream-starts.json, which holds ${held}`);
+}
 
 const LIVE = [{ uuid: "enc-1", status: "started" }];
 const NONE: { uuid: string; status?: string | null }[] = [];
@@ -73,10 +89,17 @@ describe("a stream we watched begin", () => {
     assert.equal(inner.startedFor(LIVE), first, "the clock restarted mid-stream");
   });
 
-  test("which survives a restart, since that is when somebody is watching", () => {
+  test("which survives a restart, since that is when somebody is watching", async () => {
     inner.startedFor(NONE);
     const first = inner.startedFor(LIVE);
-    // A restart loses the in-memory sighting but not the persisted start.
+    assert.ok(first, "watched the stream go live and still got no start");
+    // A restart: the queued save lands, everything in memory goes (the store's own
+    // copy too, or init() answers from it and never reads the file), and the start
+    // is read back from stream-starts.json.
+    await streamStartStore._restart();
+    await persistedStart(first);
+    assert.equal(streamStartStore.known("resi"), null, "the restart left the start in memory, so this proves nothing about the file");
+    await streamStartStore.init();
     inner.sawOffAir = false;
     assert.equal(inner.startedFor(LIVE), first, "a restart mid-service reset the number on the wall");
   });
@@ -105,5 +128,51 @@ describe("a start time Resi itself reports", () => {
     const real = "2026-08-23T14:00:00.000Z";
     assert.equal(inner.startedFor([{ uuid: "enc-1", status: "started", startedAt: real }] as never), real);
     assert.equal(streamStartStore.known("resi"), real, "a reported start must persist like an observed one");
+  });
+});
+
+describe("an off-air sighting the integration did not keep watching", () => {
+  const realFetch = globalThis.fetch;
+  /** Resi never answers: configure() starts a poll, and nothing here may reach the network. */
+  const silent = (async () => new Promise<Response>(() => {})) as typeof fetch;
+  beforeEach(() => {
+    globalThis.fetch = silent;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    resiService.stop();
+  });
+
+  test("does not time another account's stream", () => {
+    resiService.configure("a@example.invalid", "pw");
+    inner.startedFor(NONE);
+    resiService.configure("b@example.invalid", "pw");
+    assert.equal(inner.startedFor(LIVE), null, "account A's off-air sighting timed account B's stream from now");
+  });
+
+  test("does not survive a failed poll", async () => {
+    resiService.configure("a@example.invalid", "pw");
+    inner.startedFor(NONE);
+    globalThis.fetch = (async () => {
+      throw new Error("connect ECONNREFUSED");
+    }) as typeof fetch;
+    await inner.connect();
+    assert.equal(inner.startedFor(LIVE), null, "a stream that began during an outage was timed from the reconnect");
+  });
+
+  test("does not survive the integration being switched off", () => {
+    resiService.configure("a@example.invalid", "pw");
+    inner.startedFor(NONE);
+    resiService.stop();
+    assert.equal(inner.startedFor(LIVE), null, "a stream that began while switched off was timed from the restart");
+  });
+
+  test("an account change forgets the old account's stored start, and the first configure keeps it", () => {
+    resiService.configure("", "");
+    streamStartStore.remember("resi", "2026-08-23T14:00:00.000Z");
+    resiService.configure("a@example.invalid", "pw");
+    assert.equal(streamStartStore.known("resi"), "2026-08-23T14:00:00.000Z", "the configure at boot wiped the start of a stream still running");
+    resiService.configure("b@example.invalid", "pw");
+    assert.equal(streamStartStore.known("resi"), null, "account A's stream start was kept for account B");
   });
 });

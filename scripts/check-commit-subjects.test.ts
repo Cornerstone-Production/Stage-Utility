@@ -20,6 +20,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
+import { parseSubject, releaseLevel } from "../main/services/commit-subject.ts";
 import { subjectIsValid } from "./check-commit-subjects.ts";
 
 // The types are main/services/commit-types.json's: the tests below loop over what
@@ -88,6 +89,36 @@ describe("the convention itself", () => {
     // Not reworded on purpose: fixing one after it is pushed means rewriting the
     // branch, and beta and main are never force-pushed.
     assert.equal(subjectIsValid('Revert "feat(patch): rack colour on its header card"'), true);
+    assert.equal(subjectIsValid('Revert "Revert "feat(patch): rack colour on its header card""'), true);
+  });
+
+  it("refuses text after the closing quote of a Revert subject", () => {
+    // Without the end anchor, anything after the quoted subject passed as git's own form.
+    assert.equal(subjectIsValid('Revert "feat(patch): rack colour" and then some unrelated tail'), false);
+    assert.equal(subjectIsValid('Revert "feat(patch): rack colour".'), false);
+  });
+});
+
+describe("one reading of a subject", () => {
+  // The lint is the strict gate and parseSubject the reader every consumer shares (the notes,
+  // the update dialog, the release level); a subject the lint accepts must read the same way.
+  it("every subject the lint accepts parses to the type, scope and break it was written with", () => {
+    for (const t of ALL_TYPES) {
+      for (const scope of [undefined, "patch", "main/services", "history+servicecue"]) {
+        for (const bang of ["", "!"]) {
+          const subject = `${t}${scope ? `(${scope})` : ""}${bang}: something`;
+          if (!subjectIsValid(subject)) continue;
+          const p = parseSubject(subject);
+          assert.deepEqual(p && { type: p.type, scope: p.scope, breaking: p.breaking }, { type: t, scope, breaking: bang === "!" }, subject);
+        }
+      }
+    }
+  });
+
+  it("the release level reads a breaking revert as nothing and a breaking footer as major", () => {
+    assert.equal(releaseLevel([{ subject: "revert!: x", body: "" }]), "none");
+    assert.equal(releaseLevel([{ subject: "docs: x", body: "why\n\nBREAKING CHANGE: the file format" }]), "major");
+    assert.equal(releaseLevel([{ subject: "docs: x", body: "a BREAKING CHANGE: in prose" }]), "none");
   });
 });
 
@@ -111,6 +142,18 @@ describe("what the lint tells an author whose subject it rejects", () => {
       assert.deepEqual([...(offered ?? [])].sort(), [...ALL_TYPES].sort());
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("what the lint's own error text forbids", () => {
+  it("rejects a blank subject and a trailing period", () => {
+    for (const t of ALL_TYPES) {
+      assert.equal(subjectIsValid(`${t}:  `), false, `${t}: with only spaces`);
+      assert.equal(subjectIsValid(`${t}:   x`), false, `${t}: with a leading space`);
+      assert.equal(subjectIsValid(`${t}: add the thing.`), false, `${t}: with a trailing period`);
+      assert.equal(subjectIsValid(`${t}: .`), false, `${t}: with only a period`);
+      assert.equal(subjectIsValid(`${t}: x`), true, `${t}: with one character`);
     }
   });
 });

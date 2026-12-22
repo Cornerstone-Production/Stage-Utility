@@ -89,7 +89,6 @@ describe("Content-Disposition is built through attachmentDisposition", () => {
     assert.deepEqual(byHand.sort(), [
       "services/remote-server.ts",
       "services/routes/kiosk-device-routes.ts",
-      "services/routes/system-routes.ts",
     ]);
   });
 });

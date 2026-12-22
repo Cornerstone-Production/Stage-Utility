@@ -94,6 +94,21 @@ describe("POST /api/automation/rules body shape", () => {
     });
   }
 
+  for (const [key, value] of [
+    ["enabled", "false"],
+    ["enabled", 1],
+    ["oncePerService", "false"],
+    ["cooldownSec", "600"],
+    ["cooldownSec", -1],
+  ] as const) {
+    test(`${key} as ${JSON.stringify(value)} is 400 and creates nothing`, async () => {
+      const res = await post(rule({ [key]: value }));
+      assert.equal(res.status, 400);
+      assert.match(errorOf(res), new RegExp(`body\\.${key}`));
+      assert.equal(automationEngine.listRules().length, 0);
+    });
+  }
+
   test("a step with no params is saved with params {}", async () => {
     const res = await post(rule({ conditions: [{ id: "service.live" }] }));
     assert.equal(res.status, 201);
@@ -126,6 +141,14 @@ describe("PATCH /api/automation/rules/:id body shape", () => {
     });
   }
 
+  test("a switch sent as text is 400 and leaves the rule off", async () => {
+    const id = await existing();
+    const res = await patch(id, { enabled: "true" });
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.enabled/);
+    assert.equal(automationEngine.listRules()[0].enabled, false);
+  });
+
   test("a name of only spaces is 400 and leaves the rule alone", async () => {
     const id = await existing();
     const res = await patch(id, { name: "   " });
@@ -141,10 +164,99 @@ describe("PATCH /api/automation/rules/:id body shape", () => {
     assert.equal(res.status, 200);
   });
 
+  test("the engine keeps a rule's own id whatever its patch says", async () => {
+    // Below the route, so this holds whatever the route lets through: a patch carrying
+    // another rule's id moved the rule onto it, two rules shared one id, and the rules
+    // file then failed its own restore check, so every later backup was refused.
+    const a = await existing();
+    const b = await existing();
+    await automationEngine.updateRule(a, { id: b, name: "moved" } as never);
+    const ids = automationEngine.listRules().map((r) => r.id).sort();
+    assert.deepEqual(ids, [a, b].sort());
+    assert.equal(automationEngine.listRules().find((r) => r.id === a)?.name, "moved");
+  });
+
   test("a patch that carries no steps is unaffected", async () => {
     const id = await existing();
     const res = await patch(id, { cooldownSec: 5 });
     assert.equal(res.status, 200);
+  });
+});
+
+describe("only the fields of a rule are stored", () => {
+  test("POST with a key that is not a field of a rule is 400 and creates nothing", async () => {
+    const res = await post(rule({ colour: "red" }));
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.colour is not a field of a rule/);
+    assert.equal(automationEngine.listRules().length, 0);
+  });
+
+  test("PATCH with a key that is not a field of a rule is 400 and leaves the rule alone", async () => {
+    const made = await automationEngine.addRule(rule() as never);
+    const res = await patch(made.id, { name: "renamed", colour: "red" });
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.colour is not a field of a rule/);
+    assert.deepEqual(automationEngine.listRules(), [made]);
+  });
+
+  test("a confirm-before-running sent as text is 400", async () => {
+    const made = await automationEngine.addRule(rule() as never);
+    const res = await patch(made.id, { confirmRequired: "yes" });
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.confirmRequired must be true or false/);
+    assert.equal(automationEngine.listRules()[0].confirmRequired, undefined);
+  });
+
+  test("a step keeps only its id and params", async () => {
+    const res = await post(rule({ action: { id: "rosstalk.command", params: { targetId: "t1", commandId: "cut" }, extra: 1 } }));
+    assert.equal(res.status, 201);
+    assert.deepEqual(automationEngine.listRules()[0].action, { id: "rosstalk.command", params: { targetId: "t1", commandId: "cut" } });
+  });
+
+  test("a rule read from the list and sent back whole saves, its computed fields not stored", async () => {
+    const made = await automationEngine.addRule(rule() as never);
+    const listed = await callRoute(automationRoutes, "/api/automation/rules", { method: "GET" });
+    const [whole] = (listed.json as { rules: Record<string, unknown>[] }).rules;
+    assert.ok("issues" in whole);
+    const res = await patch(made.id, { ...whole, name: "renamed", ownerMissing: true });
+    assert.equal(res.status, 200);
+    assert.deepEqual(automationEngine.listRules(), [{ ...made, name: "renamed" }]);
+  });
+});
+
+describe("a rule deleted while its change was saved", () => {
+  /** The engine's real updateRule, then a DELETE that lands before the route reads the rule back. */
+  function deletedDuringSave(t: { mock: { method: typeof import("node:test").mock.method } }, id: string): void {
+    const real = automationEngine.updateRule.bind(automationEngine);
+    t.mock.method(automationEngine, "updateRule", async (...args: Parameters<typeof real>) => {
+      const out = await real(...args);
+      await automationEngine.removeRule(id);
+      return out;
+    });
+  }
+
+  test("PATCH answers 404 naming it, not a TypeError", async (t) => {
+    const made = await automationEngine.addRule(rule() as never);
+    deletedDuringSave(t, made.id);
+    const res = await patch(made.id, { name: "renamed" });
+    assert.equal(res.status, 404);
+    assert.equal(errorOf(res), `Automation: rule ${made.id} was deleted`);
+  });
+
+  test("a Button's command rewritten in place answers 404 naming it, not a TypeError", async (t) => {
+    const owner = { viewId: "home", objectId: "b1" };
+    const made = await automationEngine.addRule({
+      ...rule(),
+      trigger: { id: "call.by-name", params: { name: "house_lights" } },
+      ownedBy: owner,
+    } as never);
+    deletedDuringSave(t, made.id);
+    const res = await callRoute(automationRoutes, "/api/automation/owned-press", {
+      method: "POST",
+      body: { owner, cue: "house_lights", target: { name: "Cut", action: { id: "rosstalk.command", params: { targetId: "t1", commandId: "cut" } } } },
+    });
+    assert.equal(res.status, 404);
+    assert.equal(errorOf(res), `Automation: rule ${made.id} was deleted`);
   });
 });
 

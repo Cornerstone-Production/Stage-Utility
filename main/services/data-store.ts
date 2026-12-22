@@ -9,17 +9,12 @@ import { adoptLegacyStoreFile } from "./store-file-adoption.js";
 import type { RestoreCheck } from "./restore-check.js";
 import { registerStore, type RenamedFrom, type StoreClass } from "./store-registry.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
+import { JsonParseError, parseJson } from "./parse-json.js";
 import { scrub, scrubError } from "./scrub.js";
 
-/**
- * A store file that is there but could not be read: EACCES, EIO, EMFILE, a
- * directory where the file should be. Not the absence of data. Held by the store
- * (see unreadable()), and thrown by a save refused because of it.
- */
 export class StoreReadError extends Error {
   readonly code: string;
-  /** What a route that throws it answers: the server cannot serve this now,
-   *  which is not a bug in it (500). */
+  /** A read failure makes the store temporarily unavailable. */
   readonly status = 503;
 
   constructor(
@@ -37,75 +32,67 @@ export class StoreReadError extends Error {
 interface StoreOptions<T> {
   renamedFrom?: RenamedFrom;
   normalize?: (parsed: T) => T;
+  /** The top-level JSON kinds the file may hold. Default: the default value's. */
+  kinds?: readonly JsonKind[];
+  /**
+   * What in the file no reader can use, held aside and written back with every
+   * save, so a rewrite of the rest never drops it. `split` takes it out of what a
+   * load parses, before `normalize`, and answers `kept: undefined` when there is
+   * none; `join` puts it back into what a save writes. Saying so is `split`'s.
+   */
+  keep?: KeepAside<T>;
 }
 
-/**
- * A config store's options. `restoreCheck` is required: a restore writes this
- * store's file whole, and without the rules its settings routes apply on a save,
- * any device on the LAN could post a backup that puts there what those routes
- * refuse. See restore-check.ts.
- */
+export interface KeepAside<T> {
+  split: (parsed: T) => { value: T; kept: unknown };
+  join: (value: T, kept: unknown) => unknown;
+}
+
+type JsonKind = "list" | "object" | "other";
+
 interface ConfigStoreOptions<T> extends StoreOptions<T> {
   restoreCheck: RestoreCheck;
 }
 
-/** Told after any store's write lands. See onAnyStoreSaved(). */
 const anySavedListeners: (() => void)[] = [];
 
-/**
- * Call `listener` after any store's write lands: the disk takes writes again.
- * For a holder of a change whose own save failed (saved-list.ts), which has
- * nothing else to tell it when the disk has room. Runs synchronously after the
- * write, like onSaved(), so it may queue I/O but must not do any before returning.
- */
+  /** Queue retries when any store write lands. The callback runs synchronously and must defer I/O. */
 export function onAnyStoreSaved(listener: () => void): void {
   anySavedListeners.push(listener);
 }
 
+/** The top-level kind of a JSON value, as a store's shape check sees it. */
+const KIND_WORDS: Record<JsonKind, string> = { list: "a list", object: "an object", other: "a value" };
+
+function jsonKind(v: unknown): JsonKind {
+  if (Array.isArray(v)) return "list";
+  return typeof v === "object" && v !== null ? "object" : "other";
+}
+
 export class DataStore<T> {
+  // What every reader is served. It only ever holds what has landed on disk:
+  // set after a write, never before, so no reader sees an edit that may still
+  // fail, and nothing can install an older value over it once it is there.
   private cache: T | null = null;
-  // The last read's failure, until a read succeeds. While it is set, load()
-  // serves the defaults without caching them.
+  // Bumped by every write that lands and by reload(). A read that started under
+  // an earlier generation holds bytes something newer has replaced, so it does
+  // not install them.
+  private generation = 0;
+  // Writes begun, and writes begun but not yet finished. The corrupt-file
+  // quarantine reads these: see load().
+  private writesBegun = 0;
+  private writing = 0;
   private readFailure: StoreReadError | null = null;
-  // The first read failure this process saw, kept until it exits: writes are
-  // refused while it is set. Not cleared when the file reads again, because
-  // what the process built from the defaults outlives that read — the screens
-  // held in memory since boot, saved whole on the next edit, replaced the real
-  // views.json the moment a permission fix let a save through. secrets.bin
-  // makes the same call: fix the file, then restart.
+  // Refuse saves until restart because state built from defaults could replace the file.
   private servedDefaults: StoreReadError | null = null;
-  // Set when a load found the file unparseable, whether or not the quarantine
-  // rename then worked; kept for the life of the process. See loadedFromCorrupt.
   private corruptLoad = false;
   private filePath: string | null = null;
-  // Serializes writes so concurrent saves/updates can't interleave (the file
-  // write isn't atomic) or clobber each other's read-modify-write. Critical
-  // because `settings.json` is patched both by user actions and by background
-  // tasks (the live poller advancing the plan), which would otherwise race.
-  //
-  // Shared with secrets.ts rather than duplicated: this store had the guard and
-  // that one did not, which is how two concurrent saves there could splice a
-  // secrets blob that no longer decrypted.
+  // What options.keep took out of the last file read, written back on each save.
+  private kept: unknown = undefined;
   private writes = new WriteQueue();
   // Told after every write that landed. See onSaved().
   private savedListeners: ((previous: T | null, next: T) => void)[] = [];
 
-  /**
-   * @param classification Whether a config snapshot carries this store. Required
-   *   on purpose: it used to be a separate hand-maintained list, and a store
-   *   omitted from it was silently missing from every backup until an operator
-   *   restored one and found their work gone. Now it cannot be forgotten.
-   * @param options.renamedFrom The file this store read before a release renamed
-   *   it. Before the first read or write, an old file with no new one beside it is
-   *   moved into place (store-file-adoption.ts), so an upgrade does not start the
-   *   store empty. Also what config-snapshot maps when an old backup is restored.
-   * @param options.normalize Applied to what a load parses from disk, so a shape an
-   *   older build wrote is read as today's. The file keeps the old shape until the
-   *   next save, which writes the new one. It must be total: it runs on whatever
-   *   the file held.
-   * @param options.restoreCheck Required for a "config" store: the rules a restore
-   *   of this file must pass, the same ones its settings routes apply on a save.
-   */
   constructor(filename: string, defaultValue: T, classification: "config", options: ConfigStoreOptions<T>);
   constructor(filename: string, defaultValue: T, classification: "runtime", options?: StoreOptions<T>);
   constructor(
@@ -120,18 +107,11 @@ export class DataStore<T> {
       kind: "file",
       renamedFrom: options.renamedFrom,
       restoreCheck: options.restoreCheck,
+      jsonKinds: options.kinds ?? [jsonKind(defaultValue)],
     });
   }
 
-  /**
-   * Call `listener` after every write that landed, with what the store held
-   * before it (null when nothing had read it yet) and what it holds now.
-   *
-   * For a reader that must notice a change however it was made: views.json is
-   * saved from sixteen places, and a check at each would be the one that is
-   * missing. The listener runs synchronously after the file is written and must
-   * not do I/O of its own; see writeRaw for what a throw does.
-   */
+  /** Runs synchronously after a write lands, with the prior cached value (if any) and the new value. */
   onSaved(listener: (previous: T | null, next: T) => void): void {
     this.savedListeners.push(listener);
   }
@@ -150,36 +130,21 @@ export class DataStore<T> {
         "was not saved: it could not be read since this server started, and saving would replace it",
       );
     }
-    // The cache is set BEFORE the write, and that ordering is load-bearing:
-    // load() is not enqueued, so a concurrent first read of a store that has
-    // never been read would otherwise see cache === null, go to disk, and install
-    // the pre-write contents over the fresh value once its readFile resolved —
-    // losing the save. Assigning first keeps that read returning early.
-    //
-    // What was actually wrong was leaving the cache populated when the write
-    // FAILED: on ENOSPC when the card fills, the UI, the API and every SSE
-    // snapshot went on reporting the edit as saved, and after the next restart
-    // everything since the disk filled was gone with no error ever shown. So the
-    // cache is dropped on failure and the error propagates — the next read
-    // re-reads from disk and the caller sees the failure.
+    // A failure throws with the cache untouched: readers go on seeing what is on
+    // disk, and the caller sees the error.
     const previous = this.cache;
-    this.cache = data;
+    this.writesBegun++;
+    this.writing++;
     try {
-      // Atomic: a plain writeFile truncates in place first, which could corrupt
-      // the store mid-write and, on the next load, look like an empty file.
-      // See write-queue.ts for why the temp name is unique.
-      await atomicWrite(await this.getFilePath(), JSON.stringify(data, null, 2));
-    } catch (err) {
-      // Only roll back if nothing else has since written — a later save that did
-      // land must not be undone by an earlier one failing.
-      if (this.cache === data) this.cache = previous;
-      throw err;
+      const onDisk = this.options.keep && this.kept !== undefined ? this.options.keep.join(data, this.kept) : data;
+      await atomicWrite(await this.getFilePath(), JSON.stringify(onDisk, null, 2));
+    } finally {
+      this.writing--;
     }
+    this.cache = data;
+    this.generation++;
     const listeners = [...this.savedListeners.map((l) => () => l(previous, data)), ...anySavedListeners];
     for (const listener of listeners) {
-      // The write LANDED. A listener that throws must not turn it into a failed
-      // save: the operator would retry, or read their work as lost, with the file
-      // already correct. So it is said, once, here, on the store's own tag.
       try {
         listener();
       } catch (err) {
@@ -200,31 +165,31 @@ export class DataStore<T> {
     return this.filePath;
   }
 
+  /**
+   * The last committed value, as a copy the caller may edit freely. Changing the
+   * store goes through update(): a value read here and handed to save() loses any
+   * save that lands in between.
+   */
   async load(): Promise<T> {
+    return structuredClone(await this.read());
+  }
+
+  /** The committed value itself, read from disk the first time. Never handed out. */
+  private async read(): Promise<T> {
     if (this.cache !== null) return this.cache;
+    const generation = this.generation;
     const filePath = await this.getFilePath();
     let raw: string | null = null;
     let readError: unknown = null;
     try {
       raw = await fs.readFile(filePath, "utf-8");
     } catch (err) {
-      // Only a missing file is the first run, safe to start from defaults.
-      // Anything else is a file we could not read. Caching the defaults for it
-      // is how a server came to tell every kiosk bound to it that it had never
-      // heard of them, and how the next save replaced the file.
       if (!isNotFound(err)) readError = err;
     }
-    // A save that ran while this read was in flight has already set the cache,
-    // and what it set is newer than the bytes just read. writeRaw assigning
-    // first only protects a read that STARTS after it; one already waiting on
-    // the disk used to finish by installing the old bytes over the save, and
-    // the next save — built on that stale cache — erased the first from disk.
+    // A save or reload during this read makes these bytes stale.
+    if (this.generation !== generation) return this.cache ?? this.read();
     if (this.cache !== null) return this.cache;
     if (readError !== null) {
-      // Served, not cached, and saves refused: the secrets.bin model. The
-      // stores are read at top-level awaits, so a throw here would keep the
-      // server from starting. A reader that must not act on an empty store
-      // checks unreadable().
       this.readFailed(readError);
       return this.defaultValue;
     }
@@ -236,44 +201,54 @@ export class DataStore<T> {
       this.cache = this.defaultValue;
       return this.cache;
     }
-    let parsed: T;
+    let parsed!: T;
+    // Why the file cannot be used, or null: it will not parse, or it is valid
+    // JSON of a kind no reader expects (`null`, a number, a list where the store
+    // keeps an object, or the reverse; a `null` settings.json made every boot
+    // exit, and a normalizer is only ever handed the kind it was written for).
+    let corrupt: string | null = null;
     try {
-      parsed = JSON.parse(raw) as T;
+      parsed = parseJson(raw, this.filename) as T;
+      const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
+      const got = jsonKind(parsed);
+      if (!kinds.includes("other") && !kinds.includes(got)) {
+        const held = got === "other" ? (parsed === null ? "null" : `a ${typeof parsed}`) : KIND_WORDS[got];
+        corrupt = `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}`;
+      }
     } catch (err) {
-      // The file EXISTS but won't parse — corruption (e.g. a truncated write from a
-      // crash). Do NOT silently fall back to defaults and then overwrite it, which
-      // would destroy the data permanently. Preserve the bytes for recovery and log
-      // loudly before continuing from defaults. (Atomic writes above make this rare.)
-      //
-      // Defaults are installed BEFORE the rename's await, for the reason above:
-      // a save landing during the rename must win, not be overwritten after it.
+      // Where it broke, never the parse message: that quotes the file, and
+      // settings.json can hold credentials (see parse-json.ts).
+      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
+      corrupt = `could not be parsed (corrupt${at})`;
+    }
+    if (corrupt !== null) {
+      // Install defaults before awaiting quarantine so a concurrent save can replace them.
       this.corruptLoad = true;
       this.cache = this.defaultValue;
+      // A write already under way counts as one begun since: its file may land
+      // during the rename too.
+      const writesBefore = this.writesBegun - this.writing;
+      const aside = `${filePath}.corrupt-${Date.now()}`;
       let movedAside = true;
       try {
-        await fs.rename(filePath, `${filePath}.corrupt-${Date.now()}`);
+        await fs.rename(filePath, aside);
       } catch {
         movedAside = false; // best-effort backup; the log below says it failed
       }
       console.error(
         movedAside
-          ? `[data-store] ${this.filename} could not be parsed (corrupt). Backed up to ${this.filename}.corrupt-* and starting fresh — recover history from that copy.`
-          : `[data-store] ${this.filename} could not be parsed (corrupt) and could not be moved aside; starting fresh — copy ${this.filename} somewhere safe before the next save replaces it.`,
-        scrubError(err),
+          ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. Moved aside to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
+          : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside; starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
       );
-      // A save's whole write-plus-rename can complete between the defaults being
-      // installed above and the quarantine rename actually running: it is the
-      // SAVED file, not the corrupt one, that sits at `filePath` by then, and the
-      // rename moves that aside instead — disk ends up with no store file at
-      // all, though memory still serves the save correctly. If the cache no
-      // longer holds the defaults this load just installed, that is what
-      // happened: rewrite the live cache so the file exists again. Null is not
-      // a save (reload() empties the cache). Awaiting the queue here cannot
-      // wait on itself: a save only lands during the rename when the queue is
-      // free to run it, so a load running inside the queue never gets here.
-      if (this.cache !== null && this.cache !== this.defaultValue) {
-        const rescued = this.cache;
-        await this.enqueue(() => this.writeRaw(rescued)).catch((rescueErr: unknown) => {
+      // A save that landed before the rename ran had its file moved aside, not
+      // the corrupt one: rewrite what is served once that write is done. Counted
+      // by writes, because a save is served only after its flush, which can come
+      // after the rename. No self-wait: a read inside the queue sees no write.
+      if (this.writesBegun !== writesBefore) {
+        await this.enqueue(async () => {
+          const rescued = this.cache;
+          if (rescued !== null && rescued !== this.defaultValue) await this.writeRaw(rescued);
+        }).catch((rescueErr: unknown) => {
           console.error(
             "[data-store] could not rewrite the save that landed during the corrupt-file quarantine; it is still correct in memory but missing on disk until the next save:",
             this.filename,
@@ -285,8 +260,12 @@ export class DataStore<T> {
       // rename. What this load found is still the defaults, not nothing.
       return this.cache ?? this.defaultValue;
     }
-    // Outside the try on purpose: a normalizer that threw would otherwise be
-    // read as a corrupt file and the operator's data quarantined for a bug of ours.
+    // Normalize outside the parse check so a normalizer bug cannot quarantine the file.
+    if (this.options.keep) {
+      const { value, kept } = this.options.keep.split(parsed);
+      parsed = value;
+      this.kept = kept;
+    }
     this.cache = this.options.normalize ? this.options.normalize(parsed) : parsed;
     return this.cache;
   }
@@ -336,6 +315,13 @@ export class DataStore<T> {
     return this.servedDefaults;
   }
 
+  /** The committed value as a copy, now, or null if nothing has read the store
+   *  yet: for a mutator of another store, which cannot await, that must check
+   *  against this one at the moment it writes. */
+  peek(): T | null {
+    return this.cache === null ? null : structuredClone(this.cache);
+  }
+
   /** load(), for a reader that must not answer from the defaults: throws the
    *  StoreReadError instead while the file cannot be read. */
   async loadStrict(): Promise<T> {
@@ -344,38 +330,41 @@ export class DataStore<T> {
     return value;
   }
 
+  /** Replace the whole value, for a writer that did not read it first. One that
+   *  did uses update(). */
   async save(data: T): Promise<void> {
-    await this.enqueue(() => this.writeRaw(data));
+    // A copy, taken now: the caller's object stays theirs to change.
+    const copy = structuredClone(data);
+    await this.enqueue(() => this.writeRaw(copy));
   }
 
-  /**
-   * Atomic read-modify-write, serialized against other save/update calls on this
-   * store. Use this instead of load()+save() to avoid a lost-update race when two
-   * writers patch the same file concurrently.
-   */
+  /** Mutate a draft within the write queue. An unchanged draft skips disk writes on kiosk probes. */
   async update(mutate: (current: T) => T): Promise<T> {
     return this.enqueue(async () => {
-      const current = await this.load();
-      const next = mutate(current);
-      // A mutator that returns the value it was handed is saying "nothing
-      // changed". Several callers depend on that meaning no disk write —
-      // kiosk-devices-store's recordScreen/touch/pinSecret each return the same
-      // array on purpose, because a probe every two seconds and a heartbeat
-      // every twenty must not be an atomic write plus fsync onto a Pi's SD card
-      // that often. Those comments described this guard before it existed.
-      //
-      // Reference equality, not deep equality: every other caller spreads into a
-      // fresh object and so is unaffected, and a deep compare would cost more
-      // than the write it saves on the large stores.
-      if (next === current) return current;
+      const current = await this.read();
+      const draft = structuredClone(current);
+      const next = mutate(draft);
+      const unchanged = next === current || (next === draft && JSON.stringify(draft) === JSON.stringify(current));
+      if (unchanged) return structuredClone(current);
       await this.writeRaw(next);
-      return next;
+      return structuredClone(next);
     });
   }
 
-  /** Reload from disk, discarding the in-memory cache. */
+  /** Reload from disk, discarding the in-memory cache. Queued behind any write,
+   *  so it never reads a file mid-save. */
   async reload(): Promise<T> {
-    this.cache = null;
-    return this.load();
+    const value = await this.enqueue(async () => {
+      this.generation++;
+      this.cache = null;
+      return this.read();
+    });
+    return structuredClone(value);
+  }
+
+  /** Whether the file would not parse and nothing has been saved over the
+   *  defaults this process serves in its place. */
+  get servingDefaultsForCorrupt(): boolean {
+    return this.corruptLoad && this.cache === this.defaultValue;
   }
 }

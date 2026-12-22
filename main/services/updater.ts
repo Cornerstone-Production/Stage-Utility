@@ -23,7 +23,7 @@ import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 
 import { APP_ROOT } from "./app-root.js";
-import { summarizeChangelog } from "./changelog.js";
+import { pkgVersion } from "./app-version.js";
 import { updateNoticesStore } from "./update-notices-store.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -31,23 +31,22 @@ import { promisify } from "node:util";
 
 import type { UpdateStatus } from "../types/stage.js";
 import { getUserDataPath } from "./app-paths.js";
-import { detectInstallKind } from "./update/install-kind.js";
-import { detectTrack } from "./update/detect-track.js";
-import { CHANGELOG_CAP, NOTES_CAP, fetchReleases, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
-import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type ReleaseSection } from "./update/release-notes.js";
-import { fetchTapVersion, homebrewInstallable, tarballInstallable } from "./update/package-availability.js";
-import { FORMULA } from "./update/homebrew-strategy.js";
-import { selectStrategy } from "./update/select-strategy.js";
-import { ApplyWatchdog } from "./update/apply-watchdog.js";
+import { serverPort } from "./server-port.js";
+import { detectInstallKind, type InstallKind } from "./update/install-kind.js";
+import { fetchReleases, fetchTagCommit, type ReleaseInfo } from "./update/release-check.js";
+import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
+import { CheckoutCheck } from "./update/git-strategy.js";
+import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
+import { RunMonitor, type RunDeps } from "./update/run-monitor.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
 import { exitForRestart, selfRecovers } from "./update/relaunch.js";
+import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
 
 import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
-import { latestOnTrack, newerThan, unpublishedTags } from "./release-tags.js";
-import { appendUpdateLog, updateLogPath } from "./update-log.js";
+import { latestOnTrack } from "./release-tags.js";
+import { logUpdateEvent, updateLogPath } from "./update-log.js";
 import { scrubCause, scrubError } from "./scrub.js";
-import { clearedInterval } from "./timers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -58,49 +57,68 @@ const REPO_ROOT = APP_ROOT;
 // "main" = stable/production, "beta" = pre-release test track.
 const TRACKS = ["main", "beta"];
 
-/**
- * The running version.
- *
- * A checkout carries package.json; a packaged install ships a VERSION file
- * instead, because the artifact contains no manifest. Without the second source a
- * packaged server reports 0.0.0 — which the UI shows, and which makes every
- * release look older than the one before it.
- */
-export function pkgVersion(): string {
-  try {
-    const v = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version;
-    if (v) return v;
-  } catch {
-    // no manifest — packaged install
-  }
-  try {
-    const v = fs.readFileSync(path.join(REPO_ROOT, "VERSION"), "utf8").trim();
-    if (v) return v;
-  } catch {
-    // neither — fall through
-  }
-  return "0.0.0";
-}
+// Lives in app-version.ts so the config snapshot and the data archive read it the
+// same way; re-exported because the rest of the app has always imported it here.
+export { pkgVersion };
 
 /** Seams for tests: a fake git and a canned releases response let a test drive
  *  the REAL checkForUpdate path as a packaged install, on a machine that is a
  *  checkout. The app itself constructs the singleton below with no deps. */
-interface UpdaterDeps {
+interface UpdaterDeps extends RunDeps {
   git?: (args: string[], timeoutMs?: number) => Promise<string>;
   fetchReleases?: typeof fetchReleases;
+  /** The Homebrew tap's HTTP read. Tests only. */
+  fetchTap?: TapFetch;
+  /** The commit GitHub names for a tag. Tests only. */
+  fetchTagCommit?: (tag: string) => Promise<string>;
   version?: () => string;
   /** Replaced in tests so the real polling path can run without launching an
    *  installer. Production always uses node's spawn. */
   spawn?: typeof spawn;
-  /** Shortened in tests; production waits the full STALL_TIMEOUT_MS. */
-  stallMs?: number;
   /** The raw git and file reads update/pinned-line-ends.ts needs. Tests only;
    *  production uses the checkout at the app root. */
   pinned?: PinnedDeps;
 }
 
 export class Updater {
-  constructor(private readonly deps: UpdaterDeps = {}) {}
+  /** How this copy was installed, and the strategy that updates it: fixed for
+   *  the life of the process, so resolved once. */
+  private readonly kind: InstallKind;
+  private readonly strategy: UpdateStrategy | null;
+
+  constructor(private readonly deps: UpdaterDeps = {}) {
+    this.kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
+    this.strategy = selectStrategy(this.kind, process.platform);
+    this.checkout = new CheckoutCheck({
+      git: (args, timeoutMs) => this.git(args, timeoutMs),
+      fetchReleases: () => this.fetchReleases(),
+    });
+    this.packaged = new PackagedCheck(this.kind, {
+      fetchReleases: () => this.fetchReleases(),
+      fetchTap: deps.fetchTap,
+    });
+    this.monitor = new RunMonitor(
+      {
+        run: () => this.status,
+        set: (phase, step) => {
+          this.status = { ...this.status, phase, step };
+          this.broadcast();
+        },
+        broadcast: () => this.broadcast(),
+        restartPending: () => this.isRestartPending(),
+      },
+      deps,
+    );
+  }
+
+  /** The running update script, from spawn to exit. */
+  private readonly monitor: RunMonitor;
+
+  /** The check on a packaged install, which keeps the tap's outage log. */
+  private readonly packaged: PackagedCheck;
+
+  /** The check on a checkout, which keeps its own once-per-stretch log state. */
+  private readonly checkout: CheckoutCheck;
 
   // pkgVersion() directly, NOT this.version(): field initializers run before
   // parameter properties are assigned, so reading `this.deps` here crashes.
@@ -130,16 +148,6 @@ export class Updater {
     return this.deps.version ? this.deps.version() : pkgVersion();
   }
 
-  // While an apply runs, poll the progress/result files the detached script
-  // writes so we can broadcast sub-phase progress (the server stays alive through
-  // pull/install/build and is only killed at the very end).
-  private liveLogOffset = 0;
-  private progressTimer: ReturnType<typeof setInterval> | null = null;
-  private applyStartedAt = 0;
-  /** Bounds an apply that dies without reporting — the UI must always be
-   *  able to leave the "updating" phase. */
-  private readonly watchdog = new ApplyWatchdog();
-
   /** Before the dirty-tree check: a file pinned `-text` that differs only in its
    *  line ends is put back rather than blocking every update (see
    *  update/pinned-line-ends.ts). What it restored and what failed are returned;
@@ -152,79 +160,17 @@ export class Updater {
   /** Say what restorePinned did: what it put back, and each path it could not. */
   private reportPinned(r: PinnedResult): void {
     if (r.restored.length > 0) {
-      this.logEvent(`checked out ${r.restored.join(", ")} again: only its line ends differed from git, which .gitattributes pins`);
+      logUpdateEvent(`checked out ${r.restored.join(", ")} again: only its line ends differed from git, which .gitattributes pins`);
     }
     for (const f of r.failed) {
-      this.logEvent(`could not check ${f.file || "the modified files"} for line ends .gitattributes pins: ${f.error}`);
+      logUpdateEvent(`could not check ${f.file || "the modified files"} for line ends .gitattributes pins: ${f.error}`);
     }
-  }
-
-  /** Log an update lifecycle event to stdout (captured live in the /log buffer)
-   *  and to the persisted update.log (survives the post-update restart). */
-  private logEvent(msg: string): void {
-    console.log(`[updater] ${msg}`);
-    appendUpdateLog(`[updater] ${msg}`);
   }
 
   /** Written by the update script when it applied a build but deliberately did
    *  NOT restart. Its presence is what makes "restart pending" survive polling. */
   private restartPendingFile(): string {
     return path.join(getUserDataPath(), "update-restart-pending");
-  }
-
-  private resultFile(): string {
-    return path.join(getUserDataPath(), "update-result.json");
-  }
-
-  private progressFile(): string {
-    return path.join(getUserDataPath(), "update-progress.json");
-  }
-
-  /** Read the detached updater's current step (written by scripts/update.*). */
-  private readProgressStep(): UpdateStatus["step"] {
-    try {
-      const r = JSON.parse(fs.readFileSync(this.progressFile(), "utf8")) as { step?: string };
-      const s = r.step;
-      if (s === "pull" || s === "install" || s === "build" || s === "restarting") return s;
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * The track a packaged install follows, plus where that answer came from.
-   *
-   * A packaged install has no branch to read, so this is derived from the
-   * install: the formula name for Homebrew, the version for a tarball. The sha
-   * and commit date are cleared with it — on a packaged install they described
-   * whichever repository happened to be up the tree, which was worse than
-   * showing nothing.
-   */
-  /** Where the updater records the track it last launched an update on. In the
-   *  data dir because that outlives every release — the point of the record. */
-  private trackRecordFile(): string {
-    return path.join(getUserDataPath(), "update-track");
-  }
-
-  private recordedTrack(): string | null {
-    try {
-      return fs.readFileSync(this.trackRecordFile(), "utf8").trim() || null;
-    } catch {
-      return null; // never written — older install, or a fresh one
-    }
-  }
-
-  private packagedTrack(): Pick<UpdateStatus, "branch" | "trackSource" | "currentSha" | "currentDate"> {
-    const kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
-    const { track, source } = detectTrack({
-      kind,
-      appRoot: REPO_ROOT,
-      version: this.version(),
-      gitBranch: null,
-      recorded: this.recordedTrack(),
-    });
-    return { branch: track, trackSource: source, currentSha: null, currentDate: null };
   }
 
   /**
@@ -255,104 +201,37 @@ export class Updater {
     return (this.deps.fetchReleases ?? fetchReleases)();
   }
 
-  /** Tags whose hold has been logged, so an hourly check says it once. */
-  private heldLogged = new Set<string>();
-  private publishedReadFailed = false;
-
-  /**
-   * The tags a checkout may choose from: those whose GitHub release is
-   * published. The release workflow tags first and publishes the release (notes
-   * and signed assets) last, so a tag can exist for ~15 minutes with neither.
-   * Fails open: when the releases cannot be read nothing is held, and the
-   * failure is logged. `releases` is returned so the caller reuses the one
-   * request for the notes.
-   */
-  private async publishedTags(
-    tags: string[],
-    branch: string,
-  ): Promise<{ tags: string[]; releases: ReleaseInfo[] | null }> {
-    let releases: ReleaseInfo[];
-    try {
-      releases = await this.fetchReleases();
-    } catch (err) {
-      if (!this.publishedReadFailed) {
-        this.logEvent(
-          `could not read the published releases; choosing among all tags — ${errorMessage(err)}`,
-        );
-      }
-      this.publishedReadFailed = true;
-      return { tags, releases: null };
-    }
-    this.publishedReadFailed = false;
-    const held = unpublishedTags(tags, branch, releases.map((r) => r.tag));
-    for (const h of held) {
-      if (this.heldLogged.has(h.tag)) continue;
-      this.heldLogged.add(h.tag);
-      this.logEvent(`${h.tag} is tagged but its release is not published yet; waiting for it`);
-    }
-    const heldSet = new Set(held.map((h) => h.tag));
-    const kept = tags.filter((t) => !heldSet.has(t));
-    // Holding every tag on the track would leave no target, and no target means
-    // following the branch tip, unpinned: worse than the held tag. Take the tags
-    // as they are then, and say so.
-    if (held.length > 0 && latestOnTrack(kept, branch) === null) {
-      this.logEvent(`no published release on ${branch} is in this checkout's tags; not holding ${held[0].tag}`);
-      return { tags, releases };
-    }
-    return { tags: kept, releases };
-  }
-
-  /** Read the detached updater's last result file (written by scripts/update.*). */
-  private readResult(): UpdateStatus["lastResult"] {
-    try {
-      const raw = fs.readFileSync(this.resultFile(), "utf8");
-      const r = JSON.parse(raw) as { ok?: boolean; finishedAt?: string; log?: string };
-      if (typeof r.ok !== "boolean") return null;
-      return { ok: r.ok, finishedAt: r.finishedAt ?? "", log: r.log ?? null };
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Whether in-app updates are possible here, and why not when they are not.
-   *
-   * Asks the strategy layer rather than assuming a checkout: a Homebrew or
-   * tarball install updates fine and is not a git repo. The UI used to gate on
-   * isGitRepo, so the moment that became correct for packaged installs those
-   * installs were told to update from the command line — with a working updater
-   * sitting right behind the message.
-   */
-  private updatability(): { canUpdate: boolean; updateBlockedReason: string | null } {
-    const kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
-    const strategy = selectStrategy(kind, process.platform);
-    if (!strategy) {
+  /** The strategy, when this install can update through it right now, else why
+   *  not. Asked again on every use: brew or the update script can appear or
+   *  vanish. Asked of the strategy, not isGitRepo: a packaged install updates. */
+  private ready(): { strategy: UpdateStrategy; reason: null } | { strategy: null; reason: string } {
+    if (!this.strategy) {
       return {
-        canUpdate: false,
-        updateBlockedReason:
-          `Could not tell how this copy was installed (detected "${kind}"), so there is no ` +
+        strategy: null,
+        reason:
+          `Could not tell how this copy was installed (detected "${this.kind}"), so there is no ` +
           "safe way to update it in place. Update from the command line on the server.",
       };
     }
-    const ok = strategy.canApply();
-    return ok.ok
-      ? { canUpdate: true, updateBlockedReason: null }
-      : { canUpdate: false, updateBlockedReason: ok.reason };
+    const ok = this.strategy.canApply();
+    return ok.ok ? { strategy: this.strategy, reason: null } : { strategy: null, reason: ok.reason };
   }
 
   /** Cached status (no network). Refreshes the local bits (sha, result file). */
   getStatus(): UpdateStatus {
+    const ready = this.ready();
     return {
       ...this.status,
-      ...this.updatability(),
+      canUpdate: ready.strategy !== null,
+      updateBlockedReason: ready.reason,
       // Reported alongside the version because the UI has to warn BEFORE an
       // action that exits, not after — by then the server is gone and there is
       // nothing left to deliver a message with.
-      selfRecovers: selfRecovers(),
+      selfRecovers: selfRecovers(this.kind),
       version: this.version(),
       step: this.status.phase === "updating" ? this.status.step : null,
       restartPending: this.isRestartPending(),
-      lastResult: this.readResult(),
+      lastResult: this.monitor.readResult(),
     };
   }
 
@@ -362,252 +241,26 @@ export class Updater {
     if (this.status.phase === "updating") return this.getStatus();
     this.status.phase = "checking";
     this.status.error = null;
+    let found: { fields: Partial<UpdateStatus>; error: string | null };
     try {
-      // Is THIS DIRECTORY a checkout — not merely inside somebody's?
-      //
-      // `git rev-parse` walks UP the tree, and a Homebrew keg lives inside
-      // /opt/homebrew, which is a git repository (that is how brew updates
-      // itself). --is-inside-work-tree therefore answered "true" on every
-      // Homebrew install, and the branch, sha, commit date and "behind" count
-      // all described HOMEBREW. A box running beta reported main, with one of
-      // Homebrew's commits as its sha.
-      //
-      // Worse than the wrong label: applyUpdate gates on this and then runs
-      // `git status --porcelain`, so a dirty Homebrew checkout refused in-app
-      // updates with an error about a working tree the operator cannot see.
-      //
-      // Comparing the toplevel to the app root answers the question actually
-      // being asked. A checkout matches; a keg inside Homebrew's repo does not.
-      if (!(await this.isCheckout())) return await this.checkPackaged();
-
-      const branch = await this.git(["rev-parse", "--abbrev-ref", "HEAD"]);
-      // --tags so a box that has never seen them gets the full set; --force so a
-      // retagged release (rare, but it happens) doesn't wedge the fetch.
-      await this.git(["fetch", "--quiet", "--tags", "--force", "origin", branch], 90_000);
-
-      const currentSha = await this.git(["rev-parse", "--short", "HEAD"]);
-      const currentDate = await this.git(["show", "-s", "--format=%cI", "HEAD"]);
-      const upstream = `origin/${branch}`;
-
-      // Only tags actually reachable from this track. A tag cut on main is not a
-      // candidate for a beta box until it lands in beta's history.
-      const allTags = (
-        await this.git(["tag", "--list", "v[0-9]*", "--merged", upstream]).catch(() => "")
-      )
-        .split("\n")
-        .map((t) => t.trim())
-        .filter(Boolean);
-      // One request per check serves both the hold and the notes below. A track
-      // with no tags at all needs neither.
-      const { tags, releases } =
-        allTags.length > 0 ? await this.publishedTags(allTags, branch) : { tags: allTags, releases: null };
-
-      const target = latestOnTrack(tags, branch);
-      const tagBased = target !== null;
-
-      // The newest tag at or behind HEAD — what this box is actually running.
-      const currentTag = tagBased
-        ? (await this.git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"]).catch(
-            () => "",
-          )) || null
-        : null;
-
-      // No tags on this track (a fork, or a branch that has never released) →
-      // follow the tip, exactly as before, rather than reporting "up to date"
-      // forever.
-      const targetRef = target ? target.tag : upstream;
-      const latestSha = await this.git(["rev-parse", "--short", targetRef]);
-      const latestDate = await this.git(["show", "-s", "--format=%cI", targetRef]);
-      const behindStr = await this.git(["rev-list", "--count", `HEAD..${targetRef}`]).catch(() => "0");
-      const behind = Number.parseInt(behindStr, 10) || 0;
-
-      const releasesBehind = tagBased ? newerThan(tags, branch, currentTag).length : 0;
-
-      // Merged but not yet released: non-zero while a release build runs, and
-      // stays non-zero when one fails — the signal that a track is stalled rather
-      // than quiet.
-      //
-      // Curated the same way the changelog is, because a `ci:` or `docs:` commit
-      // deliberately produces no release. Counting raw commits would leave a box
-      // permanently reporting work as "waiting to be released" when nothing is
-      // ever coming, which is exactly the false alarm this line exists to avoid.
-      const unreleasedCommits = tagBased
-        ? summarizeChangelog(
-            (await this.git(["log", "--no-merges", "--format=%s", `${targetRef}..${upstream}`]).catch(() => "")).split("\n"),
-          ).length
-        : 0;
-      // Curated, not raw: see changelog.ts for why the release workflow's own
-      // version bump and the merge commits are not news.
-      // Two different counts, and the difference matters. `behind` is the literal
-      // git distance. `behindUserFacing` is how much of it an operator would notice.
-      //
-      // The release workflow pushes its own `chore(release): vX.Y.Z` commit AFTER
-      // the merge that triggered it, so every merge leaves exactly one of these
-      // trailing behind a box that has already updated. Reporting that as "1 update
-      // available" trains people to ignore the banner, which is the opposite of what
-      // it is for.
-      // Scoped to the target, not the tip: commits still awaiting release are not
-      // news to an operator, because Update will not bring them.
-      const pending =
-        behind > 0
-          ? summarizeChangelog((await this.git(["log", "--no-merges", "--format=%s", `HEAD..${targetRef}`])).split("\n"))
-          : [];
-      const behindUserFacing = pending.length;
-      const changelog = pending.slice(0, CHANGELOG_CAP);
-
-      // The same changes, GROUPED — what the "Updated to vX" dialog renders.
-      //
-      // A checkout has history, so the flat list above is commit subjects and
-      // carries no sections. A packaged install has none, so it parses the
-      // release notes and gets Breaking/New/Fixed. The two installs therefore
-      // showed DIFFERENT dialogs for the same release: 1.12.0 arrived on a
-      // checkout as eight bare `fix(scope): subject` lines under no headings.
-      // That is the same parity gap release-check.ts already closed in the other
-      // direction for the update panel, and it closes the same way — the notes
-      // are the only place the grouping exists, so a checkout reads them too.
-      //
-      // A failure here costs the grouping, not the update. The flat list above
-      // still stands and the dialog still says what changed, which is exactly
-      // what the notice store's `lines` fallback is for — so this logs and
-      // carries on rather than failing a check that otherwise succeeded.
-      // Conditional requests make a repeat free against the quota; see
-      // release-check.ts.
-      let changelogSections: ReleaseSection[] = [];
-      let changelogIntro: string | null = null;
-      // `releases` is null when the read failed, which was logged above and
-      // costs the grouping only.
-      if (tagBased && behindUserFacing > 0 && releases) {
-        try {
-          const byTag = new Map(releases.map((r) => [r.tag, r]));
-          // Same anchor question as the version calculation: everything newer
-          // than what is installed, or just the target when this box is on no
-          // tag at all.
-          const newer = currentTag ? newerThan(tags, branch, currentTag) : target ? [target] : [];
-          changelogSections = mergeReleaseSections(
-            newer
-              .map((t) => parseReleaseSections(byTag.get(t.tag)?.body ?? null, NOTES_CAP))
-              .filter((sections) => sections.length > 0),
-            NOTES_CAP,
-          );
-          // The NEWEST release's prose only — three releases at once would
-          // otherwise stack three intros.
-          changelogIntro = parseReleaseIntro(byTag.get(newer[0]?.tag ?? "")?.body ?? null);
-        } catch (err) {
-          console.warn(
-            "[updater] could not read release notes; the update dialog falls back to commit subjects:",
-            scrubCause(errorMessage(err)),
-          );
-        }
-      }
-
-      this.status = {
-        ...this.status,
-        isGitRepo: true,
-        branch,
-        trackSource: "git" as const,
-        version: this.version(),
-        currentSha,
-        currentDate,
-        behind,
-        behindUserFacing,
-        currentTag,
-        targetTag: target?.tag ?? null,
-        releasesBehind,
-        unreleasedCommits,
-        tagBased,
-        latestSha,
-        latestDate,
-        changelog,
-        changelogSections,
-        changelogIntro,
-        lastCheckedAt: new Date().toISOString(),
-        phase: "idle",
-        error: null,
-      };
+      // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
+      found = (await this.isCheckout())
+        ? { fields: await this.checkout.check(), error: null }
+        : await this.packaged.check(this.version());
     } catch (err) {
       console.warn(`[updater] the update check failed: ${scrubCause(errorMessage(err))}`);
-      this.status = {
-        ...this.status,
-        phase: "idle",
-        lastCheckedAt: new Date().toISOString(),
-        error: replyText(errorMessage(err)),
-      };
+      found = { fields: {}, error: replyText(errorMessage(err)) };
     }
-    this.broadcast();
-    return this.getStatus();
-  }
-
-  /**
-   * The packaged half of a check: no repository to fetch, so the track comes
-   * from the install itself and what is newest comes from the releases API —
-   * the same source install.sh resolves against.
-   *
-   * Without the release check this set the track and stopped: `behind` stayed 0
-   * forever, so the UI said "Up to date" with the Update button disabled and the
-   * scheduled auto-apply never fired, on every install that was not a checkout.
-   * The strategies could apply an update; nothing ever detected one.
-   */
-  /**
-   * Whether THIS box can install a given release right now.
-   *
-   * A release is published before its per-platform archives finish uploading
-   * and before the Homebrew tap is regenerated. Offering one inside that window
-   * produces an installer that 404s, or a `brew upgrade` that does nothing and
-   * restarts the displays for it. The predicate lets the check report the gap
-   * instead of pretending the box is current.
-   */
-  private async installableHere(track: string): Promise<(r: ReleaseInfo) => boolean> {
-    const kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
-    if (kind === "homebrew") {
-      const formula = track === "beta" ? FORMULA.beta : FORMULA.main;
-      // Null when the tap cannot be read — homebrewInstallable then allows
-      // everything, so an unreachable tap never invents a "still building".
-      const tapVersion = await fetchTapVersion(formula, (url) => fetch(url, { signal: AbortSignal.timeout(10_000) }));
-      return (r) => homebrewInstallable(r, tapVersion);
-    }
-    if (kind === "tarball") {
-      return (r) => tarballInstallable(r, process.platform, process.arch);
-    }
-    return () => true;
-  }
-
-  private async checkPackaged(): Promise<UpdateStatus> {
-    // Derived from the install itself — the formula for Homebrew, the version
-    // for a tarball. Never defaulted: a confidently wrong track is the bug this
-    // replaces.
-    const packaged = this.packagedTrack();
-
-    let availability: Partial<UpdateStatus> = {};
-    let error: string | null = null;
-    if (packaged.branch) {
-      try {
-        availability = packagedUpdateStatus(
-          await this.fetchReleases(),
-          packaged.branch,
-          this.version(),
-          await this.installableHere(packaged.branch),
-        );
-      } catch (err) {
-        // Same contract as a failed `git fetch` on the git path: report it, keep
-        // the last known numbers, stay idle.
-        console.warn(`[updater] the release check failed: ${scrubCause(errorMessage(err))}`);
-        error = replyText(errorMessage(err));
-      }
-    } else {
-      error =
-        "Could not tell which update track this install follows, so there is " +
-        "nothing to compare against. Reinstall with the documented installer.";
-    }
-
     this.status = {
       ...this.status,
-      isGitRepo: false,
-      ...packaged,
-      ...availability,
+      ...found.fields,
       version: this.version(),
-      phase: "idle",
       lastCheckedAt: new Date().toISOString(),
-      error,
+      // Read now, not at the start: an apply can launch while the check
+      // awaits, and the phase is then the run's. The result is kept, since a
+      // failed or deferred-restart apply leaves this process to pin from it.
+      phase: this.phase === "updating" ? "updating" : "idle",
+      error: found.error,
     };
     this.broadcast();
     return this.getStatus();
@@ -630,11 +283,6 @@ export class Updater {
     return this.status.phase;
   }
 
-  /**
-   * Apply an update: validate, then spawn a detached script that pulls, installs,
-   * builds, and (on success) kills this process so the service manager restarts
-   * it with the new build. Returns immediately; progress arrives via SSE.
-   */
   /**
    * Record what this update is about to install, BEFORE it runs.
    *
@@ -668,13 +316,22 @@ export class Updater {
     }
   }
 
-  async applyUpdate(opts: { deferRestart?: boolean } = {}): Promise<UpdateStatus> {
+  /** Refuse to start an apply while one runs: in the updating phase, or after a
+   *  stall verdict while the script it gave up on has still not exited. */
+  private refuseWhileApplying(): void {
     if (this.status.phase === "updating") throw new Error("An update is already running.");
-    // Can this install update at all? Asked of the strategy layer, not of
-    // isGitRepo: a Homebrew or tarball install is not a checkout and updates
-    // through its own strategy. Refusing on isGitRepo blocked exactly those.
-    const { canUpdate, updateBlockedReason } = this.updatability();
-    if (!canUpdate) throw new Error(updateBlockedReason ?? "In-app updates are not available for this install.");
+    this.monitor.refuseWhileRunning();
+  }
+
+  /**
+   * Apply an update: validate, then spawn a detached script that pulls, installs,
+   * builds, and (on success) kills this process so the service manager restarts
+   * it with the new build. Returns immediately; progress arrives via SSE.
+   */
+  async applyUpdate(opts: { deferRestart?: boolean } = {}): Promise<UpdateStatus> {
+    this.refuseWhileApplying();
+    const ready = this.ready();
+    if (!ready.strategy) throw new Error(ready.reason);
 
     // The dirty-tree check is a GIT concern. A packaged install has no working
     // tree, and running git here read whatever repository happened to be up the
@@ -700,8 +357,10 @@ export class Updater {
           "Pick a track in Settings → Advanced, or re-run the installer with STAGE_TRACK set.",
       );
     }
-    await this.captureJustUpdated(this.status.targetTag ?? null);
-    return this.launch(branch, false, opts.deferRestart === true, this.status.targetTag ?? null);
+    const tag = this.status.targetTag ?? null;
+    const tagCommit = await this.tagCommitFor(tag);
+    await this.captureJustUpdated(tag);
+    return this.launch(branch, false, opts.deferRestart === true, tag, tagCommit);
   }
 
   /**
@@ -721,10 +380,28 @@ export class Updater {
       // but the failure that produced it must not vanish: unpinned, the
       // installer lands on whatever is newest when IT runs, which may not be
       // what the operator was shown.
-      this.logEvent(
+      logUpdateEvent(
         `could not resolve the newest release on ${branch}; applying unpinned — ${errorMessage(err)}`,
       );
       return null;
+    }
+  }
+
+  /**
+   * The commit GitHub names for the tag a checkout is about to land on, which
+   * the update script checks the fetched tag against (`fetch --tags --force`
+   * takes whatever the fetch says the tag is). Empty when there is nothing to
+   * check: no tag (the track follows its tip), a packaged install (it installs
+   * from release assets, not a fetched tag), or GitHub could not be read, which
+   * goes ahead unchecked and says so, as the published-release hold does.
+   */
+  private async tagCommitFor(tag: string | null): Promise<string> {
+    if (!tag || !(await this.isCheckout())) return "";
+    try {
+      return await (this.deps.fetchTagCommit ?? fetchTagCommit)(tag);
+    } catch (err) {
+      logUpdateEvent(`could not read the commit GitHub names for ${tag}; the fetched tag is not checked against it this time — ${scrubError(err)}`);
+      return "";
     }
   }
 
@@ -744,14 +421,9 @@ export class Updater {
     if (!(await this.isCheckout())) {
       return (await this.fetchReleases()).map((r) => r.tag);
     }
-    await this.git(["fetch", "--quiet", "--tags", "--force", "origin", branch], 90_000);
-    const tags = (await this.git(["tag", "--list", "v[0-9]*", "--merged", `origin/${branch}`]))
-      .split("\n")
-      .map((t) => t.trim())
-      .filter(Boolean);
     // The same hold the check applies, so the pin cannot name a tag the check
     // would not offer.
-    return (await this.publishedTags(tags, branch)).tags;
+    return this.checkout.candidateTags(branch);
   }
 
   /**
@@ -761,9 +433,9 @@ export class Updater {
    */
   async switchTrack(branch: string): Promise<UpdateStatus> {
     if (!TRACKS.includes(branch)) throw new Error(`Unknown update track: ${branch}`);
-    if (this.status.phase === "updating") throw new Error("An update is already running.");
-    const { canUpdate, updateBlockedReason } = this.updatability();
-    if (!canUpdate) throw new Error(updateBlockedReason ?? "Switching tracks is not available for this install.");
+    this.refuseWhileApplying();
+    const ready = this.ready();
+    if (!ready.strategy) throw new Error(ready.reason);
 
     if (branch === this.status.branch) {
       // Already on this track — just run a normal update so it's not a no-op.
@@ -776,7 +448,8 @@ export class Updater {
       if (dirty) throw new Error("Working tree has uncommitted changes; resolve them before switching tracks.");
     }
 
-    return this.launch(branch, true, false, await this.targetTagFor(branch));
+    const tag = await this.targetTagFor(branch);
+    return this.launch(branch, true, false, tag, await this.tagCommitFor(tag));
   }
 
   /**
@@ -810,23 +483,14 @@ export class Updater {
   }
 
   /** Spawn the detached update/switch script and enter the "updating" phase. */
-  private launch(branch: string, checkout: boolean, deferRestart: boolean, tag: string | null): UpdateStatus {
-    // How this copy was installed decides how it updates. A git checkout pulls
-    // and builds; a packaged install re-runs its own installer; a Homebrew
-    // install asks brew. Refusing here rather than spawning is the point: the
-    // child is detached with stdio ignored, so anything that fails after the
-    // spawn fails silently, writes nothing to the progress or result file, and
-    // leaves the UI on "Downloading update..." with no way to learn it is over.
-    const kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
-    const strategy = selectStrategy(kind, process.platform);
-    if (!strategy) {
-      throw new Error(
-        `Cannot update: this install was not recognised (detected "${kind}"). ` +
-          "Reinstall with the documented installer, or use brew upgrade.",
-      );
-    }
-    const ready = strategy.canApply();
-    if (!ready.ok) throw new Error(`Cannot update: ${ready.reason}`);
+  private launch(branch: string, checkout: boolean, deferRestart: boolean, tag: string | null, tagCommit = ""): UpdateStatus {
+    // Again here, after the awaits in applyUpdate and switchTrack: the one place
+    // that spawns is the one place that must not spawn twice.
+    this.refuseWhileApplying();
+    // Asked again after the awaits: the child is detached with stdio ignored,
+    // so a script that vanished meanwhile would fail with nothing to report.
+    const { strategy, reason } = this.ready();
+    if (!strategy) throw new Error(`Cannot update: ${reason}`);
 
     // Remember which track this box is on, in the data dir so it outlives the
     // release. Without this a packaged install's track is INFERRED from its
@@ -834,59 +498,36 @@ export class Updater {
     // stable it is deliberately offered has a hyphen-less VERSION afterwards,
     // reads as "main" from then on, and never sees another beta.
     try {
-      fs.writeFileSync(this.trackRecordFile(), branch);
+      fs.writeFileSync(trackRecordFile(), branch);
     } catch (err) {
       // Not fatal to the update itself, but say so: the next check may report
       // the wrong track.
-      this.logEvent(`could not record the update track: ${String(err)}`);
-    }
-
-    // Clear stale progress/result so the poller only reacts to this run.
-    this.applyStartedAt = Date.now();
-    this.watchdog.begin(this.applyStartedAt);
-    try {
-      fs.writeFileSync(this.progressFile(), JSON.stringify({ step: "pull", at: new Date().toISOString() }));
-    } catch {
-      /* best-effort */
-    }
-    try {
-      fs.rmSync(this.resultFile(), { force: true });
-    } catch {
-      /* best-effort */
+      logUpdateEvent(`could not record the update track: ${String(err)}`);
     }
 
     const env = {
       ...process.env,
+      ...this.monitor.prepare(),
       STAGE_UPDATE_REPO: REPO_ROOT,
-      STAGE_UPDATE_BRANCH: branch,
-      // The verified release to land on. Empty means the track has no tags, and
-      // the script follows the branch tip instead.
-      STAGE_UPDATE_TAG: tag ?? "",
-      // When set, the script checks out the branch (force-points it at origin)
-      // before building — used for switching tracks, not a same-branch update.
-      STAGE_UPDATE_CHECKOUT: checkout ? "1" : "",
-      // auto-install: build everything, then stop short of the kill and leave a
-      // marker, so the operator chooses when the displays go dark.
+      // The commit GitHub names for the pinned tag; the script refuses a fetched
+      // tag anywhere else. Empty means unchecked (see tagCommitFor).
+      STAGE_UPDATE_TAG_COMMIT: tagCommit,
+      // Build everything, then stop short of the kill and leave a marker, so the
+      // operator chooses when the displays go dark. update.* and install.* both
+      // read it; the branch, tag and checkout keys are the git strategy's.
       STAGE_UPDATE_DEFER_RESTART: deferRestart ? "1" : "",
       STAGE_UPDATE_RESTART_PENDING: this.restartPendingFile(),
       // So `npm`/`node` resolve under a service manager's minimal PATH.
       STAGE_UPDATE_NODE_DIR: path.dirname(process.execPath),
       STAGE_UPDATE_SERVER_PID: String(process.pid),
-      STAGE_UPDATE_RESULT: this.resultFile(),
-      STAGE_UPDATE_PROGRESS: this.progressFile(),
+      // Where the script asks, just before it restarts, whether a service is
+      // under way (GET /api/update/may-restart). Loopback: the server listens on
+      // every interface, and this never leaves the machine.
+      STAGE_UPDATE_SERVER_URL: `http://127.0.0.1:${serverPort()}`,
       STAGE_UPDATE_LOG: updateLogPath(),
-      // Where the script writes its live output. Tailed below so /log narrates the
-      // update as it happens, instead of only summarising once it is over.
-      STAGE_UPDATE_LIVE_LOG: this.liveLogFile(),
     };
-    try {
-      fs.writeFileSync(this.liveLogFile(), ""); // start each run from empty
-    } catch {
-      /* best effort */
-    }
-    this.liveLogOffset = 0;
 
-    this.logEvent(
+    logUpdateEvent(
       `${checkout ? "switching to" : "applying update on"} ${branch} — ` +
         `${this.status.currentTag ?? this.status.currentSha ?? "?"} -> ${tag ?? this.status.latestSha ?? "tip"}` +
         ` (${plural(this.status.behind, "commit")})`,
@@ -904,159 +545,33 @@ export class Updater {
     // nobody can attach to, this line plus the installer's own output in
     // update.log is the whole diagnosis: which install kind was detected, which
     // strategy that chose, and the literal command it ran.
-    this.logEvent(
-      `install kind=${kind} strategy=${strategy.kind} platform=${process.platform} root=${REPO_ROOT}`,
+    logUpdateEvent(
+      `install kind=${this.kind} strategy=${strategy.kind} platform=${process.platform} root=${REPO_ROOT}`,
     );
-    this.logEvent(`spawning (cwd=${plan.cwd ?? REPO_ROOT}): ${plan.command} ${plan.args.join(" ")}`);
+    logUpdateEvent(`spawning (cwd=${plan.cwd ?? REPO_ROOT}): ${plan.command} ${plan.args.join(" ")}`);
     const child = (this.deps.spawn ?? spawn)(plan.command, plan.args, {
       // The strategy's, when it has one. A packaged install must NOT run from
       // the install root: that directory is what the update replaces, and the
       // script dies the moment it is deleted underneath it.
       cwd: plan.cwd ?? REPO_ROOT,
-      detached: true,
-      stdio: "ignore",
+      ...UPDATE_SCRIPT_SPAWN,
       env: plan.env,
-      ...(process.platform === "win32" ? { windowsHide: true } : {}),
     });
     child.unref();
+    this.monitor.follow(child);
 
     this.status = { ...this.status, phase: "updating", step: "pull" };
-    this.startProgressPolling();
     this.broadcast();
     return this.getStatus();
   }
 
   /**
-   * While an apply runs, watch the script's progress/result files (~1s) and
-   * broadcast sub-phase changes:
-   *   - progress file advances pull → install → build → (restarting) → broadcast.
-   *   - a result file newer than applyStartedAt with ok=false means the build
-   *     failed and the server was NOT killed: return to idle + surface the error.
-   *   - ok=true means success is imminent (the script sleeps briefly, then kills
-   *     us); flag "restarting" so the UI shows the final step before the socket
-   *     drops and the service manager relaunches with the new build.
+   * At boot (and before the first apply, whichever is first): a script an
+   * earlier run of this server spawned may still be running. A live one is held
+   * as if this run had spawned it, so a new update is refused until it exits.
    */
-  private liveLogFile(): string {
-    return path.join(getUserDataPath(), "update-live.log");
-  }
-
-  /**
-   * Surface new lines from the running script's log.
-   *
-   * The script narrates itself — the commit range and subjects it pulled, how many
-   * files changed, whether the reinstall and rebuild are needed or skipped, and
-   * npm/vite's own output. All of that used to sit in a temp file until the run
-   * finished, so the only thing visible while an update ran was "step: install".
-   *
-   * Only the script's own `[update]` narration is forwarded; npm and vite's raw
-   * output stays in update.log rather than flooding /log with progress bars.
-   */
-  private drainLiveLog(): boolean {
-    let text: string;
-    try {
-      text = fs.readFileSync(this.liveLogFile(), "utf8");
-    } catch {
-      return false; // not created yet
-    }
-    if (text.length <= this.liveLogOffset) return false;
-    const fresh = text.slice(this.liveLogOffset);
-    this.liveLogOffset = text.length;
-    for (const raw of fresh.split("\n")) {
-      const line = raw.trimEnd();
-      if (!line.startsWith("[update]")) continue;
-      this.logEvent(line.replace(/^\[update\]\s?/, ""));
-    }
-    return true;
-  }
-
-  private startProgressPolling(): void {
-    if (this.progressTimer) clearInterval(this.progressTimer);
-    this.progressTimer = setInterval(() => {
-      if (this.status.phase !== "updating") {
-        this.stopProgressPolling();
-        return;
-      }
-      const result = this.readResult();
-      if (result && Date.parse(result.finishedAt || "") >= this.applyStartedAt) {
-        this.drainLiveLog();
-        if (result.ok) {
-          if (this.isRestartPending()) {
-            // Deferred apply: the new build is installed and NOTHING is going
-            // to kill this process. Waiting for a death that never comes left
-            // the phase stuck on "updating" — which restart() refuses to act
-            // during, so the operator could not even take the restart the
-            // update was waiting for.
-            this.logEvent("build applied — restart deferred until the operator takes it");
-            this.status = { ...this.status, phase: "idle", step: null };
-            this.stopProgressPolling();
-            this.broadcast();
-          } else if (this.status.step !== "restarting") {
-            this.logEvent("build succeeded — restarting into the new version");
-            this.status = { ...this.status, step: "restarting" };
-            this.broadcast();
-          }
-        } else {
-          // Failed apply — server lives on. Drop back to idle and show why.
-          this.logEvent(`update FAILED — server left running on the current version${result.log ? ` (see update.log)` : ""}`);
-          this.status = { ...this.status, phase: "idle", step: null };
-          this.stopProgressPolling();
-          this.broadcast();
-        }
-        return;
-      }
-      const grew = this.drainLiveLog();
-      const step = this.readProgressStep();
-      const advanced = step !== null && step !== this.status.step;
-      if (advanced) {
-        this.logEvent(`step: ${step}`);
-        this.status = { ...this.status, step };
-        this.broadcast();
-      }
-      if (grew || advanced) {
-        this.watchdog.progress(Date.now());
-        return;
-      }
-      // Nothing has been written for a long time. A script cannot report a
-      // failure it did not survive — a killed process, a power cut mid-apply,
-      // or (observed on a real box) a working directory deleted underneath it,
-      // after which every remaining command failed. Without this the page sits
-      // on "Downloading update…" forever, and a reload still finds a phase
-      // claiming an update is running that ended long ago.
-      if (this.watchdog.stalled(Date.now(), this.deps.stallMs)) {
-        const silence = this.watchdog.silentFor(Date.now());
-        this.logEvent(`update STALLED — nothing written for ${silence}; giving up (see update.log)`);
-        this.writeStalledResult(silence);
-        this.status = { ...this.status, phase: "idle", step: null };
-        this.stopProgressPolling();
-        this.broadcast();
-      }
-    }, 1000);
-    // Don't keep the event loop alive solely for this timer.
-    this.progressTimer.unref?.();
-  }
-
-  /** Report the stall through the same result file the scripts use, so the
-   *  verdict survives a reload instead of living only in this process. */
-  private writeStalledResult(silence: string): void {
-    try {
-      fs.writeFileSync(
-        this.resultFile(),
-        JSON.stringify({
-          ok: false,
-          finishedAt: new Date().toISOString(),
-          log: `The update stopped responding — nothing was written for ${silence}. The server is still running the current version; see update.log.`,
-        }),
-      );
-    } catch (err) {
-      // Not fatal: the phase still drops back to idle in this process. Say so,
-      // because the operator's page will then disagree after a reload.
-      this.logEvent(`could not record the stalled update: ${String(err)}`);
-    }
-  }
-
-  private stopProgressPolling(): void {
-    this.watchdog.end();
-    this.progressTimer = clearedInterval(this.progressTimer);
+  recoverApplyRecord(): void {
+    this.monitor.recoverApplyRecord();
   }
 
   private broadcast(): void {

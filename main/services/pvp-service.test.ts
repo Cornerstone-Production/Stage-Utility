@@ -247,6 +247,24 @@ describe("command() proves the write landed", () => {
     assert.deepEqual(log.posts, [], "a POST went out while the integration was switched off");
   });
 
+  test("a verify read that lands after the integration was switched off publishes nothing", async () => {
+    const svc = serviceUnderTest();
+    const log = stubPvp(() => FIXTURE_TEXT);
+    const frames: boolean[] = [];
+    let stopped = false;
+    addBroadcastListener((channel, payload) => {
+      if (channel === "pvp:status" && stopped) frames.push((payload as PvpStatusDTO).connected);
+    });
+
+    const pending = svc.command("/clear/workspace", undefined, { what: "x", holds: () => false });
+    while (log.posts.length === 0) await new Promise((r) => setImmediate(r));
+    svc.stop();
+    stopped = true;
+    await pending;
+
+    assert.deepEqual(frames.filter(Boolean), [], "a verify read published a connected frame after stop()");
+  });
+
   test("THREE CLEAN READS SHOWING NO CHANGE OUTRANK A FOURTH THAT FAILED", async () => {
     // The two failure messages answer different questions, and this is the
     // direction that hides a failure: if reads 1-3 came back clean and showed
@@ -323,6 +341,22 @@ describe("command() proves the write landed", () => {
     assert.ok(!res.detail.includes("s3cret-token-value"), res.detail);
     assert.ok(!(probe.message ?? "").includes("s3cret-token-value"), probe.message);
   });
+
+  test("Test connection sends the token the live poll sends", async () => {
+    // GUARD. configure() trimmed the saved token and test() sent it raw, so a
+    // token pasted with a trailing newline polled fine and failed Test.
+    const sent: (string | null)[] = [];
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers).get("authorization"));
+      return new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const svc = new PvpService();
+    started.push(svc);
+    svc.configure("pvp.invalid", 1, false, " tok\n", 20);
+    await svc.readLayers();
+    await svc.test("pvp.invalid", 1, false, " tok\n");
+    assert.deepEqual([...new Set(sent)], ["Bearer tok"], "Test and the live poll sent different tokens");
+  });
 });
 
 describe("readLayers", () => {
@@ -370,6 +404,100 @@ describe("configure() and the image duration default", () => {
     svc.configure("pvp.invalid", 1, false, null, 3601);
     await settle();
     assert.equal(svc.getLatest().imageDurationSec, 20);
+  });
+});
+
+describe("a host change forgets the old machine's playlists", () => {
+  test("the new machine's first frame names no next cue from the old machine's tree", async (t) => {
+    captureConsole(t, "warn");
+    const playlists = readFileSync(new URL("./fixtures/pvp-playlists.json", import.meta.url), "utf8");
+    const svc = new PvpService();
+    started.push(svc);
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      const json = { status: 200, headers: { "content-type": "application/json" } };
+      if (url.includes("/data/playlists")) {
+        return url.includes("old-desk.invalid") ? new Response(playlists, json) : new Response("", { status: 404 });
+      }
+      return new Response(FIXTURE_TEXT, json);
+    }) as typeof fetch;
+
+    svc.configure("old-desk.invalid", 8080, false, null, 20);
+    await settle();
+    // The tree loads after the first frame; a second read shows it decorating.
+    await svc.command("/noop", undefined, { what: "x", holds: () => true });
+    assert.ok(
+      svc.getLatest().layers.some((l) => l.nextCueName !== null),
+      "the old machine's tree never decorated a frame, so this proves nothing",
+    );
+
+    svc.configure("new-desk.invalid", 8080, false, null, 20);
+    await settle();
+    assert.deepEqual(
+      svc.getLatest().layers.filter((l) => l.nextCueName !== null).map((l) => l.nextCueName),
+      [],
+      "the new machine's layers were named from the old machine's playlists",
+    );
+  });
+});
+
+describe("a host change forgets what was said about the old machine", () => {
+  test("the old machine's playlist failure landing late does not silence the new one's", async (t) => {
+    // GUARD. The failure branch set playlistErrorLogged before asking whether its
+    // run was still current, so a dead old desk's read timing out after the
+    // switch marked the new desk's failure as already said, and the new desk's
+    // missing next-cue line had nothing in /log to explain it.
+    const lines = captureConsole(t, "warn");
+    const pending = new Map<string, (r: Response) => void>();
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/data/playlists")) {
+        return new Promise<Response>((resolve) => pending.set(url.includes("old-desk") ? "old" : "new", resolve));
+      }
+      return Promise.resolve(new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } }));
+    }) as typeof fetch;
+    const svc = new PvpService();
+    started.push(svc);
+
+    svc.configure("old-desk.invalid", 8080, false, null, 20);
+    await settle();
+    svc.configure("new-desk.invalid", 8080, false, null, 20);
+    await settle();
+    assert.deepEqual([...pending.keys()].sort(), ["new", "old"], "both playlist reads should be in flight");
+
+    pending.get("old")?.(new Response("", { status: 500 }));
+    await settle();
+    pending.get("new")?.(new Response("", { status: 404 }));
+    await settle();
+
+    assert.ok(
+      lines.some((l) => l.includes("playlist tree unavailable") && l.includes("HTTP 404")),
+      `the new machine's playlist failure was never said:\n${lines.join("\n")}`,
+    );
+  });
+
+  test("a duplicated layer name is said again for the new machine", (t) => {
+    // GUARD. The note of which duplicates were last said outlived a host change,
+    // so a new desk with the same duplicated name never said so.
+    const lines = captureConsole(t, "warn");
+    globalThis.fetch = (async () => {
+      throw new Error("no transport stub installed");
+    }) as typeof fetch;
+    const svc = new PvpService();
+    started.push(svc);
+    const twice = parseWorkspace(JSON.parse(FIXTURE_TEXT)).slice(0, 2).map((l) => ({ ...l, name: "Lyrics" }));
+    const note = (at: number) => (svc as unknown as { emitFresh(l: PvpLayerDTO[], at: number): void }).emitFresh(twice, at);
+
+    svc.configure("old-desk.invalid", 8080, false, null, 20);
+    note(Date.now());
+    svc.configure("new-desk.invalid", 8080, false, null, 20);
+    note(Date.now() + 1);
+
+    assert.equal(
+      lines.filter((l) => l.includes('more than one layer is called "Lyrics"')).length,
+      2,
+      `the new machine's duplicate went unsaid:\n${lines.join("\n")}`,
+    );
   });
 });
 

@@ -10,6 +10,13 @@
 # keyed by branch and never cancels, so an hour-long wait there would hold beta's
 # group and queue an urgent `gh workflow run release.yml --ref beta` behind it.
 #
+# The wait runs from a repository_dispatch, not from the push itself. A run started
+# by a push reports on beta's head commit, so a release PR (head beta) would show
+# an hour-long pending check it does not depend on. A repository_dispatch run
+# reports on the default branch instead; the push only sends the dispatch, which
+# takes seconds. GitHub runs repository_dispatch from the default branch's copy
+# of this file.
+#
 # It only waits and dispatches, so cancelling it at any point is safe. The
 # dispatched run decides whether there is anything to release and gates it. The
 # release's own bump commit is `[skip ci]`, so it does not start a wait.
@@ -19,18 +26,37 @@ name: Beta release wait
 on:
   push:
     branches: [beta]
-
-concurrency:
-  group: beta-release-wait
-  cancel-in-progress: true
+  repository_dispatch:
+    types: [beta-merged]
 
 permissions: {}
 
 jobs:
+  signal:
+    name: schedule the beta release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # repository_dispatch needs it, and it is used for nothing else
+    steps:
+      - name: Ask for a beta release at the top of the hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/dispatches" -f event_type=beta-merged -f "client_payload[sha]=$GITHUB_SHA" >/dev/null
+          echo "[release] merge ${GITHUB_SHA:0:7} seen; the beta release waits for the top of the hour"
+
   wait:
     name: wait for the hour, then release beta
+    if: github.event_name == 'repository_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 75 # the longest wait is 3719 s
+    concurrency:
+      group: beta-release-wait
+      cancel-in-progress: true
     permissions:
       actions: write # to dispatch release.yml on beta, and nothing else
     steps:
@@ -38,13 +64,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MERGE_SHA: ${{ github.event.client_payload.sha }}
         run: |
           set -euo pipefail
           now=$(date -u +%s)
           delay=$(( 3600 - now % 3600 ))
           if [ "$delay" -lt 120 ]; then delay=$(( delay + 3600 )); fi
           at=$(printf '%02d:00' $(( (now + delay) / 3600 % 24 )))
-          echo "[release] merge ${GITHUB_SHA:0:7} seen; dispatching the beta release at $at UTC (in $(( (delay + 59) / 60 )) min)"
+          echo "[release] merge ${MERGE_SHA:0:7} seen; dispatching the beta release at $at UTC (in $(( (delay + 59) / 60 )) min)"
           sleep "$delay"
           gh workflow run release.yml --ref beta
           echo "[release] dispatched the beta release for $at UTC"

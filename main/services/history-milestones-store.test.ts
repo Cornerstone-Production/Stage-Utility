@@ -37,7 +37,8 @@ const logged = await captureConsoleDuringAsync(["log"], async () => {
   loaded = await import("./history-milestones-store.js");
   await loaded.historyMilestonesStore.init();
 });
-const { historyMilestonesStore, partitionMilestones, isCalendarDate, MAX_LABEL_LENGTH } = loaded;
+const { historyMilestonesStore, partitionMilestones, MAX_LABEL_LENGTH } = loaded;
+const { isCalendarDate } = await import("./calendar-date.js");
 
 describe("reading the list", () => {
   test("an entry with a date that cannot be drawn is skipped", () => {
@@ -70,6 +71,21 @@ describe("reading the list", () => {
     // whose label has one. (That entry has a valid date, so it is drawn; this
     // asserts the logger is the only place scrubbing has to happen.)
     assert.equal(logged.filter((l) => l.includes("Summer\nseries")).length, 0);
+  });
+
+  test("a row with no id is given the same id on every read, so it can be deleted after a restart", () => {
+    // A fresh random id on every init meant a page holding the list from
+    // before a restart deleted by an id that was gone, and got a 404.
+    const file = [
+      { date: "2026-08-02", label: "No id" },
+      { date: "2026-08-02", label: "No id" },
+      { id: "kept", date: "2026-08-09", label: "Has one" },
+    ];
+    const first = partitionMilestones(structuredClone(file)).valid.map((m) => m.id);
+    const again = partitionMilestones(structuredClone(file)).valid.map((m) => m.id);
+    assert.deepEqual(again, first, "a row with no id was given a different one on the next read");
+    assert.equal(new Set(first).size, 3, "two identical rows share an id, so deleting one deletes both");
+    assert.equal(first[2], "kept");
   });
 
   test("the newest milestone is first", () => {
@@ -124,6 +140,44 @@ describe("writing one", () => {
     const fresh = await import(`./history-milestones-store.js?restart=${Date.now()}`);
     await fresh.historyMilestonesStore.init();
     assert.ok(fresh.historyMilestonesStore.all().some((m: { label: string }) => m.label === "Camp"));
+  });
+
+  test(
+    "a change whose save fails is not kept, and says so on the [history] tag",
+    { skip: process.getuid?.() === 0 && "mode bits do not stop root" },
+    async (t) => {
+      // The list used to change before the write, so a save the disk refused
+      // answered an error while every later read showed the change as saved,
+      // until a restart dropped it.
+      await historyMilestonesStore.save({ id: "keep", date: "2026-04-05", label: "Easter", serviceTypeId: null });
+      const before = structuredClone(historyMilestonesStore.all());
+      fs.chmodSync(DATA, 0o500);
+      t.after(() => fs.chmodSync(DATA, 0o700));
+
+      const logged = await captureConsoleDuringAsync(["error"], async () => {
+        await assert.rejects(
+          () => historyMilestonesStore.save({ date: "2026-04-12", label: "Not saved", serviceTypeId: null }),
+          /EACCES/,
+        );
+        await assert.rejects(() => historyMilestonesStore.remove("keep"), /EACCES/);
+      });
+      assert.deepEqual(historyMilestonesStore.all(), before);
+      assert.equal(logged.filter((l) => /^\[history\] milestones could not be saved, so the change was not kept: .*EACCES/.test(l)).length, 2);
+    },
+  );
+
+  test("two saves at once both keep their entry", async () => {
+    // Each change is built from the list as the last one left it, one at a
+    // time: two built from the same list each saved without the other's.
+    await Promise.all([
+      historyMilestonesStore.save({ date: "2026-05-03", label: "Both A", serviceTypeId: null }),
+      historyMilestonesStore.save({ date: "2026-05-17", label: "Both B", serviceTypeId: null }),
+    ]);
+    const fresh = await import(`./history-milestones-store.js?both=${Date.now()}`);
+    await fresh.historyMilestonesStore.init();
+    for (const list of [historyMilestonesStore.all(), fresh.historyMilestonesStore.all()]) {
+      assert.deepEqual(list.filter((m: { label: string }) => m.label.startsWith("Both")).map((m: { label: string }) => m.label).sort(), ["Both A", "Both B"]);
+    }
   });
 
   test("removing one leaves the rest", async () => {

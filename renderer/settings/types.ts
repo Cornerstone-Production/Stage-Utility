@@ -3,7 +3,7 @@
 import type { useSensors } from "@dnd-kit/core";
 import type { DeviceChannel } from "@main/types/devices";
 import type { CreateScreenInput, ViewSurface } from "@main/types/views";
-import type { Rotation } from "@main/types/output-format";
+import type { Rotation, VideoMode } from "@main/types/output-format";
 import type { BrandingPatch } from "../app/set-branding";
 
 /**
@@ -42,14 +42,16 @@ export interface SectionHandlers {
   handleSetPublicUrl: (url: string | null) => Promise<void>;
   // In-app self-update
   handleCheckUpdates: () => Promise<void>;
-  handleApplyUpdate: (override?: boolean) => Promise<void>;
-  handleSetAutoUpdate: (partial: { mode?: "manual" | "auto-install" | "auto-full"; enabled?: boolean; dayOfWeek?: number | null; hour?: number }) => Promise<void>;
+  /** Starts an update. The reasons when the server's update lock refused it (409), so
+   *  the page can ask the override question; null otherwise, a failure toasted. */
+  handleApplyUpdate: (override?: boolean) => Promise<string[] | null>;
+  handleSetAutoUpdate: (partial: { mode?: "manual" | "auto-install" | "auto-full"; dayOfWeek?: number | null; hour?: number }) => Promise<void>;
   handleSetReconnectSchedule: (partial: { enabled?: boolean; leadMin?: number; tailMin?: number; dormantMin?: number }) => Promise<void>;
   handleSetTaperWindow: (partial: { preMin?: number; postMin?: number }) => Promise<void>;
-  handleSetChecklistSources: (categories: string[], teams: string[]) => Promise<void>;
+  handleSetChecklistSources: (categories: string[], teams: string[]) => Promise<boolean>;
   handleSetTimezone: (tz: string | null) => Promise<void>;
   handleSetHourCycle: (cycle: "12h" | "24h") => Promise<void>;
-  handleSetAllowedServiceTypes: (ids: string[]) => Promise<void>;
+  handleSetAllowedServiceTypes: (ids: string[]) => Promise<boolean>;
   handleSetPlanSwitcherMode: (mode: PlanSwitcherMode) => Promise<void>;
   handleSetBranding: (partial: BrandingPatch, quiet?: boolean) => Promise<boolean>;
   // Views (content)
@@ -71,7 +73,7 @@ export interface SectionHandlers {
     layout: LayoutDTO,
     layoutRev?: number,
   ) => Promise<{ rev: number; discarded: boolean }>;
-  handleSaveLayoutTemplate: (name: string, layout: LayoutDTO) => Promise<void>;
+  handleSaveLayoutTemplate: (name: string, layout: LayoutDTO) => Promise<boolean | void>;
   handleUpdateLayoutTemplate: (id: string, patch: { name?: string; layout?: LayoutDTO }) => Promise<void>;
   handleDeleteLayoutTemplate: (id: string) => Promise<void>;
   // Outputs (physical screens + routing)
@@ -91,7 +93,7 @@ export interface SectionHandlers {
   /** Turn a Mac output helper screen's picture by quarter turns. */
   handleSetOutputRotation: (id: string, rotation: Rotation) => Promise<void>;
   /** Choose the video mode a DeckLink port sends this screen in. */
-  handleSetOutputVideoMode: (id: string, videoMode: string) => Promise<void>;
+  handleSetOutputVideoMode: (id: string, videoMode: VideoMode) => Promise<void>;
   handleSetViewShowInSidebar: (id: string, showInSidebar: boolean) => Promise<void>;
   handleSetViewSurface: (id: string, surface: "display" | "console") => Promise<void>;
   /** Resolves whether it is gone; the failure is already toasted. */

@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { rebuildBaptismSessions, type BaptismRow } from "./rebuild-baptism.js";
+import { sessionIdStartedAt } from "../../types/baptism.js";
 import { captureWarnings } from "../baptism-save-harness.js";
 
 const ID = {
@@ -549,5 +550,72 @@ describe("rebuildBaptismSessions: a damaged file says what it dropped", () => {
     ];
     const { warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
     assert.deepEqual(warnings, [], "a leading reset row is ordinary, not a defect worth a log line");
+  });
+});
+
+describe("rebuildBaptismSessions: rows that are no press", () => {
+  it("reads an undo as reopening the finish before it, though a junk row sits between them", () => {
+    // finish() mid-testimony pushed person 1; the undo takes that back into the
+    // running clock. Read as an ordinary undo, the person stays and the second
+    // finish logs them twice.
+    const rows: BaptismRow[] = [
+      row(0, { event: "start", mode: "per-person", phase: "testimony", personNumber: "1" }),
+      row(10, { event: "testimony-end", mode: "per-person", phase: "testimony", personNumber: "1", segmentMs: "10000" }),
+      row(11, { event: "finish", mode: "per-person", phase: "idle" }),
+      row(12, { event: "at,event", mode: "" }),
+      row(13, { event: "undo", mode: "per-person", phase: "testimony", personNumber: "1" }),
+      row(20, { event: "testimony-end", mode: "per-person", phase: "testimony", personNumber: "1", segmentMs: "17000" }),
+      row(21, { event: "finish", mode: "per-person", phase: "idle" }),
+    ];
+    const { value, warnings } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    assert.deepEqual(value.map((s) => s.people), [[{ testimonyMs: 17000, baptizeMs: 0 }]]);
+    assert.deepEqual(warnings, [`[baptism-replay] ${ID.serviceKey}: skipped 1 row(s) with an event this version does not write`]);
+  });
+
+  it("keeps a finish whose stamp is unreadable in its own session, not the one open at the end", () => {
+    // Out of time order as given, as two rolled files or a merge can leave them.
+    // The old comparator could not order the bad row against anything and left
+    // it last: it closed the second session, and the first never finished.
+    const rows: BaptismRow[] = [
+      row(100, { event: "start", phase: "testimony", personNumber: "1" }),
+      row(110, { event: "testimony-end", phase: "testimony", personNumber: "1", segmentMs: "10000" }),
+      row(120, { event: "testimony-end", phase: "testimony", personNumber: "2", segmentMs: "10000" }),
+      row(130, { event: "finish", phase: "idle" }),
+      row(0, { event: "start", phase: "testimony", personNumber: "1" }),
+      row(10, { event: "testimony-end", phase: "testimony", personNumber: "1", segmentMs: "10000" }),
+      { ...row(11, { event: "finish", phase: "idle" }), at: "2026-09-27T11:0" },
+    ];
+    const { value } = captureWarnings("[baptism-replay]", () => rebuildBaptismSessions(rows, ID));
+    assert.deepEqual(value.map((s) => [s.id, s.people.length]), [
+      [startedAtId(0), 1],
+      [startedAtId(100), 2],
+    ]);
+  });
+});
+
+describe("rebuildBaptismSessions: two starts in one millisecond", () => {
+  // Every row is stamped t=0: rows sort by time (stably), so a session whose
+  // rows fall later would be interleaved with the second start and replaced by
+  // it. Same-stamp rows keep file order, which is the case being guarded.
+  const session = (finishAt: number, testimonyMs: string): BaptismRow[] => [
+    row(0, { event: "start", phase: "testimony", personNumber: "1" }),
+    row(finishAt, { event: "testimony-end", phase: "testimony", personNumber: "1", segmentMs: testimonyMs }),
+    row(finishAt, { event: "finish", phase: "idle" }),
+  ];
+
+  it("makes two sessions with distinct ids; the first keeps the plain id", () => {
+    const rows = [...session(0, "10000"), ...session(0, "20000")];
+    const out = rebuildBaptismSessions(rows, ID);
+    assert.equal(out.length, 2);
+    assert.equal(out[0]!.id, startedAtId(0), "the first start keeps today's id format");
+    assert.notEqual(out[1]!.id, out[0]!.id);
+    assert.equal(out[1]!.id, `${startedAtId(0)}-1`);
+    assert.equal(sessionIdStartedAt(out[1]!.id), new Date(Date.UTC(2026, 8, 27, 11, 0, 0)).toISOString(), "the suffix still names the start");
+    assert.equal(out[0]!.people[0]!.testimonyMs, 10000);
+    assert.equal(out[1]!.people[0]!.testimonyMs, 20000);
+  });
+
+  it("a lone start keeps the plain id", () => {
+    assert.equal(rebuildBaptismSessions(session(0, "10000"), ID)[0]!.id, startedAtId(0));
   });
 });

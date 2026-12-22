@@ -128,7 +128,7 @@ describe("a service that starts late", () => {
 
   it("tapers the LAST service of the day, whose occurrence PCO still reports", () => {
     // The regression that made the whole taper unreachable on a normal Sunday.
-    // Once everything is over, pick-service-time deliberately keeps reporting the
+    // Once everything is over, pickServiceTime (pco-live.ts) deliberately keeps reporting the
     // service that just happened — "the last one is the service that just
     // happened, which the taper and the history record still belong to" — so the
     // held record's occurrence and the live one are the SAME. The old guard
@@ -221,5 +221,23 @@ describe("inTaper", () => {
     assert.equal(inTaper(ended, 0, ENDED), false);
     assert.equal(inTaper(null, HOUR, ENDED), false);
     assert.equal(inTaper("not a date", HOUR, ENDED), false);
+  });
+});
+
+describe("the arrival ramp needs a start it can read", () => {
+  // Pinned before the ramp test was shortened to lean on nearStart's null.
+  const before = SERVICE_START - 20 * 60_000;
+  const rampCtx = ctx({ heldServiceStartedAt: null });
+
+  it("ramps twenty minutes before a readable start", () => {
+    assert.equal(classifyPhase(preservice(), rampCtx, before), "pre");
+  });
+
+  it("does not ramp with no service start", () => {
+    assert.equal(classifyPhase(preservice({ serviceTimeStartsAt: null }), rampCtx, before), null);
+  });
+
+  it("does not ramp with a start it cannot read", () => {
+    assert.equal(classifyPhase(preservice({ serviceTimeStartsAt: "soon" }), rampCtx, before), null);
   });
 });

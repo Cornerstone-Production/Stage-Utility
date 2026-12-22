@@ -14,6 +14,12 @@
 //     Node read the source through fs) by a root test not in WORKER_TESTS. A
 //     Worker-only pull request runs only those, in the worker job.
 //
+// It also fails the run when a test dials Planning Center for real. A test that configures
+// an account with fake credentials and does not stub the transport (fixtures/pco-request.ts)
+// reaches api.planningcenteronline.com and gets a 401; the dial is refused here, and the
+// test file is named in the report. Only `fetch` and node:https are wrapped; a test that
+// replaces globalThis.fetch with its own answer never reaches the wrapper, as it should.
+//
 // Listing a directory and a stat are not reads: a test that walks the tree for one
 // kind of file stats every file it passes, and reads only the ones it wants.
 //
@@ -93,10 +99,68 @@ function report(test: string, out: string): void {
 }
 
 /** The calls that read a file or ask whether it is there, on fs and fs/promises. */
-const READS = ["readFile", "readFileSync", "open", "openSync", "createReadStream", "exists", "existsSync", "access", "accessSync", "copyFile", "copyFileSync", "cp", "cpSync"];
+const READS = ["readFile", "readFileSync", "open", "openSync", "openAsBlob", "createReadStream", "exists", "existsSync", "access", "accessSync", "copyFile", "copyFileSync", "cp", "cpSync"];
+
+/** Hosts no test may reach: the real Planning Center API. */
+const FORBIDDEN_HOST = /(?:^|\.)planningcenteronline\.com$/i;
+
+/** The host a fetch or request argument names, or undefined when it cannot be read. */
+export function hostOf(target: unknown): string | undefined {
+  try {
+    if (typeof target === "string") return new URL(target).hostname;
+    if (target instanceof URL) return target.hostname;
+    if (target instanceof Request) return new URL(target.url).hostname;
+    if (typeof target === "object" && target !== null) {
+      const o = target as { hostname?: unknown; host?: unknown };
+      const h = typeof o.hostname === "string" ? o.hostname : typeof o.host === "string" ? o.host : undefined;
+      return h?.replace(/:\d+$/, "");
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Why a test may not dial `host`, or undefined. */
+export function dialViolation(host: string | undefined): string | undefined {
+  if (host !== undefined && FORBIDDEN_HOST.test(host)) return `dialled ${host}, the real Planning Center API; stub the transport with stubPcoRequest (main/services/fixtures/pco-request.ts)`;
+  return undefined;
+}
+
+function watchNetwork(test: string, out: string): void {
+  const dialled = new Set<string>();
+  const refuse = (target: unknown): void => {
+    const why = dialViolation(hostOf(target));
+    if (why === undefined) return;
+    dialled.add(`${test} ${why}\n`);
+    throw new Error(`test-reads: ${test} ${why}`);
+  };
+  process.on("exit", () => {
+    if (dialled.size > 0) fs.writeFileSync(path.join(out, `${process.pid}-net.txt`), [...dialled].join(""));
+  });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = function (this: unknown, input: Parameters<typeof fetch>[0], init?: RequestInit) {
+    try {
+      refuse(input);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return realFetch.call(this, input, init);
+  } as typeof fetch;
+  const https = require("node:https") as typeof import("node:https");
+  for (const name of ["request", "get"] as const) {
+    const original = https[name] as (...a: unknown[]) => unknown;
+    (https as unknown as Record<string, unknown>)[name] = function (this: unknown, ...args: unknown[]) {
+      refuse(args[0]);
+      return original.apply(this, args);
+    };
+  }
+  module.syncBuiltinESMExports();
+}
 
 function watch(test: string, out: string): void {
   process.on("exit", () => report(test, out));
+  watchNetwork(test, out);
   for (const target of [fs, fsp] as unknown as Record<string, unknown>[]) {
     for (const name of READS) {
       const original = target[name];

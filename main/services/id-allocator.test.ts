@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { nextId } from "./id-allocator.js";
+import { MAX_ID_NUMBER, nextId } from "./id-allocator.js";
 
 describe("an id is never reissued", () => {
   it("counts up from the floor", () => {
@@ -43,6 +43,21 @@ describe("an id is never reissued", () => {
     // "home" is a real view id in this app and parses to NaN.
     const r = nextId("view", ["home", "view-4"], 1);
     assert.equal(r.id, "view-5");
+  });
+
+  it("reads a floor it cannot count on from as none", () => {
+    // From NaN, n++ never equals an id; from 2^53, n++ stops changing n. Either one
+    // taken as it was hung the server on the second Add.
+    for (const floor of [Number.NaN, "abc" as unknown as number, 2 ** 53, Number.MAX_SAFE_INTEGER, 2.5, -3]) {
+      assert.deepEqual(nextId("view", ["view-1"], floor), { id: "view-2", nextFloor: 3 }, `from a floor of ${String(floor)}`);
+    }
+  });
+
+  it("does not count on from an id numbered past MAX_ID_NUMBER, and never reissues it", () => {
+    const huge = "view-9007199254740993";
+    assert.deepEqual(nextId("view", ["view-1", huge], 1), { id: "view-2", nextFloor: 3 });
+    const atMax = `view-${MAX_ID_NUMBER}`;
+    assert.equal(nextId("view", [atMax], 1).id, `view-${MAX_ID_NUMBER + 1}`);
   });
 
   it("advances the floor past what it issued", () => {
@@ -127,7 +142,7 @@ async function idFloorsOnDisk(dir = TMP): Promise<{ view?: number; output?: numb
  * `.mts` because the temp directory has no package.json: without the extension
  * tsx compiles it as CJS and rejects the top-level await.
  */
-async function inAFreshProcess(dataDir: string, body: string): Promise<string> {
+async function inAFreshProcess(dataDir: string, body: string, timeoutMs = 120_000): Promise<string> {
   const script = path.join(dataDir, `restart-${Math.random().toString(36).slice(2)}.mts`);
   await fs.writeFile(
     script,
@@ -141,18 +156,22 @@ process.exit(0);
     "utf8",
   );
   const out = await new Promise<string>((resolve, reject) => {
-    const child = spawn("npx", ["tsx", script], {
+    // One node process, so the timeout kills the code under test and not only a
+    // launcher above it: a hung allocator must fail the test, not outlive it.
+    const child = spawn(process.execPath, ["--import", "tsx", script], {
       cwd: REPO,
       env: { ...process.env, STAGE_UTILITY_DATA: dataDir, HOME: path.join(dataDir, "home") },
       stdio: ["ignore", "pipe", "pipe"],
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
     });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += String(d)));
     child.stderr.on("data", (d) => (stderr += String(d)));
     child.on("error", reject);
-    child.on("close", (code) =>
-      code === 0 ? resolve(stdout) : reject(new Error(`restart process exited ${code}\n${stderr}`)),
+    child.on("close", (code, signal) =>
+      code === 0 ? resolve(stdout) : reject(new Error(`restart process exited ${code ?? signal}\n${stderr}`)),
     );
   });
   const match = /CREATED:(\S+)/.exec(out);
@@ -279,6 +298,43 @@ console.log("CREATED:" + state.views[state.views.length - 1].id);`,
     assert.equal(id, "view-6", "the upgraded install handed out the id of the view just deleted");
     assert.equal((await idFloorsOnDisk(dir)).view, 7);
   });
+});
+
+// A settings.json holding a floor the allocator cannot count on from: text from a
+// hand edit, or 2^53, which a restore on an older build let through. The second Add
+// hung the event loop; a hang here is the child killed at the timeout.
+describe("a stored id floor the allocator cannot count on from", () => {
+  for (const [label, floor] of [["text", "abc"], ["2^53", 2 ** 53], ["2^53 - 1", Number.MAX_SAFE_INTEGER]] as const) {
+    it(`two Adds from a floor of ${label} each get a new id, and the floor is replaced`, async () => {
+      const dir = await tempDataDir();
+      await fs.mkdir(path.join(dir, "home"), { recursive: true });
+      await fs.writeFile(
+        path.join(dir, "settings.json"),
+        JSON.stringify({ outputs: [{ id: "display-1", name: "Display 1", viewId: "view-1" }], idFloors: { view: floor } }),
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(dir, "views.json"),
+        JSON.stringify([{ id: "view-1", name: "View 1", kind: "slots", createdAt: "2026-01-01T00:00:00.000Z" }]),
+        "utf8",
+      );
+      const ids = await inAFreshProcess(
+        dir,
+        `await stageController.init();
+ctl.broadcast = () => {};
+ctl.recomputeResolved = () => {};
+const made = [];
+for (const name of ["Two", "Three"]) {
+  const state = await stageController.createView(name);
+  made.push(state.views[state.views.length - 1].id);
+}
+console.log("CREATED:" + made.join(","));`,
+        30_000,
+      );
+      assert.deepEqual(ids.split(","), ["view-2", "view-3"]);
+      assert.equal((await idFloorsOnDisk(dir)).view, 4);
+    });
+  }
 });
 
 // Allocation reads a floor and writes it back, and its callers await in between.

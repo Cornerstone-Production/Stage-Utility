@@ -29,7 +29,11 @@ const teardown = installDom();
 let sourcesReply: () => Promise<unknown> = async () => ({ categories: [], teams: [] });
 let resolveSources: (() => void) | null = null;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
+/** Every write the panel made, as "METHOD url". */
+let writes: string[] = [];
+
+(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
+  if (init?.method && init.method !== "GET") writes.push(`${init.method} ${url}`);
   const payload = url.includes("checklist") ? await sourcesReply() : {};
   return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
 };
@@ -39,10 +43,12 @@ let resolveSources: (() => void) | null = null;
 const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { ChecklistSources } = await import("./checklist-sources.js");
+const { ConfirmHost } = await import("../../components/ui/index.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 beforeEach(() => {
   cleanup();
+  writes = [];
   resolveSources = null;
   sourcesReply = async () => ({
     categories: ["Production Notes", "Band Notes"],
@@ -59,6 +65,8 @@ function props(over: {
   serviceTypeId?: string | null;
   categories?: string[];
   teams?: string[];
+  /** Answer the first save with a refusal, as a rejected write does. */
+  refuseFirst?: boolean;
 }): { node: React.ReactElement; calls: [string[], string[]][] } {
   const calls: [string[], string[]][] = [];
   const stageState = {
@@ -70,6 +78,7 @@ function props(over: {
   const handlers = {
     handleSetChecklistSources: async (categories: string[], teams: string[]) => {
       calls.push([categories, teams]);
+      return !(over.refuseFirst && calls.length === 1);
     },
   } as SectionProps["handlers"];
   return { node: React.createElement(ChecklistSources, { stageState, handlers }), calls };
@@ -268,5 +277,73 @@ describe("ticking a category reaches the handler", () => {
     await eventually(() => assert.ok(calls.length > 0, `the picker rendered and did nothing. Saw: ${JSON.stringify(calls)}`));
     assert.equal(calls.length, 1, `the picker rendered and did nothing. Saw: ${JSON.stringify(calls)}`);
     assert.deepEqual(calls[0], [["Band Notes"], ["Audio Team"]]);
+  });
+
+  it("two ticks before the server answers both land: the second carries the first", async () => {
+    // The props do not change between the two (no broadcast arrives), which is the
+    // window two quick ticks fall in; the server replaces both lists whole.
+    const { node, calls } = props({});
+    render(node);
+    await settle();
+
+    open("categories");
+    fireEvent.click(await eventually(() => within(rows()).getByText("Band Notes")));
+    open("teams");
+    fireEvent.click(await eventually(() => within(rows()).getByText("Audio Team")));
+
+    await eventually(() => assert.equal(calls.length, 2, `Saw: ${JSON.stringify(calls)}`));
+    assert.deepEqual(calls[1], [["Band Notes"], ["Audio Team"]], "the second tick wiped the first: it was built from stale props");
+  });
+});
+
+describe("a refused save", () => {
+  it("is not sent again with the next tick", async () => {
+    // The ref kept the refused pair, so the next tick re-sent the failed change.
+    const { node, calls } = props({ refuseFirst: true });
+    render(node);
+    await settle();
+
+    open("categories");
+    fireEvent.click(await eventually(() => within(rows()).getByText("Band Notes")));
+    await eventually(() => assert.equal(calls.length, 1));
+    await settle();
+    open("teams");
+    fireEvent.click(await eventually(() => within(rows()).getByText("Audio Team")));
+
+    await eventually(() => assert.equal(calls.length, 2, `Saw: ${JSON.stringify(calls)}`));
+    assert.deepEqual(calls[1], [[], ["Audio Team"]], "the refused tick rode along with the next one");
+  });
+});
+
+describe("Clear ticks", () => {
+  // Unticks every row on the plan, in the middle of a service if that is when it
+  // is pressed, and the ticks are kept nowhere else. It asks first.
+  const press = async () => {
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        props({ categories: ["Production Notes"] }).node,
+        React.createElement(ConfirmHost),
+      ),
+    );
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Clear ticks" }));
+    await settle();
+  };
+
+  it("asks first, and clears nothing until the answer is yes", async () => {
+    await press();
+    assert.match(document.body.textContent ?? "", /Clear every tick\?/);
+    assert.deepEqual(writes, [], "the ticks were cleared before anyone said yes");
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await eventually(() => assert.equal(writes.some((w) => w.includes("clear")), true, "confirming never cleared them"));
+  });
+
+  it("cancelling clears nothing", async () => {
+    await press();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await settle();
+    assert.deepEqual(writes, []);
   });
 });

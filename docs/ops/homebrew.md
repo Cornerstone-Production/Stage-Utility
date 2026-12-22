@@ -77,16 +77,26 @@ anything is listening.
 ### `scripts/stage-upgrade`
 
 The repo ships a script that does all of the above, recovers from both failures,
-and polls until the server answers rather than trusting brew:
+and polls until the server answers as the version brew just installed rather than
+trusting brew:
 
 ```bash
-scripts/stage-upgrade                 # beta track
-scripts/stage-upgrade stage-utility   # stable track
+scripts/stage-upgrade                      # the formula installed here (stable if neither)
+scripts/stage-upgrade stage-utility        # stable track
+scripts/stage-upgrade stage-utility-beta   # beta track
 ```
 
+Only those two formula names are accepted; anything else exits with an error
+before brew runs. With no argument it follows the install: the beta formula only
+if that is the one installed, otherwise stable. It restarts the service only when
+the upgrade changed the installed version (a formula revision counts), and says
+which happened; when nothing changed it leaves a running server alone.
+
 Copy it somewhere on your `PATH` to use it by name. It exits non-zero and names
-what to check if the server never comes back, and it leaves the service alone if
-`brew upgrade` itself fails. Set `STAGE_UTILITY_PORT` if you do not serve on 8788.
+what to check if the server never comes back, or comes back reporting another
+version (an old process still on the port). It leaves the service alone if
+`brew upgrade` itself fails, and exits non-zero if `brew services list` fails,
+since the upgrade may have stopped the service. Set `STAGE_UTILITY_PORT` if you do not serve on 8788.
 
 On Linux, `brew services` uses systemd and the two launchd recovery steps are
 skipped; the upgrade, restart and health check work the same.

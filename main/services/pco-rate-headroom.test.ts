@@ -7,12 +7,13 @@
 // hard-coded value PCO's own docs say never to assume: the limit is dynamic and
 // per-endpoint, and PCO staff say on the record to rely on these headers.
 //
-// These drive the REAL pcoService with a stubbed fetch rather than a copy of the
+// These drive the REAL pcoHttp and pcoServicesApi with a stubbed fetch rather than a copy of the
 // gate. pco-concurrency.test.ts pins the gate's shape against a local copy, which
 // is fine for the shape and useless for this: the bug guarded here is the real
 // client failing to tighten, and a copy of the gate cannot fail that way.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { test, describe, beforeEach, afterEach } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 
@@ -24,7 +25,10 @@ import {
   RATE_PERIOD_HEADER,
   readRateHeaders,
 } from "./pco-rate-limit.js";
-import { pcoService } from "./pco-service.js";
+import { pcoHttp } from "./pco-http.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+
+setPcoAccount(pcoHttp, "app", "sec");
 
 /** What the stub reports on the next response. Mutated between phases. */
 let headers: Record<string, string> = {};
@@ -49,7 +53,7 @@ function stubFetch(): void {
       statusText: "OK",
       headers: new Headers(headers),
       json: async () => ({ data: [], included: [] }),
-      text: async () => "{}",
+      text: async () => JSON.stringify({ data: [], included: [] }),
     } as unknown as Response;
   }) as typeof fetch;
 }
@@ -66,7 +70,7 @@ function rate(count: number, limit = 100, periodSec = 20): Record<string, string
 /** N concurrent reads through the real client, each a distinct cache key. */
 async function burst(n: number): Promise<void> {
   await Promise.all(
-    Array.from({ length: n }, (_, i) => pcoService.listTeamNames("app", "sec", `${i}`)),
+    Array.from({ length: n }, (_, i) => pcoServicesApi.listTeamNames(`${i}`)),
   );
 }
 
@@ -77,33 +81,33 @@ describe("PCO rate headroom", () => {
     peak = 0;
     warns = captureConsole(t, "warn");
     logs = captureConsole(t, "log");
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     stubFetch();
   });
 
   afterEach(() => {
     globalThis.fetch = realFetch;
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     // Leave the shared singleton clear — a tight flag carried into another file's
     // tests would throttle them and read as a flake.
-    pcoService.resetRateLimit();
+    pcoHttp.resetRateLimit();
   });
 
   test("with headroom, a burst runs at the normal ceiling", async () => {
     headers = rate(5);
     await burst(12);
     assert.equal(peak, 4, `expected the normal ceiling of 4 concurrent, peaked at ${peak}`);
-    assert.equal(pcoService.rateLimitTight(), false);
+    assert.equal(pcoHttp.rateLimitTight(), false);
   });
 
   test("THE GUARD: past the high-water mark the gate drops to one in flight", async () => {
     // One response over the mark is enough to set the flag.
     headers = rate(90);
-    await pcoService.listServiceTypes("app", "sec");
-    assert.equal(pcoService.rateLimitTight(), true, "90 of 100 is past the 0.75 mark");
+    await pcoServicesApi.listServiceTypes();
+    assert.equal(pcoHttp.rateLimitTight(), true, "90 of 100 is past the 0.75 mark");
 
     peak = 0;
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     await burst(12);
     assert.equal(
       peak,
@@ -115,16 +119,16 @@ describe("PCO rate headroom", () => {
 
   test("the gate opens again once PCO reports room", async () => {
     headers = rate(90);
-    await pcoService.listServiceTypes("app", "sec");
-    assert.equal(pcoService.rateLimitTight(), true);
+    await pcoServicesApi.listServiceTypes();
+    assert.equal(pcoHttp.rateLimitTight(), true);
 
     headers = rate(10);
-    pcoService.clearCache();
-    await pcoService.listServiceTypes("app", "sec");
-    assert.equal(pcoService.rateLimitTight(), false);
+    pcoServicesApi.clearCache();
+    await pcoServicesApi.listServiceTypes();
+    assert.equal(pcoHttp.rateLimitTight(), false);
 
     peak = 0;
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     await burst(12);
     assert.equal(peak, 4, `expected the ceiling back at 4, peaked at ${peak}`);
   });
@@ -141,7 +145,7 @@ describe("PCO rate headroom", () => {
     assert.match(tightLines[0], /95\/100 requests used in PCO's 20s/);
 
     headers = rate(5);
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     await burst(12);
     const clearLines = logs.filter((l) => l.includes("rate-limit headroom recovered"));
     assert.equal(
@@ -153,8 +157,8 @@ describe("PCO rate headroom", () => {
 
   test("the hysteresis gap stops a request straddling the mark from flapping", async () => {
     headers = rate(80);
-    await pcoService.listServiceTypes("app", "sec");
-    assert.equal(pcoService.rateLimitTight(), true);
+    await pcoServicesApi.listServiceTypes();
+    assert.equal(pcoHttp.rateLimitTight(), true);
 
     // Between the clear mark (0.5) and the tight mark (0.75): still holding, and
     // silent. A single threshold would have logged a recovery here and a fresh
@@ -163,9 +167,9 @@ describe("PCO rate headroom", () => {
     logs = [];
     for (const count of [70, 60, 55, 70]) {
       headers = rate(count);
-      pcoService.clearCache();
-      await pcoService.listServiceTypes("app", "sec");
-      assert.equal(pcoService.rateLimitTight(), true, `${count}/100 is inside the gap and must stay held`);
+      pcoServicesApi.clearCache();
+      await pcoServicesApi.listServiceTypes();
+      assert.equal(pcoHttp.rateLimitTight(), true, `${count}/100 is inside the gap and must stay held`);
     }
     assert.deepEqual(
       [...warns, ...logs].filter((l) => l.includes("rate-limit headroom")),
@@ -186,11 +190,11 @@ describe("PCO rate headroom", () => {
         statusText: served > 1 ? "OK" : "Too Many Requests",
         headers: new Headers(served > 1 ? rate(5) : { ...rate(100), "Retry-After": "0" }),
         json: async () => ({ data: [], included: [] }),
-        text: async () => "{}",
+        text: async () => JSON.stringify({ data: [], included: [] }),
       } as unknown as Response;
     }) as typeof fetch;
 
-    await pcoService.listServiceTypes("app", "sec");
+    await pcoServicesApi.listServiceTypes();
     assert.ok(served >= 2, "the 429 should have been retried");
     const tight = warns.filter((l) => l.includes("rate-limit headroom is tight"));
     assert.equal(tight.length, 1, "the 429's own headers must be read");
@@ -198,7 +202,7 @@ describe("PCO rate headroom", () => {
 
   test("the headroom reaches the /log health strip", async () => {
     headers = rate(42, 100, 20);
-    await pcoService.listServiceTypes("app", "sec");
+    await pcoServicesApi.listServiceTypes();
     const checks = buildLogChecks({
       version: "test",
       uptimeSec: 1,
@@ -208,14 +212,14 @@ describe("PCO rate headroom", () => {
       warnings: 0,
       states: [],
       descriptors: [],
-      pcoRate: pcoService.rateLimitStatus(),
+      pcoRate: pcoHttp.rateLimitStatus(),
     });
     assert.deepEqual(checks.pcoRate, { count: 42, limit: 100, periodSec: 20, tight: false });
   });
 
   test("no PCO traffic yet means no chip, not a made-up number", () => {
-    pcoService.resetRateLimit();
-    assert.equal(pcoService.rateLimitStatus(), null);
+    pcoHttp.resetRateLimit();
+    assert.equal(pcoHttp.rateLimitStatus(), null);
     const checks = buildLogChecks({
       version: "test",
       uptimeSec: 1,
@@ -225,7 +229,7 @@ describe("PCO rate headroom", () => {
       warnings: 0,
       states: [],
       descriptors: [],
-      pcoRate: pcoService.rateLimitStatus(),
+      pcoRate: pcoHttp.rateLimitStatus(),
     });
     assert.equal(checks.pcoRate, null);
   });

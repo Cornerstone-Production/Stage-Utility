@@ -52,6 +52,59 @@ test("a negative meter rate is refused", async () => {
   assert.equal(out.status, 400);
 });
 
+test("a meter rate past the ceiling is refused, not saved", async () => {
+  // 3e9 ms was once saved, and setInterval ran it as 1 ms.
+  const before = wirelessManager.getMeterRate();
+  for (const ms of [60_001, 3e9]) {
+    const out = await callRoute(integrationRoutes, "/api/wireless/meter-rate", { method: "POST", body: { ms } });
+    assert.equal(out.status, 400, `${ms} should be refused`);
+    assert.match(String((out.json as { error: string }).error), /at most 60000/);
+  }
+  assert.equal(wirelessManager.getMeterRate(), before);
+});
+
+test("a Planning Center refresh interval outside 1 to 1440 minutes is refused, not saved", async () => {
+  // The field is a menu, but the route took any value, and one past about 35,000
+  // minutes overflowed the refresh timer into a pull every millisecond.
+  for (const refreshIntervalMin of ["40000", 40_000, 0, "-5", "often", 1441]) {
+    const out = await callRoute(integrationRoutes, "/api/integrations/planning-center/config", {
+      method: "POST",
+      body: { config: { refreshIntervalMin } },
+    });
+    assert.equal(out.status, 400, `${JSON.stringify(refreshIntervalMin)} should be refused`);
+    assert.match(String((out.json as { error: string }).error), /refreshIntervalMin.*1 to 1440/);
+  }
+});
+
+test("an integration port that is not a whole number from 1 to 65535 is refused, not saved", async () => {
+  // configNumber was parseInt: "4455abc" saved as 4455, 1.5 and 70000 went to the dialler.
+  for (const port of ["4455abc", 1.5, "1.5", 70000, 0, -1, "70000", "abc", true]) {
+    const out = await callRoute(integrationRoutes, "/api/integrations/obs/config", {
+      method: "POST",
+      body: { config: { host: "10.0.0.5", port } },
+    });
+    assert.equal(out.status, 400, `${JSON.stringify(port)} should be refused`);
+    assert.match(String((out.json as { error: string }).error), /port must be a whole number from 1 to 65535/);
+  }
+});
+
+test("a ProPresenter instance's port is held to the same range", async () => {
+  const out = await callRoute(integrationRoutes, "/api/integrations/propresenter/config", {
+    method: "POST",
+    body: { config: { instances: [{ id: "a", host: "h", port: 1024 }, { id: "b", host: "h", port: "99999" }] } },
+  });
+  assert.equal(out.status, 400);
+  assert.match(String((out.json as { error: string }).error), /instances\[1\]\.port must be a whole number from 1 to 65535/);
+});
+
+test("the OSC feedback port is refused unless a whole number from 1 to 65535", async () => {
+  for (const port of ["4455abc", 1.5, 70000, 0]) {
+    const out = await callRoute(integrationRoutes, "/api/osc/feedback-port", { method: "POST", body: { port } });
+    assert.equal(out.status, 400, `${JSON.stringify(port)} should be refused`);
+    assert.match(String((out.json as { error: string }).error), /from 1 to 65535/);
+  }
+});
+
 test("NaN and Infinity are refused", async () => {
   // JSON has no literal for either, so they arrive as raw tokens. Without the
   // isFinite check, Infinity reaches setInterval and NaN becomes a 0ms interval.
@@ -151,4 +204,23 @@ test("a trust for a Spectera connection that is not running is refused", async (
   const out = await callRoute(integrationRoutes, `/api/wireless/connections/${off.id}/trust-certificate`, { method: "POST", body: { sha256: FINGERPRINT } });
   assert.equal(out.status, 409);
   assert.match(String((out.json as { error: string }).error), /not running/);
+});
+
+// ── PATCH /api/wireless/connections/:id ──────────────────────────────────────
+
+test("a wireless host that is not one line of at most 253 characters is refused, and the provider's own fields are not", async () => {
+  const conn = (await wirelessManager.addConnection({ name: "Rack", providerId: "shure-ulxd" })).at(-1)!;
+  const path = `/api/wireless/connections/${conn.id}`;
+  for (const host of ["h".repeat(254), "a\nb"]) {
+    // The route lets the refusal throw; the dispatcher answers its status.
+    await assert.rejects(
+      callRoute(integrationRoutes, path, { method: "PATCH", body: { config: { host } } }),
+      (err: { status?: number }) => err.status === 400,
+      `host ${JSON.stringify(host).slice(0, 20)} was taken`,
+    );
+  }
+  const ok = await callRoute(integrationRoutes, path, { method: "PATCH", body: { config: { host: "192.0.2.20", port: 2202, channels: 2 } } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(wirelessManager.listConnections().find((c) => c.id === conn.id)?.config.host, "192.0.2.20");
+  await wirelessManager.removeConnection({ id: conn.id });
 });

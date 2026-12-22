@@ -85,7 +85,7 @@ describe("the projection", () => {
   });
 
   test("counts from the item PCO says is live, not from the top of the plan", () => {
-    const end = projectedServiceEndMs(live({ currentItemId: "song", liveStartAt: new Date(T0).toISOString() }), PLAN, T0);
+    const end = projectedServiceEndMs(live({ currentItemId: "song", lengthSec: 1200, liveStartAt: new Date(T0).toISOString() }), PLAN, T0);
     assert.equal(end, T0 + (1200 + 1800) * 1000);
   });
 
@@ -94,6 +94,29 @@ describe("the projection", () => {
     // that marks nothing keeps whatever trails it, which is all it can do.
     const p = plan(item("welcome", 300), item("song", 1200), item("exit-music", 900, "post"));
     assert.equal(projectedServiceEndMs(live(), p, T0), T0 + (300 + 1200) * 1000);
+  });
+
+  test("uses PCO Live's length for the live item, which carries the operator's length offset", () => {
+    // Live's length is the rundown's plus the ItemTime length_offset. The rundown
+    // copy ignores the offset, so a service whose live item was lengthened by 60 s
+    // projected to end a minute early.
+    const l = live({ lengthSec: 360 }); // the rundown says 300; the operator added 60
+    assert.equal(projectedServiceEndMs(l, PLAN, T0), T0 + (360 + 1200 + 1800) * 1000);
+  });
+
+  test("falls back to the rundown's length when Live carries none", () => {
+    const l = live({ lengthSec: null });
+    assert.equal(projectedServiceEndMs(l, PLAN, T0), T0 + 55 * 60 * 1000);
+  });
+
+  test("an item cut to 0:00 or below in Live ends now, not at its planned length", () => {
+    // Live's length offset can take the item to nothing. That is over, so the
+    // rest of the plan runs from now; falling back to the rundown's 5:00 would
+    // project the cut item as still running.
+    const now = T0 + 120_000;
+    for (const lengthSec of [0, -30]) {
+      assert.equal(projectedServiceEndMs(live({ lengthSec }), PLAN, now), now + (1200 + 1800) * 1000, `lengthSec ${lengthSec}`);
+    }
   });
 
   test("treats a later item with no length as zero rather than refusing", () => {

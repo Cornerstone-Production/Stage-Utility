@@ -97,9 +97,9 @@ A page added in a later release appears in its default section on an install
 that has already customized its sidebar, and a page or console that no longer
 exists is left out, said on a `[sidebar]` line in the [log](../ops/updates-and-logs.md).
 A refused save is logged there with its reason. A `sidebar-config.json` that
-breaks the rules at start-up is copied beside it as
-`sidebar-config.json.invalid-<time>`, the sidebar is drawn from what in it can be
-read, and the next save replaces the original. A page keeps its place when its
+breaks the rules at start-up is copied beside it once, as
+`sidebar-config.json.invalid` (never again while that copy is there), the sidebar
+is drawn from what in it can be read, and the next save replaces the original. A page keeps its place when its
 route is renamed: the arrangement names pages by a stable id, not by address.
 
 Each change's **Undo** puts back that change only: a newer change takes the
@@ -475,7 +475,7 @@ Changes save as they are made.
 | **On the screen** | **Top bar** (the brand, plan and QR strip along the top), **Lock** (keeps the top bar but removes its links, so the screen cannot be navigated away from) and **Text size** (50 to 300 %, for ServiceCue and readouts). Top bar and Lock are offered only where the view draws a bar; a calendar or a script wall draws none |
 | **Messages** | the [message groups](stage-messages.md#putting-a-screen-in-groups) the screen is in |
 | **Video** | **Use HLS**. Off, the screen plays only WebRTC, and a feed that needs HLS says it can't play there |
-| **Device** | the machine bound to the screen, with its hostname and address, and whether the screen is online. For a plain device the section is read-only: release it from the card. For a screen shown by an output of a [Mac output helper](../kiosk-devices.md#mac-output-helper) it also holds the port and card, **Format** (DeckLink ports), **Rotation**, the output's health (a DeckLink port also its latency) and a **Release** button |
+| **Device** | the machine bound to the screen, with its hostname and address, and whether the screen is online. For a plain device the section is read-only: release it from the card. Releasing, from the card or from here, asks first and names the device. For a screen shown by an output of a [Mac output helper](../kiosk-devices.md#mac-output-helper) it also holds the port and card, **Format** (DeckLink ports), **Rotation**, the output's health (a DeckLink port also its latency) and a **Release** button |
 
 The footer has **Remove screen…**, which asks first and is off for the last
 screen.
@@ -693,7 +693,9 @@ replace it. The dialog opens with the image already in its crop editor: drag to
 reposition, zoom with the slider, then **Save**. A new image, from **Upload** or
 **Replace** or dropped on the dialog, takes its place in the editor and is not
 saved until **Save**. With nothing set, the editor is a place to drop the first
-image.
+image. New raster uploads can be up to 8000 pixels wide and 8000 pixels tall,
+with up to 64 million pixels on the image canvas. SVG uploads are subject to
+the file size limit.
 
 | | |
 |---|---|
@@ -828,7 +830,10 @@ for that reason:
 | `/stageplots` | every venue's stage plots, and `/stageplots/<venue>` for one (its QR code) |
 
 `/history` and `/stageplots` also render with none of the app's chrome — no sidebar,
-no context bar — since the person they are sent to has nothing else on the page to reach.
+no context bar — since the person they are sent to has nothing else on the page to reach. For the
+same reason they never show the update toast or the after-update release dialog:
+those belong to the operator's pages, and a shared link must not use up or
+dismiss them.
 `/patch` keeps the ordinary shell; it is read-only in what it lets you do, not in
 what surrounds it.
 

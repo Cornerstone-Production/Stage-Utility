@@ -8,18 +8,23 @@
 // items. One failed request blanked a stage display whose items had been read.
 //
 // Driven through the real routes, the real controller and the publisher's own source.
-// Only the pcoService reads are stubbed: they are the network.
+// Only the pcoServicesApi reads are stubbed: they are the network.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
+import type { PcoReadCache } from "../pco-read-cache.js";
+import type { PlanDTO, PlanItemDTO, PlanItemsDTO, ServiceCueRundownDTO } from "../../types/stage.js";
 
 tempDataDir("stage-rundown-cats-", { home: true });
 
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { historyRoutes } = await import("./history-routes.js");
 const { stageController } = await import("../stage-controller.js");
-const { pcoService } = await import("../pco-service.js");
+const { pcoHttp } = await import("../pco-http.js");
+const { pcoLive } = await import("../pco-live.js");
+const { pcoServicesApi } = await import("../pco-services-api.js");
 const { appSource } = await import("../servicecue-publisher-instance.js");
 const { callRoute } = await import("./route-harness.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
@@ -27,13 +32,11 @@ const { OutageLog } = await import("../repeat-log.js");
 
 type Mutable = {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
-  plansOutage: InstanceType<typeof OutageLog>;
-  rundownLastGood: Map<string, unknown>;
+  reads: PcoReadCache;
 };
 const ctl = stageController as unknown as Mutable;
-const svc = pcoService as unknown as Record<string, unknown>;
+const svc = pcoServicesApi as unknown as Record<string, unknown>;
+const liveSvc = pcoLive as unknown as Record<string, unknown>;
 const real = { ...svc };
 const keptState = ctl.state;
 
@@ -52,12 +55,11 @@ let categoryReads = 0;
 beforeEach(() => {
   categoriesFail = false;
   categoryReads = 0;
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...keptState, serviceTypeId: TYPE, planId: PLAN };
   // Each test is its own outage, with no order read before it.
-  ctl.plansOutage = new OutageLog();
-  ctl.rundownLastGood.clear();
+  ctl.reads.outages = new OutageLog();
+  ctl.reads.clear();
   svc.listUpcomingPlans = async () => [plan];
   svc.listRecentPlans = async () => [];
   svc.listPlanItems = async () => ITEMS;
@@ -66,7 +68,7 @@ beforeEach(() => {
     if (categoriesFail) throw new Error("Planning Center returned 429");
     return ["Audio", "Vocals"];
   };
-  svc.listPlanServiceTimes = async () => [];
+  liveSvc.listPlanServiceTimes = async () => [];
   svc.listOrgTimeZone = async () => null;
   svc.listServiceTypes = async () => [];
 });
@@ -126,6 +128,6 @@ describe("a rundown whose note categories cannot be read", () => {
     const failed = lines.filter((l) => l.includes("[pco] note categories for service type"));
     assert.equal(failed.length, 1, `one outage, one line: ${JSON.stringify(lines)}`);
     assert.match(failed[0]!, /429/);
-    assert.ok(categoryReads >= 4, "each rundown still asked: the hold is pco-service's, not this");
+    assert.ok(categoryReads >= 4, "each rundown still asked: the hold is the Services client's, not this");
   });
 });

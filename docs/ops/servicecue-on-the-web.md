@@ -11,15 +11,20 @@ How it works is in [ServiceCue publishing protocol](../reference/servicecue-publ
 
 **Anyone with the link, and the link is not a secret.** There is no login.
 
-- Everything ServiceCue shows is public: the service types, the layouts, the plans in
+- Everything ServiceCue shows is public: the service types, the layouts (each one's
+  name, address, order, columns, row coloring and the column it follows, and show toggles), the category roles (each one's name and the
+  Planning Center note categories it covers), the plans in
   the plan switcher (from the last 7 days through the next 60 days, so last week's
   rundowns stay public for up to 7 days), the live item, whether the service has passed its
   SERVICE END header, the countdown and the clock, and the whole rundown
-  of every plan that is published. **Every note on a published plan is public**, in
+  of every plan that is published. A service type whose next plan is further out than
+  60 days opens on no rundown until that plan comes into the switcher's window. After
+  this server starts, a type's own rundown is kept on the page only once it has been read
+  again: while that read fails, the page says the service has not been sent yet. **Every note on a published plan is public**, in
   every column: audio and band notes, lighting and video cues, and whatever else is
   written in a plan's item notes. Do not publish a plan whose notes you would not put
   on a poster in the lobby.
-- A [published stage plots venue](../features/stageplots.md#publishing) is the exception to the open link: it is at `/stageplots/<secret>`, seen only by whoever was sent that link, and nothing lists the links.
+- A [published stage plots venue](../features/stageplots.md#publishing) is the exception to the open link: it is at `/stageplots/<secret>`, seen only by whoever was sent that link. Nothing lists the links unless you opt a venue in with **Show on the landing page**, which is off for every venue until you turn it on; a listed venue's link is then in front of anyone who opens the page's address (see [the landing page](#the-landing-page)).
 - The address is `servicecue.<your-subdomain>.workers.dev`, a name that can be
   guessed. The page tells search engines to leave it out (`noindex`), which asks them
   and hides nothing from a person or a script that finds or guesses the address.
@@ -128,7 +133,7 @@ the LAN.
 |---|---|
 | `/servicecue` | the ServiceCue index, as a stage tablet sees it, without the **Edit layouts** link |
 | `/servicecue/<service type>/<layout>` | a rundown. The same links as the app's: `weekend/audio`, a layout by id, `all-columns`, `?plan=`, `?text=` |
-| `/` | the [landing page](#the-landing-page) while a stage plots venue is listed on it; otherwise sends the visitor on to `/servicecue` |
+| `/` | the [landing page](#the-landing-page) while at least one stage plots venue has been opted in to it (off by default, per venue); otherwise sends the visitor on to `/servicecue` |
 | `/stageplots/<secret>` | a published [stage plots venue](../features/stageplots.md#publishing), for whoever was sent its link; nothing lists the secrets |
 | anything else | `404`. There is no `/servicecue/presets` and no settings of any kind |
 
@@ -239,13 +244,13 @@ find **Keep the page up to date**:
 
 1. Paste the account ID into **Cloudflare account ID**.
 2. Paste the token into **API token**, and leave the field. Both are saved together, and
-   the status line below them says where the page stands. The field shows dots from then
-   on, and the token is never shown again.
+   the status line below them says where the page stands. From then on the field is
+   empty with grey dots as its placeholder, and the token is never shown again.
 
-There is no switch: pasting a token turns updating on. Emptying the token field, or the
-account ID field, turns it off, after the card asks to be sure (the token is deleted from the
+There is no switch: pasting a token turns updating on. Emptying the token field (Backspace or
+Delete over the dots, then leave it), or the account ID field, turns it off, after the card asks to be sure (the token is deleted from the
 server, and turning updating on again needs a new token from Cloudflare). A token pasted with
-no account ID (or the reverse) is not saved until the other is filled in. To replace a token, paste the new one over the dots. The same two writes are
+no account ID (or the reverse) is not saved until the other is filled in. To replace a token, paste the new one into the field. The same two writes are
 `POST /api/servicecue/publish/deploy-credentials` ([API](../reference/api.md)), which needs
 only the address saved and not publishing on, for a script or `curl`.
 
@@ -264,7 +269,7 @@ the build it carries. When they differ:
 |---|---|
 | a service is under way: Planning Center is in one of the plan's items, or a recorder (SPL, attendance, service history) still has its record open. The check the app's own updates use, [the update lock](updates-and-logs.md#the-update-lock); the countdown before a service is not one | waits, looking again every 30 seconds, and deploys when it ends: a deploy reloads every open page and can drop viewers' connections. Only "Update the page now", overridden in its confirm, goes ahead of it |
 | the window around a rehearsal or service is open (the window integration reconnects use, [Winding down between services](reliability.md#winding-down-between-services), which the Mac helpers' updates also wait out) | waits the same way until the window closes. "Update the page now" goes ahead of it |
-| the live state is not known: the server has just started and not yet read Planning Center, or Planning Center cannot be reached | waits the same way, counting unknown as live. Only an explicit "Update the page now" goes ahead of it |
+| the live state is not known: the server has just started and not yet read Planning Center, or Planning Center cannot be reached | waits the same way, counting unknown as live, for at most 30 minutes from the start or the last time the state was known; then it deploys, as [the server's own update](updates-and-logs.md#automatic-updates) does. An explicit "Update the page now" goes ahead of it sooner |
 
 | the page was deployed from a **newer** version than this server runs, or from this server's own version by **another build** | leaves it |
 | otherwise | deploys, and logs the files uploaded and the files Cloudflare already held |
@@ -328,6 +333,12 @@ server's build instead, that is the newer or other-build case, not this. The hol
 when a status read shows the page serving this build, when the credentials change, or on
 a successful "Update the page now".
 
+**If the token changes mid-update.** An update or a read of the page that began under the
+old token or account and answers after the new one is saved is ignored: nothing it found
+is shown against the new credentials, no deploy follows from a read made with the old
+ones, and the log says so (`[servicecue-deploy] … that was with credentials since
+replaced, so it is ignored`). The page is then looked at again with the new ones.
+
 **If an update fails.** The page keeps what it had: Cloudflare swaps a Worker's version
 all at once. The server records Cloudflare's error code and words, and tries again after
 a minute, then two, doubling to at most once an hour. A `401` or `403` is not tried again
@@ -352,7 +363,7 @@ changed the page and is not asked about.
 | Updating the page… N files to upload, M already on Cloudflare | a deploy is under way |
 | Waiting for the service to end, then updating to build X (version) | a service is under way (Planning Center in an item, or a recorder open); the page is left alone until it ends, and the line below names what updating now would interrupt. **Update anyway** overrides it after a confirm |
 | Waiting for the service window to close at *time*, then updating to build X (version) | the window around a service is open; the time is in the app's time zone, followed by its day when that is not today (*1:15 PM Sunday*), and Update the page now goes ahead |
-| Waiting to hear whether a service is live, then updating | the live state is not known yet (the server has just started, or Planning Center cannot be reached); Update the page now goes ahead when the state is merely unknown |
+| Waiting to hear whether a service is live, then updating | the live state is not known yet (the server has just started, or Planning Center cannot be reached), for at most 30 minutes; Update the page now goes ahead when the state is merely unknown |
 | Couldn't update the page: *reason*. The page is unchanged. | the last attempt, or a read of what is deployed, failed |
 | Couldn't update the page: *reason*. Whether the page took it is not known. | the last attempt got no answer, and what Cloudflare holds could not be read to see whether it went through |
 | The page runs build X (version), newer than this server's Y | the page is left alone (no-downgrade rule) |
@@ -472,8 +483,8 @@ page, and keeps the address it was on
   says, once each time it starts, that the page carries no build id or that no page is
   in the deploy at all: build with `npm run servicecue:build` and deploy again.
 - **A visitor is told the page is full, or has too many pages open.** The Worker holds
-  500 sockets, and 25 to an address: a building whose devices share one address and
-  open more than 25 needs `MAX_VIEWERS_PER_ADDRESS` raised
+  500 sockets, and 25 to a network (an IPv4 address, or an IPv6 /64): a building whose
+  devices share one address and open more than 25 needs `MAX_VIEWERS_PER_ADDRESS` raised
   ([limits](#what-it-costs-and-what-it-limits)).
 
 ## Rotating the token, and taking it down
@@ -589,12 +600,15 @@ about eight hundred such tab-days a day.
 
 A tab that cannot open its socket reads the Worker's heartbeat every minute and its
 docs every 10 minutes, about 2,000 requests a day for as long as it stays open.
+A socket still connecting after 15 seconds is closed and tried again on the same backoff, and the
+page logs `[public-live] the live connection was lost (it did not open in time)` to the browser console once per streak.
 
 A flood that used the allowance up would stop the public page until 00:00 UTC (the
 files it loads from Cloudflare's static service are not counted, so they keep loading)
 and nothing else: your server never depends on it.
 
-The Worker holds at most 500 sockets, 25 to an address, closes ones that have stopped
+The Worker holds at most 500 sockets, 25 to a network (an IPv4 address, or an IPv6
+/64, which one subscriber can rotate through), closes ones that have stopped
 pinging when it needs the room, accepts bodies up to 2 MB, and closes a socket that
 sends anything but a keep-alive. `MAX_VIEWERS`, `MAX_VIEWERS_PER_ADDRESS` and
 `VIEWER_IDLE_MS` (milliseconds) change those; the defaults are 500, 25 and 90000. Set

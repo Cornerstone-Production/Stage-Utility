@@ -45,6 +45,8 @@ LAUNCHD_DIR="${ROOT}/Library/LaunchDaemons"
 # install from either era is removed, and a box part-way through a migration has
 # both.
 LAUNCHD_LABELS=("com.stageutility.server" "com.cornerstone.${SERVICE_NAME}")
+# STAGE_PREFIX is removed as root with rm -rf, so it is checked (prefix_problem)
+# before anything is stopped or removed.
 LINUX_PREFIX="${STAGE_PREFIX:-${ROOT}/opt/stage-utility}"
 MACOS_PREFIX="${STAGE_PREFIX:-${ROOT}/usr/local/stage-utility}"
 # What kiosk/install-macos.sh installs on a Mac that shows screens: the same names
@@ -68,7 +70,7 @@ for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --brew) BREW_ONLY=1 ;;
-    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) printf 'unknown option: %s (try --help)\n' "$arg" >&2; exit 2 ;;
   esac
 done
@@ -76,6 +78,29 @@ done
 log()  { printf '\033[1;36m[uninstall]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[uninstall]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[uninstall]\033[0m %s\n' "$*" >&2; exit 1; }
+# Why $1 is not a prefix this script may `rm -rf` (empty output when it is). The
+# path is resolved first, so a symlink pointing at /usr is judged as /usr: an empty
+# path, `/`, and anything with fewer than two components (/opt, /usr, /home) are
+# never an install tree.
+prefix_problem() {
+  local path="$1" resolved
+  [ -n "$path" ] || { echo "it is empty"; return 0; }
+  resolved="$path"
+  if [ -d "$path" ]; then
+    resolved="$(cd "$path" && pwd -P)" || { echo "it cannot be resolved"; return 0; }
+  fi
+  # Both forms are judged: /home is one component as typed, though macOS resolves it
+  # deeper, and a link at /srv/x/link is deep as typed but may resolve to /usr.
+  local form
+  for form in "$path" "$resolved"; do
+    # Count the non-empty components: "//opt/" is one, "/opt/x" is two.
+    if [ "$(printf '%s' "$form" | tr -s '/' '\n' | grep -c .)" -lt 2 ]; then
+      echo "${form} is too shallow to be an install folder (need at least two path components)"
+      return 0
+    fi
+  done
+}
+
 # Every mutation goes through this, so --dry-run cannot miss one.
 run()  {
   if [ -n "$DRY_RUN" ]; then printf '  would run: %s\n' "$*"; else "$@"; fi
@@ -88,6 +113,13 @@ need_root() {
   [ -n "$DRY_RUN" ] && { warn "$1 needs root — showing what it would do anyway"; return 0; }
   die "$1 needs root. Re-run with sudo."
 }
+
+# STAGE_PREFIX, when set (even to ""), is checked up front, before any service is
+# stopped, so a bad value changes nothing.
+if [ -n "${STAGE_PREFIX+set}" ]; then
+  problem="$(prefix_problem "$STAGE_PREFIX")"
+  [ -z "$problem" ] || die "refusing STAGE_PREFIX='${STAGE_PREFIX}': ${problem}. Nothing was changed."
+fi
 
 # Remove a file or folder if it is there, saying what it belongs to. $1 is that,
 # $2 the path, and the rest are rm's flags (-f for a file, -rf for a folder).
@@ -110,6 +142,9 @@ contains() {
 }
 
 FOUND=0
+# Set when something was left in place because it could not be removed safely: the run
+# ends "Done, with problems above." and exits 1.
+FAILED=0
 DATA_DIRS=()
 note_data() {
   [ -n "${1:-}" ] || return 0
@@ -139,8 +174,26 @@ remove_brew() {
       FOUND=1
       log "Homebrew: removing ${formula}"
       note_data "$(brew --prefix)/var/stage-utility"
-      run brew services stop "$formula" || warn "could not stop ${formula} (continuing)"
-      run brew uninstall "$formula" || warn "could not uninstall ${formula}"
+      local stopped=1
+      run brew services stop "$formula" || stopped=""
+      # Judged by what launchd holds afterwards where there is a launchd, like the daemon
+      # below: a service that was not loaded fails to stop and is still stopped. Elsewhere
+      # brew's own exit status is all there is.
+      if [ -z "$DRY_RUN" ]; then
+        if [ "$(uname -s)" = "Darwin" ]; then
+          launchd_gone "gui/$(id -u)/${label}" && stopped=1 || stopped=""
+        fi
+        if [ -z "$stopped" ]; then
+          refuse_removal "brew services stop ${formula}" "the ${formula} install and ${agent}"
+          continue
+        fi
+      fi
+      # A formula still installed is a failed run: "Done." over it sends the operator to
+      # reinstall on top of one that was never removed.
+      run brew uninstall "$formula" || {
+        warn "brew uninstall ${formula} failed, so ${formula} is still installed. Run it by hand to see why, then run this again."
+        FAILED=1
+      }
     fi
 
     # Orphan cleanup, INDEPENDENT of whether the formula is installed.
@@ -165,10 +218,61 @@ remove_brew() {
   done
 }
 
+# A server's files are removed only once it has stopped. Removed under a running
+# server, they leave the failure the header names: a process serving from files
+# that no longer exist and holding 8788. $1 is what stopped it, $2 what is left.
+refuse_removal() {
+  warn "${1} did not stop it, so ${2} is left in place: removing files under a running server leaves it serving from deleted files and holding port 8788. Stop it, then run this again."
+  FAILED=1
+}
+
+# Whether systemd says the service has stopped. Only "inactive" or "failed" is a
+# stop: a systemctl that cannot answer (no D-Bus) has not said so.
+systemd_stopped() {
+  local state
+  state="$(systemctl is-active "$SERVICE_NAME" 2>/dev/null)" || true
+  case "$state" in inactive | failed) return 0 ;; *) return 1 ;; esac
+}
+
+# Whether the agent $1 is gone from every session it was loaded in, allowing a few seconds.
+agents_gone() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    agent_loaded "$1" || return 0
+    if [ "$i" -lt 10 ]; then sleep 0.5; fi
+  done
+  return 1
+}
+
+# Whether launchd has let go of $1 (system/<label>), allowing a few seconds for it.
+launchd_gone() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl print "$1" >/dev/null 2>&1 || return 0
+    if [ "$i" -lt 10 ]; then sleep 0.5; fi
+  done
+  return 1
+}
+
 # Shared by both packaged paths: the versioned release tree the installer wrote.
 remove_tree() {
   local prefix="$1"
   [ -d "$prefix" ] || return 0
+  local problem
+  problem="$(prefix_problem "$prefix")"
+  if [ -n "$problem" ]; then
+    warn "not removing '${prefix}': ${problem}."
+    FAILED=1
+    return 0
+  fi
+  # A deep path can still be the wrong one (STAGE_PREFIX=/home/someone), so the
+  # tree must also hold what an install leaves: current/ or releases/ from the
+  # tarball installer, or a server entry point from an older layout.
+  if [ ! -e "$prefix/current" ] && [ ! -d "$prefix/releases" ] && [ ! -f "$prefix/server.mjs" ] && [ ! -f "$prefix/server.js" ]; then
+    warn "not removing '${prefix}': it holds no current/, releases/ or server entry point, so it does not look like a Stage Utility install."
+    FAILED=1
+    return 0
+  fi
   log "removing the install at ${prefix}"
   run rm -rf "$prefix"
 }
@@ -187,7 +291,13 @@ remove_systemd() {
   [ -f "$UNIT_PATH" ] && note_data "$(sed -n 's/^Environment=STAGE_UTILITY_DATA=//p' "$UNIT_PATH" | head -n1)"
 
   log "systemd: stopping and disabling ${SERVICE_NAME}"
-  run systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
+  # Judged by what systemd says afterwards, not by this exit status: a unit that was
+  # never enabled fails to disable and is still stopped.
+  run systemctl disable --now "$SERVICE_NAME" 2>/dev/null || warn "systemctl disable --now ${SERVICE_NAME} failed; checking whether it stopped"
+  if [ -z "$DRY_RUN" ] && ! systemd_stopped; then
+    refuse_removal "systemctl disable --now ${SERVICE_NAME}" "${UNIT_PATH}, ${LINUX_PREFIX} and the ${SERVICE_NAME} account"
+    return 0
+  fi
   if [ -f "$UNIT_PATH" ]; then
     log "systemd: removing ${UNIT_PATH}"
     run rm -f "$UNIT_PATH"
@@ -204,7 +314,7 @@ remove_systemd() {
 # ── macOS: launchd daemon ─────────────────────────────────────────────────────
 remove_launchd() {
   [ "$(uname -s)" = "Darwin" ] || return 0
-  local label plist loaded removed=""
+  local label plist loaded removed="" running=""
   for label in "${LAUNCHD_LABELS[@]}"; do
     plist="${LAUNCHD_DIR}/${label}.plist"
     # Loaded OR on disk: a plist deleted by hand leaves the job running, and a
@@ -221,11 +331,22 @@ remove_launchd() {
     fi
     # bootout first, and it matters on its own: deleting the plist stops it
     # returning at boot but leaves the running process serving until a restart.
+    # Judged by what launchd holds afterwards, not by this exit status: a job that was
+    # not loaded fails to boot out and is still stopped.
     log "launchd: stopping ${label}"
     run launchctl bootout "system/${label}" 2>/dev/null || true
+    if [ -z "$DRY_RUN" ] && ! launchd_gone "system/${label}"; then
+      refuse_removal "launchctl bootout system/${label}" "$plist"
+      running=1
+      continue
+    fi
     remove_path "launchd" "$plist" -f
   done
   [ -n "$removed" ] || return 0
+  if [ -n "$running" ]; then
+    warn "${MACOS_PREFIX} is left in place too, since a server above may still be running from it."
+    return 0
+  fi
   remove_tree "$MACOS_PREFIX"
 }
 
@@ -278,7 +399,7 @@ boot_out_agent() {
   for uid in ${GUI_UIDS[@]+"${GUI_UIDS[@]}"}; do
     launchctl print "gui/${uid}/$1" >/dev/null 2>&1 || continue
     log "launchd: stopping ${1} for uid ${uid}"
-    run launchctl bootout "gui/${uid}/$1" || warn "could not stop ${1} for uid ${uid}"
+    run launchctl bootout "gui/${uid}/$1" || warn "could not stop ${1} for uid ${uid}; checking whether it stopped"
   done
 }
 
@@ -310,13 +431,21 @@ remove_output_helper() {
   # operator data, only its copy of the installer and what it last did.
   if launchctl print "system/${UPDATER_LABEL}" >/dev/null 2>&1; then
     log "launchd: stopping ${UPDATER_LABEL}"
-    run launchctl bootout "system/${UPDATER_LABEL}" || warn "could not stop ${UPDATER_LABEL}"
+    run launchctl bootout "system/${UPDATER_LABEL}" || warn "could not stop ${UPDATER_LABEL}; checking whether it stopped"
+    if [ -z "$DRY_RUN" ] && ! launchd_gone "system/${UPDATER_LABEL}"; then
+      refuse_removal "launchctl bootout system/${UPDATER_LABEL}" "the updater, the helper agent and ${app}"
+      return 0
+    fi
   fi
   remove_path "output helper updater" "$updater" -f
   remove_path "output helper updater" "$UPDATER_DIR" -rf
 
   # Stopped first: removing the plist only keeps it from returning at the next login.
   boot_out_agent "$HELPER_LABEL"
+  if [ -z "$DRY_RUN" ] && ! agents_gone "$HELPER_LABEL"; then
+    refuse_removal "launchctl bootout of ${HELPER_LABEL}" "its agent file and ${app}"
+    return 0
+  fi
   remove_path "output helper" "$plist" -f
   remove_path "output helper" "$app" -rf
   # A copy opened by hand is not launchd's and stays up until it is quit. It is
@@ -341,6 +470,10 @@ remove_chrome_kiosk() {
   need_root "Removing the Chrome kiosk"
 
   boot_out_agent "$KIOSK_LABEL"
+  if [ -z "$DRY_RUN" ] && ! agents_gone "$KIOSK_LABEL"; then
+    refuse_removal "launchctl bootout of ${KIOSK_LABEL}" "its agent file and ${KIOSK_BIN}"
+    return 0
+  fi
   remove_path "Chrome kiosk" "$plist" -f
   remove_path "Chrome kiosk" "$KIOSK_BIN" -f
   # Its Chrome profile and the server address it found are in the state directory.
@@ -364,7 +497,7 @@ if [ "$FOUND" -eq 0 ]; then
   exit 0
 fi
 
-log "Done."
+if [ "$FAILED" -eq 0 ]; then log "Done."; else warn "Done, with problems above."; fi
 if [ ${#DATA_DIRS[@]} -gt 0 ]; then
   log "Data left intact (config, history, encryption key) — remove deliberately if you no longer need it:"
   for d in "${DATA_DIRS[@]}"; do printf '    %s\n' "$d"; done
@@ -383,3 +516,4 @@ if [ -n "$POWER_CHANGED" ]; then
     "defaults write com.apple.screensaver askForPassword -int <1 to ask, 0 not to>      (as each account)" \
     "or System Settings > Lock Screen"
 fi
+exit "$FAILED"

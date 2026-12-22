@@ -12,6 +12,7 @@
 //   teardown();
 
 import { registerHooks } from "node:module";
+import { beforeEach } from "node:test";
 import { format } from "node:util";
 
 import { act } from "react";
@@ -31,6 +32,19 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier !== "@tanstack/router-core/isServer") return nextResolve(specifier, context);
     return nextResolve(specifier, { ...context, conditions: ["browser", ...context.conditions] });
+  },
+});
+
+// The toast store is module-global, and a Toaster shows what is already in it,
+// so a toast an earlier test left would appear in the next test's Toaster. Noted
+// here when a file loads it, and emptied before each test (see installDom).
+// Never imported from here: most DOM tests render no toast.
+let toastModule: string | null = null;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context);
+    if (/\/renderer\/components\/ui\/toast\.(js|tsx)$/.test(resolved.url)) toastModule = resolved.url;
+    return resolved;
   },
 });
 
@@ -90,12 +104,14 @@ const EXPOSED = [
   "sessionStorage",
 ] as const;
 
-/** The browser APIs jsdom lacks that a test may ask installDom to stub. Both are opt-in; see installDom. */
+/** The browser APIs jsdom lacks that a test may ask installDom to stub (both opt-in; see installDom), and the page's address. */
 export interface PlatformStubs {
   /** A do-nothing IntersectionObserver: nothing ever intersects. */
   intersectionObserver?: boolean;
   /** A matchMedia whose queries never match. */
   matchMedia?: boolean;
+  /** The page's address, for a test of what a page opened by a given name does. */
+  url?: string;
 }
 
 /** What React says when an update lands outside act(), or act() runs without the flag. */
@@ -110,9 +126,14 @@ const ACT_WARNING = /not wrapped in act|not configured to support act/;
  */
 export function installDom(
   html = "<!doctype html><html><body></body></html>",
-  { intersectionObserver = false, matchMedia = false }: PlatformStubs = {},
+  { intersectionObserver = false, matchMedia = false, url = "http://localhost:8788/" }: PlatformStubs = {},
 ): () => void {
-  const dom = new JSDOM(html, { pretendToBeVisual: true, url: "http://localhost:8788/" });
+  const dom = new JSDOM(html, { pretendToBeVisual: true, url });
+  beforeEach(async () => {
+    if (!toastModule) return;
+    const { __resetToastsForTests } = (await import(toastModule)) as typeof import("./components/ui/toast.js");
+    act(() => __resetToastsForTests());
+  });
   const g = globalThis as unknown as Record<string, unknown>;
 
   const previous = new Map<string, PropertyDescriptor | undefined>();
@@ -158,6 +179,10 @@ export function installDom(
       addListener() {},
       removeListener() {},
     });
+  } else {
+    // jsdom 31.3 ships a matchMedia of its own. Shadow it, so the absent-branches
+    // above stay what a plain DOM test drives (a prototype method survives delete).
+    Object.defineProperty(win, "matchMedia", { value: undefined, configurable: true, writable: true });
   }
 
   // jsdom's window.scrollTo only reports "not implemented" through the virtual
@@ -239,7 +264,7 @@ export function installDom(
  *   enough: nothing here asserts a computed size — that is readout-size's job,
  *   and it is arithmetic with no DOM at all — only that a measurement was used
  *   instead of a fraction of the canvas.
- * @param intersectionObserver, matchMedia the opt-in stubs installDom takes.
+ * @param intersectionObserver, matchMedia, url the options installDom takes.
  */
 export function installRenderDom({
   clientHeight,
@@ -259,6 +284,7 @@ export function installRenderDom({
   // the state stream. Left unstubbed the hook throws on mount; left real it
   // outlives the test and settles after the DOM has gone, which surfaces as the
   // FILE failing while every test in it passes.
+  const hadEventSource = Object.getOwnPropertyDescriptor(g, "EventSource");
   g.EventSource = class {
     static readonly CONNECTING = 0;
     readyState = 0;
@@ -270,7 +296,8 @@ export function installRenderDom({
   };
 
   return () => {
-    delete g.EventSource;
+    if (hadEventSource) Object.defineProperty(g, "EventSource", hadEventSource);
+    else delete g.EventSource;
     teardown();
   };
 }
@@ -315,7 +342,9 @@ export async function settle(options: { turns?: number; ms?: number } = {}): Pro
   const { turns = 1, ms = 0 } = options;
   for (let turn = 0; turn < turns; turn++) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, ms));
+      // The real timer: a test that mocks setTimeout (the clock hooks tick on a timeout chain)
+      // must not be able to stop a settle from returning.
+      await new Promise((resolve) => realSetTimeout(resolve, ms));
     });
   }
 }
@@ -491,7 +520,12 @@ export function readLedger(): ReadLedger {
         counted = true;
       };
       const { json, text } = res;
-      return { ...res, json: async () => (take(), json()), text: async () => (take(), text()) };
+      // Shadowed in place, not spread: a real Response keeps ok, status and headers on its
+      // prototype, and a spread copies none of them (`ok` read undefined).
+      return Object.defineProperties(res, {
+        json: { value: async () => (take(), json.call(res)), configurable: true, writable: true },
+        text: { value: async () => (take(), text.call(res)), configurable: true, writable: true },
+      });
     },
     failed: () => void (taken += 1),
     pending: () => begun - taken,
@@ -581,4 +615,26 @@ export async function resetClientCaches(): Promise<void> {
   const { __resetReplayCacheForTests } = await import("./lib/api.js");
   __resetForTests();
   __resetReplayCacheForTests();
+}
+
+/**
+ * Set the page's clock (`serverClock`) to `ms`, as a server reading would, from
+ * which it runs on in real time.
+ *
+ * For a file whose fixtures are dated: a live History chart runs its x axis to
+ * the clock, so a record dated months back, read against the host's clock, draws
+ * an axis that grows a tick and a formatted label every half hour since the
+ * fixture's date. Every render then gets slower with each day the suite is run,
+ * and past a point an act() scope stops draining: history-arriving's (b2) timed
+ * out at 120 s in CI while it still passed on a fast laptop. Call it in
+ * `beforeEach`, at an instant on the fixture's own day.
+ *
+ * Imported when called, like resetClientCaches: the clock logs through the
+ * client log, which binds to the DOM global when it loads.
+ */
+export async function pinPageClock(ms: number): Promise<void> {
+  const { serverClock } = await import("./lib/server-clock.js");
+  serverClock.reset();
+  // A zero round trip: a paired reading is believed at once, not slewed toward.
+  serverClock.observe(ms, 0);
 }

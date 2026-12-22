@@ -6,7 +6,8 @@
 // "3 new, 41 already here" catches an archive from the wrong box while it is still
 // a click away, where a confirmation dialog would be dismissed unread.
 
-import { buildArchive, importArchive, inspectArchive } from "../archive/archive-bundle.js";
+import { SERVICE_DISPOSITIONS, exportArchive, importArchive, inspectArchive } from "../archive/archive-bundle.js";
+import { oneOf } from "../field-rules.js";
 import { ServiceNotSavedError } from "../history-edit.js";
 import { BodyTooLargeError, json, readRawBody, type RouteCtx, replyFailure } from "./context.js";
 import { zonedDateKey } from "../app-timezone.js";
@@ -31,12 +32,14 @@ function failUpload(res: RouteCtx["res"], err: unknown): void {
 
 export async function archiveRoutes({ req, res, pathname, method }: RouteCtx): Promise<void> {
   if (method === "GET" && pathname === "/api/archive/export") {
-    const zip = await buildArchive();
+    const { zip, findings } = await exportArchive();
     const fname = archiveExportFilename(Date.now());
     res.writeHead(200, {
       "Content-Type": "application/zip",
       "Content-Disposition": attachmentDisposition(fname),
       "Content-Length": String(zip.byteLength),
+      // How many records an import of it would flag or refuse; the log names each.
+      "X-Archive-Findings": String(findings.length),
     });
     res.end(Buffer.from(zip));
     return;
@@ -53,14 +56,13 @@ export async function archiveRoutes({ req, res, pathname, method }: RouteCtx): P
   }
 
   if (method === "POST" && pathname === "/api/archive/import") {
+    // The choice rides in a header because the body is the zip itself. It is one
+    // mode for the whole import rather than a list of keys, which would grow past
+    // the header limit once an archive holds a couple of hundred services. Absent
+    // is skip; anything else it does not know is refused before the zip is read.
+    const mode = oneOf(req.headers["x-archive-mode"] ?? "skip", "x-archive-mode", SERVICE_DISPOSITIONS);
     try {
-      const raw = await readRawBody(req);
-      // The choice rides in a header because the body is the zip itself. It is one
-      // mode for the whole import rather than a list of keys, which would grow past
-      // the header limit once an archive holds a couple of hundred services.
-      const m = req.headers["x-archive-mode"];
-      const mode = m === "merge" || m === "replace" ? m : "skip";
-      json(res, await importArchive(raw, { mode }));
+      json(res, await importArchive(await readRawBody(req), { mode }));
     } catch (err) {
       failUpload(res, err);
     }

@@ -40,11 +40,25 @@ Nothing is written outside a service.
 
 Rows are only ever whole: each ends in a newline and the parser stops at the last
 one, so a file cut short by a power loss reads back as every complete row it had.
+The incomplete line such a cut leaves is removed before the writer next appends to
+that file, so the next row, or the header of a file whose very first write was
+cut, starts on a line of its own; an `[archive]` line says how many bytes went.
+Readers walk rows in time order. A row whose `at` cannot be read keeps its place
+after the row written before it, so a Finish with a damaged stamp still closes its
+own baptism session.
 If a meter starts reporting a new metric mid-service the writer moves to
 `spl.2.csv` rather than leaving earlier rows misaligned. A file that is there and
 cannot be read, or stops taking rows, is passed over the same way and left as it
 was: see
 [When a recorded file cannot be read](ops/reliability.md#when-a-recorded-file-cannot-be-read).
+
+Each file has one writer at a time. When the SPL record closes, the service's
+`manifest.json` is written and its writers are released once every row queued on
+them has landed. A record that reopened meanwhile keeps them. The attendance taper
+writes on after the close: its next row opens a fresh writer, once the old one is
+quiet. A manifest that cannot be written is said on an `[spl-recorder]` line. The
+rows are on disk regardless and nothing reads them through it; the folder keeps
+its older manifest, or none, until the service closes again or is merged.
 
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.
@@ -53,6 +67,9 @@ no automatic pruning.
 
 **Settings → Advanced → Data → Data archive.** Download produces
 `stage-archive-YYYY-MM-DD.zip` — the raw CSVs plus the recorded service records.
+The CSVs are written exactly as recorded, for this app to read back, and are not
+made safe for a spreadsheet: a plan item titled `=…` opens as a formula. Import
+one into a spreadsheet as text rather than opening it directly.
 
 This is not the config snapshot. **Config snapshot** covers how the app is set up;
 the **Data archive** covers what it recorded. They are separate files with separate
@@ -71,6 +88,14 @@ decision, and it is one choice for the whole import:
 The choice applies only to services that actually differ, so the result matches the
 count shown.
 
+**Do not import an archive exported before a History merge.** The import does not
+know about merges, so the service that was merged away arrives as new and comes
+back as its own recording, while its rows also live in the service it was merged
+into; with **Merge**, that service's raw rows are added again. Deleting the
+returned service in History removes it from History and trends, but its raw
+samples stay in the archive and nothing in the app removes them. Export a fresh
+archive after merging.
+
 Merge is for one service recorded on two machines, neither with the whole thing. It
 unions plan items, attendance samples and raw rows, keeping the local entry on any
 clash. Each machine counts attendance from its own start, so the two attendance
@@ -82,8 +107,10 @@ count never rises above, what either machine recorded itself, and the last
 reading is the later machine's own.
 
 A pair is joined as it stands, unshifted, when its start counts cannot be
-trusted: one has none (a recording too old to carry it), or the two cannot
-both be right. A record last edited on v1.9.3 or v1.9.4 can carry a start
+trusted: one is not a number, one record already holds recordings joined
+without aligning, or the two cannot both be right. A record with no start count
+(a recording too old to carry it) holds raw counts, so the other is converted to
+raw counts to join it, and the result has no start count. A record last edited on v1.9.3 or v1.9.4 can carry a start
 count of 0 that is not true. Where the two recordings overlap, both machines
 read one counter, so their counts must agree there; this machine's copies of
 the archive's own readings, taken by an earlier import, are not counted as
@@ -91,8 +118,8 @@ agreement. Where they do not overlap, a record whose start count is 0 while
 its daily total sits well above its counts is not aligned on; that also
 catches a genuine 0 whose tail was trimmed. A wrong start count that a later
 edit re-based is not caught without an overlap. A record joined unshifted (by
-an import, or by History's **Merge** when one side has no start count) is
-marked, and no later import aligns on it, so importing an archive twice, or
+an import, or by History's **Merge** when one side is already marked or its
+start count is not a number) is marked, and no later import aligns on it, so importing an archive twice, or
 passing archives back and forth between machines, changes nothing more. A
 third machine's archive can show a disagreement the first two did not; the
 record is then marked, and no sample or figure moves. An
@@ -103,12 +130,82 @@ existed are left as they are.
 Merge deliberately does not combine per-item sound levels where both sides recorded
 the same item — those combine correctly only across disjoint time, and two machines
 watching one service overlap almost entirely. The raw samples are merged, so the
-figures can be recomputed properly.
+figures can be recomputed properly. Raw rows are merged by whole row, counting
+copies: each distinct row ends up with as many copies as the larger of the two
+files holds, so importing an archive twice adds nothing, two different rows with
+the same timestamp are both kept, and a row that is genuinely there twice is
+never collapsed to one. Rows are kept in time order.
+
+Each machine numbers its own plan items, so merged items are put in order of
+when they started and numbered again, as History's **Merge** does; an item whose
+start cannot be read goes last. An item's single sound reading is its record's
+primary metric. When the two machines were set to different ones (LAeq on one,
+Peak on the other), an item taken from the archive is read in this machine's:
+from its per-metric figures when it has that metric, and with no single reading
+when it does not, its own reading kept under its own metric's name. The
+`[archive]` line counts the items with none. History's **Merge** does the same
+for a source recorded under another metric, on a `[history-edit]` line.
+
+A record exported while its service was still recording arrives open. The import
+closes it as the server closes an orphan at startup: at the last moment its own
+stamps or an in-service people count show the service running, never at the time
+of the import. A service a recorder on this server is writing is left open. Each
+close is a `[history]` line.
 
 Importing the same archive twice changes nothing. Every file is read and validated
 before anything is written, so a corrupt archive cannot leave a half-imported year.
-While a service record on this machine cannot be read, download, inspect and
-import all refuse, rather than leaving that service out or taking it for new.
+
+Inspect and import unpack the archive into a scratch folder, `tmp/` in the data
+directory, a file at a time, and read each raw file back as they write it, so the
+server holds the uploaded zip and the store records but never the unpacked
+archive. The folder is removed when the inspect or import ends, however it ends;
+one left behind by a power cut is removed by the next import, on an `[archive]`
+line. The disk needs room for the unpacked archive while it runs, up to 1 GB.
+
+An archive is refused whole, with nothing written, when:
+
+- it holds more than 10,000 files (a heavy install's holds about 3,000), or
+  files its directory does not list, or
+  would unpack to more than 1 GB, or any one file in it to more than 128 MB.
+  Three services a week for three years is about 210 MB at the size above, and
+  about 730 MB if every service ran two and a half hours of sound; its largest
+  file, the sound history, is at most about 26 MB. A file that unpacks to more
+  than 100 times its size in the zip is refused too: the most a real one packs
+  is about 34 to 1. Both are counted as the archive is unpacked, not taken from
+  what the archive says about itself. The ratio catches only data that packs
+  that tightly; an archive packed at 50 to 1 can still unpack close to 1 GB of
+  scratch before the total stops it.
+- something in it would corrupt a store or break what reads it: a manifest that
+  is not a list of services, a record that is not an object, a service key that
+  is empty or not text, a key such as `__proto__` or `constructor` anywhere in
+  a record, or a list in a record (items, samples, people) that is not a list.
+  Inspect refuses it before the import is offered, naming the file, the service
+  and the field.
+- it is imported with **Merge** and a raw CSV in it has other columns than this
+  machine's file of the same name for that service (a meter that reported other
+  metrics, or files that rolled differently on the two machines). Rows cannot be
+  interleaved across two column sets, and keeping one side's file would drop the
+  other's rows. The refusal names the file and the service.
+
+A record whose fields are not what this machine stores (a time that does not
+parse, a number that is not finite, a sample that is not a reading, an item that
+is null) is stored as it came, as imports always have, apart from each time in
+it that parses, which is stored as the UTC instant (`2026-09-17T20:10:00.000Z`)
+like every other record's. The import screen names
+the first such record, and the log names each one. A machine's own backup
+always restores: a power cut can leave a raw row that the next row is glued
+onto, and a Rebuild then copies that into an item's start. A raw CSV column named
+`__proto__` or `constructor` is kept in the file, and a History merge carries it
+into the file it rewrites, but Rebuild makes no metric of it; one named
+`prototype` is an ordinary column.
+
+Download checks what an import of the file would do: its file count, the bytes
+each file and all of them unpack to, and every record. It never refuses. Each
+finding is an `[archive] export:` line in the log, which is where the operator
+learns of it: the screen does not show them. Each refusal, and each record
+named on import, is likewise one `[archive]` line, giving the reason and the
+service key, never the record's contents. Attendance samples a merge left out
+are on the log too.
 
 Baptism sessions (`baptism.json`) restore separately from the per-service choice
 above: every session in the archive merges into the local list by id, whatever is
@@ -124,6 +221,8 @@ Correcting a recording — trimming its window, recalculating attendance, mergin
 two same-day recordings, deleting one — is a different operation from importing
 an archive, and it treats the raw layer differently in each direction:
 
+- **An archive exported before a merge still holds the source.** Importing it
+  brings the source back; see [Export and import](#export-and-import).
 - **Merging two recordings moves the raw rows.** The source's CSVs are rewritten
   into the target's directory, chronologically and widened to the union of both
   column sets, and the source directory is removed. Not optional: SPL rebuilds
@@ -171,8 +270,8 @@ them again from the rows underneath, each from its own file:
 
 | Record | Derived from | How |
 |---|---|---|
-| Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end |
-| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count |
+| Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end. A row whose `at` cannot be read is skipped and counted on a `[service-timeline]` line |
+| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count. A row whose `at` cannot be read is skipped, rather than becoming an item's start or end, and counted on an `[spl-history]` line |
 | Attendance | the record's own samples | Peak, lowest and last re-derived, as **Recalculate** does |
 | Baptism sessions | `baptism.csv` | See [Baptisms are merged, never replaced](#baptisms-are-merged-never-replaced) — unlike the other three, this leg never removes a session at all, not even at the MAX_SESSIONS cap: a new session the store has no room for is simply not added, not evicted for |
 

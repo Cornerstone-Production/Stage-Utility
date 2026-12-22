@@ -1,22 +1,23 @@
-// package-availability.ts — "released" is not the same as "installable".
-//
-// A git checkout already distinguishes these: work can be merged but not yet
-// released, and the UI says so rather than claiming the box is up to date. A
-// packaged install has the same gap one step further along — the release exists
-// on GitHub, but the thing that installs it does not exist yet:
-//
-//   tarball   the release is published before its per-platform archives finish
-//             uploading; the installer would 404 on the one it needs.
-//   homebrew  the release is published before the tap formula is regenerated,
-//             so `brew upgrade` is a no-op that restarts nothing.
-//
-// Without this the box says "up to date" through that window (it cannot install
-// the newer thing, so nothing is behind), which is indistinguishable from a
-// release build that FAILED and is never coming. Naming the gap turns a silent
-// wait into a visible one.
+// A release can be published before it is installable.
+// Its tarball assets and Homebrew tap formula can both lag the release.
 
-import type { ReleaseInfo } from "./release-check.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import type { UpdateStatus } from "../../types/stage.js";
+import { APP_ROOT } from "../app-root.js";
+import { getUserDataPath } from "../app-paths.js";
+import { readCapped } from "../capped-download.js";
+import { errorMessage } from "../errors.js";
 import { compareTags, parseTag, releaseTagOf } from "../release-tags.js";
+import { OutageLog } from "../repeat-log.js";
+import { replyText } from "../reply-error.js";
+import { scrub, scrubCause } from "../scrub.js";
+import { logUpdateEvent } from "../update-log.js";
+import { detectTrack } from "./detect-track.js";
+import { FORMULA } from "./homebrew-strategy.js";
+import type { InstallKind } from "./install-kind.js";
+import { packagedUpdateStatus, type ReleaseInfo } from "./release-check.js";
 
 /** The archive name build-artifacts.sh publishes for a platform. */
 export function platformAsset(version: string, platform: NodeJS.Platform, arch: string): string | null {
@@ -69,23 +70,117 @@ export function tapFormulaUrl(formula: string): string {
   return `https://raw.githubusercontent.com/${TAP_REPO}/main/Formula/${formula}.rb`;
 }
 
+/** A formula is about 3 KB; anything near this is not a formula. */
+export const TAP_FORMULA_MAX_BYTES = 64 * 1024;
+
+/** What reading the tap found: the version, or why there is none. */
+export type TapRead = { version: string; failure: null } | { version: null; failure: string };
+
+/** The fetch the tap read needs: a real Response, so the body can be capped. */
+export type TapFetch = (url: string, init: { redirect: "error"; signal: AbortSignal }) => Promise<Response>;
+
 /**
- * The version the tap would install right now, or null when it cannot be read.
+ * The version the tap would install right now, or why it cannot be read.
  *
  * Read from the tap over HTTP rather than from the local clone: the clone is
  * only refreshed by `brew update`, so a stale one would report a lag that is
- * not real (or miss one that is). Null on any failure — an unreadable tap must
- * never manufacture a "still building" warning.
+ * not real (or miss one that is). A failure carries no version — an unreadable
+ * tap must never manufacture a "still building" warning — and is returned for
+ * the caller to log. Redirects are refused (raw.githubusercontent.com answers
+ * the formula directly) and the body is capped.
  */
-export async function fetchTapVersion(
-  formula: string,
-  doFetch: (url: string) => Promise<{ ok: boolean; text(): Promise<string> }>,
-): Promise<string | null> {
+export async function fetchTapVersion(formula: string, doFetch: TapFetch = fetch): Promise<TapRead> {
   try {
-    const res = await doFetch(tapFormulaUrl(formula));
-    if (!res.ok) return null;
-    return /^\s*version\s+"([^"]+)"/m.exec(await res.text())?.[1] ?? null;
+    const res = await doFetch(tapFormulaUrl(formula), { redirect: "error", signal: AbortSignal.timeout(10_000) });
+    // The status as a whole number of our own, never text from the response: this
+    // line goes into update.log, which keeps nothing the network chose.
+    if (!res.ok) return { version: null, failure: `the tap answered ${res.status | 0}` };
+    const body = await readCapped(res, TAP_FORMULA_MAX_BYTES);
+    if (!body) return { version: null, failure: `the formula is over ${TAP_FORMULA_MAX_BYTES / 1024} KB` };
+    const version = /^\s*version\s+"([^"]+)"/m.exec(body.toString("utf8"))?.[1];
+    return version ? { version, failure: null } : { version: null, failure: "the formula has no version line" };
+  } catch (err) {
+    return { version: null, failure: errorMessage(err) };
+  }
+}
+
+/** Where the updater records the track it last launched an update on: the data
+ *  dir outlives every release, which is the point of the record. */
+export const trackRecordFile = (): string => path.join(getUserDataPath(), "update-track");
+
+function recordedTrack(): string | null {
+  try {
+    return fs.readFileSync(trackRecordFile(), "utf8").trim() || null;
   } catch {
-    return null;
+    return null; // never written: an older install, or a fresh one
+  }
+}
+
+interface PackagedIo {
+  fetchReleases(): Promise<ReleaseInfo[]>;
+  /** The Homebrew tap's HTTP read. Tests only. */
+  fetchTap?: TapFetch;
+}
+
+/**
+ * The check on a packaged install (tarball or Homebrew, or anything that is not
+ * a checkout): no repository to fetch, so the track comes from the install and
+ * what is newest from the releases API, the source install.sh resolves against.
+ */
+export class PackagedCheck {
+  /** The Homebrew tap read's failures, logged once per stretch. */
+  private readonly tapOutage = new OutageLog();
+
+  constructor(
+    private readonly kind: InstallKind,
+    private readonly io: PackagedIo,
+  ) {}
+
+  /** The status fields a check sets, and the error it reports. Never throws. */
+  async check(version: string): Promise<{ fields: Partial<UpdateStatus>; error: string | null }> {
+    // Derived from the install, never defaulted: a confidently wrong track is worse than none.
+    const { track, source } = detectTrack({ kind: this.kind, appRoot: APP_ROOT, version, gitBranch: null, recorded: recordedTrack() });
+    const fields = { isGitRepo: false, branch: track, trackSource: source, currentSha: null, currentDate: null };
+    if (!track) {
+      return {
+        fields,
+        error:
+          "Could not tell which update track this install follows, so there is " +
+          "nothing to compare against. Reinstall with the documented installer.",
+      };
+    }
+    try {
+      const releases = await this.io.fetchReleases();
+      return { fields: { ...fields, ...packagedUpdateStatus(releases, track, version, await this.installable(track)) }, error: null };
+    } catch (err) {
+      // As a failed `git fetch` on a checkout: report it, keep the last numbers.
+      console.warn(`[updater] the release check failed: ${scrubCause(errorMessage(err))}`);
+      return { fields, error: replyText(errorMessage(err)) };
+    }
+  }
+
+  /** Whether this box can install a given release right now: its archive is
+   *  uploaded (tarball), or the tap has caught up to it (Homebrew). */
+  async installable(track: string): Promise<(r: ReleaseInfo) => boolean> {
+    if (this.kind === "homebrew") {
+      const tap = await fetchTapVersion(track === "beta" ? FORMULA.beta : FORMULA.main, this.io.fetchTap);
+      this.reportTap(tap.failure);
+      return (r) => homebrewInstallable(r, tap.version);
+    }
+    if (this.kind === "tarball") return (r) => tarballInstallable(r, process.platform, process.arch);
+    return () => true;
+  }
+
+  /** Say when the tap cannot be read, once per stretch of failures (with a
+   *  reminder if it goes on), and when it reads again. */
+  private reportTap(failure: string | null): void {
+    const now = Date.now();
+    if (failure) {
+      const d = this.tapOutage.fail("tap", failure, now);
+      if (d.log) logUpdateEvent(`could not read the Homebrew tap's formula version (${scrub(failure)}); no release is held back for it${d.note}`);
+    } else {
+      const d = this.tapOutage.ok("tap", now);
+      if (d.log) logUpdateEvent(`reads the Homebrew tap's formula version again${d.note}`);
+    }
   }
 }

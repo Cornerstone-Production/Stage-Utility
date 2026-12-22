@@ -4,10 +4,7 @@
 // The recorder writes what it observed, and `events.csv` keeps the same
 // transitions as raw rows that `rebuildTimelineRecord` re-derives the items
 // from. So a correction cannot be written INTO an item: the next rebuild would
-// throw it away without saying so. It is stored beside the items as
-// `itemTimeEdits` and applied HERE, on read, in one place — `overlaidTimeline`
-// and `broadcastTimeline` are the only two ways a stored timeline reaches a
-// client, so a new read path cannot forget the overlay by omission.
+// throw it away. Store it as itemTimeEdits and apply the overlay on every timeline read or push.
 //
 // Two things this deliberately does NOT do:
 //
@@ -21,17 +18,6 @@ import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "
 import { broadcast } from "./broadcaster.js";
 import { scrub } from "./scrub.js";
 
-/** What an overlay did, including what it could not place. */
-export interface ItemTimeOverlay {
-  /** The record as the operator should see it: raw items with the corrections on top. */
-  record: ServiceTimeline;
-  /** Edits whose (itemId, sequence) names no run in this record — a rebuild or a
-   *  merge moved the run out from under them. Returned rather than swallowed:
-   *  the caller decides whether to tell the operator, and the edit itself is
-   *  kept, so the run coming back restores the correction. */
-  orphaned: ServiceItemTimeEdit[];
-}
-
 /** A run's identity as a map key. JSON rather than a joined string: an itemId is
  *  a Planning Center value, and any separator picked by hand is a separator two
  *  different runs could collide on. (An earlier version used a literal NUL,
@@ -40,7 +26,6 @@ function runKey(run: { itemId: string; sequence: number }): string {
   return JSON.stringify([run.itemId, run.sequence]);
 }
 
-/** Seconds between two ISO stamps, or null if the end is open or either is junk. */
 /**
  * How long a run lasted, in whole seconds and never negative (Planning Center's
  * live_start_at can sit a moment ahead of this host's clock), or null when it
@@ -55,16 +40,7 @@ export function runLengthSec(startedAt: string, endedAt: string | null): number 
   return Math.max(0, Math.round((e - s) / 1000));
 }
 
-/**
- * The item as the recorder wrote it, undoing an overlay already applied.
- *
- * Makes `applyItemTimeEdits` total: applying it to a record that has been
- * through it once is the same as applying it once, rather than recording the
- * EDITED stamps as "what was recorded" and losing the real ones. Records do
- * reach a second read overlaid — the route answers with the overlaid record and
- * the SSE push carries it — and a caller that fed one back would otherwise
- * quietly destroy the operator's undo.
- */
+/** Undo an overlay already applied so feeding an overlaid record back in gives the same result. */
 function rawItem(it: ServiceTimelineItem): ServiceTimelineItem {
   if (!it.editedFrom) return it;
   const { editedFrom, ...rest } = it;
@@ -76,19 +52,14 @@ function rawItem(it: ServiceTimelineItem): ServiceTimelineItem {
   };
 }
 
-/**
- * Apply a record's `itemTimeEdits` over its items.
- *
- * Pure — no store, no disk, no broadcast — so the rebuild path and the tests can
- * use it directly. `actualDurationSec` is recomputed from the EFFECTIVE stamps,
- * which is what makes the Actual and Avg-overrun tiles follow an edit: both sum
- * `actualDurationSec` over the counted items (see `summarize` and
- * `overrunStats`), so neither needs to know this feature exists.
- */
-export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
+/** The record as the operator should see it: raw items with the corrections on
+ *  top. Pure. Recomputes actualDurationSec from the effective stamps so Actual
+ *  and overrun follow the edit. An edit naming a run the record no longer has is
+ *  not applied, and kept, so the run coming back restores the correction. */
+export function overlaidTimeline(record: ServiceTimeline): ServiceTimeline {
   const items = record.items.map(rawItem);
   const edits = record.itemTimeEdits ?? [];
-  if (edits.length === 0) return { record: { ...record, items }, orphaned: [] };
+  if (edits.length === 0) return { ...record, items };
 
   // At most ONE correction per run is applied, and it is the LAST.
   //
@@ -101,22 +72,13 @@ export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
   const byRun = new Map<string, ServiceItemTimeEdit>();
   for (const e of edits) byRun.set(runKey(e), e);
 
-  const orphaned: ServiceItemTimeEdit[] = [];
   for (const edit of edits) {
     const i = items.findIndex((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-    if (i < 0) {
-      orphaned.push(edit);
-      continue;
-    }
+    if (i < 0) continue; // no such run now
     if (byRun.get(runKey(edit)) !== edit) continue; // superseded
     const raw = items[i];
     const startedAt = edit.startedAt ?? raw.startedAt;
-    // An item with no recorded end is ON AIR — the recorder either has not closed
-    // it yet or stepped back and REOPENED it, which sets endedAt to null. An end
-    // override left over from before the reopen would close it again behind the
-    // recorder's back: the row would show a finished duration for an item still
-    // running, and the pacing readout would treat the live item as done. The
-    // override is kept, not deleted, so closing the item restores it.
+    // An open or reopened item is on air. Keep its end override and apply it only when the item closes.
     const endedAt = raw.endedAt == null ? null : (edit.endedAt ?? raw.endedAt);
     // An override that restates the recorded value is not an edit, and marking
     // the row "edited" for it would be a lie in the UI.
@@ -129,30 +91,10 @@ export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
       editedFrom: { startedAt: raw.startedAt, endedAt: raw.endedAt, actualDurationSec: raw.actualDurationSec },
     };
   }
-  return { record: { ...record, items }, orphaned };
+  return { ...record, items };
 }
 
-/**
- * The single read gate: a stored timeline as the operator sees it.
- *
- * Every route that answers a timeline and every broadcast of one goes through
- * this or through `broadcastTimeline`.
- *
- * SILENT about orphans, deliberately. This runs on every read — every SSE push,
- * every poll of the History list, every hello burst — so a warning here printed
- * the same line hundreds of times during one service and still could not say
- * which operation had orphaned the correction. Orphaning is reported by the
- * thing that causes it: a rebuild, a merge, or a window edit, each through
- * logOrphanedItemTimeEdits. If one of those leaves an orphan behind, that is a
- * bug in the operation, not something for the reader to announce forever.
- */
-export function overlaidTimeline(record: ServiceTimeline): ServiceTimeline {
-  return applyItemTimeEdits(record).record;
-}
-
-/** Push a timeline to clients with the overlay already on it. The ONLY way a
- *  timeline is broadcast — `broadcast("service-timeline:history", …)` appears
- *  nowhere else, so a new push cannot ship raw stamps by forgetting a call. */
+/** Every push of this channel carries the overlay. */
 export function broadcastTimeline(record: ServiceTimeline): void {
   broadcast("service-timeline:history", overlaidTimeline(record));
 }
@@ -168,32 +110,39 @@ export function broadcastTimeline(record: ServiceTimeline): void {
  * references it was given, so object identity is the one handle that survives
  * the renumber.
  */
-export function bindItemTimeEdits(
-  ...records: ServiceTimeline[]
-): Map<ServiceTimelineItem, ServiceItemTimeEdit> {
-  const bound = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
+export function bindItemTimeEdits(...records: ServiceTimeline[]): BoundItemTimeEdits {
+  const byItem = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
+  const unbound: ServiceItemTimeEdit[] = [];
   for (const rec of records) {
     for (const edit of rec.itemTimeEdits ?? []) {
       const item = rec.items.find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-      if (item) bound.set(item, edit);
+      if (item) byItem.set(item, edit);
+      else unbound.push(edit);
     }
   }
-  return bound;
+  return { byItem, unbound };
 }
 
-/** Re-key bound edits onto the items' CURRENT sequence numbers. Items that did
- *  not survive the merge drop their edit with them, which is what "the local run
- *  wins" already means for the timings themselves. */
-export function rekeyItemTimeEdits(
-  bound: Map<ServiceTimelineItem, ServiceItemTimeEdit>,
-  items: ServiceTimelineItem[],
-): ServiceItemTimeEdit[] {
-  const out: ServiceItemTimeEdit[] = [];
+/** Edits bound to item objects, and those whose run was not in their own record. */
+export interface BoundItemTimeEdits {
+  byItem: Map<ServiceTimelineItem, ServiceItemTimeEdit>;
+  unbound: ServiceItemTimeEdit[];
+}
+
+/** Re-key bound edits onto the items' CURRENT sequence numbers. An edit whose
+ *  item did not survive the merge, or that never bound, is returned orphaned
+ *  for the caller to log. */
+export function rekeyItemTimeEdits(bound: BoundItemTimeEdits, items: ServiceTimelineItem[]): CarriedItemTimeEdits {
+  const edits: ServiceItemTimeEdit[] = [];
+  const landed = new Set<ServiceItemTimeEdit>();
   for (const item of items) {
-    const edit = bound.get(item);
-    if (edit) out.push({ ...edit, itemId: item.itemId, sequence: item.sequence });
+    const edit = bound.byItem.get(item);
+    if (!edit) continue;
+    edits.push({ ...edit, itemId: item.itemId, sequence: item.sequence });
+    landed.add(edit);
   }
-  return out;
+  const orphaned = [...bound.unbound, ...[...bound.byItem.values()].filter((e) => !landed.has(e))];
+  return { edits, orphaned };
 }
 
 /** The result of carrying edits onto a freshly derived item list. */
@@ -230,7 +179,7 @@ export function carryItemTimeEdits(
   const edits = prior.itemTimeEdits ?? [];
   if (edits.length === 0) return { edits: [], orphaned: [] };
 
-  // Keyed on the PRIOR numbering. Last wins, matching applyItemTimeEdits, so a
+  // Keyed on the PRIOR numbering. Last wins, matching overlaidTimeline, so a
   // record that somehow holds two edits for one run carries the same one that
   // was being applied rather than a different one.
   const byRun = new Map<string, ServiceItemTimeEdit>();
@@ -285,8 +234,7 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
 
   const lo = Date.parse(record.startedAt);
   const hi = record.endedAt ? Date.parse(record.endedAt) : Number.POSITIVE_INFINITY;
-  const clamp = (iso: string | undefined): string | undefined => {
-    if (iso == null) return undefined;
+  const clamp = (iso: string): string => {
     const t = Date.parse(iso);
     // An unparseable stamp is not evidence about where it belongs, and moving it
     // to a window edge would invent a time. Left for the drop test below.
@@ -308,8 +256,11 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
     if (next.startedAt != null) next.startedAt = clamp(next.startedAt);
     if (next.endedAt != null) next.endedAt = clamp(next.endedAt);
     const effStart = Date.parse(next.startedAt ?? item.startedAt);
-    const effEnd = next.endedAt != null ? Date.parse(next.endedAt) : null;
-    if (effEnd != null && !(Number.isFinite(effStart) && Number.isFinite(effEnd) && effEnd > effStart)) {
+    // An edit that sets only a start still ends where the item itself ended, so
+    // a start the clamp pulled onto or past that end is as collapsed as any.
+    const effEnd = Date.parse(next.endedAt ?? item.endedAt ?? "");
+    const hasEnd = next.endedAt != null || Number.isFinite(effEnd);
+    if (hasEnd && !(Number.isFinite(effStart) && Number.isFinite(effEnd) && effEnd > effStart)) {
       orphaned.push(edit); // the clamp collapsed it; a zero or negative span is not a correction
       continue;
     }
@@ -318,14 +269,7 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
   return { edits: kept, orphaned };
 }
 
-/**
- * The one place an orphaned correction is reported.
- *
- * Logged where the orphaning HAPPENS — a rebuild, a merge, a window edit — and
- * not on the read path: reads run on every SSE push and every poll, so warning
- * there printed the same line hundreds of times a service while saying nothing
- * about which operation caused it.
- */
+/** Report orphaned edits where they occur in a rebuild, merge or window edit to avoid repeated warnings on reads. */
 export function logOrphanedItemTimeEdits(
   serviceKey: string,
   cause: string,

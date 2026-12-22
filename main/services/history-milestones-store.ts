@@ -19,12 +19,17 @@
 // stored: they are a fact about the recordings, re-derived on every read, and
 // writing them down would leave them behind when a recording is corrected.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { DataStore } from "./data-store.js";
-import { asArray, asObject, checked, optional, refuse, textOrNull } from "./restore-check.js";
+import { asArray, checked, restoredAround } from "./restore-check.js";
+import { isWireId } from "./field-rules.js";
+import { fitOneLine, isOneLine, isRecord, UNSAFE_TEXT } from "../types/is-record.js";
 import { isCalendarDate } from "./calendar-date.js";
-import { scrub } from "./scrub.js";
+import { MAX_LABEL_LENGTH } from "./history-milestone-limits.js";
+import { errorMessage } from "./errors.js";
+import { scrub, scrubCause } from "./scrub.js";
+import { WriteQueue } from "./write-queue.js";
 
 /** One dated mark under the Trends chart. */
 export interface HistoryMilestone {
@@ -38,20 +43,43 @@ export interface HistoryMilestone {
 }
 
 /**
- * A restored file: every row held to milestoneProblem, the rules `save`
- * applies. The service type is not checked against the recorded history, which
- * a restore onto another box does not carry.
+ * A restored file, restored around rather than refused: a row's label that is not one
+ * line (milestoneProblem's rule) is read as one, and an id `save` would not mint is
+ * dropped for the reader to derive one, each on a [config-snapshot] line. A row the
+ * reader cannot draw (no date, a blank label) stays in the file for it to skip, and
+ * is named. Only a file that is not a list is refused. The service type is not
+ * checked against the recorded history, which a restore onto another box does not
+ * carry.
  */
-const restoreCheck = checked((raw) => {
-  asArray(raw, "the milestones").forEach((entry, i) => {
-    const row = asObject(entry, `milestone ${i + 1}`);
-    optional(row.id, "string", `milestone ${i + 1}'s id`);
-    textOrNull(row.serviceTypeId, `milestone ${i + 1}'s service type`);
+const restoreCheck = checked((raw) =>
+  asArray(raw, "the milestones").map((entry, i) => {
+    if (!isRecord(entry)) return entry;
+    const row = fitMilestone(entry, `milestone ${i + 1}`);
     const problem = milestoneProblem(row, null);
-    if (problem) refuse(`milestone ${i + 1}: ${problem}`);
-  });
-  return raw;
-});
+    if (problem) restoredAround("history", `milestone ${i + 1}`, entry.label, `${problem}; kept as it is, for the reader to skip`);
+    return row;
+  }),
+);
+
+/**
+ * `row` with what a save would refuse for its label or id made to fit, never refused:
+ * a label becomes one line (line breaks and the like a space), an id that is not a
+ * wire id is dropped. Said on a [config-snapshot] line, as a restore says it.
+ */
+function fitMilestone(row: Record<string, unknown>, who: string): Record<string, unknown> {
+  let out = row;
+  if (typeof row.label === "string" && row.label.trim() !== "" && !isOneLine(row.label.trim(), row.label.trim().length)) {
+    const label = fitOneLine(row.label, MAX_LABEL_LENGTH) || row.label;
+    restoredAround("history", `${who}'s label`, row.label, `not one line; kept as "${label}"`);
+    out = { ...out, label };
+  }
+  if (row.id !== undefined && row.id !== "" && !isWireId(row.id)) {
+    restoredAround("history", `${who}'s id`, row.id, "not an id this app mints; dropped, so the reader derives one");
+    const { id: _dropped, ...rest } = out;
+    out = rest;
+  }
+  return out;
+}
 
 /**
  * `unknown[]`, not `HistoryMilestone[]`: what goes to disk is every milestone
@@ -61,20 +89,7 @@ const restoreCheck = checked((raw) => {
  */
 const store = new DataStore<unknown[]>("history-milestones.json", [], "config", { restoreCheck });
 
-/** Re-exported so a reader of this module has the rule to hand — the Trends
- *  chart applies the SAME one to an entry that reached the file anyway. */
-export { isCalendarDate };
-
-/**
- * How long a label may be.
- *
- * It is drawn under a chart axis, where the room between two marks is tens of
- * pixels — `fitLabel` truncates anything longer and the full text lives in the
- * hover and the aria-label. Sixty characters is already far more than fits; past
- * that the entry is a paragraph somebody will only ever read in Settings, and
- * the field is the wrong place for it.
- */
-export const MAX_LABEL_LENGTH = 60;
+export { MAX_LABEL_LENGTH };
 
 /**
  * Why a milestone cannot be saved, or null: a calendar date, a label that is
@@ -83,7 +98,7 @@ export const MAX_LABEL_LENGTH = 60;
  * refuses a row for.
  */
 function milestoneProblem(
-  input: { date?: unknown; label?: unknown; serviceTypeId?: unknown },
+  input: { id?: unknown; date?: unknown; label?: unknown; serviceTypeId?: unknown },
   knownTypeIds: readonly string[] | null,
 ): string | null {
   if (!isCalendarDate(input.date)) return `"${String(input.date)}" is not a date (YYYY-MM-DD)`;
@@ -92,6 +107,8 @@ function milestoneProblem(
   if (label.length > MAX_LABEL_LENGTH) {
     return `a milestone label is at most ${MAX_LABEL_LENGTH} characters (this one is ${label.length})`;
   }
+  if (!isOneLine(label, MAX_LABEL_LENGTH)) return "a milestone label is one line, with no line break or control character";
+  if (input.id && !isWireId(input.id)) return "a milestone id is 1 to 64 letters, digits, - or _";
   const serviceTypeId = typeof input.serviceTypeId === "string" && input.serviceTypeId ? input.serviceTypeId : null;
   if (serviceTypeId && knownTypeIds && !knownTypeIds.includes(serviceTypeId)) {
     return `no service type "${serviceTypeId}" has a recorded service to mark`;
@@ -119,6 +136,7 @@ export function partitionMilestones(raw: unknown): {
   const skipped: string[] = [];
   const skippedRows: unknown[] = [];
   if (!Array.isArray(raw)) return { valid, skipped, skippedRows };
+  const seen = new Map<string, number>();
   for (const row of raw) {
     if (!row || typeof row !== "object") {
       // Named, not merely kept. A row that is a string or a null is skipped for
@@ -137,16 +155,31 @@ export function partitionMilestones(raw: unknown): {
       continue;
     }
     valid.push({
-      id: typeof r.id === "string" && r.id ? r.id : randomUUID(),
+      id: isWireId(r.id) ? r.id : idFor(r, seen),
       date: r.date,
-      label,
+      // One line, as a save holds it: a row from before that rule is drawn read as one.
+      // Only a label that breaks it: fitting also folds runs of spaces, which a save keeps.
+      label: UNSAFE_TEXT.test(label) ? fitOneLine(label, label.length) : label,
       serviceTypeId: typeof r.serviceTypeId === "string" && r.serviceTypeId ? r.serviceTypeId : null,
     });
   }
   return { valid, skipped, skippedRows };
 }
 
-/** The one log line this subsystem has. `scrub` because the label is operator
+/**
+ * The id for a row stored without one (a hand edit, an old file): the same on
+ * every read, so a page holding the list from before a restart can still
+ * delete it. Derived rather than written back: the file stays as the operator
+ * left it until they change the list. `seen` tells identical rows apart.
+ */
+function idFor(row: Partial<HistoryMilestone>, seen: Map<string, number>): string {
+  const content = JSON.stringify([row.date, row.label ?? null, row.serviceTypeId ?? null]);
+  const n = seen.get(content) ?? 0;
+  seen.set(content, n + 1);
+  return `row-${createHash("sha256").update(`${content}#${n}`).digest("hex").slice(0, 16)}`;
+}
+
+/** Log each entry skipped on the way in. `scrub` because the label is operator
  *  input and `/log` is one record per line — a newline in it would forge one. */
 function reportSkipped(skipped: string[]): void {
   for (const label of skipped) {
@@ -174,10 +207,27 @@ let cache: HistoryMilestone[] = [];
  */
 let unreadable: unknown[] = [];
 
-/** What goes to disk: everything this module understands, plus everything it
- *  does not, untouched. */
-function persistable(): unknown[] {
-  return [...cache, ...unreadable];
+const writes = new WriteQueue();
+
+/**
+ * Change the list, one change at a time, and serve the new list only once it
+ * is on disk, with everything this module does not understand untouched. A
+ * list changed before a save that failed read as saved until the next restart
+ * dropped it. `change` answers null to change nothing.
+ */
+function commit<R extends HistoryMilestone[] | null>(change: (current: HistoryMilestone[]) => R): Promise<R> {
+  return writes.enqueue(async () => {
+    const next = change(cache);
+    if (next === null) return next;
+    try {
+      await store.save([...next, ...unreadable]);
+    } catch (err) {
+      console.error(`[history] milestones could not be saved, so the change was not kept: ${scrubCause(errorMessage(err))}`);
+      throw err;
+    }
+    cache = next;
+    return next;
+  });
 }
 
 export const historyMilestonesStore = {
@@ -218,9 +268,7 @@ export const historyMilestonesStore = {
       label,
       serviceTypeId,
     };
-    cache = [...cache.filter((m) => m.id !== entry.id), entry].sort(byDateDesc);
-    await store.save(persistable());
-    return cache;
+    return commit((current) => [...current.filter((m) => m.id !== entry.id), entry].sort(byDateDesc));
   },
 
   /**
@@ -232,10 +280,9 @@ export const historyMilestonesStore = {
    * that did not happen.
    */
   async remove(id: string): Promise<HistoryMilestone[] | null> {
-    const before = cache.length;
-    cache = cache.filter((m) => m.id !== id);
-    if (cache.length === before) return null;
-    await store.save(persistable());
-    return cache;
+    return commit((current) => {
+      const next = current.filter((m) => m.id !== id);
+      return next.length === current.length ? null : next;
+    });
   },
 };

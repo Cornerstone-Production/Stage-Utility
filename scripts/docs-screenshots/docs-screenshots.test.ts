@@ -2,13 +2,13 @@
 //
 // The images are only as good as the invented data behind them, and that data is
 // only useful while the app still reads it. Two things can drift without anything
-// failing: the Planning Center fake can stop matching what pco-service.ts asks
+// failing: the Planning Center fake can stop matching what the pco-services-api.ts and pco-live.ts reads ask
 // for, and the history files can stop matching what the recorded-history stores
 // load. Either way the capture step would still "succeed", on a Home with no plan
 // and a History with no services. So both are checked here by running the REAL
 // code over them, not by reading their source:
 //
-//   - the Planning Center fake answers pcoService, the app's real client, in both
+//   - the Planning Center fake answers pcoServicesApi and pcoLive, the app's real clients, in both
 //     modes, and what comes back has the shape the screenshots rely on
 //   - the seeded history files are loaded by the real keyed stores, and every
 //     record is found, with its key matching the plan the fake reports
@@ -42,9 +42,14 @@ function installFake(): void {
 }
 
 describe("the Planning Center fake, read by the real client", () => {
-  let pco: typeof import("../../main/services/pco-service.js").pcoService;
+  let pco: typeof import("../../main/services/pco-services-api.js").pcoServicesApi;
+  let liveReads: typeof import("../../main/services/pco-live.js").pcoLive;
   before(async () => {
-    ({ pcoService: pco } = await import("../../main/services/pco-service.js"));
+    ({ pcoServicesApi: pco } = await import("../../main/services/pco-services-api.js"));
+    ({ pcoLive: liveReads } = await import("../../main/services/pco-live.js"));
+    const { pcoHttp } = await import("../../main/services/pco-http.js");
+    const { setPcoAccount } = await import("../../main/services/fixtures/pco-request.js");
+    setPcoAccount(pcoHttp, "app", "secret");
   });
   afterEach(() => {
     globalThis.fetch = realFetch;
@@ -54,7 +59,7 @@ describe("the Planning Center fake, read by the real client", () => {
 
   it("lists the three service types by name", async () => {
     installFake();
-    const types = await pco.listServiceTypes("app", "secret");
+    const types = await pco.listServiceTypes();
     assert.deepEqual(
       types.map((t) => t.name),
       ["Weekend", "The Gathering", "Youth Night"],
@@ -63,7 +68,7 @@ describe("the Planning Center fake, read by the real client", () => {
 
   it("lists the upcoming Weekend plan with its title and date", async () => {
     installFake();
-    const plans = await pco.listUpcomingPlans("app", "secret", SERVICE_TYPES[0].id);
+    const plans = await pco.listUpcomingPlans(SERVICE_TYPES[0].id);
     const sunday = planFor("weekend", 0, NOW);
     assert.equal(plans[0].id, sunday.id);
     assert.equal(plans[0].title, sunday.title);
@@ -73,7 +78,7 @@ describe("the Planning Center fake, read by the real client", () => {
   it("gives the rundown its songs, headers, notes and arrangement details", async () => {
     installFake();
     const sunday = planFor("weekend", 0, NOW);
-    const items = await pco.listPlanItems("app", "secret", SERVICE_TYPES[0].id, sunday.id);
+    const items = await pco.listPlanItems(SERVICE_TYPES[0].id, sunday.id);
     assert.equal(items.filter((i) => i.itemType === "header").length, 4);
     const song = items.find((i) => i.title === "Open Up the Sky");
     assert.equal(song?.songKey, "G");
@@ -84,7 +89,7 @@ describe("the Planning Center fake, read by the real client", () => {
   it("gives the roster its twelve people with positions and notes", async () => {
     installFake();
     const sunday = planFor("weekend", 0, NOW);
-    const members = await pco.listTeamMembers("app", "secret", SERVICE_TYPES[0].id, sunday.id);
+    const members = await pco.listTeamMembers(SERVICE_TYPES[0].id, sunday.id);
     assert.equal(members.length, WEEKEND_ROSTER.length);
     const lead = members.find((m) => m.name === "Alex Rivera");
     assert.equal(lead?.teamPositionName, "Worship Leader");
@@ -95,15 +100,15 @@ describe("the Planning Center fake, read by the real client", () => {
   it("reports no item on air in the week phase, and Hold Fast on air when live", async () => {
     installFake();
     const sunday = planFor("weekend", 0, NOW);
-    const quiet = await pco.getLive("app", "secret", SERVICE_TYPES[0].id, sunday.id);
+    const quiet = await liveReads.getLive(SERVICE_TYPES[0].id, sunday.id);
     assert.equal(quiet.mode, "preservice");
 
     live = true;
     pco.clearCache();
     const types = SERVICE_TYPES[0].id;
-    const upcoming = await pco.listUpcomingPlans("app", "secret", types);
+    const upcoming = await pco.listUpcomingPlans(types);
     assert.ok(upcoming.some((p) => p.id === LIVE_PLAN_ID), "the live plan is not in the upcoming list");
-    const on = await pco.getLive("app", "secret", types, LIVE_PLAN_ID);
+    const on = await liveReads.getLive(types, LIVE_PLAN_ID);
     assert.equal(on.mode, "item");
     assert.equal(on.label, "Hold Fast");
     assert.equal(on.nextItemTitle, "Welcome and Announcements");

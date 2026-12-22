@@ -617,6 +617,67 @@ describe("the range control governs the comparison", () => {
     assert.equal(typeTrends(recs, { weeks: 8 })[0].priorAverage, 200, "old quiet weeks are in an 8-week basis");
     assert.equal(typeTrends(recs, {})[0].priorAverage, 90, "the quiet weeks are missing from the all-time basis");
   });
+
+  // Nine finished Sundays, the oldest exactly eight weeks before the newest, then
+  // one more recording a day later that the chart does not measure its edge from:
+  // a service on air, or a finished one with no reading. The tile's cutoff once
+  // counted it, and left the oldest day out of "vs N prior services" while the
+  // chart still drew it.
+  // `prior`: the on-air day is the tile's own, so all nine are prior; a day with
+  // no reading is not a day, so the tile is the ninth Sunday's and eight are.
+  const NEWER = {
+    "a service on air": { rec: { peakOccupancy: 150, complete: false }, prior: 9 },
+    "a recording with no reading": { rec: { peakOccupancy: null, complete: true }, prior: 8 },
+  };
+  for (const [label, { rec: newer, prior }] of Object.entries(NEWER)) {
+    test(`with ${label} a day after the newest finished one, the tile compares against exactly the days the chart draws`, () => {
+      const days = weekly("weekend", Array(9).fill(100));
+      const last = days[days.length - 1];
+      const recs: TrendRecording[] = [
+        ...days,
+        { ...last, ...newer, serviceKey: "weekend:on-air", t: last.t + DAY, serviceDate: new Date(last.t + DAY).toISOString().slice(0, 10) },
+      ];
+      const [tile] = typeTrends(recs, { weeks: 8 });
+      const drawn = new Set(withinRange(recs, 8).map((r) => r.serviceDate));
+      drawn.delete(tile.latestDate ?? "");
+      // One service a day, so the services compared are the days compared.
+      assert.equal(tile.priorServiceCount, drawn.size, "the tile's comparison leaves out a day the chart draws");
+      assert.equal(tile.priorServiceCount, prior);
+    });
+  }
+});
+
+describe("the range edge on a multi-service Sunday", () => {
+  // The edge was a point in time, and on a Sunday of three services it falls between
+  // them. The chart tested each recording against it and drew the services after it
+  // as a one-service partial node; the tile tested a day by its first service and
+  // dropped the whole day. The edge is a day now, so a day is in or out whole.
+  test("an edge between a day's services does not make a partial node the chart draws and the tile drops", () => {
+    // Ten Sundays of a 9, an 11 and a 1. The newest finished recording is the tenth
+    // Sunday's 1 o'clock; eight weeks before it is the SECOND Sunday's 1 o'clock,
+    // after that day's first two services.
+    const recs = sundays("weekend", 10, [100, 100, 100]);
+    const drawn = withinRange(recs, 8);
+    const perDay = new Map<string, number>();
+    for (const r of drawn) perDay.set(r.serviceDate, (perDay.get(r.serviceDate) ?? 0) + 1);
+    assert.deepEqual([...new Set(perDay.values())], [3], `a day was drawn partly: ${JSON.stringify([...perDay])}`);
+    assert.equal(perDay.size, 9, "the edge day is drawn whole, with the eight after it");
+
+    const [tile] = typeTrends(recs, { weeks: 8 });
+    const compared = drawn.filter((r) => r.serviceDate !== tile.latestDate).length;
+    assert.equal(tile.priorServiceCount, compared, "the tile compares a different number of services than the chart draws");
+    assert.equal(tile.priorServiceCount, 24);
+  });
+
+  test("a Sunday between services compares against the same whole days, the edge day among them", () => {
+    // The latest Sunday has two of its three finished and nothing on air. The newest
+    // finished recording is its 11 o'clock, so the old edge fell on the edge day's 11
+    // o'clock, after its 9, and the tile lost that whole day (21 services, not 24).
+    const recs = sundays("weekend", 10, [100, 100, 100], { done: 2 });
+    const [tile] = typeTrends(recs, { weeks: 8, clock: sundayClock(10, 3, 2) });
+    assert.equal(tile.serviceCount, 2);
+    assert.equal(tile.priorServiceCount, 24, "three services for each of the eight prior days in range");
+  });
 });
 
 describe("what day it is", () => {

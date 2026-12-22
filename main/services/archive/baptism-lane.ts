@@ -8,7 +8,7 @@
 // the lane is derived from the rows.
 //
 // PURE, like rebuildBaptismSessions: no disk, no store. It walks the same rows in
-// the same order (rowsByTime) with the same reading of every cell (cellNumber),
+// the same order (baptismPresses) with the same reading of every cell (cellNumber),
 // and tracks SPANS where the replay tracks durations. What ties the two together
 // is baptism-lane-roundtrip.test.ts: for every person the store recorded, their
 // spans sum to their testimonyMs and baptizeMs.
@@ -110,54 +110,19 @@
 //    session's mode. Rows before the first `start` or after a `reset` belong to
 //    no session and are not drawn — the timer had no session to record them in.
 //
-// ── A clock started from armed with no row of its own ────────────────────────
+// ── A clock started with no row of its own ───────────────────────────────────
 //
-// A clock can start that the rows do not show: they say nothing, or say the
-// section re-armed, while a baptism clock runs. PR 1's emitter, which ships
-// before this one, did it on two presses, and rows are append-only, so the files
-// it wrote keep them:
-//
-//  - POST /api/baptism/next while ARMED — a documented route; advance() is what
-//    the panel sends — closes person 1 without a row, since nobody's clock ran,
-//    and started person 2's clock with none either. It writes `baptisms-start`
-//    now.
-//  - Undo after a Finish pressed while armed reopened the LAST person's baptism
-//    with a clock running, writing only its `undo` row. It re-arms now, and the
-//    lane reads that row as the re-arm (see the undo rule above), so in an old
-//    file the clock it started is silent too.
-//
-// And one path in this code still does it. A session PR 1 finished while armed
-// was persisted before `finishedFrom` existed, so after the upgrade it restores
-// with none, and Undo takes undo()'s fallback for such records: it reopens a
-// running baptism at index 0 and writes only its `undo` row — exactly what the
-// re-arm writes. From that row on the clock is silent, so while that session is
-// live the lane draws nothing running until the next row arrives.
-//
-// The first row after a silent start is usually the `pause` that banks that
-// clock or the `person-complete` that ends it, and either way its segmentMs is
-// the clock's whole run, because the clock started from zero. So the span is
-// placed at that row's time minus its segmentMs: the timer's own measurement,
-// not a guess. Without it the lane would draw counted time as a gap.
-//
-// An `undo` can stop a silent clock instead. Landing on the silent clock's own
-// index, which only index 0 allows, it re-arms as it does after "First person
-// in": nothing was drawn, and the timer threw that time away. Landing one index
-// before it, it is a step back and re-times that person like any other. The
-// silent clock's index is the person after the armed one for next(), and the
-// index the undo row names for a reopened armed Finish — PR 1's or the
-// fallback's.
-//
-// Apart from that fallback, nothing the emitter writes reaches any of this:
-// every other clock it starts has its row, and an armed timer's undo lands in
-// the testimonies. baptism-lane-roundtrip.test.ts drives the fallback through a
-// restored record, and holds next()'s shape to the store by stripping the row
-// from real sessions; PR 1's reopened armed Finish, which no current press
-// produces, is held by fixtures in baptism-lane.test.ts.
+// A clock can start with no row (old files' next-while-armed and armed-Finish
+// undo; today only undo()'s fallback for records without `finishedFrom`). The
+// next pause or person-complete's segmentMs is its whole run, so the span opens
+// at that row's time minus segmentMs, never before armedAt. An undo at the
+// silent index re-arms; one index before it re-times.
+// baptism-lane-roundtrip.test.ts drives the fallback through a restored record;
+// the older fixtures are in baptism-lane.test.ts.
 
-import { BAPTISM_RAW_EVENTS, type BaptismMode, type BaptismRawEvent } from "../../types/stage.js";
+import type { BaptismMode } from "../../types/stage.js";
 import { scrub } from "../scrub.js";
-import { rowsByTime } from "./archive-rows.js";
-import { cellNumber, type BaptismRow } from "./rebuild-baptism.js";
+import { baptismPresses, cellNumber, rawEvent, type BaptismRow } from "./rebuild-baptism.js";
 
 /** One run of one clock, in real time. Gaps between spans are time nobody was
  *  timed for. */
@@ -171,15 +136,6 @@ export interface BaptismSpan {
 }
 
 type SpanKind = BaptismSpan["kind"];
-
-const RAW_EVENTS: ReadonlySet<string> = new Set(BAPTISM_RAW_EVENTS);
-
-/** The row's event, or null for a name this version never writes — a torn last
- *  line, say. Narrowed to BaptismRawEvent so the switch below is exhaustive: an
- *  event added to BAPTISM_RAW_EVENTS fails `tsc` here until the lane handles it. */
-function rawEvent(v: string | undefined): BaptismRawEvent | null {
-  return v !== undefined && RAW_EVENTS.has(v) ? (v as BaptismRawEvent) : null;
-}
 
 /** The session being walked: its spans so far, and the timer state the rules
  *  above turn on. */
@@ -248,7 +204,7 @@ class LaneSession {
  * span had to be left out (a boundary whose timestamp could not be read).
  */
 export function baptismLaneSpans(rows: BaptismRow[], serviceKey = ""): BaptismSpan[] {
-  const ordered = rowsByTime(rows);
+  const ordered = baptismPresses(rows);
   const out: BaptismSpan[] = [];
   let session: LaneSession | null = null;
 
@@ -321,35 +277,33 @@ export function baptismLaneSpans(rows: BaptismRow[], serviceKey = ""): BaptismSp
         session.close(at);
         // The two undos that re-arm (see the header): no clock runs until a
         // baptisms-start says one did.
-        if (grouped && r.phase === "baptism" && reopens?.armed) {
-          // Reopening a session finished while armed: nothing ran to drop.
-          // An old file's undo here started a clock at the index it names, and
-          // so does undo()'s fallback for a record saved before finishedFrom
-          // existed (see the header).
-          session.armedAt = at;
-          session.silentIndex = index;
-          break;
-        }
-        if (grouped && r.phase === "baptism" && !reopens && index === 0 && session.lastSpanIs("baptism", 1)) {
-          // "First person in" taken back: the clock it started is thrown away.
-          session.drop("baptism", 1);
-          session.armedAt = at;
-          session.silentIndex = 1;
-          break;
-        }
-        if (grouped && r.phase === "baptism" && !reopens && session.armedAt !== null && index === session.silentIndex) {
-          // Only a silent clock gets here — an armed timer's undo lands in
-          // the testimonies — so one was running at this index: an old file's,
-          // or the one undo()'s fallback starts for a record finished while
-          // armed before finishedFrom existed. The undo re-arms on it as on
-          // "First person in". None of that clock was drawn, so nothing drops.
-          // See the header.
-          // `!reopens` changes nothing today: a finish leaves armedAt as it
-          // was, so an armed reopen is taken by the first rule above and any
-          // other reopen arrives with armedAt null. It stays so that a finish
-          // which ever stops preserving armedAt cannot route a reopen here.
-          session.armedAt = at;
-          break;
+        if (grouped && r.phase === "baptism") {
+          if (reopens?.armed) {
+            // Reopening a session finished while armed: nothing ran to drop.
+            // An old file's undo here started a clock at the index it names, and
+            // so does undo()'s fallback for a record saved before finishedFrom
+            // existed (see the header).
+            session.armedAt = at;
+            session.silentIndex = index;
+            break;
+          }
+          if (!reopens && index === 0 && session.lastSpanIs("baptism", 1)) {
+            // "First person in" taken back: the clock it started is thrown away.
+            session.drop("baptism", 1);
+            session.armedAt = at;
+            session.silentIndex = 1;
+            break;
+          }
+          if (session.armedAt !== null && index === session.silentIndex) {
+            // Only a silent clock gets here — an armed timer's undo lands in
+            // the testimonies — so one was running at this index: an old file's,
+            // or the one undo()'s fallback starts for a record finished while
+            // armed before finishedFrom existed. The undo re-arms on it as on
+            // "First person in". None of that clock was drawn, so nothing drops.
+            // See the header.
+            session.armedAt = at;
+            break;
+          }
         }
         session.armedAt = null;
         if (grouped && r.phase === "testimony") {

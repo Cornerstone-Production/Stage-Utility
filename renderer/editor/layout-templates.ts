@@ -6,11 +6,12 @@
 
 import type { LayoutCanvas, LayoutObject, LayoutObjectConfig, LayoutStyle } from "@main/types/views";
 import type { LayoutDTO } from "@main/types/stage";
-import { CARD_PRESETS, HAIRLINE_COLOR, PILL } from "../main/layout-objects";
-import { uid } from "../lib/uid";
+import { CARD_PRESETS, HAIRLINE_COLOR } from "@main/types/card-presets";
+import { PILL } from "../main/layout-objects";
+import { uid } from "@main/services/uid";
 
 // Re-exported so the editor's existing imports keep working; the one id helper
-// (and its plain-HTTP fallback) lives in lib/uid.ts.
+// (and its plain-HTTP fallback) lives in main/services/uid.ts.
 export { uid };
 
 // Build the built-in "Dashboard" starter layout as editable nested objects: a
@@ -237,7 +238,7 @@ export function ultritouchTemplate(model: UltritouchModel): LayoutObject[] {
     h: 1 - pad * 2,
     z: 1,
     config: { type: "timer", source: "service", caption: "TO END OF SET", hideWhenIdle: false },
-    style: { fontSize: model === "ultritouch-4" ? 0.25 : 0.32, fontWeight: 500, color: "#ededf0", textAlign: "left", vAlign: "middle" },
+    style: { fontSize: model === "ultritouch-4" ? 0.25 : 0.32, fontWeight: 500, color: "#ededed", textAlign: "left", vAlign: "middle" },
   });
   return objects;
 }

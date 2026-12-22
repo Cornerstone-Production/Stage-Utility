@@ -59,28 +59,27 @@ export type SlugRejection =
   | { ok: false; reason: string };
 
 /**
- * Validate a proposed display slug.
+ * Validate a proposed display slug. `slug` is already trimmed and lowercased: every
+ * caller normalises it first, and one that does not is refused as malformed.
  *
  * `taken` is every id and slug already in use, EXCLUDING the output being edited —
  * otherwise re-saving an output would reject its own slug.
  */
 export function validateSlug(slug: string, taken: Iterable<string>): SlugRejection {
-  const s = slug.trim().toLowerCase();
+  if (slug === "") return { ok: true }; // clearing the alias is always allowed
 
-  if (s === "") return { ok: true }; // clearing the alias is always allowed
-
-  if (!SLUG_PATTERN.test(s)) {
+  if (!SLUG_PATTERN.test(slug)) {
     return { ok: false, reason: "Use lowercase letters, numbers and hyphens only." };
   }
-  if (s.startsWith(RESERVED_SLUG_PREFIX)) {
+  if (slug.startsWith(RESERVED_SLUG_PREFIX)) {
     return { ok: false, reason: `"${RESERVED_SLUG_PREFIX}" is reserved for layout previews.` };
   }
-  if (RESERVED_SLUGS.includes(s)) {
-    return { ok: false, reason: `"/${s}" is a built-in page.` };
+  if (RESERVED_SLUGS.includes(slug)) {
+    return { ok: false, reason: `"/${slug}" is a built-in page.` };
   }
   for (const t of taken) {
-    if (t.toLowerCase() === s) {
-      return { ok: false, reason: `"/${s}" is already used by another display.` };
+    if (t.toLowerCase() === slug) {
+      return { ok: false, reason: `"/${slug}" is already used by another display.` };
     }
   }
   return { ok: true };

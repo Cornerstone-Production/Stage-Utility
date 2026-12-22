@@ -10,9 +10,9 @@
 // Either every image is present or none is. Five optional keys would let a request
 // set a 180 icon and leave a stale 512 one behind, which a phone then shows.
 
-import { LOGO_LIMIT_LABEL } from "../types/limits.js";
-import { MAX_BRANDING_DATA_URL_CHARS, looksLikeStoredRef } from "./branding-image-store.js";
-import { isDataUrl } from "./image-files.js";
+import { LOGO_LIMIT_LABEL, MAX_LOGO_DATA_URL_CHARS } from "../types/limits.js";
+import { looksLikeStoredRef } from "./branding-image-store.js";
+import { imageDimensions, imageKind, isDataUrl } from "./image-files.js";
 import { isHex6 } from "./settings-rules.js";
 import { DEFAULT_ICON_BACKGROUND, ICON_SIZES, NO_TAB_BACKGROUND, type IconField } from "./install-metadata.js";
 import { isRecord } from "../types/is-record.js";
@@ -83,14 +83,9 @@ const PNG_PREFIX = "data:image/png;base64,";
 /** The pixel size an icon PNG declares, read from its IHDR; null if it is not a PNG. */
 export function pngSize(dataUrl: string): { width: number; height: number } | null {
   if (!dataUrl.startsWith(PNG_PREFIX)) return null;
-  // The first 24 bytes hold the signature, the IHDR chunk header, width and height.
-  // 44 base64 characters decode to 33, so slicing there cannot cut a byte short.
+  // 44 base64 characters hold the 33 bytes of the signature and IHDR chunk.
   const head = Buffer.from(dataUrl.slice(PNG_PREFIX.length, PNG_PREFIX.length + 44), "base64");
-  if (head.length < 24) return null;
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (!signature.every((b, i) => head[i] === b)) return null;
-  if (head.toString("ascii", 12, 16) !== "IHDR") return null;
-  return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+  return imageDimensions(head, "image/png");
 }
 
 /** A tab background: a colour, or "none" for the logo alone. */
@@ -121,13 +116,15 @@ export function iconBackgrounds(settings: { appIconBackground?: string; appIconT
 
 type IconParse = { ok: true; value: AppIconInput | null } | { ok: false; error: string };
 
-export function parseCrop(v: unknown): IconCrop | null {
+export function parseCrop(v: unknown, { stored = false } = {}): IconCrop | null {
   if (!isRecord(v)) return null;
-  const c = v;
-  return typeof c.scale === "number" && typeof c.x === "number" && typeof c.y === "number"
-    ? { scale: c.scale, x: c.x, y: c.y }
-    : null;
+  const { scale, x, y } = v;
+  if (typeof scale !== "number" || typeof x !== "number" || typeof y !== "number") return null;
+  if (!stored && (scale <= 0 || ![scale, x, y].every(Number.isFinite))) return null;
+  return { scale, x, y };
 }
+
+export const CROP_PROBLEM = "must be null or have a positive scale and finite numeric x and y coordinates.";
 
 /** The sizes the icon images must be, by request field. `art` only has to be square. */
 const IMAGE_SIZES: Record<"art" | IconField, number | null> = { art: null, ...ICON_SIZES };
@@ -136,9 +133,14 @@ const IMAGE_SIZES: Record<"art" | IconField, number | null> = { art: null, ...IC
  *  `label` names it in the reason: the request field, or the settings key. */
 export function iconPngProblem(key: IconImageField, value: unknown, label = `body.icon.${key}`): string | null {
   if (typeof value !== "string" || !value.startsWith(PNG_PREFIX)) return `${label} must be a PNG data URL`;
-  if (value.length > MAX_BRANDING_DATA_URL_CHARS) return `${label} too large (max ~${LOGO_LIMIT_LABEL})`;
+  if (value.length > MAX_LOGO_DATA_URL_CHARS) return `${label} too large (max ~${LOGO_LIMIT_LABEL})`;
   const dims = pngSize(value);
-  if (!dims) return `${label} is not a valid PNG`;
+  if (!dims) {
+    const signature = Buffer.from(value.slice(PNG_PREFIX.length, PNG_PREFIX.length + 12), "base64");
+    return imageKind(signature) === "image/png"
+      ? `${label} could not be decoded as an image.`
+      : `${label} is not a valid PNG`;
+  }
   const size = IMAGE_SIZES[key];
   if (size === null) return dims.width === dims.height ? null : `${label} must be square`;
   return dims.width === size && dims.height === size
@@ -192,10 +194,15 @@ export function parseAppIcon(v: unknown): IconParse {
     if (!isDataUrl(body.original) && !looksLikeStoredRef(body.original)) {
       return { ok: false, error: "body.icon.original must be an image data URL, a stored image or null" };
     }
-    if (body.original.length > MAX_BRANDING_DATA_URL_CHARS) {
+    if (body.original.length > MAX_LOGO_DATA_URL_CHARS) {
       return { ok: false, error: `body.icon.original too large (max ~${LOGO_LIMIT_LABEL})` };
     }
     original = body.original;
+  }
+
+  const crop = parseCrop(body.crop);
+  if (body.crop !== undefined && body.crop !== null && crop === null) {
+    return { ok: false, error: `body.icon.crop ${CROP_PROBLEM}` };
   }
 
   return {
@@ -203,7 +210,7 @@ export function parseAppIcon(v: unknown): IconParse {
     value: {
       art: body.art as string,
       original,
-      crop: parseCrop(body.crop),
+      crop,
       background: background.toLowerCase(),
       tabBackground: tabBackground.toLowerCase(),
       apple: body.apple as string,

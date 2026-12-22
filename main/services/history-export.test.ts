@@ -11,7 +11,7 @@ import { test, describe, before, afterEach } from "node:test";
 
 import readXlsxFile from "read-excel-file/node";
 import writeXlsxFile from "write-excel-file/node";
-import { unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { setAppTimeZone } from "./app-timezone.js";
 import type { BaptismSession } from "../types/stage.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
@@ -199,6 +199,7 @@ describe("buildHistoryWorkbook", () => {
     ]);
     assert.deepEqual((await sheetOf(buf, "PCO items")).headers, [
       "Date",
+      "Service time",
       "Service type",
       "#",
       "Item",
@@ -407,6 +408,34 @@ describe("buildHistoryWorkbook: the Baptisms sheet is a real Excel table", () =>
   });
 });
 
+describe("buildHistoryWorkbook: a carriage return in a cell", () => {
+  // write-excel-file writes a CR raw, and an XML reader turns a raw CR LF into LF, so "a\r\nb" came
+  // back "a\nb" from Excel and from this app's own reader. keepCarriageReturns writes it as _x000D_.
+  test("a session title with a CR LF reads back with its CR", async () => {
+    for (const s of await baptismStore.listSessions()) await baptismStore.deleteSession(s.id);
+    await baptismStore.addSession({
+      id: "bap-cr",
+      startedAt: "2026-08-02T09:00:00.000Z",
+      finishedAt: "2026-08-02T09:30:00.000Z",
+      title: "a\r\nb",
+      serviceTypeId: null,
+      planId: null,
+      serviceKey: null,
+      people: [{ testimonyMs: 1000, baptizeMs: 2000 }],
+    });
+    const buf = await buildHistoryWorkbook({ include: ["baptisms"] });
+    // read-excel-file keeps a raw CR LF, so it cannot see the bug; parseXlsx reads as Excel does.
+    // It reads the first sheet, so the About sheet is taken out of the workbook index first.
+    const parts = unzipSync(new Uint8Array(buf));
+    const index = strFromU8(parts["xl/workbook.xml"]!).replace(/<sheet [^>]*name="About"[^>]*\/>/, "");
+    parts["xl/workbook.xml"] = strToU8(index);
+    const { headers, rows } = await parseXlsx(Buffer.from(zipSync(parts)).toString("base64"));
+    const col = headers.indexOf("Session");
+    assert.ok(col >= 0, headers.join(", "));
+    assert.equal(rows[0]![col], "a\r\nb");
+  });
+});
+
 describe("buildHistoryWorkbook: Baptisms sheet", () => {
   const HOST = "stage-utility.local:8788";
 
@@ -588,7 +617,11 @@ describe("buildHistoryWorkbook: Baptisms sheet", () => {
 describe("parseXlsx", () => {
   /** Build a one-sheet .xlsx and hand it over the way an upload arrives. */
   async function upload(data: (string | number | null)[][]): Promise<string> {
-    const buf = await writeXlsxFile(data.map((r) => r.map((v) => (v == null ? null : { value: v })))).toBuffer();
+    // write-excel-file 4.1.7 overflows the stack on a sheet with no columns, so a
+    // row with no cells is written as one empty cell: the workbook it makes reads
+    // back as nothing either way.
+    const rows = data.map((r) => (r.length === 0 ? [null] : r.map((v) => (v == null ? null : { value: v }))));
+    const buf = await writeXlsxFile(rows).toBuffer();
     return buf.toString("base64");
   }
 

@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { prepareRelaunch, scheduleRelaunch, type RelaunchDeps } from "./relaunch.js";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import {
+  CRASH_LOOP_UPTIME_SEC,
+  CRASH_STREAK_GAP_MS,
+  KICK_DELAYS_SEC,
+  crashKickStep,
+  exitForRestart,
+  prepareRelaunch,
+  scheduleRelaunch,
+  type RelaunchDeps,
+} from "./relaunch.js";
 import { DAEMON_LABEL, KNOWN_DAEMON_LABELS, LEGACY_DAEMON_LABELS, type DaemonLabel, type LabelProbe } from "./launchd-label.js";
 import type { InstallKind } from "./install-kind.js";
 import type { SpawnPlan } from "./strategy.js";
@@ -234,5 +247,141 @@ describe("scheduleRelaunch: the real exit path, with launchd and the spawn faked
     const r = run({ kind: "homebrew", appRoot: BETA_KEG });
     assert.equal(r.spawned.length, 1);
     assert.ok(r.spawned[0].args.at(-1)!.includes(`homebrew.mxcl.${FORMULA.beta}`));
+  });
+});
+
+// A server that crashed at every boot was kicked back up every ~2.1 s on macOS
+// (100 ms to exit, a 2 s sleep, kickstart), with no end. A crash soon after a
+// start now extends a streak kept in the data dir, and the kick waits longer
+// each time, up to a minute. A crash after real uptime, or long after the last
+// one, is restarted at the ordinary pause: a live service is never held dark by
+// an old streak.
+describe("a crash loop at boot backs off", () => {
+  const T0 = 1_800_000_000_000;
+  const quiet = { warn: () => {} };
+  const streakFile = () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "crash-streak-")), "crash-streak.json");
+    return () => file;
+  };
+
+  it("waits longer with each early crash, up to the ceiling", () => {
+    const file = streakFile();
+    const steps = Array.from({ length: 8 }, (_, i) => crashKickStep(file, 3, T0 + i * 10_000, quiet));
+    assert.deepEqual(steps.map((s) => KICK_DELAYS_SEC[s]), [2, 4, 8, 16, 32, 60, 60, 60]);
+  });
+
+  it("a crash after real uptime is restarted at the ordinary pause", () => {
+    const file = streakFile();
+    for (let i = 0; i < 4; i++) crashKickStep(file, 3, T0 + i * 10_000, quiet);
+    assert.equal(crashKickStep(file, CRASH_LOOP_UPTIME_SEC + 1, T0 + 50_000, quiet), 0);
+    assert.equal(crashKickStep(file, 3, T0 + 60_000, quiet), 1, "and a new streak starts from there");
+  });
+
+  it("a streak whose last crash is long past has ended", () => {
+    const file = streakFile();
+    for (let i = 0; i < 4; i++) crashKickStep(file, 3, T0 + i * 10_000, quiet);
+    assert.equal(crashKickStep(file, 3, T0 + 30_000 + CRASH_STREAK_GAP_MS + 1, quiet), 0);
+  });
+
+  it("never throws on the crash path: an unreadable or unwritable streak is a first crash, and says so", () => {
+    const corrupt = streakFile();
+    fs.writeFileSync(corrupt(), "{not json");
+    assert.equal(crashKickStep(corrupt, 3, T0, quiet), 0);
+    const warned: string[] = [];
+    const nowhere = path.join(os.tmpdir(), "no-such-dir-for-crash-streak", "crash-streak.json");
+    assert.equal(crashKickStep(() => nowhere, 3, T0, { warn: (m: string) => void warned.push(m) }), 0);
+    assert.match(warned[0] ?? "", /^\[relaunch\] could not keep the crash count/);
+    // The data dir itself failing to resolve still leaves a kick to schedule.
+    const unresolvable = () => {
+      throw new Error("no data dir");
+    };
+    assert.equal(crashKickStep(unresolvable, 3, T0, quiet), 0);
+  });
+
+  it("says when it waits longer than usual", () => {
+    const file = streakFile();
+    const warned: string[] = [];
+    crashKickStep(file, 3, T0, { warn: (m: string) => void warned.push(m) });
+    assert.equal(warned.length, 0, "a first crash is not a loop");
+    crashKickStep(file, 3, T0 + 10_000, { warn: (m: string) => void warned.push(m) });
+    assert.match(warned[0] ?? "", /^\[relaunch\] crashed 2 times in a row within 60 s of starting; kickstarting again in 4 s instead of 2 s/);
+  });
+
+  // Through the caller, as server.ts's uncaught-exception handler reaches it
+  // (exitForRestart(100, 1)): the streak must reach the kick it spawns.
+  it("exitForRestart: a crash soon after another kicks later, and an ordinary restart does not count", async () => {
+    const file = streakFile();
+    const crash = (code: number, at: number) => {
+      const spawned: string[] = [];
+      const exited: number[] = [];
+      exitForRestart(0, code, {
+        kind: "homebrew",
+        appRoot: BETA_KEG,
+        platform: "darwin",
+        env: { XPC_SERVICE_NAME: "homebrew.mxcl.stage-utility-beta" },
+        probe: () => "not-loaded",
+        spawn: (_command, args) => {
+          spawned.push(args.at(-1)!);
+          return { unref: () => {} };
+        },
+        log: { log: () => {}, error: () => {} },
+        streakFile: file,
+        uptimeSec: 3,
+        now: at,
+        warn: quiet,
+        exit: (c) => void exited.push(c),
+      });
+      return { spawned, exited };
+    };
+    const first = crash(1, T0);
+    const second = crash(1, T0 + 10_000);
+    const ordinary = crash(0, T0 + 20_000);
+    assert.match(first.spawned[0] ?? "", /^sleep 2; /);
+    assert.match(second.spawned[0] ?? "", /^sleep 4; /, "the second crash in a row waits 4 s");
+    assert.match(ordinary.spawned[0] ?? "", /^sleep 2; /, "a deliberate restart keeps the ordinary pause");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual([...first.exited, ...second.exited, ...ordinary.exited], [1, 1, 0], "each exits with its code");
+  });
+
+  // A config restore holds its lock until the process exits: a throw out of the
+  // kick that skipped the exit left a server refusing every restore and backup.
+  it("exitForRestart still exits when the kick cannot be spawned, and says why", async () => {
+    const exited: number[] = [];
+    const warned: string[] = [];
+    const prep = exitForRestart(0, 0, {
+      kind: "homebrew",
+      appRoot: BETA_KEG,
+      platform: "darwin",
+      env: { XPC_SERVICE_NAME: "homebrew.mxcl.stage-utility-beta" },
+      probe: () => "not-loaded",
+      spawn: () => {
+        throw new Error("spawn E2BIG");
+      },
+      log: { log: () => {}, error: () => {} },
+      warn: { warn: (m: string) => void warned.push(m) },
+      exit: (c) => void exited.push(c),
+    });
+    assert.match(prep.failure ?? "", /the relaunch could not be arranged \(spawn E2BIG\)/);
+    assert.match(warned.join("\n"), /^\[relaunch\] the relaunch could not be arranged \(spawn E2BIG\); exiting anyway/m);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(exited, [0], "the exit is armed whatever the kick did");
+  });
+
+  it("the kick's sleep is the step's delay", () => {
+    const spawned: string[] = [];
+    scheduleRelaunch({
+      kind: "homebrew",
+      appRoot: BETA_KEG,
+      platform: "darwin",
+      env: {},
+      probe: () => "not-loaded",
+      spawn: (_command, args) => {
+        spawned.push(args.at(-1)!);
+        return { unref: () => {} };
+      },
+      log: { log: () => {}, error: () => {} },
+      kickStep: 3,
+    });
+    assert.match(spawned[0] ?? "", /^sleep 16; /);
   });
 });

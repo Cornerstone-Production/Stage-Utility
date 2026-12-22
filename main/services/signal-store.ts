@@ -1,23 +1,21 @@
-// signal-store.ts — named values the Companion module reads as variables.
-//
-// The app never presses a Companion button. It publishes state here; the module
-// exposes each entry as `$(stage:signal_<name>)` and a Companion Trigger decides
-// what to do about it. That keeps the Dante action entirely inside Companion,
-// which is the boundary we want for a network that punishes mistakes.
-//
-// THE RULE THIS FILE EXISTS TO ENFORCE: a failure never clears a value. An
-// unrelated scheduling mistake must not take a live audio route away, so `fail`
-// records why beside the value and leaves the value standing. The only thing that
-// changes a value is a successful evaluation.
-//
-// Persisted because the routing has to survive a restart, and broadcast on every
-// change so a module already connected updates without polling.
+// Companion reads signals as variables and decides what action to take.
+// A failed evaluation leaves the value in place.
+// Persisted so routing survives a restart.
 
 import type { SignalState } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
 
 const store = new DataStore<Record<string, SignalState>>("signals.json", {}, "runtime");
+
+/** The action that sets a signal. */
+export const SIGNAL_ACTION_ID = "companion.signal-from-roster";
+
+/** The signal a rule's action sets, or null for an action that sets none. */
+export function signalSetBy(action: { id: string; params?: Record<string, unknown> }): string | null {
+  if (action.id !== SIGNAL_ACTION_ID) return null;
+  return String(action.params?.signal ?? "").trim() || null;
+}
 
 /** Kept in memory so reads are synchronous for the SSE hello burst. */
 let cache: Record<string, SignalState> | null = null;
@@ -76,5 +74,19 @@ export const signalStore = {
       };
     });
     publish(next);
+  },
+
+  /** Take a signal out, so Companion stops reading a value nothing sets any more. Whether it was there. */
+  async remove(name: string): Promise<boolean> {
+    const key = name.trim();
+    let removed = false;
+    const next = await store.update((cur) => {
+      if (!Object.hasOwn(cur, key)) return cur;
+      removed = true;
+      const { [key]: _gone, ...rest } = cur;
+      return rest;
+    });
+    if (removed) publish(next);
+    return removed;
   },
 };

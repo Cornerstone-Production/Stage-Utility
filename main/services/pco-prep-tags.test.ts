@@ -6,8 +6,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { PREP_RETRY_MS, PrepTagBook, buildPrepMap, parsePrepTagName, type TaggedPeople } from "./pco-prep-tags.js";
-import { pcoService } from "./pco-service.js";
-import { restorePcoRequest, stubPcoRequest } from "./fixtures/pco-request.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+import { pcoHttp } from "./pco-http.js";
+import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
+
+setPcoAccount(pcoHttp, "app", "secret");
 
 describe("parsePrepTagName", () => {
   it("reads a capsule tag, whatever the case or spacing", () => {
@@ -226,10 +229,10 @@ describe("PrepTagBook", () => {
   });
 });
 
-describe("pcoService.listPersonPrepTags", () => {
+describe("pcoServicesApi.listPersonPrepTags", () => {
   it("reads the second page of a tag's people", async () => {
-    pcoService.clearCache();
-    stubPcoRequest(pcoService, (url) => {
+    pcoServicesApi.clearCache();
+    stubPcoRequest(pcoHttp, (url) => {
       if (url.endsWith("/tag_groups?per_page=100")) return { data: [{ id: "10", attributes: { tags_for: "person" } }] };
       if (url.includes("/tag_groups/10/tags?")) return { data: [{ id: "100", attributes: { name: "Capsule: KSM9" } }] };
       if (url.includes("/tags/100/people") && url.includes("offset=100")) return { data: [{ id: "3" }] };
@@ -242,17 +245,17 @@ describe("pcoService.listPersonPrepTags", () => {
       throw new Error(`unexpected ${url}`);
     });
     try {
-      const out = await pcoService.listPersonPrepTags("app", "secret");
+      const out = await pcoServicesApi.listPersonPrepTags();
       assert.deepEqual(out, [{ tagName: "Capsule: KSM9", personIds: ["1", "2", "3"] }]);
     } finally {
-      restorePcoRequest(pcoService);
-      pcoService.clearCache();
+      restorePcoRequest(pcoHttp);
+      pcoServicesApi.clearCache();
     }
   });
 
   it("reads tag groups, then only person groups' prep tags, then those tags' people", async () => {
-    pcoService.clearCache();
-    const asked = stubPcoRequest(pcoService, (url) => {
+    pcoServicesApi.clearCache();
+    const asked = stubPcoRequest(pcoHttp, (url) => {
       if (url.endsWith("/tag_groups?per_page=100")) {
         return { data: [
           { id: "10", attributes: { tags_for: "person" } },
@@ -272,7 +275,7 @@ describe("pcoService.listPersonPrepTags", () => {
     });
     const urls = (): string[] => asked.urls.map((u) => u.replace("https://api.planningcenteronline.com/services/v2", ""));
     try {
-      const out = await pcoService.listPersonPrepTags("app", "secret");
+      const out = await pcoServicesApi.listPersonPrepTags();
       assert.deepEqual(out, [
         { tagName: "Capsule: KSM9", personIds: ["1", "2"] },
         { tagName: "IEMs: Own", personIds: ["2"] },
@@ -284,11 +287,11 @@ describe("pcoService.listPersonPrepTags", () => {
         "/tag_groups/10/tags/101/people?per_page=100",
       ]);
       // Cached on the LONG tier: a second call is no request at all.
-      await pcoService.listPersonPrepTags("app", "secret");
+      await pcoServicesApi.listPersonPrepTags();
       assert.equal(asked.urls.length, 4);
     } finally {
-      restorePcoRequest(pcoService);
-      pcoService.clearCache();
+      restorePcoRequest(pcoHttp);
+      pcoServicesApi.clearCache();
     }
   });
 });

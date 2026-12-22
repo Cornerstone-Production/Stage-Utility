@@ -4,6 +4,8 @@
 //
 // `ServiceTimeline` is ambient — see renderer/types.d.ts.
 
+import { projectedEndShiftSec } from "../../main/services/projected-end-shift.js";
+
 /**
  * Live cumulative drift: how far ahead/behind the whole schedule is right NOW.
  *
@@ -13,6 +15,15 @@
  * earlier items and only grows "behind" once the current item runs past its
  * plan. Negative = ahead, positive = behind. `null` when there is no honest
  * answer (no recording, or no live item to anchor the baseline).
+ *
+ * `pcoLive` carries a live edit: Planning Center Live's length for the item on
+ * air (its plan length plus the operator's length offset). A cut or extension
+ * moves the figure at once — projected drift — rather than only once the item
+ * runs past its new end. The planned length stays the one recorded at go-live,
+ * so a completed item is judged actual - planned like any other. Not applied to
+ * an item that was live through a pacing reset: the reset re-budgets it from the
+ * reset instant, and an edit measured from the item's own start would undo that.
+ * Without `pcoLive`, the math is the recorded timeline's alone.
  *
  * Reproduces the widget's original math exactly when `tl.pacingResetAt` is
  * null (see service-pacing.test.ts's byte-identical fixture) — this file only
@@ -26,7 +37,11 @@
  *   - the baseline start moves forward to the reset instant when the first
  *     remaining item began before it
  */
-export function servicePacing(tl: ServiceTimeline | null, serverNowMs: number): { deltaSec: number | null } {
+export function servicePacing(
+  tl: ServiceTimeline | null,
+  serverNowMs: number,
+  pcoLive?: Pick<PcoLiveDTO, "currentItemId" | "lengthSec"> | null,
+): { deltaSec: number | null } {
   if (!tl) return { deltaSec: null };
 
   const resetMs = tl.pacingResetAt ? Date.parse(tl.pacingResetAt) : NaN;
@@ -46,7 +61,7 @@ export function servicePacing(tl: ServiceTimeline | null, serverNowMs: number): 
   const startMs = Number.isFinite(firstStartMs) ? (hasReset ? Math.max(firstStartMs, resetMs) : firstStartMs) : NaN;
 
   let plannedElapsed = 0;
-  let live: { startedAt: string; plannedLengthSec: number | null } | null = null;
+  let live: { itemId: string; startedAt: string; plannedLengthSec: number | null } | null = null;
   for (const it of scoped) {
     // Finished items add their planned length; an item PCO gave no planned
     // time falls back to its actual so it reads neutral (not "behind").
@@ -61,6 +76,14 @@ export function servicePacing(tl: ServiceTimeline | null, serverNowMs: number): 
   const liveElapsed = Math.max(0, (serverNowMs - liveBaselineMs) / 1000);
   const livePlanned = live.plannedLengthSec ?? liveElapsed;
   plannedElapsed += Math.min(liveElapsed, livePlanned);
+  if (
+    liveBaselineMs === liveStartMs &&
+    live.plannedLengthSec != null &&
+    pcoLive?.lengthSec != null &&
+    pcoLive.currentItemId === live.itemId
+  ) {
+    plannedElapsed -= projectedEndShiftSec(liveElapsed, livePlanned, pcoLive.lengthSec);
+  }
 
   return { deltaSec: (serverNowMs - startMs) / 1000 - plannedElapsed };
 }

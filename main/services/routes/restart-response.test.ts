@@ -6,7 +6,7 @@
 // reply now carries `relaunchFailure` when that is so, and nothing extra when it
 // is not, so clients that read only the old three fields are unaffected.
 //
-// Not covered here: that the two routes pass scheduleRestart()'s result in. That
+// Not covered here: that the two routes pass exitForRestart()'s result in. That
 // needs a darwin tarball install and would call launchctl on the machine running
 // the tests; the types do force the argument (restartResponse takes a
 // RelaunchPrep), and the failure itself is tested in relaunch.test.ts.

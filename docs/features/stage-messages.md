@@ -28,11 +28,13 @@ Up to 20 groups, each name 1–40 characters, unique without regard to case.
   *2 minutes*, *Wrap it up*, *Band back on stage*, *Running 5 min late*.
 - **Quick replies.** Up to 12, 1–60 characters each: the answers a console can
   send in one press. Three come stocked: *Copy*, *Walking now*, *Need 2 min*.
+  Each reply is different; a file that lists one twice loads it once, and says
+  so on `/log`.
 
 Both lists are edited the same way: add at the bottom, click a row to edit it,
-and move a row with the arrows to change the order consoles offer it in. Every
-change is saved at once. A change the server refuses — a duplicate group name, a
-list past its limit — says why and puts the saved text back in the row. A new group, quick message or reply that could not be added stays in its add box.
+and move a row with the arrows to change the order consoles offer it in. Removing
+a group, a quick message or a quick reply asks first. Every change is saved at once. A change the server refuses — a duplicate group name or
+quick reply, a list past its limit — says why and puts the saved text back in the row. A new group, quick message or reply that could not be added stays in its add box.
 
 If the page is open in two windows, the one that saves second is told the
 config changed since the page loaded, reloads what is stored, and saves nothing:
@@ -83,6 +85,11 @@ sent to its own groups. Each alert's end goes out as its own frame: when it runs
 out, or is cleared, the server sends the state again without it, so a screen that
 keeps no timer of its own still stops showing it. Each message carries its own
 `alertUntil` and `clearedAt`.
+
+An alert ends after 30 seconds of the server's running time, whatever its wall
+clock does: if the clock is set back while one runs, the server moves its
+`alertUntil` to the moment it ended and saves that. An alert read back from disk
+runs at most 30 seconds from when it was sent and from start-up.
 
 ### The day's thread
 

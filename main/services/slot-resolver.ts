@@ -1,7 +1,7 @@
 // Pure function: merges saved slots + PCO team members + device status.
 // No I/O — takes data already fetched and returns resolved Slot[].
 
-import { setAvatarGeometry } from "./avatar-geometry.js";
+import { AVATAR_MAX_PX, setAvatarGeometry } from "./avatar-geometry.js";
 import { clamp } from "./clamp.js";
 import { isPcoPersonId, normalizePcoPersonId } from "./pco-person-id.js";
 import type { PersonCardDTO, PrepTags, Slot, SlotDevice, SlotPositionMatch, TeamMemberDTO } from "../types/stage.js";
@@ -66,7 +66,7 @@ export function normaliseAudioLevel(v: number | null | undefined): number | null
 
 function deviceStatusToSlotDevice(ds: DeviceStatus): SlotDevice {
   if (!ds.online) {
-    return { status: "error", rf: null, battery: null, freq: ds.frequencyLabel, audioLevel: null, charge: null, iemCharge: null, label: null, iemLabel: null };
+    return { status: "error", name: ds.name, rf: null, battery: null, freq: ds.frequencyLabel, audioLevel: null, charge: null, iemCharge: null, label: null, iemLabel: null };
   }
   let status: SlotDevice["status"] = "ok";
   if (ds.rfBars !== null && ds.rfBars <= 1) status = "warn";
@@ -74,6 +74,7 @@ function deviceStatusToSlotDevice(ds: DeviceStatus): SlotDevice {
   if (ds.battery !== null && ds.battery <= 5) status = "error";
   return {
     status,
+    name: ds.name,
     rf: ds.rfBars,
     battery: ds.battery,
     freq: ds.frequencyLabel,
@@ -135,11 +136,18 @@ export function slotDevice(slot: Slot, deviceStatuses: ReadonlyMap<string, Devic
   };
 }
 
+/** A stored field as text: anything that is not text reads as "". The readers
+ *  skip a slot whose types are wrong (see readableSlots), so this is the floor
+ *  under them, not the check. */
+function text(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
 // Normalize a PCO team-position name so sub-variants group with their base:
 // a trailing parenthetical is dropped, e.g. "Vocals (BGVs)" → "vocals". This
 // lets a BGV (or any "Vocals (…)" role) fill the shared "Vocals" note slots.
-function normalizePosition(name: string | null | undefined): string {
-  return (name ?? "").replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase();
+function normalizePosition(name: unknown): string {
+  return text(name).replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase();
 }
 
 /** True when a name ends in a "(…)" sub-variant, e.g. "Audio (MON)". */
@@ -157,18 +165,18 @@ const hasVariant = (name: string): boolean => /\([^)]*\)$/.test(name);
  * Adding the FOH slot appeared to fix it only because the two then competed for
  * distinct people and happened to land the right way round.
  */
-function positionKey(name: string | null | undefined): string {
-  const t = (name ?? "").trim().toLowerCase();
+function positionKey(name: unknown): string {
+  const t = text(name).trim().toLowerCase();
   return hasVariant(t) ? t : normalizePosition(t);
 }
 
 /** Does `memberPosition` satisfy a slot configured for `configured`? */
-export function positionMatches(configured: string | null | undefined, memberPosition: string | null | undefined): boolean {
+export function positionMatches(configured: unknown, memberPosition: unknown): boolean {
   const key = positionKey(configured);
   if (!key) return false;
   // An explicitly-named variant is exact; a base name covers its sub-variants.
   return hasVariant(key)
-    ? key === (memberPosition ?? "").trim().toLowerCase()
+    ? key === text(memberPosition).trim().toLowerCase()
     : normalizePosition(memberPosition) === key;
 }
 
@@ -178,7 +186,7 @@ export function positionMatches(configured: string | null | undefined, memberPos
 function positionSignature(positions: SlotPositionMatch[]): string {
   return JSON.stringify(
     positions
-      .map((p) => [positionKey(p.name), (p.notesStartsWith ?? "").trim().toLowerCase()] as const)
+      .map((p) => [positionKey(p.name), text(p.notesStartsWith).trim().toLowerCase()] as const)
       .sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0]))),
   );
 }
@@ -209,7 +217,7 @@ function heldPositions(
 ): string[] {
   const key = claimKey(member);
   const held = members.filter((m) => claimKey(m) === key).map((m) => m.teamPositionName);
-  const named = positions.filter((p) => p.name && p.name.trim());
+  const named = positions.filter((p) => text(p.name).trim());
   // An entry with no position name matches on notes alone, so it names nothing.
   // Uses the same rule as matching, so a label is only shown when the person
   // really holds that position — a "(MON)" label never appears for the FOH tech.
@@ -233,8 +241,8 @@ function matchByPositions(
   taken: Set<string>,
 ): TeamMemberDTO | null {
   for (const entry of positions) {
-    const wantPos = entry.name && entry.name.trim() ? entry.name : null;
-    const prefix = entry.notesStartsWith?.trim().toLowerCase() || null;
+    const wantPos = text(entry.name).trim() ? entry.name : null;
+    const prefix = text(entry.notesStartsWith).trim().toLowerCase() || null;
 
     // Neither constraint = a misconfigured entry. Skip it rather than claim the
     // first person on the team.
@@ -267,19 +275,6 @@ function matchByPositions(
   return null;
 }
 
-
-/**
- * Vertical resolution to ask PCO for — unchanged from what this always requested,
- * so nothing gets softer than it is today.
- *
- * There is no single ceiling to raise it to: originals are whatever each person
- * uploaded, measured here from 364×364 up to 1000×1000, with a couple that are not
- * even square (716×1000, 1000×750). PCO will happily serve any geometry asked of
- * it, upscaling past the original — so a bigger number costs bytes for everyone and
- * only buys detail for whoever uploaded something larger. 1000 is where real
- * originals top out in practice; if that changes, this is the one knob.
- */
-const AVATAR_MAX_PX = 1000;
 
 /** Widest a single column's photo can usefully be, as a fraction of its height.
  *  A 16:9 display split into C columns gives each roughly (16/C)/(9 × 0.87) — the

@@ -1,42 +1,69 @@
-// tarball-strategy.ts — updating a one-line-installer install.
+// Fetch the installer at update time so the newest installer performs the upgrade.
 //
-// The installer is FETCHED at update time rather than shipped in the archive. A
-// vendored copy would mean the PREVIOUS release's installer performs every
-// upgrade, capping how fast an installer fix reaches anyone; fetching is also the
-// identical path the documented one-liner uses, so there is one tested code path
-// rather than two.
-//
-// Every platform runs the same shape. An earlier design ran Linux work in a
-// transient systemd scope to escape the unit's cgroup, but that was solving a
-// problem this ordering does not create: the cgroup only tears down because
-// something called `systemctl stop`, and swap mode never does.
+// Downloaded to a file and then run, never piped: `curl | bash` exits with bash's
+// status, so a download that failed ran an empty script, exited 0 and wrote no
+// result, and the updater waited out its ten-minute stall with no cause. A failed
+// or empty download writes the result itself, with curl's own error as the reason,
+// and an `[update]` line to the live log that /log tails.
 
 import { GITHUB_RAW } from "../github-repo.js";
+import { writeResult } from "./homebrew-strategy.js";
 import type { InstallKind } from "./install-kind.js";
 import type { ApplyOptions, SpawnPlan, UpdateStrategy } from "./strategy.js";
 
-/**
- * The installer for a track comes from that track's branch.
- *
- * It used to always come from `main`, on the reasoning that the newest
- * installer should perform every upgrade. That is right for a stable box and
- * wrong for a beta one: `main` only moves when a release is cut, so an
- * installer fix that has shipped to beta does not reach a beta install for
- * days or weeks — and the fix it is missing may be the one that lets it
- * install at all.
- *
- * That is not hypothetical. A SIGPIPE on the (much larger) beta release JSON
- * broke `STAGE_TRACK=beta` installs entirely; the fix went to beta, beta
- * released it, and the next attempt failed identically — because the script
- * doing the installing was still main's.
- *
- * A beta box running beta's installer is also just what "beta" means: it is
- * where installer changes get exercised before a stable box ever sees them.
- */
+/** Fetch the installer from the selected track's branch. */
 export function installerUrl(track: string, platform: NodeJS.Platform): string {
   const branch = track === "beta" ? "beta" : "main";
   const file = platform === "win32" ? "install.ps1" : "install.sh";
   return `${GITHUB_RAW}/${branch}/${file}`;
+}
+
+/** How long the installer download may take. It is tens of KB, so these are generous. */
+const CONNECT_TIMEOUT_S = 20;
+const DOWNLOAD_TIMEOUT_S = 120;
+
+/**
+ * bash: download `url` to a temp file, refuse a failed or empty download in
+ * words, then run it. One line, since the updater logs the command it spawns.
+ */
+function bashScript(url: string): string {
+  // The reason is made one line of printable text and JSON-escaped: it goes into
+  // the result file and the live log.
+  const fail = [
+    String.raw`reason=$(printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')`,
+    String.raw`if [ -n "$STAGE_UPDATE_LIVE_LOG" ]; then printf '[update] %s\n' "$reason" >> "$STAGE_UPDATE_LIVE_LOG"; fi`,
+    writeResult(false, "$reason"),
+    `exit 1`,
+  ];
+  return [
+    `fail() { ${fail.join("; ")}; }`,
+    `installer=$(mktemp) || fail "could not make a temporary file for the installer"`,
+    `trap 'rm -f "$installer"' EXIT`,
+    `curl_error=$(curl -fsSL --connect-timeout ${CONNECT_TIMEOUT_S} --max-time ${DOWNLOAD_TIMEOUT_S} -o "$installer" '${url}' 2>&1) || fail "could not download the installer from ${url}: $curl_error"`,
+    `[ -s "$installer" ] || fail "the installer downloaded from ${url} is empty"`,
+    `bash "$installer"`,
+  ].join("; ");
+}
+
+/**
+ * PowerShell: the same, with Invoke-RestMethod. No double quote anywhere: Node
+ * quotes a Windows argument with `\"`, which powershell.exe 5.1 does not read
+ * back reliably, so strings are single-quoted and joined with `+`. The result is
+ * written without a BOM, which JSON.parse refuses.
+ */
+function powershellScript(url: string): string {
+  const fail = [
+    String.raw`$reason = $reason -replace '[\x00-\x1f]', ' '`,
+    `if ($env:STAGE_UPDATE_LIVE_LOG) { Add-Content -LiteralPath $env:STAGE_UPDATE_LIVE_LOG -Value ('[update] ' + $reason) }`,
+    `if ($env:STAGE_UPDATE_RESULT) { $json = [ordered]@{ ok = $false; finishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); log = $reason } | ConvertTo-Json -Compress; [IO.File]::WriteAllText($env:STAGE_UPDATE_RESULT, $json) }`,
+    `exit 1`,
+  ];
+  return [
+    `function Fail-Update([string]$reason) { ${fail.join("; ")} }`,
+    `try { $installer = Invoke-RestMethod -Uri '${url}' -TimeoutSec ${DOWNLOAD_TIMEOUT_S} -ErrorAction Stop } catch { Fail-Update ('could not download the installer from ${url}: ' + $_.Exception.Message) }`,
+    `if (-not $installer) { Fail-Update 'the installer downloaded from ${url} is empty' }`,
+    `Invoke-Expression $installer`,
+  ].join("; ");
 }
 
 export class TarballStrategy implements UpdateStrategy {
@@ -44,12 +71,6 @@ export class TarballStrategy implements UpdateStrategy {
 
   constructor(private readonly platform: NodeJS.Platform) {}
 
-  /**
-   * Nothing to check up front: the installer is fetched, and swap mode needs no
-   * tooling beyond what already runs the server. A fetch that fails is reported
-   * by the installer through the result file, which is what lets the UI leave the
-   * updating phase instead of waiting forever.
-   */
   canApply(): { ok: true } | { ok: false; reason: string } {
     return { ok: true };
   }
@@ -58,14 +79,12 @@ export class TarballStrategy implements UpdateStrategy {
     const env = {
       ...o.env,
       STAGE_TRACK: o.track,
-      // Stage and swap while the server keeps serving, then signal it to exit.
-      // Without this the installer would stop the service first, blanking every
-      // display for the whole download and - on systemd - tearing down the
-      // cgroup this process runs in, killing the update midway.
+      // Swap mode keeps the server serving and avoids stopping its systemd unit.
       STAGE_UPDATE_MODE: "swap",
       ...(o.version ? { STAGE_VERSION: o.version } : {}),
     };
 
+    // Run outside the install root because the installer replaces it.
     if (this.platform === "win32") {
       return {
         command: "powershell.exe",
@@ -74,17 +93,15 @@ export class TarballStrategy implements UpdateStrategy {
           "-ExecutionPolicy",
           "Bypass",
           "-Command",
-          `irm ${installerUrl(o.track, "win32")} | iex`,
+          powershellScript(installerUrl(o.track, "win32")),
         ],
         env,
-        // Not the install root: the installer replaces it under this process.
         cwd: "C:\\",
       };
     }
-    // Not the install root: the installer replaces it under this process.
     return {
       command: "bash",
-      args: ["-c", `curl -fsSL ${installerUrl(o.track, this.platform)} | bash`],
+      args: ["-c", bashScript(installerUrl(o.track, this.platform))],
       env,
       cwd: "/",
     };

@@ -1,29 +1,26 @@
-// pco-request.ts — answer a Planning Center client's private `request` from a
+// pco-request.ts — answer the Planning Center transport's `request` from a
 // test, without the network.
 //
-// Both clients (pcoService and pcoCalendarService) funnel every read through a
-// private `request`. A test that assigns over it through an `as unknown as`
-// cast keeps compiling after a rename: it sets a dead property and the call
-// goes to the real API with "app"/"secret". Here the slot is named through an
-// indexed access on the real class, which TypeScript resolves even for a
+// Every client (Services, Live, the People person read and the Calendar) funnels
+// each read through pcoHttp's `request`. A test that assigns over it through an
+// `as unknown as` cast keeps compiling after a rename: it sets a dead property and
+// the call goes to the real API with the test's account. Here the slot is named
+// through an indexed access on the real class, which TypeScript resolves even for a
 // private member, so renaming `request` breaks compilation in this file.
 
-import type { pcoCalendarService } from "../pco-calendar-service.js";
-import type { pcoService } from "../pco-service.js";
+import type { PcoAccount, pcoHttp } from "../pco-http.js";
 
-// The classes are not exported; the singletons are what tests hold.
-type PcoService = typeof pcoService;
-type PcoCalendarService = typeof pcoCalendarService;
-type PcoClient = PcoService | PcoCalendarService;
+// Tests hold the singleton, pcoHttp, never a new PcoHttp: the rate limit is shared.
+type PcoClient = typeof pcoHttp;
 /** Loose by design: tests answer with JSON:API fragments, not full responses. */
-type Slot = { request: (url: string, appId: string, secret: string) => Promise<unknown> };
+type Slot = { request: (url: string, acct: PcoAccount) => Promise<unknown> };
 
 // Compile-time tie: each client's real `request` must be assignable to the slot
 // the stub fills. A rename fails on the indexed access, a retype on the
 // assignment.
 // (url is branded in the real signature, so it is not compared.)
-type Tie = (url: never, appId: string, secret: string) => Promise<unknown>;
-const _tie: Tie[] = [null as unknown as PcoService["request"], null as unknown as PcoCalendarService["request"]];
+type Tie = (url: never, acct: PcoAccount) => Promise<unknown>;
+const _tie: Tie[] = [null as unknown as PcoClient["request"]];
 void _tie;
 
 export interface PcoRequestStub {
@@ -56,4 +53,16 @@ export function stubPcoRequest(service: PcoClient, respond: (url: string) => unk
     return respond(url);
   };
   return { urls, restore: () => restorePcoRequest(service) };
+}
+
+/** Give pcoHttp an account without telling its configure listeners: what a test that
+ *  set the controller's credential fields used to do. (null, null) for none. Typed through
+ *  the real fields, so renaming either breaks compilation here.
+ *  @returns the account it had, for a test to put back. */
+export function setPcoAccount(service: PcoClient, appId: string | null, secret: string | null): [string | null, string | null] {
+  const slot = service as unknown as { appId: PcoClient["appId"]; secret: PcoClient["secret"] };
+  const was: [string | null, string | null] = [slot.appId, slot.secret];
+  slot.appId = appId;
+  slot.secret = secret;
+  return was;
 }

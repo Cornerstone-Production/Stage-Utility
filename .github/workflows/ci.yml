@@ -66,7 +66,7 @@ jobs:
             scripts
           persist-credentials: false
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: List the changed files
@@ -106,7 +106,7 @@ jobs:
           echo "all actions pinned"
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -126,6 +126,13 @@ jobs:
       - name: Build
         if: ${{ needs.scope.result != 'success' || needs.scope.outputs.app-build == 'true' }}
         run: npx vite build && npm run servicecue:bundle
+
+      # Old panel browsers (a Ross Ultritouch's) cannot parse a regex lookbehind, and one in a
+      # chunk the display page loads blanks every display; nor a dynamic viewport unit, which
+      # leaves a page sized by one with no height. Reads the build above.
+      - name: Display bundle has no lookbehind
+        if: ${{ needs.scope.result != 'success' || needs.scope.outputs.app-build == 'true' }}
+        run: node scripts/check-display-bundle.ts
 
       # Fails the PR that introduces a known-vulnerable dependency, rather than
       # waiting for a dependabot alert once it has already merged. High and
@@ -160,7 +167,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -183,7 +190,7 @@ jobs:
   # The package's dependencies are installed first and the Worker's checks run on
   # them alone: the type-check includes the shared contract
   # (main/types/servicecue-publish.ts) and the limits it imports from
-  # main/types/stageplots.ts, which imports nothing, and the test builds its
+  # main/types/stageplots.ts, which imports only limits.ts, and the test builds its
   # own stand-in for the page. The root dependencies come after, for the two tests at
   # the end that need both packages or a PowerShell: the bundle against wrangler, and
   # the update scripts run whole.
@@ -202,7 +209,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm

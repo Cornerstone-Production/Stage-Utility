@@ -12,7 +12,7 @@
 // Driven through apply() and the files on disk, the way a restore really lands.
 
 import assert from "node:assert/strict";
-import { describe, it, afterEach } from "node:test";
+import { describe, it, afterEach, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { captureConsole } from "./fixtures/capture-console.js";
@@ -21,6 +21,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const TMP = tempDataDir("stage-restore-id-", { home: true });
 
 const { configSnapshot, takesConfigId } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
 
@@ -159,11 +162,14 @@ describe("a restore of a config saved on another server", () => {
   it("recall passes the choice through, and a saved snapshot lists its server id", async () => {
     await fs.writeFile(SETTINGS, JSON.stringify({ appName: "Saved", serverId: OTHER }), "utf8");
     const meta = await configSnapshot.save("from the other box");
+    assert.ok(meta, "the snapshot was not saved");
     assert.equal(meta.serverId, OTHER);
     await fs.writeFile(SETTINGS, JSON.stringify({ appName: "Live", serverId: OWN }), "utf8");
     await configSnapshot.recall(meta.id, KEEP);
     assert.equal(await writtenServerId(), OWN);
     quiet();
+    // As after the restart the first recall lands: it holds the lock until the process exits.
+    configSnapshot.resetRestoreLockForTests();
     await configSnapshot.recall(meta.id, REPLACE);
     assert.equal(await writtenServerId(), OTHER);
     await configSnapshot.delete(meta.id);

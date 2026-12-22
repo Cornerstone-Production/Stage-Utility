@@ -1,35 +1,13 @@
-// device-provider-base.ts — the lifecycle every wireless driver shares.
-//
-// Shure, Sennheiser SSC (ewG4 / EW-DX) and Spectera speak three unrelated
-// protocols — ASCII over TCP, JSON over UDP, JSON over HTTPS+SSE — but each had
-// independently grown the same surrounding machinery: the callbacks the
-// device manager registers, a connection state that must only be reported when it
-// CHANGES, a reconnect timer, and the fourteen-field DeviceStatus literal.
-//
-// The copies had already drifted in ways that mattered. The Spectera channel
-// struct silently lost five telemetry fields — all still present in its payload,
-// pinned to null, so the type checker was satisfied and a pack simply reported no
-// charge state. And NONE of the three passed `forceActive` to capDelayMs, so a
-// receiver that dropped stayed on the dormant reconnect ceiling — up to an hour —
-// even while an operator sat watching the wireless panel waiting for it.
-//
-// What stays per-driver is the transport and the parsing. This owns only the
-// bookkeeping around it.
 
 import type { ConnectionState } from "../../types/integrations.js";
 import type { CertificateEvent, DeviceStatus, Failure } from "../../types/devices.js";
-import { channelHasSubscribers } from "../../services/broadcaster.js";
+import { addSubscriptionListener, channelHasSubscribers } from "../../services/broadcaster.js";
 import { serviceWindow } from "../../services/service-window.js";
-import { cleared } from "../../services/timers.js";
+import { armInterval, armTimeout, cleared } from "../../services/timers.js";
+import { scrub } from "../../services/scrub.js";
 import { OutageLog } from "../../services/repeat-log.js";
+import { METER_RATE_MS } from "../../services/settings-rules.js";
 
-/**
- * Per-channel telemetry, shared by every driver.
- *
- * One definition on purpose: this existed three times, and the third copy had
- * quietly dropped five fields. A driver that cannot source a field leaves it
- * null — which is the honest answer and what the UI renders as a dash.
- */
 export interface ChannelState {
   channelId: string;
   name: string | null;
@@ -43,35 +21,22 @@ export interface ChannelState {
   charging: boolean | null;
   frequencyLabel: string | null;
   audioLevel: number | null;
-  /** The channel is muted — at the receiver, or at the pack. A muted pack still
-   *  reports five bars and a full battery, so without this it looks perfect on a
-   *  stage display while nothing comes out of it. */
+  /** A muted pack can still report full battery. */
   muted: boolean | null;
-  /** Channel quality 0-5. NOT signal strength: it accounts for interference, so a
-   *  pack can sit at five bars of RF with a quality of two. It is the figure
-   *  Wireless Workbench leads with. */
+  /** Quality accounts for interference beyond signal strength. */
   quality: number | null;
-  /** The receiver is reporting RF interference on this channel. */
   interference: boolean | null;
-  /** Charger-bay telemetry (null for mics and IEMs). */
   cycles: number | null;
   health: number | null;
   tempC: number | null;
-  /** Minutes until the docked pack is charged, where the charger computes one.
-   *  Null on a bay that is already full, empty or faulted — the charger answers
-   *  "not applicable" there, and a zero would read as "ready now". */
+  /** Full, empty and faulted bays report no time to full. */
   timeToFullMinutes: number | null;
-  /** A short operator-readable fault on this bay/channel, e.g. "Error 007". The
-   *  only signal a bay or its battery is bad: a faulted bay still reports a
-   *  battery as DOCKED, so without this it renders as an ordinary occupied bay. */
+  /** A faulted bay can still report a docked pack. */
   fault: string | null;
-  /** The charger is in storage mode: it charges to about 40% and stops. Without
-   *  it an operator sees 40% and no charging indicator and has no way to know
-   *  why. Device-level, mirrored onto every bay. Null where not applicable. */
+  /** Storage mode stops charging at about 40%. */
   storageMode: boolean | null;
 }
 
-/** A blank channel: everything unknown until the device says otherwise. */
 export function blankChannel(
   channelId: string,
   opts: { name?: string | null; deviceType?: ChannelState["deviceType"] } = {},
@@ -100,11 +65,6 @@ export function blankChannel(
   };
 }
 
-/**
- * What a failure is a failure OF, so one cannot end or hide another: the link
- * itself, a Spectera telemetry subscription, an SSC frame the driver could not
- * read. A union, so a typo cannot open an outage nobody closes.
- */
 export type OutageKey = "link" | "subscribe" | "frame";
 
 /** The SSE channel the wireless panel listens on — see reconnectDelayMs. */
@@ -118,6 +78,20 @@ export function unreachable(what: string): Failure {
   return { cause: "Can't reach it", detail: `Can't reach the ${what} · check its address and network` };
 }
 
+/** Drivers with a retry queued, so a panel opening can pull theirs forward. See rearmReconnects. */
+const queuedReconnects = new Set<DeviceProviderBase>();
+
+/**
+ * A retry is queued at the delay the schedule allowed when it was queued, and a
+ * dormant one can wait an hour. An operator opening the wireless panel is the
+ * moment they want the active cadence, so every queued retry is re-measured
+ * against it. Only ever shortened: a subscriber leaving never pushes one out.
+ */
+function rearmReconnects(): void {
+  for (const provider of queuedReconnects) provider.rearmReconnect();
+}
+addSubscriptionListener(rearmReconnects);
+
 export abstract class DeviceProviderBase {
   private statusCb: ((s: DeviceStatus) => void) | null = null;
   private connCb: ((state: ConnectionState, failure: Failure | null) => void) | null = null;
@@ -127,6 +101,8 @@ export abstract class DeviceProviderBase {
   private connFailure: Failure | null = null;
   private failureShown: Failure | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  /** The queued retry's raw delay, when it was queued, and what to run: what rearmReconnect needs to measure it again. */
+  private reconnectQueued: { rawMs: number; at: number; dueAt: number; fn: () => void } | null = null;
   private readonly intervals = new Map<string, NodeJS.Timeout>();
   private watchdog: NodeJS.Timeout | null = null;
   private readonly outages = new OutageLog();
@@ -179,8 +155,7 @@ export abstract class DeviceProviderBase {
     this.statusCb?.({ ...st, updatedAt: new Date().toISOString() });
   }
 
-  /** Mark every channel offline and report it — a socket closing, a stop().
-   *  One name and one shape for all three drivers. */
+  /** Mark every channel offline and report it (a socket closing, a stop()). */
   protected offlineAll(channels: Iterable<ChannelState>): void {
     for (const st of channels) {
       st.online = false;
@@ -188,32 +163,57 @@ export abstract class DeviceProviderBase {
     }
   }
 
-  /**
-   * Clamp a retry delay to the service window.
-   *
-   * `forceActive` is the part every driver was missing. capDelayMs otherwise
-   * clamps to the DORMANT ceiling outside a service window — up to an hour —
-   * which is right for gear nobody is looking at and wrong the moment an operator
-   * opens the wireless panel to find out why a pack went dark. Subscribers on the
-   * wireless channel mean someone is watching, so the retry stays brisk.
-   */
+  /** Force the active retry cap while the wireless panel is watching, even outside a service. */
   protected reconnectDelayMs(rawMs: number): number {
     return serviceWindow.capDelayMs(rawMs, channelHasSubscribers(WIRELESS_CHANNEL));
   }
 
-  /** Queue `fn` after `rawMs`, clamped. A retry already pending wins.
-   *  Named distinctly from each driver's own scheduleReconnect so an override
-   *  cannot silently shadow it. */
+  /** Queue `fn` after `rawMs`, clamped; a pending retry wins. Named apart from each driver's scheduleReconnect so an override cannot shadow it. */
   protected queueReconnect(rawMs: number, fn: () => void): void {
     if (this.reconnectTimer) return;
-    this.reconnectTimer = setTimeout(() => {
+    const at = Date.now();
+    const delayMs = this.reconnectDelayMs(rawMs);
+    this.reconnectQueued = { rawMs, at, dueAt: at + delayMs, fn };
+    queuedReconnects.add(this);
+    this.reconnectTimer = this.armReconnect(delayMs);
+  }
+
+  private armReconnect(delayMs: number): NodeJS.Timeout {
+    return armTimeout(() => {
+      const queued = this.reconnectQueued;
       this.reconnectTimer = null;
-      fn();
-    }, this.reconnectDelayMs(rawMs));
+      this.reconnectQueued = null;
+      queuedReconnects.delete(this);
+      queued?.fn();
+    }, delayMs);
+  }
+
+  /** The delay the retry would get if queued now, applied from when it was queued; a retry already due sooner stays. */
+  rearmReconnect(): void {
+    const queued = this.reconnectQueued;
+    if (!this.reconnectTimer || !queued) return;
+    const dueAt = queued.at + this.reconnectDelayMs(queued.rawMs);
+    if (dueAt >= queued.dueAt) return;
+    queued.dueAt = dueAt;
+    cleared(this.reconnectTimer);
+    const waitMs = Math.max(0, dueAt - Date.now());
+    this.reconnectTimer = this.armReconnect(waitMs);
+    console.log(scrub(`${this.logTag()} a retry queued for later is now due in ${Math.round(waitMs / 1000)}s: the wireless panel is open`));
   }
 
   protected clearReconnect(): void {
     this.reconnectTimer = cleared(this.reconnectTimer);
+    this.reconnectQueued = null;
+    queuedReconnects.delete(this);
+  }
+
+  /** Run the queued retry now instead of when its back-off ends. False when none is queued. */
+  retryNow(): boolean {
+    const fn = this.reconnectQueued?.fn;
+    if (!fn) return false;
+    this.clearReconnect();
+    fn();
+    return true;
   }
 
   /** Is a retry already queued? */
@@ -221,18 +221,12 @@ export abstract class DeviceProviderBase {
     return this.reconnectTimer !== null;
   }
 
-  // ── Timers that belong to one link ──────────────────────────────────────────
-  //
-  // Held here, not by each driver, because a driver-held timer is one only that
-  // driver remembers to stop. A driver asks for a timer by name;
-  // stopLinkTimers() ends every one of them.
 
-  /** Run `fn` every `ms` while this link is up. A second call under the same
-   *  `name` replaces the first, so a reconnect cannot stack two. */
+  /** Run `fn` every `ms` while this link is up (held to the meter rate's range). A second call under the same `name` replaces the first. */
   protected every(name: string, ms: number, fn: () => void): void {
     const prev = this.intervals.get(name);
     if (prev) clearInterval(prev);
-    this.intervals.set(name, setInterval(fn, ms));
+    this.intervals.set(name, armInterval(fn, ms, { ...METER_RATE_MS, what: `${this.logTag()} ${name}` }));
   }
 
   /**
@@ -242,15 +236,13 @@ export abstract class DeviceProviderBase {
    */
   protected armWatchdog(ms: number, onSilent: () => void): void {
     this.watchdog = cleared(this.watchdog);
-    this.watchdog = setTimeout(() => {
+    this.watchdog = armTimeout(() => {
       this.watchdog = null;
       onSilent();
     }, ms);
   }
 
-  /** Stop the link's timers: every interval and the watchdog. Not a queued
-   *  retry — that belongs to the next link, and a socket closing is exactly when
-   *  one gets queued. */
+  /** Keep the queued retry because a closing socket may have just scheduled it. */
   protected stopLinkTimers(): void {
     for (const t of this.intervals.values()) clearInterval(t);
     this.intervals.clear();
@@ -263,44 +255,21 @@ export abstract class DeviceProviderBase {
     this.clearReconnect();
   }
 
-  // ── Saying a link failed ────────────────────────────────────────────────────
-  //
-  // Once per OUTAGE, through the shared OutageLog (services/repeat-log.ts): the
-  // first failure of a run, the first of each new kind, a reminder every 15
-  // minutes, and one line when the link has held again. Not under a debug
-  // variable: Spectera and SSC used to write their failures only under
-  // SPECTERA_DEBUG / SENNHEISER_DEBUG, so a wrong password or a wrong address
-  // left the panel saying "error" and /log saying nothing.
 
-  /**
-   * Report a failure. `kind` separates problems that must not hide one another
-   * (a refused password, then an unreachable host). `key` separates failures
-   * that are not the link's — a frame the driver could not read is not an
-   * outage, and must not end or extend one. `message` is the operator's line,
-   * without the tag; every device- or operator-supplied value in it is scrubbed
-   * by the caller.
-   *
-   * `shown` is what the card says if the driver goes to "error" over this, in
-   * fixed copy with no raw error text (that stays on the log line): the short
-   * `cause` the badge displays and the `detail` sentence (what is wrong, where
-   * to fix it) it carries as its title. Null for a failure that is not the
-   * link's, which must not change what the badge says.
-   */
+  /** Pass shown=null when the failure belongs to something other than the link. */
   protected reportFailure(kind: string, message: string, shown: Failure | null, key: OutageKey = "link"): void {
     if (shown !== null) this.failureShown = shown;
     const d = this.outages.fail(key, kind, Date.now());
     if (d.log) console.warn(`${this.logTag()} ${message}${d.note}`);
   }
 
-  /** The link is working: the device sent something. Cheap enough to call on
-   *  every chunk, and ends a run only once it has held. */
+  /** The link is working: the device sent something. Cheap per chunk; ends a run only once it has held. */
   protected reportWorking(key: OutageKey = "link"): void {
     const d = this.outages.ok(key, Date.now());
     if (d.log) console.log(`${this.logTag()} working again${d.note}`);
   }
 
-  /** A new configuration: nothing learned about the old address or password is
-   *  true of the new one, so the next failure is news. */
+  /** A new configuration: nothing learned about the old address or password holds, so the next failure is news. */
   protected forgetFailures(): void {
     this.outages.forget();
   }

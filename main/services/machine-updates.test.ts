@@ -12,7 +12,7 @@ import { captureConsole } from "./fixtures/capture-console.js";
 import { decide, describe as sentence, MachineUpdates, MAX_MACHINES, parseCheck, REPORT_TTL_MS, type CheckInput, type Gate } from "./machine-updates.js";
 import { setAppTimeZone } from "./app-timezone.js";
 
-const OPEN: Gate = { want: "1.27.0", auto: true, requested: false, live: false, windowCloses: null, serviceTimesKnown: true };
+const OPEN: Gate = { want: "1.27.0", auto: true, requested: false, live: false, windowCloses: null, unknownHolds: false };
 const MAC = { platform: "macos" as const, have: "1.26.0", state: "idle" as const, target: undefined };
 
 describe("decide", () => {
@@ -34,10 +34,10 @@ describe("decide", () => {
   });
 
   it("holds a Mac while Planning Center's times are not known, unless someone asked", () => {
-    assert.deepEqual(decide(MAC, { ...OPEN, serviceTimesKnown: false }), { update: false, why: "unknown" });
-    assert.deepEqual(decide(MAC, { ...OPEN, serviceTimesKnown: false, requested: true }), { update: true });
+    assert.deepEqual(decide(MAC, { ...OPEN, unknownHolds: true }), { update: false, why: "unknown" });
+    assert.deepEqual(decide(MAC, { ...OPEN, unknownHolds: true, requested: true }), { update: true });
     // A Windows kiosk restarts nothing, so it does not wait on them.
-    assert.deepEqual(decide({ ...MAC, platform: "windows" }, { ...OPEN, serviceTimesKnown: false }), { update: true });
+    assert.deepEqual(decide({ ...MAC, platform: "windows" }, { ...OPEN, unknownHolds: true }), { update: true });
   });
 
   it("lets Update now through the window", () => {
@@ -88,12 +88,29 @@ describe("parseCheck", () => {
   });
 });
 
+describe("parseCheck on what Screens shows", () => {
+  const q = (o: Record<string, string>) => new URLSearchParams({ machine: "m", platform: "macos", have: "1", ...o });
+
+  it("refuses a host or target that is not one line: a line break or a direction override makes a name read as something else", () => {
+    for (const bad of ["a\nb", "\u202etsoh-lanretni", "a\u0000b"]) {
+      assert.deepEqual(parseCheck(q({ host: bad })), { error: "host must be one line of text" }, `host ${JSON.stringify(bad)}`);
+      assert.deepEqual(parseCheck(q({ target: bad })), { error: "target must be one line of text" }, `target ${JSON.stringify(bad)}`);
+    }
+  });
+
+  it("puts a detail on one line rather than refusing it", () => {
+    const r = parseCheck(q({ detail: "Chromium\ndid not\u202e start" }));
+    assert.ok(!("error" in r));
+    assert.equal(r.detail, "Chromium did not start");
+  });
+});
+
 describe("MachineUpdates", () => {
   let lines: string[];
   let changes: number;
   let updates: MachineUpdates;
   const check = (over: Partial<CheckInput> = {}): CheckInput => ({ machine: "5f1c09ab-7e22-4c1d", platform: "macos", host: "booth-mini", have: "1.26.0", state: "idle", ...over });
-  const gate = { want: "1.27.0", auto: true, live: false, windowCloses: null, serviceTimesKnown: true };
+  const gate = { want: "1.27.0", auto: true, live: false, windowCloses: null, unknownHolds: false };
 
   beforeEach((t) => {
     lines = captureConsole(t, "log");

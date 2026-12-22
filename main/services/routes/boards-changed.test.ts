@@ -27,9 +27,10 @@ const { boardsChangedState } = await import("../boards-changed.js");
 const { BOARDS_CHANGED_CHANNEL } = await import("../../types/boards-changed.js");
 import type { BoardsChanged } from "../../types/boards-changed.js";
 import type { SlotBoardMeta, StageState, View } from "../../types/stage.js";
+import type { Slot } from "../../types/pco.js";
 
-const TYPE = "st-c";
-const PLAN = "plan-c";
+const TYPE = "1401";
+const PLAN = "2401";
 const NOW = "2026-10-29T00:00:00.000Z";
 
 type Mutable = {
@@ -129,13 +130,13 @@ const PATHS: { name: string; run: () => Promise<unknown>; board: string; meta: b
   {
     name: "the daily prune of old plan layouts",
     run: async () => {
-      await slotsStore.setOverride("b-right", "plan-old", TYPE, [slot("o")], "2020-01-05T14:00:00Z");
+      await slotsStore.setOverride("b-right", "2409", TYPE, [slot("o")], "2020-01-05T14:00:00Z");
       frames.length = 0;
       return stageController.pruneSlotOverrides();
     },
     board: "b-right",
     meta: false,
-    targets: ["plan:plan-old"],
+    targets: ["plan:2409"],
   },
 ];
 

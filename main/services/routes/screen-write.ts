@@ -1,14 +1,9 @@
-// What the routes that create a screen share: reading the body, and answering a
-// failure.
-//
-// POST /api/outputs and POST /api/devices/claim both create through
-// stageController.createScreen. The body is read in ONE place so the two cannot
-// disagree about what a field means, and a refusal reads the same from either.
+// Both screen creation routes read the body here so they agree on every field.
 
 import type * as http from "node:http";
 
 import { ScreenWriteError, ViewSurfaceChangedError } from "../stage-controller.js";
-import { isLayoutShape, type CreateScreenInput } from "../../types/views.js";
+import { isLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type CreateScreenInput } from "../../types/views.js";
 import { error, isDisplayKind, json, replyShown, replyFailure } from "./context.js";
 
 /** The creation fields a body may carry. A claim that names an existing screen
@@ -30,19 +25,13 @@ export function refuseMode(res: http.ServerResponse, body: Record<string, unknow
   return true;
 }
 
-/**
- * Read a creation body. `name` and `viewId` are read as they always were, so a
- * body of only `{ name, viewId }` is the call it has always been (a value of the
- * wrong type is ignored, not refused). The fields added since are strict: one
- * that is present and the wrong type is a 400, not a field quietly dropped.
- *
- * A `mode` is NOT checked here: each route refuses it once, itself (refuseMode),
- * because a claim naming an existing screen has no creation body to read.
- *
- * Shape only. What a value MEANS — a view that does not exist, a slug that is
- * taken — is createScreen's to refuse.
- */
+/** Screen creation tolerates wrong types for name and viewId.
+ * Other creation fields are strict, with mode refused by the route.
+ * createScreen checks what the supplied values mean. */
 export function readCreateScreenBody(body: Record<string, unknown>): CreateScreenInput | { error: string } {
+  // A name of another type is still ignored; text is held to what a rename takes.
+  const badName = typeof body.name === "string" && nameProblem(body.name, "body.name", { blankOk: true });
+  if (badName) return { error: badName };
   const input: CreateScreenInput = {
     name: typeof body.name === "string" ? body.name : undefined,
     viewId: typeof body.viewId === "string" ? body.viewId : null,
@@ -56,7 +45,7 @@ export function readCreateScreenBody(body: Record<string, unknown>): CreateScree
     input.viewKind = body.viewKind;
   }
   if ("layout" in body) {
-    if (!isLayoutShape(body.layout)) return { error: "body.layout must be an object with an objects array and a canvas of numeric width and height" };
+    if (!isLayoutBody(body.layout)) return { error: LAYOUT_BODY_ERROR };
     input.layout = body.layout;
   }
   if ("expectSurface" in body) {
@@ -79,16 +68,9 @@ export function readCreateScreenBody(body: Record<string, unknown>): CreateScree
   return input;
 }
 
-/**
- * Answer a failed screen write. A ScreenWriteError is the server failing part-way
- * through, so it is a 500 that says which step and what was and was not put back;
- * a view that is not the kind the caller expected is a 409; anything else a screen
- * write throws is a refusal made before anything was written, a 400 with the reason.
- * A store that cannot be read or a restore landing answers 503, and a failed write 500 (replyStatus).
- */
+/** ScreenWriteError answers 500 with the steps, and a view kind mismatch answers 409.
+ * Other failures go through replyFailure. */
 export function answerScreenWriteFailure(res: http.ServerResponse, err: unknown): void {
-  // The view changed kind while the operator was deciding: nothing was made, and
-  // `surface` is what the view is now to ask again with (as PATCH answers).
   if (err instanceof ViewSurfaceChangedError) {
     json(res, { error: err.message, code: err.code, surface: err.surface }, 409);
     return;

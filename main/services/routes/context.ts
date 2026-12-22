@@ -1,6 +1,7 @@
 // context.ts — the shared surface every route module is written against.
 //
-// remote-server.ts owns the listener, the SSE hub and the static-file path; each
+// remote-server.ts owns the listener and the dispatch, event-stream.ts the SSE hub and
+// static-files.ts the static-file path; each
 // domain's routes live in a sibling module here and are handed this context. The
 // helpers below moved out of remote-server.ts unchanged so nothing imports the
 // server back (route modules stay a leaf of the dependency graph).
@@ -10,9 +11,10 @@ import * as http from "http";
 import * as zlib from "node:zlib";
 
 import { errorMessage } from "../errors.js";
+import { Refused } from "../refused.js";
 import { logShortened, replyMessage, replyStatus, replyText } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
-import { PcoUrlRefused } from "../pco-path.js";
+import { typeName } from "../restore-check.js";
 import { isCrossOrigin } from "../http-origin.js";
 import { scrub, scrubCause } from "../scrub.js";
 
@@ -53,25 +55,8 @@ export type RouteModule = (c: RouteCtx) => Promise<void>;
 export const GZIP_MIN_BYTES = 8 * 1024;
 
 export function json(res: http.ServerResponse, data: unknown, status = 200): void {
-  // A second reply is a BUG, but it must not be a fatal one.
-  //
-  // The rule above says a route replies exactly once. When one does not -- an
-  // await after the response, a handler whose catch fires late -- writeHead on a
-  // finished response throws ERR_HTTP_HEADERS_SENT, and thrown from inside an
-  // async handler's catch that is an unhandled rejection, which takes the process
-  // down and blanks every display. A view import whose post-response
-  // reloadViews() rejected did exactly that.
-  //
-  // Losing the second reply is the right trade: the first one already reached the
-  // client. It is logged rather than swallowed, because a route replying twice is
-  // something to go and fix.
+  // Log and ignore a second reply because the client already received the first.
   if (res.headersSent || res.writableEnded) {
-    // Scrubbed: this file is request-facing, and log-injection.test.ts holds
-    // every interpolation AND every argument in it to scrub(). `status` is our
-    // own number, but the rule exists so nobody has to judge that case by case —
-    // moving a value out of the template and into an argument used to step
-    // around the interpolation half of it, which is why there is an argument
-    // half.
     console.warn(
       "[routes] ignored a second reply — the response was already sent; status:",
       scrub(status),
@@ -79,12 +64,7 @@ export function json(res: http.ServerResponse, data: unknown, status = 200): voi
     return;
   }
   const body = JSON.stringify(data);
-  // Compressed when the browser says it accepts gzip and the body is big enough
-  // to matter. A month of History is about 1 MB of repetitive numbers; level 4
-  // takes JSON like it to about an eighth for roughly 3 ms per MB here, and a
-  // phone on the building Wi-Fi was spending most of the page load downloading it.
-  // `res.req` is the request Node attached; a response built without one (a
-  // test's stand-in) is simply sent plain.
+  // Use gzip only when accepted and worth it. Test stand-ins may lack `res.req`.
   const accepts = /\bgzip\b/.test(String(res.req?.headers["accept-encoding"] ?? ""));
   if (accepts && body.length >= GZIP_MIN_BYTES) {
     res.writeHead(status, { "Content-Type": "application/json", "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
@@ -146,6 +126,42 @@ export function replyFailure(res: http.ServerResponse, err: unknown, fallback = 
   error(res, replyMessage(err), replyStatus(err, fallback));
 }
 
+type FieldKind = "boolean" | "number" | "string" | "number|null" | "string|null";
+type FieldValue<K extends FieldKind> = K extends "boolean" ? boolean : K extends "number" ? number : K extends "string" ? string : K extends "string|null" ? string | null : number | null;
+
+/**
+ * The fields `spec` names that `body` carries, each of its kind: a partial update's
+ * body. Null, having answered 400 naming the field, when one is present with the wrong
+ * kind; dropping it and answering 200 told the caller a change was saved that was not.
+ */
+export function typedFields<const S extends Record<string, FieldKind>>(
+  res: http.ServerResponse,
+  body: Record<string, unknown>,
+  spec: S,
+): { [K in keyof S]?: FieldValue<S[K]> } | null {
+  const out = new Map<string, unknown>();
+  for (const [key, kind] of Object.entries(spec)) {
+    const v = body[key];
+    if (v === undefined || !Object.hasOwn(body, key)) continue;
+    const nullable = kind === "number|null" || kind === "string|null";
+    const base = kind === "number|null" ? "number" : kind === "string|null" ? "string" : kind;
+    const ok = (nullable && v === null) || (base === "number" ? typeof v === "number" && Number.isFinite(v) : typeof v === base);
+    if (!ok) {
+      error(res, `body.${key} must be ${nullable ? `${typeName(base)} or null` : typeName(base)}`);
+      return null;
+    }
+    out.set(key, v);
+  }
+  return Object.fromEntries(out) as { [K in keyof S]?: FieldValue<S[K]> };
+}
+
+/** `body[key]` when it is a `kind`, else a Refused: "body.<key> (<kind>) required". */
+export function requiredField<const K extends "string" | "boolean">(body: Record<string, unknown>, key: string, kind: K): FieldValue<K> {
+  const v = body[key];
+  if (typeof v !== kind) throw new Refused(`body.${key} (${kind}) required`);
+  return v as FieldValue<K>;
+}
+
 /**
  * Refuse a browser request that comes from another site: a 403 and a
  * `[remote-server] rejected cross-origin` line, the same line the mutating-method
@@ -164,68 +180,33 @@ export function refuseCrossOrigin(c: Pick<RouteCtx, "req" | "res" | "method" | "
  * A Planning Center read that failed: 502 with PCO's own reason, and a [pco]
  * line naming which read.
  *
- * The line is the point. pco-service logs a retry, never the read that finally
+ * The line is the point. pco-http logs a retry, never the read that finally
  * failed, so an outage used to leave a screen saying "Couldn't load the plan"
  * and a log with nothing in it. 502 rather than 500 because the request was
  * well-formed and the upstream is what is down — see pco-outage-status.test.ts.
  */
 export function pcoReadFailed(res: http.ServerResponse, what: string, err: unknown): void {
   const message = errorMessage(err);
-  // The caller named something that is not a Planning Center id: its mistake, not
-  // an outage, and PCO was never asked. 400, and the message names the parameter.
-  if (err instanceof PcoUrlRefused) {
+  // The caller named something that is not a Planning Center id, or Planning Center is
+  // not set up: the caller's mistake or the operator's setup, not an outage, and PCO was
+  // never asked. 400, and the message says which.
+  if (err instanceof Refused) {
     console.warn(`[pco] ${scrub(what)} read refused: ${scrubCause(message)}`);
-    error(res, message, 400);
+    error(res, message, err.status);
     return;
   }
   console.warn(`[pco] ${scrub(what)} read failed: ${scrubCause(message)}`);
   error(res, message, 502);
 }
 
-/**
- * Ceilings on an incoming request body.
- *
- * Neither reader had one. The app has no auth by design — it is LAN-trusted —
- * and a POST sent by curl carries no Origin, so the cross-origin write gate does
- * not apply to it either. `curl -X POST --data-binary @big.bin` therefore
- * accumulated without bound until the heap died, taking every stage display with
- * it and losing whatever the recorders had not yet flushed. Two limits because
- * the two bodies are nothing alike: JSON here is config, an upload is a zip or an
- * image.
- */
+/** Every body needs a ceiling because the server has no auth and curl sends no Origin. */
 export const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
-/**
- * Upload ceiling, sized for the hardware rather than for the format.
- *
- * readRawBody holds the chunk list, then Buffer.concat allocates a second full
- * copy — so the peak is roughly twice the body. 512 MB was above what a
- * Raspberry Pi survives, which left the unauthenticated OOM this cap exists to
- * prevent still one curl away; the number just had to be reached. 128 MB is
- * comfortably larger than any real archive this app produces and safe to hold
- * twice on the smallest supported box. A bundle genuinely bigger than this wants
- * streaming to a temp file, not a bigger number.
- */
+/** Held in memory (readRawBody: one buffer, about one and a half times the body at its peak), so sized for a Pi. Larger uploads need streaming. */
 export const MAX_UPLOAD_BODY_BYTES = 128 * 1024 * 1024;
 
-/**
- * JSON ceilings for the two routes that legitimately carry a payload.
- *
- * The 8 MB default is the right size for config POSTs and wrong for these: the
- * app's own image limit is 12 MB, base64 adds about a third, and a config
- * snapshot embeds every stored image at once. So the app could export a backup
- * it then refused to import, and reject an image the image store would have
- * accepted — a 413 from a limit nobody had lined up against the limit beside it.
- *
- * Raised here per route rather than globally: the small default is what keeps an
- * unauthenticated LAN POST from growing without bound, and these two are the
- * only routes with a reason to be bigger. `bodyLimits.test.ts` fails if either
- * of these ever drops below what the image store accepts, which is the drift
- * that caused this.
- */
+/** Raised per route to fit what the image store accepts (bodyLimits.test.ts). */
 export const MAX_IMAGE_BODY_BYTES = 24 * 1024 * 1024;
-/** A snapshot carries every config file AND every uploaded image, base64'd. Big
- *  enough for a real install's worth; a bundle past this wants streaming to a
- *  temp file rather than a larger number held twice in memory on a Pi. */
+/** A snapshot embeds every config file and uploaded image. */
 export const MAX_CONFIG_BODY_BYTES = 64 * 1024 * 1024;
 
 /** Thrown past the route handlers so remote-server can answer 413. */
@@ -237,35 +218,65 @@ export class BodyTooLargeError extends Error {
   }
 }
 
-/** Refuse early when the sender declares a size over the limit. */
-function refuseDeclared(req: http.IncomingMessage, limit: number): void {
-  const declared = Number(req.headers["content-length"]);
-  if (Number.isFinite(declared) && declared > limit) throw new BodyTooLargeError(limit);
+/** The size the sender declares, refused early when it is over the limit; null
+ *  for a chunked request, which declares none. */
+function declaredSize(req: http.IncomingMessage, limit: number): number | null {
+  const header = req.headers["content-length"];
+  if (header === undefined) return null;
+  const declared = Number(header);
+  if (!Number.isSafeInteger(declared) || declared < 0) return null;
+  if (declared > limit) throw new BodyTooLargeError(limit);
+  return declared;
 }
 
-/** The request body as bytes. `readBody` parses JSON and would mangle a binary
- *  upload, so anything carrying a file uses this instead. */
+/** A declared body up to this size is reserved before its bytes arrive. */
+const RESERVED_UP_FRONT = 64 * 1024;
+
+/**
+ * The request body as bytes, held once. `readBody` parses JSON and would mangle a
+ * binary upload, so anything carrying a file uses this instead.
+ *
+ * A declared size is the sender's claim. Reserved as soon as the headers arrived,
+ * it let a connection that sent nothing more hold a buffer of the route's cap for
+ * as long as it stayed open, one per connection. So a small declared body is
+ * reserved up front, and a larger one once half of it has arrived: what is
+ * reserved stays within twice what was received, and each byte is still copied
+ * once into the one buffer returned. A chunked request, which declares no size,
+ * keeps its chunks and joins them once at the end.
+ */
 export async function readRawBody(
   req: http.IncomingMessage,
   limit = MAX_UPLOAD_BODY_BYTES,
-): Promise<Uint8Array> {
-  refuseDeclared(req, limit);
-  const chunks: Buffer[] = [];
+): Promise<Buffer> {
+  const declared = declaredSize(req, limit);
+  let into = declared !== null && declared <= RESERVED_UP_FRONT ? Buffer.allocUnsafe(declared) : null;
+  // No more than the route allows, and no more than the sender declared: past its
+  // own header the body would run off the end of the buffer reserved for it.
+  const bound = Math.min(declared ?? limit, limit);
+  let chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
-    total += (chunk as Buffer).byteLength;
+    const bytes = chunk as Buffer;
     // Checked as it arrives, not just against the header: content-length is the
     // sender's claim and a chunked request does not send one at all.
-    if (total > limit) {
+    if (total + bytes.byteLength > bound) {
       // Pause, do NOT destroy. Destroying the request tears down the socket, and
       // the 413 written afterwards is silently dropped — the caller saw
       // ECONNRESET on exactly the path this streaming check exists for.
       req.pause();
       throw new BodyTooLargeError(limit);
     }
-    chunks.push(chunk as Buffer);
+    if (!into && declared !== null && (total + bytes.byteLength) * 2 >= declared) {
+      into = Buffer.allocUnsafe(declared);
+      let at = 0;
+      for (const held of chunks) at += held.copy(into, at);
+      chunks = [];
+    }
+    if (into) bytes.copy(into, total);
+    else chunks.push(bytes);
+    total += bytes.byteLength;
   }
-  return new Uint8Array(Buffer.concat(chunks, total));
+  return into ? into.subarray(0, total) : Buffer.concat(chunks, total);
 }
 
 /** A body that is not JSON. Declares 400, which handlerErrorStatus passes through,
@@ -287,12 +298,8 @@ export async function readBody(
   req: http.IncomingMessage,
   limit = MAX_JSON_BODY_BYTES,
 ): Promise<unknown> {
-  // Decoded once, from the whole body. Decoding each chunk as it arrived split any
-  // multi-byte character that straddled a chunk boundary into two halves, each of
-  // which decodes to U+FFFD — so a curly apostrophe in a song title or an accent
-  // in a name came back as replacement characters, depending only on where TCP
-  // happened to cut the stream.
-  const text = Buffer.from(await readRawBody(req, limit)).toString("utf8");
+  // Decode the whole body because per-chunk decoding can split multi-byte characters.
+  const text = (await readRawBody(req, limit)).toString("utf8");
   if (!text) return {};
   try {
     return JSON.parse(text);
@@ -317,16 +324,8 @@ export async function readJsonObject(
 }
 
 /**
- * Read a JSON body, tolerating junk but NOT an oversized one. Any JSON value
- * comes back as it is, an array or a string included; a body that is not JSON,
- * or is `null`, reads as `{}`. A caller that needs to tell an array from an
- * object uses this; one that only reads fields uses readBodyOrEmpty.
- *
- * Replaces `readBody(req).catch(() => ({}))`, which was written to shrug off an
- * unparseable body and also swallowed the size limit — so an over-cap request
- * proceeded with an empty body and answered 200, and the 413 never reached
- * anyone. A body too large to read is a different thing from a body we chose not
- * to parse.
+ * Invalid JSON or null reads as `{}`. Other JSON values are returned as parsed.
+ * A too-large body still throws a 413.
  */
 export async function readBodyTolerant(
   req: http.IncomingMessage,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { fetchReleaseByTag, fetchReleases, packagedUpdateStatus, parseReleases, clearReleaseCache } from "./release-check.js";
+import { GITHUB_ANSWER_MAX_BYTES, fetchReleaseByTag, fetchReleases, fetchTagCommit, packagedUpdateStatus, parseReleases, clearReleaseCache } from "./release-check.js";
 
 // Shaped like the GitHub releases API: newest first, one object per release.
 // `prerelease` is here because GitHub sends it, not because it is read — the
@@ -48,6 +48,21 @@ describe("parseReleases", () => {
 });
 
 describe("packagedUpdateStatus", () => {
+  it("an update spanning many releases still shows an old release's Breaking notes", () => {
+    const fixed = (n: number) => Array.from({ length: 25 }, (_, i) => `- fix ${n}-${i}`).join("\n");
+    const withBody = (tag: string, body: string) => ({ ...gh(tag), body });
+    const releases = parseReleases([
+      withBody("v2.3.0", `## Fixed\n${fixed(3)}\n`),
+      withBody("v2.2.0", `## Fixed\n${fixed(2)}\n`),
+      withBody("v2.1.0", `## Breaking\n- the old setting is gone\n\n## Fixed\n${fixed(1)}\n`),
+    ]);
+    const s = packagedUpdateStatus(releases, "main", "2.0.0");
+    const breaking = s.changelogSections.find((x) => x.section === "Breaking");
+    assert.deepEqual(breaking?.lines, ["the old setting is gone"]);
+    assert.equal(s.changelogSections[0].section, "Breaking");
+    assert.ok(s.changelog.length <= 20, "the flat list keeps its cap");
+  });
+
   it("reports how many releases a beta box is behind, and which tag an update lands on", () => {
     const s = packagedUpdateStatus(RELEASES, "beta", "1.10.0-beta.25");
     assert.equal(s.targetTag, "v1.10.0-beta.27");
@@ -102,11 +117,11 @@ describe("packagedUpdateStatus", () => {
 });
 
 describe("fetchReleases", () => {
-  type Resp = { ok: boolean; status: number; json(): Promise<unknown> };
+  type Resp = { ok: boolean; status: number; text(): Promise<string> };
   const resp = (status: number, body: unknown): Resp => ({
     ok: status >= 200 && status < 300,
     status,
-    json: async () => body,
+    text: async () => JSON.stringify(body),
   });
   /** Serve the page and /releases/latest from canned bodies. */
   const serving = (page: Resp, latest: Resp) => (url: string) =>
@@ -255,7 +270,7 @@ describe("the rate limit, which is what a 403 here really is", () => {
     const doFetch = async () => ({
       ok: false,
       status: 403,
-      json: async () => ({ message: "API rate limit exceeded" }),
+      text: async () => JSON.stringify({ message: "API rate limit exceeded" }),
       headers: headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(resetAt) }),
     });
     await assert.rejects(() => fetchReleases(doFetch), /hourly limit for this network is used up/);
@@ -269,7 +284,7 @@ describe("the rate limit, which is what a 403 here really is", () => {
     const doFetch = async () => ({
       ok: false,
       status: 403,
-      json: async () => ({ message: "Forbidden" }),
+      text: async () => JSON.stringify({ message: "Forbidden" }),
       headers: headers({ "x-ratelimit-remaining": "57" }),
     });
     await assert.rejects(() => fetchReleases(doFetch), /GitHub answered 403/);
@@ -292,11 +307,11 @@ describe("conditional requests, so polling does not spend the quota", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => [gh("v1.11.0")],
+          text: async () => JSON.stringify([gh("v1.11.0")]),
           headers: headers({ etag: 'W/"abc123"' }),
         };
       }
-      return { ok: false, status: 304, json: async () => null, headers: headers({}) };
+      return { ok: false, status: 304, text: async () => JSON.stringify(null), headers: headers({}) };
     };
 
     const first = await fetchReleases(doFetch);
@@ -329,7 +344,7 @@ describe("fetchReleaseByTag, for What's new", () => {
     const urls: string[] = [];
     const r = await fetchReleaseByTag("v1.9.4", async (url) => {
       urls.push(url);
-      return { ok: true, status: 200, json: async () => gh("v1.9.4") };
+      return { ok: true, status: 200, text: async () => JSON.stringify(gh("v1.9.4")) };
     });
     assert.equal(r?.tag, "v1.9.4");
     assert.deepEqual(urls, ["https://api.github.com/repos/Cornerstone-Production/Stage-Utility/releases/tags/v1.9.4"]);
@@ -337,20 +352,20 @@ describe("fetchReleaseByTag, for What's new", () => {
 
   it("a 404 is no release, not a failure", async () => {
     clearReleaseCache();
-    assert.equal(await fetchReleaseByTag("v1.9.4", async () => ({ ok: false, status: 404, json: async () => ({}) })), null);
+    assert.equal(await fetchReleaseByTag("v1.9.4", async () => ({ ok: false, status: 404, text: async () => JSON.stringify({}) })), null);
   });
 
   it("any other failure throws, saying a quota is a quota", async () => {
     clearReleaseCache();
     await assert.rejects(
-      fetchReleaseByTag("v1.9.4", async () => ({ ok: false, status: 500, json: async () => ({}) })),
+      fetchReleaseByTag("v1.9.4", async () => ({ ok: false, status: 500, text: async () => JSON.stringify({}) })),
       /GitHub answered 500/,
     );
     await assert.rejects(
       fetchReleaseByTag("v1.9.4", async () => ({
         ok: false,
         status: 403,
-        json: async () => ({}),
+        text: async () => JSON.stringify({}),
         headers: headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 600) }),
       })),
       /hourly limit/,
@@ -360,7 +375,7 @@ describe("fetchReleaseByTag, for What's new", () => {
   it("a body that is some other release is a failure, not that release's notes", async () => {
     clearReleaseCache();
     await assert.rejects(
-      fetchReleaseByTag("v1.9.4", async () => ({ ok: true, status: 200, json: async () => gh("v1.9.5") })),
+      fetchReleaseByTag("v1.9.4", async () => ({ ok: true, status: 200, text: async () => JSON.stringify(gh("v1.9.5")) })),
       /not the release v1\.9\.4/,
     );
   });
@@ -372,12 +387,111 @@ describe("fetchReleaseByTag, for What's new", () => {
     const doFetch = async (_url: string, init: { headers: Record<string, string> }) => {
       sent.push(init.headers["If-None-Match"]);
       return phase++ === 0
-        ? { ok: true, status: 200, json: async () => gh("v1.9.4"), headers: headers({ etag: 'W/"t1"' }) }
-        : { ok: false, status: 304, json: async () => null, headers: headers({}) };
+        ? { ok: true, status: 200, text: async () => JSON.stringify(gh("v1.9.4")), headers: headers({ etag: 'W/"t1"' }) }
+        : { ok: false, status: 304, text: async () => JSON.stringify(null), headers: headers({}) };
     };
     await fetchReleaseByTag("v1.9.4", doFetch);
     const again = await fetchReleaseByTag("v1.9.4", doFetch);
     assert.equal(sent[1], 'W/"t1"');
     assert.equal(again?.tag, "v1.9.4");
   });
+});
+
+// The releases API names no commit (`target_commitish` is "main" on every
+// release), so the commit an update checks its fetched tag against comes from
+// the tag's ref. Lightweight tags point at the commit; annotated ones need one
+// more read.
+describe("fetchTagCommit, for the update script's tag check", () => {
+  const C = "c".repeat(40);
+  const T = "7".repeat(40);
+  const API = "https://api.github.com/repos/Cornerstone-Production/Stage-Utility";
+  const answer = (body: unknown, status = 200) => ({ ok: status < 300, status, text: async () => JSON.stringify(body) });
+
+  it("reads a lightweight tag's commit in one request", async () => {
+    clearReleaseCache();
+    const urls: string[] = [];
+    const sha = await fetchTagCommit("v1.9.4", async (url) => {
+      urls.push(url);
+      return answer({ ref: "refs/tags/v1.9.4", object: { type: "commit", sha: C } });
+    });
+    assert.equal(sha, C);
+    assert.deepEqual(urls, [`${API}/git/ref/tags/v1.9.4`]);
+  });
+
+  it("follows an annotated tag to its commit, and no further", async () => {
+    clearReleaseCache();
+    const urls: string[] = [];
+    const sha = await fetchTagCommit("v1.9.4", async (url) => {
+      urls.push(url);
+      return url.endsWith(`/git/tags/${T}`)
+        ? answer({ sha: T, object: { type: "commit", sha: C } })
+        : answer({ object: { type: "tag", sha: T } });
+    });
+    assert.equal(sha, C);
+    assert.deepEqual(urls, [`${API}/git/ref/tags/v1.9.4`, `${API}/git/tags/${T}`]);
+  });
+
+  it("a tag object that points at another tag object is refused, after two requests", async () => {
+    clearReleaseCache();
+    let n = 0;
+    await assert.rejects(
+      fetchTagCommit("v1.9.4", async () => {
+        n++;
+        return answer({ object: { type: "tag", sha: T } });
+      }),
+      /names no commit/,
+    );
+    assert.equal(n, 2);
+  });
+
+  it("a missing tag, a refusal, or an answer naming no commit throws", async () => {
+    clearReleaseCache();
+    await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({}, 404)), /GitHub answered 404 for v1\.9\.4/);
+    await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({ object: { type: "commit", sha: "not-a-sha" } })), /names no commit/);
+    await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({ object: { type: "tree", sha: C } })), /names no commit/);
+  });
+});
+
+// Every GitHub API read the updater makes refuses redirects and stops reading
+// past 4 MB: the releases list, the newest stable, a release by tag and a tag's
+// ref. They share one request path; this checks each of the four reaches it.
+describe("the GitHub API reads refuse redirects and cap the answer", () => {
+  const C = "c".repeat(40);
+  type Init = { redirect?: string };
+  const reads: [string, (f: Parameters<typeof fetchReleases>[0]) => Promise<unknown>, unknown][] = [
+    ["the releases list and the newest stable", (f) => fetchReleases(f), [gh("v1.9.4")]],
+    ["a release by tag", (f) => fetchReleaseByTag("v1.9.4", f), gh("v1.9.4")],
+    ["a tag's ref", (f) => fetchTagCommit("v1.9.4", f), { object: { type: "commit", sha: C } }],
+  ];
+
+  for (const [name, read, answer] of reads) {
+    it(`${name}: every request asks fetch to refuse redirects`, async () => {
+      clearReleaseCache();
+      const inits: Init[] = [];
+      await read(async (url, init) => {
+        inits.push(init);
+        return { ok: true, status: 200, text: async () => JSON.stringify(url.endsWith("/latest") ? gh("v1.9.4") : answer) };
+      });
+      assert.ok(inits.length > 0);
+      assert.deepEqual(inits.map((i) => i.redirect), inits.map(() => "error"));
+    });
+
+    it(`${name}: a refused redirect says so`, async () => {
+      clearReleaseCache();
+      await assert.rejects(
+        read(async () => {
+          throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+        }),
+        /with a redirect, which is refused/,
+      );
+    });
+
+    it(`${name}: an answer over the cap is not read`, async () => {
+      clearReleaseCache();
+      const huge = " ".repeat(GITHUB_ANSWER_MAX_BYTES + 1);
+      await assert.rejects(read(async () => new Response(huge, { status: 200 })), /is over 4 MB; not read/);
+      clearReleaseCache();
+      await assert.rejects(read(async () => ({ ok: true, status: 200, text: async () => huge })), /is over 4 MB; not read/);
+    });
+  }
 });

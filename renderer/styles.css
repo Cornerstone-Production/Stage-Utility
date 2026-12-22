@@ -345,9 +345,9 @@
   --su-rail:           #0e0e0e;   /* seamless with content in dark */
   --su-line:           rgba(255, 255, 255, 0.08);
   --su-line-strong:    rgba(255, 255, 255, 0.14);
-  --su-fg:             #ededf0;
-  --su-fg-muted:       #9a9aa2;
-  --su-fg-subtle:      #63636b;
+  --su-fg:             #ededed;
+  --su-fg-muted:       #9b9b9b;
+  --su-fg-subtle:      #646464;
   --su-fg-faint:       rgba(255, 255, 255, 0.32);
   --su-fg-strong:      #ffffff;
   --su-fg-soft:        rgba(255, 255, 255, 0.82);
@@ -405,6 +405,32 @@
   .text-footnote     { font-size: 13px; line-height: 18px; }
   .text-caption1     { font-size: 12px; line-height: 16px; }
   .text-caption2     { font-size: 11px; line-height: 13px; }
+
+  /* The stage plot item popover is a bottom sheet in `text-footnote` on a phone
+     and a 12px popover from `sm` up. A variant cannot be put on the classes above:
+     Tailwind v4 only generates a variant for a utility it knows, and these are
+     plain rules in this layer, so `sm:text-caption1` was never emitted. Written out
+     here, after `.text-footnote`, so it wins at equal specificity. */
+  @media (width >= 40rem) {
+    .sm\:text-caption1 { font-size: 12px; line-height: 16px; }
+  }
+
+  /* The whole viewport's height, for a page that owns the screen. The dynamic
+     height where the browser has it, which follows a phone's toolbars; 100vh
+     where it does not. An old panel browser (a Ross Ultritouch's) drops a
+     declaration it cannot parse, and a page sized by 100dvh alone then has no
+     height and its flex-1 columns collapse to nothing.
+
+     Two rules, not two declarations in one: the build's minifier keeps only the
+     last of two `height`s in a rule, which drops the fallback. */
+  .su-h-viewport {
+    height: 100vh;
+  }
+  @supports (height: 100dvh) {
+    .su-h-viewport {
+      height: 100dvh;
+    }
+  }
 
   /* Briefly outlines the control a Getting-started step sends you to, so landing
      on a dense tab does not mean hunting for the field. Applied for ~2s and then
@@ -560,8 +586,15 @@
    * one, that the extra ~10px on each side stays inside — this was NOT
    * re-verified pixel-by-pixel for every caller; see the touch sweep notes
    * for which ones were checked in a browser.
+   *
+   * `position: relative` (the ::after's anchor) is skipped for a host that
+   * already carries `absolute`, `fixed` or `sticky`: this block comes after the
+   * generated utilities, so a plain `.touch-target { position: relative }` beat
+   * them at equal specificity. `:where()` adds none, and those three are
+   * positioned already, so the pseudo still anchors. The -y and -x variants
+   * below follow the same rule.
    */
-  .touch-target {
+  .touch-target:where(:not(.absolute, .fixed, .sticky)) {
     position: relative;
   }
   @media (pointer: coarse) {
@@ -587,7 +620,7 @@
    * mouse no-op, same overflow-hidden gap as `.touch-target` above — swap this
    * in for that one, never add both to the same host.
    */
-  .touch-target-y {
+  .touch-target-y:where(:not(.absolute, .fixed, .sticky)) {
     position: relative;
   }
   @media (pointer: coarse) {
@@ -607,7 +640,7 @@
    * past the gap into the button ABOVE or BELOW it, the exact bug that class
    * exists to avoid on a row. This grows width only, and stays the host's own
    * height, for the same reason in the other axis. */
-  .touch-target-x {
+  .touch-target-x:where(:not(.absolute, .fixed, .sticky)) {
     position: relative;
   }
   @media (pointer: coarse) {
@@ -2125,9 +2158,14 @@ button.score-capsule:focus-visible {
   --su-plot-label: var(--su-print-ink);
   --legend-ink: var(--su-print-muted);
   --legend-on: var(--su-print-paper);
-  --su-surface-raised: var(--su-print-paper);
-  --su-fg-soft: var(--su-print-ink);
-  --su-fg-subtle: var(--su-print-muted);
+  /* The --color-* the utilities read, not the --su-* they resolve from:
+     `--color-fg-soft: var(--su-fg-soft)` is declared on :root and resolves there,
+     so redefining --su-fg-soft on this element changed nothing and a plot printed
+     from the dark app drew near-white legend text on white paper (see
+     .kiosk-surface for the same trap). */
+  --color-surface-raised: var(--su-print-paper);
+  --color-fg-soft: var(--su-print-ink);
+  --color-fg-subtle: var(--su-print-muted);
   background: var(--su-print-paper);
   color: var(--su-print-ink);
   color-scheme: light;

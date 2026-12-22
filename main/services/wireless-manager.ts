@@ -18,7 +18,7 @@ import { broadcast } from "./broadcaster.js";
 import { deviceManager, failureFields } from "./device-manager.js";
 import { secretsStore } from "./secrets.js";
 import { settingsStore } from "./settings-store.js";
-import { clampMeterRate } from "./settings-rules.js";
+import { METER_RATE_MS, clampMeterRate } from "./settings-rules.js";
 import {
   allCredentialKeys,
   foldSecrets,
@@ -29,9 +29,15 @@ import {
   wirelessSecretSlot,
   withSecrets,
 } from "./wireless-credentials.js";
+import { MaskWithTextRefused } from "./credential-fold.js";
 import { credentialTargetMoved, describeTarget } from "./credential-target.js";
 import { hasSecretValue, isTypedSecret } from "./mask.js";
 import { wirelessStore } from "./wireless-store.js";
+import { isRecord } from "../types/is-record.js";
+
+/** How long Test waits for an answer: past a Shure connect's own 10 s timeout,
+ *  under the browser's 15 s request timeout. */
+const TEST_TIMEOUT_MS = 12_000;
 
 /**
  * Each connection's credential slot as `list` has it, and an empty one, which
@@ -85,10 +91,28 @@ class WirelessManager {
   async init(): Promise<void> {
     console.log("[wireless] init");
     const settings = await settingsStore.load();
-    this.meterRateMs = settings.wirelessMeterRateMs ?? 1000;
+    // Not written back: the operator's saved value stays until they set one.
+    const saved = settings.wirelessMeterRateMs;
+    this.meterRateMs = typeof saved === "number" && Number.isFinite(saved) ? clampMeterRate(saved) : 1000;
+    if (saved !== undefined && saved !== this.meterRateMs) {
+      if (typeof saved === "number" && Number.isFinite(saved)) {
+        console.warn(
+          `[wireless] the saved meter rate of ${scrub(saved)} ms is outside ${scrub(METER_RATE_MS.min)}..${scrub(METER_RATE_MS.max)} ms; ` +
+            `running at ${scrub(this.meterRateMs)} ms until it is set again`,
+        );
+      } else {
+        console.warn(`[wireless] the saved meter rate ${scrub(JSON.stringify(saved) ?? String(saved))} is not a number; using ${scrub(this.meterRateMs)} ms`);
+      }
+    }
     deviceManager.setMeterRate(this.meterRateMs);
 
-    const configs = await wirelessStore.load();
+    // An entry that is not a connection (a hand edit) is left out, and said once:
+    // destructuring a null one made every boot exit.
+    const stored = await wirelessStore.load();
+    const configs = stored.filter((c) => isRecord(c));
+    if (configs.length !== stored.length) {
+      console.warn(`[wireless] wireless-connections.json holds ${scrub(stored.length - configs.length)} entry(s) that are not connections; they are left out, and the next save of the connections drops them`);
+    }
 
     // Hydrate with default runtime fields, and fold each connection's credentials
     // back in from the encrypted store — the drivers need the real password, only
@@ -109,18 +133,7 @@ class WirelessManager {
       }),
     );
 
-    // One-time migration for a box upgrading from when passwords lived in
-    // wireless-connections.json. Without this the cleartext stays in that file —
-    // and therefore in every config snapshot — until someone happens to edit the
-    // connection. persist() moves it into the encrypted store and rewrites the
-    // file without it.
-    //
-    // Filtered on the UNION of every provider's credential keys, not this
-    // connection's provider. Only Spectera declares a password, so keying off the
-    // current provider skipped exactly the rows the provider-switch leak created:
-    // a configured Spectera switched to another provider left cleartext under a
-    // providerId with no password field. Those would have stayed in the file
-    // permanently, with the API masking them so nothing ever revealed it.
+    // Use all providers' credential keys because a provider switch can leave cleartext under a schema without a password field.
     const legacy = configs.filter((cfg) => allCredentialKeys().some((k) => cfg.config[k]));
     if (legacy.length > 0) {
       console.log(`[wireless] migrating ${scrub(legacy.length)} stored credential(s) out of wireless-connections.json`);
@@ -147,9 +160,6 @@ class WirelessManager {
   }
 
   async setMeterRate(ms: number): Promise<{ ms: number }> {
-    // Floored, not just made non-negative. The route accepts any number >= 0,
-    // and 0 has no meaning here — it becomes setInterval(poll, 0), a busy loop
-    // that pegs a core on a Pi and floods the LAN with device polls.
     const next = clampMeterRate(ms);
     console.log(`[wireless] setMeterRate → ${scrub(next)}ms`);
     await settingsStore.patch({ wirelessMeterRateMs: next });
@@ -241,6 +251,15 @@ class WirelessManager {
         // against what is stored: mask keeps, "" clears, anything else replaces.
         const stored = await secretsStore.getSecrets(wirelessSecretSlot(conn.id));
         const fold = foldSecrets(conn.providerId, patch.config, stored);
+        // Thrown inside the edit, so nothing is saved: the operator retypes the field.
+        if (fold.refused.length > 0) {
+          console.warn(
+            `[wireless] refused a save on ${scrub(conn.name)}: ${scrub(fold.refused.join(", "))} held the hidden ` +
+              "placeholder with text added. Nothing was changed.",
+          );
+          const fields = providerRegistry.getDescriptor(conn.providerId)?.configSchema ?? [];
+          throw new MaskWithTextRefused(fold.refused.map((k) => fields.find((f) => f.key === k)?.label ?? k));
+        }
         const merged = fold.next;
         if (fold.cleared.length > 0) {
           clearedLines.push({ level: "log", line: `[wireless] cleared the stored ${scrub(fold.cleared.join(", "))} on ${scrub(conn.name)}` });
@@ -329,11 +348,14 @@ class WirelessManager {
       };
     }
 
-    // Real driver — report current connection state.
-    return {
-      ok: true,
-      message: `Provider available (state: ${conn.connection ?? "unknown"})`,
+    // Asked of the running driver: a second session could be refused by the
+    // device, or disturb the one already open.
+    const outcome = (await deviceManager.check(conn.id, TEST_TIMEOUT_MS)) ?? {
+      ok: false,
+      message: conn.enabled ? (conn.message ?? "Not connected") : "The connection is off · turn it on to test it",
     };
+    if (!outcome.ok) console.warn(`[wireless] test of ${scrub(conn.name)} failed: ${scrub(outcome.message)}`);
+    return outcome;
   }
 
   /**
@@ -437,30 +459,9 @@ class WirelessManager {
     return this.saved.run(() => deviceManager.applyConnections(this.connections));
   }
 
-  /**
-   * Write `next` whole: its credentials to the encrypted store, the rest to
-   * wireless-connections.json. `current` is the list in memory it replaces, so a
-   * connection it drops has its credential cleared in the same write: otherwise
-   * the password of a connection the operator deleted would outlive it in
-   * secrets.bin.
-   *
-   * Two files, so the second can fail after the first landed. Then the
-   * credentials are put back as `current` has them, so the file and secrets.bin
-   * still describe one list: a password saved for an address the file never took
-   * would be sent to the old one on the next start.
-   */
+  /** Persist the in-memory list as-is because absence means cleared. Restore earlier secrets if the config write fails. */
   private async persist(next: readonly WirelessConnection[], current?: readonly WirelessConnection[]): Promise<void> {
-    // Credentials never reach wireless-connections.json — that file is in
-    // CONFIG_FILES, so anything left in it lands in every config snapshot the
-    // operator downloads, which the snapshot promises does not happen.
-    // Write exactly what is in memory — do NOT merge against what is stored.
-    // Merging is the patch boundary's job (updateConnection), where "absent"
-    // correctly means "unchanged". Here absent means the operator cleared it, and
-    // merging resurrected the old password from the store on every save.
-    //
-    // Collected and written ONCE. Calling setSecrets per connection re-encrypted
-    // and rewrote the entire secrets blob — which also holds every integration
-    // credential — once per connection, on the request path and on boot.
+    // Batch credentials in one setManySecrets call and keep them out of wireless-connections.json.
     await secretsStore.setManySecrets(secretSlots(next, current ?? []));
     try {
       await wirelessStore.save(

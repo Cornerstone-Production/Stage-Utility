@@ -118,11 +118,44 @@ describe("scheduleItems with plan_times", () => {
     assert.ok(s.every((x) => x.exact === false));
   });
 
-  it("keeps the first of two plan_times sharing a name", () => {
-    const s = scheduleItems(PLAN, START, [
-      { name: "Doors Open", startsAt: doorsAt },
-      { name: "Doors Open", startsAt: "2026-08-09T13:00:00.000Z" },
+  it("takes the plan_time nearest the service start when a name is shared", () => {
+    // Two services' Doors: 08:30 and 10:30. The 11:00 service gets 10:30, whichever
+    // order PCO lists them in.
+    const early = { name: "Doors", startsAt: "2026-08-09T08:30:00.000Z" };
+    const late = { name: "Doors", startsAt: "2026-08-09T10:30:00.000Z" };
+    const plan = [item("Doors", 600)];
+    const at = "2026-08-09T11:00:00.000Z";
+    assert.equal(scheduleItems(plan, at, [early, late])[0]?.dueAt, late.startsAt);
+    assert.equal(scheduleItems(plan, at, [late, early])[0]?.dueAt, late.startsAt);
+  });
+
+  it("prefers a shared-name time before the anchor over a nearer one after it", () => {
+    const before = { name: "Doors", startsAt: "2026-08-09T09:00:00.000Z" };
+    const after = { name: "Doors", startsAt: "2026-08-09T11:05:00.000Z" };
+    const s = scheduleItems([item("Doors", 600)], "2026-08-09T11:00:00.000Z", [after, before]);
+    assert.equal(s[0]?.dueAt, before.startsAt);
+  });
+
+  it("takes the nearest later time when none is at or before the anchor", () => {
+    const s = scheduleItems([item("Doors", 600)], "2026-08-09T07:00:00.000Z", [
+      { name: "Doors", startsAt: "2026-08-09T10:30:00.000Z" },
+      { name: "Doors", startsAt: "2026-08-09T08:30:00.000Z" },
     ]);
-    assert.equal(s.find((x) => x.title === "Doors Open")?.dueAt, doorsAt);
+    assert.equal(s[0]?.dueAt, "2026-08-09T08:30:00.000Z");
+  });
+
+  it("keeps the first of two shared-name plan_times when there is no anchor", () => {
+    const s = scheduleItems([item("Doors", 600)], null, [
+      { name: "Doors", startsAt: "2026-08-09T10:30:00.000Z" },
+      { name: "Doors", startsAt: "2026-08-09T08:30:00.000Z" },
+    ]);
+    assert.equal(s[0]?.dueAt, "2026-08-09T10:30:00.000Z");
+  });
+
+  it("leaves a single plan_time unchanged", () => {
+    const s = scheduleItems([item("Doors", 600)], "2026-08-09T11:00:00.000Z", [
+      { name: "Doors", startsAt: "2026-08-09T08:30:00.000Z" },
+    ]);
+    assert.equal(s[0]?.dueAt, "2026-08-09T08:30:00.000Z");
   });
 });

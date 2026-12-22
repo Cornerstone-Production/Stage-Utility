@@ -32,9 +32,7 @@ These pre-PR passes are yours to act on: fix what they find before opening the
 PR. If you disagree with a finding, say why; do not silently skip it.
 
 A review the maintainer requests is different. Report what it found and stop —
-which findings get fixed, and in which PR, is the maintainer's call. This file
-and that rule used to contradict each other, and the contradiction produced
-both behaviors at the wrong times.
+which findings get fixed, and in which PR, is the maintainer's call.
 
 ### Every review toward main checks the ServiceCue public side
 
@@ -52,7 +50,7 @@ The pass answers two questions, with `file:line` evidence either way:
   name its allowlist. Only what
   [ServiceCue on the web](docs/ops/servicecue-on-the-web.md#who-can-see-it)
   says is public may leave: the offered service types, layouts and plans, their
-  whole rundowns, the live item, and the six state fields. Anything new on that
+  whole rundowns, the live item, and the seven state fields. Anything new on that
   list is a change to that page, decided on purpose. Nothing else: no
   credentials or tokens, no LAN
   addresses, hostnames or device ids, no people's contact details or photos, no
@@ -70,7 +68,8 @@ finding here blocks the merge to `main` until it is fixed.
 ## Verify before you claim
 
 Run the checks in [Before you open a PR](docs/contributing.md#before-you-open-a-pr)
-and read the output in this session. A green CI badge on an older commit is not
+and read the output in this session. While working, `npm run test:affected` runs only
+the tests a change reaches; the full `npm test` is still the gate before a PR. Run it through `su-heavy` when it selects more than a handful of files or falls back to the full suite. A green CI badge on an older commit is not
 evidence about this one, and "the build succeeded" is not evidence that the
 feature works.
 

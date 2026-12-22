@@ -13,9 +13,13 @@ who is not on any Services team also reads that person from the People API with 
 same credentials, so the token needs People read access for those slots; without it
 `/log` shows `[pco] could not read Planning Center person <id>; retrying in 10 min: People API: … 403`.
 Every request pins the API version with
-an `X-PCO-API-Version` header (see [API version](#api-version)). The client
-(`pco-service.ts`) flattens JSON:API responses into slim DTOs and caches by
-volatility:
+an `X-PCO-API-Version` header (see [API version](#api-version)). One transport
+(`pco-http.ts`) carries every request — Services, Live, People and Calendar — with
+the one concurrency gate, rate limit and retry budget. The Services reads
+(`pco-services-api.ts`) flatten JSON:API responses into slim DTOs, and the Live
+reading and plan times (`pco-live.ts`) read them in turn; both cache by
+volatility, in one read cache (`pco-read-cache.ts`) that the calendar client and
+the plan switcher's list also use, each with its own entries:
 
 ![The Plan page: plan selection, the active service types and the pre-service checklist settings](../images/plan-selection.png)
 
@@ -26,6 +30,12 @@ volatility:
 - **Uncached:** the live on-air timer (`getLive()`), so the countdown stays
   real-time.
 
+A failed read is not cached, except where the read throws its failure rather than
+answering empty (service types, note categories, team names, the organization's
+time zone, plan times): that failure is held for 30 seconds, as is the plan
+switcher's unavailable answer, so every caller during a 429 episode does not ask
+again.
+
 The live read is `GET …/live?include=current_item_time` and nothing more. The
 include carries `live_start_at` and `length_offset`, which exist nowhere else,
 plus the id of the item that is live. The live item's **title and length come
@@ -33,6 +43,18 @@ from the cached rundown**, not from the live request — they are the same two P
 attributes, and asking for a whole plan's items once a second to read two fields
 both cost a request's worth of payload every second and let `label` (fresh) and
 `currentItemTitle` (cached) disagree after a rename.
+
+The live item's length is its plan length plus Live's `length_offset`, the time
+an operator adds or takes off an item while it runs. The countdown runs down from
+it and past zero into over, red with a minus, as Planning Center's own timer does.
+That includes an offset that takes the item to 0:00 or below: it reads as over
+at once. Only an item with no length at all, and no offset, counts up the time
+since it started instead. Each change to the length while the same item is live
+is logged once, with both values it is made of: `[pco] live item "Announcements"
+length 5:00 -> 0:00 (Item.length 5:00, Live offset 0:00 -> −5:00); pacing
+−3:00; no length left, the timer reads as over`, where `pacing` is how far the
+edit moves [Service pacing](../reference/widgets.md) (here, two minutes into the
+item).
 
 A **service window** is the same one the integration reconnect schedule uses:
 PCO's rehearsal and service times widened by the lead and tail configured under
@@ -48,7 +70,9 @@ it off does not slow either of them down; the lead and tail under it still shape
 the window.
 
 `stage-controller.ts` owns the synced state and re-pulls the plan/roster/photos
-on the configured **Refresh interval** (5 min–2 h). Two things run faster than
+on the configured **Refresh interval** (5 min–2 h in the menu; the API takes
+1 to 1440 minutes and answers `400` outside that, and a value saved outside it
+before then runs at the nearer end, with a `[timers]` line). Two things run faster than
 that setting: the live countdown, which updates continuously, and the **team
 roster**, which is re-pulled once a minute while a service window is open so a
 last-minute substitution reaches a stage display in about a minute rather than
@@ -110,13 +134,15 @@ moves off one.
 
 The **Pre-service countdown** option picks what the countdown counts to: *Plan
 start* (matches PCO's green timer, service time minus pre-service items above a
-"service start" header) or *Service start time*. People's photos are proxied at
+"service start" header) or *Service start time*. A header counts as the service start when its title contains "service start", "start of service" or "service begin", and as the service end when it contains "service end", "end of service" or "service dismiss"; a title where PRE, POST, BEFORE or COUNTDOWN TO comes directly before the phrase ("Pre-Service Start") does not. People's photos are proxied at
 the size each screen draws them (see [Photos](#photos)), and plan attachments
 (e.g. the stage plot) are proxied and cached so kiosk displays get a stable URL
 that always tracks the current plan.
 
-Testing the integration lists service types as a minimal auth check. The Secret
-is stored encrypted (secret key `secret`).
+Testing the integration lists service types as a minimal auth check, asked of
+Planning Center with the saved App ID and Secret every time: it never answers from
+the read cache, and a refused check leaves nothing there for the account in use.
+The Secret is stored encrypted (secret key `secret`).
 
 ## Photos
 
@@ -156,6 +182,16 @@ minutes.
 A response that is a web page, JSON or XML rather than an image (a captive
 portal, a proxy's error page) is refused on a `[photo-cache]` line and never
 cached, so the next request asks again.
+
+The proxy fetches and files one form of each URL: `https`, the host, the path,
+and a `g` of 1 to 1000 pixels a side. Any other query parameter, a fragment, a
+port or user info is dropped, and a geometry outside that range is dropped too,
+which asks for the original. The cache holds at most 250 MB and 5,000 files at
+the moment each photo is written, not only at the daily prune: a photo that
+would pass either cap first removes the oldest files to 90% of it. Reaching a
+cap is said once on a `[photo-cache]` line, with a reminder while it continues;
+many new photos at once there can mean something on the network is asking
+`/photos` for made-up URLs.
 
 ## Plan files
 
@@ -211,9 +247,9 @@ beside its pin:
 
 | Product | Constant | Pinned | File |
 |---|---|---|---|
-| Services | `PCO_API_VERSION` | `2018-11-01` | `pco-service.ts` |
+| Services | `PCO_API_VERSION` | `2018-11-01` | `pco-http.ts` |
 | Calendar | `CALENDAR_API_VERSION` | `2026-06-22` | `pco-calendar-service.ts` |
-| People | `PEOPLE_API_VERSION` | `2026-10-05` | `pco-service.ts` |
+| People | `PEOPLE_API_VERSION` | `2026-10-05` | `pco-http.ts` |
 
 Always an exact date, never a "give me the newest" sentinel — a floating request
 would let a PCO release change field names, defaults or pagination under a running
@@ -268,6 +304,23 @@ The current headroom is a chip on the **`/log` health strip** (`PCO quota 48/100
 per 20s`, amber and "holding back" while the app is throttling). It is absent
 until PCO has answered once. A 429 is still honoured with its `Retry-After`; that
 is the last resort, not the first.
+
+Every request has a time limit: **15 s** for headers and body, **30 s** for a
+plan's items (the one read carrying every song's arrangement). A read past it is
+abandoned and retried like a dropped connection, so a stalled connection frees its
+place in the concurrency gate instead of queueing every other read, the live poll
+included. For a read, a stall, a dropped connection, or a `200` whose body is not
+JSON (a gateway's or a captive portal's page, not retried) is one outage on `/log`,
+whichever read found it: `[pco] Planning Center unreachable: <url> timed out after
+15 s` (or `failed: <reason>`), or `[pco] Planning Center answered <url> with
+something that is not JSON: <start of the page>`, then `[pco] Planning Center reads
+again` once answers have held for two minutes. The screen says `Planning Center did
+not answer within 15 s`.
+
+A POST (Live next and previous, opening an attachment) is an operator's action: it
+is never retried, and each failure is its own line, `[pco] POST <url> timed out
+after 15 s` (or `failed: <reason>`). A Live step that timed out may still have been
+applied, so its message says so: check Planning Center before pressing again.
 
 Conditional requests (`ETag` / `If-Modified-Since`) are deliberately **not** used.
 A 304 counts against the same quota, so they would spend the scarce thing to save
@@ -324,11 +377,14 @@ PCO publishes no scheduled time on a plan item — an Item carries a title, a ty
 a length and a position, and its `item_times` stay empty until something actually
 goes live. Stage therefore derives an item clock, exactly as the plan editor does:
 the service time plus the running total of item lengths, anchored on the
-`SERVICE START` header.
+`SERVICE START` header (any header whose title contains "service start", unless PRE, POST,
+BEFORE or COUNTDOWN TO comes directly before it).
 
 **Plan times override it.** A `plan_time` whose name matches an item's title pins
 that item to a real clock instead. This is the way to make an item exact, and it
 holds when the service runs long. Match is on the whole name, case-insensitively.
+Where several plan times share a name, the one nearest the service start wins: the
+latest at or before it, else the earliest after.
 
 Automation reads this clock — see [Automation](../automation.md#firing-an-item-on-time).
 
@@ -368,7 +424,7 @@ narrowed to Production but not to a single position within it.
 ## Calendar
 
 A second PCO product, read by a second client (`pco-calendar-service.ts`) against
-`https://api.planningcenteronline.com/calendar/v2`, sharing the Services client's
+`https://api.planningcenteronline.com/calendar/v2`, sharing the transport's
 credentials, concurrency gate and retry budget. It pins
 `X-PCO-API-Version: 2026-06-22`, Calendar's newest published version — taken from
 Calendar's own list, not from the Services client beside it (see

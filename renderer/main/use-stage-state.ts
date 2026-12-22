@@ -7,6 +7,7 @@ import { applyFavicon } from "../lib/apply-favicon";
 import { setDisplayHourCycle, setDisplayTimeZone } from "../lib/clock-format";
 import { currentSlug, isPreviewSlug } from "./preview-url";
 import { errorMessage } from "@main/services/errors";
+import { readableObjects } from "@main/services/layout-walk";
 import { logReadFailure } from "../lib/client-log";
 import { DOCS_CHANNEL, type DocsFrameData } from "@main/types/servicecue-publish";
 
@@ -148,7 +149,28 @@ function adoptState(next: StageState): void {
     next.appLogoMonochrome,
     next.appIconArt ? { art: next.appIconArt, background: next.appIconTabBackground } : null,
   );
-  publish({ state: next, isLoading: false, error: null });
+  publish({ state: readableViews(next), isLoading: false, error: null });
+}
+
+/**
+ * The state with every view's layout objects as a renderer can draw them: an
+ * entry the server holds that is not a layout object (a hand-edited or restored
+ * views.json: `null`, or an object with no config) is left out here, once, so
+ * no surface, embed or editor meets it. The server keeps it in the file. The
+ * same object back when there was nothing to leave out.
+ */
+export function readableViews(state: StageState): StageState {
+  if (!Array.isArray(state.views)) return state;
+  let changed = false;
+  const views = state.views.map((v) => {
+    const objects: unknown = v?.layout?.objects;
+    if (!Array.isArray(objects)) return v;
+    const readable = readableObjects(objects);
+    if (readable === objects) return v;
+    changed = true;
+    return { ...v, layout: { ...v.layout!, objects: readable } };
+  });
+  return changed ? { ...state, views } : state;
 }
 
 /**
@@ -211,7 +233,7 @@ function hydrate(reread = false): Promise<boolean> {
       // because they are different mornings: one is a wall that is fine and a
       // read that is not, the other is a wall with nothing on it.
       if (broadcastSinceHydrateStarted) {
-        console.warn("[useStageState] hydrate failed; keeping the newer broadcast", err);
+        logReadFailure("stage", "the stage state, keeping the newer broadcast", err);
         if (snapshot.isLoading) publish({ ...snapshot, isLoading: false });
         return true;
       }
@@ -222,7 +244,7 @@ function hydrate(reread = false): Promise<boolean> {
         logReadFailure("stage", "the stage state again", err);
         return false;
       }
-      console.error("[useStageState] hydrate error", err);
+      logReadFailure("stage", "the stage state", err);
       publish({ state: snapshot.state, isLoading: false, error: errorMessage(err) });
       return false;
     });
@@ -384,7 +406,7 @@ export function useStageState(): UseStageStateResult {
  *
  * Not connected is a state, not a failure, so while this is false those reads
  * are not made and the screen says to connect it: without credentials the
- * service types answer 502 and the rest answer empty (STYLE_GUIDE, "Not
+ * service types answer 400 and the rest answer empty (STYLE_GUIDE, "Not
  * connected is a state"). A stage state that could not be read counts as
  * connected — the reads are tried and say for themselves whether they fail,
  * rather than the screen waiting for ever on a state that is not coming.

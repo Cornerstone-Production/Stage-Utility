@@ -24,6 +24,7 @@
 // snooze time is now critical is the widget's call (see attention/snooze.ts),
 // because only the widget knows the item's current severity.
 
+import { Refused } from "./refused.js";
 import { addBroadcastListener, broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
 import { asPcoLive, serviceStarted } from "./live-service-gate.js";
@@ -41,24 +42,17 @@ import {
   type HomeSnooze,
   type HomeSnoozesState,
 } from "../types/home-snoozes.js";
-import { cleared } from "./timers.js";
+import { armTimeout, cleared } from "./timers.js";
 
 interface SnoozeFile {
   snoozes: HomeSnooze[];
 }
 
 /** A body that breaks a rule; the route answers it 400. */
-export class SnoozeRefused extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SnoozeRefused";
-  }
-}
+export class SnoozeRefused extends Refused {}
 
 const store = new DataStore<SnoozeFile>("home-snoozes.json", { snoozes: [] }, "runtime");
 
-// setTimeout takes a signed 32-bit number of milliseconds.
-const MAX_TIMER_MS = 2 ** 31 - 1;
 /** How long an owed save waits before it is tried again. */
 export const SAVE_RETRY_MS = 30_000;
 
@@ -89,10 +83,34 @@ export class HomeSnoozes {
   async start(): Promise<void> {
     const file = await store.load();
     const now = Date.now();
-    for (const s of file.snoozes ?? []) {
-      if (typeof s?.key !== "string" || !SNOOZE_KEY.test(s.key) || !isSeverity(s.severity)) continue;
-      if (s.expiresAt !== null && s.expiresAt <= now) continue;
-      this.snoozes.set(s.key, { key: s.key, severity: s.severity, at: Number(s.at) || now, expiresAt: s.expiresAt ?? null });
+    // A file that is not a list is as bad as a row that is not a snooze: held in
+    // memory as none, said on /log, and left on disk until the next save.
+    const rows: unknown[] = Array.isArray(file?.snoozes) ? file.snoozes : [];
+    if (file?.snoozes != null && !Array.isArray(file.snoozes)) {
+      console.warn("[home] home-snoozes.json does not hold a list of snoozes; starting with none");
+    }
+    const skipped: string[] = [];
+    for (const row of rows) {
+      const s = row as Partial<HomeSnooze> | null;
+      const key = typeof s?.key === "string" ? s.key : null;
+      const expiresAt = s?.expiresAt ?? null;
+      // Not a snooze: a bad key or severity, or an expiry that is not a time
+      // (a hand edit; Math.min over it is NaN). Said below, never silently dropped.
+      if (!s || key === null || !SNOOZE_KEY.test(key) || !isSeverity(s.severity) || (expiresAt !== null && (typeof expiresAt !== "number" || !Number.isFinite(expiresAt)))) {
+        skipped.push(key ?? typeof row);
+        continue;
+      }
+      // A lapsed snooze is the ordinary case, not a bad row.
+      if (expiresAt !== null && expiresAt <= now) continue;
+      // One past the 7-day backstop, which no snooze is given, is held to it.
+      const held = expiresAt === null ? null : Math.min(expiresAt, now + SNOOZE_BACKSTOP_MS);
+      this.snoozes.set(key, { key, severity: s.severity, at: Number(s.at) || now, expiresAt: held });
+    }
+    if (skipped.length > 0) {
+      const one = skipped.length === 1;
+      const shown = skipped.slice(0, 5).map((k) => k.slice(0, 60)).join(", ") + (skipped.length > 5 ? ", …" : "");
+      const detail = `skipped ${plural(skipped.length, "snooze")} in home-snoozes.json that ${one ? "is" : "are"} not valid (${shown}); the file keeps ${one ? "it" : "them"} until the next save`;
+      console.warn(`[home] ${scrub(detail)}`);
     }
     this.loaded = true;
     this.armExpiry();
@@ -192,8 +210,7 @@ export class HomeSnoozes {
     this.expiry = cleared(this.expiry);
     const times = [...this.snoozes.values()].flatMap((s) => (s.expiresAt === null ? [] : [s.expiresAt]));
     if (times.length === 0) return;
-    const wait = Math.min(MAX_TIMER_MS, Math.max(0, Math.min(...times) - Date.now()));
-    this.expiry = setTimeout(() => void this.lapse(), wait);
+    this.expiry = armTimeout(() => void this.lapse(), Math.min(...times) - Date.now());
     this.expiry.unref?.();
   }
 

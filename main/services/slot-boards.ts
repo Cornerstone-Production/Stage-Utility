@@ -18,9 +18,12 @@ import { canonicalJson } from "./canonical-json.js";
 
 /** Copies of `rows` with a new id on each, for rows being copied to another board:
  *  two boards must never share a slot row identity. `freshId` is passed in, not
- *  defaulted, so this file stays free of node:crypto (the renderer imports it). */
+ *  defaulted, so this file stays free of node:crypto (the renderer imports it).
+ *  A stored entry that is not an object is copied as it is, not made into a
+ *  slot with only an id; a list that is not a list comes back unchanged. */
 export function withFreshIds<T extends { id: string }>(rows: readonly T[], freshId: () => string): T[] {
-  return rows.map((r) => ({ ...r, id: freshId() }));
+  if (!Array.isArray(rows)) return rows as T[];
+  return rows.map((r) => (typeof r === "object" && r !== null ? { ...r, id: freshId() } : r));
 }
 
 type GridConfig = Extract<LayoutObjectConfig, { type: "slots-grid" }>;
@@ -45,7 +48,7 @@ export function forEachSlotsGrid(
   for (const v of views) {
     if (v.kind !== "custom" || !v.layout) continue;
     walkLayoutObjects(v.layout.objects, (o) => {
-      if (o.config.type === "slots-grid") cb(o.id, o.config, v);
+      if (o.config?.type === "slots-grid") cb(o.id, o.config, v);
     });
   }
 }
@@ -125,7 +128,7 @@ export function repointBoards(
     const objects = structuredClone(next.layout.objects);
     let touched = false;
     walkLayoutObjects(objects, (o) => {
-      if (o.config.type !== "slots-grid") return;
+      if (o.config?.type !== "slots-grid") return;
       if (!opts.legacy && hasLegacyGridFields(o.config)) return;
       const b = gridBoardId(o.config, o.id);
       const moved = b !== null ? to(b, `a slots widget (${o.id}) on "${v.name}"`) : undefined;
@@ -173,7 +176,9 @@ interface Pointer {
  * fills in on every read. A static slot keeps its own displayName and photo, so
  * those count there.
  */
-function layoutOf(slot: Slot): Record<string, unknown> {
+function layoutOf(slot: Slot): unknown {
+  // A stored entry that is not a slot compares as itself.
+  if (typeof slot !== "object" || slot === null) return slot;
   const { id: _id, device: _device, ...rest } = slot as Slot & Record<string, unknown>;
   const kind = slot.link?.kind;
   if (kind !== "static") {
@@ -194,15 +199,18 @@ function boardSignature(file: SlotsFile, id: string, columnWidthIn: number | nul
   if (!defaults?.size && !overrides?.size) return null;
   return canonicalJson({
     columnWidthIn,
-    defaults: [...(defaults ?? [])].sort(([a], [b]) => (a < b ? -1 : 1)).map(([t, slots]) => [t, slots.map(layoutOf)]),
+    defaults: [...(defaults ?? [])].sort(([a], [b]) => (a < b ? -1 : 1)).map(([t, slots]) => [t, Array.isArray(slots) ? slots.map(layoutOf) : slots]),
     overrides: [...(overrides ?? [])]
       .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([p, o]: [string, SlotsOverride]) => [p, o.serviceTypeId, o.sortDate ?? null, o.slots.map(layoutOf)]),
+      .map(([p, o]: [string, SlotsOverride]) => (o && Array.isArray(o.slots) ? [p, o.serviceTypeId, o.sortDate ?? null, o.slots.map(layoutOf)] : [p, o])),
   });
 }
 
 function cloneObjects(objects: readonly LayoutObject[]): LayoutObject[] {
-  return objects.map((o) => ({ ...o, config: { ...o.config }, ...(o.children ? { children: cloneObjects(o.children) } : {}) }));
+  // A stored entry that is not an object is copied as it is.
+  return objects.map((o) =>
+    typeof o !== "object" || o === null ? o : { ...o, config: { ...o.config }, ...(o.children ? { children: cloneObjects(o.children) } : {}) },
+  );
 }
 
 /**
@@ -256,6 +264,7 @@ export function migrateBoards(views: readonly View[], input: SlotsFile, now: str
     boards: new Map([...input.boards].map(([id, b]) => [id, { ...b }])),
     defaults: new Map(input.defaults),
     overrides: new Map(input.overrides),
+    ...(input.unreadable ? { unreadable: input.unreadable } : {}),
   };
   const viewsById = new Map(views.map((v) => [v.id, v]));
   const liftedWidth = new Map<string, number>();
@@ -286,7 +295,7 @@ export function migrateBoards(views: readonly View[], input: SlotsFile, now: str
     const objects = cloneObjects(v.layout.objects);
     let touched = false;
     walkLayoutObjects(objects, (o) => {
-      if (o.config.type !== "slots-grid") return;
+      if (o.config?.type !== "slots-grid") return;
       const c = o.config;
       const legacy = hasLegacyGridFields(c);
       let boardId: string | null;
@@ -427,6 +436,7 @@ export function migrateBoards(views: readonly View[], input: SlotsFile, now: str
           defaults: new Map(file.defaults),
           overrides: new Map(file.overrides),
           pendingMerges: new Map(mergedInto),
+          ...(file.unreadable ? { unreadable: file.unreadable } : {}),
         };
   for (const loser of mergedInto.keys()) {
     file.boards.delete(loser);

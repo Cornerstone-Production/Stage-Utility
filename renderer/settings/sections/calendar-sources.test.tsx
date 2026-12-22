@@ -175,6 +175,49 @@ describe("choosing a tag reaches the server", () => {
     ]);
   });
 
+  it("two ticks before the server answers both land: the second request carries the first", async () => {
+    // The server replaces BOTH lists whole, and the picker used to build each
+    // request from the view as last rendered. Nothing here re-renders the view
+    // (no broadcast arrives), which is exactly the window two quick ticks fall in.
+    await drawn();
+    sent = [];
+    await choose("calendars", "Main");
+    await choose("tags", /Departments · Alpha Ministry/);
+    await eventually(() => assert.equal(sent.filter((r) => r.method === "PATCH").length, 2, "not both ticks were sent"));
+    const [, second] = sent.filter((r) => r.method === "PATCH").map((r) => r.body as { calendarSources: CalendarSelection[] });
+    assert.deepEqual(
+      second.calendarSources,
+      [{ id: "cal-1", name: "Main" }],
+      "the second tick wiped the first: it was built from the stale view",
+    );
+  });
+
+  it("a refused save is not sent again with the next tick", async () => {
+    // The ref kept the rejected pair, so the next tick re-sent the failed change.
+    const realFetch = globalThis.fetch as (u: string, i?: RequestInit) => Promise<unknown>;
+    let patches = 0;
+    (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH" && ++patches === 1) {
+        sent.push({ url, method: "PATCH", body: JSON.parse(String(init.body)) });
+        return { ok: false, status: 500, statusText: "x", json: async () => ({ error: "no" }), text: async () => '{"error":"no"}' };
+      }
+      return realFetch(url, init);
+    };
+    try {
+      await drawn();
+      sent = [];
+      await choose("calendars", "Main");
+      await eventually(() => assert.equal(sent.filter((r) => r.method === "PATCH").length, 1));
+      await settle();
+      await choose("tags", /Departments · Alpha Ministry/);
+      await eventually(() => assert.equal(sent.filter((r) => r.method === "PATCH").length, 2));
+      const [, second] = sent.filter((r) => r.method === "PATCH").map((r) => r.body as { calendarSources: CalendarSelection[] });
+      assert.deepEqual(second.calendarSources, [], "the refused calendar tick rode along with the next one");
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    }
+  });
+
   it("says it is reading rather than claiming the read failed", async () => {
     // null was both "not fetched yet" and "fetch failed", so every page load
     // announced a failure for the length of a round trip.

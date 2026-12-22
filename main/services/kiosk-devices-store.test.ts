@@ -165,7 +165,7 @@ describe("releasing", () => {
 
   test("releasing something unknown changes nothing", () => {
     const before = [dev()];
-    assert.deepEqual(release(before, "nope"), before);
+    assert.equal(release(before, "nope"), before, "releasing nobody made a new array, which updateDevices reads as a change");
   });
 });
 
@@ -182,6 +182,16 @@ describe("recording what a probe saw", () => {
     const before = [dev({ ip: "1.2.3.4", hostname: "pi", os: "Linux" })];
     const after = touch(before, "d1", { ip: "1.2.3.4", hostname: "pi", os: "Linux", now: 9999 });
     assert.equal(after, before, "an identical probe caused a write");
+  });
+
+  test("a probe with no MACs (an agent that cannot read them) keeps the stored ones", () => {
+    const before = [dev({ macs: ["02:00:00:00:00:01"] })];
+    assert.equal(touch(before, "d1", { macs: [], now: 1 }), before, "an empty MAC list overwrote the stored hints");
+  });
+
+  test("a re-claim from a probe with no MACs keeps the stored ones", () => {
+    const { devices } = claim([dev({ macs: ["02:00:00:00:00:01"] })], "d1", "display-1", { macs: [] });
+    assert.deepEqual(devices[0].macs, ["02:00:00:00:00:01"], "an empty MAC list overwrote the stored hints");
   });
 
   test("a device we do not know is not added by a probe", () => {

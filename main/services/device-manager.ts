@@ -8,7 +8,10 @@ import type { CertificateEvent, DeviceChannel, DeviceProvider, Failure, TrustOut
 import type { ConnectionState } from "../types/integrations.js";
 import { providerRegistry } from "../providers/registry.js";
 import { stageController } from "./stage-controller.js";
-import { scrubCause, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
+
+/** How often a test looks again at a connection that is still connecting. */
+const CHECK_POLL_MS = 250;
 
 /** The provider and settings a provider was connected with. */
 export interface ConnectedWith {
@@ -42,6 +45,11 @@ export class DeviceManager {
   // connectionId → live provider entry
   private entries = new Map<string, RuntimeEntry>();
 
+  // connectionId → the one provider whose callbacks still count: set when it is
+  // created, so a connect in flight reports, and cleared once it is stopped. A
+  // replaced or stopped provider's late frames are dropped.
+  private current = new Map<string, DeviceProvider>();
+
   // Global metering/polling interval (ms) applied to every provider on connect.
   private meterRateMs = 1000;
 
@@ -72,6 +80,30 @@ export class DeviceManager {
     const provider = this.entries.get(connId)?.provider;
     if (!provider?.trustPresented) return { ok: false, reason: "The connection is not running. Turn it on first." };
     return provider.trustPresented(sha256);
+  }
+
+  /**
+   * Test a running connection: wait out a connect in flight, then ask the
+   * driver, on its own connection, whether the device answers. Null when the
+   * connection is not running; a test never opens a second session to a device.
+   */
+  async check(connId: string, timeoutMs: number): Promise<{ ok: boolean; message: string } | null> {
+    const provider = this.entries.get(connId)?.provider;
+    if (!provider) return null;
+    // A fault the operator just fixed should not wait out the back-off to show it.
+    if (provider.getConnectionState() === "error") provider.retryNow?.();
+    let waited = 0;
+    while (provider.getConnectionState() === "connecting" && waited < timeoutMs) {
+      await new Promise((resolve) => setTimeout(resolve, CHECK_POLL_MS));
+      waited += CHECK_POLL_MS;
+    }
+    const state = provider.getConnectionState();
+    if (state !== "connected") {
+      const said = provider.getConnectionFailure()?.detail;
+      return { ok: false, message: said ?? (state === "connecting" ? `Still connecting after ${timeoutMs / 1000} s` : "Not connected") };
+    }
+    const failure = (await provider.check?.(Math.max(timeoutMs - waited, CHECK_POLL_MS))) ?? null;
+    return failure ? { ok: false, message: failure.detail } : { ok: true, message: "Connected" };
   }
 
   /** Set the global metering interval. Takes effect for connections opened after this. */
@@ -115,12 +147,7 @@ export class DeviceManager {
       const conn = wanted.get(id);
       if (conn && conn.providerId === entry.providerId && sameJson(meaningful(conn.config), meaningful(entry.config))) continue;
       console.log(`[device-manager] ${conn ? "reconnecting changed" : "disconnecting removed/disabled"} connection: ${id}`);
-      try {
-        await entry.provider.disconnect();
-      } catch (err) {
-        console.error("[device-manager] disconnect error for:", id, scrubError(err));
-      }
-      this.entries.delete(id);
+      await this.stopProvider(id, entry.provider);
     }
 
     // Connect new/updated enabled connections.
@@ -161,15 +188,27 @@ export class DeviceManager {
 
       const connectionId = conn.id;
       const connectionName = conn.name;
+      this.current.set(connectionId, provider);
+      let droppedLate = false;
+      const isCurrent = (): boolean => {
+        if (this.current.get(connectionId) === provider) return true;
+        if (!droppedLate) {
+          droppedLate = true;
+          console.warn(`[device-manager] ${scrub(connectionId)}: ignoring updates from a driver that was replaced or stopped`);
+        }
+        return false;
+      };
 
       // Namespace channelIds before forwarding to StageController.
       provider.onStatus((status) => {
+        if (!isCurrent()) return;
         const namespacedId = `${connectionId}::${status.channelId}`;
         stageController.applyDeviceStatus(namespacedId, { ...status, channelId: namespacedId });
       });
 
       // Forward async connection-state changes to WirelessManager.
       provider.onConnectionStateChange((newState, failure) => {
+        if (!isCurrent()) return;
         // Keep the in-memory WirelessConnection list consistent.
         const liveConn = connections.find((c) => c.id === connectionId);
         if (liveConn) {
@@ -179,7 +218,9 @@ export class DeviceManager {
         this.connectionStateListener?.(connectionId, newState, failure);
       });
       const connectedWith: ConnectedWith = { providerId: conn.providerId, config: { ...conn.config } };
-      provider.onCertificate?.((event) => this.certificateListener?.(connectionId, event, connectedWith));
+      provider.onCertificate?.((event) => {
+        if (isCurrent()) this.certificateListener?.(connectionId, event, connectedWith);
+      });
 
       conn.connection = "connecting";
       conn.message = null;
@@ -191,12 +232,16 @@ export class DeviceManager {
         this.entries.set(connectionId, { provider, connectionId, connectionName, ...connectedWith });
         conn.connection = provider.getConnectionState();
         Object.assign(conn, failureFields(provider.getConnectionFailure()));
-        console.log(`[device-manager] connected: ${connectionId} (${conn.name})`);
+        console.log(`[device-manager] connected: ${scrub(`${connectionId} (${conn.name})`)}`);
       } catch (err) {
         const msg = errorMessage(err);
         console.error("[device-manager] connect error for:", connectionId, scrubCause(msg));
+        // A connect can fail half-way, with a socket or a timer already open.
+        // Stopped before the error is written, so its "disconnected" does not
+        // replace it.
+        const stopFailed = await this.stopProvider(connectionId, provider);
         conn.connection = "error";
-        conn.message = `Connection failed: ${msg}`;
+        conn.message = `Connection failed: ${msg}${stopFailed ? `; stopping it also failed: ${stopFailed}` : ""}`;
       }
     }
   }
@@ -223,24 +268,26 @@ export class DeviceManager {
     return results;
   }
 
-  /** Summary connection state: "connected" if ANY entry is connected. */
-  getConnectionState(): ConnectionState {
-    if (this.entries.size === 0) return "disconnected";
-    for (const entry of this.entries.values()) {
-      if (entry.provider.getConnectionState() === "connected") return "connected";
-    }
-    return "disconnected";
+  private async disconnectAll(): Promise<void> {
+    for (const [id, entry] of this.entries) await this.stopProvider(id, entry.provider);
   }
 
-  private async disconnectAll(): Promise<void> {
-    for (const [id, entry] of this.entries) {
-      try {
-        await entry.provider.disconnect();
-      } catch (err) {
-        console.error("[device-manager] disconnect error for:", id, scrubError(err));
-      }
+  /**
+   * Disconnect a provider and forget it. Its own "disconnected" and offline
+   * frames still count; anything after does not. Returns why the disconnect
+   * failed, or null.
+   */
+  private async stopProvider(id: string, provider: DeviceProvider): Promise<string | null> {
+    let failed: string | null = null;
+    try {
+      await provider.disconnect();
+    } catch (err) {
+      failed = errorMessage(err);
+      console.error("[device-manager] disconnect error for:", id, scrubError(err));
     }
-    this.entries.clear();
+    if (this.entries.get(id)?.provider === provider) this.entries.delete(id);
+    if (this.current.get(id) === provider) this.current.delete(id);
+    return failed;
   }
 }
 

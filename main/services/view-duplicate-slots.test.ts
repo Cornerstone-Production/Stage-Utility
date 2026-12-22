@@ -17,6 +17,8 @@ tempDataDir("stage-view-duplicate-slots-", { home: true });
 const { stageController } = await import("./stage-controller.js");
 const { slotsStore } = await import("./slots-store.js");
 import type { SlotBoardMeta } from "../types/stage.js";
+import type { Slot } from "../types/pco.js";
+import type { View } from "../types/views.js";
 
 type Held = {
   state: { views: View[]; serviceTypeId: string | null; [k: string]: unknown };
@@ -78,6 +80,18 @@ describe("duplicating a view", () => {
     assert.notEqual(pad2.layout!.objects[0]!.id, "pad-grid", "the copy shares the widget's object id with its source");
     assert.equal(gridConfig(pad2).boardId, drums, "the copied widget shows a different board from its original");
     assert.equal((await slotsStore.listBoards()).size, before, "a plain duplicate made boards");
+  });
+
+  it("names a copied board within the cap, \" copy\" kept, when its source is at it", async () => {
+    const full = await board("w".repeat(80), ["Pastor"]);
+    ctl.state = {
+      ...ctl.state,
+      serviceTypeId: "st-1",
+      views: [{ id: "full", name: "Full", kind: "slots", surface: "display", createdAt: NOW, boardId: full }] as unknown as View[],
+    };
+    await stageController.duplicateView("full", "Full 2");
+    const copied = ctl.state.views.find((v) => v.name === "Full 2")!.boardId!;
+    assert.equal((await slotsStore.listBoards()).get(copied)?.name, `${"w".repeat(75)} copy`);
   });
 
   it("by default gives the copy duplicates of its boards, held in memory under their new ids", async () => {

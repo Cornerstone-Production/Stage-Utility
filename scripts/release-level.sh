@@ -21,26 +21,8 @@ set -euo pipefail
 
 range="${1:-}"
 root="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-# By assignment, so `set -e` acts on node's own exit status. A revert is not
-# breakable: it has no `!` form, and `git revert` writes its own subject.
-config=$(node -p "
-const scopes = require('$root/main/services/internal-scopes.json').scopes;
-const t = require('$root/main/services/commit-types.json');
-[scopes, t.minor, t.patch, [...t.minor, ...t.patch, ...t.invisible]].map((a) => a.join('|')).join('\n')")
-{ read -r internal; read -r minor; read -r patch; read -r breakable; } <<<"$config"
-
-# Through release-overrides.ts, which applies every `as` override whose commit
-# is in the range: a commit re-typed there releases at its new level. By
-# assignment, so a refused override (one that would raise a level) fails here.
-subjects=$(node --no-warnings "$root/scripts/release-overrides.ts" subjects ${range:+"$range"})
-bodies=$(git log --no-merges --format='%b' ${range:+"$range"})
-# `|| true`: grep -v exits 1 when it filters everything out, which under
-# pipefail would read as the script failing rather than as "nothing visible".
-visible=$(grep -viE "^($minor|$patch)\(($internal)\):" <<<"$subjects" || true)
-
-if grep -qE "^($breakable)(\([^)]+\))?!:" <<<"$subjects" \
-   || grep -q 'BREAKING CHANGE' <<<"$bodies"; then echo major
-elif grep -qE "^($minor)(\([^)]+\))?:" <<<"$visible"; then echo minor
-elif grep -qE "^($patch)(\([^)]+\))?:" <<<"$visible"; then echo patch
-else echo none
-fi
+# The rule itself is releaseLevel() in main/services/commit-subject.ts, which reads
+# subjects through the same parseSubject as the release notes and the update dialog.
+# release-overrides.ts applies every `as` override whose commit is in the range and
+# refuses one that would raise a level, which fails this script.
+exec node --no-warnings "$root/scripts/release-overrides.ts" level ${range:+"$range"}

@@ -1,32 +1,17 @@
 // csv-appender.ts — append-only writer for one source within one service.
 //
-// Two things this has to get right:
-//
-//   Serialisation. Samples arrive at 1 Hz and a second append can begin before the
-//   first resolves. fs.appendFile makes no interleaving promise at that
-//   granularity, and a spliced line is a corrupt row, so every write chains onto
-//   the one before it.
-//
-//   Ragged files. A meter that starts reporting a new metric mid-service changes
-//   the column set. Widening the file in place would leave earlier rows short and
-//   silently misaligned against the header, so a changed set moves to `spl.2.csv`
-//   and both files go in the manifest.
-//
-//   A file it cannot use. One that is there and cannot be read, or stops taking
-//   appends mid-service, is passed over the same way: the rows go on into the
-//   next file beside it, and the one passed over is left exactly as it was.
-//   Taking it for absent wrote a second header into the middle of a file this
-//   service had already recorded, or dropped every row for the rest of it.
-//
-// Nothing here throws at the caller. The recorders run on the live tick, and a gap
-// in the raw layer is recoverable where a crashed live service is not.
+// Three rules: every write chains onto the last (appendFile does not serialise
+// concurrent appends, and a spliced line is a corrupt row); a changed column set
+// rolls to `base.N.csv` rather than widening a file in place, and every file goes
+// in the manifest; a file that cannot be read or appended is passed over to the
+// next roll and left untouched. Never rejects: the recorders run on the live tick.
 
 import { errnoCode, errorMessage, isNotFound } from "../errors.js";
 import { scrub, scrubCause } from "../scrub.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { encodeRow, parseRows } from "../csv.js";
+import { completeRowsEnd, encodeRow, parseRows } from "../csv.js";
 
 /** Guard against an unbounded scan if a directory somehow fills with rolled files. */
 export const MAX_ROLL = 1000;
@@ -86,6 +71,21 @@ export class CsvAppender {
   }
 
   /**
+   * Cut an interrupted write's partial line off the end of a file about to be
+   * appended to. Left there, the next row is glued onto it: a torn first write
+   * `at,d` took the header to make `at,dat,db,…`, a header that matches no
+   * column set, and a torn row took the next row's cells. parseRows already
+   * reads past the partial, so nothing a reader saw is lost.
+   */
+  private async dropTornLine(file: string, name: string, head: FileHead): Promise<void> {
+    await fs.truncate(file, head.completeBytes);
+    console.warn(
+      `[archive] ${scrub(`${path.basename(this.dir)}/${name}`)}: dropped ${scrub(head.tornBytes)} byte(s) of a line ` +
+        "an interrupted write left incomplete, before appending to it.",
+    );
+  }
+
+  /**
    * Point at the file these headers belong in.
    *
    * Walks `spl.csv`, `spl.2.csv`, … and takes the first that either does not exist
@@ -98,23 +98,22 @@ export class CsvAppender {
     for (let i = 1; i <= MAX_ROLL; i++) {
       const name = i === 1 ? `${this.base}.csv` : `${this.base}.${i}.csv`;
       if (this.passedOver.has(name)) continue;
-      let existing: string[] | null;
+      const file = path.join(this.dir, name);
+      let existing: FileHead | null;
       try {
-        existing = await readHeader(path.join(this.dir, name));
+        existing = await readHead(file);
       } catch (err) {
         // Passed over only when the file is there and the failure is about it.
         // Passing over a name with no file walked every name to the roll limit
         // on a folder-wide failure, ending the archive until a restart; one
         // for a machine failure (EMFILE) rolled the file on every blip.
-        if (notAboutTheFile(err) || !(await isThere(path.join(this.dir, name)))) throw err;
+        if (notAboutTheFile(err) || !(await isThere(file))) throw err;
         this.passOver(name, err, "could not be read");
         continue;
       }
-      if (existing == null) {
-        await fs.appendFile(path.join(this.dir, name), encodeRow(headers), "utf8");
-      } else if (!sameColumns(existing, headers)) {
-        continue; // a different column set lives here — try the next
-      }
+      if (existing?.header && !sameColumns(existing.header, headers)) continue; // a different column set lives here — try the next
+      if (existing && existing.tornBytes > 0) await this.dropTornLine(file, name, existing);
+      if (!existing?.header) await fs.appendFile(file, encodeRow(headers), "utf8");
       this.activeHeaders = headers;
       this.activeFile = name;
       return;
@@ -144,10 +143,20 @@ function sameColumns(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-/** The header row of an existing file, or null when it does not exist or is empty
- *  (a file holding only a partial first write has no complete row yet). Throws
- *  for a file that is there and cannot be read. */
-async function readHeader(file: string): Promise<string[] | null> {
+/** What open() needs from a file already there. */
+interface FileHead {
+  /** The first complete row, or null when there is none yet: an empty file, or
+   *  one holding only a partial first write. */
+  header: string[] | null;
+  /** Bytes up to the end of the last complete row. */
+  completeBytes: number;
+  /** Bytes after it: a line an interrupted write left without its terminator. */
+  tornBytes: number;
+}
+
+/** The head of an existing file, or null when there is no file. Throws for a
+ *  file that is there and cannot be read. */
+async function readHead(file: string): Promise<FileHead | null> {
   let text: string;
   try {
     text = await fs.readFile(file, "utf8");
@@ -155,5 +164,11 @@ async function readHeader(file: string): Promise<string[] | null> {
     if (isNotFound(err)) return null;
     throw err;
   }
-  return parseRows(text)[0] ?? null;
+  const end = completeRowsEnd(text);
+  const completeBytes = Buffer.byteLength(text.slice(0, end), "utf8");
+  return {
+    header: parseRows(text.slice(0, end))[0] ?? null,
+    completeBytes,
+    tornBytes: Buffer.byteLength(text, "utf8") - completeBytes,
+  };
 }

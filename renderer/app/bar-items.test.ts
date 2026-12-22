@@ -346,3 +346,21 @@ describe("which readings are prose", () => {
     }
   });
 });
+
+test("isProseItem is false for an Object.prototype member name", async () => {
+  // `id in BAR_PROSE_ITEMS` walks the prototype, so a bar row id of "constructor" read as prose.
+  const { isProseItem } = await import("./bar-items.js");
+  for (const id of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+    assert.equal(isProseItem(id as never), false, id);
+  }
+  assert.equal(isProseItem("plan" as never), true);
+});
+
+test("visibleBarItems drops a saved id that is an Object.prototype member name", () => {
+  // BAR_ITEMS is null-prototype (externKeyed), so `id in BAR_ITEMS` is already
+  // safe. This holds that: unwrap the table and "constructor" reads as a real item.
+  assert.deepEqual(
+    visibleBarItems(["constructor", "__proto__", "toString", "clock", BAR_SPACER, "recording"]),
+    ["clock", BAR_SPACER, "recording"],
+  );
+});

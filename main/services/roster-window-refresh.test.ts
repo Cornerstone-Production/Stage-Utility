@@ -10,26 +10,27 @@
 // on a roster request a minute forever, including the ~95% of the week that is
 // not a service.
 //
-// These drive the REAL controller and the REAL timer wiring, with pcoService's
+// These drive the REAL controller and the REAL timer wiring, with pcoServicesApi's
 // roster read stubbed to count calls. Asserting on the source text would be
 // satisfied by a comment.
 
 import assert from "node:assert/strict";
-import { test, describe, beforeEach, afterEach } from "node:test";
+import { test, describe, beforeEach, afterEach, mock } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
 tempDataDir("roster-window-", { home: true });
 
 const { stageController, ROSTER_WINDOW_INTERVAL_MS } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } = await import("./service-window.js");
 
 const MIN = 60_000;
 
 type Internals = {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   teamMembers: unknown[];
   teamMembersKey: string | null;
   rosterRefreshTimer: unknown;
@@ -43,7 +44,7 @@ let calls = 0;
 /** What the stubbed PCO roster read returns next. */
 let roster: { id: string; name: string }[] = [];
 
-const realList = pcoService.listTeamMembers.bind(pcoService);
+const realList = pcoServicesApi.listTeamMembers.bind(pcoServicesApi);
 const realBroadcast = ctl.broadcast;
 let broadcasts = 0;
 
@@ -66,12 +67,13 @@ describe("roster refresh inside a service window", () => {
 
     // No service-type or plan id from any real organisation: made-up strings.
     ctl.state = { ...ctl.state, pcoConfigured: true, serviceTypeId: "1001", planId: "2001" };
-    ctl.pcoAppId = "app-id";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoHttp, "app-id", "secret");
+    // A tick also reads the prep tag groups, which the roster stub below does not cover.
+    stubPcoRequest(pcoHttp, () => jsonApi([]));
     ctl.teamMembers = [];
     ctl.teamMembersKey = null;
 
-    pcoService.listTeamMembers = (async () => {
+    pcoServicesApi.listTeamMembers = (async () => {
       calls++;
       return roster.map((m) => ({
         ...m,
@@ -82,7 +84,7 @@ describe("roster refresh inside a service window", () => {
         status: "C",
         notes: null,
       }));
-    }) as typeof pcoService.listTeamMembers;
+    }) as typeof pcoServicesApi.listTeamMembers;
 
     ctl.broadcast = () => {
       broadcasts++;
@@ -90,7 +92,8 @@ describe("roster refresh inside a service window", () => {
   });
 
   afterEach(() => {
-    pcoService.listTeamMembers = realList;
+    restorePcoRequest(pcoHttp);
+    pcoServicesApi.listTeamMembers = realList;
     ctl.broadcast = realBroadcast;
     stageController.stopAutoRefresh();
     serviceWindow.setWindows([]);
@@ -192,30 +195,18 @@ describe("roster refresh inside a service window", () => {
     // whatever the MEDIUM TTL happens to be that release — two ticks inside 45s
     // would collapse to one read, and a bump to that TTL would quietly stop the
     // roster moving.
-    pcoService.listTeamMembers = realList;
-    pcoService.clearCache();
-    const realFetch = globalThis.fetch;
-    let requests = 0;
-    globalThis.fetch = (async () => {
-      requests++;
-      return {
-        ok: true,
-        status: 200,
-        statusText: "OK",
-        headers: new Headers(),
-        json: async () => ({ data: [], included: [] }),
-        text: async () => "{}",
-      } as unknown as Response;
-    }) as typeof fetch;
+    pcoServicesApi.listTeamMembers = realList;
+    pcoServicesApi.clearCache();
+    const stub = stubPcoRequest(pcoHttp, () => jsonApi([]));
 
     try {
       inWindow(true);
       await ctl.rosterRefreshTick();
       await ctl.rosterRefreshTick();
-      assert.equal(requests, 2, "the second tick was served a cached roster");
+      const rosterReads = stub.urls.filter((u) => u.includes("/team_members")).length;
+      assert.equal(rosterReads, 2, "the second tick was served a cached roster");
     } finally {
-      globalThis.fetch = realFetch;
-      pcoService.clearCache();
+      pcoServicesApi.clearCache();
     }
   });
 
@@ -234,7 +225,7 @@ describe("roster refresh inside a service window", () => {
     const held = new Promise<void>((r) => {
       release = r;
     });
-    pcoService.listTeamMembers = (async () => {
+    pcoServicesApi.listTeamMembers = (async () => {
       calls++;
       await held; // still in flight while the plan changes underneath us
       return [
@@ -249,7 +240,7 @@ describe("roster refresh inside a service window", () => {
           notes: null,
         },
       ];
-    }) as typeof pcoService.listTeamMembers;
+    }) as typeof pcoServicesApi.listTeamMembers;
 
     const tick = ctl.rosterRefreshTick();
     // The plan rolls over while the request is out.
@@ -271,11 +262,11 @@ describe("roster refresh inside a service window", () => {
     const held = new Promise<void>((r) => {
       release = r;
     });
-    pcoService.listTeamMembers = (async () => {
+    pcoServicesApi.listTeamMembers = (async () => {
       calls++;
       await held;
       return [];
-    }) as typeof pcoService.listTeamMembers;
+    }) as typeof pcoServicesApi.listTeamMembers;
 
     const first = ctl.rosterRefreshTick();
     // listTeamMembers paginates and backs off on a 429, so a slow window can
@@ -316,6 +307,30 @@ describe("roster refresh inside a service window", () => {
       null,
       "a config restore pauses background work; a roster timer left running would " +
         "write over the snapshot being laid down",
+    );
+  });
+
+  test("a refresh interval saved past a day runs daily, with one line saying so, not every millisecond", (t) => {
+    // A refresh of 40000 minutes is past 2^31-1 ms, which setInterval runs as 1 ms:
+    // a full plan, roster and photo pull from Planning Center a thousand times a second.
+    stageController.stopAutoRefresh();
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+    t.after(() => {
+      stageController.stopAutoRefresh();
+      mock.timers.reset();
+    });
+    const lines = captureConsole(t, "log", "warn");
+    let refreshes = 0;
+    Object.assign(ctl, { autoRefreshTick: async () => void (refreshes += 1) });
+    t.after(() => delete (ctl as Record<string, unknown>).autoRefreshTick);
+    stageController.startAutoRefresh(40_000 * MIN);
+    for (let i = 0; i < 1000; i++) mock.timers.tick(1);
+    assert.equal(refreshes, 0, `refreshed ${refreshes} times in one second`);
+    mock.timers.tick(24 * 60 * MIN);
+    assert.equal(refreshes, 1, "the refresh stopped altogether");
+    assert.deepEqual(
+      lines.filter((l) => l.startsWith("[timers]")),
+      ["[timers] [stage-controller] auto-refresh: every 2400000000 ms is outside 60000..86400000 ms; running every 86400000 ms"],
     );
   });
 });

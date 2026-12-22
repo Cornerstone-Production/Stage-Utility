@@ -1,25 +1,14 @@
-// log-persist.ts — keeps the /log history across restarts.
-//
-// The ring buffer in log-buffer.ts is memory only, so every restart — an update,
-// a crash, a power cut, `systemctl restart` — erased the record of what led up to
-// it. That is exactly the window you want to read afterwards.
-//
-// Lines are appended to a size-capped file and the tail is replayed into the ring
-// buffer at startup. Two things keep it cheap:
-//
-//   Writes are batched. Patching console.* means this sits behind every log call
-//   in the app, and an fs.appendFileSync per line would put a synchronous disk
-//   write on the hot path — including inside the 1 Hz recorder loops. Lines are
-//   queued and flushed on a timer instead.
-//
-//   The file is hard-capped and trimmed at a line boundary, so it cannot grow
-//   without limit however long the server runs.
+// log-persist.ts — mirrors /log to a size-capped server.log and replays its tail
+// on boot. Writes are batched off the hot path (console.* is patched).
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { getUserDataPath } from "./app-paths.js";
+import { errorMessage } from "./errors.js";
 import { addLogLine, setLogSink, type StoredLogLine } from "./log-buffer.js";
+import { RepeatLog } from "./repeat-log.js";
+import { scrubCause } from "./scrub.js";
 import { trimFileToLastBytes } from "./trim-file.js";
 
 /** Roughly 10k lines at typical length, hard-capped by bytes rather than count so
@@ -31,21 +20,31 @@ export const REPLAY_LINES = 10_000;
  *  loses at most this much. */
 const FLUSH_MS = 2000;
 
+/** Marks a line whose backslashes are escaped (every line written since). A level
+ *  never contains a colon, so an older line cannot carry it. */
+const ESCAPED = ":e";
+
+/** Lines held for a retry while the disk will not take them. A dead disk would
+ *  otherwise grow the queue for as long as the server runs; the oldest go first. */
+const MAX_QUEUED = REPLAY_LINES;
+
 let queue: string[] = [];
+/** A write that fails keeps failing (a full or read-only disk): said once per outage. */
+const writeErrors = new RepeatLog("[log-persist] could not write server.log:");
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 
 export function serverLogPath(): string {
   return path.join(getUserDataPath(), "server.log");
 }
 
-/** Queue one line. Never throws, never touches the disk on the caller's thread.
- *
- *  Takes a StoredLogLine, not a LogLine: the seq is per-process and deliberately
- *  not written, so accepting the narrower shape says so in the signature. */
+/** Queue only; seq is per-process and not written. */
 export function persistLogLine(line: StoredLogLine): void {
   // A tab-separated head keeps the parse on replay unambiguous even when the
-  // message itself contains spaces or colons.
-  queue.push(`${line.t}\t${line.level}\t${line.msg.replace(/\n/g, "\\n")}`);
+  // message itself contains spaces or colons. Backslashes are escaped as well as
+  // newlines, so a literal \n (a scrubbed stack, a Windows path) replays as
+  // written; the level carries ESCAPED so the reader can tell these lines from
+  // older ones, which escaped newlines only.
+  queue.push(`${line.t}\t${line.level}${ESCAPED}\t${line.msg.replace(/\\/g, "\\\\").replace(/\n/g, "\\n")}`);
 }
 
 export function flushLogQueue(): void {
@@ -54,10 +53,20 @@ export function flushLogQueue(): void {
   queue = [];
   try {
     fs.appendFileSync(serverLogPath(), batch.join("\n") + "\n");
-    trim();
-  } catch {
-    /* logging must never break the app */
+  } catch (err) {
+    // Keep the lines for the next flush, oldest dropped past the bound. The
+    // report is a console line: stderr, /log, and (queued behind the held lines)
+    // server.log once the disk takes writes again. It is said once per outage,
+    // so it cannot refill the queue it is reporting on. Nothing throws: logging
+    // must never break the app.
+    queue = batch.concat(queue).slice(-MAX_QUEUED);
+    const failed = writeErrors.fail(`${scrubCause(errorMessage(err))} — the lines are held and retried at each flush`, Date.now());
+    if (failed.line) console.error(failed.line);
+    return;
   }
+  const healed = writeErrors.ok(Date.now());
+  if (healed.line) console.log(healed.line);
+  trim();
 }
 
 /** Keep only the last MAX_BYTES, cut at a line boundary so no partial line survives. */
@@ -81,11 +90,15 @@ export function readServerLogTail(maxLines = REPLAY_LINES): StoredLogLine[] {
       out.push({ t: "", level: "log", msg: l }); // pre-format or hand-edited line
       continue;
     }
-    const level = l.slice(a + 1, b) as StoredLogLine["level"];
+    const head = l.slice(a + 1, b);
+    const escaped = head.endsWith(ESCAPED);
+    const level = (escaped ? head.slice(0, -ESCAPED.length) : head) as StoredLogLine["level"];
+    const body = l.slice(b + 1);
     out.push({
       t: l.slice(0, a),
       level: ["log", "info", "warn", "error"].includes(level) ? level : "log",
-      msg: l.slice(b + 1).replace(/\\n/g, "\n"),
+      // A line written before backslashes were escaped is read as it always was.
+      msg: escaped ? body.replace(/\\(\\|n)/g, (_, c: string) => (c === "n" ? "\n" : "\\")) : body.replace(/\\n/g, "\n"),
     });
   }
   return out;

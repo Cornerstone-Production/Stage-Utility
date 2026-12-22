@@ -86,7 +86,7 @@ describe("it is wired the way it is tested", () => {
     // Destroying styling with no way back is worse than not offering the button.
     assert.match(
       EDITOR,
-      /onResetLook=\{withHistory\(/,
+      /onResetLook=\{\(\) => \{ pushHistory\(\); resetLook\(/,
       "reset must be undoable, like every other destructive edit here",
     );
   });

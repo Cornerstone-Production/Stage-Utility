@@ -109,6 +109,7 @@ describe("how the scripts are started", () => {
     assert.deepEqual(collect(), [
       ".github/workflows/ci.yml: node --import tsx --test scripts/servicecue-bundle-wrangler.test.ts",
       ".github/workflows/ci.yml: node --import tsx --test scripts/update-scripts.test.ts",
+      ".github/workflows/ci.yml: node scripts/check-display-bundle.ts",
       ".github/workflows/ci.yml: node scripts/ci-scope.ts",
       ".github/workflows/ci.yml: node scripts/ci-scope.ts",
       ".github/workflows/ci.yml: node scripts/run-tests.ts",
@@ -126,8 +127,10 @@ describe("how the scripts are started", () => {
       "package.json servicecue:bundle: node --import tsx scripts/servicecue-bundle.ts",
       "package.json servicecue:deploy-try: node --import tsx scripts/servicecue-deploy-try.ts",
       "package.json test: node scripts/run-tests.ts",
+      "package.json test:affected: node scripts/affected-tests.ts",
       "publish/servicecue/package.json deploy: node scripts/deploy.ts",
       "scripts/build-artifacts.sh: node --import tsx scripts/servicecue-bundle.ts",
+      "scripts/build-artifacts.sh: node scripts/build-inputs.ts",
       "scripts/build-artifacts.sh: node scripts/bundle-server.ts",
       "scripts/build-artifacts.sh: node scripts/stage-native-modules.ts",
       "scripts/release-level.sh: node --no-warnings scripts/release-overrides.ts",

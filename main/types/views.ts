@@ -10,45 +10,32 @@
 
 import type { CalendarSelection } from "./calendar.js";
 import { externKeyed } from "./extern-keyed.js";
-import type { Rotation } from "./output-format.js";
-
-export type ViewKind =
-  | "slots"
-  | "dashboard"
-  | "stage"
-  | "transcription"
-  | "custom"
-  | "script"
-  | "spl-rundown"
-  | "calendar";
+import { isOneLine, isRecord, storedOr } from "./is-record.js";
+import { isWalkable } from "./layout-object.js";
+import type { Rotation, VideoMode } from "./output-format.js";
+import type { OscArg, OscFeedbackBind } from "./osc.js";
 
 /**
- * Every ViewKind, as a record so the TYPE CHECKER refuses a missing one.
- *
- * This was a chain of `v === "..."` comparisons, which compiles perfectly well
- * with a kind left out — and a kind left out here is a kind the API silently
- * refuses to create, rejecting the request as malformed. A Record<ViewKind, true>
- * is the same check the compiler already does for the new-view dialog's labels.
+ * Every view kind, once. The union below is read off this list, so a kind has one
+ * spelling; the tables keyed by ViewKind (KIND_DRAWS_TOP_BAR, KIND_CAN_BE_CONSOLE)
+ * are what make the compiler refuse a kind they leave out.
  */
-const VIEW_KINDS: Record<ViewKind, true> = {
-  slots: true,
-  dashboard: true,
-  stage: true,
-  transcription: true,
-  custom: true,
-  script: true,
-  "spl-rundown": true,
-  calendar: true,
-};
+export const VIEW_KIND_IDS = [
+  "slots",
+  "dashboard",
+  "stage",
+  "transcription",
+  "custom",
+  "script",
+  "spl-rundown",
+  "calendar",
+] as const;
 
-/** Every ViewKind id, derived from the table the type checker keeps complete. */
-export const VIEW_KIND_IDS = Object.keys(VIEW_KINDS) as ViewKind[];
+export type ViewKind = (typeof VIEW_KIND_IDS)[number];
 
 /** Narrow an untrusted body value to a ViewKind. */
 export function isDisplayKind(v: unknown): v is ViewKind {
-  // hasOwn rather than `in`: the value is untrusted, and "toString" is `in`
-  // every object.
-  return typeof v === "string" && Object.hasOwn(VIEW_KINDS, v);
+  return (VIEW_KIND_IDS as readonly unknown[]).includes(v);
 }
 
 /** Empty only when `T` names every ViewKind; otherwise `never`, which nothing
@@ -328,6 +315,23 @@ export interface View {
    * this existed, which are treated as "no revision known" and never conflict.
    */
   layoutRev?: number;
+}
+
+/** A layout revision as it is stored and sent: a whole number of at least 0. */
+export function isLayoutRev(rev: unknown): rev is number {
+  return Number.isSafeInteger(rev) && (rev as number) >= 0;
+}
+
+/**
+ * A view's layout revision as the number a save counts up from and the
+ * stale-edit check compares: absent is 0, and a stored value that is not a whole
+ * number reads as the one it spells ("3" is 3), else 0. Counted on as stored, a
+ * revision of "3" became "31" on the next save.
+ */
+export function layoutRevOf(rev: unknown): number {
+  if (isLayoutRev(rev)) return rev;
+  if (typeof rev === "string" && /^\d{1,15}$/.test(rev)) return Number(rev);
+  return 0;
 }
 
 /**
@@ -1315,7 +1319,8 @@ export interface LayoutGroup {
  * length and can carry controls, drill-down targets and editable fields. A
  * single layout forced to serve both is worse at each.
  */
-export type ViewSurface = "display" | "console";
+export const VIEW_SURFACES = ["display", "console"] as const;
+export type ViewSurface = (typeof VIEW_SURFACES)[number];
 
 /** A View's surface. Absent means "display": a View written before this field
  *  existed was rendering on a wall screen, and anything unrecognised (a hand
@@ -1402,6 +1407,17 @@ export function screensShowing<T extends Pick<Output, "viewId">>(viewId: string,
   return outputs.filter((o) => o.viewId === viewId);
 }
 
+export const KIND_CAN_BE_CONSOLE: Record<ViewKind, boolean> = externKeyed({
+  custom: true,
+  calendar: true,
+  slots: false,
+  dashboard: false,
+  stage: false,
+  transcription: false,
+  script: false,
+  "spl-rundown": false,
+});
+
 /**
  * Can this view be a control surface: does what it draws have anything for
  * someone at the screen to operate?
@@ -1413,28 +1429,12 @@ export function screensShowing<T extends Pick<Output, "viewId">>(viewId: string,
  * screen and as a control surface and fails when this list and the renderer
  * disagree. Any view can be a wall view.
  *
- * A switch over every kind, not a list of the true ones: the build refuses a new
+ * A table over every kind, not a list of the true ones: the build refuses a new
  * kind until someone has decided which it is.
  */
 export function viewCanBeControlSurface(view: Pick<View, "kind">): boolean {
-  switch (view.kind) {
-    case "custom":
-    case "calendar":
-      return true;
-    case "slots":
-    case "dashboard":
-    case "stage":
-    case "transcription":
-    case "script":
-    case "spl-rundown":
-      return false;
-    default: {
-      // A kind read from disk that this build does not know: nothing to operate.
-      const _never: never = view.kind;
-      void _never;
-      return false;
-    }
-  }
+  // A kind read from disk that this build does not know is undefined here: nothing to operate.
+  return KIND_CAN_BE_CONSOLE[view.kind] === true;
 }
 
 /** A physical screen at a URL slug, routed to exactly one View (or none). */
@@ -1488,7 +1488,7 @@ export interface Output {
    *  output-format.ts. Absent means DEFAULT_VIDEO_MODE. Meaningful only for a
    *  screen bound to a DeckLink output of the Mac output helper, which reads it
    *  from `GET /api/outputs`. */
-  videoMode?: string;
+  videoMode?: VideoMode;
 }
 
 /** Per-output render descriptor so the kiosk needs no client-side joins. */
@@ -1553,8 +1553,61 @@ export function isLayoutShape(v: unknown): v is LayoutDTO {
   );
 }
 
-/** A view's `slotsLayout` as PATCH /api/views/:id and a restore take it: an
- *  object, or null for the default. An array is neither. */
+/** Every object in a layout tree one the walkers visit, at every depth. */
+function objectsReadable(objects: unknown): boolean {
+  return Array.isArray(objects) && objects.every((o) => isWalkable(o) && (o.children === undefined || objectsReadable(o.children)));
+}
+
+/**
+ * A layout as a ROUTE takes it: isLayoutShape, and every object (children
+ * included) an object with a `config` object. A null object or one with no
+ * config used to reach the controller and answer 500. Stored layouts and old
+ * bundles are held only to isLayoutShape, and the walkers skip what is not an
+ * object.
+ */
+export function isLayoutBody(v: unknown): v is LayoutDTO {
+  return isLayoutShape(v) && objectsReadable(v.objects);
+}
+
+export const LAYOUT_BODY_ERROR =
+  "body.layout must be an object with an objects array, every object having a config object, and a canvas of numeric width and height";
+
+/** A saved group's object as a route takes it: an object with a `config`
+ *  object, and every child one too, as isLayoutBody holds a layout's objects. */
+export function isLayoutObjectBody(v: unknown): v is LayoutObject {
+  return objectsReadable([v]);
+}
+
+/** Longest name a view, a screen, a saved layout or a saved group may be given:
+ *  a board's length, since a new slots view names its board after itself. */
+export const MAX_VIEW_NAME = 80;
+
+/** Longest NDI source name a view takes: NDI names are "MACHINE (Source)", far under this. */
+export const MAX_NDI_SOURCE = 256;
+
+/**
+ * Why `v` cannot be saved as the name in `field`, or null: text, on one line of
+ * at most MAX_VIEW_NAME characters (isOneLine), and not blank unless `blankOk`
+ * (a create, where a blank name takes the default). `stored` is the name held
+ * now, which saves back whatever it is (storedOr).
+ */
+export function nameProblem(v: unknown, field: string, opts: { stored?: string; blankOk?: boolean } = {}): string | null {
+  if (typeof v !== "string") return `${field} must be text`;
+  if (!opts.blankOk && !v.trim()) return `${field} must not be blank`;
+  return storedOr(v, opts.stored, (s) => isOneLine(s, MAX_VIEW_NAME)) ? null : `${field} must be one line of at most ${MAX_VIEW_NAME} characters`;
+}
+
+/** A view's `slotsLayout` as a restore takes it: an object, or null for the
+ *  default. An array is neither. */
 export function isSlotsLayoutValue(v: unknown): v is ViewSlotsLayout | null {
   return v === null || (typeof v === "object" && !Array.isArray(v));
+}
+
+/** A `slotsLayout` PATCH /api/views/:id may set: null to clear it, or a display
+ *  width that is a positive number, with a positive column width beside it from
+ *  an editor that still sends one. Anything else turned the alignment off under
+ *  a 200. */
+export function isSlotsLayoutBody(v: unknown): v is ViewSlotsLayout | null {
+  const positive = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n > 0;
+  return v === null || (isRecord(v) && positive(v.displayWidthIn) && (v.columnWidthIn === undefined || positive(v.columnWidthIn)));
 }

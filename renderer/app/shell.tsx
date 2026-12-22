@@ -180,8 +180,10 @@ function ShellFrame() {
   // page reached by a plain URL).
   if (isSharedChromelessPage) {
     return (
-      <div className="h-[100dvh] overflow-hidden bg-bg">
-        <UpdateNotices />
+      <div className="su-h-viewport overflow-hidden bg-bg">
+        {/* No UpdateNotices here: these pages are links handed to volunteers, and
+            a volunteer's tab would spend the one update announcement and could
+            dismiss the release dialog for every operator. */}
         {/* The same flex column the shell's content area uses: `content` is
             `flex-1 min-h-0`, which only bounds its height inside a flex
             column. Dropped straight into this block wrapper it grew to its
@@ -200,7 +202,7 @@ function ShellFrame() {
     //
     // No divider rules between the rail, the context bar and the content: the
     // surfaces already separate them, and 1px lines everywhere read as seams.
-    <div className="h-[100dvh] overflow-hidden bg-bg">
+    <div className="su-h-viewport overflow-hidden bg-bg">
       {/* Here rather than on Advanced: both notices are things you should hear
           about while doing something else. Advanced is where you go to ACT on an
           update, not where you find out there is one. */}

@@ -11,6 +11,9 @@ import { test, describe } from "node:test";
 
 import { AUTOMATION_TRIGGERS, triggersForChannel } from "./automation-triggers.js";
 import type { PvpLayerDTO } from "../types/pvp.js";
+import type { DeviceStatus } from "../types/devices.js";
+import type { Slot, SlotDevice } from "../types/pco.js";
+import { slotDevice } from "./slot-resolver.js";
 
 const NOW = Date.parse("2026-07-26T10:00:00Z");
 const live = (over: Record<string, unknown> = {}) => ({
@@ -205,6 +208,22 @@ describe("pco.item-due", () => {
     const start = NOW + 600_000;
     assert.equal(t.didFire(at(start - 10_000), at(start + 10_000), p, NOW), true);
     assert.equal(t.didFire(at(DOORS - 10_000), at(DOORS + 10_000), p, NOW), false);
+  });
+
+  test("the window is (from, to]: due at the close fires, due at the open does not", () => {
+    assert.equal(t.didFire(at(DOORS - 30_000), at(DOORS), params, NOW), true);
+    assert.equal(t.didFire(at(DOORS), at(DOORS + 30_000), params, NOW), false);
+  });
+
+  test("an unreadable item time, anchor time or clock never fires", () => {
+    const sched = (dueAt: string) =>
+      live({ serverNow: new Date(DOORS).toISOString(), itemSchedule: [{ title: "Doors Open", dueAt, exact: true }] });
+    const early = live({ serverNow: new Date(DOORS - 30_000).toISOString() });
+    assert.equal(t.didFire(early, sched("not a date"), params, NOW), false, "bad item time");
+    assert.equal(t.didFire(early, sched(""), params, NOW), false, "empty item time");
+    const noStart = { ...sched(new Date(DOORS).toISOString()), serviceTimeStartsAt: null };
+    assert.equal(t.didFire(early, noStart, { ...params, anchor: "service-start" }, NOW), false, "no service start");
+    assert.equal(t.didFire(live({ serverNow: "garbage" }), sched(new Date(DOORS).toISOString()), params, NOW), false, "bad clock");
   });
 
   test("does not fire when the payload carries no schedule", () => {
@@ -503,18 +522,38 @@ describe("spl thresholds", () => {
 
 // ── Wireless battery and RF ────────────────────────────────────────────────
 //
-// slots:devices broadcasts Record<slotId, DeviceStatus>; the human label is the
-// device's own `name`, and levels are `battery` (%) and `rfBars` (0-5).
+// slots:devices broadcasts Record<slotId, SlotDevice>. The payloads below are
+// built by the producer's own mapping (slotDevice, which broadcastDevices reads
+// from every slot), not written by hand: a hand-written DeviceStatus-shaped
+// fixture is what kept these two triggers green for as long as they could never
+// fire. `name` is the bound device's own name; `battery` is % and `rf` is 0-5.
 
 describe("wireless thresholds", () => {
-  const dev = (name: string, battery: number | null, rfBars: number | null, online = true) => ({
-    "slot-1": {
-      channelId: "c1", name, deviceType: "receiver", online,
-      rfBars, rfLevelDbm: null, battery, charging: null,
-      frequencyLabel: null, audioLevel: null, cycles: null, health: null, tempC: null,
-      updatedAt: new Date(NOW).toISOString(),
-    },
+  const status = (name: string, battery: number | null, rfBars: number | null, online: boolean): DeviceStatus => ({
+    channelId: name, name, deviceType: "receiver", online,
+    rfBars, rfLevelDbm: null, battery, charging: null,
+    frequencyLabel: null, audioLevel: null, cycles: null, health: null, tempC: null, batteryMinutes: null,
+    updatedAt: new Date(NOW).toISOString(),
   });
+  const boundSlot = (id: string, channelId: string | null): Slot =>
+    ({
+      id, order: 0, link: { kind: "empty" }, displayName: null, photoUrl: null,
+      deviceBinding: channelId ? { providerId: "p", channelId } : null, iemBinding: null,
+      deviceLabel: null, iemLabel: null, chargeSource: "mic", chargeBayId: null, hideRf: false,
+    }) as unknown as Slot;
+  /** What broadcastDevices sends: every slot's resolved device, keyed by slot id. */
+  const payload = (
+    ...mics: { slot: string; name: string | null; battery?: number | null; rf?: number | null; online?: boolean }[]
+  ): Record<string, SlotDevice> => {
+    const out: Record<string, SlotDevice> = {};
+    for (const m of mics) {
+      const ds = m.name === null ? [] : [status(m.name, m.battery ?? null, m.rf ?? null, m.online ?? true)];
+      out[m.slot] = slotDevice(boundSlot(m.slot, m.name), new Map(ds.map((d) => [d.channelId, d])));
+    }
+    return out;
+  };
+  const dev = (name: string, battery: number | null, rfBars: number | null, online = true) =>
+    payload({ slot: "slot-1", name, battery, rf: rfBars, online });
 
   test("battery-below fires on the crossing for the named mic", () => {
     const t = AUTOMATION_TRIGGERS["wireless.battery-below"];
@@ -552,6 +591,36 @@ describe("wireless thresholds", () => {
       t.didFire(dev("Vox 1", 80, 4), dev("Vox 1", 80, 1), { slot: "Vox 1", threshold: 2 }, NOW),
       true,
     );
+  });
+
+  test("two slots are told apart by the device they are bound to", () => {
+    const t = AUTOMATION_TRIGGERS["wireless.battery-below"];
+    const before = payload({ slot: "a", name: "Vox 1", battery: 25 }, { slot: "b", name: "Vox 2", battery: 25 });
+    const after = payload({ slot: "a", name: "Vox 1", battery: 25 }, { slot: "b", name: "Vox 2", battery: 18 });
+    assert.equal(t.didFire(before, after, { slot: "Vox 2", threshold: 20 }, NOW), true);
+    assert.equal(t.didFire(before, after, { slot: "Vox 1", threshold: 20 }, NOW), false);
+    assert.equal(t.didFire(before, after, { threshold: 20 }, NOW), true);
+  });
+
+  test("the threshold edge: sitting at it before and dropping under fires, landing on it does not", () => {
+    const t = AUTOMATION_TRIGGERS["wireless.battery-below"];
+    const p = { slot: "Vox 1", threshold: 20 };
+    assert.equal(t.didFire(dev("Vox 1", 20, 5), dev("Vox 1", 19, 5), p, NOW), true);
+    assert.equal(t.didFire(dev("Vox 1", 25, 5), dev("Vox 1", 20, 5), p, NOW), false);
+  });
+
+  test("a pack with no baseline, or a non-finite threshold, never fires", () => {
+    const t = AUTOMATION_TRIGGERS["wireless.battery-below"];
+    const before = payload({ slot: "a", name: "Vox 1", battery: 25 });
+    const after = payload({ slot: "a", name: "Vox 1", battery: 25 }, { slot: "b", name: "Vox 2", battery: 5 });
+    assert.equal(t.didFire(before, after, { threshold: 20 }, NOW), false, "new pack, no baseline");
+    assert.equal(t.didFire(dev("Vox 1", 25, 5), dev("Vox 1", 5, 5), { threshold: Number.NaN }, NOW), false);
+  });
+
+  test("a slot with no device bound never fires", () => {
+    const t = AUTOMATION_TRIGGERS["wireless.rf-below"];
+    const unbound = payload({ slot: "a", name: null });
+    assert.equal(t.didFire(unbound, unbound, { threshold: 5 }, NOW), false);
   });
 });
 
@@ -776,4 +845,41 @@ describe("ProVideoPlayer triggers", () => {
       }
     }
   });
+});
+
+// ── Start triggers across a drop ────────────────────────────────────────────
+
+describe("start triggers do not fire across a reconnect", () => {
+  // Every integration that publishes OFFLINE (output flags false) on a drop. The
+  // first poll back reads false -> true with nothing having started, and a rule
+  // bound to a start trigger would fire mid-service.
+  const SOURCES: { id: string; flag: string }[] = [
+    { id: "obs.streaming-started", flag: "streaming" },
+    { id: "obs.virtualcam-started", flag: "virtualCam" },
+    { id: "recording.started", flag: "recording" },
+    { id: "reaper.recording-started", flag: "recording" },
+    { id: "resi.went-live", flag: "live" },
+    { id: "youtube.went-live", flag: "live" },
+  ];
+  const ids = SOURCES.map((s) => `${s.id}:${s.flag}`).sort();
+
+  test("the start triggers covered are exactly this list", () => {
+    assert.deepEqual(ids, [
+      "obs.streaming-started:streaming",
+      "obs.virtualcam-started:virtualCam",
+      "recording.started:recording",
+      "reaper.recording-started:recording",
+      "resi.went-live:live",
+      "youtube.went-live:live",
+    ].sort());
+  });
+
+  for (const { id, flag } of SOURCES) {
+    test(`${id}: OFFLINE then running does not fire; a real start still does`, () => {
+      const t = AUTOMATION_TRIGGERS[id];
+      const snap = (connected: boolean, on: boolean) => ({ connected, [flag]: on });
+      assert.equal(t.didFire(snap(false, false), snap(true, true), {}, NOW), false, "reconnecting already running");
+      assert.equal(t.didFire(snap(true, false), snap(true, true), {}, NOW), true, "a real start");
+    });
+  }
 });

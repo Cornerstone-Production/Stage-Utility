@@ -43,6 +43,7 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { invoke } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
+import { logReadFailure } from "../lib/client-log";
 import type { PlanChecklistDTO, PlanChecklistRow } from "@main/services/plan-note-checklist";
 import { useStageState } from "./use-stage-state";
 import { reportFailure } from "../lib/report-failure";
@@ -96,6 +97,10 @@ const subscribers = new Set<() => void>();
  */
 let readSeq = 0;
 let inFlightRead: { seq: number; planId: string } | null = null;
+/** How long a failed read waits before it is tried again: use-plan-items' pace. */
+const RETRY_AFTER_FAILURE_MS = 60_000;
+/** The pending retry of a failed read; cleared whenever any read starts. */
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * Which write is the newest FOR A GIVEN ROW, so an older answer cannot overwrite
@@ -153,13 +158,17 @@ const getSnapshot = (): Snapshot => snapshot;
 function ensure(planId: string | null): void {
   if (!planId || inFlightRead?.planId === planId) return;
   if (snapshot.data?.planId === planId && !snapshot.error) return;
+  clearTimeout(retryTimer);
   const seq = ++readSeq;
   inFlightRead = { seq, planId };
   invoke<PlanChecklistDTO>("checklist:get")
     .then((d) => {
       if (inFlightRead?.seq !== seq) return;
       inFlightRead = null;
-      publish({ data: d, pending: {}, error: null });
+      // `pending` is kept only for the plan already on screen: a tick still in
+      // flight is not answered by a read of that plan, but row keys come from note
+      // text, so another plan's read would show this plan's unsaved tick.
+      publish({ ...snapshot, data: d, pending: d.planId === snapshot.data?.planId ? snapshot.pending : {}, error: null });
     })
     .catch((e: unknown) => {
       if (inFlightRead?.seq !== seq) return;
@@ -177,8 +186,14 @@ function ensure(planId: string | null): void {
       // 9am on a Sunday has something behind it in the browser console rather
       // than only a sentence on a wall. useStageState logs its hydrate failure
       // the same way.
-      console.warn("[plan-checklist] could not read the plan's notes", e);
-      publish({ ...snapshot, pending: {}, error: errorMessage(e) });
+      logReadFailure("plan-checklist", "the plan's notes", e);
+      publish({ ...snapshot, error: errorMessage(e) });
+      // And tried again while anything is still showing it, as use-plan-items
+      // does: the mount-time retry above never fires for consumers that stay
+      // mounted, which is every wall.
+      retryTimer = setTimeout(() => {
+        if (subscribers.size > 0) ensure(planId);
+      }, RETRY_AFTER_FAILURE_MS);
     });
 }
 
@@ -223,6 +238,7 @@ export function __resetForTests(): void {
   snapshot = { data: null, pending: {}, error: null };
   subscribers.clear();
   inFlightRead = null;
+  clearTimeout(retryTimer);
   readSeq = 0;
   writeSeq.clear();
 }
@@ -248,7 +264,7 @@ export function usePlanChecklist(): PlanChecklist {
     const withPending =
       Object.keys(pending).length === 0
         ? rows
-        : rows.map((r) => (r.key in pending ? { ...r, done: pending[r.key] } : r));
+        : rows.map((r) => (Object.hasOwn(pending, r.key) ? { ...r, done: pending[r.key] } : r));
     return { rows: withPending, error, toggle };
   }, [data, pending, planId, error, toggle]);
 }

@@ -17,15 +17,21 @@
 // that something contained a newline rather than the character silently
 // vanishing.
 
+import { cutText, UNSAFE_TEXT } from "../types/is-record.js";
+
 /**
- * Characters that break a log line or drive a terminal: C0 controls, DEL, the
- * C1 range, and the two Unicode line separators.
+ * What is escaped: everything UNSAFE_TEXT refuses in a name (C0 controls, DEL,
+ * the C1 range, the two Unicode line separators, and the bidirectional marks,
+ * overrides and isolates that make a line read as something it does not hold),
+ * and half a surrogate pair, which a cut elsewhere can leave and which a log
+ * reader shows as garbage.
  *
- * Written as escapes rather than literal bytes — a source file containing real
- * control characters is treated as binary by git and cannot be reviewed.
+ * A whole pair is matched first and kept by the replacer, so what is left to
+ * match a lone surrogate is only ever half of one. No lookbehind: this module
+ * reaches the stage display's bundle, and an old panel browser cannot parse one
+ * (scripts/check-display-bundle.ts).
  */
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const CONTROL = new RegExp(`${UNSAFE_TEXT.source}|[\\ud800-\\udbff][\\udc00-\\udfff]|[\\ud800-\\udfff]`, "g");
 
 const NAMED: Record<string, string> = {
   "\n": "\\n",
@@ -43,6 +49,16 @@ function escapeChar(c: string): string {
   return code <= 0xff
     ? `\\x${code.toString(16).padStart(2, "0")}`
     : `\\u${code.toString(16).padStart(4, "0")}`;
+}
+
+/**
+ * `text` with every character CONTROL matches written as a visible escape (`\n`,
+ * `\x1b`), and nothing else changed: no cut, and a backslash stays a backslash,
+ * so text already escaped passes through as it is. log-buffer runs every record
+ * through this, so no console call can forge a second line.
+ */
+export function escapeControl(text: string): string {
+  return text.replace(CONTROL, (c) => (c.length === 2 ? c : escapeChar(c)));
 }
 
 /**
@@ -65,8 +81,7 @@ export function scrub(value: unknown, max = MAX): string {
     }
   }
 
-  const escaped = text
-    .replace(CONTROL, escapeChar)
+  const escaped = escapeControl(text)
     // A no-op at runtime: the pass above has already turned every newline into
     // the two characters backslash-n, so there is nothing left for this to
     // remove. It is here because static analysis recognises exactly this shape
@@ -76,7 +91,7 @@ export function scrub(value: unknown, max = MAX): string {
     // thoroughly it is sanitised.
     .replace(/\n/g, "");
 
-  return escaped.length > max ? `${escaped.slice(0, max)}…` : escaped;
+  return escaped.length > max ? `${cutText(escaped, max)}…` : escaped;
 }
 
 /** How much of a stack trace, or of a failure's cause, can reach a log line. */
@@ -93,17 +108,57 @@ export function scrubCause(value: unknown): string {
 }
 
 /**
- * An error rendered for a log line: its stack when it has one, otherwise
- * whatever `scrub` makes of it.
- *
- * `console.error("[x] failed:", err)` hands log-buffer a raw Error, and
- * log-buffer renders `err.stack` — every line of which becomes its own record
- * on `/log`, with the provider's or the device's own text in the first one.
- * `scrub(err)` closes that by returning only `err.message`, which throws the
- * stack away; this keeps the stack and escapes it instead, so the one line that
- * reaches `/log` still says where the failure came from.
+ * An error rendered for a log line: its stack, cut to MAX_ERROR, when it has
+ * one, otherwise whatever `scrub` makes of it. `scrub(err)` keeps only
+ * `err.message`; this keeps where the failure came from.
  */
 export function scrubError(value: unknown, max = MAX_ERROR): string {
   if (value instanceof Error && typeof value.stack === "string") return scrub(value.stack, max);
   return scrub(value, max);
+}
+
+/** An IPv4 address, an IPv6 address written with `::` or in brackets, or a
+ *  `.local`, `.lan` or `.home.arpa` host name, each with any port after it, tried
+ *  in that order at each position. The IPv6 form only counts where the character
+ *  before it is not a word character or a colon, so `10:00:00` and `a::b` inside a
+ *  longer word are left alone. That test is made in code, not with a lookbehind,
+ *  which the stage display's old panel browsers cannot parse. */
+const ADDRESS_FORMS = [
+  /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b|\[[0-9a-f:.]+\](?::\d{1,5})?/iy,
+  /[0-9a-f]{0,4}(?::[0-9a-f]{0,4})*::[0-9a-f:.]*(?::\d{1,5})?/iy,
+  /\b[\w-]+(?:\.[\w-]+)*\.(?:local|lan|home\.arpa)\b(?::\d{1,5})?/iy,
+];
+const IPV6 = ADDRESS_FORMS[1];
+
+/** The length of the address that starts at `at`, or 0. */
+function addressAt(text: string, at: number): number {
+  for (const form of ADDRESS_FORMS) {
+    if (form === IPV6 && at > 0 && /[\w:]/.test(text[at - 1]!)) continue;
+    form.lastIndex = at;
+    const length = form.exec(text)?.[0].length ?? 0;
+    if (length > 0) return length;
+  }
+  return 0;
+}
+
+/**
+ * `text` with every network address in it replaced by `<address>`: for what a
+ * device said back (`connect ECONNREFUSED 10.0.0.5:8000`) where it is kept
+ * somewhere that outlives the moment, such as the automation activity log and
+ * the service archives it is mirrored into. The server log keeps the address.
+ */
+export function hideAddresses(text: string): string {
+  let out = "";
+  let kept = 0;
+  for (let at = 0; at < text.length; ) {
+    const length = addressAt(text, at);
+    if (length === 0) {
+      at++;
+      continue;
+    }
+    out += `${text.slice(kept, at)}<address>`;
+    at += length;
+    kept = at;
+  }
+  return out + text.slice(kept);
 }

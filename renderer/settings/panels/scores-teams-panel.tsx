@@ -52,6 +52,7 @@ import { errorMessage } from "@main/services/errors";
 import { invoke as ipc } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import { reportFailure } from "../../lib/report-failure";
+import { listLoadState, useLogLoadFailure } from "../../components/integration-row-list";
 
 /** The identity of a favourite. League AND id: ESPN's ids are unique per league. */
 const keyOf = (f: { league: string; teamId: string }): string => `${f.league}:${f.teamId}`;
@@ -71,7 +72,7 @@ type EditFavourites = (change: (current: ScoreFavourite[]) => ScoreFavourite[]) 
  * in a row is the intended flow, the list being multi-select. A browser opens
  * several connections per origin and orders nothing between them, so
  * `{favourites:[A,B]}` could reach the server after `{favourites:[A]}` was sent
- * but before it arrived; scoresStore.setFavourites replaces outright, so B was
+ * but before it arrived; setFavourites replaces outright, so B was
  * gone from disk with nothing on screen, in the log or in a toast to say so. The
  * operator found out the following Sunday, when the wall showed two of the three
  * teams they had ticked.
@@ -89,8 +90,10 @@ type EditFavourites = (change: (current: ScoreFavourite[]) => ScoreFavourite[]) 
  * stale ones.
  */
 function createFavouritesWriter(ports: {
-  /** The list as it stands, including an optimistic edit not yet confirmed. */
-  read: () => ScoreFavourite[];
+  /** The list as it stands, including an optimistic edit not yet confirmed.
+   *  Undefined until the stored list has been read: an edit then is refused,
+   *  never applied to an empty list and saved over the operator's teams. */
+  read: () => ScoreFavourite[] | undefined;
   /** Show a list. Optimistically before the write, the server's answer after. */
   paint: (favourites: ScoreFavourite[]) => void;
   /** Save the whole list. Resolves to what the server says it stored. */
@@ -107,7 +110,9 @@ function createFavouritesWriter(ports: {
     try {
       for (;;) {
         superseded = false;
-        const saved = await ports.write(ports.read());
+        const current = ports.read();
+        if (!current) return;
+        const saved = await ports.write(current);
         // Only the answer to the LATEST request may paint. An older one
         // describes a list the operator has already moved past, and painting it
         // is what let the panel disagree with the store.
@@ -130,7 +135,9 @@ function createFavouritesWriter(ports: {
   return (change) => {
     // From the cache, not from render state: two clicks inside one React batch
     // would both read the same stale array and the second would undo the first.
-    ports.paint(change(ports.read()));
+    const current = ports.read();
+    if (!current) return;
+    ports.paint(change(current));
     if (inFlight) superseded = true;
     else void run();
   };
@@ -215,6 +222,7 @@ export function TeamPicker({
   error,
   selected,
   onToggle,
+  disabled = false,
 }: {
   /** The league being browsed, or null for the sport step. */
   league: LeagueId | null;
@@ -226,6 +234,8 @@ export function TeamPicker({
   error: string | null;
   selected: ReadonlySet<string>;
   onToggle: (team: ScoreFavourite) => void;
+  /** Held shut until the followed teams have been read. */
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -267,6 +277,7 @@ export function TeamPicker({
       <PopoverPrimitive.Trigger asChild>
         <button
           type="button"
+          disabled={disabled}
           className={cn(
             // shrink-0 and whitespace-nowrap, because the row is
             // `justify-between` against a block that may take the width. Without
@@ -277,6 +288,7 @@ export function TeamPicker({
             "rounded-md border border-gray-a6 bg-gray-a2",
             "px-2.5 py-1 text-footnote text-gray-12",
             "focus:outline-none focus:border-focus focus:ring-1 focus:ring-focus",
+            "disabled:pointer-events-none disabled:opacity-40",
           )}
         >
           <span>Add a team</span>
@@ -439,6 +451,11 @@ export function ScoresTeamsPanel({ className }: { className?: string } = {}) {
     retry: 1,
   });
 
+  // Nothing is editable until the stored list has been read. A list that has not
+  // loaded, or failed to, is not an empty one: an edit built on it would save
+  // one team over every team the operator follows.
+  const loaded = favouritesQuery.isSuccess;
+  useLogLoadFailure("scores", "the followed teams", favouritesQuery.error);
   const favourites = favouritesQuery.data?.favourites ?? [];
   const selected = new Set(favourites.map(keyOf));
 
@@ -447,7 +464,10 @@ export function ScoresTeamsPanel({ className }: { className?: string } = {}) {
   // queryClient is stable for the life of the provider.
   const writerRef = useRef<EditFavourites | null>(null);
   writerRef.current ??= createFavouritesWriter({
-    read: () => queryClient.getQueryData<ScoresConfig>(FAVOURITES_KEY)?.favourites ?? [],
+    read: () =>
+      queryClient.getQueryState<ScoresConfig>(FAVOURITES_KEY)?.status === "success"
+        ? queryClient.getQueryData<ScoresConfig>(FAVOURITES_KEY)?.favourites
+        : undefined,
     paint: (next) => queryClient.setQueryData<ScoresConfig>(FAVOURITES_KEY, { favourites: next }),
     write: (next) => ipc<ScoresConfig>("scores:setFavourites", { favourites: next }),
     onError: (err) => {
@@ -489,17 +509,20 @@ export function ScoresTeamsPanel({ className }: { className?: string } = {}) {
           error={teamsQuery.error ? errorMessage(teamsQuery.error) : null}
           selected={selected}
           onToggle={toggle}
+          disabled={!loaded}
         />
       </div>
 
-      {favouritesQuery.isError && (
-        <p className="flex items-start gap-1.5 text-caption1 text-red-11">
-          <TriangleAlertIcon className="mt-px size-3.5 shrink-0" />
-          <span>Could not read the followed teams — {errorMessage(favouritesQuery.error)}</span>
-        </p>
-      )}
+      {favouritesQuery.isError &&
+        listLoadState({
+          loading: favouritesQuery.isFetching,
+          error: favouritesQuery.error,
+          hasRows: false,
+          onRetry: () => void favouritesQuery.refetch(),
+          noun: "the followed teams",
+        })}
 
-      {favourites.length === 0 ? (
+      {!loaded ? null : favourites.length === 0 ? (
         <p className="rounded-md border border-dashed border-gray-a5 px-3 py-4 text-center text-caption1 text-fg-muted">
           No teams followed yet. Scores stay off until you add one.
         </p>

@@ -5,10 +5,8 @@
 // would be two code paths merging the same file.
 
 import { buildPlanBundle, planExportPreview } from "../plan-export.js";
-import { errorMessage } from "../errors.js";
 import { zonedDateKey } from "../app-timezone.js";
 import { attachmentDisposition, filenameSlug } from "../export-filename.js";
-import { PcoUrlRefused } from "../pco-path.js";
 import { type RouteCtx, json, error, queryFlag } from "./context.js";
 
 /** `sunday-am-2026-09-08.stage-plan.json`. Dated in the APP's zone, never the
@@ -24,22 +22,6 @@ export function planExportFilename(serviceTypeName: string, now: Date): string {
 function slotsScope(url: URL): "type" | "all" | null {
   const raw = url.searchParams.get("slots") ?? "type";
   return raw === "type" || raw === "all" ? raw : null;
-}
-
-/**
- * Both routes answer 400 the same way: an unknown type, an empty type and a
- * Planning Center that is not set up are the operator's query or configuration,
- * not a server fault.
- *
- * Matched on the message because there is no error class to match on — the
- * controller's assertPco throws a plain Error ("PCO not configured — add App ID
- * and Secret in Integrations settings"), as do the two direct checks beside it
- * ("Planning Center not configured").
- */
-function refuse(res: RouteCtx["res"], err: unknown): void {
-  const msg = errorMessage(err);
-  const refused = err instanceof PcoUrlRefused || /unknown service type|nothing to export|not configured/.test(msg);
-  error(res, msg, refused ? 400 : 500);
 }
 
 export async function planRoutes(c: RouteCtx): Promise<void> {
@@ -61,11 +43,7 @@ export async function planRoutes(c: RouteCtx): Promise<void> {
       error(res, `slots must be "type" or "all", not "${url.searchParams.get("slots")}"`);
       return;
     }
-    try {
-      json(res, await planExportPreview(serviceTypeId, slots));
-    } catch (err) {
-      refuse(res, err);
-    }
+    json(res, await planExportPreview(serviceTypeId, slots));
     return;
   }
 
@@ -87,17 +65,13 @@ export async function planRoutes(c: RouteCtx): Promise<void> {
       error(res, "patch and presets must be 1 or 0");
       return;
     }
-    try {
-      const bundle = await buildPlanBundle({ serviceTypeId, slots, patch, presets });
-      res.writeHead(200, {
-        "content-type": "application/json; charset=utf-8",
-        "content-disposition": attachmentDisposition(planExportFilename(bundle.plan!.serviceTypeName, new Date())),
-        "cache-control": "no-store",
-      });
-      res.end(JSON.stringify(bundle, null, 2));
-    } catch (err) {
-      refuse(res, err);
-    }
+    const bundle = await buildPlanBundle({ serviceTypeId, slots, patch, presets });
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "content-disposition": attachmentDisposition(planExportFilename(bundle.plan!.serviceTypeName, new Date())),
+      "cache-control": "no-store",
+    });
+    res.end(JSON.stringify(bundle, null, 2));
     return;
   }
 }

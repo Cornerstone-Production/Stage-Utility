@@ -13,9 +13,9 @@ follows the live or next Planning Center plan on its own.
 
 - **Top row** — a tab per sheet, an underline marking the active one, and **+** to
   add a sheet. The active tab carries a **⋯** menu with **Rename** (edits the tab in
-  place; Enter keeps the name, Escape abandons it) and **Delete sheet…** (asks first,
-  and is unavailable on the last sheet). At the right: **Import**, **Export** and
-  **Print**.
+  place; Enter keeps the name, Escape abandons it, and a name another sheet has is
+  refused) and **Delete sheet…** (asks first, and is unavailable on the last
+  sheet). At the right: **Import**, **Export** and **Print**.
 - **Second row** — **Inputs / Outputs**; **Editing**, which picks the Default patch,
   This week or a variant; **By rack / By device**; and the **Ripple** switch, which
   is shown in By rack only. On the Default patch the row offers **New variant**. With
@@ -34,6 +34,12 @@ follows the live or next Planning Center plan on its own.
 An unsaved-changes banner with **Save** and **Discard** floats at the top while the
 draft differs from the saved patch. Leaving the editor then (a sidebar link, Back,
 or closing the tab) asks first.
+
+Save sends the whole patch, so it is refused when another window has saved the patch
+since this one loaded it, rather than putting back what that window changed. The
+editor asks: **Reload theirs** loads the saved patch and discards your changes;
+**Keep mine** leaves your changes on screen, unsaved, and the next Save replaces
+theirs.
 
 ## Sheets
 
@@ -57,7 +63,11 @@ cells and ripple cleanly (`B-1` → `B-2`) in the patch table.
 Each device is one line — color, name, kind, and input/output counts. Click it to
 open its editor under the line: name, kind, channel counts, color (ten swatches or
 none), the connector-label generator, and **Remove device**. **Add device** appends a
-rack, opens it and selects its name for typing.
+rack, opens it and selects its name for typing. **Remove device** asks first, saying how many
+endpoints and hops go with it, and in how many variants and plans when it is more than the default
+patch: a removed rack takes its endpoints from the default patch, every variant and every week's
+tweaks, and any device takes the hops through it from all three. The removal lands in the
+editor's unsaved changes, so **Discard** brings the device back until the sheet is saved.
 
 A [stage plot](../features/stageplots.md#patch-link) connection point can link to a
 device: it takes the device's name and color, and a tap on it lists the channels whose
@@ -160,7 +170,22 @@ you filled from.
 — `B-1`, `S11`, and so on.
 
 **Import** accepts CSV and Excel with column mapping, for bringing in an existing
-spreadsheet.
+spreadsheet. A row's channel must be one whole number on the chosen rack, from 1 to
+its last channel; label text around it (`Ch 3`, `#3`) is fine. A row whose channel
+is anything else (`1-2`, `1.5`, past the rack's last channel) is flagged before
+**Apply import** and left out.
+
+An Excel file is read from its first sheet only, up to 5 MB, 8 MB once unpacked,
+and 5,000 rows, 100 columns (CV) and 100,000 cells,
+counted to the farthest cell holding something. Empty rows and cells, formatted or
+not, cost nothing and do not count. A file past one of these is refused with the
+limit it hit. The usual cause is a stray value far below or to the right of the
+data: the refusal names where the sheet reaches, so delete the rows and columns
+past your data, save, and import again. A workbook is also refused for more than
+4 MB of text, 100,000 shared strings or 64,000 cell styles, and for XML no
+spreadsheet app writes (a tag with more than 64 attributes, nested more than 64
+deep, more than 100,000 cells holding something whatever rows they claim, or one
+part named as both the sheet and its text or styles).
 
 ## Export and print
 
@@ -171,6 +196,11 @@ Three ways out, beside Import. **Export** opens a menu of the two file formats:
 | **Export CSV** | anything that reads a spreadsheet, and re-importing here |
 | **Export Excel** | sending to someone — column widths set, header frozen |
 | **Print** | the copy that gets taped to the rack |
+
+A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return goes
+out in the CSV, and in the import template, with a `'` in front, so a spreadsheet
+shows it as text instead of running it as a formula; Import takes that `'` off
+again. Excel files hold every cell as text already.
 
 The file always covers the **one sheet you are looking at**. If you are editing a
 variant, that variant's patch is exported and its name is in the filename, so

@@ -44,9 +44,12 @@ import {
   type PairHalf,
   importedCueNames,
   importedCues,
+  togglePairSlug,
 } from "./companion-export.js";
+import { sameJson } from "./canonical-json.js";
 import { encodeAliases, nextAliases } from "./cue-aliases.js";
 import { type CuePair, cuePairs, stateBindingParams } from "./cue-pairs.js";
+import { parseLearning } from "./companion-state-learn.js";
 import { probeStateCandidates } from "./companion-state-probe.js";
 import {
   type ButtonFingerprint,
@@ -287,6 +290,7 @@ function renamePass(
     for (const alias of c.aliases) if (!held.has(alias)) held.set(alias, c.ruleId);
   }
   const wouldBe = importedCues(buttons);
+  const relabelledByRule = new Map(relabelled.map((r) => [r.ruleId, r]));
 
   // The candidates: a relabelled button whose cue was named after it and whose
   // new label yields a different, usable name.
@@ -295,9 +299,19 @@ function renamePass(
     const cue = byRuleId.get(r.ruleId);
     if (!cue?.name) continue;
     const target = wouldBe.get(`${r.button.page}:${r.button.row}:${r.button.col}`);
-    if (!target?.slug || target.slug === cue.name) continue;
-    if (!importedCueNames(r.was.label, r.button.pageName).includes(cue.name)) continue;
-    candidates.push({ cue, was: r.was, button: r.button, slug: target.slug, pair: target.pair });
+    if (!target?.slug) continue;
+
+    // Both halves of a toggle are fingerprinted against the same button.
+    const half = pairHalfOf(cue.name);
+    const partnerId = half && held.get(`${half.base}_${half.other}`);
+    const partner = partnerId ? relabelledByRule.get(partnerId) : undefined;
+    const toggle = partner?.button === r.button && partner.was.label === r.was.label ? half : null;
+    const pair = toggle
+      ? { base: target.pair?.base ?? togglePairSlug(target.slug, r.button.label), half: toggle.half }
+      : target.pair;
+    const slug = pair ? `${pair.base}_${pair.half}` : target.slug;
+    if (slug === cue.name || !importedCueNames(r.was.label, r.button.pageName, toggle?.half).includes(cue.name)) continue;
+    candidates.push({ cue, was: r.was, button: r.button, slug, pair });
   }
 
   const claimed = new Set<string>();
@@ -369,11 +383,11 @@ interface Candidate {
 }
 
 /** `projectors_on` -> the pair's base and the other half's suffix, or null. */
-function pairHalfOf(name: string): { base: string; other: PairHalf } | null {
+function pairHalfOf(name: string): { base: string; half: PairHalf; other: PairHalf } | null {
   for (const [half, other] of [["on", "off"], ["off", "on"]] as const) {
     if (name.endsWith(`_${half}`)) {
       const base = name.slice(0, -`_${half}`.length);
-      if (base) return { base, other };
+      if (base) return { base, half, other };
     }
   }
   return null;
@@ -627,6 +641,27 @@ export interface ReconcileRun {
    * was nothing on screen to notice.
    */
   failed: ReconcileFailure[];
+  /** True when Companion was read again mid-pass and the pass stopped writing: its counts describe the export before. */
+  superseded: boolean;
+}
+
+/** Trigger params the pass reads: names, spoken words, and the pair's binding and candidates. */
+const DECIDED_PARAMS = ["name", "aliases", "says", "stateVariable", "stateOnValue", "stateOffValue", "stateCandidates"];
+
+/**
+ * What the pass decides a rule from: the button it presses, DECIDED_PARAMS and
+ * the learning state. Without the times a pass stamps (lastSeenAt, probedAt), so
+ * two passes that decided the same thing at different moments agree.
+ */
+function decidedFrom(r: Rule): unknown {
+  const learning = parseLearning(r.trigger.params);
+  return [
+    r.action.id,
+    { ...readFingerprint(r.action.params), lastSeenAt: null },
+    r.trigger.id,
+    DECIDED_PARAMS.map((k) => r.trigger.params[k] ?? ""),
+    { ...learning, observed: [...learning.observed], probedAt: null },
+  ];
 }
 
 /**
@@ -639,6 +674,8 @@ export interface ReconcileRun {
  * Returns null when the export could not be read, having changed nothing.
  */
 export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
+  // Before the read: an invalidate during it must count, even one the read's own retry absorbed.
+  const generation = companionApi.generation;
   const result = await companionApi.fetchExport();
   if (!result.ok) return null;
 
@@ -683,41 +720,74 @@ export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
   }
 
   let applied = 0;
+  let superseded = false;
   const failed: ReconcileFailure[] = [];
+  const decided = new Map(rules.map((r) => [r.id, r]));
   for (const change of changes) {
     // A refusal to rename has no patch and still has something to say.
     if (!change.patch && !change.triggerPatch) {
       if (change.renameLog) console.warn(scrub(change.renameLog, LOG_MAX));
       continue;
     }
-    // RE-READ, immediately before the write, never from the snapshot above.
-    // `rules` was taken before Companion was even dialled, and the write below
-    // is `{ ...rule.action, params: { ...rule.action.params, ...patch } }` — so
-    // every OTHER field of the action and the trigger goes back as it was when
-    // the pass started. An operator who saved the rule while it ran (a `room`
-    // typed in, a says edited, the action swapped for another) had that change
-    // silently reverted by a housekeeping sweep they never asked for.
-    const rule = automationEngine.listRules().find((r) => r.id === change.ruleId);
-    if (!rule) {
-      // Deleted while the pass was running. Not an error, but not silent
-      // either: the log is where a status that never appeared is explained.
-      console.warn(
-        `[companion] cue ${scrub(change.label, LOG_MAX)}: deleted while reconciling; status not saved`,
-      );
-      continue;
-    }
+    // Decided from `rules`, read before Companion was dialled. Written only if
+    // what it was decided from (see decidedFrom) still reads the same on the
+    // rule and the other half of its pair, checked in the save's own turn: a
+    // button re-picked or a binding typed during the pass is newer than anything
+    // decided here. Any other field saved meanwhile is kept, as the patch is
+    // merged onto the rule as it is then. Two passes at once decide the same
+    // patch, so one already applied is no edit to warn about.
+    const pair = pairs.find((p) => p.on.id === change.ruleId || p.off.id === change.ruleId);
+    const basis = (list: (id: string) => Rule | undefined) =>
+      (pair ? [pair.on.id, pair.off.id] : [change.ruleId]).map((id) => {
+        const r = list(id);
+        return r && decidedFrom(r);
+      });
+    const before = basis((id) => decided.get(id));
+    const turn: { skipped?: "edited" | "applied" | "dropped"; rule?: Rule } = {};
+    // Deleted while the pass was running. Not an error, but not silent either:
+    // the log is where a status that never appeared is explained.
+    const deleted = (now: readonly Rule[]) => {
+      if (now.some((r) => r.id === change.ruleId)) return false;
+      console.warn(`[companion] cue ${scrub(change.label, LOG_MAX)}: deleted while reconciling; status not saved`);
+      return true;
+    };
+    if (deleted(automationEngine.listRules())) continue;
     try {
       // ONE save for both halves of what this pass decided about the rule. Two
       // updateRule calls would broadcast twice and could leave the name renamed
       // with the fingerprint unwritten.
-      await automationEngine.updateRule(rule.id, {
-        ...(change.patch
-          ? { action: { ...rule.action, params: { ...rule.action.params, ...change.patch } } }
-          : {}),
-        ...(change.triggerPatch
-          ? { trigger: { ...rule.trigger, params: { ...rule.trigger.params, ...change.triggerPatch } } }
-          : {}),
+      const now = await automationEngine.updateRule(change.ruleId, (rule, list) => {
+        const patch = {
+          ...(change.patch ? { action: { ...rule.action, params: { ...rule.action.params, ...change.patch } } } : {}),
+          ...(change.triggerPatch
+            ? { trigger: { ...rule.trigger, params: { ...rule.trigger.params, ...change.triggerPatch } } }
+            : {}),
+        };
+        turn.rule = { ...rule, ...patch };
+        turn.skipped = companionApi.generation !== generation
+          ? "dropped"
+          : sameJson(decidedFrom(turn.rule), decidedFrom(rule))
+          ? "applied"
+          : sameJson(basis((id) => list.find((r) => r.id === id)), before)
+            ? undefined
+            : "edited";
+        return turn.skipped ? null : patch;
       });
+      if (turn.skipped === "dropped") {
+        // A new host was saved, or Refresh read Companion again, after this pass read
+        // the export: everything left was decided about a Companion it no longer has.
+        console.warn("[companion] Companion was read again while reconciling; this pass wrote nothing more");
+        superseded = true;
+        break;
+      }
+      if (deleted(now)) continue;
+      if (turn.skipped === "edited") {
+        console.warn(`[companion] cue ${scrub(change.label, LOG_MAX)}: edited while reconciling; left for the next pass`);
+        continue;
+      }
+      // What the other half of the pair is checked against: this pass's own write is not an edit.
+      if (turn.rule) decided.set(change.ruleId, turn.rule);
+      if (turn.skipped) continue;
       applied++;
       // The barrier is HERE, at the console call, not inside the pure pass that
       // built the sentence: scrub() has to be visible at the log site or the
@@ -772,7 +842,7 @@ export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
   // changed nothing is 24 lines a day burying the ones that matter. Every
   // actual decision already has its own line above; this one exists to give
   // those a total.
-  if (applied > 0 || failed.length > 0) {
+  if (!superseded && (applied > 0 || failed.length > 0)) {
     console.log(
       `[companion] reconciled ${scrub(checked)} cues: ${scrub(counts["in-place"])} in place, ` +
         `${scrub(counts.moved)} moved, ${scrub(counts.missing)} missing`,
@@ -785,7 +855,7 @@ export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
   // ever asks a Companion that just answered. See companion-connections.ts for
   // why a connection's health is what explains a switch reading unknown.
   await reportConnectionHealth();
-  return { checked, applied, counts, failed };
+  return { checked, applied, counts, failed, superseded };
 }
 
 /**

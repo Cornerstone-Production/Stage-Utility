@@ -29,6 +29,10 @@ const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../test-fixtures/router.js");
 const { FORM_MASK, MASK } = await import("../../../main/services/mask.js");
+
+/** A secret field showing a stored secret: empty, with the mask as its placeholder, never as its value. */
+const STORED = { value: "", placeholder: FORM_MASK };
+const shown = (el: HTMLInputElement) => ({ value: el.value, placeholder: el.placeholder });
 const { checkPublishToken } = await import("../../../main/services/servicecue-publish-rules.js");
 import type { DeployStatus } from "../../../main/types/servicecue-publish-status.js";
 
@@ -117,6 +121,8 @@ interface Server {
   /** How many reads of the settings have been made, and how long each takes to answer. */
   reads: number;
   slowRead: number;
+  /** How long a settings write takes to land: the server changes what it holds only when it does. */
+  slowSave: number;
   /** When set, a settings write is refused with this message, as the route refuses a bad token or address. */
   refuseSave: string | null;
   /** When set, a Cloudflare credentials write is refused with this message. */
@@ -143,6 +149,7 @@ beforeEach(() => {
     failRead: false,
     reads: 0,
     slowRead: 0,
+    slowSave: 0,
     refuseSave: null,
     refuseCredentials: null,
     generateRefusal: null,
@@ -169,6 +176,12 @@ beforeEach(() => {
       if (url === "/api/servicecue/publish") {
         server.posts.push(["save", body]);
         if (server.refuseSave) return reply(400, { error: server.refuseSave });
+        if (server.slowSave > 0) {
+          return new Promise((resolve) => setTimeout(() => {
+            server.dto = server.save(body);
+            resolve(ok(server.dto));
+          }, server.slowSave));
+        }
         server.dto = server.save(body);
         return ok(server.dto);
       }
@@ -220,6 +233,7 @@ const fire = {
   change: (el: Element, init: Parameters<typeof fireEvent.change>[1]) => act(async () => void fireEvent.change(el, init)),
   blur: (el: Element, init?: Parameters<typeof fireEvent.blur>[1]) => act(async () => void fireEvent.blur(el, init)),
   focus: (el: Element) => act(async () => void fireEvent.focus(el)),
+  keyDown: (el: Element, init: Parameters<typeof fireEvent.keyDown>[1]) => act(async () => void fireEvent.keyDown(el, init)),
 };
 
 const card = () => screen.getByRole("region", { name: "Public link" });
@@ -287,17 +301,35 @@ describe("Not set up", () => {
     assert.match(a.rel, /noreferrer/);
   });
 
+  test("the publishing token field is masked and asks the browser not to offer it to a password manager", async () => {
+    await mount();
+    const el = input("Publishing token");
+    assert.equal(el.type, "password");
+    assert.equal(el.autocomplete, "new-password", "autoComplete=off is ignored on a password field, so the token can land in the password manager");
+  });
+
   test("puts a stored token back when its field is emptied and left, so the switch can still turn on", async () => {
     server.dto = { ...off(), url: ORIGIN, token: MASK };
     await mount();
     assert.equal(sw().disabled, false);
-    await fire.change(input("Publishing token"), { target: { value: "" } });
+    await fire.keyDown(input("Publishing token"), { key: "Backspace" });
     assert.equal(sw().disabled, true, "an emptied field is not the stored token while it is being edited");
     await fire.blur(input("Publishing token"));
     await settle();
-    assert.equal(input("Publishing token").value, FORM_MASK, "the field stayed blank with the token still stored");
+    assert.deepEqual(shown(input("Publishing token")), STORED, "the field stayed blank with the token still stored");
     assert.equal(sw().disabled, false, "the switch stayed off with a token stored");
     assert.deepEqual(server.posts, []);
+  });
+
+  test("a stored token does not turn the switch on for an address it was not saved for, and says why", async () => {
+    server.dto = { ...off(), url: ORIGIN, token: MASK };
+    await mount();
+    assert.equal(sw().disabled, false);
+    await fire.change(input("Page address"), { target: { value: "https://another.example-account.example" } });
+    assert.equal(sw().disabled, true, "the server refuses a saved token for another address");
+    assert.match(text(), /A different address needs its token: paste it again\./);
+    await fire.change(input("Page address"), { target: { value: ORIGIN } });
+    assert.equal(sw().disabled, false, "the saved address has its token back");
   });
 
   test("turns on once both fields are filled, and not before", async () => {
@@ -420,8 +452,8 @@ describe("Not set up, making the token here", () => {
     ]);
     assert.equal(screen.queryByRole("alertdialog"), null);
     assert.ok(text().includes("Saved. The page takes it."), text());
-    assert.equal(input("Publishing token").value, FORM_MASK);
-    assert.equal((screen.getByLabelText("API token") as HTMLInputElement).value, FORM_MASK, "the API token saved still shows as typed, not as stored");
+    assert.deepEqual(shown(input("Publishing token")), STORED);
+    assert.deepEqual(shown((screen.getByLabelText("API token") as HTMLInputElement)), STORED, "the API token saved still shows as typed, not as stored");
     assert.equal(sw().disabled, false, "the switch cannot be turned on with the token made here");
     assert.equal(screen.queryByRole("button", { name: "Paste a token instead" }), null);
     assert.equal(text().includes(CF_TOKEN), false);
@@ -667,7 +699,7 @@ describe("Publishing", () => {
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
     assert.equal(input("Page address").value, ORIGIN);
     assert.equal(input("Publishing token").type, "password");
-    assert.equal(input("Publishing token").value, FORM_MASK);
+    assert.deepEqual(shown(input("Publishing token")), STORED);
   });
 
   test("saves a token typed over the mask, to the same address, when the field is left", async () => {
@@ -678,7 +710,7 @@ describe("Publishing", () => {
     await eventually(() => assert.equal(server.posts.length, 1));
     await settle();
     assert.deepEqual(server.posts[0], ["save", { token: "tok-new" }], "the address was sent with a token for the same address");
-    await eventually(() => assert.equal(input("Publishing token").value, FORM_MASK));
+    await eventually(() => assert.deepEqual(shown(input("Publishing token")), STORED));
   });
 
   test("says so when the server refuses a token typed in the connection fields, and stays publishing", async () => {
@@ -695,10 +727,10 @@ describe("Publishing", () => {
   test("puts the stored token back when its field is emptied and left, and sends nothing", async () => {
     await mount();
     await fire.click(screen.getByRole("button", { name: "Cloudflare connection" }));
-    await fire.change(input("Publishing token"), { target: { value: "" } });
+    await fire.keyDown(input("Publishing token"), { key: "Backspace" });
     await fire.blur(input("Publishing token"));
     await settle();
-    assert.equal(input("Publishing token").value, FORM_MASK, "the field stayed blank while the server still holds the token");
+    assert.deepEqual(shown(input("Publishing token")), STORED, "the field stayed blank while the server still holds the token");
     assert.deepEqual(server.posts, []);
   });
 
@@ -771,7 +803,7 @@ describe("Publishing", () => {
     await eventually(() => assert.ok(text().startsWith(head("Off")), text()));
     assert.deepEqual(server.posts, [["save", { enabled: false }]]);
     assert.equal(input("Page address").value, ORIGIN);
-    assert.equal(input("Publishing token").value, FORM_MASK);
+    assert.deepEqual(shown(input("Publishing token")), STORED);
     assert.equal(sw().disabled, false, "both fields are stored, so it can be switched straight back on");
     assert.ok(screen.queryByText(/may still show the last rundown/) === null, "a note about the page's copy with nothing to say");
   });
@@ -813,6 +845,26 @@ describe("Publishing", () => {
       seen.push(stateOf() ?? "");
     }
     assert.equal(seen.includes("publishing"), false, `the card went back to Publishing: ${seen.join(",")}`);
+  });
+
+  test("drops a read that began during a write and lands after it, instead of putting the old copy back", async () => {
+    // The poll starts inside the write's own window (after the write cancelled what was running), carries the
+    // copy from before the save, and lands after the answer was adopted.
+    await mount({ pollMs: 20 });
+    server.slowRead = 150;
+    server.slowSave = 60;
+    await fire.click(sw());
+    const seen: string[] = [];
+    const deadline = Date.now() + 500;
+    while (Date.now() < deadline) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      seen.push(stateOf() ?? "");
+    }
+    const saved = seen.findIndex((x) => x !== "publishing");
+    assert.ok(saved >= 0, `the save never showed: ${seen.join(",")}`);
+    assert.equal(seen.slice(saved).includes("publishing"), false, `the saved switch looked undone: ${seen.join(",")}`);
   });
 
   test("follows the server while the page is open", async () => {

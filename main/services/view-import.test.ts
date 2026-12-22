@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, describe, test, beforeEach } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 
 // A real data directory, never the operator's.
 tempDataDir("su-import-");
@@ -13,7 +15,7 @@ const { buildViewBundle } = await import("./view-export.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { oscManager } = await import("./osc-manager.js");
 const { rosstalkManager } = await import("./rosstalk-manager.js");
-const { rosstalkStore } = await import("./rosstalk-store.js");
+const { rosstalkTargets } = await import("./rosstalk-store.js");
 
 const { stageController } = await import("./stage-controller.js");
 // The controller holds the views the import adds to, so a test that seeds the file loads them too.
@@ -112,7 +114,7 @@ describe("importing a bundle", () => {
   test("slot rows that are not a list are refused before any write", async () => {
     await assert.rejects(
       () => applyViewBundle(bundle({ sideData: { slots: { "view-1": { "st": "nope" } }, notes: {}, serviceCueLayouts: [] } })),
-      /not a list/,
+      /must be a list of slots/,
     );
     assert.deepEqual(await viewsStore.load(), []);
   });
@@ -134,14 +136,49 @@ describe("importing a bundle", () => {
     ["a rosstalk entry with a bad config", { targets: { osc: [], rosstalk: [{ ...RT, config: { family: "nope" } }] } }, /RossTalk target 1: .*config\.family/],
     ["a rosstalk config that is a string", { targets: { osc: [], rosstalk: [{ ...RT, config: "x" }] } }, /RossTalk target 1: .*config must be an object/],
   ];
+  // The image lists are read only after the targets and images are written.
+  for (const field of ["missingImages", "omittedImages"]) {
+    for (const value of [5, "layout-images/a.png", [1], { a: 1 }]) {
+      badTargets.push([`${field} of ${JSON.stringify(value)}`, { targets: { osc: [OSC], rosstalk: [] }, [field]: value }, new RegExp(`${field} is not a list of image names`)]);
+    }
+  }
   for (const [what, over, message] of badTargets) {
     test(`${what} is refused by name, and nothing is written`, async () => {
       await assert.rejects(() => applyViewBundle(bundle(over)), message);
       assert.deepEqual(await viewsStore.load(), [], "a view landed from a file that was refused");
       assert.deepEqual(await oscStore.load(), [], "an OSC target was written");
-      assert.deepEqual(await rosstalkStore.loadTargets(), [], "a RossTalk target was written");
+      assert.deepEqual(await rosstalkTargets.load(), [], "a RossTalk target was written");
     });
   }
+
+  // A subscribe interval is a timer's cadence. A file exported before it had a
+  // range can hold anything, and refusing it refused the whole view.
+  test("an OSC subscribe interval outside 1 to 60 s imports clamped, and one that is not a number imports unset", async (t) => {
+    const lines = captureConsole(t, "log");
+    await applyViewBundle(
+      bundle({
+        targets: {
+          osc: [
+            { ...OSC, id: "osc-slow", config: { ...OSC.config, subscribeIntervalSec: 3000 } },
+            { ...OSC, id: "osc-junk", name: "Sound", config: { ...OSC.config, subscribeIntervalSec: "often" } },
+            { ...OSC, id: "osc-fine", name: "Video", config: { ...OSC.config, subscribeIntervalSec: 9 } },
+          ],
+          rosstalk: [],
+        },
+      }),
+    );
+    const sub = (name: string) => (oscManager.listTargets().find((x) => x.name === name)?.config as Record<string, unknown> | undefined)?.subscribeIntervalSec;
+    assert.equal(sub("Lights"), 60);
+    assert.equal(sub("Sound"), undefined);
+    assert.equal(sub("Video"), 9);
+    assert.deepEqual(
+      lines.filter((l) => l.includes("subscribe interval")),
+      [
+        '[view-import] OSC target "Lights": subscribe interval 3000 s is not a whole number of seconds from 1 to 60; imported as 60',
+        '[view-import] OSC target "Sound": subscribe interval "often" is not a number; imported unset, so it runs at 9 s',
+      ],
+    );
+  });
 
   test("adds the view without touching what is already there", async () => {
     await seedViews([
@@ -205,7 +242,7 @@ describe("importing a bundle", () => {
     const t = { id: "rt-1", name: "Switcher", enabled: false, config: { host: "192.168.1.60", port: 7788, family: "carbonite" as const } };
     const first = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [t] } }));
     assert.deepEqual(first.targetsAdded, [{ kind: "rosstalk", id: "rt-1", name: "Switcher" }]);
-    assert.ok((await rosstalkStore.loadTargets()).some((x) => x.id === "rt-1"), "the imported target is not in the file");
+    assert.ok((await rosstalkTargets.load()).some((x) => x.id === "rt-1"), "the imported target is not in the file");
     assert.ok(rosstalkManager.listTargets().some((x) => x.id === "rt-1"), "the imported target is not in the server");
     const again = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [{ ...t, name: "Theirs" }] } }));
     assert.deepEqual(again.targetsKept, [{ kind: "rosstalk", id: "rt-1", name: "Theirs" }]);
@@ -245,6 +282,25 @@ describe("importing a bundle", () => {
     await oscManager.removeTarget({ id: made.id });
     await applyViewBundle(exported);
     assert.equal(oscManager.listTargets().find((x) => x.id === made.id)?.enabled, false, "a target exported switched off arrived on");
+  });
+
+  test("an OSC and a RossTalk target past a route's bounds import fitted, not refused, each change said", async (t) => {
+    // A file from a release before the bounds: fitted as a restore fits it, so the
+    // view still lands. Refused, the whole import is lost for one long name.
+    const logged = captureConsole(t, "log");
+    const longName = `Front\n${"x".repeat(300)}`;
+    await applyViewBundle(bundle({
+      targets: {
+        osc: [{ id: "osc-long", name: longName, enabled: false, config: { host: "192.168.1.50", port: 8000 } }],
+        rosstalk: [{ id: "rt-long", name: "Switcher", enabled: false, config: { host: "a\nb", port: 7788, family: "carbonite" } }],
+      },
+    }));
+    const osc = (await oscStore.load()).find((x) => x.id === "osc-long");
+    assert.ok(osc && osc.name.length <= 80 && !osc.name.includes("\n"), `the OSC name was not fitted: ${JSON.stringify(osc?.name)?.slice(0, 40)}`);
+    const rt = (await rosstalkTargets.load()).find((x) => x.id === "rt-long");
+    assert.deepEqual(rt?.config, { port: 7788, family: "carbonite" }, "the RossTalk target kept a multi-line host");
+    const lines = logged.filter((l) => l.startsWith("[view-import]") && /OSC target osc-long's name|RossTalk target rt-long's host/.test(l));
+    assert.equal(lines.length, 2, `one line per change: ${JSON.stringify(logged)}`);
   });
 
   test("a target that is not here is added", async () => {
@@ -357,6 +413,26 @@ describe("a bundle carrying two ServiceCue presets with one id", () => {
     assert.equal(said.some((k) => k.includes('ServiceCue layout "Here" — kept the one already here')), true);
     assert.equal(said.some((k) => /imported as .*that name was taken here/.test(k)), true, JSON.stringify(said));
   });
+
+  test("skips a layout whose fields are not their type, and drops a field a layout does not have", async () => {
+    // Stored, a layout with columns that are not a list stopped every read and save of the
+    // layouts; the import says so and leaves it out instead.
+    const { serviceCueLayoutsStore } = await import("./servicecue-layouts-store.js");
+    await serviceCueLayoutsStore.save([]);
+    const report = await applyViewBundle(bundle({
+      sideData: {
+        slots: {}, notes: {},
+        serviceCueLayouts: [
+          { id: "jam", name: "Jam", order: 0, columns: "Audio" },
+          { id: "extra", name: "Extra", order: 1, columnRoles: [], lanAddress: "192.0.2.10" },
+        ],
+      },
+    }));
+    assert.equal(report.skipped.some((k) => k === 'ServiceCue layout "Jam": a field is not valid'), true, JSON.stringify(report.skipped));
+    const saved = await serviceCueLayoutsStore.load();
+    assert.deepEqual(saved.map((l) => l.id), ["extra"]);
+    assert.equal("lanAddress" in saved[0], false, "an imported field a layout does not have was stored");
+  });
 });
 
 // ── Plan exports ────────────────────────────────────────────────────────────
@@ -370,7 +446,7 @@ const { slotsStore } = await import("./slots-store.js");
 const { patchStore } = await import("./patch-store.js");
 const { presetsStore } = await import("./presets-store.js");
 
-const slotRow = (id: string) => ({ id, label: id, link: { kind: "static" as const } });
+const slotRow = (id: string) => ({ id, link: { kind: "static" as const, label: id, color: "#334455" } });
 const slotsView = (id: string, name: string) => ({ id, name, kind: "slots", createdAt: 0, layout: null });
 
 /** A plan bundle over one slots view, with the type's board on it. */
@@ -783,9 +859,9 @@ describe("patch variants", () => {
 
   test("a patch save that fails on a file names no file on the server in the report the browser reads", async () => {
     await blankPatch();
-    const store = patchStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/patch.json'"); };
+    const store = patchStore as unknown as { update: unknown };
+    const real = store.update;
+    store.update = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/patch.json'"); };
     try {
       const report = await applyViewBundle(withVariant());
       const line = report.skipped.find((k) => k.startsWith("patch variants — could not be saved"));
@@ -793,7 +869,7 @@ describe("patch variants", () => {
       assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
       assert.match(line, /EACCES/, "the code is lost");
     } finally {
-      store.save = real;
+      store.update = real;
     }
   });
 
@@ -803,11 +879,21 @@ describe("patch variants", () => {
     // reporting "added" for a variant that never reached disk is the other half
     // of the same lie.
     await blankPatch();
-    const store = patchStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("disk full"); };
+    const store = patchStore as unknown as { update: unknown };
+    const real = store.update;
+    // Runs the merge, as the real update does, so the outcomes are claimed, and
+    // then fails the write: the report must take them back.
+    store.update = async (change: (f: unknown) => unknown) => {
+      change(await patchStore.load());
+      throw new Error("disk full");
+    };
+    const logged: string[] = [];
+    const realLog = console.log;
+    console.log = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
     try {
       const report = await applyViewBundle(withVariant());
+      console.log = realLog;
+      assert.ok(!logged.some((l) => /patch variant .*: added/.test(l)), `/log says a variant was added that was never saved:\n${logged.join("\n")}`);
       assert.equal(report.views.length, 1, "the views were rolled back over a patch save");
       assert.ok(
         report.skipped.some((k) => k === "patch variants — could not be saved: disk full"),
@@ -818,16 +904,21 @@ describe("patch variants", () => {
         "the report claims a variant was added that was never saved",
       );
     } finally {
-      store.save = real;
+      console.log = realLog;
+      store.update = real;
     }
   });
 
   test("a patch saved while the stage plot points could not follow it keeps its outcomes, and says so", async () => {
     await blankPatch();
     const { PatchLinksNotUpdated } = await import("./patch-store.js");
-    const store = patchStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new PatchLinksNotUpdated(new Error("stageplots.json is damaged")); };
+    const store = patchStore as unknown as { update: unknown };
+    const real = store.update;
+    // Runs the merge, as the real update does, and then fails the way it can.
+    store.update = async (change: (f: unknown) => unknown) => {
+      change(await patchStore.load());
+      throw new PatchLinksNotUpdated(new Error("stageplots.json is damaged"));
+    };
     const quiet = console.error;
     console.error = () => undefined;
     try {
@@ -835,7 +926,7 @@ describe("patch variants", () => {
       assert.ok(report.skipped.some((k) => k.startsWith("patch variants — saved, but the stage plot connection points")), JSON.stringify(report.skipped));
       assert.ok(report.patchVariants.some((p) => p.outcome === "added"), "a saved variant was dropped from the report");
     } finally {
-      store.save = real;
+      store.update = real;
       console.error = quiet;
     }
   });
@@ -913,9 +1004,9 @@ describe("presets", () => {
 
   test("a preset save that fails on a file names no file on the server in the report the browser reads", async () => {
     await presetsStore.save([p("p1", "Mine")] as never);
-    const store = presetsStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/presets.json'"); };
+    const store = presetsStore as unknown as { update: unknown };
+    const real = store.update;
+    store.update = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/presets.json'"); };
     try {
       const report = await applyViewBundle(planBundle({}, { slots: {}, presets: [p("p2", "New")] }));
       const line = report.skipped.find((k) => k.startsWith("presets — could not be saved"));
@@ -923,7 +1014,7 @@ describe("presets", () => {
       assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
       assert.match(line, /EACCES/, "the code is lost");
     } finally {
-      store.save = real;
+      store.update = real;
     }
   });
 
@@ -932,9 +1023,13 @@ describe("presets", () => {
     // save that never happened, so it must still be counted. p2 would have been
     // added, and was not.
     await presetsStore.save([p("p1", "Mine")] as never);
-    const store = presetsStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("disk full"); };
+    const store = presetsStore as unknown as { update: unknown };
+    const real = store.update;
+    // Runs the merge, as the real update does, and then fails the write.
+    store.update = async (merge: (list: unknown) => unknown) => {
+      merge(await presetsStore.load());
+      throw new Error("disk full");
+    };
     try {
       const report = await applyViewBundle(
         planBundle({}, { slots: {}, presets: [p("p1", "From the file"), p("p2", "New")] }),
@@ -946,7 +1041,7 @@ describe("presets", () => {
       );
       assert.deepEqual(report.presets, { added: 0, kept: 1, replaced: 0 });
     } finally {
-      store.save = real;
+      store.update = real;
     }
   });
 
@@ -954,7 +1049,7 @@ describe("presets", () => {
     await presetsStore.save([] as never);
     await assert.rejects(
       () => applyViewBundle(planBundle({}, { slots: {}, presets: [{ id: "p", name: "P" }] })),
-      /slot list/,
+      /must be a list of slots/,
     );
     assert.deepEqual(await viewsStore.load(), []);
     assert.deepEqual(await presetsStore.load(), []);
@@ -1109,5 +1204,140 @@ describe("an import beside an edit and a delete of other views", () => {
     const names = (await viewsStore.load()).map((v) => v.name).sort();
     assert.deepEqual(names, ["Alpha renamed", "Bravo", "Left Display"], "the import wrote back a list it read before the edit and the delete");
     assert.deepEqual(stageController.getState().views.map((v) => v.name).sort(), names, "memory is not what the file has");
+  });
+});
+
+describe("a bundle's board name or width past what a save takes", () => {
+  beforeEach(async () => {
+    await seedViews([] as never);
+  });
+
+  test("is fitted, not refused, and the report says so", async () => {
+    const long = `Mic\nBoard ${"x".repeat(120)}`;
+    const report = await applyViewBundle(
+      bundle({
+        views: [{ id: "view-1", name: "Mic Board", kind: "slots", createdAt: 0, layout: null, boardId: "b-src" }],
+        sideData: { slots: {}, boards: { "b-src": { name: long, columnWidthIn: 96 } }, notes: {}, serviceCueLayouts: [] },
+      }),
+    );
+    const boardId = (await viewsStore.load()).find((v) => v.id === report.views[0]!.id)!.boardId!;
+    const meta = (await slotsStore.listBoards()).get(boardId)!;
+    assert.equal(meta.columnWidthIn, 48);
+    assert.ok(meta.name.length <= 80 && !meta.name.includes("\n") && meta.name.startsWith("Mic Board x"), meta.name);
+    assert.equal(report.skipped.length, 2, report.skipped.join("\n"));
+  });
+});
+
+describe("a bundle's notes", () => {
+  test("content the page could not draw is left out and named in skipped, and the rest lands", async () => {
+    const { notesStore } = await import("./notes-store.js");
+    const report = await applyViewBundle(bundle({
+      views: [{
+        id: "view-1", name: "Left Display", kind: "custom", createdAt: 0,
+        layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [{ id: "n-1", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "notes" } }] },
+      }],
+      sideData: { slots: {}, notes: { "n-1": { text: { a: 1 }, items: [{ id: "r1", text: "Mics", done: false }] } }, serviceCueLayouts: [] },
+    }));
+    const landed = Object.values(notesStore.all());
+    assert.deepEqual(landed, [{ items: [{ id: "r1", text: "Mics", done: false }] }]);
+    assert.ok(report.skipped.some((s) => /notes in object n-1: text/.test(s)), JSON.stringify(report.skipped));
+  });
+});
+
+describe("a bundle's view names", () => {
+  test("a name a rename would refuse lands fitted to one line of 80 characters, reported as a rename", async () => {
+    const long = `Left\n${"d".repeat(2000)}`;
+    const report = await applyViewBundle(bundle({
+      views: [{ id: "view-1", name: long, kind: "custom", createdAt: 0, layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] } }],
+    }));
+    const landed = report.views[0];
+    assert.equal(landed.name, `Left ${"d".repeat(59)}`);
+    assert.equal(landed.renamedFrom?.length, 200);
+    assert.equal(stageController.getViews().find((v) => v.name === landed.name)?.name.length, 64);
+  });
+
+  test("a short name over two lines lands on one, reported as a rename", async () => {
+    // Under 80 characters, so only the one-line rule catches it.
+    const report = await applyViewBundle(bundle({
+      views: [{ id: "view-1", name: "Left\nwall", kind: "custom", createdAt: 0, layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] } }],
+    }));
+    assert.deepEqual(report.views[0], { id: report.views[0]!.id, name: "Left wall", renamedFrom: "Left\nwall" });
+    assert.ok(stageController.getViews().some((v) => v.name === "Left wall"));
+  });
+});
+
+// A view stored with a field a save would refuse is one every later restore has
+// to clean or leave out, so the file is refused, naming the view and the field,
+// by the check the restore applies (checkViewFields), before anything is written.
+const { notesStore } = await import("./notes-store.js");
+const { restoreCheckFor } = await import("./stores.js");
+describe("a bundle a restore could not take back whole", () => {
+  const view = (over: Record<string, unknown>) => ({ id: "v", name: "Odd", kind: "custom", createdAt: 0, layout: null, ...over });
+
+  test("is refused, naming the view and the field, with nothing written", async () => {
+    const boards = (await slotsStore.listBoards()).size;
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ views: [view({ kind: "wall" })] }, /view "Odd": its kind is not a kind this app has/],
+      [{ views: [view({ surface: 5 })] }, /view "Odd": its surface must be display or console/],
+      [{ views: [view({ hideChrome: "yes" })] }, /view "Odd": its hideChrome must be true or false/],
+      [{ views: [view({ slotsLayout: 3 })] }, /view "Odd": its slotsLayout must be an object or null/],
+      [{ views: [view({ kind: "slots", boardId: 7 })] }, /view "Odd": its boardId must be text or null/],
+      [{ views: [view({ calendarSources: "all" })] }, /view "Odd": its calendarSources must be a list/],
+      [{ views: [view({ ndiSource: "CAM\nB" })] }, /view "Odd": its NDI source must be one line/],
+      [{ views: [view({ layout: { version: 1, canvas: {}, objects: [] } })] }, /view "Odd": its layout is a layout the renderer cannot draw/],
+      [{ sideData: { slots: {}, notes: "a note" } }, /notes is not an object/],
+      [{ images: 5 }, /images is not an object/],
+      [{ missingImages: 5 }, /missingImages is not a list/],
+      [{ missingImages: [5] }, /missingImages is not a list/],
+    ];
+    for (const [over, refusal] of cases) {
+      await assert.rejects(() => applyViewBundle(bundle(over)), refusal, JSON.stringify(over));
+      assert.deepEqual(await viewsStore.load(), [], `a view was written despite refusing ${JSON.stringify(over)}`);
+      assert.equal((await slotsStore.listBoards()).size, boards, `a board was written despite refusing ${JSON.stringify(over)}`);
+    }
+  });
+
+  test("an accepted file leaves views and notes a restore takes back unchanged", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const objects = [{ id: "n1", x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "notes" } }];
+    await applyViewBundle(bundle({
+      views: [view({ surface: "console", layout: { version: 1, canvas: { width: 10, height: 10 }, objects } })],
+      // Content the notes reader cannot take whole is read as it reads a stored file.
+      sideData: { slots: {}, notes: { n1: { text: "kept", items: "not a list" } } },
+    }));
+    for (const file of ["views.json", "notes.json"]) {
+      const stored: unknown = JSON.parse(await fs.readFile(path.join(process.env.STAGE_UTILITY_DATA!, file), "utf8"));
+      const restored = await restoreCheckFor(file)!(stored);
+      assert.deepEqual(restored, { ok: true, value: stored }, `${file} would not restore as it was stored`);
+    }
+    assert.deepEqual(lines.filter((l) => l.startsWith("[config-snapshot]")), []);
+  });
+
+  test("a write that fails after the views landed is reported, so a retry does not store them twice", async (t) => {
+    // Once: the retry below is what an operator sends after a failure.
+    t.mock.method(notesStore, "set").mock.mockImplementationOnce(async () => {
+      throw new Error("disk full");
+    });
+    const lines = captureConsole(t, "error");
+    const file = bundle({
+      views: [view({ layout: { version: 1, canvas: { width: 10, height: 10 }, objects: [{ id: "n1", x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "notes" } }] } })],
+      sideData: { slots: {}, notes: { n1: { text: "lost" } } },
+    });
+    // What an operator does when an import says it failed: try again.
+    let report;
+    try {
+      report = await applyViewBundle(structuredClone(file));
+    } catch {
+      report = await applyViewBundle(structuredClone(file));
+    }
+    assert.equal((await viewsStore.load()).length, 1, "the retry stored the views a second time");
+    assert.match(report.skipped.join("\n"), /the notes in object n1 — could not be saved: disk full/);
+    assert.deepEqual(lines.filter((l) => l.startsWith("[view-import]")), ["[view-import] the notes in object n1 could not be saved: disk full"]);
+  });
+
+  test("a refused file imports once when it is fixed and sent again", async () => {
+    await assert.rejects(() => applyViewBundle(bundle({ missingImages: 5 })), /missingImages/);
+    await applyViewBundle(bundle({ missingImages: ["layout-images/gone.png"] }));
+    assert.equal((await viewsStore.load()).length, 1);
   });
 });

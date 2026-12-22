@@ -1,17 +1,35 @@
 // branding-routes.ts — Branding
 //
 // App name and logo images.
-//
-// Extracted verbatim from remote-server.ts's route chain; a bare `return` still
-// means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
-import { type RouteCtx, json, error, MAX_IMAGE_BODY_BYTES, readJsonObject } from "./context.js";
+import { type RouteCtx, json, error, MAX_IMAGE_BODY_BYTES, readJsonObject, typedFields } from "./context.js";
 import { stageController } from "../stage-controller.js";
-import { isTabBackground, parseAppIcon, parseCrop } from "../app-icon.js";
+import { CROP_PROBLEM, ICON_IMAGE_KEYS, isTabBackground, parseAppIcon, parseCrop, type IconImageField } from "../app-icon.js";
 import { brandingImageProblem, isStoredBrandingImage, looksLikeStoredRef } from "../branding-image-store.js";
 import { isHex6 } from "../settings-rules.js";
 import { appNameProblem } from "../app-name.js";
 import { NO_TAB_BACKGROUND } from "../install-metadata.js";
+import { imageDimensions, isDataUrl, readImageDataUrl } from "../image-files.js";
+
+const MAX_BRANDING_EDGE = 8000;
+const MAX_BRANDING_PIXELS = MAX_BRANDING_EDGE ** 2;
+
+function uploadProblem(value: string): string | null {
+  const image = readImageDataUrl(value, { checkContent: true });
+  if ("problem" in image) return "must be a supported image in a base64 data URL.";
+  // SVG is vector art. Its raster dimensions depend on where it is drawn.
+  if (image.mime === "image/svg+xml") return null;
+  const dimensions = imageDimensions(image.bytes, image.mime);
+  if (!dimensions) return "could not be decoded as an image.";
+  const { width, height } = dimensions;
+  if (width > MAX_BRANDING_EDGE || height > MAX_BRANDING_EDGE) {
+    return `must be at most ${MAX_BRANDING_EDGE} pixels wide and ${MAX_BRANDING_EDGE} pixels tall.`;
+  }
+  if (width * height > MAX_BRANDING_PIXELS) {
+    return `must contain at most ${MAX_BRANDING_PIXELS / 1_000_000} million pixels.`;
+  }
+  return null;
+}
 
 export async function brandingRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -26,16 +44,14 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/branding") {
       // Carries data-URL logos, so it needs headroom over the plain-JSON cap.
       const body = await readJsonObject(req, MAX_IMAGE_BODY_BYTES);
-      const partial: Record<string, unknown> = {};
-      if (typeof body.name === "string") {
-        const problem = appNameProblem(body.name);
-        if (problem) {
-          error(res, problem);
-          return;
-        }
-        partial.name = body.name;
+      const typed = typedFields(res, body, { name: "string", monochrome: "boolean" });
+      if (!typed) return;
+      const problem = typed.name === undefined ? null : appNameProblem(typed.name);
+      if (problem) {
+        error(res, problem);
+        return;
       }
-      if (typeof body.monochrome === "boolean") partial.monochrome = body.monochrome;
+      const partial: Record<string, unknown> = { ...typed };
       if ("accentColor" in body) {
         const v = body.accentColor;
         if (v === null) partial.accentColor = null;
@@ -46,44 +62,34 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
         }
       }
 
-      // Validate a data-URL image field; cap size so it can't bloat storage.
-      //
-      // An `*Original` also accepts a stored reference. The editor reopens an image
-      // from GET /api/branding/source, which hands back `/branding-images/<hash>`,
-      // and saves that same value back with the new crop: refusing it made every
-      // Adjust fail with a 400 (the pre-crop original is only ever stored as a file
-      // once it has been saved once). It must be a file this store actually holds.
-      const validateImage = async (
-        key: "logo" | "logoOriginal" | "emptyLogo" | "emptyLogoOriginal" | "avatar" | "avatarOriginal",
-      ): Promise<boolean> => {
-        if (!(key in body)) return true;
+      // `*Original` also accepts the stored ref the editor got from /api/branding/source.
+      const validateSource = async (value: unknown, field: string): Promise<boolean> => {
+        const problem = isDataUrl(value) ? uploadProblem(value)
+          : looksLikeStoredRef(value) && !(await isStoredBrandingImage(value)) ? "names an image that is not stored." : null;
+        if (problem) error(res, `${field} ${problem}`);
+        return problem === null;
+      };
+      for (const key of ["logo", "logoOriginal", "emptyLogo", "emptyLogoOriginal", "avatar", "avatarOriginal"]) {
+        if (!(key in body)) continue;
         const v = body[key];
-        const storedRefAllowed = key.endsWith("Original");
-        const problem = brandingImageProblem(v, storedRefAllowed);
+        const problem = brandingImageProblem(v, key.endsWith("Original"));
         if (problem) {
           error(res, `body.${key} ${problem}`);
-          return false;
+          return;
         }
-        if (storedRefAllowed && looksLikeStoredRef(v) && !(await isStoredBrandingImage(v))) {
-          error(res, `body.${key} names an image that is not stored`);
-          return false;
-        }
+        if (!(await validateSource(v, `body.${key}`))) return;
         partial[key] = v;
-        return true;
-      };
-      if (!(await validateImage("logo"))) return;
-      if (!(await validateImage("logoOriginal"))) return;
-      if (!(await validateImage("emptyLogo"))) return;
-      if (!(await validateImage("emptyLogoOriginal"))) return;
-      if (!(await validateImage("avatar"))) return;
-      if (!(await validateImage("avatarOriginal"))) return;
+      }
 
-      const readCrop = (key: "logoCrop" | "emptyLogoCrop" | "avatarCrop"): void => {
-        if (key in body) partial[key] = parseCrop(body[key]);
-      };
-      readCrop("logoCrop");
-      readCrop("emptyLogoCrop");
-      readCrop("avatarCrop");
+      for (const key of ["logoCrop", "emptyLogoCrop", "avatarCrop"]) {
+        if (!(key in body)) continue;
+        const crop = parseCrop(body[key]);
+        if (body[key] !== null && crop === null) {
+          error(res, `body.${key} ${CROP_PROBLEM}`);
+          return;
+        }
+        partial[key] = crop;
+      }
 
       // The tab and home-screen icon is validated as one unit (see app-icon.ts).
       if ("icon" in body) {
@@ -92,18 +98,15 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
           error(res, icon.error);
           return;
         }
-        if (icon.value?.original && looksLikeStoredRef(icon.value.original) && !(await isStoredBrandingImage(icon.value.original))) {
-          error(res, "body.icon.original names an image that is not stored");
-          return;
+        if (icon.value) {
+          for (const key of [...Object.keys(ICON_IMAGE_KEYS) as IconImageField[], "original"] as const) {
+            if (!(await validateSource(icon.value[key], `body.icon.${key}`))) return;
+          }
         }
         partial.icon = icon.value;
       }
 
-      // One colour on its own, for an icon that is set. The tab's is drawn by the browser from the
-      // stored art, so no image changes. The home-screen's is baked into four PNGs the browser draws;
-      // saved alone it records the colour and Branding redraws the images when it next opens. A few
-      // bytes either way, which is what lets a colour pending as the page closes go out as a
-      // keepalive request; the icon as a whole is five PNGs and cannot.
+      // Colour alone stays a few bytes, so it can go out as a keepalive.
       for (const [field, valid, says] of [
         ["iconBackground", isHex6, "a #rrggbb hex"],
         ["iconTabBackground", isTabBackground, `a #rrggbb hex or "${NO_TAB_BACKGROUND}"`],

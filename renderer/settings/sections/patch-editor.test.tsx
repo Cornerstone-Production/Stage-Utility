@@ -29,7 +29,7 @@ const teardown = installRenderDom();
 const { render, screen, cleanup, fireEvent, within, act } = await import("@testing-library/react");
 const React = await import("react");
 const { PatchSection } = await import("./patch-section.js");
-const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
+const { ConfirmHost, Toaster, TooltipProvider } = await import("../../components/ui/index.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(async () => {
@@ -73,9 +73,9 @@ const fixture = (): PatchFile => ({
 });
 
 /** The server: serves the file, and keeps what was saved. */
-function stubServer() {
+function stubServer(start: PatchFile = fixture()) {
   const saves: PatchFile[] = [];
-  let current = fixture();
+  let current = start;
   const f = stubFetchWithLog((url, init) => {
     if (url.endsWith("/api/patch")) {
       if (init?.method === "POST") {
@@ -94,7 +94,7 @@ function stubServer() {
 }
 
 async function mount(): Promise<void> {
-  await mountInAct(render, React.createElement(TooltipProvider, null, React.createElement(PatchSection), React.createElement(ConfirmHost)));
+  await mountInAct(render, React.createElement(TooltipProvider, null, React.createElement(PatchSection), React.createElement(ConfirmHost), React.createElement(Toaster)));
   await eventually(() => assert.equal(!!screen.queryByRole("tab", { name: "Analog" }), true, "the patch loaded"));
   await settle();
 }
@@ -394,6 +394,24 @@ describe("sheet tab menu", () => {
     }
   });
 
+  test("a name another sheet has is refused: the old name stays, it says why, and nothing is edited", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      await openMenu(menuTrigger());
+      await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "Rename" })); });
+      const input = await eventually(() => screen.getByLabelText("Sheet name") as HTMLInputElement);
+      await type(input, " Dante ");
+      await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+      assert.equal(screen.queryAllByRole("tab", { name: "Dante" }).length, 1, "two sheets are now named Dante");
+      assert.equal(!!screen.queryByRole("tab", { name: "Analog" }), true);
+      assert.equal(hasText("Unsaved changes"), false, "a refused rename is not an edit");
+      await eventually(() => assert.equal(hasText(/A sheet is already named "Dante"/), true, "the refusal said nothing"));
+    } finally {
+      f.restore();
+    }
+  });
+
   test("Delete asks by name, and removes the sheet only on confirm", async () => {
     const f = stubServer();
     try {
@@ -412,6 +430,27 @@ describe("sheet tab menu", () => {
       await act(async () => { fireEvent.click(within(again).getByRole("button", { name: "Delete" })); });
       await eventually(() => assert.equal(!!screen.queryByRole("tab", { name: "Analog" }), false));
       assert.equal(!!screen.queryByRole("tab", { name: "Dante" }), true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("an edit to another sheet made while the confirm is open survives the delete", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      await openMenu(menuTrigger());
+      await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: /Delete sheet/ })); });
+      const dialog = await eventually(() => screen.getByRole("alertdialog"));
+      await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "Dante", hidden: true })); });
+      await type(within(screen.getByRole("region", { name: "Dante Rack", hidden: true })).getAllByLabelText("Source")[0]!, "Edited");
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Delete" })); });
+      await settle();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+      await eventually(() => assert.equal(f.saves.length, 1, "saved once"));
+      const sheets = f.saves[0]!.sheets;
+      assert.deepEqual(sheets.map((s) => s.id), ["dante"]);
+      assert.equal(sheets[0]!.endpoints[0]!.label, "Edited", "the edit was lost to the sheets as they were when Delete was pressed");
     } finally {
       f.restore();
     }
@@ -520,6 +559,81 @@ describe("variant bar", () => {
     }
   });
 
+  /** The analog sheet with a second variant, used by a service type and by two plans (one with a one-off tweak). */
+  const withAssignments = (): PatchFile => {
+    const f = fixture();
+    const sheet = f.sheets[0]!;
+    sheet.variants.push({ id: "var2", name: "Full band", overrides: {} });
+    sheet.assignments = { byServiceType: { st1: "var2" }, byPlan: { p1: { variantId: "var1", tweaks: { "rack:in:6": { label: "Tweak" } } }, p2: { variantId: "var2" } } };
+    return f;
+  };
+  const deleteVariantButton = () => screen.getByRole("button", { name: "Delete variant" });
+  const confirmDelete = async () => {
+    const dialog = await eventually(() => screen.getByRole("alertdialog"));
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Delete" })); });
+    await settle();
+  };
+  const save = async (f: { saves: PatchFile[] }) => {
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+    await eventually(() => assert.equal(f.saves.length, 1, "saved once"));
+    return f.saves[0]!.sheets[0]!;
+  };
+
+  test("deleting a variant leaves no service type or plan pointing at it", async () => {
+    const f = stubServer(withAssignments());
+    try {
+      await mount();
+      await act(async () => { fireEvent.change(screen.getByLabelText("Patch being edited"), { target: { value: "var1" } }); });
+      await act(async () => { fireEvent.click(deleteVariantButton()); });
+      await confirmDelete();
+      const saved = await save(f);
+      assert.deepEqual(saved.variants.map((v) => v.id), ["var2"]);
+      // p1 used var1: its override goes and its one-off tweak stays. p2 and st1 used var2, which is untouched.
+      assert.deepEqual(saved.assignments, {
+        byServiceType: { st1: "var2" },
+        byPlan: { p1: { tweaks: { "rack:in:6": { label: "Tweak" } } }, p2: { variantId: "var2" } },
+      });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a plan whose only entry was the deleted variant drops the entry", async () => {
+    const start = withAssignments();
+    start.sheets[0]!.assignments = { byServiceType: {}, byPlan: { p1: { variantId: "var1" } } };
+    const f = stubServer(start);
+    try {
+      await mount();
+      await act(async () => { fireEvent.change(screen.getByLabelText("Patch being edited"), { target: { value: "var1" } }); });
+      await act(async () => { fireEvent.click(deleteVariantButton()); });
+      await confirmDelete();
+      assert.deepEqual((await save(f)).assignments, { byServiceType: {}, byPlan: {} });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("an assignment changed while the confirm is open is kept, not written over from the render Delete was pressed in", async () => {
+    const f = stubServer(withAssignments());
+    try {
+      await mount();
+      await act(async () => { fireEvent.change(screen.getByLabelText("Patch being edited"), { target: { value: "var1" } }); });
+      await act(async () => { fireEvent.click(deleteVariantButton()); });
+      await eventually(() => screen.getByRole("alertdialog"));
+      // st1 goes back to the default patch while the dialog is up.
+      const standing = await eventually(() => {
+        const el = document.querySelector('section[aria-label="Weekly assignment"] select') as HTMLSelectElement | null;
+        assert.equal(!!el, true, "the service types loaded");
+        return el!;
+      });
+      await act(async () => { fireEvent.change(standing, { target: { value: "" } }); });
+      await confirmDelete();
+      assert.deepEqual((await save(f)).assignments.byServiceType, {}, "st1 was put back to var2 from the older render");
+    } finally {
+      f.restore();
+    }
+  });
+
   test("This week is offered with the plan's title, and notes what it does", async () => {
     const f = stubServer();
     try {
@@ -579,6 +693,117 @@ describe("devices", () => {
       const row1 = within(sourceOf(1).closest("tr") as HTMLElement);
       assert.equal(!!row1.queryByRole("button", { name: /Snake Q · A-1/ }), true);
       assert.equal(hasText("Unsaved changes"), true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  /** Remove device on a device's open editor, then the confirm's dialog. */
+  const askToRemove = async (name: RegExp) => {
+    await act(async () => { fireEvent.click(devices().getByRole("button", { name })); });
+    await act(async () => { fireEvent.click(devices().getByRole("button", { name: "Remove device" })); });
+    return eventually(() => screen.getByRole("alertdialog"));
+  };
+
+  test("Remove device asks, naming the device and what goes with it, and cancel leaves everything", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Snake A/);
+      assert.equal(!!within(dialog).queryByText('Remove "Snake A"? This also removes the 2 hops through it. Discard before saving to undo it.'), true);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })); });
+      await settle();
+      assert.equal(!!devices().queryByRole("button", { name: /^Snake A/ }), true, "cancel keeps the device");
+      assert.equal(hasText("Unsaved changes"), false, "cancel changes nothing");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("Remove device says when its endpoints are only in the default patch, and how to undo", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Main Rack/);
+      assert.equal(!!within(dialog).queryByText('Remove "Main Rack"? This also removes its 4 endpoints. Discard before saving to undo it.'), true);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })); });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("Remove device names the variants and plans that lose hops through it, counting each once", async () => {
+    const start = fixture();
+    const analog = start.sheets[0]!;
+    const via = { rackId: "rack", dir: "in" as const, index: 1, path: [{ deviceId: "snA", connector: "A-1" }, { deviceId: "snB", connector: "B-1" }] };
+    analog.variants = [{ id: "var1", name: "Acoustic", overrides: { "rack:in:1": via } }, { id: "var2", name: "Other", overrides: {} }];
+    analog.assignments = { byServiceType: {}, byPlan: { p1: { tweaks: { "rack:in:1": via } }, p2: { tweaks: { "rack:in:1": via } }, p3: { tweaks: {} } } };
+    const f = stubServer(start);
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Snake A/);
+      assert.equal(!!within(dialog).queryByText('Remove "Snake A"? This also removes the 5 hops through it, including in 1 variant and 2 plans. Discard before saving to undo it.'), true);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })); });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("Discard after removing a device brings the device and its hops back", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Snake A/);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Remove" })); });
+      await settle();
+      assert.equal(!!devices().queryByRole("button", { name: /^Snake A/ }), false);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Discard" })); });
+      await settle();
+      assert.equal(!!devices().queryByRole("button", { name: /^Snake A/ }), true, "the device is back");
+      assert.equal(f.saves.length, 0, "nothing was saved");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("removing a stage device removes every hop through it, and the endpoints stay", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Snake A/);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Remove" })); });
+      await settle();
+      assert.equal(!!devices().queryByRole("button", { name: /^Snake A/ }), false);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+      await eventually(() => assert.equal(f.saves.length, 1, "saved once"));
+      const analog = f.saves[0]!.sheets[0]!;
+      assert.deepEqual(analog.devices.map((d) => d.id), ["rack", "snB"]);
+      assert.deepEqual(analog.endpoints.flatMap((e) => (e.path ?? []).map((h) => h.deviceId)), ["dev-deleted"], "only the hop through a device that was already gone is left");
+      assert.equal(analog.endpoints.length, 4, "the rack's endpoints stay");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("removing a rack removes its endpoints from the default patch, the variants and the weeks in the one save", async () => {
+    const start = fixture();
+    const analog = start.sheets[0]!;
+    analog.variants = [{ id: "var1", name: "Acoustic", overrides: { "rack:in:1": { rackId: "rack", dir: "in", index: 1, label: "Alt" } } }];
+    analog.assignments = { byServiceType: {}, byPlan: { p1: { tweaks: { "rack:in:2": { rackId: "rack", dir: "in", index: 2, label: "Tweak" } } } } };
+    const f = stubServer(start);
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Main Rack/);
+      assert.equal(!!within(dialog).queryByText('Remove "Main Rack"? This also removes its 4 endpoints, including in 1 variant and 1 plan. Discard before saving to undo it.'), true);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Remove" })); });
+      await settle();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+      await eventually(() => assert.equal(f.saves.length, 1, "saved once"));
+      const saved = f.saves[0]!.sheets[0]!;
+      assert.deepEqual(saved.devices.map((d) => d.id), ["snA", "snB"]);
+      assert.deepEqual(saved.endpoints, []);
+      assert.deepEqual(saved.variants[0]!.overrides, {});
+      assert.deepEqual(saved.assignments.byPlan, {});
     } finally {
       f.restore();
     }

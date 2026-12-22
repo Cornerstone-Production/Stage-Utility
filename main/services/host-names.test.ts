@@ -221,7 +221,7 @@ describe("turning refusal on", () => {
   test("refuses, changing nothing, when the name in use would stop being answered", async () => {
     await names.add("ha.example.org", "added");
     const r = await names.turnRefusalOn([], "ha.example.org");
-    assert.deepEqual(r, { ok: false, error: 'You are using this server as "ha.example.org": keep it on the list, or turning refusal on would lock you out.' });
+    assert.deepEqual(r, { ok: false, lockout: true, error: 'You are using this server as "ha.example.org": keep it on the list, or turning refusal on would lock you out.' });
     assert.equal(names.enforcing, false);
     assert.deepEqual(names.view().accepted.map((a) => a.name), ["ha.example.org"]);
     assert.deepEqual(await names.turnRefusalOn(["ha.example.org"], "ha.example.org"), { ok: true });
@@ -370,6 +370,43 @@ describe("what may go on the list", () => {
     await names.add("ha.example.org", "added");
     assert.equal((await names.dismiss("ha.example.org")).ok, false);
     assert.deepEqual(names.view().dismissed, []);
+  });
+});
+
+describe("a saved seen list with rows that are not names", () => {
+  const good = { name: "good.example.org", firstSeen: "2026-10-01T12:00:00.000Z", lastSeen: "2026-10-19T12:00:00.000Z", count: 3, lastFrom: "192.168.1.9", client: "Chrome" };
+
+  test("init() still completes, keeps the good rows and names the others on /log", async () => {
+    // Two waiting rows with no lastSeen: sorting them threw inside init(), which
+    // the server start awaits, so the server never came up.
+    const bad = [
+      { name: "nolast-a.example.org", firstSeen: good.firstSeen, count: 1 },
+      { name: "nolast-b.example.org", firstSeen: good.firstSeen, count: 1 },
+      { name: "baddate.example.org", firstSeen: "yesterday", lastSeen: "soon", count: 1 },
+      { name: "nocount.example.org", firstSeen: good.firstSeen, lastSeen: good.lastSeen, count: "many" },
+      { firstSeen: good.firstSeen, lastSeen: good.lastSeen, count: 1 },
+      null,
+    ];
+    await hostNamesSeenStore.save({ names: [...bad, good] } as never);
+    await names.stop();
+    names = make();
+    await names.init();
+    assert.deepEqual(names.view().waiting.map((w) => w.name), ["good.example.org"]);
+    const lines = warned.filter((l) => l.includes("skipped 6 saved seen names"));
+    assert.equal(lines.length, 1, warned.join("\n"));
+    for (const n of ["nolast-a.example.org", "nolast-b.example.org", "baddate.example.org", "nocount.example.org"]) {
+      assert.ok(lines[0]!.includes(n), `${n} not named: ${lines[0]}`);
+    }
+  });
+
+  test("a row with no address or client reads as blank, not as a bad row", async () => {
+    const { lastFrom: _f, client: _c, ...bare } = good;
+    await hostNamesSeenStore.save({ names: [bare] } as never);
+    await names.stop();
+    names = make();
+    await names.init();
+    assert.deepEqual(names.view().waiting.map((w) => [w.name, w.lastFrom, w.client]), [["good.example.org", "", ""]]);
+    assert.equal(warned.filter((l) => l.includes("skipped")).length, 0);
   });
 });
 

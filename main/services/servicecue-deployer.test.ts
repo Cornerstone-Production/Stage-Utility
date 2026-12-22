@@ -15,6 +15,10 @@ import { cloudflareOrigin } from "./servicecue-cloudflare.js";
 import { backoffMs } from "./servicecue-publisher.js";
 import { DEFAULT_DEPLOY_TIMINGS, ServiceCueDeployer, isOlderVersion, type DeployTimings } from "./servicecue-deployer.js";
 import type { DeployCredentials } from "./servicecue-deploy-store.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// A real data directory is never resolved by a test: see app-paths.ts.
+tempDataDir("servicecue-deployer-");
 
 let fake: FakeCloudflare;
 let bundle: WrittenBundle;
@@ -66,7 +70,7 @@ function makeDeployer(timings: Partial<DeployTimings> = FAST): ServiceCueDeploye
     version: () => world.version,
     serviceActivity: () => activityOf(world.live),
     windowCloses: () => world.windowCloses,
-    serviceTimesKnown: () => world.known,
+    unknownHolds: () => !world.known,
     credentials: async () => world.creds,
     apiOrigin: cloudflareOrigin(fake.origin),
     timings,
@@ -836,7 +840,7 @@ describe("another server at the same version", () => {
       first.consider("cccccccccccc");
       await first.settled();
       assert.equal(puts(), 1, "the first server deploys over an older page");
-      const other = new ServiceCueDeployer({ bundleDir: second.dir, version: () => "1.28.0", serviceActivity: () => activityOf(false), windowCloses: () => null, serviceTimesKnown: () => true, credentials: async () => CREDS, apiOrigin: cloudflareOrigin(fake.origin), timings: FAST });
+      const other = new ServiceCueDeployer({ bundleDir: second.dir, version: () => "1.28.0", serviceActivity: () => activityOf(false), windowCloses: () => null, unknownHolds: () => false, credentials: async () => CREDS, apiOrigin: cloudflareOrigin(fake.origin), timings: FAST });
       deployers.push(other);
       // The first server's page is what the other reads: another build, the same version.
       other.consider(BUILD_B);
@@ -945,6 +949,69 @@ describe("credentials that change under an attempt", () => {
     assert.equal(d.status().state, "current", "the stale 401 held the new token");
     assert.equal(d.status().error, null);
     assert.equal(puts(), 1);
+  });
+});
+
+describe("a deploy that lands after the credentials changed", () => {
+  it("records nothing against the new credentials: no current, no memo of the deploy, no listener told", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    fake.respond = async (r) => {
+      if (r.method === "PUT" && r.path.startsWith(`/accounts/${ACCOUNT_ID}/workers/scripts/`)) await gate;
+      return undefined;
+    };
+    const d = makeDeployer();
+    let told = 0;
+    d.onDeployed(() => (told += 1));
+    d.consider(BUILD_A);
+    await until(() => fake.requests.some((r) => r.method === "PUT"), "the script PUT under the old credentials");
+    world.creds = null; // the token is cleared while the deploy is on the wire
+    await d.credentialsChanged();
+    release();
+    await d.settled();
+    await d.settled();
+    assert.equal(puts(), 1, "the old credentials' deploy did not land; the test is not testing a late success");
+    assert.equal(told, 0, "the late success told the publisher the page was deployed under the new credentials");
+    const s = d.status();
+    assert.notEqual(s.state, "current");
+    assert.notEqual(s.page?.build, BUILD_B, "the late success recorded the page against the new credentials");
+    assert.ok(lines.some((l) => /with credentials since replaced, so it is ignored/.test(l)), lines.join("\n"));
+  });
+});
+
+describe("a read of what is deployed that lands after the credentials changed", () => {
+  /** Holds the read of the Worker's deployments under the old credentials, clears them, then lets it answer. */
+  async function clearedDuringRead(t: Parameters<typeof captureConsole>[0], pageBuild: string) {
+    const lines = captureConsole(t, "log", "warn");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const isRead = (r: { method: string; path: string }) => r.method === "GET" && r.path.endsWith("/deployments");
+    fake.respond = async (r) => {
+      if (isRead(r)) await gate;
+      return undefined;
+    };
+    const d = makeDeployer();
+    d.consider(pageBuild);
+    await until(() => fake.requests.some(isRead), "the read under the old credentials");
+    world.creds = null;
+    await d.credentialsChanged();
+    release();
+    await d.settled();
+    await d.settled();
+    return { d, lines };
+  }
+
+  it("deploys nothing under the credentials it began with", async (t) => {
+    const { lines } = await clearedDuringRead(t, BUILD_A);
+    assert.equal(puts(), 0, "a deploy went out under credentials the operator had cleared");
+    assert.ok(lines.some((l) => /reading what is deployed; that was with credentials since replaced/.test(l)), lines.join("\n"));
+  });
+
+  it("does not show the page current against the new credentials", async (t) => {
+    const { d } = await clearedDuringRead(t, BUILD_B);
+    assert.notEqual(d.status().state, "current");
+    assert.equal(d.status().page, null, "the stale read was recorded on the card");
   });
 });
 

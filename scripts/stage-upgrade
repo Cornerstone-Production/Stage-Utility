@@ -7,72 +7,153 @@
 # while nothing is listening. This does the restart, and then confirms the server
 # is actually answering rather than trusting either of them.
 #
-#   stage-upgrade                     # beta track
+#   stage-upgrade                     # the formula installed here; stable if neither is
 #   stage-upgrade stage-utility       # stable track
+#   stage-upgrade stage-utility-beta  # beta track
 
 set -uo pipefail
 
-FORMULA="${1:-stage-utility-beta}"
+BREW="$(command -v brew || echo /opt/homebrew/bin/brew)"
+
+# Only these two formulas exist; anything else is refused before brew sees it.
+case "${1:-}" in
+  "" | stage-utility | stage-utility-beta) ;;
+  *)
+    echo "stage-upgrade: unknown formula '${1}'; use stage-utility (stable) or stage-utility-beta (beta)" >&2
+    exit 2
+    ;;
+esac
+if [ -n "${1:-}" ]; then
+  FORMULA="$1"
+elif prefix="$("$BREW" --prefix 2>/dev/null)" \
+  && [ -L "${prefix}/opt/stage-utility-beta" ] && [ ! -L "${prefix}/opt/stage-utility" ]; then
+  # Follow the track this machine is on: only the beta formula is installed.
+  FORMULA="stage-utility-beta"
+else
+  FORMULA="stage-utility"
+fi
 LABEL="homebrew.mxcl.${FORMULA}"
 DOMAIN="gui/$(id -u)"
 PORT="${STAGE_UTILITY_PORT:-8788}"
 URL="http://127.0.0.1:${PORT}/api/version"
-BREW="$(command -v brew || echo /opt/homebrew/bin/brew)"
 
 alive() { curl -fsS --max-time 2 "$URL" 2>/dev/null; }
+# The keg brew links the service to, from the opt symlink
+# (../Cellar/<formula>/<version>[_<revision>]), revision included: a revision
+# bump is a real change. installed_version is what the server must report.
+installed_keg() {
+  local keg
+  keg="$(readlink "$("$BREW" --prefix)/opt/${FORMULA}")" || return 1
+  printf '%s\n' "${keg##*/}"
+}
+installed_version() {
+  local keg
+  keg="$(installed_keg)" || return 1
+  printf '%s\n' "${keg%_*}"
+}
+
+# Brew's own restart, then, on a Mac where launchd refuses it, the stale label cleared and a
+# plain start. The caller says what it is restarting and waits for the answer itself.
+restart_service() {
+  if ! "$BREW" services restart "$FORMULA" >/dev/null 2>&1; then
+    if [ "$(uname -s)" = "Darwin" ]; then
+      # "Bootstrap failed: 5" means the old label is still registered, and launchd
+      # refuses to load a label twice. Clearing it is what lets the start succeed.
+      # bootout is asynchronous, so wait for the label to actually go.
+      echo "==> Restart refused; clearing the stale launchd registration"
+      launchctl bootout "${DOMAIN}/${LABEL}" >/dev/null 2>&1
+      for _ in $(seq 1 20); do
+        launchctl print "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || break
+        sleep 0.2
+      done
+    fi
+    "$BREW" services start "$FORMULA" >/dev/null 2>&1
+  fi
+}
+
+# Whether `brew services list` output ($1) names this formula.
+is_service() { awk -v f="$FORMULA" '$1 == f { found = 1 } END { exit !found }' <<<"$1"; }
 
 was_up=""
 alive >/dev/null && was_up=1
 
+before="$(installed_keg)" || before=""
+
 echo "==> Upgrading ${FORMULA}"
 "$BREW" upgrade "$FORMULA" || {
-  echo "stage-upgrade: brew upgrade failed; leaving the service alone" >&2
+  # brew stops the service before it unlinks the old keg, so a failure can land after the stop.
+  # A server that was answering and is not now is started again, on whatever is installed.
+  if [ -n "$was_up" ] && ! alive >/dev/null && services="$("$BREW" services list)" && is_service "$services"; then
+    echo "stage-upgrade: brew upgrade failed and stopped the service; starting it again on what is installed (${before:-unknown})" >&2
+    restart_service
+    for _ in $(seq 1 15); do alive >/dev/null && break; sleep 1; done
+    if alive >/dev/null; then echo "==> Up again: $(alive)" >&2; else echo "stage-upgrade: ${FORMULA} did not come back on ${URL}; start it with: brew services restart ${FORMULA}" >&2; fi
+  else
+    echo "stage-upgrade: brew upgrade failed; the service was not stopped, so it is left alone" >&2
+  fi
   exit 1
 }
 
+# brew exits 0 when there was nothing to upgrade, and then it never stopped the
+# service: restarting would bounce a healthy server for no reason.
+after="$(installed_keg)" || after=""
+if [ -n "$before" ] && [ "$before" = "$after" ]; then
+  echo "==> ${FORMULA} is already at ${after}; nothing changed, not restarting"
+  [ -z "$was_up" ] && echo "  (it is not answering on ${URL}; start it with: brew services restart ${FORMULA})" >&2
+  exit 0
+fi
+echo "==> Upgraded ${FORMULA}: ${before:-not installed} -> ${after:-unknown}; restarting"
+
 # Only touch the service if brew knows about one here. Ask brew, not the
 # filesystem: `brew services stop` DELETES the plist, so a plist check reports
-# "no service" for exactly the machine that has one and needs restarting.
-if ! "$BREW" services list 2>/dev/null | awk '{print $1}' | grep -qx "$FORMULA"; then
+# "no service" for exactly the machine that has one and needs restarting. A
+# failed list is not "no service": the upgrade may have stopped it.
+if ! services="$("$BREW" services list)"; then
+  echo "stage-upgrade: brew services list failed, so it is unknown whether ${FORMULA} runs as a service; the upgrade may have stopped it" >&2
+  echo "  brew services restart ${FORMULA}" >&2
+  exit 1
+fi
+if ! is_service "$services"; then
   echo "==> ${FORMULA} is not set up as a service here; nothing to restart"
   exit 0
 fi
-
-echo "==> Restarting the service"
-if ! "$BREW" services restart "$FORMULA" >/dev/null 2>&1; then
-  if [ "$(uname -s)" = "Darwin" ]; then
-    # "Bootstrap failed: 5" means the old label is still registered, and launchd
-    # refuses to load a label twice. Clearing it is what lets the start succeed.
-    # bootout is asynchronous, so wait for the label to actually go.
-    echo "==> Restart refused; clearing the stale launchd registration"
-    launchctl bootout "${DOMAIN}/${LABEL}" >/dev/null 2>&1
-    for _ in $(seq 1 20); do
-      launchctl print "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || break
-      sleep 0.2
-    done
-  fi
-  "$BREW" services start "$FORMULA" >/dev/null 2>&1
+if ! want="$(installed_version)"; then
+  echo "stage-upgrade: cannot read which ${FORMULA} version brew installed" >&2
+  exit 1
 fi
 
-# The only success signal that counts is the server answering.
+echo "==> Restarting the service"
+restart_service
+
+# The only success signal that counts is the server answering, as the version
+# just installed: an old process still on the port answers too.
+got=""
 for i in $(seq 1 25); do
   if v="$(alive)"; then
-    echo "==> Up: ${v}"
-    exit 0
+    got="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$v")"
+    if [ "$got" = "$want" ]; then
+      echo "==> Up: ${v}"
+      exit 0
+    fi
   fi
   # launchd parks a RunAtLoad spawn outside a foreground session ("pended
   # nondemand spawn"), so brew reports success and nothing runs. kickstart
-  # demands the start; it is idempotent, and skipped entirely if it came up.
+  # demands the start. Not -k, which kills a running instance: one still starting
+  # (migrations, the first build after an update) would lose the seconds it has used.
   if [ "$i" = 4 ] && [ "$(uname -s)" = "Darwin" ]; then
-    echo "==> Not answering yet; forcing the spawn"
-    launchctl kickstart -k -p "${DOMAIN}/${LABEL}" >/dev/null 2>&1
+    echo "==> Not answering as ${want} yet; forcing the spawn"
+    launchctl kickstart -p "${DOMAIN}/${LABEL}" >/dev/null 2>&1
   fi
   sleep 1
 done
 
-echo "stage-upgrade: ${FORMULA} did not come back on ${URL}" >&2
+if [ -n "$got" ]; then
+  echo "stage-upgrade: ${URL} answers ${got}, not ${want}, the version just installed: the old process is still running, or something else holds port ${PORT}" >&2
+else
+  echo "stage-upgrade: ${FORMULA} did not come back on ${URL}" >&2
+fi
 echo "  brew services list" >&2
 echo "  launchctl print ${DOMAIN}/${LABEL}" >&2
-echo "  tail -40 $(brew --prefix)/var/log/stage-utility.log" >&2
+echo "  tail -40 $("$BREW" --prefix)/var/log/stage-utility.log" >&2
 [ -n "$was_up" ] && echo "  (it WAS running before this upgrade)" >&2
 exit 1

@@ -12,23 +12,25 @@
 // read is in flight share it rather than each asking Planning Center again.
 
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "node:test";
+import { after, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { PcoReadCache } from "./pco-read-cache.js";
 
 tempDataDir("upcoming-cache-");
 
 const { stageController } = await import("./stage-controller.js");
-const { UPCOMING_CACHE_MS, UPCOMING_OUTAGE_CACHE_MS, UPCOMING_PARTIAL_CACHE_MS } = await import("./upcoming-plans.js");
+const { UPCOMING_CACHE_MS, UPCOMING_PARTIAL_CACHE_MS } = await import("./upcoming-plans.js");
+const { PCO_FAILURE_HOLD_MS: UPCOMING_OUTAGE_CACHE_MS } = await import("./pco-read-cache.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } = await import("./fixtures/pco-request.js");
 
 const ctl = stageController as unknown as {
   listServiceTypes: () => Promise<{ id: string; name: string }[]>;
   readPlans: (serviceTypeId: string) => Promise<{ plans: unknown[]; recentFailed: boolean }>;
   state: Record<string, unknown>;
-  upcomingCache: unknown;
-  upcomingOutage: unknown;
   lastRefreshLine: string;
-  plansOutage: { forget: () => void };
+  reads: PcoReadCache;
 };
 
 const NOW = Date.parse("2026-10-06T15:00:00Z");
@@ -41,17 +43,22 @@ let failing = new Set<string>();
 /** Types whose upcoming plans read, and whose recent plans did not. */
 let recentFailing = new Set<string>();
 
+// The controller's own reads are replaced below; anything else that reaches the
+// transport (the background plan re-selection) gets an empty answer, never the network.
+after(() => restorePcoRequest(pcoHttp));
+
 beforeEach(() => {
+  setPcoAccount(pcoHttp, "app-upcoming", "secret");
+  stubPcoRequest(pcoHttp, () => jsonApi([]));
   reads = [];
   typeReads = 0;
   typesFail = false;
-  ctl.upcomingOutage = null;
+  ctl.reads.clear();
   ctl.lastRefreshLine = "";
   failing = new Set();
   recentFailing = new Set();
-  ctl.upcomingCache = null;
   ctl.lastRefreshLine = "";
-  ctl.plansOutage.forget();
+  ctl.reads.outages.forget();
   ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
   ctl.listServiceTypes = async () => {
     typeReads++;
@@ -146,7 +153,7 @@ describe("getUpcomingPlanList caching", () => {
     assert.equal("incompleteTypeIds" in (await listAt(t, 0)), false, "a whole list named types it had read");
 
     failing.add("2");
-    ctl.upcomingCache = null;
+    ctl.reads.clear();
     const down = await listAt(t, 1000);
     assert.deepEqual(down.incompleteTypeIds, ["2"]);
     // From the cache too: the second reader must not be told the shorter list is the whole one.

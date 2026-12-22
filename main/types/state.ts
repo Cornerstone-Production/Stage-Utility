@@ -9,8 +9,9 @@ import type { ReleaseSection } from "../services/update/release-notes.js";
 
 import type { BaptismAutoStart } from "./baptism.js";
 import type { ServerIdentity } from "./kiosk.js";
-import type { PlanSwitcherMode } from "./pco.js";
+import type { PlanSwitcherMode, Slot } from "./pco.js";
 import type { SidebarArrangement } from "../services/sidebar-arrangement.js";
+import type { Output, ResolvedOutput, SlotsLayout, View } from "./views.js";
 
 /**
  * A count of the saves of each list a browser edits in place and the server also

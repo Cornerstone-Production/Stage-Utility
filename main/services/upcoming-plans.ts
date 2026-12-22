@@ -25,11 +25,13 @@ export const UPCOMING_CACHE_MS = 5 * 60 * 1000;
  *  being absent from the switcher for the whole of UPCOMING_CACHE_MS. */
 export const UPCOMING_PARTIAL_CACHE_MS = 30 * 1000;
 
-/** How long an unavailable answer is held before Planning Center is asked
- *  again. Every open page asks for the list, so while Planning Center is down
- *  an answer held for no time at all became a read per page per minute, the
- *  traffic that keeps a 429 episode going. */
-export const UPCOMING_OUTAGE_CACHE_MS = 30 * 1000;
+/** One upcoming list as read: its rows, and the service types whose plans could not be
+ *  read in full (the type itself, or its recent plans), which make it reused for a shorter
+ *  time and are named to the caller. */
+export interface UpcomingList {
+  plans: UpcomingPlan[];
+  incomplete: string[];
+}
 
 /** Default and maximum lookahead, in days. */
 export const UPCOMING_DEFAULT_DAYS = 60;
@@ -128,29 +130,20 @@ export function toUpcoming(
     }));
 }
 
-/**
- * Same ids, same order? The upcoming list's cache key includes the allowlist,
- * and a cache entry built under a different one answers for service types the
- * operator has since turned on or off.
- */
-export function sameIds(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((id, i) => id === b[i]);
-}
-
-/** The service types the switcher covers. An empty allowlist means all of them,
+/** Whether the allowlist covers a service type. An empty allowlist means all of them,
  *  the same rule every other reader of `allowedServiceTypeIds` follows. */
+export function admitsType(allowed: string[], serviceTypeId: string): boolean {
+  return allowed.length === 0 || allowed.includes(serviceTypeId);
+}
+
+/** The service types the switcher covers. */
 export function switcherTypes(types: ServiceTypeDTO[], allowed: string[]): ServiceTypeDTO[] {
-  return allowed.length === 0 ? types : types.filter((t) => allowed.includes(t.id));
+  return types.filter((t) => admitsType(allowed, t.id));
 }
 
 /**
- * Is the rundown just resolved the plan a ServiceCue would get with no `planId`?
- *
- * With no `planId` it always is. With one, it is only when that plan IS the
- * default: the app's own plan when this is the active service type, else the
- * nearest upcoming plan. A page showing a plan the operator browsed to says
- * "Following" or "Browsing" from this, so a step that lands back on the
- * followed plan reads as following without the page re-deriving the rule.
+ * True when the resolved plan is the one a ServiceCue with no `planId` gets: the
+ * app's plan for the active type, else the nearest upcoming.
  */
 export function isDefaultRundownPlan(p: {
   requestedPlanId: string | null;

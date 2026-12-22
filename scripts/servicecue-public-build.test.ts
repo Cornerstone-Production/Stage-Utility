@@ -87,8 +87,30 @@ describe("what the build writes", () => {
   test("is the page, its headers file, the files the Worker names beside it, and hashed files under assets/", () => {
     const files = [...emitted].filter((f) => !f.startsWith("assets/")).sort();
     assert.deepEqual(files, [VIEWER_HTML.slice(1), STAGEPLOTS_HTML.slice(1), LANDING_HTML.slice(1), STATIC_HEADERS_FILE, ...PUBLIC_STATIC_FILES.map((f) => f.slice(1))].sort());
-    for (const file of emitted) assert.ok(file === "servicecue.html" || file === "stageplots.html" || file === "landing.html" || !file.endsWith(".html"), `a fourth document: ${file}`);
   });
+
+  // Every HTML document the build writes is one the Worker serves, so it is public by
+  // definition: a document is not "public" because a test happens to name it. The list is
+  // exact and sorted, one per line, so a new page is a line added here on purpose, and
+  // each page on it is held to what every public page must be.
+  const PUBLIC_HTML_DOCUMENTS = [
+    "landing.html",
+    "servicecue.html",
+    "stageplots.html",
+  ];
+
+  test("writes exactly these HTML documents, every one of them public", () => {
+    assert.deepEqual([...emitted].filter((f) => f.endsWith(".html")).sort(), PUBLIC_HTML_DOCUMENTS);
+  });
+
+  for (const file of PUBLIC_HTML_DOCUMENTS) {
+    test(`${file} keeps out of search engines, has no inline script, and carries the public-viewer flag only if it is the ServiceCue page`, () => {
+      const doc = new JSDOM(read(file)).window.document;
+      assert.equal(doc.querySelector('meta[name="robots"]')?.getAttribute("content"), "noindex");
+      assert.deepEqual([...doc.querySelectorAll("script:not([src])")].map((s) => s.textContent), []);
+      assert.equal(doc.documentElement.hasAttribute("data-servicecue-public"), file === VIEWER_HTML.slice(1));
+    });
+  }
 
   test("has every file the asset service answers by itself named in wrangler.jsonc, and names no other", () => {
     // A file the build writes that the config does not name goes to the Worker, which answers
@@ -175,11 +197,12 @@ describe("what is in the bundle", () => {
       "renderer/lib/public-build.ts",
       "renderer/lib/public-live.ts",
       "renderer/lib/public-mode.ts",
+      // The reconnect jitter api.ts waits by: pure arithmetic, no data.
+      "renderer/lib/retry-delay.ts",
       "renderer/lib/safe-storage.ts",
       "renderer/lib/server-clock.ts",
       "renderer/lib/sse-channels.ts",
       "renderer/lib/subscribe-reporter.ts",
-      "renderer/lib/uid.ts",
       // The stage plots page's plot width, which its labels are sized by.
       "renderer/lib/use-element-size.ts",
       "renderer/lib/use-failed-reads.ts",
@@ -246,9 +269,13 @@ describe("what is in the bundle", () => {
       "main/services/clamp.ts",
       "main/services/duration-format.ts",
       "main/services/errors.ts",
+      // The layout tree walkers: use-stage-state.ts leaves out a stored layout
+      // entry that is not a layout object. Pure functions over the state the page
+      // already holds; no data or strings, and imports only layout-object.ts.
+      "main/services/layout-walk.ts",
       // Is a service running: pco-timer.ts and servicecue-body.tsx ask the gate the
       // recorders ask. Pure. It also imports is-record.ts, for asPcoLive, which no
-      // public file calls, so the build drops it and it is not listed.
+      // public file calls; is-record.ts ships for layout-object.ts instead.
       "main/services/live-service-gate.ts",
       "main/services/plural.ts",
       // The address a layout is found under, shared with the server that assigns it.
@@ -257,8 +284,18 @@ describe("what is in the bundle", () => {
       "main/services/slug.ts",
       // A plot's height and which plot a plan shows: pure, and imports only types.
       "main/services/stageplots-doc.ts",
+      // A new id: crypto.randomUUID where there is one, getRandomValues where not.
+      "main/services/uid.ts",
+      // The color grammar the picker reads (color-math.ts re-exports it): pure
+      // functions over the text they are given, no data, no imports.
+      "main/types/css-color.ts",
       // renderer/lib/api.ts gives Update the page now its timeout from here: two
       // numbers, and types the build erases.
+      // isRecord, for layout-object.ts: the module's other guards and
+      // constants are pure, and hold no data.
+      "main/types/is-record.ts",
+      // isWalkable, the one test for a drawable layout object: pure.
+      "main/types/layout-object.ts",
       // The size limits stageplots.ts reads: constants only, no imports.
       "main/types/limits.ts",
       "main/types/servicecue-deploy.ts",

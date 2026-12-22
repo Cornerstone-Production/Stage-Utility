@@ -67,6 +67,7 @@ process.on("uncaughtException", (err) => {
 });
 
 import { getUserDataPath } from "./main/services/app-paths.js";
+import { EncryptionKeyUnavailable, ensureEncryptionKey } from "./main/services/encryption.js";
 import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-holder.js";
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
@@ -94,6 +95,7 @@ import "./main/services/service-activity.js";
 import { cacheMaintenance } from "./main/services/cache-maintenance.js";
 import { calendarBroadcaster } from "./main/services/calendar-broadcaster.js";
 import { reconcileAtBoot } from "./main/services/boot-reconcile.js";
+import { updater } from "./main/services/updater.js";
 import { videoService } from "./main/services/video/video-service.js";
 import { servicecuePublisher } from "./main/services/servicecue-publisher-instance.js";
 import { stageplotsPublisher } from "./main/services/stageplots-publish-instance.js";
@@ -101,11 +103,23 @@ import { stageplotsPublisher } from "./main/services/stageplots-publish-instance
 // ── Data directory ────────────────────────────────────────────────────────────
 //
 // Secrets are encrypted with AES-256-GCM via main/services/encryption.ts, using
-// a key file auto-generated in this directory on first run.
+// a key file generated in this directory on a fresh install.
 
 const DATA_DIR = getUserDataPath();
 await fs.mkdir(DATA_DIR, { recursive: true });
 console.log(`[server] data directory: ${scrub(DATA_DIR)}`);
+
+// Before anything reads secrets, so a key that cannot be used is said on /log. The
+// server runs on: saved secrets stay unset, and a save that needs one fails with
+// the reason. Nothing is written under a new key while secrets.bin is there.
+try {
+  await ensureEncryptionKey();
+} catch (err) {
+  // The path whole (scrub's default cap cut it to `…/encryption.k…`): naming the
+  // file is what the line is for. A path and a sentence; no key material.
+  if (err instanceof EncryptionKeyUnavailable) console.error(`[encryption] ${scrub(err.source, 4096)}: ${scrub(err.message, 2000)}`);
+  else console.error("[encryption] the key could not be loaded, so saved secrets are unavailable:", scrubError(err));
+}
 
 // A second copy started by hand (or a leftover service unit) from the home-dir
 // default, alongside a real install that already has one, has silently raced
@@ -157,6 +171,9 @@ backupScheduler.start();
 // Close any history record left open by a prior run (crash / restart mid/after a
 // service) before the poller starts — a genuinely-live service reopens on the next tick.
 await reconcileAtBoot();
+// An update script an earlier run spawned may still be running: hold it, so a
+// new update is refused until it exits, or clear its record if it is gone.
+updater.recoverApplyRecord();
 
 // Wire the remote URL into stage state so clients can see it.
 stageController.setRemoteUrl(remoteServer.getLanUrl());
@@ -194,7 +211,7 @@ console.log(`[server] ready — control panel at ${scrub(remoteServer.getLanUrl(
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
 
 async function shutdown(signal: string): Promise<void> {
-  console.log(`\n[server] received ${scrub(signal)}, shutting down...`);
+  console.log(`[server] received ${scrub(signal)}, shutting down...`);
   stageController.stopAutoRefresh();
   stageController.stopUpdateChecks();
   stageController.stopDeviceStatusUpdates();

@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Output, View } from "../types/views.js";
 
 const DATA = tempDataDir("messages-service-", { home: true });
 
@@ -202,12 +203,18 @@ describe("what a send tells the screens and /log", () => {
     assert.equal(long, `[messages] sent to Everyone by Operator: "${"y".repeat(120)}…"`);
   });
 
-  test("a newline in the text or sender cannot forge a log line", async () => {
+  test("a newline in the text cannot forge a log line", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
-    await svc.send({ to: [EVERYONE], text: "ok\n[messages] nightly clear removed 99 message(s)", from: "A\nB" });
+    await svc.send({ to: [EVERYONE], text: "ok\n[messages] nightly clear removed 99 message(s)", from: "A" });
     assert.equal(lines.length, 1, `the log took more than one record: ${JSON.stringify(lines)}`);
     assert.ok(lines[0].includes("ok\\n[messages]"));
-    assert.ok(lines[0].includes("by A\\nB"));
+  });
+
+  test("a sender with a newline is refused, and the refusal is one log record", async () => {
+    const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
+    await assert.rejects(svc.send({ to: [EVERYONE], text: "ok", from: "A\n[messages] nightly clear removed 99 message(s)" }), /from must be one line/);
+    assert.equal(svc.state().messages.length, 0);
+    assert.ok(lines.every((l) => !l.startsWith("[messages] nightly clear")), `a forged record: ${JSON.stringify(lines)}`);
   });
 
   test("a group is named in the log by its name, not its id", async () => {
@@ -360,6 +367,81 @@ describe("the alert expiring", () => {
     assert.equal(frames.length, 1, "the restarted server never announced the end of the alert");
     assert.deepEqual(frames[0].alerts, []);
   });
+
+  // A delay past 2^31-1 ms is run by Node (and by mock.timers) as 1 ms. These
+  // count the alert timer's arms: a loop shows as hundreds in half a second.
+  // One millisecond per tick, because a single tick(500) runs a timer armed
+  // inside it only once.
+  const DAY = 24 * 60 * MIN;
+  const halfSecond = () => {
+    for (let i = 0; i < 500; i++) mock.timers.tick(1);
+  };
+
+  test("an alert stored to run for weeks ends with its 30 seconds, armed once", async (t) => {
+    const arms = t.mock.method(globalThis, "setTimeout");
+    const svc = await boot({
+      lastClearedDate: "2026-10-07",
+      messages: [stored({ id: hex(1), alert: true, at: TEN_AM - 1000, alertUntil: TEN_AM + 40 * DAY })],
+    });
+    halfSecond();
+    assert.ok(arms.mock.callCount() < 5, `the alert timer was armed ${arms.mock.callCount()} times in 500 ms`);
+    mock.timers.tick(ALERT_MS);
+    assert.deepEqual(svc.state().alerts, [], "the alert is still up a minute later");
+  });
+
+  test("an alert stamped ahead by a clock that was then set back ends 30 seconds after start", async (t) => {
+    const arms = t.mock.method(globalThis, "setTimeout");
+    const at = TEN_AM + 40 * DAY;
+    const svc = await boot({
+      lastClearedDate: "2026-10-07",
+      messages: [stored({ id: hex(1), alert: true, at, alertUntil: at + ALERT_MS })],
+    });
+    halfSecond();
+    assert.ok(arms.mock.callCount() < 5, `the alert timer was armed ${arms.mock.callCount()} times in 500 ms`);
+    mock.timers.tick(ALERT_MS);
+    assert.deepEqual(svc.state().alerts, [], "the alert is still up a minute later");
+  });
+
+  test("the clock set back weeks while an alert runs does not spin its timer", async (t) => {
+    mock.timers.reset();
+    mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: TEN_AM });
+    const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
+    await svc.send({ to: [EVERYONE], text: "now", alert: true });
+    const arms = t.mock.method(globalThis, "setTimeout");
+    mock.timers.setTime(TEN_AM - 40 * DAY);
+    await svc.send({ to: [EVERYONE], text: "again" });
+    halfSecond();
+    assert.ok(arms.mock.callCount() < 5, `the alert timer was armed ${arms.mock.callCount()} times in 500 ms`);
+  });
+
+  // Node's timers run on the process's own elapsed time, which a wall-clock
+  // change does not move. mock.timers cannot show that: its timers run on its
+  // own Date, so setTime moves both. Here the timers are mocked and Date.now is
+  // a separate wall clock that the ticks advance and the test can set back.
+  for (const nudge of [false, true]) {
+    test(`an alert ends after its 30 seconds of real time when the clock is set back mid-alert${nudge ? ", with a send after" : ""}`, async (t) => {
+      mock.timers.reset();
+      mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+      let wall = TEN_AM;
+      t.mock.method(Date, "now", () => wall);
+      const tick = (ms: number) => {
+        wall += ms;
+        mock.timers.tick(ms);
+      };
+      const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
+      const m = await svc.send({ to: [EVERYONE], text: "now", alert: true });
+      tick(10_000);
+      wall -= 40 * DAY;
+      if (nudge) await svc.send({ to: [EVERYONE], text: "again" });
+      frames.length = 0;
+      tick(ALERT_MS - 10_000 - 1);
+      assert.deepEqual(svc.state().alerts.map((a) => a.id), [m.id], "the alert ended early");
+      tick(1);
+      await until(() => svc.state().alerts.length === 0, "the alert is still up 30 s after it was sent");
+      assert.deepEqual(frames.at(-1)?.alerts, [], "the screens were not told it ended");
+      assert.equal(onDisk().messages.find((x) => x.id === m.id)?.alertUntil, wall, "the end was not saved, so a restart would bring it back");
+    });
+  }
 
   test("a stopped service arms nothing", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });

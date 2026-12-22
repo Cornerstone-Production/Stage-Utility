@@ -1,6 +1,16 @@
 // Types for the automation engine — "when X happens in Stage, do Y to a device".
 
+import { isOneLine } from "./is-record.js";
 import type { PvpLayerDTO } from "./pvp.js";
+
+/** The longest rule name: one line, as it is listed in Automation and read to Home Assistant. */
+export const MAX_RULE_NAME = 120;
+
+/** Why `name` is not a rule name a save takes (text, not blank, one line of at most MAX_RULE_NAME), or null. */
+export function ruleNameProblem(name: unknown): string | null {
+  if (typeof name !== "string" || !name.trim()) return "a rule name must be text that is not blank";
+  return isOneLine(name.trim(), MAX_RULE_NAME) ? null : `a rule name must be one line of at most ${MAX_RULE_NAME} characters`;
+}
 
 /** A typed parameter on a trigger, condition or action — renders a form field. */
 export interface ParamDef {
@@ -13,6 +23,9 @@ export interface ParamDef {
   type: "number" | "string" | "enum" | "multi-enum" | "key-value";
   min?: number;
   max?: number;
+  /** A "number" that is a count, an index or a coordinate: 1.5 is not one. Checked
+   *  wherever params are, so a rule save and a console press refuse it alike. */
+  integer?: boolean;
   options?: { value: string; label: string }[];
   /** Options that can only be known at runtime (targets, service types, commands). */
   optionsFrom?:
@@ -76,8 +89,8 @@ export interface ConditionDef {
    */
   channel: string | null;
   params: ParamDef[];
-  /** PURE. Does this qualifier hold right now? */
-  holds(ctx: ConditionCtx, params: Record<string, unknown>, now: number): boolean;
+  /** Does this qualifier hold right now? Invalid stored values may also be reported to the caller. */
+  holds(ctx: ConditionCtx, params: Record<string, unknown>, now: number, onInvalid?: () => void): boolean;
   /** One line for the picker: when this holds. Required for the reason a
    *  trigger's is. */
   help: string;

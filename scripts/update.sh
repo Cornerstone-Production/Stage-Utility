@@ -13,6 +13,7 @@
 #   STAGE_UPDATE_REPO        repo root (default: this script's parent dir)
 #   STAGE_UPDATE_BRANCH      branch to pull (default: current branch)
 #   STAGE_UPDATE_TAG         release tag to land on; empty = follow the branch tip
+#   STAGE_UPDATE_TAG_COMMIT  the commit GitHub names for that tag; empty = unchecked
 #   STAGE_UPDATE_NODE_DIR    dir holding node/npm, prepended to PATH
 #   STAGE_UPDATE_SERVER_PID  server pid to kill on success
 #   STAGE_UPDATE_RESULT      path to write the JSON result file
@@ -33,8 +34,8 @@ cd "$REPO" || exit 1
 # back to a temp file when run by hand with no data dir wired in.
 LOG="${STAGE_UPDATE_LIVE_LOG:-$(mktemp)}"
 : >"$LOG" 2>/dev/null || LOG="$(mktemp)"
-# Commit before the pull — lets us diff what changed and skip the (slow) reinstall
-# / rebuild when an update doesn't touch them.
+# Commit before the pull, for the log's account of what this update brings. What to
+# reinstall and rebuild is judged from build/.built-rev instead (below).
 OLD_REV="$(git rev-parse HEAD 2>/dev/null || echo none)"
 
 # Publish the current step so the (still-running) server can broadcast progress.
@@ -49,13 +50,62 @@ write_progress() {
 # server hard-caps the file's size; the `tail -c` keeps any single run small.
 persist_run() {
   [ -n "$ULOG" ] || return 0
+  local kind=update
+  if [ -n "${STAGE_UPDATE_CHECKOUT:-}" ]; then kind=track-switch; fi
   {
     printf '%s [update.sh] ==== %s on %s finished: %s ====\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      "${STAGE_UPDATE_CHECKOUT:+track-switch}${STAGE_UPDATE_CHECKOUT:-update}" \
-      "$BRANCH" "$1"
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$BRANCH" "$1"
     tail -c 8000 "$LOG" 2>/dev/null
   } >>"$ULOG" 2>/dev/null || true
+}
+
+# Ask the running server whether it may restart now: its update lock holds a
+# restart while a service is live, a recorder is open, or the service state is
+# not yet known. An update script can finish long after it started (a stalled
+# one may resume hours later), so only an answer at the restart counts. Only a
+# refused connection means the server is down, with nothing to interrupt. A
+# server that is slow or busy, or any other failure to ask, holds the restart
+# while the server's process still runs; once that process is gone, the restart
+# goes ahead. Only a 2xx answer whose mayRestart is true (JSON: spacing does not
+# matter, case does) restarts; any other answer, an error status included, holds
+# whatever the pid. The same function is in scripts/update.sh and
+# install.sh, and its PowerShell twin in update.ps1 and install.ps1; each script is
+# fetched and run on its own, so none can load another's. scripts/update-scripts.test.ts
+# holds the bash pair and the PowerShell pair to the same text and runs all four on
+# the same answers.
+# Prints what it decided; returns 0 to restart, 1 to hold.
+may_restart() {
+  [ -n "${STAGE_UPDATE_SERVER_URL:-}" ] || return 0
+  local answer rc why pid="${STAGE_UPDATE_SERVER_PID:-}" go='"mayRestart"[[:space:]]*:[[:space:]]*true'
+  if ! command -v curl >/dev/null 2>&1; then
+    why="no curl"
+  elif answer="$(curl -fsS --max-time 10 --max-redirs 0 "$STAGE_UPDATE_SERVER_URL/api/update/may-restart" 2>&1)"; then
+    if [[ "$answer" =~ $go ]]; then return 0; fi
+    echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
+    return 1
+  else
+    rc=$?
+    if [ "$rc" -eq 7 ]; then
+      echo "the server refused the may-restart question (curl exit 7): it is down, so there is nothing to interrupt; restarting"
+      return 0
+    fi
+    # An error status (curl -f, exit 22) is an answer, and not a yes.
+    if [ "$rc" -eq 22 ]; then
+      echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
+      return 1
+    fi
+    why="curl exit $rc"
+  fi
+  if [ -z "$pid" ]; then
+    echo "restart held: the server did not answer whether it may restart ($why) and no server pid was given, so a service may be under way; the new build is installed and waits for a restart from Settings"
+    return 1
+  fi
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "restart held: the server did not answer whether it may restart ($why) but its process (pid $pid) is still running, so a service may be under way; the new build is installed and waits for a restart from Settings"
+    return 1
+  fi
+  echo "could not ask the server whether it may restart ($why) and its process (pid $pid) has exited; restarting, since nothing is running to interrupt"
+  return 0
 }
 
 write_result() {
@@ -70,14 +120,28 @@ write_result() {
   # the branch tip may still be in CI or have failed it. TAG is resolved by the
   # server, which orders versions properly — a shell `sort -V` ranks a prerelease
   # above its own release. Empty TAG = the track has never released, so follow the
-  # tip rather than refusing to update at all.
+  # tip rather than refusing to update at all. A TAG that is set and missing fails.
   TAG="${STAGE_UPDATE_TAG:-}"
   echo "[update] git fetch --tags --force origin $BRANCH"
   git fetch --tags --force origin "$BRANCH" || { echo "[update] git fetch failed (offline?)"; write_result false; exit 1; }
 
+  # The server pinned this release; landing anywhere else is not this update. The
+  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # quietly installing whatever merged last.
   if [ -n "$TAG" ] && ! git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null; then
-    echo "[update] tag $TAG not found after fetch — falling back to the branch tip"
-    TAG=""
+    echo "[update] release tag $TAG is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed"
+    write_result false; exit 1
+  fi
+  # `fetch --tags --force` takes whatever origin says the tag is, so the commit
+  # GitHub names for it (passed by the server when it could read it) has the
+  # final say. A mismatch is a tag moved or served from somewhere else.
+  TAG_COMMIT="${STAGE_UPDATE_TAG_COMMIT:-}"
+  if [ -n "$TAG" ] && [ -n "$TAG_COMMIT" ]; then
+    HAVE="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")"
+    if [ "$HAVE" != "$TAG_COMMIT" ]; then
+      echo "[update] release tag $TAG is at ${HAVE:0:12} after the fetch, but GitHub names ${TAG_COMMIT:0:12} for it - refusing; nothing was changed"
+      write_result false; exit 1
+    fi
   fi
   TARGET="${TAG:-origin/$BRANCH}"
 
@@ -95,8 +159,9 @@ write_result() {
   # Decide what's actually needed. The backend runs via tsx (no build), so a
   # backend-only update just needs a restart. Reinstall only when the lockfile
   # changed; rebuild only when renderer/build inputs changed. Default to doing the
-  # work whenever we can't tell (no OLD rev, or build/ missing, or no build/servicecue:
-  # a build whose page bundle failed leaves none, and the next update tries again).
+  # work whenever we can't tell (no record of a finished build, or build/ missing, or
+  # no build/servicecue: a build whose page bundle failed leaves none, and the next
+  # update tries again).
   NEW_REV="$(git rev-parse HEAD 2>/dev/null || echo none)"
   if [ "$OLD_REV" != "none" ] && [ "$NEW_REV" != "none" ] && [ "$OLD_REV" != "$NEW_REV" ]; then
     echo "[update] $(git rev-parse --short "$OLD_REV") -> $(git rev-parse --short "$NEW_REV") ($(git rev-list --count "$OLD_REV..$NEW_REV" 2>/dev/null || echo '?') commits)"
@@ -111,21 +176,42 @@ write_result() {
   fi
   NEED_INSTALL=1
   NEED_BUILD=1
+  # What is installed and built is judged from the commit the last clean install and build
+  # finished on (build/.built-rev, removed before any install or build and written again
+  # only once both have succeeded), not from HEAD before
+  # the pull: a failed `npm ci` or build leaves HEAD on the new commit, and a retry that diffed
+  # from there would see nothing to do and restart onto a tree that never built.
+  BASE=none
+  if [ -f build/.built-rev ]; then
+    BASE="$(head -n 1 build/.built-rev)"
+    if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+      echo "[update] build/.built-rev names a commit this checkout does not have - reinstalling and rebuilding"
+      BASE=none
+    fi
+  else
+    echo "[update] no record of a finished install and build (build/.built-rev) - reinstalling and rebuilding"
+  fi
   # A missing page bundle is a reason to build, unless the build that left it missing says it
   # failed on the commit this update starts from (build/servicecue.failed: the commit, then why):
   # a bundle that keeps failing must not cost every update a reinstall and a build.
   BUNDLE_KNOWN_FAILED=0
-  if [ ! -f build/servicecue/deploy.json ] && [ -f build/servicecue.failed ] && [ "$(head -n 1 build/servicecue.failed)" = "$OLD_REV" ]; then BUNDLE_KNOWN_FAILED=1; fi
-  if [ "$OLD_REV" != "none" ] && [ "$NEW_REV" != "none" ] && [ -d build ] && { [ -f build/servicecue/deploy.json ] || [ "$BUNDLE_KNOWN_FAILED" = "1" ]; }; then
-    CHANGED="$(git diff --name-only "$OLD_REV" "$NEW_REV" 2>/dev/null || echo "")"
-    echo "[update] $(printf '%s\n' "$CHANGED" | grep -c .) file(s) changed"
-    NEED_INSTALL=0; NEED_BUILD=0
+  if [ ! -f build/servicecue/deploy.json ] && [ -f build/servicecue.failed ] && [ "$(head -n 1 build/servicecue.failed)" = "$BASE" ]; then BUNDLE_KNOWN_FAILED=1; fi
+  if [ "$BASE" != "none" ] && [ "$NEW_REV" != "none" ] && [ -d build ] && { [ -f build/servicecue/deploy.json ] || [ "$BUNDLE_KNOWN_FAILED" = "1" ]; }; then
+    # A diff that fails is not "nothing changed": the work stays on.
+    if CHANGED="$(git diff --name-only "$BASE" "$NEW_REV" 2>/dev/null)"; then
+      echo "[update] $(printf '%s\n' "$CHANGED" | grep -c .) file(s) changed since the last build"
+      NEED_INSTALL=0; NEED_BUILD=0
+    else
+      echo "[update] git diff $BASE $NEW_REV failed - reinstalling and rebuilding"
+    fi
+  fi
+  if [ "$NEED_INSTALL" = "0" ]; then
     # The manifests are judged by CONTENT, not filename. Every release carries a
     # version bump that rewrites package.json and package-lock.json without
     # changing a single dependency — matching on the path made this skip fire on
     # every update, so it never once saved the work it exists to save.
     # A helper that exits non-zero keeps the safe default, and the log says which one.
-    if MANIFEST="$(node --no-warnings "$REPO/scripts/manifest-changed.ts" "$OLD_REV" "$NEW_REV" 2>/dev/null)"; then :; else
+    if MANIFEST="$(node --no-warnings "$REPO/scripts/manifest-changed.ts" "$BASE" "$NEW_REV" 2>/dev/null)"; then :; else
       echo "[update] manifest-changed.ts exited $? - reinstalling and rebuilding"
       MANIFEST='{"deps":true,"manifest":true}'
     fi
@@ -144,6 +230,14 @@ write_result() {
   if [ "$BUNDLE_KNOWN_FAILED" = "1" ] && [ "$NEED_BUILD" = "0" ]; then
     { printf '%s\n' "$NEW_REV"; tail -n +2 build/servicecue.failed; } > build/servicecue.failed.tmp && mv build/servicecue.failed.tmp build/servicecue.failed
     echo "[update] the page bundle failed to build on the last build and no build input changed — not retrying (build/servicecue.failed)"
+  fi
+
+  # The record names a tree this run is about to change: gone until the work succeeds, so a
+  # failed install or build leaves none and the next run does the whole of it again, whatever
+  # the commit it lands on. A record left behind would name the last good commit over a
+  # node_modules that `npm ci` has already emptied.
+  if [ "$NEED_INSTALL" = "1" ] || [ "$NEED_BUILD" = "1" ]; then
+    rm -f build/.built-rev || { echo "[update] could not remove build/.built-rev before the install and build"; write_result false; exit 1; }
   fi
 
   if [ "$NEED_INSTALL" = "1" ]; then
@@ -166,17 +260,31 @@ write_result() {
   else
     echo "[update] no renderer changes — skipping npm run build (backend runs via tsx)"
   fi
+  # Installed and built on this commit: the next update judges what it needs from here.
+  # A record that cannot be written costs the next update a full install and build.
+  if ! { mkdir -p build && printf '%s\n' "$NEW_REV" > build/.built-rev.tmp && mv build/.built-rev.tmp build/.built-rev; }; then
+    echo "[update] could not record $NEW_REV as installed and built (build/.built-rev); the next update reinstalls and rebuilds"
+  fi
 } >>"$LOG" 2>&1
 
 # auto-install mode: the build is applied but the operator chooses when the
 # displays go dark. Leave a marker the app reports as "restart pending" and stop
 # here — the running process keeps serving the OLD build until someone restarts.
-if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ]; then
+# A restart the server holds (a service under way) ends the same way.
+RESTART_HELD=""
+if [ -z "${STAGE_UPDATE_DEFER_RESTART:-}" ]; then
+  GATE="$(may_restart)" || RESTART_HELD=1
+  [ -n "$GATE" ] && echo "[update] $GATE" >>"$LOG" 2>&1
+fi
+if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ] || [ -n "$RESTART_HELD" ]; then
   write_result true
   if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ]; then
-    date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
+    # The marker is how the app learns a restart is pending; without it the update
+    # is applied but nothing says so. Log the failure, and carry on: the build is done.
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null ||
+      echo "[update] could not write the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING; the app will not show that a restart is waiting" >>"$LOG" 2>&1
   fi
-  echo "[update] build applied; restart deferred (auto-install mode)" >>"$LOG" 2>&1
+  [ -n "$RESTART_HELD" ] || echo "[update] build applied; restart deferred (auto-install mode)" >>"$LOG" 2>&1
   exit 0
 fi
 

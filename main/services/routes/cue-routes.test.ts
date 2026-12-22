@@ -19,6 +19,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { after, before, beforeEach, describe, test, type TestContext } from "node:test";
+import { inspect } from "node:util";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("cue-routes-", { home: true });
@@ -41,13 +42,16 @@ const { companionExportFixture, FIXTURE_PAGES, FIXTURE_PAGE_IDS, fixtureActionId
 type CompanionButton = import("../companion-export.js").CompanionButton;
 const { stageController } = await import("../stage-controller.js");
 const { integrationManager } = await import("../integration-manager.js");
-const { AUTOMATION_TRIGGERS, CALL_TRIGGER_ID } = await import("../automation-triggers.js");
-const { readFingerprint } = await import("../companion-fingerprint.js");
+const { AUTOMATION_TRIGGERS } = await import("../automation-triggers.js");
+const { CALL_TRIGGER_ID } = await import("../cue-aliases.js");
+const { fingerprintParams, readFingerprint } = await import("../companion-fingerprint.js");
 const { runCompanionReconcile } = await import("../companion-reconcile.js");
 const { cueStates, SETTLE_MS } = await import("../cue-states.js");
 const { __resetWatches, stateProbeDeps } = await import("../companion-state-probe.js");
+const { learnAgainParams } = await import("../companion-state-learn.js");
 const { reaperDeps, reaperService } = await import("../reaper-service.js");
 const { builtinCuesDeps, __resetBuiltinCues } = await import("../builtin-cues.js");
+const { onceStore } = await import("../automation-once-store.js");
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -356,14 +360,14 @@ describe("the token gate on a call", () => {
 //    emits, which is the documented integration path.
 
 describe("the secrets file will not take the write", () => {
-  const realSetSecret = secretsStore.setSecret.bind(secretsStore);
+  const realUpdateSecret = secretsStore.updateSecret.bind(secretsStore);
 
   test("the cue still fires, and BOTH fields of touch's answer are the failure", async () => {
     // The unit half: two fields, and the detail is the operator's whole
     // evidence. `{ ok: false }` with an empty detail is a line in the log that
     // says nothing.
     const minted = await cueTokens.mint("Read-only disk");
-    secretsStore.setSecret = async () => {
+    secretsStore.updateSecret = async () => {
       throw new Error("EROFS: read-only file system, open 'secrets.bin'");
     };
     try {
@@ -371,7 +375,7 @@ describe("the secrets file will not take the write", () => {
       assert.equal(touched.ok, false);
       assert.match(touched.detail, /could not record token use: EROFS: read-only file system/);
     } finally {
-      secretsStore.setSecret = realSetSecret;
+      secretsStore.updateSecret = realUpdateSecret;
     }
   });
 
@@ -382,14 +386,14 @@ describe("the secrets file will not take the write", () => {
     const realWarn = console.warn;
     let r;
     try {
-      secretsStore.setSecret = async () => {
+      secretsStore.updateSecret = async () => {
         throw new Error("ENOSPC: no space left on device");
       };
       console.warn = (...a: unknown[]) => void warns.push(a.map(String).join(" "));
       r = await call("projectors_on", { headers: { authorization: `Bearer ${minted.secret}` } });
     } finally {
       console.warn = realWarn;
-      secretsStore.setSecret = realSetSecret;
+      secretsStore.updateSecret = realUpdateSecret;
     }
 
     // The cue FIRED. A write that failed must never stop a projector turning on.
@@ -427,10 +431,72 @@ describe("the secrets file will not take the write", () => {
   });
 });
 
+// ── Two token writes at once ──────────────────────────────────────────────────
+//
+// mint, revoke and touch each rewrite the whole list. Built from a read taken
+// before an await, a touch landing after a revoke wrote the revoked token back,
+// and one landing after a mint wrote the new token out. Each test holds touch's
+// read of the list open while the other write lands, then lets it finish.
+
+/** Hold the next read of the secrets until the returned function is called. */
+function holdNextSecretsRead(): () => void {
+  const real = secretsStore.getSecrets.bind(secretsStore);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let armed = true;
+  secretsStore.getSecrets = async (id) => {
+    const value = await real(id);
+    if (armed) {
+      armed = false;
+      await held;
+    }
+    return value;
+  };
+  return () => {
+    release();
+    secretsStore.getSecrets = real;
+  };
+}
+
+describe("a touch landing beside another token write", () => {
+  test("a token revoked while a call with it records its use stays revoked", async () => {
+    const minted = await cueTokens.mint("Being revoked");
+    const release = holdNextSecretsRead();
+    let touching: Promise<{ ok: boolean; detail: string }>;
+    try {
+      touching = cueTokens.touch(minted.token.id);
+      assert.equal(await cueTokens.revoke(minted.token.id), true);
+    } finally {
+      release();
+    }
+    await touching;
+    assert.equal(await cueTokens.verify(minted.secret), null, "the revoked token works again");
+  });
+
+  test("a token minted while a call records its use is still there", async () => {
+    const using = await cueTokens.mint("In use");
+    const release = holdNextSecretsRead();
+    let touching: Promise<{ ok: boolean; detail: string }>;
+    let fresh: Awaited<ReturnType<typeof cueTokens.mint>>;
+    try {
+      touching = cueTokens.touch(using.token.id);
+      fresh = await cueTokens.mint("Minted meanwhile");
+    } finally {
+      release();
+    }
+    assert.deepEqual(await touching, { ok: true, detail: "" });
+    assert.equal((await cueTokens.verify(fresh.secret))?.label, "Minted meanwhile", "the minted token was lost");
+    assert.notEqual((await cueTokens.list()).find((t) => t.id === using.token.id)?.lastUsedAt, null);
+  });
+});
+
 describe("the token list will not parse", () => {
-  test("a call is 500 naming the parse failure, NOT 401 'your token is wrong'", async () => {
+  const LIST_MARKER = "PLAINTEXT-MARKER-123";
+  test("a call is 500 saying the list will not parse, NOT 401 'your token is wrong', and quotes none of it", async () => {
     await withCue();
-    await secretsStore.setSecret("companion", "cueTokens", "{not json at all");
+    // Unquoted where the parse fails, so JSON.parse's own message quotes it:
+    // that message once rode the thrown error, and its cause, to the log.
+    await secretsStore.setSecret("companion", "cueTokens", `[{"hash":${LIST_MARKER}}]`);
     try {
       // callRoute stops at the route — the mapping from an unlabelled throw to a
       // status lives in remote-server's dispatcher — so the status is asserted
@@ -446,7 +512,10 @@ describe("the token list will not parse", () => {
         },
       );
       assert.equal(handlerErrorStatus(thrown), 500);
-      assert.match(errorMessage(thrown), /Unexpected token|JSON|not valid JSON/i);
+      assert.match(errorMessage(thrown), /not valid JSON/);
+      const shown = inspect(thrown, { depth: null });
+      const pieces = Array.from({ length: LIST_MARKER.length - 5 }, (_, i) => LIST_MARKER.slice(i, i + 6));
+      assert.deepEqual(pieces.filter((p) => shown.includes(p)), [], `the stored list reached the error:\n${shown}`);
       assert.equal(presses.length, 0, "nothing may be pressed when the caller cannot be identified");
     } finally {
       await secretsStore.setSecret("companion", "cueTokens", "[]");
@@ -632,6 +701,7 @@ describe("guards on a call", () => {
     assert.equal((second.json as { reason: string }).reason, "cooldown");
     assert.match((second.json as { error: string }).error, /try again in \d+ seconds?/);
     assert.equal(presses.length, 1, "exactly one press reached Companion");
+    assert.deepEqual(second.json, { error: "projectors_on just ran — try again in 60 seconds", reason: "cooldown" });
   });
 
   test("disarmed refuses everything, cue or not", async () => {
@@ -711,6 +781,7 @@ describe("oncePerService on a CALL", () => {
     const second = await call("projectors_on");
     assert.equal(second.status, 409);
     assert.equal((second.json as { reason: string }).reason, "once-per-service");
+    assert.deepEqual(second.json, { error: "projectors_on has already run for this service", reason: "once-per-service" });
     assert.equal(presses.length, 1, "exactly one press reached Companion");
   });
 
@@ -1035,6 +1106,9 @@ describe("GET /api/cues/manifest", () => {
     // Open like the states route and the YAML: cue names and on/off, never a
     // token. The thing reading it is an integration that has not been handed
     // one yet — this is how it finds out what to ask for.
+    // Planning Center's Next item is offered once it is configured (beforeEach
+    // says it is); these cases count what an install with nothing else offers.
+    setPcoConfigured(false);
     await withACueOfEachKind();
     variables.projectors_state = "on";
     cueStates.invalidate();
@@ -1321,6 +1395,45 @@ describe("the token gate on /api/action/invoke", () => {
   }
 });
 
+describe("POST /api/action/invoke checks params as a rule save does", () => {
+  const invoke = (actionId: string, params: Record<string, unknown>) =>
+    callRoute(automationRoutes, "/api/action/invoke", { method: "POST", headers: browser, body: { actionId, params } });
+
+  test("a blank row and column is a 400 and presses nothing, not button p3 r0 c0", async () => {
+    const r = await invoke("companion.press", { page: 3, row: "", col: "" });
+    assert.equal(r.status, 400);
+    assert.match((r.json as { error: string }).error, /Row: Required/);
+    assert.deepEqual(presses, []);
+  });
+
+  test("a fractional coordinate is a 400", async () => {
+    const r = await invoke("companion.press", { page: 3, row: 1.5, col: 0 });
+    assert.equal(r.status, 400);
+    assert.match((r.json as { error: string }).error, /Row: Must be a whole number/);
+    assert.deepEqual(presses, []);
+  });
+
+  test("a multi-line or over-long text param is a 400", async () => {
+    for (const message of ["one\ntwo", "a".repeat(501)]) {
+      const r = await invoke("log.message", { message });
+      assert.equal(r.status, 400);
+      assert.match((r.json as { error: string }).error, /Message: Must be one line/);
+    }
+  });
+
+  test("a valid invoke still runs", async () => {
+    const r = await invoke("log.message", { message: "fine" });
+    assert.equal(r.status, 200);
+    assert.equal((r.json as { ok: boolean }).ok, true);
+  });
+
+  test("an unknown action is still the 200 that names it", async () => {
+    const r = await invoke("nope.not.real", {});
+    assert.equal(r.status, 200);
+    assert.equal((r.json as { ok: boolean }).ok, false);
+  });
+});
+
 // ── Tokens ────────────────────────────────────────────────────────────────────
 
 describe("token management", () => {
@@ -1380,6 +1493,42 @@ describe("token management", () => {
     )!;
     assert.ok(ha.lastUsedAt, "the token's last use was recorded");
   });
+
+  test("an 80-character label is accepted", async () => {
+    const label = "x".repeat(80);
+    const r = await callRoute(cueRoutes, "/api/cues/tokens", {
+      method: "POST",
+      headers: browser,
+      body: { label },
+    });
+    assert.equal(r.status, 201);
+    const body = r.json as { token: { id: string; label: string } };
+    assert.equal(body.token.label, label);
+    await callRoute(cueRoutes, `/api/cues/tokens/${body.token.id}`, {
+      method: "DELETE",
+      headers: browser,
+    });
+  });
+
+  for (const [kind, label] of [
+    ["an 81-character label", "x".repeat(81)],
+    ["a label with a newline", "Kitchen\ntablet"],
+    ["a non-string label", 123],
+    ["a blank label", "   "],
+  ] as const) {
+    test(`${kind} is refused with 400`, async () => {
+      const r = await callRoute(cueRoutes, "/api/cues/tokens", {
+        method: "POST",
+        headers: browser,
+        body: { label },
+      });
+      assert.equal(r.status, 400);
+      assert.equal(
+        (r.json as { error: string }).error,
+        "A token label must be a non-empty single line of at most 80 characters.",
+      );
+    });
+  }
 });
 
 // ── Companion pickers ─────────────────────────────────────────────────────────
@@ -1652,6 +1801,9 @@ describe("importing pairs", () => {
 
 describe("the Home Assistant config", () => {
   test("one rest_command per cue and one switch per pair", async () => {
+    // Planning Center's Next item is offered once it is configured (beforeEach
+    // says it is); these cases count what an install with nothing else offers.
+    setPcoConfigured(false);
     const r = await callRoute(cueRoutes, "/api/cues/home-assistant.yaml", { headers: browser });
     assert.equal(r.status, 200);
     assert.match(r.headers["Content-Type"] ?? "", /yaml/);
@@ -1945,6 +2097,64 @@ describe("importing single buttons", () => {
   });
 });
 
+// The import answers a cue it will not make with a sentence in `skipped`, and
+// holds it to what the rule editor's save holds a rule to (issuesFor), plus the
+// name cap deriveCueName gives a typed name.
+describe("importing cues the rule editor would not save", () => {
+  const good = { page: 1, row: 0, col: 1, label: "Hall Fan", slug: "hall_fan" };
+  const post = (body: Record<string, unknown>) =>
+    callRoute(cueRoutes, "/api/automation/rules/import-pairs", { method: "POST", headers: browser, body });
+  const answer = (r: { json: unknown }) =>
+    r.json as { created: string[]; skipped: { name: string; why: string }[] };
+
+  beforeEach(async () => {
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+  });
+
+  const bad: [string, Record<string, unknown>, RegExp][] = [
+    ["page: null", { page: null }, /no usable command name/],
+    ["row: -1.5", { row: -1.5 }, /Row: Must be a whole number/],
+    ["col: 1e300", { col: 1e300 }, /Column: Must be between/],
+    ["a 61-character name", { label: "x".repeat(61), slug: "" }, /longer than 60 characters/],
+    ["a name with a newline", { label: "Hall\nFan" }, /Must be one line/],
+  ];
+
+  for (const [what, over, why] of bad) {
+    test(`a button with ${what} is skipped with its reason and nothing is created`, async () => {
+      const r = answer(await post({ buttons: [{ ...good, ...over }] }));
+      assert.deepEqual(r.created, []);
+      assert.equal(r.skipped.length, 1);
+      assert.match(r.skipped[0].why, why);
+      assert.equal(automationEngine.cueRules().length, 0);
+    });
+  }
+
+  test("a pair with one bad half creates neither half", async () => {
+    const r = answer(
+      await post({
+        pairs: [{ base: "Hall Fan", slug: "hall_fan", on: good, off: { ...good, col: 1e300 } }],
+      }),
+    );
+    assert.deepEqual(r.created, []);
+    assert.deepEqual(r.skipped.map((s) => s.name), ["hall_fan_on", "hall_fan_off"]);
+    assert.equal(automationEngine.cueRules().length, 0);
+  });
+
+  test("a toggle with a bad coordinate creates neither half", async () => {
+    const r = answer(await post({ buttons: [{ ...good, row: -1.5, label: "Hall Fan ON", slug: "hall_fan_on", stateVariable: "fan" }] }));
+    assert.deepEqual(r.created, []);
+    assert.equal(r.skipped.length, 2);
+    assert.equal(automationEngine.cueRules().length, 0);
+  });
+
+  test("a valid import still lands beside a refused one", async () => {
+    const r = answer(await post({ buttons: [good, { ...good, label: "Bad", slug: "bad", row: -1.5 }] }));
+    assert.deepEqual(r.created, ["hall_fan"]);
+    assert.deepEqual(r.skipped.map((s) => s.name), ["bad"]);
+    assert.equal(automationEngine.cueRules().length, 1);
+  });
+});
+
 // ── A cue whose button moved ──────────────────────────────────────────────────
 
 describe("reconciling a cue's Companion button", () => {
@@ -2126,6 +2336,127 @@ describe("reconciling a cue's Companion button", () => {
     assert.ok(names.includes("big_screens_please"), `a typed name was overwritten: ${names.join(", ")}`);
     // The label is still refreshed on the action — that is not the name.
     assert.equal(readFingerprint(paramsOf("big_screens_please")).label, "Screens ON");
+  });
+
+  test("a button re-picked while the pass runs keeps the operator's pick", async (t) => {
+    // The pass decides from the rules it read before dialling Companion. Both
+    // buttons are deleted, so both cues are decided missing; while the first
+    // status saves, the operator re-picks the other cue's button. Written over,
+    // that cue refused every press until the next hourly pass.
+    await importPageOne();
+    const d = exportDoc as unknown as Doc;
+    delete d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["2"];
+    const cueNamed = (name: string) =>
+      automationEngine.cueRules().find((x) => automationEngine.cueNameOf(x) === name)!;
+    const ids = [cueNamed("room_a_screens_projectors_on").id, cueNamed("room_a_screens_projectors_off").id];
+    const real = automationEngine.updateRule.bind(automationEngine);
+    let repicked = "";
+    automationEngine.updateRule = async (id, patch) => {
+      if (!repicked) {
+        repicked = ids.find((x) => x !== id)!;
+        const rule = automationEngine.listRules().find((x) => x.id === repicked)!;
+        const pick = fingerprintParams(
+          { page: 1, row: 4, col: 6, pageId: FIXTURE_PAGE_IDS[1]!, label: "Moved by hand", actionIds: [fixtureActionId(1, 0, 3, 0)] },
+          "in-place",
+          new Date().toISOString(),
+        );
+        await real(repicked, { action: { ...rule.action, params: { ...rule.action.params, ...pick } } });
+      }
+      return real(id, patch);
+    };
+    const warns = captureConsole(t, "warn");
+    try {
+      await callRoute(cueRoutes, "/api/companion/buttons/refresh", { method: "POST", headers: browser });
+    } finally {
+      automationEngine.updateRule = real;
+    }
+    const after = readFingerprint(automationEngine.listRules().find((x) => x.id === repicked)!.action.params);
+    assert.deepEqual([after.status, after.row, after.col], ["in-place", 4, 6], "the pass wrote over a button re-picked while it ran");
+    assert.ok(warns.some((w) => /edited while reconciling; left for the next pass/.test(w)), warns.join("\n"));
+  });
+
+  /** Refresh with `during` run inside the pass's first save, before that save; returns the warn lines. */
+  async function refreshRacing(
+    t: TestContext,
+    during: (id: string, real: typeof automationEngine.updateRule) => void | Promise<void>,
+    answered: (json: unknown) => void = () => {},
+  ): Promise<string[]> {
+    const real = automationEngine.updateRule.bind(automationEngine);
+    let raced = false;
+    automationEngine.updateRule = async (id, patch) => {
+      if (!raced) {
+        raced = true;
+        await during(id, real);
+      }
+      return real(id, patch);
+    };
+    const warns = captureConsole(t, "warn");
+    try {
+      answered((await callRoute(cueRoutes, "/api/companion/buttons/refresh", { method: "POST", headers: browser })).json);
+    } finally {
+      automationEngine.updateRule = real;
+    }
+    assert.ok(raced, "the pass wrote nothing, so nothing raced it");
+    return warns;
+  }
+
+  const cueNamed = (name: string) => automationEngine.cueRules().find((x) => automationEngine.cueNameOf(x) === name)!;
+
+  for (const [param, what, typed] of [
+    ["name", "a name", "typed_by_hand"],
+    ["aliases", "aliases", "kept_by_hand"],
+  ] as const) {
+    test(`${what} typed on one half while the pass renames the pair are kept`, async (t) => {
+      await importPageOne();
+      relabel("0", "1", "Screens ON");
+      relabel("0", "2", "Screens OFF");
+      const ids = [cueNamed("room_a_screens_projectors_on").id, cueNamed("room_a_screens_projectors_off").id];
+      let other = "";
+      const warns = await refreshRacing(t, async (id, real) => {
+        other = ids.find((x) => x !== id)!;
+        const rule = automationEngine.listRules().find((x) => x.id === other)!;
+        await real(other, { trigger: { ...rule.trigger, params: { ...rule.trigger.params, [param]: typed } } });
+      });
+      const after = automationEngine.listRules().find((x) => x.id === other)!;
+      assert.equal(String(after.trigger.params[param]), typed, `the pass wrote over ${what} typed while it ran`);
+      assert.ok(warns.some((w) => /edited while reconciling/.test(w)), warns.join("\n"));
+    });
+  }
+
+  test("a re-pick still saving when the pass writes the same cue keeps the pick", async (t) => {
+    // Not awaited: queued ahead of the pass's save, landed only in its turn.
+    await importPageOne();
+    const d = exportDoc as unknown as Doc;
+    delete d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["2"];
+    let target = "";
+    await refreshRacing(t, (id, real) => {
+      target = id;
+      const rule = automationEngine.listRules().find((x) => x.id === id)!;
+      const pick = fingerprintParams(
+        { page: 1, row: 4, col: 6, pageId: FIXTURE_PAGE_IDS[1]!, label: "Moved by hand", actionIds: [fixtureActionId(1, 0, 3, 0)] },
+        "in-place",
+        new Date().toISOString(),
+      );
+      void real(id, { action: { ...rule.action, params: { ...rule.action.params, ...pick } } });
+    });
+    const after = readFingerprint(automationEngine.listRules().find((x) => x.id === target)!.action.params);
+    assert.deepEqual([after.status, after.row, after.col], ["in-place", 4, 6], "the pass wrote over a re-pick still saving");
+  });
+
+  test("a pass whose export was read before the host changed writes nothing more", async (t) => {
+    await importPageOne();
+    const d = exportDoc as unknown as Doc;
+    delete d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["2"];
+    let answer: { reconcile?: { superseded?: boolean } } = {};
+    const warns = await refreshRacing(t, () => companionApi.invalidate(), (json) => (answer = json as typeof answer));
+    for (const name of ["room_a_screens_projectors_on", "room_a_screens_projectors_off"]) {
+      assert.equal(readFingerprint(paramsOf(name)).status, "in-place", `${name} was decided about another Companion and written`);
+    }
+    assert.ok(warns.some((w) => /read again while reconciling; this pass wrote nothing more/.test(w)), warns.join("\n"));
+    assert.equal(answer.reconcile?.superseded, true, "Refresh answered as if the pass had finished");
   });
 
   test("a status that could not be SAVED comes back in the answer, not as ok:true", async () => {
@@ -2348,6 +2679,329 @@ describe("reconciling a cue's Companion button", () => {
       );
       assert.equal(String(on.trigger.params.stateVariable ?? ""), "", "a probe never binds");
     } finally {
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("two passes at once write the move once and call neither an edit", async (t) => {
+    // Refresh pressed while the hourly pass runs: both decide the same move,
+    // each stamped with its own time. The second to save finds it done.
+    await importPageOne();
+    const d = exportDoc as unknown as Doc;
+    const control = d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["1"];
+    d.pages["1"]!.controls["4"] = { "6": control };
+    companionApi.invalidate();
+    const real = automationEngine.updateRule.bind(automationEngine);
+    let second: Promise<unknown> | null = null;
+    automationEngine.updateRule = async (id, patch) => {
+      if (!second) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        second = runCompanionReconcile();
+        await second;
+      }
+      return real(id, patch);
+    };
+    const warns = captureConsole(t, "warn");
+    try {
+      await runCompanionReconcile();
+    } finally {
+      automationEngine.updateRule = real;
+    }
+    assert.ok(second, "the first pass wrote nothing, so nothing overlapped");
+    const f = readFingerprint(paramsOf("room_a_screens_projectors_on"));
+    assert.deepEqual([f.status, f.row, f.col], ["moved", 4, 6]);
+    assert.deepEqual(warns.filter((w) => /edited while reconciling/.test(w)), [], "a concurrent pass's own write was called an edit");
+  });
+
+  test("two passes probing one pair at once write its candidates once and call neither an edit", async (t) => {
+    // Each probe stamps its own probedAt; the second to save finds the same
+    // candidates already there.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const real = automationEngine.updateRule.bind(automationEngine);
+    let second: Promise<unknown> | null = null;
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      automationEngine.updateRule = async (id, patch) => {
+        if (!second) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          second = runCompanionReconcile();
+          await second;
+        }
+        return real(id, patch);
+      };
+      const warns = captureConsole(t, "warn");
+      await runCompanionReconcile();
+      assert.ok(second, "the first pass wrote nothing, so nothing overlapped");
+      const on = automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_on"))!;
+      assert.equal(String(on.trigger.params.stateCandidates), "Lighting:status,Lighting:mute");
+      assert.deepEqual(warns.filter((w) => /edited while reconciling/.test(w)), [], "a concurrent probe's own write was called an edit");
+    } finally {
+      automationEngine.updateRule = real;
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("a pair bound by hand while the pass probes it gets no candidates beside the binding", async (t) => {
+    // Bound on the OFF half, which the probe's write to the ON half never
+    // re-reads. Candidates written beside the binding left learning live, so
+    // clearing the binding later re-bound it on the next press.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const real = automationEngine.updateRule.bind(automationEngine);
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      const half = (end: string) => automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith(end))!;
+      let bound = false;
+      automationEngine.updateRule = async (id, patch) => {
+        if (!bound) {
+          bound = true;
+          const off = half("_off");
+          await real(off.id, {
+            trigger: {
+              ...off.trigger,
+              params: { ...off.trigger.params, stateVariable: "Lighting:status", stateOnValue: "Running", stateOffValue: "Standby" },
+            },
+          });
+        }
+        return real(id, patch);
+      };
+      const warns = captureConsole(t, "warn");
+      await runCompanionReconcile();
+      assert.equal(bound, true, "the pass wrote nothing, so nothing raced it");
+      assert.equal(String(half("_on").trigger.params.stateCandidates ?? ""), "", "the probe wrote candidates beside a binding");
+      assert.ok(warns.some((w) => /edited while reconciling/.test(w)), warns.join("\n"));
+    } finally {
+      automationEngine.updateRule = real;
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("Learn again pressed while a press is being watched is not undone by the watch", async (t) => {
+    // The watch writes eight seconds after the press. Built from the params it
+    // saw at the press, it wrote the old candidates back over Learn again.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const timers: (() => void)[] = [];
+    const realSetTimeout = stateProbeDeps.setTimeout;
+    const realNow = stateProbeDeps.now;
+    let clock = Date.now();
+    stateProbeDeps.now = () => clock;
+    stateProbeDeps.setTimeout = (fn, ms) => {
+      timers.push(() => {
+        clock += ms;
+        fn();
+      });
+      return { unref: () => undefined } as unknown as NodeJS.Timeout;
+    };
+    const turns = async () => {
+      for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
+    };
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      await runCompanionReconcile();
+      const onRule = () => automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_on"))!;
+      assert.equal(String(onRule().trigger.params.stateCandidates), "Lighting:status,Lighting:mute");
+
+      assert.equal((await call(automationEngine.cueNameOf(onRule()))).status, 200);
+      await turns();
+      assert.equal(timers.length, 1, "the press was not watched");
+
+      const rule = onRule();
+      await automationEngine.updateRule(rule.id, {
+        trigger: { ...rule.trigger, params: { ...rule.trigger.params, ...learnAgainParams() } },
+      });
+      variables["Lighting:status"] = "Running";
+      const warns = captureConsole(t, "warn");
+      for (let fn = timers.shift(); fn; fn = timers.shift()) {
+        fn();
+        await turns();
+      }
+      // The watch's write is a save to disk, which no count of turns waits for.
+      const candidates = () => String(onRule().trigger.params.stateCandidates);
+      for (let i = 0; i < 100 && candidates() === "" && !warns.some((w) => /changed while learning/.test(w)); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(String(onRule().trigger.params.stateCandidates), "", "the watch wrote its candidates back over Learn again");
+      assert.ok(warns.some((w) => /changed while learning/.test(w)), warns.join("\n"));
+    } finally {
+      stateProbeDeps.setTimeout = realSetTimeout;
+      stateProbeDeps.now = realNow;
+      __resetWatches();
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("Learn again still saving when the watch writes is not undone by it", async (t) => {
+    // Queued ahead of the watch's own save but not yet landed when the watch
+    // decided: only the decision made in the save's turn sees it.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const timers: (() => void)[] = [];
+    const realSetTimeout = stateProbeDeps.setTimeout;
+    const realNow = stateProbeDeps.now;
+    let clock = Date.now();
+    stateProbeDeps.now = () => clock;
+    stateProbeDeps.setTimeout = (fn, ms) => {
+      timers.push(() => {
+        clock += ms;
+        fn();
+      });
+      return { unref: () => undefined } as unknown as NodeJS.Timeout;
+    };
+    let restoreUpdate = () => {};
+    const turns = async () => {
+      for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
+    };
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      await runCompanionReconcile();
+      const onRule = () => automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_on"))!;
+      assert.equal(String(onRule().trigger.params.stateCandidates), "Lighting:status,Lighting:mute");
+
+      assert.equal((await call(automationEngine.cueNameOf(onRule()))).status, 200);
+      await turns();
+      assert.equal(timers.length, 1, "the press was not watched");
+
+      const real = automationEngine.updateRule.bind(automationEngine);
+      let watchWrite: Promise<unknown> | null = null;
+      automationEngine.updateRule = (id, patch) => {
+        if (watchWrite || id !== onRule().id) return real(id, patch);
+        const rule = onRule();
+        void real(id, { trigger: { ...rule.trigger, params: { ...rule.trigger.params, ...learnAgainParams() } } });
+        watchWrite = real(id, patch);
+        return watchWrite as ReturnType<typeof real>;
+      };
+      restoreUpdate = () => (automationEngine.updateRule = real);
+      variables["Lighting:status"] = "Running";
+      const warns = captureConsole(t, "warn");
+      for (let fn = timers.shift(); fn; fn = timers.shift()) {
+        fn();
+        await turns();
+      }
+      // The watch's write is a save to disk, which no count of turns waits for.
+      for (let i = 0; i < 100 && !watchWrite; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      await watchWrite;
+      await turns();
+      assert.equal(String(onRule().trigger.params.stateCandidates), "", "the watch wrote its candidates back over Learn again");
+      assert.ok(warns.some((w) => /changed while learning/.test(w)), warns.join("\n"));
+    } finally {
+      restoreUpdate();
+      stateProbeDeps.setTimeout = realSetTimeout;
+      stateProbeDeps.now = realNow;
+      __resetWatches();
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("a binding typed on the OFF half while a press is watched is not shadowed by a learned one", async (t) => {
+    // The ON half's params do not change, so only the pair check stops the
+    // watch binding the ON half, which is read first.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const timers: (() => void)[] = [];
+    const realSetTimeout = stateProbeDeps.setTimeout;
+    const realNow = stateProbeDeps.now;
+    let clock = Date.now();
+    stateProbeDeps.now = () => clock;
+    stateProbeDeps.setTimeout = (fn, ms) => {
+      timers.push(() => {
+        clock += ms;
+        fn();
+      });
+      return { unref: () => undefined } as unknown as NodeJS.Timeout;
+    };
+    const turns = async () => {
+      for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
+    };
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      await runCompanionReconcile();
+      const onRule = () => automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_on"))!;
+      assert.equal(String(onRule().trigger.params.stateCandidates), "Lighting:status,Lighting:mute");
+
+      assert.equal((await call(automationEngine.cueNameOf(onRule()))).status, 200);
+      await turns();
+      assert.equal(timers.length, 1, "the press was not watched");
+
+      const offRule = automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_off"))!;
+      const learning = JSON.stringify([onRule().trigger.params.stateCandidates, onRule().trigger.params.stateLearning]);
+      await automationEngine.updateRule(offRule.id, {
+        trigger: {
+          ...offRule.trigger,
+          params: { ...offRule.trigger.params, stateVariable: "Lighting:mute", stateOnValue: "1", stateOffValue: "0" },
+        },
+      });
+      variables["Lighting:status"] = "Running";
+      variables["Lighting:mute"] = "1";
+      const warns = captureConsole(t, "warn");
+      for (let fn = timers.shift(); fn; fn = timers.shift()) {
+        fn();
+        await turns();
+      }
+      // The watch's write is a save to disk, which no count of turns waits for.
+      const now = () => JSON.stringify([onRule().trigger.params.stateCandidates, onRule().trigger.params.stateLearning]);
+      for (let i = 0; i < 100 && now() === learning && !warns.some((w) => /changed while learning/.test(w)); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(String(onRule().trigger.params.stateVariable ?? ""), "", "the watch bound the ON half over a binding typed on the OFF half");
+      assert.equal(now(), learning, "the watch wrote learning beside a binding");
+      assert.ok(warns.some((w) => /changed while learning/.test(w)), warns.join("\n"));
+    } finally {
+      stateProbeDeps.setTimeout = realSetTimeout;
+      stateProbeDeps.now = realNow;
+      __resetWatches();
       delete variables["Lighting:status"];
       delete variables["Lighting:mute"];
     }
@@ -2879,6 +3533,257 @@ describe("a bound cue does not press when the device is already there", () => {
     assert.equal(presses.length, 1, "the triggered rule did not press");
     assert.deepEqual(variableReads, [], "a triggered press consulted the state variable");
     setQuiet();
+  });
+
+  /**
+   * Hold every Companion request whose URL matches `held` until `release()`,
+   * and say when the first one arrives. The stub underneath still answers it.
+   */
+  function holdCompanion(
+    held: RegExp,
+    opts: { fail?: boolean } = {},
+  ): { arrived: Promise<void>; release: () => void; restore: () => void } {
+    const real = companionDeps.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let arrive: () => void = () => {};
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    companionDeps.fetch = async (input, init) => {
+      if (held.test(String(input))) {
+        arrive();
+        await gate;
+        if (opts.fail) return new Response("Companion is restarting", { status: 503 });
+      }
+      return real(input, init);
+    };
+    return { arrived, release, restore: () => (companionDeps.fetch = real) };
+  }
+
+  test("disarmed while the state is being read: refused, nothing pressed", async () => {
+    // The read can take Companion's whole three-second timeout, and every guard
+    // used to run before it and none after, so the panic switch did not stop a
+    // call already waiting on the read.
+    await withPair();
+    variables.projectors_state = "off";
+    const read = holdCompanion(/custom-variable/);
+    try {
+      const pending = call("projectors_on");
+      await read.arrived;
+      await automationEngine.setSettings({ disarmed: true });
+      read.release();
+      const r = await pending;
+      assert.equal(r.status, 409);
+      assert.equal(String((r.json as Record<string, unknown>).reason), "disarmed");
+      assert.equal(presses.length, 0, "a call pressed after automation was disarmed");
+    } finally {
+      read.restore();
+      await automationEngine.setSettings({ disarmed: false });
+    }
+  });
+
+  test("switched off while the state is being read: refused, nothing pressed", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    const read = holdCompanion(/custom-variable/);
+    try {
+      const pending = call("projectors_on");
+      await read.arrived;
+      await automationEngine.updateRule(on.id, { enabled: false });
+      read.release();
+      const r = await pending;
+      assert.equal(r.status, 409);
+      assert.equal(String((r.json as Record<string, unknown>).reason), "disabled");
+      assert.equal(presses.length, 0, "a call pressed a rule switched off during its read");
+    } finally {
+      read.restore();
+    }
+  });
+
+  test("deleted while the state is being read: 404, as a call after the delete, nothing pressed", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    const read = holdCompanion(/custom-variable/);
+    try {
+      const pending = call("projectors_on");
+      await read.arrived;
+      await automationEngine.removeRule(on.id);
+      read.release();
+      const r = await pending;
+      assert.equal(r.status, 404);
+      assert.equal(String((r.json as Record<string, unknown>).reason), "unknown");
+      assert.equal(presses.length, 0, "a call pressed a command deleted during its read");
+    } finally {
+      read.restore();
+    }
+  });
+
+  test("a repeat while the first press is still in flight presses once, at cooldown 0", async () => {
+    // The press is recorded as commanded only once it returns, so a repeat that
+    // arrived while it was in flight read the pre-press "off" and pressed the
+    // toggle a second time, leaving the light off.
+    await withPair();
+    variables.projectors_state = "off";
+    const press = holdCompanion(/\/press/);
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const pending = call("projectors_on");
+      // Until the repeat has decided: it joins the held press, or presses too.
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      assert.equal((await first).status, 200);
+      const repeat = await pending;
+      assert.equal(presses.length, 1, "a toggle was pressed twice for one state");
+      const body = repeat.json as Record<string, unknown>;
+      assert.equal(String(body.detail), "already on (just pressed)");
+      assert.equal(body.skipped, true);
+    } finally {
+      press.release();
+      press.restore();
+    }
+  });
+
+  test("a repeat that joins a press which then fails says it failed, not already on", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const press = holdCompanion(/\/press/, { fail: true });
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const pending = call("projectors_on");
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      await first;
+      const body = (await pending).json as Record<string, unknown>;
+      assert.equal(body.ok, false, `the repeat answered ${JSON.stringify(body)}`);
+      assert.equal(body.skipped, undefined);
+      // Every call is in the Activity log, a joined one included.
+      const joined = automationLog.list().filter((e) => /joined a press that failed/.test(e.detail));
+      assert.deepEqual(
+        joined.map((e) => [e.outcome, e.caller]),
+        [["failed", "Home Assistant"]],
+        "the joined call left no Activity log entry",
+      );
+    } finally {
+      press.release();
+      press.restore();
+    }
+  });
+
+  test("a repeat after the press returns, while its once-per-service record is still saving, presses nothing", async (t) => {
+    // The press stopped counting as in flight before that write landed, and only
+    // counted as just pressed after it, so a repeat in between pressed again.
+    await withPair();
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    await automationEngine.updateRule(on.id, { oncePerService: true });
+    setPco({ mode: "preservice", serviceTimeId: "st-once", serviceTimeStartsAt: "2099-01-01T00:00:00.000Z", targetAt: null });
+    variables.projectors_state = "off";
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const real = onceStore.update.bind(onceStore);
+    const write = t.mock.method(onceStore, "update", async (...args: Parameters<typeof real>) => {
+      await gate;
+      return real(...args);
+    });
+    const first = call("projectors_on");
+    while (presses.length === 0) await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(write.mock.callCount(), 1, "the rule's once-per-service write never started");
+    // A second, separate on-call can only be a repeat of the same state; the
+    // rule's own once-per-service would refuse it, so ask the half with none.
+    await automationEngine.updateRule(on.id, { oncePerService: false });
+    const repeat = (await call("projectors_on")).json as Record<string, unknown>;
+    release();
+    await first;
+    assert.equal(presses.length, 1, "a repeat pressed the toggle again while the first call was finishing");
+    assert.equal(String(repeat.detail), "already on (just pressed)");
+  });
+
+  test("the OPPOSITE half while a press is in flight still presses", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const press = holdCompanion(/\/press/);
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const off = call("projectors_off");
+      // Until off has decided: its press joins the held one, or it answers.
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      await first;
+      const body = (await off).json as Record<string, unknown>;
+      assert.equal(body.skipped, undefined, "off was skipped while on was still being pressed");
+      assert.equal(presses.length, 2);
+    } finally {
+      press.restore();
+    }
+  });
+
+  test("Run while a call's press of the same state is in flight joins it, and presses once", async () => {
+    // Run bypassed the pair entirely: it pressed the toggle a second time under
+    // a call's press still in flight, and the light went back off.
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    const press = holdCompanion(/\/press/);
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const manual = automationEngine.runNow(on.id, { caller: "console" });
+      // Until Run has decided: it joins the held press, or presses too.
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      await first;
+      const ran = await manual;
+      assert.equal(presses.length, 1, `Run pressed a second time under a call's press in flight: ${JSON.stringify(ran)}`);
+      assert.deepEqual(ran, { status: 200, body: { outcome: "fired", detail: "already on (just pressed)" } });
+    } finally {
+      press.release();
+      press.restore();
+    }
+  });
+
+  test("a call right after Run, with the reading still off, presses nothing", async () => {
+    // Run's press was never noted as the pair's command, so the call compared
+    // against the stale "off" and pressed the toggle again.
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    await automationEngine.runNow(on.id, { caller: "console" });
+    const body = (await call("projectors_on")).json as Record<string, unknown>;
+    assert.equal(presses.length, 1, `a call inside the settle window after Run pressed again: ${JSON.stringify(body)}`);
+    assert.equal(String(body.detail), "already on (just pressed)");
+  });
+
+  test("a repeat whose read overlapped a press that then failed says it failed, not already on", async () => {
+    // The repeat's read is in flight when the first call's press starts. After
+    // the read it must join that press, not answer "just pressed" off the
+    // press being in flight and miss that it failed.
+    await withPair();
+    variables.projectors_state = "off";
+    const read = holdCompanion(/custom-variable/);
+    const press = holdCompanion(/\/press/, { fail: true });
+    try {
+      const first = call("projectors_on");
+      const second = call("projectors_on");
+      await read.arrived;
+      await new Promise((r) => setTimeout(r, 30));
+      read.release();
+      await press.arrived;
+      await new Promise((r) => setTimeout(r, 30));
+      press.release();
+      await first;
+      const body = (await second).json as Record<string, unknown>;
+      assert.equal(body.ok, false, `the repeat answered ${JSON.stringify(body)} for a press that failed`);
+      assert.equal(presses.length, 0, "the repeat pressed after the press it overlapped failed");
+    } finally {
+      read.release();
+      press.release();
+      press.restore();
+      read.restore();
+    }
   });
 
   // ── The settle window ───────────────────────────────────────────────────────

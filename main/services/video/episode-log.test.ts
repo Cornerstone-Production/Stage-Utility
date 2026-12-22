@@ -43,11 +43,11 @@ test("prune forgets a pair that left, so its return announces afresh and ends no
   const r = recorder();
   log.note("a", 1, r.say);
   log.prune(new Set());
-  assert.equal(log.has("a"), false);
   log.note("a", 1, r.say);
   assert.deepEqual(r.said, ["started", "started"]);
   log.prune(new Set(["a"]));
-  assert.equal(log.has("a"), true, "a pair still present is kept");
+  log.note("a", 1, r.say);
+  assert.deepEqual(r.said, ["started", "started"], "a pair still present is kept: its episode is not announced again");
 });
 
 test("forgetFeed forgets that feed's pairs on every output and no other", () => {
@@ -57,5 +57,12 @@ test("forgetFeed forgets that feed's pairs on every output and no other", () => 
   log.note("out2\u0000cam", 1, r.say);
   log.note("out1\u0000other", 1, r.say);
   log.forgetFeed("cam");
-  assert.deepEqual([log.has("out1\u0000cam"), log.has("out2\u0000cam"), log.has("out1\u0000other")], [false, false, true]);
+  // A forgotten pair announces its episode afresh; the kept one says nothing.
+  r.said.length = 0;
+  const said = (key: string) => {
+    const before = r.said.length;
+    log.note(key, 1, r.say);
+    return r.said.length > before;
+  };
+  assert.deepEqual([said("out1\u0000cam"), said("out2\u0000cam"), said("out1\u0000other")], [true, true, false]);
 });

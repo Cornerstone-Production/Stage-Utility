@@ -45,6 +45,8 @@ import { captureConsole } from "../fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { dropSessions } from "../baptism-save-harness.js";
+import type { BaptismSession } from "../../types/baptism.js";
 
 const TMP = tempDataDir("stage-baptism-merge-", { home: true });
 
@@ -93,8 +95,9 @@ async function readStoreFile(): Promise<string> {
  *  themselves rather than depending on a bug this file exists to prove fixed
  *  elsewhere (baptism-store.test.ts). */
 async function clearAllSessions(): Promise<void> {
-  for (const s of await baptismStore.listSessions()) await baptismStore.deleteSession(s.id);
+  await dropSessions(baptismStore, null);
 }
+
 
 describe("rebuildServiceBaptisms — an intact store", () => {
   it("changes nothing, byte for byte", async () => {
@@ -553,7 +556,7 @@ describe("rebuildServiceBaptisms — the MAX_SESSIONS cap", () => {
       // already full and its own ordinary merge silently capped too. Remove
       // exactly what this test added, in a `finally` so a failed assertion
       // still cleans up.
-      for (const f of dominatingFiller) await baptismStore.deleteSession(f.id);
+      await dropSessions(baptismStore, dominatingFiller.map((f) => f.id));
     }
   });
 
@@ -653,7 +656,7 @@ describe("rebuildServiceBaptisms — the MAX_SESSIONS cap", () => {
       assert.equal(updated?.finishedAt, "2026-09-23T10:04:00.000Z", "the update must still land, even though the store is at the cap");
       assert.equal(forService.length, 2, "this service must hold exactly its updated session and its kept one — no third, since the add was refused");
     } finally {
-      for (const f of dominatingFiller) await baptismStore.deleteSession(f.id);
+      await dropSessions(baptismStore, dominatingFiller.map((f) => f.id));
       await baptismStore.deleteSession(toUpdate.id);
       await baptismStore.deleteSession(keptSession.id);
     }
@@ -756,7 +759,7 @@ describe("rebuildServiceBaptisms — the store changes between planning and writ
       assert.equal(forService.length, 0, "toBeDeleted is gone and nothing new landed — this service holds nothing");
     } finally {
       baptismStore.mergeRebuilt = originalMerge;
-      for (const f of filler) await baptismStore.deleteSession(f.id);
+      await dropSessions(baptismStore, filler.map((f) => f.id));
       await baptismStore.deleteSession(toBeDeleted.id);
       await baptismStore.deleteSession(concurrentFillerId);
     }

@@ -13,6 +13,8 @@ import { FakeReceiver, waitFor } from "./fixtures/publish-receiver.js";
 import { fixtureSource, fixtureState, PLANS } from "./fixtures/publish-source.js";
 import { framesOf, freezeClock, harness, installPublisherHooks, lastPut, logs, MANUAL, passTime, publishAll, sleep, TOKEN } from "./fixtures/publisher-harness.js";
 import { backoffMs, ServiceCuePublisher } from "./servicecue-publisher.js";
+import type { ServiceCueConfig, ServiceCueLayout } from "../types/stage.js";
+import type { CategoryRole } from "../types/servicecue-roles.js";
 
 installPublisherHooks();
 
@@ -88,6 +90,30 @@ describe("what a cycle sends", () => {
     const sent = JSON.parse(lastPut(h, "servicecue-layouts")!) as Record<string, unknown>[];
     assert.deepEqual(sent.map((l) => l.slug), ["audio", "layout-2"]);
     assert.deepEqual(sent.filter((l) => "autoNamed" in l).map((l) => l.id), [], "autoNamed left the building");
+  });
+
+  // Seeded on the source, not posted: the routes refuse these, and this holds the publisher's
+  // own allowlist, which is what stops a field that reached a store some other way (a file
+  // saved before the routes checked, a field added later for the editor).
+  it("sends only the allowlisted fields of the layouts, the landing page settings and the roles", async () => {
+    const h = await harness();
+    h.source.data.layouts = [
+      { id: "svl1", name: "Audio", slug: "audio", order: 0, columnRoles: ["r1"], rowColor: "pco", showClock: false, lanAddress: "192.0.2.10", pcoSecret: "hunter2" } as ServiceCueLayout,
+      { id: "svl2", name: "Band", order: 1, columns: ["Band"], accentDepartment: "Band" } as ServiceCueLayout,
+    ];
+    h.source.config = async () => ({ serviceTypeIds: ["100", "[object Object]", "200", "100"], lanAddress: "192.0.2.10" }) as ServiceCueConfig;
+    h.source.roles = async () => [{ id: "r1", name: "Audio", members: ["Audio"], lanAddress: "192.0.2.10" } as CategoryRole];
+    await publishAll(h);
+    const sent = (key: string) => lastPut(h, key)!;
+    for (const key of ["servicecue-layouts", "servicecue-config", "servicecue-roles"]) {
+      assert.doesNotMatch(sent(key), /lanAddress|192\.0\.2\.10|pcoSecret|hunter2|object Object/, `${key} carried a field nobody allowlisted`);
+    }
+    assert.deepEqual(JSON.parse(sent("servicecue-layouts")), [
+      { id: "svl1", name: "Audio", slug: "audio", order: 0, columnRoles: ["r1"], rowColor: "pco", showClock: false },
+      { id: "svl2", name: "Band", order: 1 },
+    ]);
+    assert.deepEqual(JSON.parse(sent("servicecue-config")), { serviceTypeIds: ["100", "200"] });
+    assert.deepEqual(JSON.parse(sent("servicecue-roles")), [{ id: "r1", name: "Audio", members: ["Audio"] }]);
   });
 
   it("sends a document again only when its text changed, and the edited one alone", async () => {
@@ -335,6 +361,108 @@ describe("when Planning Center is read", () => {
   });
 });
 
+describe("the rundown a type opens on", () => {
+  // The plan list offers the last 7 days through the next 60 and the followed plan. A type with no plan in that window
+  // still opens on its nearest one, which is not offered, so its notes must not leave the building as the type's own copy.
+  const offeredWithout200 = () => PLANS.filter((p) => p.serviceTypeId !== "200");
+
+  it("is left off the page when the plan switcher does not offer its plan, and an offered one still goes", async (t) => {
+    const lines = logs(t);
+    const h = await harness();
+    h.source.data.plans = offeredWithout200();
+    await publishAll(h);
+    assert.deepEqual(h.page.putKeys().filter((k) => k.startsWith("rundown-200")), [], "a type's rundown went out for a plan the switcher does not offer");
+    for (const r of h.page.requests) assert.equal(/\b2001\b/.test(`${r.path}${r.body}`), false, `${r.method} ${r.path} carries the plan the switcher does not offer`);
+    assert.deepEqual(h.page.manifests().at(-1)!.docs.filter((k) => k.startsWith("rundown-")), ["rundown-100", "rundown-100-1001", "rundown-100-1002"]);
+    assert.equal(JSON.parse(lastPut(h, "rundown-100")!).planId, "1001", "the offered type no longer opens");
+    await h.pub.runCycle();
+    assert.equal(lines.filter((l) => /^\[publish\] service type 200 opens on a plan the plan switcher does not offer/.test(l)).length, 1, JSON.stringify(lines));
+  });
+
+  it("is taken off the page when its plan leaves the switcher, and sent again once it is back", async () => {
+    const h = await harness();
+    await publishAll(h);
+    assert.ok(h.page.docs.has("rundown-200"));
+    // Three complete lists without it, and the plan is no longer offered; the type still opens on it.
+    h.source.data.plans = offeredWithout200();
+    for (let i = 0; i < 3; i++) await h.pub.runCycle();
+    assert.equal(h.page.docs.has("rundown-200"), false, "the page still holds a type's rundown for a plan the switcher no longer offers");
+    assert.equal(h.page.manifests().at(-1)!.docs.includes("rundown-200"), false);
+    h.source.data.plans = PLANS;
+    const before = h.page.puts().length;
+    await h.pub.runCycle();
+    assert.ok(h.page.puts().slice(before).some((p) => p.key === "rundown-200"), "a type whose plan is offered again was not sent again");
+    assert.ok(h.page.manifests().at(-1)!.docs.includes("rundown-200"));
+  });
+
+  it("leaves out the other plans too, when the switcher stops offering one while it is being read", async () => {
+    const h = await harness();
+    h.source.data.rundownMs = 50;
+    await h.pub.start();
+    // The cycle starts the pass over the other plans as it ends.
+    await h.pub.runCycle();
+    const pass = h.pub.trickle();
+    await waitFor(() => h.source.calls.rundown.some((c) => c.planId === "1002"), "the read of plan 1002", 2000);
+    // Taken off the landing page mid-read: its plans leave the switcher.
+    h.source.data.landing = ["200"];
+    await h.pub.runCycle();
+    await pass;
+    assert.equal(h.page.putKeys().includes("rundown-100-1002"), false, "a plan the switcher stopped offering during its read was sent");
+  });
+
+  // An upgrade from a version that sent every type's rundown leaves a copy on the page that may be a plan the switcher does
+  // not offer. Until this run has read the type and seen its plan offered, the manifest does not name it, so that copy goes.
+  it("is not kept on the page after a restart until this run has read it, when its read fails", async (t) => {
+    const lines = logs(t);
+    const h = await harness();
+    h.page.docs.set("rundown-200", '{"planId":"2009","held":"from before the upgrade"}');
+    const read = h.source.rundown;
+    h.source.rundown = async (typeId, planId) => {
+      if (typeId === "200" && planId === null) throw new Error("Planning Center returned 503");
+      return read(typeId, planId);
+    };
+    await publishAll(h);
+    assert.equal(h.page.manifests().at(-1)!.docs.includes("rundown-200"), false, "the manifest kept a type's rundown this run has not read");
+    assert.equal(h.page.docs.has("rundown-200"), false, "the page still holds a type's rundown from before the restart");
+    assert.ok(h.page.manifests().at(-1)!.docs.includes("rundown-200-2001"), "an offered plan of the type was dropped with it");
+    assert.deepEqual(h.pub.status().sourceProblem, { message: "Planning Center returned 503" }, "a type the page is not told to keep still fails on the card");
+    assert.ok(lines.some((l) => /could not read the rundown for service type 200: Planning Center returned 503; the page is not told to keep its copy until it is read/.test(l)), JSON.stringify(lines));
+    // Once it reads, it goes.
+    h.source.rundown = read;
+    await h.pub.runCycle();
+    assert.ok(h.page.docs.has("rundown-200"));
+    assert.ok(h.page.manifests().at(-1)!.docs.includes("rundown-200"));
+  });
+
+  it("is not kept on the page after a restart until this run has read it, when the rate limit stops the reads first", async () => {
+    const h = await harness();
+    h.page.docs.set("rundown-200", '{"planId":"2009","held":"from before the upgrade"}');
+    const read = h.source.rundown;
+    h.source.rundown = async (typeId, planId) => {
+      const r = await read(typeId, planId);
+      // The first type's read takes the last of the headroom.
+      if (typeId === "100") h.source.data.tight = true;
+      return r;
+    };
+    await h.pub.start();
+    await h.pub.runCycle();
+    assert.equal(h.source.calls.rundown.some((c) => c.typeId === "200"), false, "the rate limit did not stop the reads before type 200");
+    assert.equal(h.page.manifests().at(-1)!.docs.includes("rundown-200"), false, "the manifest kept a type's rundown this run has not read");
+    assert.equal(h.page.docs.has("rundown-200"), false, "the page still holds a type's rundown from before the restart");
+  });
+
+  it("is not read until the plan list has been, since nothing is known to be offered before it", async (t) => {
+    const lines = logs(t);
+    const h = await harness();
+    h.source.data.unavailable = "PCO API error 500";
+    await h.pub.start();
+    await h.pub.runCycle();
+    assert.deepEqual(h.source.calls.rundown, [], "a rundown was read before any plan list");
+    assert.deepEqual(h.page.putKeys().filter((k) => k.startsWith("rundown-")), []);
+    assert.equal(lines.some((l) => /plan switcher does not offer/.test(l)), false, JSON.stringify(lines));
+  });
+});
+
 describe("the manifest", () => {
   it("drops what the page should no longer keep, and says what the page removed", async (t) => {
     const lines = logs(t);
@@ -427,7 +555,8 @@ describe("the manifest", () => {
     await h.pub.runCycle();
     assert.deepEqual(rundowns(), ["rundown-200", "rundown-200-2001"], "a plan was dropped before three complete lists");
     await h.pub.runCycle();
-    assert.deepEqual(rundowns(), ["rundown-200"], "a plan stayed after three complete lists without it");
+    // The type still opens on that plan, so its own copy goes with it.
+    assert.deepEqual(rundowns(), [], "a plan stayed after three complete lists without it");
     assert.equal(h.page.docs.has("rundown-200-2001"), false, "the page still holds a plan that was dropped");
   });
 
@@ -694,15 +823,60 @@ describe("starting and stopping", () => {
     h.page.respond = (req) => (req.method === "GET" ? "hang" : { status: 204 });
     await h.pub.start();
     await waitFor(() => h.page.requests.length === 1, "the first request", 3000);
-    const started = performance.now();
-    h.pub.stop();
-    assert.ok(performance.now() - started < 100, "stop() waited on the network");
-    // The request the page was sitting on is cut, not left to run out its ten seconds.
-    await waitFor(() => h.page.dropped === 1, "the request in flight to be cut", 2000);
-    const made = h.page.requests.length;
-    await sleep(150);
-    assert.equal(h.page.requests.length, made, "something was sent after stop()");
+    // Counted where this process hands a request to the network, not at the page: the page
+    // counts whatever reaches its port, and another test file's client dialing a port it
+    // once had can reach it.
+    const sent: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      sent.push(`${init?.method ?? "GET"} ${String(input instanceof Request ? input.url : input)}`);
+      return real(input, init);
+    }) as typeof fetch;
+    try {
+      const started = performance.now();
+      h.pub.stop();
+      assert.ok(performance.now() - started < 100, "stop() waited on the network");
+      // The request the page was sitting on is cut, not left to run out its ten seconds.
+      await waitFor(() => h.page.dropped === 1, "the request in flight to be cut", 2000);
+      await sleep(150); // seven heartbeats' worth
+    } finally {
+      globalThis.fetch = real;
+    }
+    assert.deepEqual(sent, [], "something was sent after stop()");
   });
+
+  for (const when of ["before the start's turn comes", "while the start reads the settings"] as const) {
+    it(`a stop ${when} starts nothing once the settings arrive`, async () => {
+      // Shutdown can land while a settings change waits its turn or reads the stores.
+      // The start must not go on and begin a run nobody will stop.
+      const page = await FakeReceiver.start();
+      let release!: () => void;
+      const read = new Promise<void>((resolve) => (release = resolve));
+      const pub = new ServiceCuePublisher({
+        source: fixtureSource(),
+        loadSettings: async () => {
+          await read;
+          return { enabled: true, url: page.origin };
+        },
+        loadToken: async () => TOKEN,
+        version: () => "9.9.9",
+        timings: { ...MANUAL, firstCycleMs: 5, heartbeatMs: 20 },
+        listen: () => {},
+      });
+      try {
+        const starting = pub.start();
+        if (when === "while the start reads the settings") await sleep(10);
+        pub.stop();
+        release();
+        await starting;
+        await sleep(150); // the first cycle and several heartbeats' worth
+        assert.deepEqual(page.requests.map((r) => `${r.method} ${r.path}`), [], "a run began after stop()");
+      } finally {
+        pub.stop();
+        await page.close();
+      }
+    });
+  }
 
   it("makes no request for a run that was replaced, not even one that would be cut short at once", async () => {
     const h = await harness({ firstCycleMs: 5 });

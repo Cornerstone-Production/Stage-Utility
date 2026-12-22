@@ -1,8 +1,4 @@
-// layout-image-store.ts — Stores images uploaded for custom-layout "image" objects
-// as files in the data dir, referenced by a short URL. Keeping the bytes out of the
-// layout JSON matters: layouts ride inside stage:state, which is broadcast to every
-// display — a base64 image there would bloat every push. The layout only holds
-// "/layout-images/<hash>.<ext>"; the file is served + cached like any static asset.
+// Images for custom-layout image objects, served from /layout-images/.
 
 import * as fs from "fs/promises";
 import * as path from "path";
@@ -11,11 +7,11 @@ import type { LayoutObject } from "../types/stage.js";
 import { viewsStore } from "./views-store.js";
 import { layoutTemplatesStore } from "./layout-templates-store.js";
 import { layoutGroupsStore } from "./layout-groups-store.js";
-import { MAX_IMAGE_BYTES, imageDir, mimeOfStoredName, saveImage, storedImageProblem, type ContentRule } from "./image-files.js";
+import { MAX_IMAGE_BYTES, imageDir, mimeOfStoredName, readImage, saveImage, storedImageProblem, type ContentRule } from "./image-files.js";
 import { atomicWrite } from "./write-queue.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { fileExists } from "./file-exists.js";
-import { scrubCause } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { walkLayoutObjects } from "./layout-walk.js";
 
 /** The folder under the data directory the images live in. */
@@ -59,7 +55,19 @@ export async function saveLayoutImageBytes(file: string, bytes: Buffer): Promise
   // only ever there whole: it is written aside and renamed into place, because a
   // truncated one under the final name would be taken for the image by this check
   // and served as it was.
-  if (await fileExists(full)) return false;
+  if (await fileExists(full)) {
+    // Touched, so the prune's grace window starts again: the layout that
+    // references it is imported AFTER its images, and an old file the prune
+    // reaches in between is gone before the layout lands.
+    try {
+      const now = new Date();
+      await fs.utimes(full, now, now);
+      return false;
+    } catch (err) {
+      // Pruned between the check and the touch: write it back below.
+      if (!isNotFound(err)) throw err;
+    }
+  }
   await atomicWrite(full, bytes);
   return true;
 }
@@ -115,8 +123,12 @@ export async function pruneLayoutImages(): Promise<number> {
       if (now - st.mtimeMs < PRUNE_GRACE_MS) continue; // recent (maybe unsaved) — keep
       await fs.rm(path.join(dir(), f), { force: true });
       removed++;
-    } catch {
-      /* ignore */
+    } catch (err) {
+      // Gone already (another prune, an operator) is what was wanted; anything
+      // else leaves an orphan behind, which the next prune retries.
+      if (isNotFound(err)) continue;
+      const detail = `${f}: ${errorMessage(err)}`;
+      console.warn(`[layout-images] could not remove an orphaned image: ${scrub(detail)}`);
     }
   }
   if (removed) console.log(`[layout-images] pruned ${removed} orphaned image(s)`);
@@ -124,14 +136,9 @@ export async function pruneLayoutImages(): Promise<number> {
 }
 
 /** Read a stored layout image for serving. Only our hashed names are accepted (no
- *  path traversal). Returns null when missing/invalid. */
+ *  path traversal). Returns null when missing/invalid; a file that is there and
+ *  cannot be read throws (see readImage), so an export does not list it as missing. */
 export async function readLayoutImage(file: string): Promise<{ data: Buffer; mime: string } | null> {
-  const mime = mimeOfStoredName(file);
-  if (!mime) return null;
-  try {
-    const data = await fs.readFile(path.join(dir(), file));
-    return { data, mime };
-  } catch {
-    return null;
-  }
+  if (!mimeOfStoredName(file)) return null;
+  return readImage(LAYOUT_IMAGE_DIR, file);
 }

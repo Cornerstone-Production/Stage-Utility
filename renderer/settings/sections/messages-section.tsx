@@ -100,7 +100,7 @@ function EditRow({
   first?: boolean;
   last?: boolean;
   trailing?: ReactNode;
-  onRemove: () => void;
+  onRemove: () => void | Promise<void>;
   groupId?: string;
 }) {
   // The draft, its resync to what the server holds, and the save on blur are the
@@ -132,7 +132,7 @@ function EditRow({
           </Button>
         </>
       )}
-      <Button variant="transparent" size="small" iconOnly onClick={onRemove} aria-label={`Remove ${text}`} className="text-danger-11">
+      <Button variant="transparent" size="small" iconOnly onClick={() => void onRemove()} aria-label={`Remove ${text}`} className="text-danger-11">
         <Trash2Icon className="size-3.5" />
       </Button>
     </li>
@@ -254,9 +254,10 @@ function StringList({ label, noun, description, items, max, itemMax, placeholder
             last={i === items.length - 1}
             onEdit={(next) => edit(i, text, next)}
             onMove={(by) => move(i, by)}
-            onRemove={() => {
+            onRemove={async () => {
               const texts = acceptable(i, text);
-              void onChange((current) => (whereItIs(current, i, texts) ? current.filter((_, j) => j !== i) : null));
+              if (!(await confirm({ title: `Remove "${text}"?`, confirmLabel: "Remove", destructive: true }))) return;
+              await onChange((current) => (whereItIs(current, i, texts) ? current.filter((_, j) => j !== i) : null));
             }}
           />
         ))}

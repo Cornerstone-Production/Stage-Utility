@@ -223,8 +223,13 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
     for (const { name } of RECORDERS) assert.equal(stillFailing(name), 1, `${name}: never said the save is still failing`);
 
     await setWritable(true);
+    // The file is in place at the rename; the save resolves, and logs, once the
+    // directory is flushed after it. So wait for both.
     await runRetries(async () => {
-      for (const { dir } of RECORDERS) if (!(await readRecord(dir, key1))?.endedAt) return false;
+      for (const { name, dir } of RECORDERS) {
+        if (!(await readRecord(dir, key1))?.endedAt) return false;
+        if (!logs.some((l) => l.includes(`[${name}]`) && l.includes(`saved ${key1}`))) return false;
+      }
       return true;
     });
     for (const { name, dir } of RECORDERS) {
@@ -402,6 +407,22 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
     const current = serviceTimelineRecorder.getCurrent();
     assert.equal(current?.serviceKey, key1);
     assert.equal(current?.startedAt, "2026-10-18T18:10:01.000Z", "resumed a record deleted in History meanwhile");
+  });
+
+  // The store hands out copies, so a resumed record is not the one History
+  // lists until it is saved. Saved at the resume, not on the debounce (4 s, or
+  // 60 s for SPL), or History showed it closed meanwhile. No timer is advanced.
+  it("lists a resumed record as reopened without waiting for the debounce", async () => {
+    const key1 = `75953:${planId}:occ-a`;
+    await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
+    await tick("2026-10-18T16:05:00.000Z", "occ-b", "welcome"); // occ-a closed and saved
+    await drainStores();
+    assert.notEqual((await serviceTimelineStore.list()).find((r) => r.serviceKey === key1)?.endedAt, null);
+    await tick("2026-10-18T18:10:00.000Z", "occ-a", "doors");
+    await tick("2026-10-18T18:10:01.000Z", "occ-a", "doors");
+    assert.equal(serviceTimelineRecorder.getCurrent()?.serviceKey, key1, "did not resume");
+    await drainStores();
+    assert.equal((await serviceTimelineStore.list()).find((r) => r.serviceKey === key1)?.endedAt, null);
   });
 
   it("resumes the edited record when an edit lands while it is being resumed", async (t) => {

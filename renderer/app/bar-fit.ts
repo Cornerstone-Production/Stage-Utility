@@ -43,6 +43,7 @@
 // one shape you can learn, rather than eight items each deciding for themselves.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { observeResize } from "../lib/use-element-size";
 
 /** The lowest rung. Levels are 0..BAR_FIT_FLOOR. */
 export const BAR_FIT_FLOOR = 3;
@@ -104,7 +105,10 @@ export function chooseFitLevel(current: number, fitsAt: (level: number) => boole
  * `chooseFitLevel` starts from where it is — see there.
  */
 export function useBarFit<T extends HTMLElement>(): {
-  ref: React.RefObject<T | null>;
+  /** A callback ref: the observer follows the element when it unmounts and remounts. */
+  ref: (el: T | null) => void;
+  /** The element the ref last received, for a caller that reads it. */
+  el: T | null;
   /**
    * Pixels the strip is over its box once it has given up everything it can.
    * Zero for every arrangement that fits.
@@ -118,7 +122,14 @@ export function useBarFit<T extends HTMLElement>(): {
    */
   over: number;
 } {
-  const ref = useRef<T | null>(null);
+  // A callback ref, so a strip that unmounts and remounts (Customize swaps it for
+  // the editor) hands the resize observer its new element, not a dead one.
+  const elRef = useRef<T | null>(null);
+  const [el, setEl] = useState<T | null>(null);
+  const ref = useCallback((node: T | null) => {
+    elRef.current = node;
+    setEl(node);
+  }, []);
   const [over, setOver] = useState(0);
   // The level the DOM is actually on, read by the next fit. A ref rather than
   // state: setState is async, so two fits in one frame — a render and a resize —
@@ -126,7 +137,7 @@ export function useBarFit<T extends HTMLElement>(): {
   const at = useRef(0);
 
   const refit = useCallback(() => {
-    const el = ref.current;
+    const el = elRef.current;
     if (!el) return;
     const next = chooseFitLevel(at.current, (lv) => {
       el.dataset.fit = String(lv);
@@ -146,12 +157,9 @@ export function useBarFit<T extends HTMLElement>(): {
   useLayoutEffect(refit);
 
   useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(refit);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [refit]);
+    if (!el) return;
+    return observeResize(el, refit);
+  }, [el, refit]);
 
-  return { ref, over };
+  return { ref, el, over };
 }

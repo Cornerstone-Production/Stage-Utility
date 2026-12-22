@@ -9,6 +9,8 @@
 //
 // What is here, and the rule each piece holds:
 //   - readCapped: a small body, refused past a byte cap, the transfer stopped;
+//   - httpGetText: the same for a plain node:http GET to a device on the LAN,
+//     with one deadline over the whole request, connect to last byte;
 //   - downloadWatchdog: an abort signal that fires after a quiet spell (idle) or
 //     after a ceiling (total), so a slow link that keeps moving finishes and a
 //     stalled one does not hang;
@@ -25,6 +27,9 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
+import * as http from "node:http";
+import { formatBytes } from "./bytes-format.js";
+import { armTimeout } from "./timers.js";
 
 // ── The watchdog ───────────────────────────────────────────────────────────
 
@@ -48,7 +53,7 @@ export interface DownloadTimeouts {
  *  hold the process open for the length of the ceiling, which the caller sets
  *  (the video relay passes an hour, the output helper two). */
 export function downloadWatchdog({ idleMs, totalMs, timers }: DownloadTimeouts): { signal: AbortSignal; touch: () => void; stop: () => void } {
-  const t = timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (timer) => clearTimeout(timer) };
+  const t = timers ?? { setTimeout: (fn, ms) => armTimeout(fn, ms), clearTimeout: (timer) => clearTimeout(timer) };
   const controller = new AbortController();
   const abort = (why: string): void => controller.abort(new Error(why));
   const totalTimer = t.setTimeout(() => abort(`still going after ${totalMs / 1000} s`), totalMs);
@@ -107,6 +112,80 @@ export async function readCapped(response: Response, maxBytes: number): Promise<
     reader.releaseLock();
   }
   return Buffer.concat(chunks, total);
+}
+
+/** The most a JSON answer from a device on the LAN (ProPresenter, ProdCom) may
+ *  weigh: a long presentation or a full transcript page is well under it. */
+export const LAN_ANSWER_BYTES = 4 * 1024 * 1024;
+
+/** A device answered, outside 2xx. */
+export class HttpStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+
+export interface HttpGetTextOptions {
+  host: string;
+  port: number;
+  path: string;
+  headers?: Record<string, string>;
+  /** The whole request, connect to last byte: a peer that trickles cannot hold it open. */
+  timeoutMs: number;
+  maxBytes?: number;
+}
+
+/** A device's answer inside 2xx: its status, headers and whole body. */
+export interface HttpAnswer {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}
+
+/**
+ * One GET to a device on the LAN, resolving its whole answer. Rejects with
+ * HttpStatusError outside 2xx, and on a body past `maxBytes`, no complete answer
+ * within `timeoutMs`, or a connection that breaks mid-body. The request is
+ * destroyed on every failure, so nothing is left reading.
+ */
+export function httpGet({ host, port, path, headers, timeoutMs, maxBytes = LAN_ANSWER_BYTES }: HttpGetTextOptions): Promise<HttpAnswer> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (err: Error | null, answer?: HttpAnswer): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      if (err) {
+        req.destroy();
+        reject(err);
+      } else resolve(answer!);
+    };
+    const req = http.get({ host, port, path, headers }, (res) => {
+      const code = res.statusCode ?? 0;
+      if (code < 200 || code >= 300) {
+        settle(new HttpStatusError(code));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      res.on("data", (chunk: Buffer) => {
+        total += chunk.byteLength;
+        if (total > maxBytes) settle(new Error(`answer over ${formatBytes(maxBytes)}`));
+        else chunks.push(chunk);
+      });
+      res.on("end", () => settle(null, { status: code, headers: res.headers, body: Buffer.concat(chunks, total) }));
+      res.on("error", (err) => settle(err));
+      // A reset mid-body can close the answer without an error on some Node versions.
+      res.on("close", () => settle(new Error("the connection closed mid-answer")));
+    });
+    const deadline = armTimeout(() => settle(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
+    req.on("error", (err) => settle(err));
+  });
+}
+
+/** httpGet, its body as text. */
+export async function httpGetText(opts: HttpGetTextOptions): Promise<string> {
+  return (await httpGet(opts)).body.toString("utf8");
 }
 
 // ── A large body, to a file ────────────────────────────────────────────────

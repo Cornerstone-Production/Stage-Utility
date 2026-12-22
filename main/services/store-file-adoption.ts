@@ -1,40 +1,15 @@
-// store-file-adoption.ts — a store whose file was renamed picks up the old one.
+// Adopt a store's legacy file when the new name is absent.
+// If both names exist, the new file wins and the old one stays available for recovery.
 //
-// A store's filename is part of what an operator has saved. When a release
-// renames one (scriptview-layouts.json became servicecue-layouts.json), an
-// install that upgrades has the OLD name on disk and a store that now reads the
-// new one: without this it starts empty, and the operator's work looks gone.
-//
-// A store declares the name it replaced (DataStore's `renamedFrom`), and this
-// moves the old file into place:
-//
-//   old only          -> renamed to the new name (fs.rename, atomic in one
-//                        directory), one line says so
-//   both exist        -> the NEW one wins and the old one is left exactly as it
-//                        was, one line says so. Never deleted: it may be the only
-//                        copy of something, and which is right is the operator's
-//                        call, not ours.
-//   neither / new only -> nothing to do
-//
-// Two entry points, because two moments matter:
-//
-//   adoptLegacyStoreFiles runs once at boot, before anything reads a store. It
-//   has to run then and not lazily: a config snapshot reads the data directory
-//   by the NEW names, so a store nobody had touched yet would be missing from a
-//   backup taken straight after the upgrade.
-//
-//   DataStore itself calls adoptLegacyStoreFile before its first read or write,
-//   so a store used outside server.ts (a script, a test) is covered too.
-//
-// A failure to move is returned to the caller (boot) or thrown (the store), never
-// swallowed: the old file is still there and still the operator's, and a store
-// that quietly started empty beside it is how a rename becomes data loss.
+// Boot adopts eagerly because snapshots read by the new names, even for untouched stores.
+// DataStore also adopts before first use so scripts and tests can use a store directly.
+// Boot returns per-file failures. Direct adoption throws.
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { getUserDataPath } from "./app-paths.js";
-import { errorMessage } from "./errors.js";
+import { errnoCode, errorMessage } from "./errors.js";
 import { fileExists } from "./file-exists.js";
 import { renamedStores, type RenamedFrom } from "./store-registry.js";
 
@@ -67,16 +42,37 @@ async function adopt(dir: string, current: string, legacy: RenamedFrom): Promise
   const from = path.join(dir, legacy.filename);
   const to = path.join(dir, current);
   if (!(await fileExists(from))) return "none";
-  if (await fileExists(to)) {
-    console.warn(
-      `[${legacy.logTag}] ${legacy.filename} and ${current} both exist: using ${current} and leaving ` +
-        `${legacy.filename} untouched. Nothing was deleted; remove ${legacy.filename} yourself once you are sure ${current} is the one to keep.`,
-    );
-    return "kept-current";
+  if (!(await fileExists(to)) && (await moveUnlessThere(from, to))) {
+    console.log(`[${legacy.logTag}] moved ${legacy.filename} to ${current} (renamed in this version; contents unchanged)`);
+    return "moved";
   }
-  await fs.rename(from, to);
-  console.log(`[${legacy.logTag}] moved ${legacy.filename} to ${current} (renamed in this version; contents unchanged)`);
-  return "moved";
+  console.warn(
+    `[${legacy.logTag}] ${legacy.filename} and ${current} both exist: using ${current} and leaving ` +
+      `${legacy.filename} untouched. Nothing was deleted; remove ${legacy.filename} yourself once you are sure ${current} is the one to keep.`,
+  );
+  return "kept-current";
+}
+
+/**
+ * Move `from` to `to` unless something is at `to` by the time it lands: false then, with `from`
+ * untouched. A rename replaces what is there, and a writer outside this process (a restore, a
+ * hand copy) can put the current file down between the caller's look and the move.
+ * A hard link fails when `to` exists, so link and then unlink does not; a filesystem with
+ * no hard links (FAT, some network shares) falls back to a rename after a second look.
+ */
+async function moveUnlessThere(from: string, to: string): Promise<boolean> {
+  try {
+    await fs.link(from, to);
+  } catch (err) {
+    const code = errnoCode(err);
+    if (code === "EEXIST") return false;
+    if (code === undefined || !["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"].includes(code)) throw err;
+    if (await fileExists(to)) return false;
+    await fs.rename(from, to);
+    return true;
+  }
+  await fs.unlink(from);
+  return true;
 }
 
 /** Bring one store's old file forward, once per process. Throws if the move fails. */

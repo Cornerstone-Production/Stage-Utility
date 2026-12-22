@@ -9,11 +9,12 @@
 //
 // 2. /log is a LAN-visible page, one record per line, and scrub() exists so a
 //    newline in outside data cannot forge an entry. It was applied to four log
-//    sites in pco-service.ts and skipped on two others in the same file — the
+//    sites in the Services client and skipped on two others in the same file — the
 //    repeated-pattern drift CLAUDE.md calls this repo's most expensive recurring
 //    mistake, and the same shape as `safe()` applied on write but not on read.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { describe, it } from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -21,7 +22,10 @@ import { fileURLToPath } from "node:url";
 
 import { consoleCalls, describeOffender, logOffenders } from "./console-scan.js";
 import type { PcoUrl } from "./pco-path.js";
-import { sameOrigin, pcoUrlFrom, nextOffset, pcoService, withOffset, pinnedToPco } from "./pco-service.js";
+import { nextOffset, pcoHttp, pcoUrlFrom, pinnedToPco, sameOrigin, withOffset } from "./pco-http.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+
+setPcoAccount(pcoHttp, "app", "secret");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -30,7 +34,7 @@ const PCO = "https://api.planningcenteronline.com/services/v2";
 describe("following a URL out of a PCO response body", () => {
   // IMPORTED, not re-declared. This file used to carry its own copy of
   // sameOrigin and assert against that, which passes whether or not
-  // pco-service.ts still uses it -- the same shape as the guard in this repo
+  // pco-http.ts still uses it -- the same shape as the guard in this repo
   // that went green while nothing called the function it was written for.
 
   it("accepts a genuine PCO link", () => {
@@ -152,7 +156,7 @@ describe("the URL actually handed to fetch()", () => {
       return new Response(JSON.stringify({ data: [] }), { status: 200 });
     });
     await assert.rejects(
-      pcoService.listTeamPositions("app", "secret", "7/../../../people/v2/people?x="),
+      pcoServicesApi.listTeamPositions("7/../../../people/v2/people?x="),
       /serviceTypeId is not a Planning Center id/,
     );
     assert.deepEqual(sent, [], "a request left for another endpoint");
@@ -195,7 +199,7 @@ describe("the URL actually handed to fetch()", () => {
 /**
  * Every PCO client, not just the first one.
  *
- * These scans used to name pco-service.ts and nothing else. A second client
+ * These scans used to name one file, the one Planning Center client, and nothing else. A second client
  * (/calendar/v2) arrived, and a copy of the rules arrived with it in that
  * client's own test file — with a comment-stripping regex and a line filter that
  * had already drifted from these, so the rule had two definitions and two
@@ -204,7 +208,12 @@ describe("the URL actually handed to fetch()", () => {
  * to prevent it. ONE definition, applied to a list; a third client is one
  * filename.
  */
-const PCO_CLIENTS = ["pco-service.ts", "pco-calendar-service.ts"] as const;
+const PCO_CLIENTS = [
+  "pco-calendar-service.ts",
+  "pco-http.ts",
+  "pco-live.ts",
+  "pco-services-api.ts",
+] as const;
 
 /** A line that is only prose. Not a wholesale comment strip — stripping is how a
  *  scan in this repo once swallowed real code and hid a route that existed. */
@@ -219,7 +228,7 @@ describe("a Services URL is written with pcoUrl", () => {
   // interpolation does not type-check. What the type system cannot stop is a URL
   // written without the tag, so this reads the source for that: a template literal
   // that opens with the base, or reaches for a service_types path.
-  const code = linesOf("pco-service.ts").filter((l) => !isComment(l));
+  const code = ["pco-http.ts", "pco-live.ts", "pco-services-api.ts"].flatMap(linesOf).filter((l) => !isComment(l));
 
   it("no URL is built on the base by hand", () => {
     const byHand = code.filter((l) => /`\$\{PCO_BASE\}/.test(l) || /(?<!pcoUrl)`[^`]*\/service_types\/\$\{/.test(l));
@@ -264,7 +273,7 @@ describe("a Services URL is written with pcoUrl", () => {
         for (const m of line.matchAll(/(.{0,19})\bpcoAttachmentId\(/g)) uses.push(`${file}: ...${m[1]}pcoAttachmentId(`);
       }
     }
-    assert.deepEqual(uses.sort(), ["pco-service.ts: .../all_attachments/${pcoAttachmentId("]);
+    assert.deepEqual(uses.sort(), ["pco-services-api.ts: .../all_attachments/${pcoAttachmentId("]);
   });
 });
 
@@ -351,7 +360,7 @@ describe("pagination", () => {
   it("is written ONCE, and carries an integer rather than a URL from the body", () => {
     // Two things at once, because they are the same fact.
     //
-    // EXACTLY ONE. This loop was three verbatim copies — two in pco-service.ts
+    // EXACTLY ONE. This loop was three verbatim copies — two in the Services client
     // and a third in pco-calendar-service.ts — and a rule that holds in one of
     // three places is the failure mode CLAUDE.md names as this repo's most
     // expensive. A floor would let a fourth copy ride along; an exact count
@@ -376,7 +385,7 @@ describe("pagination", () => {
     // it, and the fact under test is where the loop lives, not what line.
     assert.deepEqual(
       found.map((f) => f.where.replace(/:\d+$/, "")),
-      ["pco-service.ts"],
+      ["pco-http.ts"],
       `the paging loop is no longer in exactly one place: ${found.map((f) => f.where).join(", ")}`,
     );
     assert.match(
@@ -450,7 +459,7 @@ describe("a path that tries to be a host", () => {
     }
   });
 
-  it("and the whole way through requestProduct, to the URL fetch is handed", async () => {
+  it("and the whole way through get, to the URL fetch is handed", async () => {
     // Asserted at the SINK. The unit test above pins the helper; this pins that
     // nothing between it and fetch() undoes the work -- the helper was correct
     // for two years by inspection and wrong in practice.
@@ -465,10 +474,9 @@ describe("a path that tries to be a host", () => {
     }) as typeof fetch;
     try {
       for (const path of PATH_THAT_WANTS_TO_BE_A_HOST) {
-        await pcoService.requestProduct(
+        await pcoHttp.get(
           `https://api.planningcenteronline.com${path}`,
-          "app",
-          "secret",
+          pcoHttp.account(),
           "2018-11-01",
         );
       }
@@ -486,10 +494,10 @@ describe("a path that tries to be a host", () => {
   });
 });
 
-describe("requestProduct, the one PUBLIC way into a credentialed fetch", () => {
+describe("get, the one way into a credentialed fetch that takes a plain URL", () => {
   // Until a second PCO product needed the transport, "no outside string reaches
   // a credentialed fetch" held because `request` was private and every URL in
-  // pco-service.ts was built from PCO_BASE. requestProduct is public on an
+  // the Services client was built from PCO_BASE. `get` is public on an
   // exported singleton and takes a url, so the invariant has to be enforced
   // rather than assumed: it rebuilds the host from the constant, exactly as
   // pcoUrlFrom does, and refuses anything that is not PCO's.
@@ -512,7 +520,7 @@ describe("requestProduct, the one PUBLIC way into a credentialed fetch", () => {
         "not a url",
       ]) {
         await assert.rejects(
-          () => pcoService.requestProduct(bad, "app", "secret", "2018-11-01"),
+          () => pcoHttp.get(bad, pcoHttp.account(), "2018-11-01"),
           /refusing to send credentials/,
           `credentials were sent to ${bad}`,
         );
@@ -534,10 +542,9 @@ describe("requestProduct, the one PUBLIC way into a credentialed fetch", () => {
       });
     }) as typeof fetch;
     try {
-      await pcoService.requestProduct(
+      await pcoHttp.get(
         "https://api.planningcenteronline.com/calendar/v2/calendars?per_page=100",
-        "app",
-        "secret",
+        pcoHttp.account(),
         "2018-11-01",
       );
     } finally {
@@ -550,7 +557,7 @@ describe("requestProduct, the one PUBLIC way into a credentialed fetch", () => {
 
 describe("the calendar client owns no transport of its own", () => {
   it("calls fetch() nowhere", () => {
-    // The gate, the retry budget and the backoff live in pco-service.ts and are
+    // The gate, the retry budget and the backoff live in pco-http.ts and are
     // shared, not copied — PCO's rate limit is per APP, so a second ungated
     // request path would spend one budget twice as fast and the cap would stop
     // capping anything. A direct fetch here is how that happens quietly.
@@ -559,6 +566,22 @@ describe("the calendar client owns no transport of its own", () => {
       if (isComment(line)) return;
       if (/\bfetch\s*\(/.test(line)) offenders.push(`${i + 1}: ${line.trim()}`);
     });
+    assert.deepEqual(offenders, [], "these bypass the shared PCO transport");
+  });
+});
+
+describe("the Services and Live clients own no transport of their own", () => {
+  it("call fetch() nowhere", () => {
+    // These two reach the network through pcoHttp and
+    // nothing else: a raw fetch here would skip the gate, the rate limit, the retry
+    // budget and the version header, and no other scan reads these files for it.
+    const offenders: string[] = [];
+    for (const file of ["pco-live.ts", "pco-services-api.ts"]) {
+      linesOf(file).forEach((line, i) => {
+        if (isComment(line)) return;
+        if (/\bfetch\s*\(/.test(line)) offenders.push(`${file}:${i + 1}: ${line.trim()}`);
+      });
+    }
     assert.deepEqual(offenders, [], "these bypass the shared PCO transport");
   });
 });
@@ -621,8 +644,8 @@ describe("the pagination cursor", () => {
 });
 
 describe("no response-body URL is followed", () => {
-  const src = fs.readFileSync(path.join(HERE, "pco-service.ts"), "utf8");
-  const lines = src.split("\n");
+  // Every file a Planning Center read can live in since the split, as the code list above.
+  const lines = ["pco-http.ts", "pco-live.ts", "pco-services-api.ts"].flatMap((f) => fs.readFileSync(path.join(HERE, f), "utf8").split("\n"));
 
   it("and there is exactly the ONE site we know about", () => {
     // ONE pagination follow, in readPcoPages. It was two here and a third in
@@ -675,10 +698,16 @@ describe("no response-body URL is followed", () => {
       );
     }
 
-    const callers = body.filter((l) => /\bthis\.pcoFetch\(/.test(l));
-    assert.equal(callers.length, 3, `expected 3 pcoFetch callers, found ${callers.length}:\n  ${callers.join("\n  ")}`);
+    // pcoSend is pcoFetch's one caller (it reads the body inside the time limit);
+    // the GET loop and the two POSTs go through it.
+    const callers = body.filter((l) => /\bthis\.pco(Fetch|Send)\(/.test(l)).map((l) => l.trim());
+    assert.deepEqual(
+      callers.map((c) => c.match(/this\.(pco\w+)\(/)![1]).sort(),
+      ["pcoFetch", "pcoSend", "pcoSend", "pcoSend"],
+      `expected pcoSend as pcoFetch's one caller and 3 pcoSend callers, found:\n  ${callers.join("\n  ")}`,
+    );
     for (const c of callers) {
-      assert.match(c, /pcoFetch\(url\b/, `pcoFetch takes something other than the checked url: ${c.trim()}`);
+      assert.match(c, /pco(Fetch|Send)\(url\b/, `${c} takes something other than the checked url`);
     }
   });
 });

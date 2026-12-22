@@ -40,11 +40,14 @@
 
 import { readAppState } from "./app-state-reads.js";
 import { isAppStateRef } from "./app-state-sources.js";
+import { CachedRead } from "./cached-read.js";
 import { boundCuePairs, stateFor, type StateBinding } from "./cue-pairs.js";
+import { readEach } from "./companion-read-each.js";
 import { errorMessage } from "./errors.js";
 import { companionApi, type VariableResult } from "./companion-api.js";
 import { scrub } from "./scrub.js";
 import type { Rule } from "../types/automation.js";
+import { armTimeout } from "./timers.js";
 
 /**
  * How long one answer is served for.
@@ -224,7 +227,7 @@ export const cueStatesDeps: {
   read: async (variable) =>
     isAppStateRef(variable) ? readAppState(variable) : companionApi.readVariable(variable),
   setTimeout: (fn, ms) => {
-    const t = setTimeout(fn, ms);
+    const t = armTimeout(fn, ms);
     // A re-read that lasts eight seconds must never be what keeps the process
     // alive, and it must never delay a shutdown.
     t.unref();
@@ -248,9 +251,12 @@ export function addSettleListener(fn: (variable: string) => void): void {
 }
 
 class CueStates {
-  private cached: { at: number; answer: CueStatesAnswer } | null = null;
-  /** In-flight read, so two pollers arriving together read Companion once. */
-  private inFlight: Promise<CueStatesAnswer> | null = null;
+  /** One read shared, so two pollers arriving together read Companion once. */
+  private answer = new CachedRead<CueStatesAnswer>({
+    ttlMs: CUE_STATES_TTL_MS,
+    read: () => this.readOnce(),
+    now: () => cueStatesDeps.now(),
+  });
   /**
    * The last reason logged for each pair, so an unreachable Companion is one
    * line rather than one every ten seconds for the rest of the day.
@@ -266,18 +272,26 @@ class CueStates {
   /**
    * The settle re-read in progress per VARIABLE, not per pair: two pairs bound
    * to one variable are one thing to re-read, and a second command on the same
-   * variable restarts the one loop rather than running two.
+   * variable joins the one loop rather than running two. What each pair's press
+   * is waiting for is per BASE, because two pairs can bind one variable with
+   * different values and each needs its own binding to read it by.
    */
   private settling = new Map<
     string,
     {
       timer: NodeJS.Timeout | null;
-      startedAt: number;
-      /** Which way the press went, which is what the re-read is waiting for. */
-      want: "on" | "off";
-      /** The whole binding, so `*` is read as the predicate it is. See stateFor. */
-      binding: StateBinding;
       last: string | null;
+      /** The presses still waiting on this variable, by pair base. */
+      waiting: Map<
+        string,
+        {
+          startedAt: number;
+          /** Which way the press went, which is what the re-read is waiting for. */
+          want: "on" | "off";
+          /** The whole binding, so `*` is read as the predicate it is. See stateFor. */
+          binding: StateBinding;
+        }
+      >;
     }
   >();
 
@@ -289,22 +303,12 @@ class CueStates {
    * several pairs for one unplugged Companion.
    */
   async read(): Promise<CueStatesAnswer> {
-    return this.withSettling(await this.readCached());
+    return this.withSettling((await this.answer.get()).value);
   }
 
-  private async readCached(): Promise<CueStatesAnswer> {
-    const cached = this.cached;
-    if (cached && cueStatesDeps.now() - cached.at < CUE_STATES_TTL_MS) return cached.answer;
-    if (this.inFlight) return this.inFlight;
-    this.inFlight = this.readOnce().finally(() => {
-      this.inFlight = null;
-    });
-    return this.inFlight;
-  }
-
-  /** Forget the cached answer, so the next call reads Companion. */
+  /** Forget the cached answer, so the next call reads Companion and no read already out is kept. */
   invalidate(): void {
-    this.cached = null;
+    this.answer.invalidate();
   }
 
   /**
@@ -318,7 +322,7 @@ class CueStates {
   noteCommand(command: CueCommand): void {
     // Before the invalidate: what the variable last read is what the settle
     // re-read compares against to notice the device moving.
-    const last = this.cached?.answer.states.get(command.base)?.value ?? null;
+    const last = this.answer.peek()?.states.get(command.base)?.value ?? null;
     this.commands.set(command.base, { want: command.want, at: cueStatesDeps.now() });
     this.invalidate();
     this.startSettling(command, last);
@@ -360,10 +364,15 @@ class CueStates {
    */
   private withSettling(answer: CueStatesAnswer): CueStatesAnswer {
     const now = cueStatesDeps.now();
-    if (![...this.commands.keys()].some((base) => this.commandedWithin(base, now))) return answer;
+    const live = new Map<string, { want: "on" | "off"; at: number }>();
+    for (const base of [...this.commands.keys()]) {
+      const command = this.commandedWithin(base, now);
+      if (command) live.set(base, command);
+    }
+    if (live.size === 0) return answer;
     const states = new Map<string, CueStateRow>();
     for (const [base, row] of answer.states) {
-      const command = this.commandedWithin(base, now);
+      const command = live.get(base);
       states.set(base, command ? { ...row, settling: true, commanded: command.want } : row);
     }
     return { ...answer, states };
@@ -379,17 +388,19 @@ class CueStates {
    */
   private startSettling(command: CueCommand, last: string | null): void {
     const variable = command.binding.variable;
+    // A NEW entry, so a read the old loop has out is dropped when it lands (see
+    // settleRead). It keeps what the old loop last saw, so a value that changed
+    // under the old command is not announced twice, and every OTHER pair's press
+    // still waiting on the variable.
     const running = this.settling.get(variable);
     if (running?.timer) cueStatesDeps.clearTimeout(running.timer);
-    this.settling.set(variable, {
-      timer: null,
+    const waiting = new Map(running?.waiting);
+    waiting.set(command.base, {
       startedAt: cueStatesDeps.now(),
       want: command.want,
       binding: command.binding,
-      // A restart keeps what the previous loop last saw, so a value that
-      // changed under the old command is not announced twice.
-      last: running?.last ?? last,
     });
+    this.settling.set(variable, { timer: null, last: running?.last ?? last, waiting });
     this.scheduleSettleRead(variable);
   }
 
@@ -414,7 +425,6 @@ class CueStates {
     const entry = this.settling.get(variable);
     if (!entry) return;
     entry.timer = null;
-    const elapsed = cueStatesDeps.now() - entry.startedAt;
     let result: VariableResult;
     try {
       result = await cueStatesDeps.read(variable);
@@ -423,6 +433,8 @@ class CueStates {
     }
     // Reset, or restarted under a new command, while that read was in flight.
     if (this.settling.get(variable) !== entry) return;
+    // After the await: a read that took three seconds is three seconds of the wait.
+    const now = cueStatesDeps.now();
 
     if ("value" in result) {
       if (result.value !== entry.last) {
@@ -431,44 +443,38 @@ class CueStates {
         this.invalidate();
         for (const listener of settleListeners) listener(variable);
       }
-      // stateFor, NOT `value === wantValue`: an off value of `*` means
-      // "anything that is not the on value", and compared literally a pair
-      // bound on `Recording` / off `*` never settles. See cue-pairs.ts.
-      if (stateFor(entry.binding, result.value) === entry.want) {
-        this.settling.delete(variable);
+      for (const [base, press] of entry.waiting) {
+        // stateFor, NOT `value === wantValue`: an off value of `*` means
+        // "anything that is not the on value", and compared literally a pair
+        // bound on `Recording` / off `*` never settles. See cue-pairs.ts.
+        if (stateFor(press.binding, result.value) !== press.want) continue;
+        entry.waiting.delete(base);
         console.log(
           `[cues] state of ${scrub(variable)} settled to ${scrub(result.value)} ` +
-            `after ${scrub(Math.round(elapsed / 1000))} s`,
+            `after ${scrub(Math.round((now - press.startedAt) / 1000))} s`,
         );
-        return;
       }
     }
-
-    if (cueStatesDeps.now() - entry.startedAt >= SETTLE_MS) {
-      this.settling.delete(variable);
+    for (const [base, press] of entry.waiting) {
+      if (now - press.startedAt < SETTLE_MS) continue;
+      entry.waiting.delete(base);
       console.warn(
         `[cues] state of ${scrub(variable)} did not settle within ${scrub(SETTLE_MS / 1000)} s`,
       );
-      return;
     }
-    this.scheduleSettleRead(variable);
+    if (entry.waiting.size === 0) this.settling.delete(variable);
+    else this.scheduleSettleRead(variable);
   }
 
   private async readOnce(): Promise<CueStatesAnswer> {
     const pairs = boundCuePairs(await cueStatesDeps.rules());
     const variables = [...new Set(pairs.map((p) => p.binding!.variable))];
-    // allSettled, not all. `read` is documented as never throwing and every
-    // implementation of it means to be, but one rejection under Promise.all
-    // rejects the whole batch and takes `read()` — and with it the route, and
-    // with it every OTHER pair's state — down with it. That is the failure this
-    // module exists to avoid, one level up: a rejected read is that variable's
-    // `{ error }` and nobody else's problem.
-    const settled = await Promise.allSettled(variables.map((v) => cueStatesDeps.read(v)));
+    // readEach, not a bare Promise.all: one rejected read is that variable's
+    // `{ error }` and nobody else's. That is the failure this module exists to
+    // avoid, one level up: a rejection would take `read()` — and the route, and
+    // every OTHER pair's state — down with it.
     const read = new Map<string, VariableResult>(
-      variables.map((v, i) => {
-        const result = settled[i]!;
-        return [v, result.status === "fulfilled" ? result.value : { error: errorMessage(result.reason) }];
-      }),
+      (await readEach(variables, cueStatesDeps.read)).map((r) => [r.ref, r.result]),
     );
 
     // A MAP, and the one this answer carries — see CueStatesAnswer.states.
@@ -504,13 +510,11 @@ class CueStates {
       states.set(pair.base, row);
     }
 
-    const answer: CueStatesAnswer = {
+    return {
       ok: [...states.values()].every((s) => s.state !== "unknown"),
       checkedAt: new Date(cueStatesDeps.now()).toISOString(),
       states,
     };
-    this.cached = { at: cueStatesDeps.now(), answer };
-    return answer;
   }
 
   /**

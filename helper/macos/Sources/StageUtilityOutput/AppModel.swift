@@ -123,8 +123,8 @@ final class AppModel: ObservableObject {
       setNote("identity-save", "A new device id could not be saved, so a restart would orphan every setup. \(e)")
     }
     if let problem = identity.serverProblem {
-      Log.error(.discovery, "\(problem); it is ignored and the server is looked for on the network")
-      setNote("server-file", "Ignoring \(problem).")
+      Log.error(.discovery, "refused \(problem); no output looks for a server or loads a page until the file is fixed and the helper restarted")
+      setNote("server-file", "Refused \(problem). No output looks for a server until it is fixed and the helper restarted.")
     }
     if let server = identity.server { Log.notice(.discovery, "server file names \(Redact.url(server)); probes go to it alone, by unicast") }
     if let problem = store.readProblem {
@@ -362,10 +362,19 @@ final class AppModel: ObservableObject {
       return
     }
     rt.sink = sink
-    if !sink.surfaceProblems.isEmpty {
+    // Said as the surface is made, and again whenever it changes: a display's
+    // browser is made on its first load, so its problems come later.
+    let surfaceProblems = { [weak self, weak sink] in
+      guard let self, let sink else { return }
       for problem in sink.surfaceProblems { Log.error(.output, "\(d.port): \(problem)") }
-      setNote("surface", Array(Set(sink.surfaceProblems)).sorted().joined(separator: " "))
+      if sink.surfaceProblems.isEmpty {
+        self.clearNote("surface-\(key)")
+      } else {
+        self.setNote("surface-\(key)", sink.surfaceProblems.joined(separator: " "))
+      }
     }
+    surfaceProblems()
+    sink.surface.onProblemsChange = surfaceProblems
     sink.surface.onProcessGone = { [weak self, weak rt] _ in
       guard let self, let rt else { return }
       rt.crashes += 1
@@ -403,9 +412,15 @@ final class AppModel: ObservableObject {
     // server alone, so the output still shows up under "Not set up yet". The latency
     // test page needs no server: it is up from the start.
     var mode = OutputDiscovery.Mode.broadcast
-    if let server = identity.server {
+    switch identity.serverSource {
+    case .refused:
+      // Fails closed, said once at launch (the "server-file" note and the log).
+      return
+    case .file(let server, let host):
       rt.serverURL = server
-      if let host = EnrollURL.host(of: server) { mode = .unicast(host: host) }
+      if let host { mode = .unicast(host: host) }
+    case .discovery:
+      break
     }
     if rt.sink != nil, rt.serverURL != nil || options.testPattern != nil { navigate(rt) }
     let d = rt.descriptor
@@ -430,6 +445,7 @@ final class AppModel: ObservableObject {
     endDiscovery(key, rt)
     rt.sink?.stop()
     rt.sink = nil
+    clearNote("surface-\(key)")
     rt.loaded = false
     rt.unreachable = false
     rt.answeredAt = nil
@@ -586,7 +602,7 @@ final class AppModel: ObservableObject {
     for (server, outputs) in byServer {
       Task { @MainActor in
         do {
-          let screens = try await HealthReporter.screens(server: server)
+          let screens = try await HealthReporter.shared.screens(server: server)
           for rt in outputs { self.applyScreen(rt, from: screens) }
         } catch {
           // The text, not the error value: it carries addresses and task ids that differ
@@ -672,7 +688,7 @@ final class AppModel: ObservableObject {
       let request = HealthPost.request(server: server, deviceId: deviceId(rt), token: token, body: body)
     else { return }
     Task { @MainActor in
-      let reply = await HealthReporter.post(request)
+      let reply = await HealthReporter.shared.post(request)
       self.healthResult(key, rt, reply.outcome)
       self.switchAnswered(key, rt, reply, ticket: ticket)
     }

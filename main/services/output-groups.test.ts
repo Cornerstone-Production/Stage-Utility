@@ -17,6 +17,7 @@ import { describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { Output, View } from "../types/views.js";
 
 const TMP = tempDataDir("stage-output-groups-", { home: true });
 
@@ -241,5 +242,27 @@ describe("taking deleted groups off every screen", () => {
     } finally {
       settingsStore.patch = real;
     }
+  });
+});
+
+// The ids were checked against the messaging config before the write joined the
+// outputs queue. A group deleted while the write waited its turn was written onto
+// the screen anyway, dangling, after the strip that runs on a delete had already
+// found nothing to take off. Checked in the write's own turn, it is refused.
+describe("a group deleted while a screen's groups wait to be written", () => {
+  it("is refused, and the screen keeps none of it", async () => {
+    // Hold the outputs queue, so the groups write waits behind it.
+    let release!: () => void;
+    const holding = (ctl as unknown as { outputWrites: { enqueue: (fn: () => Promise<void>) => Promise<void> } }).outputWrites.enqueue(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    const writing = stageController.setOutputGroups("wall", [booth]);
+    await new Promise((resolve) => setImmediate(resolve));
+    const kept = messagingStore.get().groups.filter((g) => g.id !== booth);
+    await messagingStore.replace({ version: messagingStore.get().version, groups: kept, quickMessages: [], quickReplies: [] });
+    release();
+    await holding;
+    await assert.rejects(writing, /no message group has the id/, "a group deleted while the write waited was written onto the screen");
+    assert.deepEqual((await storedOutputs()).find((o) => o.id === "wall")?.groups ?? [], []);
   });
 });

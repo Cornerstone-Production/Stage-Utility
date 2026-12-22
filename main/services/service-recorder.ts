@@ -1,25 +1,5 @@
-// service-recorder.ts — the bookkeeping all three service recorders share.
-//
-// SPL, attendance and service-timeline each record a different thing about the
-// same live service, and each had grown its own copy of the same machinery:
-// which occurrence is open, when to start a new record, when to close one, and
-// how to persist without writing on every tick. The copies drifted, repeatedly,
-// and every drift was a real bug found later:
-//
-//   - the stamp-once guard on `endedAt` existed in one of the three, so a
-//     two-service Sunday rewrote the 9am's end to the moment the 11am began and
-//     it read as a two-hour service in History and every export
-//   - the debounced persist had a `.catch` in one of them, so a failed write in
-//     the others was an unhandled rejection — which took the whole server down
-//   - `forget()`, added when a delete was found to resurrect itself seconds
-//     later, had to be written three times
-//
-// The persist bodies were character-identical, and two of them carried a comment
-// pointing at the third. This is that comment's logical conclusion.
-//
-// What stays per-recorder is what genuinely differs: how a record is built, what
-// resuming one means (SPL rebuilds from the raw archive; the others do not), and
-// everything about sampling. The base owns only the lifecycle.
+// Shared lifecycle for SPL, attendance and timeline: choose the occurrence, open and close records, and debounce saves.
+// Each recorder owns its record shape, resume and sampling.
 
 import type { PcoLiveDTO, ServiceTimelineItem } from "../types/stage.js";
 import { clockOf } from "./app-timezone.js";
@@ -27,29 +7,9 @@ import { runLengthSec } from "./history-item-times.js";
 import { inLiveItem, serviceDateKey, serviceRunning, shouldRecordLive } from "./live-service-gate.js";
 import { scrub, scrubError } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
-import { cleared } from "./timers.js";
+import { armTimeout, cleared } from "./timers.js";
 
-/**
- * A gap between live-item ticks shorter than this = still the SAME service.
- *
- * A service running past its planned end rolls pickServiceTime on to the next
- * occurrence, and a PCO cache miss does the same, so the key can change while one
- * service is still running — that must NOT split the recording. Services are far
- * enough apart that ten minutes separates them cleanly while bridging any
- * within-service lull.
- *
- * It is NOT on its own how back-to-back services are told apart: the second
- * service's pre-service item goes live seconds after the first service's last,
- * so the gap stays small across a real boundary. See
- * shouldHoldThroughServiceTimeChange, which decides on the new occurrence's own
- * start time and falls back to this gap only when there is no start to read.
- *
- * One definition: this was declared identically in all three recorders.
- *
- * Exported so a recorder can tell a leftover PCO item (still live from BEFORE
- * this record opened) from one that genuinely started within the same service —
- * see openItem in service-timeline-recorder.ts.
- */
+/** Ticks closer than this belong to one service when the gap is the only evidence. See shouldHoldThroughServiceTimeChange for back-to-back occurrences. */
 export const SERVICE_GAP_MS = 10 * 60_000;
 
 /**
@@ -83,7 +43,6 @@ type TickPlacement =
   | {
       kind: "new";
       key: string;
-      st: ReturnType<typeof stageController.getState>;
       serviceTypeId: string;
       planId: string;
       date: string;
@@ -124,27 +83,7 @@ export function lastItemEntry<T extends RecordedItem>(items: T[], itemId: string
   return undefined;
 }
 
-/**
- * Is an item going live again a step BACK to an entry still in play, or a
- * genuine second run that deserves its own entry?
- *
- * A step back is what an operator does within a service — jump to the previous
- * song, replay a video. It lands within seconds or minutes of the entry closing.
- * An entry that closed more than SERVICE_GAP_MS ago is finished history: on
- * 18 Sep 2026 a second service's items reopened the first service's, and the
- * first item's recorded length grew to 6753 s.
- *
- * An entry never closed is the same run by definition — say yes, rather than
- * pushing a duplicate alongside an entry that is still open.
- *
- * `goingLiveAtMs` is PCO's `live_start_at` for the run now on air, never this
- * box's clock (see itemLiveSinceMs), and that is what makes a restart safe: an
- * entry closed AFTER the run went live in Planning Center was closed for a LOCAL
- * reason — the server went down, a meter stopped reporting — while the item
- * itself never stopped, so the difference below is negative and it reopens
- * however long the box was away. Judged against `now` instead, half an hour of
- * downtime splits an item that has been on air throughout.
- */
+/** Reopen an open run or one closed less than SERVICE_GAP_MS before the PCO airing began. Using PCO's clock preserves a continuous airing across a restart. */
 export function isStepBackTo(entry: RecordedItem, goingLiveAtMs: number): boolean {
   if (!entry.endedAt) return true;
   const endedMs = Date.parse(entry.endedAt);
@@ -152,20 +91,7 @@ export function isStepBackTo(entry: RecordedItem, goingLiveAtMs: number): boolea
   return goingLiveAtMs - endedMs < SERVICE_GAP_MS;
 }
 
-/**
- * When the current item went live, as Planning Center reports it.
- *
- * PCO's `live_start_at` is the one clock both recorders can agree on, and the
- * reason this is a shared helper rather than a line in each of them: the SPL
- * recorder judged a step back by its own wall clock instead, so a restart or a
- * meter outage longer than SERVICE_GAP_MS split an item on the SPL record that
- * the timeline record kept whole. Two recorders, one live service, two different
- * answers about what happened.
- *
- * Falls back to now when PCO reports no start — an item that is live with no
- * `live_start_at` has only just been put on air, or the field is missing on an
- * older build, and both mean "now" closely enough.
- */
+/** Use PCO's live start for both recorders, falling back to now when PCO has no readable stamp. */
 export function itemLiveSinceMs(live: { liveStartAt: string | null }): number {
   const parsed = live.liveStartAt ? Date.parse(live.liveStartAt) : NaN;
   return Number.isFinite(parsed) ? parsed : Date.now();
@@ -381,6 +307,8 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    *  only what was forgotten since the last one. */
   private forgotten = new Set<string>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When persistNow last said the open record's save failed; 0 once one lands. */
+  private persistFailingLoggedAt = 0;
   /** When retryUnsaved last said the saves are still failing. */
   private stillFailingLoggedAt = 0;
 
@@ -567,17 +495,36 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   protected schedulePersist(): void {
     this.dirty = true;
     if (this.persistTimer) return;
-    this.persistTimer = setTimeout(() => {
+    this.persistTimer = armTimeout(() => {
       this.persistTimer = null;
       if (!this.dirty || !this.current) return;
-      this.dirty = false;
-      // Inside a timer, so nothing upstream can catch this. Losing a debounced
-      // write costs the samples since the last one; an unhandled rejection here
-      // would cost the server.
-      void this.store
-        .upsert(this.current)
-        .catch((err) => console.error(`[${this.label}] persist failed: ${scrubError(err)}`));
+      this.persistNow(this.current);
     }, this.persistDebounceMs);
+  }
+
+  /** Write the open record now. Never throws: nothing upstream of a timer or a
+   *  live tick can catch it. A failed write is tried again after the debounce
+   *  while the record is still current, said once per streak of failures and
+   *  again every STILL_FAILING_LOG_MS. */
+  private persistNow(record: T): void {
+    this.dirty = false;
+    void this.store.upsert(record).then(
+      () => {
+        if (this.persistFailingLoggedAt === 0) return;
+        this.persistFailingLoggedAt = 0;
+        console.log(`[${this.label}] saved ${scrub(record.serviceKey)} after failed writes`);
+      },
+      (err) => {
+        const now = Date.now();
+        if (this.persistFailingLoggedAt === 0 || now - this.persistFailingLoggedAt >= STILL_FAILING_LOG_MS) {
+          this.persistFailingLoggedAt = now;
+          console.error(
+            `[${this.label}] persist failed for ${scrub(record.serviceKey)}: ${scrubError(err)}; trying again every ${Math.round(this.persistDebounceMs / 1000)} s`,
+          );
+        }
+        if (this.current === record) this.schedulePersist();
+      },
+    );
   }
 
   /**
@@ -619,7 +566,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
 
   private scheduleRetry(): void {
     if (this.retryTimer) return;
-    this.retryTimer = setTimeout(() => {
+    this.retryTimer = armTimeout(() => {
       this.retryTimer = null;
       void this.retryUnsaved();
     }, this.persistDebounceMs);
@@ -656,60 +603,12 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   }
 
   /**
-   * The key changed while the SAME plan, on the SAME date, is still live. Is this
-   * one service whose occurrence id moved under it, or the next service starting?
-   *
-   * The gap between live ticks cannot tell them apart. Back-to-back services share
-   * a plan, and the second service's pre-service item goes live seconds after the
-   * first one's last item, so `gapSinceLive` stays at seconds across the boundary —
-   * on 18 Sep 2026 that merged two services into one record whose first item read
-   * as 1h 52m long and whose second service had no record at all.
-   *
-   * The new occurrence's own start time does tell them apart. `pickServiceTime`
-   * rolls to the NEXT occurrence when a service runs past its planned end, and a
-   * PCO cache miss does the same — in both the occurrence now selected is still in
-   * the future. So: hold only while the new occurrence starts more than
-   * SERVICE_GAP_MS from now. One that has begun, or is about to, is a new service.
-   *
-   * Two cases keep the old gap rule, because there is no occurrence start to
-   * compare: PCO reporting no serviceTimeId at all (a cache miss — the key falls
-   * back to the date), and an occurrence with no `serviceTimeStartsAt`. A record
-   * opened before PCO knew its occurrence (`serviceTimeId` null on the record) also
-   * holds: that is the same cache miss resolving, not a second service.
-   *
-   * Known residual: where the first occurrence carries an explicit `ends_at`,
-   * pickServiceTime rolls over at that end rather than at the next occurrence's
-   * start, so up to SERVICE_GAP_MS of the second service's pre-service can still
-   * land in the first record before the split. That is the same window the
-   * overrun case needs, and it is bounded — not the unbounded merge this fixes.
-   *
-   * One more thing beats the clock: the OPENING item of this record going live
-   * again while held (Doors, tonight) is the next service actually starting,
-   * whatever the ten-minute rule still says — an operator does not restart a
-   * service's first item mid-overrun, but the next service always starts with
-   * one. A reprise of any OTHER item (a song, a step back) is not evidence of
-   * that and keeps holding. See openingItemId / captureOpeningItem.
-   *
-   * And a service that has ENDED is held only for itself. Once Planning Center
-   * has left the service (the record closed, or a tick saw it not running) and
-   * nothing has run for SERVICE_GAP_MS, an item put on air after the service
-   * last ran (a walk-in loop half an hour before the next service, a slide
-   * check) is the next service's, however far away that starts: holding
-   * reopened the finished record and filed the item there. What still holds is
-   * a brief lull (a mode drop mid-service, back within the gap, on any item),
-   * the airing the service stopped on coming back (it went live before the
-   * service stopped), and silence: no ticks at all, a Planning Center outage
-   * mid-overrun, is no evidence the service ended.
-   *
-   * Judged by the ticks rather than by the record's end alone, because
-   * attendance can still hold the record open on the next service's arrival
-   * ramp. Judged by Planning Center's live_start_at rather than the item id,
-   * because back-to-back services share a plan, so the next service's items
-   * carry the same ids.
-   *
-   * Pure: it decides and says nothing. announceHold logs the decision, and only
-   * ensureRecord calls that, so occurrenceFor can ask the same question of a tick
-   * the recorder has not acted on yet without logging a split that never happens.
+   * For a key change on the same plan and date:
+   * Hold if either occurrence id is missing, except for the next ramp after a stopped run.
+   * With no readable start, use the gap between live ticks.
+   * Otherwise hold while the next start is more than SERVICE_GAP_MS away.
+   * Split anyway for the opening item, a new airing after a stopped run's gap, or the next ramp.
+   * Pure decision; announceHold logs it.
    */
   private shouldHoldThroughServiceTimeChange(
     live: PcoLiveDTO,
@@ -915,7 +814,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
         ? this.shouldHoldThroughServiceTimeChange(live, serviceTimeId, gapSinceLive)
         : null;
     if (verdict?.hold) return { kind: "held", verdict };
-    return { kind: "new", key, st, serviceTypeId, planId, date, verdict };
+    return { kind: "new", key, serviceTypeId, planId, date, verdict };
   }
 
   /**
@@ -1095,6 +994,9 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       this.unsaved.delete(key); // open again: saved by the debounced persist from here
       this.current = resumed;
       this.current.endedAt = null; // reopened
+      // Saved now rather than on the debounce: the store hands out copies, so
+      // until this lands History lists the record as it was closed.
+      this.persistNow(this.current);
     } else {
       this.current = this.createRecord(
         {
@@ -1320,9 +1222,12 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
   }
 
   /** Close every open item, then let the base stamp the record's end once —
-   *  one clock read for both. */
+   *  one clock read for both. A closed record is left as it is, as the base
+   *  leaves its end. */
   protected override finalizeRecord(iso = new Date().toISOString()): void {
-    if (this.current) this.closeItems(this.current.items, iso);
+    const open = this.getOpenRecord();
+    if (!open) return;
+    this.closeItems(open.items, iso);
     super.finalizeRecord(iso);
   }
 }

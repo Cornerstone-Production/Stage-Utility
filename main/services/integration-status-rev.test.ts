@@ -8,7 +8,7 @@
 // The other failure this pins is subtler and would have been silent. emitIfChanged
 // compares every key of the DTO, so a rev stored INSIDE `this.last` would differ
 // on every comparison and turn every change-driven channel into an unconditional
-// one — a 2 Hz ProPresenter poll re-rendering every dashboard in the building,
+// one — a 2 Hz poll re-rendering every dashboard in the building,
 // forever, with nothing looking broken.
 
 import assert from "node:assert/strict";

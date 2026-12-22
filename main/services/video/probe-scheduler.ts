@@ -1,21 +1,8 @@
 // probe-scheduler.ts — when to ask each pulled camera to describe its stream.
-//
-// Probes cost the camera a connection and a few hundred bytes, so they run only
-// while something is looking at the answer: a client subscribed to
-// `video:probe` (the Video feeds page, nothing else). Every PROBE_INTERVAL_MS
-// while watched, and once at once on the first subscriber.
-//
-// What it does not ask about:
-//  - a feed the relay already reports ready: the relay's own word is better;
-//  - a feed the relay was asked for a moment ago and may be dialling: some
-//    encoders answer one DESCRIBE at a time, so ours would read as busy;
-//  - any feed while the Video feeds switch is off;
-//  - an SRT feed, which cannot be asked without streaming it.
-//
-// Results live in a Map and publish as one `video:probe` snapshot on every
-// answer, so a new `checkedAt` reaches the page too. The scheduler holds no
-// store and writes no log; what to say about an answer is the owner's
-// `onResult`, so the log shares the relay dial's one-line-per-outage rule.
+// Probes cost the camera a connection, so they run only while a client is subscribed to `video:probe` (the Video
+// feeds page): every PROBE_INTERVAL_MS, and at once on the first subscriber. Not asked: a feed the relay already
+// reports ready, one the relay was asked for a moment ago, any feed while Video is off, an SRT feed.
+// Holds no store and writes no log; the owner's `onResult` decides what to say about an answer.
 
 import type { VideoFeed, VideoProbeEntry, VideoProbeState } from "../../types/video.js";
 import { InFlight } from "./in-flight.js";
@@ -25,25 +12,20 @@ import { probeKind, type ProbeResult, type ProbeTarget } from "./probe.js";
 export const PROBE_INTERVAL_MS = 15_000;
 
 export interface ProbeSchedulerDeps {
-  /** Is a client subscribed to `video:probe`? */
   inDemand: () => boolean;
-  /** The Video feeds switch. */
   isEnabled: () => boolean;
   loadFeeds: () => Promise<readonly VideoFeed[]>;
-  /** A feed's stored login password, or undefined. */
   getPassword: (feedId: string) => Promise<string | undefined>;
   /** Does the relay report this feed ready (live or delayed) right now? */
   isReady: (feedId: string) => boolean;
   /** Was the relay asked for this feed recently, so it may be dialling it now? */
   isDialling: (feedId: string) => boolean;
   probe: (target: ProbeTarget) => Promise<ProbeResult>;
-  /** Send the snapshot to the channel. */
   publish: (state: VideoProbeState) => void;
   /** A real answer for a feed (never "unchecked", never a stale one). */
   onResult: (feed: VideoFeed, result: ProbeResult, now: number) => void;
   /** A round that could not run at all (the feed list would not load). */
   onRoundError: (err: unknown) => void;
-  /** A round that ran to the end without failing. */
   onRoundOk: () => void;
   setInterval: (fn: () => void, ms: number) => NodeJS.Timeout;
   clearInterval: (t: NodeJS.Timeout) => void;
@@ -61,29 +43,21 @@ export class ProbeScheduler {
   private readonly results = new Map<string, VideoProbeEntry>();
   /** The address and login each result was got with. A change resets it. */
   private readonly targets = new Map<string, ProbeTarget>();
-  /** The probe each feed is being asked right now, by what it was asked with.
-   *  A second round (watching stopped and started again within a probe's
-   *  length, which a page connecting does) joins it instead of asking the
-   *  camera again: some cameras answer a DESCRIBE made while another is open
-   *  with 406, which would read as Not answering. */
+  /** The probe each feed is being asked now, so a second round joins it: a camera that 406s a DESCRIBE made while
+   *  another is open would read as Not answering. */
   private readonly inFlight = new Map<string, { target: ProbeTarget; promise: Promise<ProbeResult> }>();
   private timer: NodeJS.Timeout | null = null;
   /** Bumped when watching stops: an answer from before it is dropped. */
   private generation = 0;
   /** The generation a round is running for, or null. */
   private roundGeneration: number | null = null;
-  /** Bumped when a feed is added, edited or removed (per feed), or when the
-   *  switch moves or an import changes many (the global one). An answer from a
-   *  round that began before the bump may be about a feed that is gone or has
-   *  a new address, so it is dropped; the round queued by the change asks
-   *  afresh. Per feed, so editing one camera does not throw away the answers
-   *  of the others and ask them all again. */
+  /** Bumped per feed on add/edit/remove, globally on a switch move or import. An answer from a round begun before the
+   *  bump is dropped; per feed, so editing one camera does not discard the others' answers. */
   private globalRevision = 0;
   private readonly feedRevisions = new Map<string, number>();
   /** Feeds a change asked to be re-checked at once, or every feed. */
   private pending: Set<string> | "all" | null = null;
-  /** Every round started and not yet finished, for whenIdle(). A stale
-   *  generation's round can still be running beside a newer one's. */
+  /** Rounds started and not yet finished, for whenIdle(). */
   private readonly rounds = new InFlight();
 
   constructor(private readonly deps: ProbeSchedulerDeps) {}
@@ -98,8 +72,8 @@ export class ProbeScheduler {
     else this.stop();
   }
 
-  /** A feed was added, edited or removed: do not wait for the next tick. With
-   *  no id, every feed (an import changes many). */
+  /** A feed was added, edited or removed, or the Video feeds switch moved: do
+   *  not wait for the next tick. With no id, every feed (an import changes many). */
   feedsChanged(feedId?: string): void {
     if (!this.timer) return;
     if (feedId === undefined) {
@@ -111,11 +85,6 @@ export class ProbeScheduler {
       if (this.pending !== "all") this.pending.add(feedId);
     }
     if (this.roundGeneration !== this.generation) this.runPending();
-  }
-
-  /** The Video feeds switch moved. */
-  switchChanged(): void {
-    this.feedsChanged();
   }
 
   private runPending(): void {
@@ -137,8 +106,7 @@ export class ProbeScheduler {
     this.generation++;
     this.pending = null;
     this.feedRevisions.clear();
-    // What was learned describes a page that is gone; the next one starts at
-    // "checking", never at a result from an hour ago.
+    // The next page starts at "checking", not at an old result.
     const hadResults = this.results.size > 0;
     this.results.clear();
     this.targets.clear();
@@ -162,12 +130,7 @@ export class ProbeScheduler {
     );
   }
 
-  /** Resolves once no round is running, including one a finishing round
-   *  started for a change that landed while it ran. For the caller that needs
-   *  a round nobody handed it the promise of (every trigger starts one
-   *  unawaited) to have landed. No count of event-loop turns can say that: a
-   *  round reads the feed file and each camera's password, and a disk read
-   *  takes however many turns the machine's load makes it. */
+  /** Resolves once no round is running, including one a finishing round started for a change that landed meanwhile. */
   whenIdle(): Promise<void> {
     return this.rounds.whenIdle();
   }
@@ -189,18 +152,20 @@ export class ProbeScheduler {
       this.targets.delete(id);
       changed = true;
     }
-    if (!this.deps.isEnabled()) {
-      // Off: nothing is asked, and nothing is claimed about any feed.
-      if (this.results.size > 0) {
-        this.results.clear();
-        this.targets.clear();
-        changed = true;
-      }
-      if (changed) this.deps.publish(this.current());
-      return;
+    // Off: nothing is asked, and nothing is claimed about any feed.
+    const enabled = this.deps.isEnabled();
+    if (!enabled && this.results.size > 0) {
+      this.results.clear();
+      this.targets.clear();
+      changed = true;
     }
     if (changed) this.deps.publish(this.current());
-    await Promise.all(feeds.filter((f) => !only || only.has(f.id)).map((feed) => this.check(feed, generation, seen)));
+    if (!enabled) return;
+    // Every feed settles before the round does: one feed's failure must not
+    // read as idle while the others are still asking.
+    const settled = await Promise.allSettled(feeds.filter((f) => !only || only.has(f.id)).map((feed) => this.check(feed, generation, seen)));
+    const failed = settled.find((s) => s.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   private async check(feed: VideoFeed, generation: number, seen: RevisionSnapshot): Promise<void> {

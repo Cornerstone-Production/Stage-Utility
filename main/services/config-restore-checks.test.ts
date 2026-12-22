@@ -17,6 +17,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const TMP = tempDataDir("stage-restore-checks-", { home: true });
 
 const { configSnapshot, configFiles, RestoreRefusedError } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { DEFAULT_VIDEO_PORTS } = await import("../types/video.js");
 const { secretsStore } = await import("./secrets.js");
 const { wirelessSecretSlot } = await import("./wireless-credentials.js");
@@ -131,31 +134,42 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   },
   "automation-settings.json": { value: { simulate: "no" }, says: "simulate" },
   "baptism-triggers.json": { value: { "plan-1": "item-1" }, says: "plan-1" },
-  "bar-config.json": { value: { items: "clock" }, says: "items" },
-  "history-milestones.json": { value: [{ id: "m1", date: "soon", label: "Launch" }], says: "date" },
+  // Only a file that is not an object: an item that is not text is dropped (config-restore-clean.test.ts).
+  "bar-config.json": { value: ["clock"], says: "must be an object" },
+  // Only a file that is not a list: a row that cannot be drawn is kept for the reader to skip (config-restore-clean.test.ts).
+  "history-milestones.json": { value: { m1: { date: "2026-01-04", label: "Launch" } }, says: "must be a list" },
   "host-names.json": { value: { accepted: [{ name: "192.0.2.1", source: "added" }], dismissed: [] }, says: "192.0.2.1" },
   "kiosk-devices.json": { value: [{ id: "", token: "", outputId: "1", macs: [] }], says: "device id" },
-  "layout-groups.json": { value: [{ id: "g1", name: "Header", object: "text" }], says: "object" },
-  "layout-templates.json": { value: [{ id: "t1", name: "Blank", layout: { objects: [] } }], says: "layout" },
-  "messaging.json": { value: { version: 2, groups: [], quickMessages: [42], quickReplies: [] }, says: "quick message" },
-  "notes.json": { value: { "not an id!": { text: "x" } }, says: "object id" },
+  // Only a file that is not a list: a bad entry is left out (config-restore-clean.test.ts).
+  "layout-groups.json": { value: { g1: { name: "Header" } }, says: "must be a list" },
+  "layout-templates.json": { value: { t1: { name: "Blank" } }, says: "must be a list" },
+  // Only a file that is not an object: an entry that breaks a rule is left out when read (config-restore-clean.test.ts).
+  "messaging.json": { value: ["Go"], says: "must be an object" },
+  // Only a file that is not an object: a bad entry or field is cleaned (config-restore-clean.test.ts).
+  "notes.json": { value: [{ text: "x" }], says: "must be an object" },
   "osc-targets.json": { value: [{ id: "o1", name: "Board", enabled: "yes", config: {} }], says: "enabled" },
   "patch.json": { value: { sheets: [42] }, says: "sheet" },
-  "presets.json": { value: [{ id: "p1", name: "   ", slots: [] }], says: "no name" },
+  // Only a file that is not a list refuses: a bad entry or field is cleaned
+  // (config-restore-clean.test.ts).
+  "presets.json": { value: { p1: { name: "Sunday" } }, says: "must be a list" },
   "rosstalk-settings.json": { value: { simulate: 1 }, says: "simulate" },
   "rosstalk-targets.json": { value: [{ id: "rt1", name: 5, enabled: false, config: {} }], says: "name" },
-  "saved-colors.json": { value: ["#ff0000", 42], says: "list of text" },
+  "saved-colors.json": { value: { colors: ["#ff0000"] }, says: "must be a list" },
   "scores-favourites.json": { value: { favourites: "nfl" }, says: "favourites" },
-  "servicecue-config.json": { value: { serviceTypeIds: "123" }, says: "serviceTypeIds" },
-  "servicecue-layouts.json": { value: [{ id: "l1", name: "Default", columnRoles: "role-audio" }], says: "columnRoles" },
-  "servicecue-publish.json": { value: { enabled: true, url: "http://cue.example.org" }, says: "https" },
+  "servicecue-config.json": { value: ["123"], says: "object" },
+  // Only a file that is not a list: a bad field in one layout restores around it.
+  "servicecue-layouts.json": { value: { layouts: [] }, says: "list" },
+  // Only a file that is not an object: a bad field restores as publishing off (config-restore-clean.test.ts).
+  "servicecue-publish.json": { value: ["https://cue.example.org"], says: "must be an object" },
   "servicecue-roles.json": { value: { roles: [] }, says: "list" },
   "settings.json": { value: { ...(GOOD["settings.json"] as object), accentColor: "red" }, says: "accentColor" },
   "sidebar-config.json": {
     value: { sections: [{ id: "consoles", label: "Consoles", kind: "consoles", members: ["patch"] }], hidden: [] },
     says: "consoles only",
   },
-  "slots.json": { value: { version: 3, defaults: { v1: { "123": "s1" } }, overrides: {} }, says: "slots" },
+  // Only a key that reaches the prototype chain refuses it: every other shape a
+  // reader skips is kept (slot-restore.test.ts).
+  "slots.json": { value: { version: 3, defaults: { constructor: { "123": [] } }, overrides: {} }, says: "not allowed" },
   "stageplot-drafts.json": {
     value: { drafts: [{ plotId: "p-1", baseVersion: 0, items: [{ id: "i-1", type: "box" }], savedAt: "2026-11-14T14:32:00.000Z" }] },
     says: "item",
@@ -169,7 +183,7 @@ const BAD: Record<string, { value: unknown; says: string }> = {
     value: { feeds: [{ id: "cam-1", name: "Camera 1", source: { kind: "pull", url: "file:/etc/passwd", username: "" } }] },
     says: "protocol",
   },
-  "views.json": { value: [{ id: "v1", name: "Main", kind: "nope", createdAt: "" }], says: "kind" },
+  "views.json": { value: { v1: { name: "Main" } }, says: "must be a list" },
   "wireless-connections.json": { value: [{ id: "w1", name: "Rack", providerId: "none", enabled: "yes", config: {} }], says: "enabled" },
 };
 
@@ -235,11 +249,49 @@ describe("config restore checks", () => {
     // Load already treats any of these as unreadable and persist writes them back,
     // so every backup of that box carries one: refusing it refused the whole bundle.
     for (const pin of [{ certPem: 42 }, { certPem: "x" }, null, "garbage"]) {
+      // Each stands for a restore after a restart: the landed one holds the lock until the process exits.
+      configSnapshot.resetRestoreLockForTests();
       const wrong = [{ id: "w1", name: "Rack", providerId: "sennheiser-spectera", enabled: false, config: {}, tlsPin: pin }];
       const out = await configSnapshot.apply(bundleOf({ "wireless-connections.json": wrong })).then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
       assert.equal(out, "applied", `a pin of ${JSON.stringify(pin)} made the backup unrestorable`);
       assert.deepEqual(((await readOnDisk("wireless-connections.json")) as { tlsPin?: unknown }[])[0]?.tlsPin, pin);
     }
+  });
+
+  test("restores a backup whose ServiceCue files each hold one bad field, around the field, and says so", async () => {
+    // One bad field never refuses a whole backup: every other file, and every other part of
+    // these three, restores, and each bad field is named on a [config-snapshot] line.
+    const layouts = [
+      { id: "l1", name: "Default", order: 0, columnRoles: ["role-audio"] },
+      { id: "l2", name: "Odd", order: 1, slug: "Not A Slug", autoNamed: "yes", columnRoles: "oops" },
+    ];
+    const files = {
+      ...GOOD,
+      "servicecue-config.json": { serviceTypeIds: ["123", { a: 1 }] },
+      "servicecue-layouts.json": layouts,
+      "servicecue-roles.json": [{ id: "role-audio", name: "Audio", members: ["Audio", { x: 1 }] }, { name: "No id" }],
+    };
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (line: unknown) => void warned.push(String(line));
+    try {
+      await configSnapshot.apply(bundleOf(files));
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(await readOnDisk("servicecue-config.json"), { serviceTypeIds: ["123"] });
+    assert.deepEqual(await readOnDisk("servicecue-layouts.json"), [layouts[0], { id: "l2", name: "Odd", order: 1, columnRoles: "oops" }]);
+    assert.deepEqual(await readOnDisk("servicecue-roles.json"), [{ id: "role-audio", name: "Audio", members: ["Audio"] }]);
+    assert.deepEqual(await readOnDisk("presets.json"), GOOD["presets.json"], "a file beside them did not restore");
+    const said = warned.filter((l) => l.startsWith("[config-snapshot] restore: servicecue-")).map((l) => l.replace(/ was .*/, ""));
+    assert.deepEqual(said.sort(), [
+      "[config-snapshot] restore: servicecue-config.json serviceTypeIds",
+      "[config-snapshot] restore: servicecue-layouts.json layout 2",
+      "[config-snapshot] restore: servicecue-layouts.json layout 2's autoNamed",
+      "[config-snapshot] restore: servicecue-layouts.json layout 2's slug",
+      "[config-snapshot] restore: servicecue-roles.json role 1's members",
+      "[config-snapshot] restore: servicecue-roles.json role 2",
+    ]);
   });
 
   for (const [name, bad] of Object.entries(BAD)) {
@@ -360,14 +412,12 @@ describe("config restore checks", () => {
     assert.equal((await readOnDisk("settings.json") as { publicUrl: unknown }).publicUrl, null);
   });
 
-  test("refuses duplicate rule ids and duplicate view ids", async () => {
+  test("refuses duplicate rule ids", async () => {
     const rule = (GOOD["automation-rules.json"] as object[])[0];
     await assert.rejects(
       () => configSnapshot.apply(bundleOf({ "automation-rules.json": [rule, { ...rule, trigger: { id: "call.by-name", params: { name: "other" } } }] })),
       /lists the id "r1" more than once/,
     );
-    const view = (GOOD["views.json"] as object[])[0];
-    await assert.rejects(() => configSnapshot.apply(bundleOf({ "views.json": [view, view] })), /lists the id "v1" more than once/);
   });
 
   test("refuses a called cue with no params, naming it, and keeps a non-cue rule without them", async () => {
@@ -404,12 +454,19 @@ describe("config restore checks", () => {
     assert.deepEqual(await readOnDisk("automation-rules.json"), [ok]);
   });
 
+  test("refuses a cooldown, once-per-service or confirm that is not a number or a boolean, naming it", async () => {
+    const rule = (GOOD["automation-rules.json"] as Record<string, unknown>[])[0];
+    const refused = (over: Record<string, unknown>) => configSnapshot.apply(bundleOf({ "automation-rules.json": [{ ...rule, ...over }] }));
+    await assert.rejects(() => refused({ cooldownSec: "600" }), /rule 1's cooldownSec must be a number/);
+    await assert.rejects(() => refused({ cooldownSec: -1 }), /rule 1's cooldownSec must be a number of seconds, 0 or more/);
+    await assert.rejects(() => refused({ oncePerService: "false" }), /rule 1's oncePerService must be true or false/);
+    await assert.rejects(() => refused({ confirmRequired: "yes" }), /rule 1's confirmRequired must be true or false/);
+  });
+
   test("refuses ids that would reach the prototype, and a binding to no screen", async () => {
     const rule = (GOOD["automation-rules.json"] as object[])[0];
-    const view = (GOOD["views.json"] as object[])[0];
     const cases: [string, unknown, RegExp][] = [
       ["automation-rules.json", [{ ...rule, id: "__proto__" }], /rule 1's id is not allowed/],
-      ["views.json", [{ ...view, id: "constructor" }], /id is not allowed/],
       ["kiosk-devices.json", [{ id: "prototype", token: "", outputId: "1", macs: [] }], /device id is not allowed/],
       ["kiosk-devices.json", [{ id: "dev-1", token: "", outputId: "", macs: [] }], /names no screen/],
     ];
@@ -425,6 +482,78 @@ describe("config restore checks", () => {
       { replacesOriginal: true },
     );
     assert.deepEqual(await readOnDisk("kiosk-devices.json"), [{ id: "dev-1", outputId: "1", macs: [], token: "" }]);
+  });
+
+  test("a bound device whose id is too long is dropped with a line, and the rest restores", async () => {
+    const warned: string[] = [];
+    const orig = console.warn;
+    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    try {
+      await configSnapshot.apply(
+        bundleOf({
+          "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+          "kiosk-devices.json": [
+            { id: "d".repeat(129), token: "", outputId: "1", macs: [] },
+            { id: "dev-2", token: "", outputId: "2", macs: [] },
+          ],
+        }),
+        { replacesOriginal: true },
+      );
+    } finally {
+      console.warn = orig;
+    }
+    assert.deepEqual(await readOnDisk("kiosk-devices.json"), [{ id: "dev-2", outputId: "2", macs: [], token: "" }]);
+    assert.equal(warned.filter((l) => l.includes("[config-snapshot]") && l.includes("longer than 128")).length, 1);
+  });
+
+  test("a bound device repeating an earlier one's device id or screen is dropped with a line, and the rest restores", async () => {
+    const warned: string[] = [];
+    const orig = console.warn;
+    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    try {
+      await configSnapshot.apply(
+        bundleOf({
+          "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+          "kiosk-devices.json": [
+            { id: "dev-1", token: "", outputId: "1", macs: [] },
+            { id: "dev-2", token: "", outputId: "1", macs: [] },
+            { id: "dev-1", token: "", outputId: "3", macs: [] },
+            { id: "dev-4", token: "", outputId: "4", macs: [] },
+          ],
+        }),
+        { replacesOriginal: true },
+      );
+    } finally {
+      console.warn = orig;
+    }
+    assert.deepEqual(await readOnDisk("kiosk-devices.json"), [
+      { id: "dev-1", outputId: "1", macs: [], token: "" },
+      { id: "dev-4", outputId: "4", macs: [], token: "" },
+    ]);
+    assert.deepEqual(
+      warned.filter((l) => l.startsWith("[config-snapshot]")),
+      [
+        "[config-snapshot] restore: bound device 2 shows a screen bound device 1 already shows, so that binding was not restored; set the device up again from Screens",
+        "[config-snapshot] restore: bound device 3 has the same device id as bound device 1, so that binding was not restored; set the device up again from Screens",
+      ],
+    );
+  });
+
+  test("a bound device's label that is not one line is dropped, and the binding kept", async () => {
+    await configSnapshot.apply(
+      bundleOf({
+        "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+        "kiosk-devices.json": [
+          { id: "dev-1", token: "", outputId: "1", label: "line1\nline2", macs: [] },
+          { id: "dev-2", token: "", outputId: "2", label: "Left wall", macs: [] },
+        ],
+      }),
+      { replacesOriginal: true },
+    );
+    assert.deepEqual(await readOnDisk("kiosk-devices.json"), [
+      { id: "dev-1", outputId: "1", macs: [], token: "" },
+      { id: "dev-2", outputId: "2", label: "Left wall", macs: [], token: "" },
+    ]);
   });
 
   describe("images", () => {

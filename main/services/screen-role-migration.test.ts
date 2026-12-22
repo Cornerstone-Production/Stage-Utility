@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { asMigratedConsole, findLeftoverCopy, planScreenRoles, type StoredOutput } from "./screen-role-migration.js";
-import { screenIsControlSurface, viewCanBeControlSurface, viewSurface } from "../types/views.js";
+import { screenIsControlSurface, type View, viewCanBeControlSurface, viewSurface } from "../types/views.js";
 
 // A screen's role now comes from its view. This takes the role an older build
 // stored on the screen out of the data, and the property it must keep is the one
@@ -205,7 +205,7 @@ describe("what it reports", () => {
     const plan = planScreenRoles(views, [{ ...screen("a", "ctl", "display"), name: "Lobby TV" }], { absentIsDisplay: false });
     assert.equal(plan.notes.length, 1);
     assert.match(plan.notes[0], /"Lobby TV".*"Booth controls".*"Booth controls \(wall\)".*read-only/);
-    assert.deepEqual([plan.checked, plan.changed], [1, 1]);
+    assert.equal(plan.changed, 1);
   });
 });
 

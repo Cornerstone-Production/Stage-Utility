@@ -140,6 +140,11 @@ export function PlotFrame({
       press.current = null;
       pz.handlers.onPointerCancel(e);
     },
+    // A lost capture may be the last word on a pointer: it ends the press like a cancel.
+    onLostPointerCapture: (e: PointerEvent<SVGSVGElement>) => {
+      press.current = null;
+      pz.handlers.onLostPointerCapture(e);
+    },
     onPointerUp: (e: PointerEvent<SVGSVGElement>) => {
       const p = press.current;
       press.current = null;
@@ -188,7 +193,7 @@ export function PlotFrame({
       <div role="dialog" aria-modal="true" aria-label={`${title.venue}, ${title.plot}, full window`} className="fixed inset-0 z-[200] bg-[var(--su-plot-paper)]" data-testid="full-window">
         {/* The plot as large as the window holds it, at its own shape. */}
         <div className="grid h-full w-full place-items-center px-3 pt-14 pb-3">
-          <div className="relative w-[min(100%,calc((100svh_-_4.25rem)*var(--plot-aspect)))]" ref={frameRef} style={{ "--plot-aspect": PLOT_UNITS_WIDE / plotHeight(background) } as CSSProperties}>
+          <div className="relative w-[min(100%,calc((100vh_-_4.25rem)*var(--plot-aspect)))] supports-[height:100svh]:w-[min(100%,calc((100svh_-_4.25rem)*var(--plot-aspect)))]" ref={frameRef} style={{ "--plot-aspect": PLOT_UNITS_WIDE / plotHeight(background) } as CSSProperties}>
             {svg}
             {details}
           </div>
@@ -416,7 +421,7 @@ export function VenuePlots({ id, name, notes, plots, defaultPlotId, resolved, pl
               {/* Never taller than the screen: on a desk the width is capped to what the viewport height holds at this plot's shape, never below 24rem so a short landscape phone keeps a usable plot.
                   Not unit-tested (jsdom has no layout); driven in a browser. */}
               <div
-                className="mx-auto w-full sm:max-w-[max(24rem,calc((100svh_-_15rem)*var(--plot-aspect)))]"
+                className="mx-auto w-full sm:max-w-[max(24rem,calc((100vh_-_15rem)*var(--plot-aspect)))] sm:supports-[height:100svh]:max-w-[max(24rem,calc((100svh_-_15rem)*var(--plot-aspect)))]"
                 style={{ "--plot-aspect": PLOT_UNITS_WIDE / plotHeight(background) } as CSSProperties}
               >
                 <PlotFrame key={selected.id} plot={selected} background={background} {...(channelsOf ? { channelsOf } : {})} {...(title ? { title } : {})} onFull={setFullWindow} />

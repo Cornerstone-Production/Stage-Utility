@@ -142,27 +142,16 @@ test("a backup that fails halfway leaves no short file named like a good one", a
   // A torn stage-utility-config-<stamp>.json would count as one of the N kept
   // copies and push a good one out at the next prune, and a restore of it fails.
   const { backupScheduler } = await import("./backup-scheduler.js");
-  const { syncBuiltinESMExports } = await import("node:module");
   const { captureConsole } = await import("./fixtures/capture-console.js");
+  const { tearing } = await import("./fixtures/tear-writes.js");
   captureConsole(t, "error");
   const dir = await backupScheduler.destinationDir();
   const before = await fs.readdir(dir).catch(() => [] as string[]);
-  const fsp = (await import("node:fs/promises")).default;
-  const real = fsp.writeFile;
-  fsp.writeFile = (async (file: Parameters<typeof real>[0], data: Buffer | string) => {
-    // Only the backup's own files: the settings write that records the failure goes
-    // through the same seam and has to succeed.
-    if (!String(file).startsWith(dir)) return real(file, data);
-    await real(file, String(data).slice(0, 3));
-    throw new Error("ENOSPC: no space left on device");
-  }) as unknown as typeof real;
-  syncBuiltinESMExports();
-  try {
+  // Only the backup's own files: the settings write that records the failure goes
+  // through the same seam and has to succeed.
+  await tearing((file) => file.startsWith(dir), async () => {
     await backupScheduler.runNow();
-  } finally {
-    fsp.writeFile = real;
-    syncBuiltinESMExports();
-  }
+  });
   assert.deepEqual(await fs.readdir(dir).catch(() => [] as string[]), before, "a torn file or its scratch was left");
 });
 
@@ -185,4 +174,39 @@ test("a failed run stores a sentence in lastError, not the error's own text nami
   assert.ok(!after.lastError.includes(destination), `lastError names the destination: ${after.lastError}`);
   assert.ok(!after.lastError.includes(dataDir), `lastError names the data folder: ${after.lastError}`);
   assert.equal(after.lastRunAt, null, "a failed run must not advance lastRunAt");
+});
+
+// ── A run and the schedule beside it ───────────────────────────────────────
+
+test("a schedule change made while a backup runs is kept, and a second Back up now answers that run", async (t) => {
+  const { backupScheduler } = await import("./backup-scheduler.js");
+  const { configSnapshot } = await import("./config-snapshot.js");
+  await backupScheduler.setSchedule({ enabled: false, includeArchive: false, keep: 10, destination: path.join(dataDir, "held-run") });
+  backupScheduler.stop();
+
+  // Hold the run inside its build, where a real archive spends minutes.
+  let building!: () => void;
+  const started = new Promise<void>((r) => (building = r));
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const build = configSnapshot.build.bind(configSnapshot);
+  t.mock.method(configSnapshot, "build", async (name?: string) => {
+    building();
+    await held;
+    return build(name);
+  });
+
+  const first = backupScheduler.runNow();
+  await started;
+  await backupScheduler.setSchedule({ keep: 3 });
+  backupScheduler.stop();
+  const second = backupScheduler.runNow();
+  release();
+  const [ran, again] = await Promise.all([first, second]);
+
+  assert.equal(ran.lastError, null, `the run failed: ${ran.lastError}`);
+  assert.equal((await backupScheduler.getSchedule()).keep, 3, "the run saved the schedule it read before the change back over it");
+  assert.equal(ran.keep, 3);
+  assert.ok(again.lastRunAt, "a second Back up now answered the schedule from before the run");
+  assert.deepEqual(again, ran);
 });

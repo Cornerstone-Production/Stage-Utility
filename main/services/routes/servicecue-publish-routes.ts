@@ -1,22 +1,6 @@
-// servicecue-publish-routes.ts — the settings behind "Public link" on the ServiceCue
-// presets page: whether publishing is on, the page address, the token, and a
-// connection test.
-//
-//   GET  /api/servicecue/publish        the settings (the token masked) and how it is going
-//   POST /api/servicecue/publish        { enabled?, url?, token? }
-//   POST /api/servicecue/publish/test   { url?, token? } → whether the page answers
-//   POST /api/servicecue/publish/deploy-credentials   { accountId?, token? }: the Cloudflare account and API
-//                                        token the server keeps the page itself up to date with
-//   POST /api/servicecue/publish/deploy  { confirmDowngrade?, override? }: "Update the page now"
-//   POST /api/servicecue/publish/generate-token   "Generate new token": a token made here, set on the
-//                                        Worker with the Cloudflare credentials, checked and saved
-//
-// THE TOKENS ARE WRITE-ONLY. It is stored encrypted with the address it was saved for, never
-// returned, and read back only for that address. The app has no login, so anyone on the
-// network can reach this route; a saved token that could be sent to an address a stranger
-// typed would hand it over. A new address therefore arrives with a new token or leaves with
-// none, and a test of another address says to enter one. A generated token is never shown at
-// all: it goes from this server to Cloudflare and into the secrets store, and nowhere else.
+// ServiceCue tokens are write-only and the routes never return them.
+// The server reads a saved token only for the page address it belongs to.
+// The app has no login, so forwarding it to a caller-supplied address would expose it.
 
 import { randomBytes } from "node:crypto";
 
@@ -29,8 +13,8 @@ import { scrub, scrubCause } from "../scrub.js";
 import { secretsStore } from "../secrets.js";
 import { createPushClient, FAILURE_LOG_MAX, failureForLog, problemOf } from "../servicecue-publish-client.js";
 import { checkPublishToken, parsePublishUrl, type PublishOrigin } from "../servicecue-publish-rules.js";
+import { DEPLOY_SECRET_SLOT, PUBLISH_SECRET_SLOT } from "../secret-slots.js";
 import {
-  PUBLISH_SECRET_SLOT,
   forgetPublishToken,
   readPublishToken,
   savePublishToken,
@@ -45,10 +29,10 @@ import {
   forgetDeployCredentials,
   readDeployCredentials,
   saveDeployCredentials,
-  DEPLOY_SECRET_SLOT,
 } from "../servicecue-deploy-store.js";
 import { TOKEN_CHECK_TRIES, type GenerateOutcome, type PublishSettingsDTO, type PublishTestResult, type TokenProgress } from "../../types/servicecue-publish-status.js";
 import { type RouteCtx, json, error, readJsonObject } from "./context.js";
+import { armTimeout } from "../timers.js";
 
 /** The token stored for the page at `url`, masked. */
 async function maskedToken(url: string): Promise<string> {
@@ -71,10 +55,7 @@ async function settingsDto(dropped?: PublishSettingsDTO["dropped"], deployRemove
   };
 }
 
-/**
- * The page's own answer to a status request, as the card reads it. `timeoutMs` and `quiet` are a generate's
- * (waitForPage): a ceiling for each try, and no connection-test line, since it says its own outcome.
- */
+/** Token generation sets a per-attempt timeout and logs its own outcome. */
 async function testPage(origin: PublishOrigin, token: string, ask: { timeoutMs?: number; quiet?: true } = {}): Promise<PublishTestResult> {
   const r = await createPushClient({ origin, token, ...(ask.timeoutMs ? { timeoutMs: ask.timeoutMs } : {}) }).status();
   if (!r.ok) {
@@ -85,10 +66,7 @@ async function testPage(origin: PublishOrigin, token: string, ask: { timeoutMs?:
   return { ok: true, message: `Reached the page: it holds ${plural(r.page.docs.length, "document")} and ${plural(r.page.assets.length, "image")}.` };
 }
 
-/**
- * How a page is asked about a token it was just given: Cloudflare spreads the new version over a few seconds, so a
- * try starts every `waitMs`, each allowed `timeoutMs`, about 30 s in all. A seam for tests, which wait less.
- */
+/** Allow time for Cloudflare to propagate a new token, with shorter waits in tests. */
 export const TOKEN_CHECK = { tries: TOKEN_CHECK_TRIES, waitMs: 7_500, timeoutMs: 7_500 };
 
 /** testPage, tried until the page answers or TOKEN_CHECK's tries run out: the last answer, and how many tries it took. */
@@ -98,7 +76,7 @@ async function waitForPage(origin: PublishOrigin, token: string, onTry: (n: numb
     const started = Date.now();
     const answer = await testPage(origin, token, { timeoutMs: TOKEN_CHECK.timeoutMs, quiet: true });
     if (answer.ok || tries >= TOKEN_CHECK.tries) return { answer, tries };
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, TOKEN_CHECK.waitMs - (Date.now() - started))));
+    await new Promise<void>((resolve) => armTimeout(resolve, Math.max(0, TOKEN_CHECK.waitMs - (Date.now() - started))));
   }
 }
 
@@ -236,13 +214,7 @@ interface DeployCredentialsBody {
   token?: string;
 }
 
-/**
- * POST /api/servicecue/publish/deploy-credentials, one at a time with the other settings writes.
- *
- * The pair is saved for the page's address, and read back only for it. A token of "" clears both: updating
- * the page from this server is on exactly while a token is stored. A token of the mask, or none, leaves the
- * stored one; an account ID typed alone changes the account and keeps the token.
- */
+/** Deploy credentials are tied to the page address. An empty token clears the pair. */
 async function saveDeployCredentialsFrom(c: RouteCtx, body: DeployCredentialsBody): Promise<void> {
   const { res } = c;
   const parsed = parsePublishUrl((await servicecuePublishStore.load()).url);
@@ -378,13 +350,8 @@ async function answerGenerate(c: RouteCtx, outcome: GenerateOutcome): Promise<vo
   json(c.res, { ...dto, error: refusal.error(outcome), code: outcome.kind }, refusal.status);
 }
 
-/**
- * POST /api/servicecue/publish/generate-token, one at a time with the other settings writes. A token made
- * here (32 random bytes) is set on the page's Worker with the Cloudflare credentials, the page is asked
- * whether it takes it, and only then is it saved for the address, as a typed one is. Nothing before
- * Cloudflare's answer changes anything; after it, the page no longer takes the old token, so a failure
- * from then on stops publishing and says so.
- */
+/** Save the new token only after the Worker accepts it.
+ * A failure after the Worker replaces the old token stops publishing. */
 async function generateToken(): Promise<GenerateOutcome> {
   const parsed = parsePublishUrl((await servicecuePublishStore.load()).url);
   if (!parsed.ok) return { kind: "no-address" };
@@ -507,8 +474,7 @@ async function saveSettings(c: RouteCtx, body: SaveBody): Promise<void> {
     return;
   }
 
-  // Refused while a config restore lands: the stage plots publisher is paused then, and could not
-  // take the old page's links down with the token this save is about to replace.
+  // A restore pauses StagePlots publishing, so it cannot remove old links before this save replaces the token.
   if (stageplotsPublisher.restoring) {
     const message = "A config restore is under way; try again once the server is back.";
     console.warn(`[publish] the Public link was not saved: ${scrub(message)}`);
@@ -516,8 +482,7 @@ async function saveSettings(c: RouteCtx, body: SaveBody): Promise<void> {
     return;
   }
 
-  // The token and its address in one write, then the settings. If the second fails the first is put back, so a token
-  // is never left beside an address it was not saved for; and a token read back for any address but its own reads as none.
+  // Roll back the address-bound token if the settings write fails.
   const previous = await secretsStore.getSecrets(PUBLISH_SECRET_SLOT);
   // The Cloudflare credentials are for the page they were saved with, too: another address leaves with none.
   const previousDeploy = await secretsStore.getSecrets(DEPLOY_SECRET_SLOT);
@@ -535,16 +500,13 @@ async function saveSettings(c: RouteCtx, body: SaveBody): Promise<void> {
   if (dropDeploy) {
     // The operator's work, removed: said on the log and in the answer, which the card shows.
     console.warn(
-      `[servicecue-deploy] the page address changed${beforeParsed.ok ? ` from ${scrub(new URL(beforeParsed.origin).host)}` : ""}${target.ok ? ` to ${scrub(new URL(target.origin).host)}` : " to none"}, so the Cloudflare account ID and API token saved for the old address were removed; the page is no longer updated from this server until new ones are entered`,
+      `[servicecue-deploy] the page address changed${scrub(beforeParsed.ok ? ` from ${new URL(beforeParsed.origin).host}` : "")}${scrub(target.ok ? ` to ${new URL(target.origin).host}` : " to none")}, so the Cloudflare account ID and API token saved for the old address were removed; the page is no longer updated from this server until new ones are entered`,
     );
     await servicecueDeployer.credentialsChanged();
   }
 
-  // Published stage plots follow the page: each venue moves to a new address, and what is left on
-  // the old one is removed with its token, which only this request still holds. In the
-  // background, since a move uploads every background and would hold this answer past the card's
-  // wait; the publisher hands the old token on to every step, never rejects, and leaves each
-  // failure on the StagePlots card as the venue's last error (stageplots-publish.ts pageSaved).
+  // Move StagePlots in the background because uploading every background can outlast the card’s wait.
+  // The move uses the old token to remove the old links and reports failures on the StagePlots card.
   const oldPage = beforeParsed.ok && hadToken ? { origin: beforeParsed.origin, token: beforeToken } : null;
   void stageplotsPublisher.pageSaved(oldPage, target.ok ? target.origin : null);
 

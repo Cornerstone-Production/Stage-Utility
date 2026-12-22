@@ -50,7 +50,10 @@ means nothing to find, and this mode is the only one that can see them.
    address `google.com/device`. On a phone, open that address, sign in with the
    channel's Google account, enter the code, and allow read-only access.
 6. Within a few seconds the row reads **Connected**, with the channel's name,
-   and the integration goes green.
+   and the integration goes green. The token is saved and then checked against
+   YouTube straight away. Whenever the integration is in error with a token on
+   file, that check failing or a revoke later, the row shows the error above
+   **Connected**, and Reconnect and Disconnect stay available.
 
 A **Web application** or **Desktop app** OAuth client cannot do this — Google
 answers `invalid_client` or `unauthorized_client`, and the row says so, naming
@@ -67,8 +70,9 @@ An API key cannot do this second job. "Are *my* broadcasts live" is a question
 about the signed-in channel, and only an OAuth token can answer it.
 
 Every step of a Connect attempt is on `/log` too, on a `[youtube] connect:` line
-— the code being issued, the approval and the channel it was approved for, a
-decline, an expired code, a cancellation, or whatever Google said. Disconnecting
+— the code being issued, the approval and the channel it was approved for (or
+that the first check after it failed, and why), a decline, an expired code, a
+cancellation, or whatever Google said. Disconnecting
 logs `[youtube] disconnected, refresh token cleared`. Neither the code nor the
 token ever appears on the line.
 

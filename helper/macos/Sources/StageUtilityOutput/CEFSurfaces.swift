@@ -13,6 +13,12 @@ final class BrowserEvents {
   var failed: ((Int, String, String) -> Void)?
   var processGone: ((Int, Int, String) -> Void)?
   var painted: ((IOSurfaceRef) -> Void)?
+  /// Where the main frame may go: set by every load the app makes (`CEFPage.navigate`).
+  var navigation = NavigationGuard()
+  /// A server redirect away from the allowed origin was cancelled. Called after the
+  /// host's callback has returned, never inside it.
+  var redirectRefused: ((NSError) -> Void)?
+  private var label = ""
 
   private static func of(_ context: UnsafeMutableRawPointer?) -> BrowserEvents {
     Unmanaged<BrowserEvents>.fromOpaque(context!).takeUnretainedValue()
@@ -41,11 +47,28 @@ final class BrowserEvents {
           let s = Unmanaged<IOSurfaceRef>.fromOpaque(surface!).takeUnretainedValue()
           BrowserEvents.of(ctx).painted?(s)
         }
+      },
+      navigating: { ctx, url, isRedirect in
+        MainActor.assumeIsolated { BrowserEvents.of(ctx).allows(String(cString: url!), isRedirect: isRedirect) }
       })
+  }
+
+  /// A main-frame navigation, decided by `NavigationGuard.navigating`.
+  private func allows(_ url: String, isRedirect: Bool) -> Bool {
+    let verdict = navigation.navigating(to: url, isRedirect: isRedirect, label: label)
+    if let line = verdict.log { Log.error(.cef, line) }
+    if let failure = verdict.failedLoad, let refused = redirectRefused {
+      DispatchQueue.main.async { MainActor.assumeIsolated { refused(failure) } }
+    }
+    return verdict.allow
   }
 
   /// Route a browser's navigation events to a loader, which every engine shares.
   func drive(_ loader: SurfaceLoader, label: String) {
+    self.label = label
+    // The app's own load, or a page's, was sent elsewhere by its server: a failed
+    // load, so the output shows why and tries its server again.
+    redirectRefused = { failure in loader.failed(failure) }
     committed = { url, status in
       loader.responded(status: status)
       if let u = URL(string: url) { loader.committed(u) }
@@ -113,6 +136,7 @@ class CEFPage {
   /// Send the browser to `url`. The loader calls this for every load and reload.
   func navigate(_ url: URL) {
     guard let browser else { return }
+    events.navigation.appLoads(url)
     api.pointee.load!(browser, url.absoluteString)
   }
 
@@ -137,7 +161,12 @@ final class CEFWindowedSurface: CEFPage, WebSurface {
   private let container: NSView
 
   var hostView: NSView { container }
-  var problems: [String] { [] }
+  /// Whether the browser could be made, which is known only once a load has tried:
+  /// a windowed browser is a child of a view already in its window.
+  private(set) var problems: [String] = [] {
+    didSet { if problems != oldValue { onProblemsChange?() } }
+  }
+  var onProblemsChange: (@MainActor () -> Void)?
 
   init(api: UnsafePointer<su_cef_api>, label: String, size: CGSize) {
     container = NSView(frame: NSRect(origin: .zero, size: size))
@@ -154,11 +183,14 @@ final class CEFWindowedSurface: CEFPage, WebSurface {
       return
     }
     var table = events.table
+    events.navigation.appLoads(url)
     browser = api.pointee.create_windowed!(Unmanaged.passUnretained(container).toOpaque(), url.absoluteString, &table)
     guard browser != nil else {
       Log.error(.cef, "\(label): Chromium could not make a browser in the window")
+      problems = ["Chromium could not make a browser in the window for \(label)."]
       return
     }
+    problems = []
     // Chromium's view fills the container and follows it, so a turn of the
     // container (see TurnedSurfaceView) turns the page with it.
     for view in container.subviews {

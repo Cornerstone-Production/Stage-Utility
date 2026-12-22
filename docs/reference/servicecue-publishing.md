@@ -87,6 +87,11 @@ the same shapes back. The keys, sorted:
 | `state` | `/api/state` |
 
 `<typeId>` and `<planId>` are Planning Center ids: 1 to 20 digits, nothing else.
+The app cuts three docs to what the page reads before it sends them, so a field the
+editor keeps for itself never leaves: `servicecue-config` is the landing page's service
+type ids alone, `servicecue-layouts` each layout's id, name, address (`slug`), order,
+columns, row color and show toggles, and `servicecue-roles` each role's id, name and
+member category names (`servicecue-publish-docs.ts`).
 `plans-upcoming` is answered for exactly that query and no other.
 
 Three docs are also frames (below), and are checked on arrival: `pco-live` and
@@ -252,7 +257,9 @@ and match nothing.
 `Origin` that is not the Worker's own host, `403` (another site's page cannot spend
 this deploy's allowance). A socket is held while it is wanted:
 
-- one address (`CF-Connecting-IP`) may hold **25** sockets; the next is `429` with
+- one network may hold **25** sockets: the address in `CF-Connecting-IP` for IPv4 (an
+  IPv4-mapped IPv6 address counts as its IPv4 one), its /64 for IPv6, and one shared
+  share for a missing or unreadable address; the next is `429` with
   `Retry-After: 30`, whoever the others are;
 - the Worker holds **500** in all; when it is full, sockets that have not pinged for
   90 seconds (the page pings every 30) are closed with `1001` to make room, and if none
@@ -436,12 +443,12 @@ connected and a church that is quiet costs nothing while it waits.
 | | |
 |---|---|
 | Request body | 2,000,000 bytes (a doc or frame as stored too) |
-| Connected viewers | 500, and 25 to an address |
+| Connected viewers | 500, and 25 to a network (an IPv4 address or an IPv6 /64) |
 | Ids | 1 to 20 digits |
 | Asset names | 1 to 100 of `A-Za-z0-9._-`, not only dots |
 | Manifest | at most 5,000 docs and 5,000 assets |
 | `version` in a heartbeat | 1 to 64 characters |
-| Publishing token | at least 32 characters |
+| Publishing token | at least 32 characters; the app takes at most 512 |
 | `plans-upcoming` | 60 days |
 | Keys under one StagePlots secret | 100 |
 

@@ -633,6 +633,13 @@ about 1 to 3 MB of source plus at most 1 MB of WebP. One made from a PDF carries
 the PDF as uploaded too (up to 25 MB), beside its page's source, which for a
 scanned or detailed page can be a few MB as a PNG.
 
+A restored background whose stored sizes are larger than an upload can make (a
+side over 2400 px, bytes over the upload caps, a PDF page number over 10 000) is
+fitted to the largest that can be, not refused. A byte count below 0 or not whole restores
+as 0, and a PDF page number below 1 or not whole as none. The log says so once for the file,
+naming each background, field and stored value, so a size past the bounds never reaches the
+public page.
+
 A backup restored from a downloaded file is limited to 64 MB, about 48 MB of
 files. Photos rarely reach that: twenty photo backgrounds come to about 40 MB.
 PDFs do: two 20 MB plan sets, with their pages, already pass it, and a server

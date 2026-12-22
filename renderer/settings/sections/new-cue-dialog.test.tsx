@@ -321,6 +321,24 @@ describe("a manual cue", () => {
     assert.equal(button("Next")?.disabled, false);
   });
 
+  test("a table with two rows under one key blocks Next until they differ", async () => {
+    // A key-value param is a JSON object: two rows with one key would be saved
+    // as one. Nothing is written while they collide, so Next waits.
+    await mount();
+    await press(button("New command"), "New command");
+    await pickOption("companion.signal-from-roster");
+    await typeInto(labelledInput("Signal name"), "vox", "Signal name");
+    await typeInto(labelledInput("Marker in notes"), "TB", "Marker in notes");
+    const slots = () => [...document.querySelectorAll('input[aria-label="Slot"]')];
+    await press(button("row"), "+ row");
+    await typeInto(slots()[0] ?? null, "01 Vox", "the first Slot");
+    await press(button("row"), "+ row");
+    await typeInto(slots()[1] ?? null, "01 Vox", "the second Slot");
+    assert.equal(button("Next")?.disabled, true, "Next was open over two rows under one key");
+    await typeInto(slots()[1] ?? null, "02 Keys", "the second Slot");
+    assert.equal(button("Next")?.disabled, false, "Next stayed closed once the keys differed");
+  });
+
   test("the Review step shows the cue name, read-only, and each row's Change goes back", async () => {
     await mount();
     await manualToName();
@@ -693,6 +711,56 @@ describe("an automatic rule", () => {
     assert.equal(document.body.textContent?.includes("will fire on its own"), false, "the warning showed with the switch off");
     await press(switchOf("Enabled"), "Enabled");
     assert.ok(document.body.textContent?.includes("will fire on its own"));
+  });
+});
+
+describe("changing the kind part-way", () => {
+  const cooldownField = () => document.querySelector<HTMLInputElement>('input[aria-label="Cooldown (seconds)"]');
+  // The fields an automatic rule set (cooldown, Once per service, Enabled) have no
+  // control on a manual cue, so carried over they were written with it, unseen: a
+  // command made with a 10-minute cooldown nobody could find.
+  test("an automatic draft's cooldown, Once per service and Enabled do not follow it to a manual command", async () => {
+    await mount("rules");
+    await press(button("New rule"), "New rule");
+    await pickOption("pco.service-started");
+    await press(button("Next"), "Next past When");
+    await press(button("Skip"), "Skip If");
+    await pickOption("log.message");
+    await typeInto(labelledInput("Message"), "x", "Message");
+    await press(button("Next"), "Next past Then");
+    assert.equal(stepBody(), "name");
+    await typeInto(cooldownField(), "600", "Cooldown");
+    await press(switchOf("Once per service"), "Once per service");
+    assert.equal(cooldownField()?.value, "600", "the case needs the cooldown set");
+    await press(button("Next"), "Next past Name");
+    await press(switchOf("Enabled"), "Enabled");
+
+    await press(document.querySelector('[data-step="kind"]'), "back to Kind");
+    await press(document.querySelector('[data-kind="manual"]'), "Manual command");
+    await press(button("Next"), "Next past Kind");
+    while (heading() !== "Review") await press(button("Next") ?? button("Skip"), "Next");
+    await create();
+
+    const [rule, ...rest] = rules();
+    assert.equal(rest.length, 0);
+    assert.equal(rule.cooldownSec, 2, "a manual command was written with the automatic rule's cooldown");
+    assert.equal(rule.oncePerService, false);
+  });
+
+  test("choosing the kind it already is keeps what was set", async () => {
+    await mount("rules");
+    await press(button("New rule"), "New rule");
+    await pickOption("pco.service-started");
+    await press(button("Next"), "Next past When");
+    await press(button("Skip"), "Skip If");
+    await pickOption("log.message");
+    await typeInto(labelledInput("Message"), "x", "Message");
+    await press(button("Next"), "Next past Then");
+    await typeInto(cooldownField(), "600", "Cooldown");
+    await press(document.querySelector('[data-step="kind"]'), "back to Kind");
+    await press(document.querySelector('[data-kind="auto"]'), "Automatic rule");
+    await press(document.querySelector('[data-step="name"]'), "forward to Name");
+    assert.equal(cooldownField()?.value, "600", "choosing the same kind again threw the cooldown away");
   });
 });
 

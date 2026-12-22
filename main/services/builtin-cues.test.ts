@@ -30,8 +30,8 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("builtin-cues-");
 
 const {
-  BUILTIN_FIXED_BUTTONS,
-  BUILTIN_FIXED_SWITCHES,
+  FIXED_BUTTONS,
+  FIXED_SWITCHES,
   BUILTIN_ID_PREFIX,
   __resetBuiltinCues,
   builtinCueRules,
@@ -54,6 +54,7 @@ const { CALL_TRIGGER_ID } = await import("./cue-aliases.js");
 type Rule = import("../types/automation.js").Rule;
 
 let ENABLED = new Set<string>();
+let CONFIGURED = new Set<string>();
 let CONNECTED = new Set<string>();
 let LAYERS: string[] = [];
 let CHANGED = 0;
@@ -61,11 +62,13 @@ let LOG: string[] = [];
 
 beforeEach((t) => {
   ENABLED = new Set(["obs", "reaper", "pvp"]);
+  CONFIGURED = new Set(["planning-center"]);
   CONNECTED = new Set(["planning-center"]);
   LAYERS = [];
   CHANGED = 0;
   LOG = captureConsole(t, "log");
   builtinCuesDeps.enabled = () => ENABLED;
+  builtinCuesDeps.configured = () => CONFIGURED;
   builtinCuesDeps.connected = () => CONNECTED;
   builtinCuesDeps.pvpLayers = () => LAYERS;
   builtinCuesDeps.changed = () => {
@@ -100,7 +103,7 @@ describe("the table", () => {
   test("every action id exists and every state ref parses", () => {
     const layer = "Lower Thirds";
     const defs = [
-      ...BUILTIN_FIXED_SWITCHES,
+      ...FIXED_SWITCHES,
       ...layerSwitches(layer, layerSlug(layer)),
     ];
     for (const s of defs) {
@@ -118,7 +121,7 @@ describe("the table", () => {
         assert.ok(isValidCueName(n), `${n} is not a usable cue name`);
       }
     }
-    for (const b of [...BUILTIN_FIXED_BUTTONS, ...layerButtons(layer, layerSlug(layer))]) {
+    for (const b of [...FIXED_BUTTONS, ...layerButtons(layer, layerSlug(layer))]) {
       assert.ok(AUTOMATION_ACTIONS[b.action.id], `${b.base} action ${b.action.id} does not exist`);
       assert.ok(isValidCueName(b.base), `${b.base} is not a usable cue name`);
     }
@@ -129,12 +132,12 @@ describe("the table", () => {
     // a count cannot tell an add plus a remove from no change, and a sorted
     // list merges cleanly when two branches each add a different built-in.
     assert.deepEqual(
-      BUILTIN_FIXED_SWITCHES.map((s) => s.base).sort(),
+      FIXED_SWITCHES.map((s) => s.base).sort(),
       ["obs_record", "obs_stream", "obs_virtual_cam", "reaper_record"],
       "a fixed switch was added or removed; update this list deliberately",
     );
     assert.deepEqual(
-      BUILTIN_FIXED_BUTTONS.map((b) => b.base).sort(),
+      FIXED_BUTTONS.map((b) => b.base).sort(),
       ["display_refresh", "pco_advance", "pvp_clear_workspace"],
       "a fixed button was added or removed; update this list deliberately",
     );
@@ -174,7 +177,7 @@ describe("the table", () => {
   });
 
   test("a fixed switch binds exactly what its ON action implies", () => {
-    for (const s of BUILTIN_FIXED_SWITCHES) {
+    for (const s of FIXED_SWITCHES) {
       assert.deepEqual(
         s.binding,
         implicitStateBinding(s.on),
@@ -209,7 +212,7 @@ describe("the table", () => {
   });
 
   test("only the live switches carry a tone", () => {
-    const live = BUILTIN_FIXED_SWITCHES.filter((s) => s.tone === "live").map((s) => s.base);
+    const live = FIXED_SWITCHES.filter((s) => s.tone === "live").map((s) => s.base);
     assert.deepEqual(live, ["obs_record", "obs_stream", "reaper_record"]);
     assert.equal(builtinTone("obs_record"), "live");
     assert.equal(builtinTone("obs_virtual_cam"), undefined);
@@ -272,15 +275,18 @@ describe("slugs", () => {
 describe("gating", () => {
   test("a disabled integration offers nothing", () => {
     ENABLED = new Set();
+    CONFIGURED = new Set();
     CONNECTED = new Set();
     LAYERS = ["Lyrics"];
     assert.deepEqual(cueNames(builtinCueRules([])), ["display_refresh"]);
   });
 
-  test("Planning Center gates on connected, not enabled", () => {
-    ENABLED = new Set(["planning-center"]);
+  test("Planning Center is offered when configured, connected or not", () => {
+    CONFIGURED = new Set();
     CONNECTED = new Set();
     assert.equal(cueNames(builtinCueRules([])).includes("pco_advance"), false);
+    CONFIGURED = new Set(["planning-center"]);
+    assert.equal(cueNames(builtinCueRules([])).includes("pco_advance"), true);
     CONNECTED = new Set(["planning-center"]);
     assert.equal(cueNames(builtinCueRules([])).includes("pco_advance"), true);
   });
@@ -343,6 +349,7 @@ describe("the count line", () => {
     builtinCueRules([]);
     assert.deepEqual(LOG, [], "an unchanged set said something");
     ENABLED = new Set(["reaper"]);
+    CONFIGURED = new Set();
     CONNECTED = new Set();
     builtinCueRules([]);
     assert.deepEqual(offeredLines(), ["[cues] 2 built-in cues offered (reaper 1, app 1)"]);
@@ -375,6 +382,25 @@ describe("the set changing", () => {
     ENABLED = new Set(["obs", "reaper", "pvp"]);
     builtinInputsChanged();
     assert.equal(CHANGED, 0);
+  });
+
+  test("Planning Center disconnecting and reconnecting announces its availability, not a new set", () => {
+    builtinInputsChanged();
+    const names = () => cueNames(builtinCueRules([])).sort();
+    const before = names();
+    CONNECTED = new Set();
+    builtinInputsChanged();
+    assert.equal(CHANGED, 1, "a disconnect did not announce that Next item is unavailable");
+    assert.deepEqual(names(), before, "a disconnect changed which cues are offered");
+    CONNECTED = new Set(["planning-center"]);
+    builtinInputsChanged();
+    assert.equal(CHANGED, 2, "a reconnect did not announce that Next item is available");
+    assert.deepEqual(names(), before, "a reconnect changed which cues are offered");
+    // Taking the credentials away removes the cue.
+    CONFIGURED = new Set();
+    builtinInputsChanged();
+    assert.equal(CHANGED, 3);
+    assert.equal(names().includes("pco_advance"), false);
   });
 
   test("PVP going offline and back announces nothing", () => {

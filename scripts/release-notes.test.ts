@@ -180,14 +180,55 @@ describe("a scope that names a renamed feature", () => {
   });
 });
 
+describe("a scope that is a prototype member", () => {
+  it("is shown as written in the published notes, not as the member's source", () => {
+    // `constructor` is a scope anyone can type. A bare lookup on a plain object
+    // answered with Object itself and the notes printed "function Object() { [native code] }".
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-notes-proto-"));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+        });
+      git("init", "-q", "-b", "main");
+      fs.writeFileSync(path.join(dir, "f"), "1");
+      git("add", "-A");
+      git("commit", "-q", "-m", "feat(patch): the patch sheet");
+      git("tag", "v1.0.0");
+      for (const scope of ["constructor", "toString", "__proto__"]) {
+        fs.appendFileSync(path.join(dir, "f"), "2");
+        git("add", "-A");
+        git("commit", "-q", "-m", `feat(${scope}): a thing for ${scope}`);
+      }
+      git("tag", "v1.1.0");
+      const out = notesFor("1.1.0", "v1.0.0", dir);
+      assert.doesNotMatch(out, /native code/);
+      for (const scope of ["constructor", "toString", "__proto__"]) {
+        assert.match(out, new RegExp(`- \\*\\*${scope}\\*\\* — a thing for ${scope}`), `${scope} was not shown as written:\n${out}`);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("release notes", () => {
+  // Versions this repository will never publish, tagged in a fixture history: the
+  // generator reads the range up to the version's tag and fails when it cannot.
+  const repo = buildRepo();
+  repo.git("tag", "v9.9.9-notice-test");
+  repo.git("tag", "v9.9.8-no-notice");
+  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
+
   it("prepends the notice for a version that has one, above everything generated", () => {
     const version = "9.9.9-notice-test";
     const file = path.join(FIXTURE_NOTES_DIR, `${version}.md`);
     fs.mkdirSync(FIXTURE_NOTES_DIR, { recursive: true });
     fs.writeFileSync(file, "> **Read this first.** One manual step.\n");
     try {
-      const out = notesFor(version, "v1.9.4");
+      const out = notesFor(version, "v1.0.0", repo.dir);
       assert.match(out, /Read this first/, "the notice must appear");
       // Above the generated sections, or a reader scrolling past bullets misses it.
       assert.ok(out.indexOf("Read this first") < out.indexOf("## Install"), "notice must come first");
@@ -200,8 +241,56 @@ describe("release notes", () => {
     }
   });
 
+  it("fails, rather than publishing a maintenance release, when git cannot read the range", () => {
+    const r = runNotes("9.9.6", "v1.0.0", repo.dir); // no v9.9.6 tag
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.doesNotMatch(r.stdout, /Maintenance release/);
+    assert.match(r.stderr, /v1\.0\.0\.\.v9\.9\.6/);
+  });
+
+  it("fails when a notice exists and cannot be read, rather than leaving it out", () => {
+    const at = path.join(FIXTURE_NOTES_DIR, "9.9.8-no-notice.md");
+    fs.mkdirSync(at, { recursive: true }); // a directory: EISDIR, not ENOENT
+    try {
+      const r = runNotes("9.9.8-no-notice", "v1.0.0", repo.dir);
+      assert.notEqual(r.status, 0, r.stdout);
+      assert.match(r.stderr, /EISDIR/);
+    } finally {
+      fs.rmSync(at, { recursive: true, force: true });
+    }
+  });
+
+  it("reads every scope before the anchor, past a megabyte of history", () => {
+    // More subject text before the anchor than execFileSync's default 1 MiB
+    // buffer. A reader cut off there saw no old scopes at all, and held a fix
+    // to a long-standing surface back as build-out of the new feature.
+    const big = fs.mkdtempSync(path.join(os.tmpdir(), "release-notes-big-"));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: big,
+          encoding: "utf8",
+          env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+        });
+      git("init", "-q", "-b", "main");
+      git("commit", "-q", "--allow-empty", "-m", "feat(patch): the patch sheet");
+      const message = path.join(big, ".message");
+      fs.writeFileSync(message, `${"x".repeat(1.2 * 1024 * 1024)}\n`);
+      git("commit", "-q", "--allow-empty", "-F", message);
+      git("tag", "v1.0.0");
+      git("commit", "-q", "--allow-empty", "-m", "feat(patch): a printable diagram");
+      git("commit", "-q", "--allow-empty", "-m", "fix(patch): a column that would not save");
+      git("tag", "v1.1.0");
+      const out = notesFor("1.1.0", "v1.0.0", big);
+      assert.match(sectionText(out, "Fixed"), /a column that would not save/, out);
+      assert.doesNotMatch(out, /further fix/, out);
+    } finally {
+      fs.rmSync(big, { recursive: true, force: true });
+    }
+  });
+
   it("says nothing extra for an ordinary release", () => {
-    const out = notesFor("9.9.8-no-notice", "v1.9.4");
+    const out = notesFor("9.9.8-no-notice", "v1.0.0", repo.dir);
     assert.doesNotMatch(out, /Read this first/);
     assert.match(out, /## Install/, "the ordinary sections still render");
   });
@@ -231,7 +320,11 @@ describe("release notes", () => {
     // pointed at a directory that does not exist.
     const firstLine = fs.readFileSync(path.join(SHIPPED_NOTES_DIR, "1.10.0.md"), "utf8")
       .trim().split("\n")[0];
-    const out = execFileSync("node", [SCRIPT, "1.10.0", "v1.9.4"], { encoding: "utf8" });
+    // In a fixture history tagged with both versions: the generator fails on a range
+    // git cannot read, and this test must not depend on the checkout's tags.
+    repo.git("tag", "v1.9.4", "v1.0.0");
+    repo.git("tag", "v1.10.0", "v1.1.0");
+    const out = execFileSync("node", [SCRIPT, "1.10.0", "v1.9.4"], { encoding: "utf8", cwd: repo.dir });
     assert.ok(out.includes(firstLine), `the shipped 1.10.0 notice never reached the notes: ${firstLine}`);
     assert.ok(out.indexOf(firstLine) < out.indexOf("## Install"), "and it must still come first");
   });
@@ -582,6 +675,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
     "1.29.0",
     "1.29.1",
     "1.30.0",
+    "1.31.0",
   ];
 
   interface Override { commit: string; betaOnly?: boolean; omit?: boolean; as?: string; reason: string }

@@ -29,6 +29,7 @@ import { servicePeakLevel, type ServicePeakLevel } from "./spl-history-section";
 import { peakLabel, type PlotPrefs } from "./sound-plot";
 import { fmtDelta, fmtDur, fmtTime, isCountedItem, summarize } from "./overview-data";
 import { QUIET_LINK } from "../../lib/link-classes";
+import { observeResize } from "../../lib/use-element-size";
 
 /** Mean per-item over/under (seconds) + how many ran over, for items with both
  *  planned and actual times. Lives here because the "Avg overrun" KPI is its
@@ -467,11 +468,9 @@ export function useHeaderInset(ref: React.RefObject<HTMLElement | null>): number
       // down by the height of a header no longer on screen.
       root.style.removeProperty(HEADER_INSET_VAR);
     };
-    if (typeof ResizeObserver === "undefined") return drop;
-    const obs = new ResizeObserver(write);
-    obs.observe(el);
+    const stop = observeResize(el, write);
     return () => {
-      obs.disconnect();
+      stop();
       drop();
     };
     // `ref` is a parameter here (unlike the component-local useRef() this
@@ -511,6 +510,9 @@ export interface ServiceHeaderProps {
   onDelete: () => void;
   /** Live only — items before now stop counting toward the pacing readout. */
   onResetPacing: () => void;
+  /** One of the service's actions is out: the ones that write are disabled
+   *  until it answers. */
+  busy?: boolean;
   /** The nav's own list — SERVICE_SECTIONS by default. The caller passes a
    *  longer one for a service the Baptisms card applies to: the header must
    *  not hold a second, competing const of its own, since the two could
@@ -545,6 +547,7 @@ export function ServiceHeader({
   onRebuild,
   onDelete,
   onResetPacing,
+  busy = false,
   sections = SERVICE_SECTIONS,
 }: ServiceHeaderProps) {
   const live = timeline.endedAt == null;
@@ -612,6 +615,7 @@ export function ServiceHeader({
             <Button
               variant="filled"
               size="small"
+              disabled={busy}
               onClick={onResetPacing}
               tooltip="Stop items before now from counting toward the pacing readout — the recording itself is untouched"
             >
@@ -635,6 +639,7 @@ export function ServiceHeader({
             <Button
               variant="filled"
               size="small"
+              disabled={busy}
               onClick={onMerge}
               tooltip="Merge this recording into another service (fixes a split service), then delete this one"
             >
@@ -645,6 +650,7 @@ export function ServiceHeader({
             <Button
               variant="filled"
               size="small"
+              disabled={busy}
               onClick={onRebuild}
               tooltip="Recompute timing, sound and attendance from the raw rows, and merge in this service's baptism sessions — your per-item time corrections are kept"
             >
@@ -657,6 +663,7 @@ export function ServiceHeader({
               <Button
                 variant="filled"
                 size="small"
+                disabled={busy}
                 onClick={onDelete}
                 className="text-danger-11 hover:bg-danger-9/12 active:bg-danger-9/20"
                 tooltip="Delete this recording — timings, SPL and attendance"

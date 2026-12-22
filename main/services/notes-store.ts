@@ -14,21 +14,11 @@
 // original.
 
 import { DataStore } from "./data-store.js";
-import { asObject, checked } from "./restore-check.js";
+import { isWireKey } from "./field-rules.js";
+import { asObject, checked, restoredAround } from "./restore-check.js";
+import { readNotes, type NotesContent } from "../types/notes.js";
 
-/** One checklist row. `done` is the operator's tick; text is theirs to edit. */
-export interface ChecklistItem {
-  id: string;
-  text: string;
-  done: boolean;
-}
-
-export interface NotesContent {
-  /** Free text for a `notes` object. */
-  text?: string;
-  /** Rows for a `checklist` object. */
-  items?: ChecklistItem[];
-}
+export type { ChecklistItem, NotesContent } from "../types/notes.js";
 
 /** objectId → what is in it. */
 type NotesFile = Record<string, NotesContent>;
@@ -47,32 +37,28 @@ type NotesFile = Record<string, NotesContent>;
  * anything else is rejected rather than sanitised, because a "cleaned" id would
  * silently write to the wrong key.
  */
-const SAFE_OBJECT_ID = /^[A-Za-z0-9_-]{1,64}$/;
-
-/**
- * Names that are letters and underscores — and so pass the pattern above — but
- * are never legitimate object ids and are exactly what an attacker reaches for.
- *
- * The pattern alone is NOT enough, which is the trap: "__proto__" is made
- * entirely of characters the allowlist permits.
- */
-const FORBIDDEN_IDS = new Set(["__proto__", "constructor", "prototype"]);
-
 function assertSafeObjectId(objectId: string): void {
-  if (!SAFE_OBJECT_ID.test(objectId) || FORBIDDEN_IDS.has(objectId)) {
-    throw new Error(`notes: refusing an unsafe object id "${objectId.slice(0, 32)}"`);
-  }
+  if (!isWireKey(objectId)) throw new Error(`notes: refusing an unsafe object id "${(objectId as string).slice(0, 32)}"`);
 }
 
-/** POST /api/notes: every key an object id assertSafeObjectId takes, and its
- *  content an object. */
+/**
+ * POST /api/notes' rules, restored around rather than refused: an object id
+ * assertSafeObjectId would refuse leaves its entry out, and content readNotes
+ * cannot take whole keeps only what it can, each on one [config-snapshot] line.
+ * Only a file that is not an object is refused.
+ */
 const restoreCheck = checked((raw) => {
-  const file = asObject(raw, "the notes");
-  for (const [objectId, content] of Object.entries(file)) {
-    assertSafeObjectId(objectId);
-    asObject(content, `the notes for ${objectId}`);
+  const out = new Map<string, NotesContent>();
+  for (const [objectId, content] of Object.entries(asObject(raw, "the notes"))) {
+    if (!isWireKey(objectId)) {
+      restoredAround("notes", "a notes entry's object id", objectId, "not an object id; the entry left out");
+      continue;
+    }
+    const read = readNotes(content);
+    if (read.dropped.length > 0) restoredAround("notes", `the notes for ${objectId}`, content, `${read.dropped.join(" and ")} not readable; dropped, the rest kept`);
+    out.set(objectId, read.dropped.length > 0 ? read.content : (content as NotesContent));
   }
-  return file;
+  return Object.fromEntries(out);
 });
 
 const store = new DataStore<NotesFile>("notes.json", {}, "config", { restoreCheck });
@@ -100,9 +86,21 @@ function toFile(map: ReadonlyMap<string, NotesContent>): NotesFile {
 }
 
 export const notesStore = {
+  /**
+   * Read the file into memory, once. A second call does nothing: from here on
+   * the cache is kept by set() and forget() from what their writes committed,
+   * and a reader that wants a save still in the write queue asks current().
+   */
   async init(): Promise<void> {
+    if (loaded) return;
     cache = new Map(Object.entries(await store.load()));
     loaded = true;
+  },
+
+  /** Everything, once every save queued before this call has landed: for an
+   *  export, which must carry a note whose save is still being written. */
+  async current(): Promise<NotesFile> {
+    return store.update((file) => file);
   },
 
   /** Everything, for the state broadcast. */
@@ -124,19 +122,22 @@ export const notesStore = {
   async set(objectId: string, content: NotesContent): Promise<void> {
     assertSafeObjectId(objectId);
     if (!loaded) await notesStore.init();
-    cache.set(objectId, content);
-    await store.save(toFile(cache));
+    const file = await store.update((current) => toFile(new Map(Object.entries(current)).set(objectId, content)));
+    cache = new Map(Object.entries(file));
   },
 
   /** Forget an object's content — called when the object itself is deleted, so
    *  notes.json does not accumulate orphans for every object ever created. */
   async forget(objectIds: readonly string[]): Promise<void> {
     if (!loaded) await notesStore.init();
-    let changed = false;
-    for (const id of objectIds) {
-      if (cache.delete(id)) changed = true;
-    }
-    if (!changed) return;
-    await store.save(toFile(cache));
+    const file = await store.update((current) => {
+      const next = new Map(Object.entries(current));
+      let changed = false;
+      for (const id of objectIds) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? toFile(next) : current;
+    });
+    cache = new Map(Object.entries(file));
   },
 };

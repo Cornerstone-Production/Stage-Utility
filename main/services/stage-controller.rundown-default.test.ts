@@ -9,22 +9,24 @@
 // fetch stub that hard-codes the flag, so they cannot see this.
 //
 // Driven through the real controller against a real temp data dir. Only the
-// pcoService reads are stubbed: they are the network.
+// pcoServicesApi reads are stubbed: they are the network.
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
+import type { PlanDTO } from "../types/stage.js";
 
 tempDataDir("stage-rundown-default-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoLive } = await import("./pco-live.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Mutable = {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
 };
 const ctl = stageController as unknown as Mutable;
 
@@ -32,19 +34,20 @@ const ACTIVE = "st-active";
 const OTHER = "st-other";
 const plan = (id: string): PlanDTO => ({ id, title: id, seriesTitle: null, sortDate: null, dates: null });
 
-const svc = pcoService as unknown as Record<string, unknown>;
+const svc = pcoServicesApi as unknown as Record<string, unknown>;
+
+const liveSvc = pcoLive as unknown as Record<string, unknown>;
 const real = { ...svc };
 
 before(() => {
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...ctl.state, serviceTypeId: ACTIVE, planId: "p2" };
   // p1 is the nearest upcoming plan of both types; p2 is the app's own on ACTIVE.
   svc.listUpcomingPlans = async () => [plan("p1"), plan("p2"), plan("p3")];
   svc.listRecentPlans = async () => [];
   svc.listPlanItems = async () => [];
   svc.listItemNoteCategories = async () => [];
-  svc.listPlanServiceTimes = async () => [];
+  liveSvc.listPlanServiceTimes = async () => [];
   svc.listOrgTimeZone = async () => null;
   svc.listServiceTypes = async () => [];
 });

@@ -100,6 +100,55 @@ fi
 # Timestamped so a slow step is visible as a gap rather than having to be guessed.
 log() { printf '[install %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 
+# Ask the running server whether it may restart now: its update lock holds a
+# restart while a service is live, a recorder is open, or the service state is
+# not yet known. An update script can finish long after it started (a stalled
+# one may resume hours later), so only an answer at the restart counts. Only a
+# refused connection means the server is down, with nothing to interrupt. A
+# server that is slow or busy, or any other failure to ask, holds the restart
+# while the server's process still runs; once that process is gone, the restart
+# goes ahead. Only a 2xx answer whose mayRestart is true (JSON: spacing does not
+# matter, case does) restarts; any other answer, an error status included, holds
+# whatever the pid. The same function is in scripts/update.sh and
+# install.sh, and its PowerShell twin in update.ps1 and install.ps1; each script is
+# fetched and run on its own, so none can load another's. scripts/update-scripts.test.ts
+# holds the bash pair and the PowerShell pair to the same text and runs all four on
+# the same answers.
+# Prints what it decided; returns 0 to restart, 1 to hold.
+may_restart() {
+  [ -n "${STAGE_UPDATE_SERVER_URL:-}" ] || return 0
+  local answer rc why pid="${STAGE_UPDATE_SERVER_PID:-}" go='"mayRestart"[[:space:]]*:[[:space:]]*true'
+  if ! command -v curl >/dev/null 2>&1; then
+    why="no curl"
+  elif answer="$(curl -fsS --max-time 10 --max-redirs 0 "$STAGE_UPDATE_SERVER_URL/api/update/may-restart" 2>&1)"; then
+    if [[ "$answer" =~ $go ]]; then return 0; fi
+    echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
+    return 1
+  else
+    rc=$?
+    if [ "$rc" -eq 7 ]; then
+      echo "the server refused the may-restart question (curl exit 7): it is down, so there is nothing to interrupt; restarting"
+      return 0
+    fi
+    # An error status (curl -f, exit 22) is an answer, and not a yes.
+    if [ "$rc" -eq 22 ]; then
+      echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
+      return 1
+    fi
+    why="curl exit $rc"
+  fi
+  if [ -z "$pid" ]; then
+    echo "restart held: the server did not answer whether it may restart ($why) and no server pid was given, so a service may be under way; the new build is installed and waits for a restart from Settings"
+    return 1
+  fi
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "restart held: the server did not answer whether it may restart ($why) but its process (pid $pid) is still running, so a service may be under way; the new build is installed and waits for a restart from Settings"
+    return 1
+  fi
+  echo "could not ask the server whether it may restart ($why) and its process (pid $pid) has exited; restarting, since nothing is running to interrupt"
+  return 0
+}
+
 # ── Where things go ───────────────────────────────────────────────────────────
 case "$(uname -s)" in
   Linux)  OS=linux;  PREFIX="${STAGE_PREFIX:-/opt/stage-utility}";       DATA="${STAGE_DATA:-/var/lib/stage-utility}" ;;
@@ -373,10 +422,19 @@ if [ "${STAGE_UPDATE_MODE:-}" = "swap" ]; then
   # chooses when the displays go dark. Leave the restart-pending marker the app
   # reports (same contract as scripts/update.sh) and stop here — the running
   # server keeps serving the OLD build from its open inodes until restarted.
-  if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ]; then
-    say "Swap complete. Restart deferred (auto-install mode)."
+  # A restart the server holds (a service under way) ends the same way.
+  RESTART_HELD=""
+  if [ -z "${STAGE_UPDATE_DEFER_RESTART:-}" ]; then
+    GATE="$(may_restart)" || RESTART_HELD=1
+    # [update], so the server forwards the decision to /log as an [updater] line.
+    [ -n "$GATE" ] && echo "[update] $GATE"
+  fi
+  if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ] || [ -n "$RESTART_HELD" ]; then
+    say "Swap complete. Restart deferred."
     if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ]; then
-      date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
+      # The marker is how the app learns a restart is pending; log a failure, carry on.
+      date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null ||
+        echo "[update] could not write the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING; the app will not show that a restart is waiting"
     fi
     write_result true ""
     log "update staged; restart deferred"
@@ -418,6 +476,15 @@ plist_env() { sed -n "s:.*<key>$1</key><string>\(.*\)</string>.*:\1:p" "$2" | he
 if [ "$OS" = linux ]; then
   command -v systemctl >/dev/null || die "systemd not found. Re-run with STAGE_NO_SERVICE=1 and start it yourself."
   say "Installing the systemd service"
+  # A path with a space must survive systemd's parsing: ExecStart= and Environment=
+  # take double-quoted words (\ and " escaped, % doubled, and $ doubled in ExecStart=).
+  # WorkingDirectory= takes the rest of the line and does not unquote, so it is bare.
+  unit_q() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'; }
+  U_DATA="$(unit_q "STAGE_UTILITY_DATA=${DATA}")"
+  U_ROOT="$(unit_q "STAGE_UTILITY_ROOT=${PREFIX}/current")"
+  U_NODE="$(unit_q "${PREFIX}/current/node" | sed 's/\$/$$/g')"
+  U_SERVER="$(unit_q "${PREFIX}/current/server.mjs" | sed 's/\$/$$/g')"
+  U_WORK="$(printf '%s' "${PREFIX}/current" | sed 's/%/%%/g')"
   cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<UNIT
 [Unit]
 Description=Stage Utility
@@ -428,14 +495,14 @@ Wants=network-online.target
 Type=simple
 User=${SERVICE_USER}
 Environment=NODE_ENV=production
-Environment=STAGE_UTILITY_DATA=${DATA}
+Environment="${U_DATA}"
 Environment=STAGE_UTILITY_PORT=${PORT}
-Environment=STAGE_UTILITY_ROOT=${PREFIX}/current
+Environment="${U_ROOT}"
 # Declares how this copy was installed, so the in-app updater picks the right
 # strategy instead of inferring one from the path.
 Environment=STAGE_UTILITY_INSTALL_KIND=tarball
-WorkingDirectory=${PREFIX}/current
-ExecStart=${PREFIX}/current/node ${PREFIX}/current/server.mjs
+WorkingDirectory=${U_WORK}
+ExecStart="${U_NODE}" "${U_SERVER}"
 # Port 80 for a non-root service. Declared on the UNIT, not stamped onto a
 # binary: setcap applies to one release directory, so it was silently lost the
 # first time an in-app update swapped in a new one. An ambient capability is a

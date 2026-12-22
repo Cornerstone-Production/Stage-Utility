@@ -1,6 +1,9 @@
 // Single source of truth for all stage state.
 // Every mutating method ends with broadcast("stage:state-changed").
 
+import { pcoId } from "./pco-path.js";
+import { Refused } from "./refused.js";
+import { LayoutNameRefused } from "./servicecue-slug.js";
 import { cloneLayoutWithMap, defaultCustomLayout, defaultViewName } from "./layout-clone.js";
 import {
   effectiveSlotsLayout,
@@ -14,8 +17,10 @@ import {
   viewBoardId,
   repointBoards,
 } from "./slot-boards.js";
+import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
+import { copyName, isOneLine, isRecord } from "../types/is-record.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
-import { mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
+import { keepUnreadableObjects, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 import type { OwnedBy } from "../types/automation.js";
 import { migrateSurfaces, migrationLog } from "./surface-migration.js";
 import { asMigratedConsole, findLeftoverCopy, planScreenRoles } from "./screen-role-migration.js";
@@ -24,7 +29,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { adoptLegacyStoreFiles } from "./store-file-adoption.js";
 import { migrateNeverChosenDefaults, countNeverChosen, migrateCardHairline, countFaintHairlines } from "./never-chosen-defaults.js";
 import { liveRulesDeps, runActionButtonMigration } from "./action-button-migration.js";
-import { seedHomeView, screensListViews, HOME_VIEW_ID } from "./home-view";
+import { seedHomeView, screensListViews, HOME_VIEW_ID } from "./home-view.js";
 import { messagingStore } from "./messaging-store.js";
 import { notesStore, type NotesContent } from "./notes-store.js";
 import { checklistTicksStore } from "./checklist-ticks-store.js";
@@ -38,13 +43,16 @@ import { sidebarConfigStore } from "./sidebar-config-store.js";
 import { keepKnownConsoles, resolveSidebar, sidebarConsolesOf, type SidebarArrangement } from "./sidebar-arrangement.js";
 import { savedColorsStore } from "./saved-colors-store.js";
 import { historyMilestonesStore } from "./history-milestones-store.js";
-import { isDisplayKind, screenIsControlSurface, screenName, screensShowing, viewIsConsole, viewSurface, viewShownInSidebar, viewCanBeControlSurface, type CreateScreenInput, type ViewSurface } from "../types/views.js";
+import { isDisplayKind, layoutRevOf, screenIsControlSurface, screenName, screensShowing, viewIsConsole, viewSurface, viewShownInSidebar, viewCanBeControlSurface, MAX_VIEW_NAME, type CreateScreenInput, type ViewSurface } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import {
   CAPTION_COLOR,
   ICON_COLOR,
   ICON_GLYPH,
+  MAX_SERVICE_TYPE_ID,
+  MAX_SERVICE_TYPE_IDS,
   MAX_TESTIMONY_KEYWORD,
+  PCO_REFRESH_MIN,
   RECONNECT_RANGES,
   TAPER_RANGES,
   clampAutoUpdateDay,
@@ -63,18 +71,18 @@ import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
 import { serviceRunning, shouldRecordLive } from "./live-service-gate.js";
 import { isStringList } from "../types/is-record.js";
-import { OutageLog } from "./repeat-log.js";
+import { PCO_FAILURE_HOLD_MS, PcoReadCache } from "./pco-read-cache.js";
 import {
+  admitsType,
   incompleteOf,
   isDefaultRundownPlan,
   planWindow,
-  sameIds,
   sortUpcoming,
   switcherTypes,
   toUpcoming,
   UPCOMING_CACHE_MS,
-  UPCOMING_OUTAGE_CACHE_MS,
   UPCOMING_PARTIAL_CACHE_MS,
+  type UpcomingList,
 } from "./upcoming-plans.js";
 import { pcoCalendarService } from "./pco-calendar-service.js";
 import type {
@@ -85,10 +93,12 @@ import type {
 } from "../types/calendar.js";
 
 import type { PlanSwitcherMode, UpcomingPlan, UpcomingPlansDTO } from "../types/pco.js";
-import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, Output, PcoAttachmentDTO, PcoLiveDTO, PlanDTO, PlanItemsDTO, ReconnectSchedule, ResolvedOutput, ServiceCueConfig, ServiceCueLayout, ServiceCueRundownDTO, ServiceTypeDTO, Slot, SlotBoardDTO, SlotBoardMeta, SlotBoardShownOn, BoardCheckDTO, SlotPreset, SlotsLayout, SlotsPreviewDTO, SlotsPreviewTarget, SlotsScope, SlotTargetsDTO, ViewSlotsLayout, StageState, RolloverHeld, BaptismAutoStart, TaperWindow, TeamMemberDTO, TeamPositionDTO, TypedTeamPositionDTO, AllTeamPositionsDTO, View, ViewKind } from "../types/stage.js";
+import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutObject, Output, PcoAttachmentDTO, PcoLiveDTO, PlanDTO, PlanItemDTO, PlanItemsDTO, ReconnectSchedule, ResolvedOutput, ServiceCueConfig, ServiceCueLayout, ServiceCueRundownDTO, ServiceTypeDTO, Slot, SlotBoardDTO, SlotDevice, SlotBoardMeta, SlotBoardShownOn, BoardCheckDTO, SlotPreset, SlotsLayout, SlotsPreviewDTO, SlotsPreviewTarget, SlotsScope, SlotTargetsDTO, ViewSlotsLayout, StageState, RolloverHeld, BaptismAutoStart, TaperWindow, TeamMemberDTO, TeamPositionDTO, TypedTeamPositionDTO, AllTeamPositionsDTO, View, ViewKind } from "../types/stage.js";
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
-import { pcoService } from "./pco-service.js";
+import { type PcoAccount, pcoHttp } from "./pco-http.js";
+import { pcoLive } from "./pco-live.js";
+import { pcoServicesApi } from "./pco-services-api.js";
 import { presetsStore } from "./presets-store.js";
 import { PrepTagBook } from "./pco-prep-tags.js";
 import { resolveSlots, stripResolvedFields, unrosteredPersonIds, type AvatarFit } from "./slot-resolver.js";
@@ -101,22 +111,31 @@ import { settingsStore, DEFAULT_TAPER_WINDOW, type SettingsData } from "./settin
 import { slotsStore, describeSlotsTarget, type SlotsOverride, type SlotsTarget, type SlotsWrite } from "./slots-store.js";
 import { viewsStore } from "./views-store.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
-import { LayoutNameRefused } from "./servicecue-slug.js";
-import { serviceCueConfigStore } from "./servicecue-config-store.js";
+import { readableConfig, serviceCueConfigStore } from "./servicecue-config-store.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { autoApplyDecision, migrateAutoUpdate, scheduledTimesThisWeek, type AutoApplyDecision } from "./auto-apply-gate.js";
 import { updater } from "./updater.js";
 import { announceIfNew } from "./update/announce.js";
 import { validateSlug } from "./reserved-slugs.js";
 import { WriteQueue } from "./write-queue.js";
-import { cleanRoles, serviceCueRolesStore, seedRoles } from "./servicecue-roles-store.js";
+import { cleanRoles, RolesRefused, rolesRefusal, serviceCueRolesStore, seedRoles } from "./servicecue-roles-store.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import type { DuplicateCheck } from "../types/kiosk.js";
 import { recheckServerId } from "./kiosk-responder.js";
+import { DEFAULT_BAPTISM_AUTO_START, readBaptismAutoStart } from "./baptism-autostart.js";
 import { sameDuplicateCheck } from "./kiosk-duplicate-check.js";
 import { clampTextSize, isStorableTextSize, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../types/text-size.js";
 import { DEFAULT_VIDEO_MODE, isRotation, isVideoMode, ROTATIONS, VIDEO_MODES } from "../types/output-format.js";
-import { cleared } from "./timers.js";
+import { armInterval, cleared } from "./timers.js";
+
+/** How long an unknown service state holds a restart or update: from boot, or from the
+ *  last time the state was known, whichever is later. Past it, unknown is not live. */
+export const UNKNOWN_HOLD_MS = 30 * 60_000;
+
+/** The update lock's reason while the service state is not known. Worded to read in
+ *  "Restarting would interrupt: …" and "Locked — …" alike. Here rather than in
+ *  service-activity.ts, which imports this module. */
+export const STATE_UNKNOWN = "A PCO service, if one is live (Planning Center's service times or live state have not been read since the server started, or a read of them is failing)";
 
 const PRIMARY_DISPLAY_ID = "display-1";
 
@@ -124,6 +143,15 @@ const PRIMARY_DISPLAY_ID = "display-1";
  *  writes all four, in memory and to settings.json: one left behind is the old
  *  plan's dates shown under "No plan selected", and restored at the next boot. */
 const NO_PLAN = { planId: null, planTitle: null, planSeriesTitle: null, planDates: null } as const;
+/** The upcoming list's keys in the controller's read cache: each window and allowlist's
+ *  entry, and the last good list, whatever window it was read for. */
+const UPCOMING_LIST = "upcoming-list";
+/** Where the switcher's last good list of one account is kept. Not `upcoming-list:`, the
+ *  prefix of its read keys, which a held failure's cleanup matches. */
+export const upcomingKept = (appId: string): string => `${UPCOMING_LIST}@${appId}`;
+/** The upcoming list could not be read from Planning Center: an answer, held and said,
+ *  where any other throw is a bug. */
+class UpcomingUnavailable extends Error {}
 
 /**
  * The embedded-view font size that shipped as the palette default, and the one
@@ -222,21 +250,44 @@ function slotsRev(rows: Slot[] | null): string {
   return createHash("sha1").update(JSON.stringify(rows)).digest("hex").slice(0, 16);
 }
 
-export class SlotsNotFoundError extends Error {
-  readonly code = "slots-target";
+export class SlotsNotFoundError extends Refused {
   constructor(
     message: string,
     /** 404 for "no such view / object / override", 400 for a target that cannot
      *  be true (a plan target naming another service type), 409 for a layout
      *  saved elsewhere since the caller read it. */
-    readonly status: 404 | 400 | 409 = 404,
+    status: 404 | 400 | 409 = 404,
     /** More for the answer than its message: a save-all refused for boards
      *  changed elsewhere lists every one of them. */
     readonly body?: { code: string; [k: string]: unknown },
   ) {
-    super(message);
-    this.name = "SlotsNotFoundError";
+    super(message, status);
   }
+}
+
+/** What one PATCH /api/outputs/:id may set on a screen, every field optional.
+ *  `expectSurface` qualifies `viewId` (see setOutputView). The fields typed
+ *  `unknown` are checked by patchOutput, which refuses a value they cannot hold. */
+export interface OutputPatch {
+  viewId?: string | null;
+  expectSurface?: ViewSurface;
+  name?: string;
+  blackout?: boolean;
+  locked?: boolean;
+  hideTopBar?: boolean;
+  allowHls?: boolean;
+  groups?: unknown;
+  textSize?: unknown;
+  rotation?: unknown;
+  videoMode?: unknown;
+  slug?: string;
+}
+
+/** One field of an OutputPatch: its change, built against the screen in the
+ *  write's turn (throwing to refuse, null when it is already so), and its log line. */
+interface OutputStep {
+  build: (current: Output) => Partial<Output> | null;
+  log: () => string;
 }
 
 /** One board a save-all was refused for: saved elsewhere since the page read it. */
@@ -460,7 +511,30 @@ function columnsInOrder(items: readonly PlanItemDTO[], order: readonly string[])
   return ordered;
 }
 
+/**
+ * The saved caption channel colors a page can draw: a channel that is a safe key with a hex
+ * color. One that is not (a hand-edited file) is skipped and named on one line, so a page is
+ * never handed a value it cannot paint. The file keeps it until the next save of the colors.
+ */
+function readCaptionColors(stored: unknown): Record<string, string> {
+  if (!isRecord(stored)) return {};
+  const good = new Map<string, string>();
+  const skipped: string[] = [];
+  for (const [channel, color] of Object.entries(stored)) {
+    if (isSafeKey(channel) && typeof color === "string" && CAPTION_COLOR.test(color.trim())) good.set(channel, normalizeCaptionColor(color));
+    else skipped.push(channel);
+  }
+  if (skipped.length > 0) {
+    console.warn(`[settings] ${scrub(skipped.length)} saved caption color(s) are not a hex color and are left out: ${scrub(skipped.join(", "), 200)}`);
+  }
+  return Object.fromEntries(good);
+}
+
 export class StageController {
+  constructor() {
+    pcoHttp.onConfigure((changed) => this.pcoAccountSet(changed));
+  }
+
   private state: StageState = {
     serviceTypeId: null,
     serviceTypeName: null,
@@ -515,7 +589,7 @@ export class StageController {
     timezone: null,
     hourCycle: "24h",
     hostTimezone: hostTimeZone(),
-    baptismAutoStart: { enabled: false, testimonyKeyword: "baptism stories" },
+    baptismAutoStart: { ...DEFAULT_BAPTISM_AUTO_START },
     onboardingDismissed: false,
   };
 
@@ -532,11 +606,7 @@ export class StageController {
   private teamMembers: TeamMemberDTO[] = [];
   /** People named by by-person slots but not on the roster, read from PCO by ID. */
   private readonly personDirectory = new PersonDirectory(
-    () => {
-      const appId = this.pcoAppId;
-      const secret = this.pcoSecret;
-      return appId && secret ? (id: string) => pcoService.getPerson(appId, secret, id) : null;
-    },
+    () => (pcoHttp.configured ? (id: string) => pcoServicesApi.getPerson(id) : null),
     () => {
       this.recomputeResolved();
       this.broadcast();
@@ -544,11 +614,7 @@ export class StageController {
   );
   /** Planning Center prep tags (capsule, own in-ears) by person id. Best-effort:
    *  a failed read keeps the last good map and is logged, never blanks a slot. */
-  private readonly prepTags = new PrepTagBook(() => {
-    const appId = this.pcoAppId;
-    const secret = this.pcoSecret;
-    return appId && secret ? () => pcoService.listPersonPrepTags(appId, secret) : null;
-  });
+  private readonly prepTags = new PrepTagBook(() => (pcoHttp.configured ? () => pcoServicesApi.listPersonPrepTags() : null));
   /** `serviceTypeId:planId` the roster above belongs to, so a failed refresh can
    *  tell "the same plan, momentarily unreachable" from "a different plan". */
   private teamMembersKey: string | null = null;
@@ -574,38 +640,23 @@ export class StageController {
   private currentPlanSortDate: string | null = null;
 
   /**
-   * The last upcoming-plan list read from Planning Center.
+   * The controller's Planning Center reads (pco-read-cache.ts). Its outage keys:
+   * `recent:`, `followed:`, `upcoming:`, `end:` and `hold:<serviceTypeId>`, `upcoming`,
+   * and a rundown part's (rundownPart): `note categories:<serviceTypeId>`, `service
+   * times:<planId>`, and the org-wide `the time zone` and `service types`. Outage keys
+   * name no account (they only say a line once); every key that holds an answer does:
+   * `upcoming-list:<appId>:…`, its kept list `upcoming-list@<appId>`, and a part's
+   * `<what>:<appId>[:<keep>]`.
    *
-   * Kept for two reasons: the switcher is opened over and over while an operator
-   * edits three service types in a row, and when PCO goes down mid-edit the last
-   * good list is a far better answer than an empty one.
+   * It also keeps the last upcoming-plan list read (UPCOMING_LIST), for two reasons:
+   * the switcher is opened over and over while an operator edits three service types
+   * in a row, and when PCO goes down mid-edit the last good list is a far better
+   * answer than an empty one.
    */
-  private upcomingCache: {
-    at: number;
-    days: number;
-    allowed: string[];
-    plans: UpcomingPlan[];
-    /** Service types whose plans could not be read in full (the type itself, or its
-     *  recent plans): reused for a shorter time, and named to the caller. */
-    incomplete: string[];
-  } | null = null;
-  /** The last unavailable answer, held for UPCOMING_OUTAGE_CACHE_MS under the
-   *  window and allowlist it was asked for. Cleared by a good read. */
-  private upcomingOutage: { at: number; days: number; allowed: string[]; reason: string } | null = null;
-  /** Upcoming-list reads in flight, by window and allowlist, shared by every
-   *  caller that asks while one runs. */
-  private readonly upcomingInFlight = new Map<string, Promise<UpcomingPlansDTO>>();
+  private readonly reads = new PcoReadCache();
   /** What the last `[plans] upcoming list refreshed` line said, so an unchanged list is not
    *  said again every time its cache expires. */
   private lastRefreshLine = "";
-  /** Planning Center reads that keep failing, said once per outage. Keys:
-   *  `followed:<serviceTypeId>`, `upcoming:<serviceTypeId>`, `hold:<serviceTypeId>`, and
-   *  a rundown part's (rundownPart): `note categories:<serviceTypeId>`,
-   *  `service times:<serviceTypeId>`, and the org-wide `the time zone` and `service types`. */
-  private readonly plansOutage = new OutageLog();
-  /** Each rundown part's last good answer, by part and what it is for (rundownPart):
-   *  what a failed read answers with, so a degraded rundown is not an emptied one. */
-  private readonly rundownLastGood = new Map<string, unknown>();
   /** Daily sweep for overrides whose plan is long past. */
   private slotsPruneTimer: ReturnType<typeof setInterval> | null = null;
   /** The one-shot sweep shortly after boot, held so it can be cancelled too. */
@@ -615,17 +666,21 @@ export class StageController {
   private reselectInFlight: Promise<void> | null = null;
   private reselectAgain = false;
 
-  // PCO credentials (set by IntegrationManager after config saves).
-  private pcoAppId: string | null = null;
-  private pcoCountdownTarget: "plan-start" | "service-time" = "plan-start";
-  private pcoSecret: string | null = null;
-
   // Latest PCO live state (set by fetchLive) — used by the auto-update guard.
   private lastLive: PcoLiveDTO | null = null;
   /** A live read has failed since the last one that succeeded. lastLive is
    *  kept for the displays, but no longer says whether a service is live now:
    *  serviceTimesKnown() answers false until a read succeeds. */
   private liveStale = false;
+  /** Set by the first pcoHttp.configure, the null call for Planning Center off included:
+   *  stageController.init() arms the first update check before integrationManager.init()
+   *  loads the credentials. */
+  private pcoCredentialsLoaded = false;
+  /** When this process started, and when a Planning Center read last left the service
+   *  state known: the later of the two starts the unknown-state hold (UNKNOWN_HOLD_MS).
+   *  A read that succeeds while another still fails leaves it where it was. */
+  private readonly bootAt = Date.now();
+  private lastKnownAt = 0;
   // Hourly self-update availability check (+ scheduled auto-apply).
   private updateCheckTimer: ReturnType<typeof setInterval> | null = null;
   /** The first check, three seconds after start, held so a pause cancels it too. */
@@ -655,8 +710,8 @@ export class StageController {
    * Fixing it five times over would be five copies to drift; serialising the
    * read-compute-assign-write instead makes each one indivisible, which is what
    * they all already assumed they were. Nothing in here re-enters, so it cannot
-   * deadlock: the slug/view setters validate and then call
-   * commitOutputPatch, they do not nest.
+   * deadlock: every single-screen setter goes through patchOutput, which
+   * queues once and does not nest.
    */
   private outputWrites = new WriteQueue();
 
@@ -757,8 +812,16 @@ export class StageController {
     // silently re-restricted the install to those four. On any org but the one
     // the ids came from, they match nothing — so a fresh install could not pick
     // a service type at all, with an empty picker and nothing to explain it.
+    //
+    // Only what a restore keeps (boundedNames): ids that are text of one line
+    // within the route's bounds. The boot check names the rest on a [settings]
+    // line and leaves the file as it is, so this read is what keeps a number, an
+    // object or a 2 MB id a hand edit put there out of every comparison and
+    // broadcast. The file loses it the next time the allowlist itself is saved.
     const allowedServiceTypeIds: string[] = Array.isArray(settings.allowedServiceTypeIds)
-      ? settings.allowedServiceTypeIds
+      ? (settings.allowedServiceTypeIds as unknown[])
+          .filter((id): id is string => typeof id === "string" && isOneLine(id, MAX_SERVICE_TYPE_ID))
+          .slice(0, MAX_SERVICE_TYPE_IDS)
       : [];
 
     this.state = {
@@ -810,7 +873,7 @@ export class StageController {
       // server: set, confirmed in state and on disk, restarted, gone.
       iconColors: settings.iconColors ?? {},
       iconGlyphs: settings.iconGlyphs ?? {},
-      captionChannelColors: settings.captionChannelColors ?? {},
+      captionChannelColors: readCaptionColors(settings.captionChannelColors),
       followProdcomColors: settings.followProdcomColors ?? false,
       autoUpdate: migrateAutoUpdate(settings.autoUpdate),
       reconnectSchedule: settings.reconnectSchedule ?? { ...DEFAULT_RECONNECT_SCHEDULE },
@@ -818,7 +881,7 @@ export class StageController {
       timezone: settings.timezone ?? null,
       hourCycle: settings.hourCycle ?? "24h",
       hostTimezone: hostTimeZone(),
-      baptismAutoStart: settings.baptismAutoStart ?? { enabled: false, testimonyKeyword: "baptism stories" },
+      baptismAutoStart: readBaptismAutoStart(settings.baptismAutoStart),
       onboardingDismissed: settings.onboardingDismissed ?? false,
     };
     // After the views are in: whether a saved id is still a console is a question
@@ -953,8 +1016,10 @@ export class StageController {
     }
 
     if (storedOutputs && storedOutputs.length > 0 && storedViews.length > 0) {
-      const { views, changed } = retuneEmbedFontSize(storedViews);
-      if (changed > 0) await viewsStore.save(views);
+      const views = await viewsStore.update((current) => {
+        const retuned = retuneEmbedFontSize(current);
+        return retuned.changed > 0 ? retuned.views : current;
+      });
       return this.applySurfaceMigration(views, storedOutputs);
     }
 
@@ -1168,7 +1233,7 @@ export class StageController {
         : [
             ...plan.notes,
             ...reused,
-            `role from view: ${plural(plan.checked, "screen")} checked, ${plan.changed} changed` +
+            `role from view: ${plural(outputs.length, "screen")} checked, ${plan.changed} changed` +
               (plan.changed > 0
                 ? ` (${plural(plan.consoleViewIds.length, "view")} made a control surface, ${plural(made, "copy", "copies")} made)`
                 : ""),
@@ -1178,16 +1243,30 @@ export class StageController {
 
   // ── PCO credentials ───────────────────────────────────────────────────
 
-  setPcoCredentials(appId: string | null, secret: string | null, countdownTarget?: "plan-start" | "service-time"): void {
-    this.pcoAppId = appId;
-    this.pcoSecret = secret;
+  /** Listeners told when what the calendar grid is built from changed: the
+   *  Planning Center credentials, or an operator's Refresh now. The
+   *  broadcaster registers itself; the controller cannot import it (it imports
+   *  the controller). */
+  private readonly calendarInputListeners: ((reason: string) => void)[] = [];
+
+  onCalendarInputsChange(listener: (reason: string) => void): void {
+    this.calendarInputListeners.push(listener);
+  }
+
+  private calendarInputsChanged(reason: string): void {
+    for (const listener of this.calendarInputListeners) listener(reason);
+  }
+
+  /** Planning Center's account was set (pcoHttp.configure); `changed` when it differs from the last. */
+  private pcoAccountSet(changed: boolean): void {
+    this.pcoCredentialsLoaded = true;
     // Every person read under the old credentials may not hold under the new ones.
     this.personDirectory.reset();
     this.prepTags.reset();
-    if (countdownTarget) this.pcoCountdownTarget = countdownTarget;
-    this.state = { ...this.state, pcoConfigured: !!(appId && secret) };
+    this.state = { ...this.state, pcoConfigured: pcoHttp.configured };
     void this.refreshServiceWindows(); // creds (re)applied — (re)compute reconnect windows
-    // No broadcast here — called as part of IntegrationManager's setConfig which broadcasts separately.
+    if (changed) this.calendarInputsChanged("planning center credentials");
+    // No broadcast here: IntegrationManager's setConfig, which configures the account, broadcasts separately.
   }
 
   // ── Remote URL ────────────────────────────────────────────────────────
@@ -1292,14 +1371,13 @@ export class StageController {
 
   // ── Service type ──────────────────────────────────────────────────────
 
-  async listServiceTypes(): Promise<ServiceTypeDTO[]> {
-    this.assertPco();
-    return pcoService.listServiceTypes(this.pcoAppId!, this.pcoSecret!);
+  async listServiceTypes(acct = pcoHttp.account()): Promise<ServiceTypeDTO[]> {
+    // The account read is this method's not-configured check, ahead of the read.
+    return pcoServicesApi.listServiceTypes(acct);
   }
 
   async setServiceType(id: string): Promise<StageState> {
-    this.assertPco();
-    const types = await pcoService.listServiceTypes(this.pcoAppId!, this.pcoSecret!);
+    const types = await pcoServicesApi.listServiceTypes(pcoHttp.account());
     const found = types.find((t) => t.id === id);
     if (!found) throw new Error(`Service type ${id} not found`);
 
@@ -1327,7 +1405,10 @@ export class StageController {
    * already happened.
    */
   async listPlans(serviceTypeId: string): Promise<PlanDTO[]> {
-    return (await this.readPlans(serviceTypeId)).plans;
+    const acct = pcoHttp.account();
+    // Refused here, not by the read: readPlans would log it as an outage of the type.
+    pcoId("serviceTypeId", serviceTypeId);
+    return (await this.readPlans(serviceTypeId, acct)).plans;
   }
 
   /**
@@ -1335,15 +1416,25 @@ export class StageController {
    * the upcoming plans, which is what the picker wants; a caller that must not mistake the
    * shorter list for the whole one reads `recentFailed`.
    */
-  private async readPlans(serviceTypeId: string): Promise<{ plans: PlanDTO[]; recentFailed: boolean }> {
-    this.assertPco();
+  private async readPlans(serviceTypeId: string, acct: PcoAccount): Promise<{ plans: PlanDTO[]; recentFailed: boolean }> {
     let recentFailed = false;
+    // Said once per outage of the type, not once per list: every open picker asks.
+    const key = `recent:${serviceTypeId}`;
     const [past, future] = await Promise.all([
-      pcoService.listRecentPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId).catch(() => {
-        recentFailed = true;
-        return [] as PlanDTO[];
-      }),
-      pcoService.listUpcomingPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId),
+      this.reads
+        .read(key, () => pcoServicesApi.listRecentPlans(serviceTypeId, acct), {
+          outage: {
+            key,
+            back: (note) => `[plans] the last 30 days of plans for service type ${scrub(serviceTypeId)} can be read again${note}`,
+            down: (cause, note) =>
+              `[plans] the last 30 days of plans could not be read for service type ${scrub(serviceTypeId)}, so only its upcoming plans are listed: ${cause}${note}`,
+          },
+        })
+        .catch(() => {
+          recentFailed = true;
+          return [] as PlanDTO[];
+        }),
+      pcoServicesApi.listUpcomingPlans(serviceTypeId, acct),
     ]);
     // Oldest → newest, and de-duplicated: a plan happening today can come back
     // from both filters depending on where PCO draws the line.
@@ -1368,12 +1459,11 @@ export class StageController {
    *
    * @param upcoming the type's upcoming plans, when the caller already holds them.
    */
-  private async findPlan(serviceTypeId: string, id: string, upcoming?: PlanDTO[]): Promise<PlanDTO | null> {
-    this.assertPco();
-    const ahead = upcoming ?? (await pcoService.listUpcomingPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId));
+  private async findPlan(serviceTypeId: string, id: string, upcoming?: PlanDTO[], acct = pcoHttp.account()): Promise<PlanDTO | null> {
+    const ahead = upcoming ?? (await pcoServicesApi.listUpcomingPlans(serviceTypeId, acct));
     const found = ahead.find((p) => p.id === id);
     if (found) return found;
-    const recent = await pcoService.listRecentPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId);
+    const recent = await pcoServicesApi.listRecentPlans(serviceTypeId, acct);
     return recent.find((p) => p.id === id) ?? null;
   }
 
@@ -1400,104 +1490,110 @@ export class StageController {
    * keeps its own copy must not take their absent plans for deleted ones.
    */
   async getUpcomingPlanList(days: number): Promise<UpcomingPlansDTO> {
-    // Every open page asks: one that asks while a read runs waits for that read
-    // instead of starting its own.
     // Read once: the read, its key, its cache entry and a held outage are all for
-    // this allowlist, whatever the operator sets while it runs.
+    // this allowlist, whatever the operator sets while it runs. Keyed on the ALLOWLIST
+    // as well as the window, because the list is built from it: an entry made under
+    // another allowlist answers for service types the operator has since turned on or
+    // off. setAllowedServiceTypes drops the entries outright; this is the second half.
     const allowed = [...this.state.allowedServiceTypeIds];
-    const key = `${days}|${allowed.join(",")}`;
-    const running = this.upcomingInFlight.get(key);
-    if (running) return running;
-    const read = this.readUpcomingPlanList(days, allowed).finally(() => this.upcomingInFlight.delete(key));
-    this.upcomingInFlight.set(key, read);
-    return read;
+    // And for ONE account, read once here: a read that runs across a change of account
+    // finishes for the account it began with, under that account's key, and neither a
+    // later asker nor the last good list is answered with the other account's plans.
+    let acct: PcoAccount;
+    try {
+      acct = pcoHttp.account();
+    } catch (err) {
+      return { plans: [], cacheAgeMs: 0, unavailable: errorMessage(err) };
+    }
+    const key = `${UPCOMING_LIST}:${acct.appId}:${days}|${allowed.join(",")}`;
+    try {
+      const read = (): Promise<UpcomingList> =>
+        this.readUpcomingPlanList(days, allowed, acct).catch((err: unknown) => {
+          // One held unavailable answer: a failure replaces any other window's hold.
+          if (err instanceof UpcomingUnavailable) {
+            this.reads.clear((k) => k.startsWith(`${UPCOMING_LIST}:`) && this.reads.get(k) === undefined);
+          }
+          throw err;
+        });
+      const list = await this.reads.read(key, read, {
+        // A list missing a type is reused only briefly, so the type is asked for again soon.
+        ttl: (l) => (l.incomplete.length > 0 ? UPCOMING_PARTIAL_CACHE_MS : UPCOMING_CACHE_MS),
+        // Held briefly: while Planning Center is down every open page asks.
+        holdFailureMs: PCO_FAILURE_HOLD_MS,
+        isOutage: (err) => err instanceof UpcomingUnavailable,
+        coalesce: true,
+        keepLastGood: upcomingKept(acct.appId),
+        pinLastGood: true,
+        outage: {
+          key: "upcoming",
+          back: (note) => `[plans] upcoming list available again${note}`,
+          down: (cause, note) =>
+            `[plans] upcoming list unavailable: ${cause}; the answer is held ${scrub(PCO_FAILURE_HOLD_MS / 1000)} s before Planning Center is asked again${note}`,
+        },
+      });
+      // Its age by the clock its TTL runs on: when the entry was written.
+      const now = Date.now();
+      return { plans: list.plans, cacheAgeMs: now - (this.reads.writtenAt(key) ?? now), ...incompleteOf(list.incomplete) };
+    } catch (err) {
+      // Planning Center's failure is an answer; anything else is a bug and propagates.
+      if (!(err instanceof UpcomingUnavailable)) throw err;
+      // The last good list, from any window, with `unavailable` set, or an empty one.
+      // Only its rows of types this allowlist covers: it may have been read under
+      // another, by a read that was still running when the allowlist changed and was
+      // kept after setAllowedServiceTypes dropped the old one, or before an allowlist
+      // moved by anything else.
+      const last = this.reads.lastGood<UpcomingList>(upcomingKept(acct.appId));
+      const plans = (last?.value.plans ?? []).filter((p) => admitsType(allowed, p.serviceTypeId));
+      return { plans, cacheAgeMs: last ? Date.now() - last.at : 0, unavailable: err.message };
+    }
   }
 
-  private async readUpcomingPlanList(days: number, allowed: string[]): Promise<UpcomingPlansDTO> {
-    const now = Date.now();
-    const cached = this.upcomingCache;
-    // Keyed on the ALLOWLIST as well as the window. The list is built from it, so
-    // an entry made under a different allowlist answers for service types the
-    // operator has since turned on or off. setAllowedServiceTypes drops the cache
-    // outright; this is the second half of that, for anything that changes the
-    // allowlist without going through it.
-    if (
-      cached &&
-      cached.days === days &&
-      sameIds(cached.allowed, allowed) &&
-      now - cached.at < (cached.incomplete.length > 0 ? UPCOMING_PARTIAL_CACHE_MS : UPCOMING_CACHE_MS)
-    ) {
-      return { plans: cached.plans, cacheAgeMs: now - cached.at, ...incompleteOf(cached.incomplete) };
-    }
-    const outage = this.upcomingOutage;
-    if (
-      outage &&
-      outage.days === days &&
-      sameIds(outage.allowed, allowed) &&
-      now - outage.at < UPCOMING_OUTAGE_CACHE_MS
-    ) {
-      return this.unavailableAnswer(outage.reason, now);
-    }
-
-    let types: ServiceTypeDTO[];
+  /** The list, read whole. Throws UpcomingUnavailable when no type can be read. */
+  private async readUpcomingPlanList(days: number, allowed: string[], acct: PcoAccount): Promise<UpcomingList> {
+    let all: ServiceTypeDTO[];
     try {
-      types = switcherTypes(await this.listServiceTypes(), allowed);
+      all = await this.listServiceTypes(acct);
     } catch (err) {
-      return this.upcomingUnavailable(errorMessage(err), days, allowed, now);
+      throw new UpcomingUnavailable(errorMessage(err));
     }
-
-    const w = planWindow(now, days);
+    const types = switcherTypes(all, allowed);
+    const w = planWindow(Date.now(), days);
     const currentPlanId = this.state.planId;
     const failures: string[] = [];
     const incomplete: string[] = [];
     const perType = await Promise.all(
       types.map(async (t) => {
+        // Once per outage per type, not once per refresh: a partial list is reused for
+        // only thirty seconds, so a type that stays down would otherwise repeat its line
+        // every thirty seconds until it came back.
         const key = `upcoming:${t.id}`;
         try {
-          const read = await this.readPlans(t.id);
+          const read = await this.reads.read(key, () => this.readPlans(t.id, acct), {
+            outage: {
+              key,
+              back: (note) => `[plans] upcoming list: ${scrub(t.name)} can be read again${note}`,
+              down: (cause, note) => `[plans] upcoming list incomplete: ${scrub(t.name)} could not be read — ${cause}${note}`,
+            },
+          });
           if (read.recentFailed) incomplete.push(t.id);
-          const rows = toUpcoming(t, read.plans, w, currentPlanId);
-          const recovered = this.plansOutage.ok(key, now);
-          if (recovered.log) {
-            console.log(`[plans] upcoming list: ${scrub(t.name)} can be read again${scrub(recovered.note)}`);
-          }
-          return rows;
+          return toUpcoming(t, read.plans, w, currentPlanId);
         } catch (err) {
-          // Returned to the caller as a shortfall in the list, not swallowed: a
-          // total failure below becomes `unavailable`, and a partial one is
-          // logged so an operator with a missing type has something to read.
-          const reason = errorMessage(err);
-          failures.push(`${t.name}: ${reason}`);
+          // Returned to the caller as a shortfall in the list, not swallowed: a total
+          // failure below becomes `unavailable`, and a partial one is logged above so an
+          // operator with a missing type has something to read.
+          failures.push(`${t.name}: ${errorMessage(err)}`);
           incomplete.push(t.id);
-          // Once per outage per type, not once per refresh: a partial list is
-          // reused for only thirty seconds, so a type that stays down would
-          // otherwise repeat this line every thirty seconds until it came back.
-          const decision = this.plansOutage.fail(key, reason, now);
-          if (decision.log) {
-            console.warn(
-              `[plans] upcoming list incomplete: ${scrub(t.name)} could not be read — ${scrubCause(reason)}${scrub(decision.note)}`,
-            );
-          }
           return [] as UpcomingPlan[];
         }
       }),
     );
 
-    if (types.length > 0 && failures.length === types.length) {
-      return this.upcomingUnavailable(failures[0]!, days, allowed, now);
-    }
+    if (types.length > 0 && failures.length === types.length) throw new UpcomingUnavailable(failures[0]!);
+    // One list: a good read ends a held outage and replaces the list, whatever window
+    // and allowlist either was for.
+    this.reads.clear((key) => key.startsWith(UPCOMING_LIST));
 
-    this.upcomingOutage = null;
-    const back = this.plansOutage.ok("upcoming", now);
-    if (back.log) console.log(`[plans] upcoming list available again${scrub(back.note)}`);
     const plans = sortUpcoming(perType.flat());
-    this.upcomingCache = {
-      at: now,
-      days,
-      allowed,
-      plans,
-      incomplete,
-    };
     // Said when it changes, not every time the cache expires: a list nobody edited is the
     // same line every five minutes, all week.
     const shape = `${plans.length} plans across ${types.length} types`;
@@ -1505,36 +1601,19 @@ export class StageController {
       this.lastRefreshLine = shape;
       console.log(`[plans] upcoming list refreshed: ${scrub(plans.length)} plans across ${scrub(types.length)} types`);
     }
-    return { plans, cacheAgeMs: 0, ...incompleteOf(incomplete) };
+    return { plans, incomplete };
   }
 
-  /** The unavailable answer, held for UPCOMING_OUTAGE_CACHE_MS. Logged once per
-   *  outage: the hold ends every thirty seconds, so a long outage lands here
-   *  again and again. */
-  private upcomingUnavailable(reason: string, days: number, allowed: string[], now: number): UpcomingPlansDTO {
-    // Held briefly: while Planning Center is down every open page asks.
-    this.upcomingOutage = { at: now, days, allowed, reason };
-    const decision = this.plansOutage.fail("upcoming", reason, now);
-    if (decision.log) {
-      console.warn(
-        `[plans] upcoming list unavailable: ${scrubCause(reason)}; the answer is held ${scrub(UPCOMING_OUTAGE_CACHE_MS / 1000)} s before Planning Center is asked again${scrub(decision.note)}`,
-      );
-    }
-    return this.unavailableAnswer(reason, now);
-  }
-
-  /** The last good list with `unavailable` set, or an empty one. */
-  private unavailableAnswer(reason: string, now: number): UpcomingPlansDTO {
-    const cached = this.upcomingCache;
-    if (cached) return { plans: cached.plans, cacheAgeMs: now - cached.at, unavailable: reason };
-    return { plans: [], cacheAgeMs: 0, unavailable: reason };
+  /** The last good switcher list of the account in use, or nothing when none is set. */
+  private lastUpcoming(): { value: UpcomingList; at: number } | undefined {
+    return pcoHttp.configured ? this.reads.lastGood<UpcomingList>(upcomingKept(pcoHttp.account().appId)) : undefined;
   }
 
   /** One switcher row from the cached list, for labelling a target that is not
    *  the machine's own plan. Never reaches for the network. */
   private cachedUpcoming(planId: string | null): UpcomingPlan | null {
     if (!planId) return null;
-    return this.upcomingCache?.plans.find((p) => p.planId === planId) ?? null;
+    return this.lastUpcoming()?.value.plans.find((p) => p.planId === planId) ?? null;
   }
 
   /**
@@ -1549,7 +1628,7 @@ export class StageController {
   private cachedTypeName(serviceTypeId: string | null): string | null {
     if (!serviceTypeId) return null;
     if (serviceTypeId === this.state.serviceTypeId) return this.state.serviceTypeName;
-    return this.upcomingCache?.plans.find((p) => p.serviceTypeId === serviceTypeId)?.serviceTypeName ?? null;
+    return this.lastUpcoming()?.value.plans.find((p) => p.serviceTypeId === serviceTypeId)?.serviceTypeName ?? null;
   }
 
   /** How the editor's plan switcher steps. Operator setting; changes nothing the
@@ -1565,10 +1644,10 @@ export class StageController {
    *  selected in the app (`state.serviceTypeId`) when none is. The slot editor
    *  asks for the type it is EDITING, which is not always the selected one. */
   async listTeamPositions(serviceTypeId?: string): Promise<TeamPositionDTO[]> {
-    this.assertPco();
+    const acct = pcoHttp.account();
     const id = serviceTypeId ?? this.state.serviceTypeId;
     if (!id) return [];
-    return pcoService.listTeamPositions(this.pcoAppId!, this.pcoSecret!, id);
+    return pcoServicesApi.listTeamPositions(id, acct);
   }
 
   /**
@@ -1580,14 +1659,14 @@ export class StageController {
    * one per call, not one per type, so an outage is one line.
    */
   async listAllTeamPositions(): Promise<AllTeamPositionsDTO> {
-    this.assertPco();
-    const types = await pcoService.listServiceTypes(this.pcoAppId!, this.pcoSecret!);
+    const acct = pcoHttp.account();
+    const types = await pcoServicesApi.listServiceTypes(acct);
     const positions: TypedTeamPositionDTO[] = [];
     const failed: string[] = [];
     const reasons: string[] = [];
     for (const t of types) {
       try {
-        const rows = await pcoService.listTeamPositions(this.pcoAppId!, this.pcoSecret!, t.id);
+        const rows = await pcoServicesApi.listTeamPositions(t.id, acct);
         for (const r of rows) positions.push({ ...r, serviceTypeId: t.id, serviceTypeName: t.name });
       } catch (err) {
         failed.push(t.name);
@@ -1606,7 +1685,7 @@ export class StageController {
    * Used by the live poller; never throws for the not-configured case.
    */
   async fetchLive(): Promise<PcoLiveDTO | null> {
-    if (!this.pcoAppId || !this.pcoSecret) {
+    if (!pcoHttp.configured) {
       this.lastLive = null;
       this.liveStale = false;
       return null;
@@ -1618,18 +1697,15 @@ export class StageController {
     }
     let live: PcoLiveDTO;
     try {
-      live = await pcoService.getLive(
-        this.pcoAppId,
-        this.pcoSecret,
+      live = await pcoLive.getLive(
         this.state.serviceTypeId,
         this.state.planId,
-        this.pcoCountdownTarget,
       );
     } catch (err) {
       // The poller keeps showing the last reading, but a service may have gone
       // live since it: whatever waits for one to end treats this as unknown.
       if (!this.liveStale) {
-        console.warn("[pco] live state unknown until Planning Center answers again; machine and page updates wait:", scrubError(err));
+        console.warn("[pco] live state unknown until Planning Center answers again; server updates and restarts, machine updates and the page deploy wait:", scrubError(err));
       }
       this.liveStale = true;
       throw err;
@@ -1643,6 +1719,7 @@ export class StageController {
     this.liveStale = false;
     // Remembered for the auto-update guard (don't update mid-service).
     this.lastLive = live;
+    this.noteIfKnown();
     return live;
   }
 
@@ -1650,7 +1727,7 @@ export class StageController {
    *  Center or a followed plan; with them, once a read has succeeded and none has
    *  failed since. */
   liveKnown(): boolean {
-    if (!this.pcoAppId || !this.pcoSecret) return true;
+    if (!pcoHttp.configured) return true;
     if (!this.state.serviceTypeId || !this.state.planId) return true;
     return this.lastLive !== null && !this.liveStale;
   }
@@ -1663,8 +1740,22 @@ export class StageController {
    * reached, they are not.
    */
   serviceTimesKnown(): boolean {
-    if (!this.pcoAppId || !this.pcoSecret) return true;
+    // Until the integrations have loaded Planning Center's credentials (or said it is
+    // off), a box that has them reads as one that has none: not known.
+    if (!this.pcoCredentialsLoaded) return false;
+    if (!pcoHttp.configured) return true;
     return serviceWindow.isKnown() && this.liveKnown();
+  }
+
+  /** When an unknown service state stops holding a restart: UNKNOWN_HOLD_MS after boot
+   *  or the last time the state was known, whichever is later. */
+  unknownHoldEndsAt(): number {
+    return Math.max(this.bootAt, this.lastKnownAt) + UNKNOWN_HOLD_MS;
+  }
+
+  /** After a good read: restarts the unknown-state hold's clock only if the state is now known. */
+  private noteIfKnown(): void {
+    if (this.serviceTimesKnown()) this.lastKnownAt = Date.now();
   }
 
   /** Latest PCO live snapshot (null if none fetched yet) — for the update-lock guard. */
@@ -1678,26 +1769,18 @@ export class StageController {
    * rejects the action (e.g. the account isn't a live controller).
    */
   async controlLive(direction: "next" | "previous"): Promise<void> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new Error("Planning Center not configured");
+    const acct = pcoHttp.account();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
-    await pcoService.controlLive(
-      this.pcoAppId,
-      this.pcoSecret,
-      this.state.serviceTypeId,
-      this.state.planId,
-      direction,
-    );
+    await pcoLive.controlLive(this.state.serviceTypeId, this.state.planId, direction, acct);
   }
 
   // ── Plan attachments (e.g. stage plot) ──────────────────────────────────
 
   /** Files attached to the active plan. Empty when unconfigured / no plan. */
   async listPlanAttachments(): Promise<PcoAttachmentDTO[]> {
-    if (!this.pcoAppId || !this.pcoSecret) return [];
+    if (!pcoHttp.configured) return [];
     if (!this.state.serviceTypeId || !this.state.planId) return [];
-    return pcoService.listPlanAttachments(
-      this.pcoAppId,
-      this.pcoSecret,
+    return pcoServicesApi.listPlanAttachments(
       this.state.serviceTypeId,
       this.state.planId,
     );
@@ -1711,11 +1794,12 @@ export class StageController {
    */
   async listCurrentPlanItems(): Promise<PlanItemsDTO> {
     const empty: PlanItemsDTO = { planId: this.state.planId, items: [], noteCategories: [] };
-    if (!this.pcoAppId || !this.pcoSecret) return empty;
+    if (!pcoHttp.configured) return empty;
     if (!this.state.serviceTypeId || !this.state.planId) return empty;
+    const acct = pcoHttp.account();
     const [items, categories] = await Promise.all([
-      pcoService.listPlanItems(this.pcoAppId, this.pcoSecret, this.state.serviceTypeId, this.state.planId),
-      this.noteCategoryOrder(this.state.serviceTypeId),
+      pcoServicesApi.listPlanItems(this.state.serviceTypeId, this.state.planId, acct),
+      this.noteCategoryOrder(this.state.serviceTypeId, acct),
     ]);
     return { planId: this.state.planId, items, noteCategories: columnsInOrder(items, categories) };
   }
@@ -1730,12 +1814,13 @@ export class StageController {
    * or none (the items' own order). The note-categories route and Home's row read the
    * categories themselves, and still fail.
    */
-  private noteCategoryOrder(serviceTypeId: string): Promise<string[]> {
+  private noteCategoryOrder(serviceTypeId: string, acct = pcoHttp.account()): Promise<string[]> {
     return this.rundownPart({
+      acct,
       what: "note categories",
       serviceTypeId,
       keep: serviceTypeId,
-      read: () => pcoService.listItemNoteCategories(this.pcoAppId!, this.pcoSecret!, serviceTypeId),
+      read: () => pcoServicesApi.listItemNoteCategories(serviceTypeId, acct),
       none: { value: [], without: "their columns in the order the items use them" },
     });
   }
@@ -1744,7 +1829,7 @@ export class StageController {
    * One read that only dresses a rundown whose items were read: its column order,
    * service times, time zone or row colours. Never rejects.
    *
-   * A failure answers with the part's last good value (kept per `keep`: the plan for
+   * A failure answers with the part's last good value (kept per account and `keep`: the plan for
    * its times, the service type for its categories), so a degraded rundown is the one
    * last served rather than an emptied one: the public page's publisher keeps its last
    * good copy only for a failed read, and would otherwise replace a good page with one
@@ -1754,36 +1839,32 @@ export class StageController {
    * null) is one outage however many types' rundowns ask.
    */
   private async rundownPart<T>(part: {
+    /** Part of every key: two accounts never share a read or a kept answer. */
+    acct: PcoAccount;
     what: string;
     serviceTypeId: string | null;
-    keep: string;
+    /** What the part is for within the account; none for an org-wide part. */
+    keep?: string;
     read: () => Promise<T>;
     none: { value: T; without: string };
   }): Promise<T> {
     const { what, serviceTypeId, read, none } = part;
-    const outageKey = serviceTypeId === null ? what : `${what}:${serviceTypeId}`;
-    const keepKey = `${what}:${part.keep}`;
+    const keepKey = `${what}:${part.acct.appId}${part.keep === undefined ? "" : `:${part.keep}`}`;
     const forWhom = serviceTypeId === null ? "" : ` for service type ${serviceTypeId}`;
+    const kept = () => this.reads.lastGood<T>(keepKey);
     try {
-      const value = await read();
-      // Re-set, so the most recently used stay when the map is bounded below.
-      this.rundownLastGood.delete(keepKey);
-      this.rundownLastGood.set(keepKey, value);
-      if (this.rundownLastGood.size > 500) this.rundownLastGood.delete(this.rundownLastGood.keys().next().value!);
-      const back = this.plansOutage.ok(outageKey, Date.now());
-      if (back.log) console.log(`[pco] ${scrub(what)}${scrub(forWhom)} can be read again${scrub(back.note)}`);
-      return value;
-    } catch (err) {
-      const kept = this.rundownLastGood.has(keepKey);
-      const value = kept ? (this.rundownLastGood.get(keepKey) as T) : none.value;
-      const without = kept ? `with the ${what} last read` : none.without;
-      const decision = this.plansOutage.fail(outageKey, errorMessage(err), Date.now());
-      if (decision.log) {
-        console.warn(
-          `[pco] ${scrub(what)}${scrub(forWhom)} could not be read (${scrubCause(errorMessage(err))}); rundowns still answer, ${scrub(without)}${scrub(decision.note)}`,
-        );
-      }
-      return value;
+      return await this.reads.read(keepKey, read, {
+        keepLastGood: keepKey,
+        outage: {
+          key: serviceTypeId === null ? what : `${what}:${serviceTypeId}`,
+          back: (note) => `[pco] ${scrub(what)}${scrub(forWhom)} can be read again${note}`,
+          down: (cause, note) =>
+            `[pco] ${scrub(what)}${scrub(forWhom)} could not be read (${cause}); rundowns still answer, ${scrub(kept() ? `with the ${what} last read` : none.without)}${note}`,
+        },
+      });
+    } catch {
+      const last = kept();
+      return last ? last.value : none.value;
     }
   }
 
@@ -1806,7 +1887,7 @@ export class StageController {
   async listPlanChecklist(): Promise<PlanChecklistDTO> {
     const planId = this.state.planId;
     const empty: PlanChecklistDTO = { planId, rows: [], unconfigured: false };
-    if (!this.pcoAppId || !this.pcoSecret) return empty;
+    if (!pcoHttp.configured) return empty;
     if (!this.state.serviceTypeId || !planId) return empty;
 
     const settings = await settingsStore.get();
@@ -1816,9 +1897,7 @@ export class StageController {
       return { planId, rows: [], unconfigured: true };
     }
 
-    const notes = await pcoService.listPlanNotes(
-      this.pcoAppId,
-      this.pcoSecret,
+    const notes = await pcoServicesApi.listPlanNotes(
       this.state.serviceTypeId,
       planId,
     );
@@ -1904,10 +1983,10 @@ export class StageController {
    */
   async listChecklistSources(): Promise<{ categories: string[]; teams: string[] }> {
     const none = { categories: [], teams: [] };
-    if (!this.pcoAppId || !this.pcoSecret || !this.state.serviceTypeId) return none;
+    if (!pcoHttp.configured || !this.state.serviceTypeId) return none;
     const [categories, teams] = await Promise.all([
-      pcoService.listPlanNoteCategories(this.pcoAppId, this.pcoSecret, this.state.serviceTypeId),
-      pcoService.listTeamNames(this.pcoAppId, this.pcoSecret, this.state.serviceTypeId),
+      pcoServicesApi.listPlanNoteCategories(this.state.serviceTypeId),
+      pcoServicesApi.listTeamNames(this.state.serviceTypeId),
     ]);
     return { categories, teams };
   }
@@ -1940,7 +2019,7 @@ export class StageController {
     // Not configured is not an error: a display routed to a calendar before
     // Planning Center is connected should draw an empty month, and the renderer
     // reads pcoConfigured off the state it already has to say which it is.
-    if (!this.pcoAppId || !this.pcoSecret) return buildGrid([], anchorIso, zone);
+    if (!pcoHttp.configured) return buildGrid([], anchorIso, zone);
 
     // Empty is NOT an empty filter — it is no filter, and PCO is asked for
     // everything. See View.calendarSources for why that is the opposite of the
@@ -1952,7 +2031,7 @@ export class StageController {
     const tagIds = (view?.calendarTags ?? []).map((s) => s.id);
 
     const { fromIso, toIso } = gridWindow(anchorIso, zone);
-    const events = await pcoCalendarService.listEventInstances(this.pcoAppId, this.pcoSecret, {
+    const events = await pcoCalendarService.listEventInstances({
       fromIso,
       toIso,
       calendarIds,
@@ -1970,10 +2049,10 @@ export class StageController {
    * nothing and cannot tell why their calendar is empty.
    */
   async listCalendarSources(): Promise<{ calendars: CalendarSourceDTO[]; tags: CalendarTagDTO[] }> {
-    if (!this.pcoAppId || !this.pcoSecret) return { calendars: [], tags: [] };
+    if (!pcoHttp.configured) return { calendars: [], tags: [] };
     const [calendars, tags] = await Promise.all([
-      pcoCalendarService.listCalendars(this.pcoAppId, this.pcoSecret),
-      pcoCalendarService.listCalendarTags(this.pcoAppId, this.pcoSecret),
+      pcoCalendarService.listCalendars(),
+      pcoCalendarService.listCalendarTags(),
     ]);
     return { calendars, tags };
   }
@@ -2035,7 +2114,8 @@ export class StageController {
       if (err instanceof LayoutNameRefused) console.log(`[servicecue] refused a layout save: ${scrubCause(err.message)}`);
       throw err;
     }
-    const live = new Set(layouts.map((l) => l.id));
+    // A stored layout the reader skips is still the operator's, so a view pinned to it keeps its pin.
+    const live = new Set([...layouts.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
     await this.viewWrites.enqueue(async () => {
       const orphaned = this.state.views.filter(
         (v) => v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId),
@@ -2043,7 +2123,7 @@ export class StageController {
       if (orphaned.length > 0) {
         console.log(
           `[stage-controller] ${scrub(orphaned.length)} view(s) referenced a deleted ServiceCue layout — ` +
-            `cleared to all columns: ${orphaned.map((v) => scrub(v.name)).join(", ")}`,
+            `cleared to all columns: ${scrub(orphaned.map((v) => v.name).join(", "), 600)}`,
         );
         const views = this.state.views.map((v) =>
           v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId) ? { ...v, serviceCueLayoutId: null } : v,
@@ -2057,11 +2137,12 @@ export class StageController {
   }
 
   async getServiceCueConfig(): Promise<ServiceCueConfig> {
-    return serviceCueConfigStore.load();
+    return readableConfig(await serviceCueConfigStore.load());
   }
 
+  /** Ids the caller has checked (serviceTypeIdsRefusal); a repeat is stored once. */
   async setServiceCueConfig(serviceTypeIds: string[]): Promise<ServiceCueConfig> {
-    const config: ServiceCueConfig = { serviceTypeIds };
+    const config: ServiceCueConfig = { serviceTypeIds: [...new Set(serviceTypeIds)] };
     await serviceCueConfigStore.save(config);
     return config;
   }
@@ -2073,9 +2154,16 @@ export class StageController {
     return serviceCueRolesStore.load();
   }
 
-  async saveServiceCueRoles(roles: CategoryRole[]): Promise<CategoryRole[]> {
-    const clean = cleanRoles(roles ?? []);
-    await serviceCueRolesStore.save(clean);
+  /** Replace the roles with the settings page's list, checked (rolesRefusal) against the
+   *  roles committed when the save runs, inside the store's queue: a check against a read
+   *  taken before it judged a list another save had since replaced. Throws RolesRefused,
+   *  having written nothing. */
+  async saveServiceCueRoles(roles: unknown): Promise<CategoryRole[]> {
+    const clean = await serviceCueRolesStore.update((current) => {
+      const refusal = rolesRefusal(roles, current);
+      if (refusal) throw new RolesRefused(refusal);
+      return cleanRoles(roles as CategoryRole[]);
+    });
     this.broadcast();
     return clean;
   }
@@ -2085,35 +2173,36 @@ export class StageController {
    *
    * Only ever ADDS. Never merges (that guess is the operator's to make) and never
    * removes (a role may cover a category from a different service type).
+   *
+   * `cats` is what the service type defines, read by the caller so that a failed
+   * Planning Center read is told apart from a failed save.
    */
-  async seedServiceCueRoles(serviceTypeId: string): Promise<CategoryRole[]> {
-    let cats: string[];
-    try {
-      cats = await this.listServiceCueNoteCategories(serviceTypeId);
-    } catch (err) {
-      console.log(`[servicecue] could not make roles for service type ${scrub(serviceTypeId)}: ${scrubCause(errorMessage(err))}`);
-      throw err;
+  async seedServiceCueRoles(serviceTypeId: string, cats: string[]): Promise<CategoryRole[]> {
+    if (!pcoHttp.configured) {
+      // Said, because "Make a role for each" doing nothing is otherwise silent.
+      console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: Planning Center is not connected`);
+      return serviceCueRolesStore.load();
     }
-    const roles = await serviceCueRolesStore.load();
-    const covered = new Set(roles.flatMap((r) => r.members.map((m) => m.trim().toLowerCase())));
-    const missing = cats.filter((c) => !covered.has(c.trim().toLowerCase()));
-    if (missing.length === 0) {
-      // Said, because "Make a role for each" doing nothing is otherwise silent: Planning
-      // Center not connected reads as no categories at all.
-      console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: ${cats.length ? `all ${scrub(cats.length)} of its categories are in a role` : "Planning Center listed no categories for it"}`);
-      return roles;
+    let added: CategoryRole[] = [];
+    const next = await serviceCueRolesStore.update((roles) => {
+      const covered = new Set(roles.flatMap((r) => r.members.map((m) => m.trim().toLowerCase())));
+      const missing = cats.filter((c) => !covered.has(c.trim().toLowerCase()));
+      added = missing.length ? seedRoles(missing, roles.map((r) => r.id)) : [];
+      return added.length ? [...roles, ...added] : roles;
+    });
+    if (added.length === 0) {
+      // Said, because "Make a role for each" doing nothing is otherwise silent.
+      console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: ${scrub(cats.length ? `all ${cats.length} of its categories are in a role` : "Planning Center listed no categories for it")}`);
+      return next;
     }
-    const added = seedRoles(missing, roles.map((r) => r.id));
-    const next = [...roles, ...added];
-    await serviceCueRolesStore.save(next);
-    console.log(`[servicecue] made ${scrub(added.length)} role(s) for service type ${scrub(serviceTypeId)}: ${added.map((r) => scrub(r.name)).join(", ")}`);
+    console.log(`[servicecue] made ${scrub(added.length)} role(s) for service type ${scrub(serviceTypeId)}: ${scrub(added.map((r) => r.name).join(", "), 600)}`);
     this.broadcast();
     return next;
   }
 
   async listServiceCueNoteCategories(serviceTypeId: string): Promise<string[]> {
-    if (!this.pcoAppId || !this.pcoSecret || !serviceTypeId) return [];
-    return pcoService.listItemNoteCategories(this.pcoAppId, this.pcoSecret, serviceTypeId);
+    if (!pcoHttp.configured || !serviceTypeId) return [];
+    return pcoServicesApi.listItemNoteCategories(serviceTypeId);
   }
 
   /** Resolve the rundown for a ServiceCue page. planId picks a specific plan;
@@ -2124,11 +2213,11 @@ export class StageController {
       serviceTypeId, planId: null, planTitle: null, planSeriesTitle: null,
       planDates: null, items: [], noteCategories: [], serviceTimes: [], timeZone: null, isActivePlan: false, isDefaultPlan: true,
     };
-    if (!this.pcoAppId || !this.pcoSecret || !serviceTypeId) return empty;
-    const appId = this.pcoAppId;
-    const secret = this.pcoSecret;
+    if (!pcoHttp.configured || !serviceTypeId) return empty;
+    // One account for every read below, as the live reading takes one.
+    const acct = pcoHttp.account();
 
-    const plans = await pcoService.listUpcomingPlans(appId, secret, serviceTypeId);
+    const plans = await pcoServicesApi.listUpcomingPlans(serviceTypeId, acct);
     const isActiveType = serviceTypeId === this.state.serviceTypeId;
 
     /**
@@ -2141,7 +2230,7 @@ export class StageController {
      * plan was no longer the active one. Nobody would read that as "wrong plan";
      * it just looks like the service has not started.
      */
-    const resolve = (id: string): Promise<PlanDTO | null> => this.findPlan(serviceTypeId, id, plans);
+    const resolve = (id: string): Promise<PlanDTO | null> => this.findPlan(serviceTypeId, id, plans, acct);
 
     // The plan this page follows when nothing is asked for: the app's own plan on
     // the active type, if it still resolves. When it does not, the default falls
@@ -2159,12 +2248,12 @@ export class StageController {
     if (isActiveType && this.state.planId) {
       try {
         followed = await resolve(this.state.planId);
-        const recovered = this.plansOutage.ok(`followed:${serviceTypeId}`, Date.now());
+        const recovered = this.reads.outages.ok(`followed:${serviceTypeId}`, Date.now());
         if (recovered.log) console.log(`[plans] the followed plan can be read again${scrub(recovered.note)}`);
       } catch (err) {
         if (!planId) throw err;
         followedUnresolved = true;
-        const decision = this.plansOutage.fail(`followed:${serviceTypeId}`, errorMessage(err), Date.now());
+        const decision = this.reads.outages.fail(`followed:${serviceTypeId}`, errorMessage(err), Date.now());
         if (decision.log) {
           console.warn(
             `[plans] could not resolve the followed plan to label a rundown; comparing against the app's own plan instead: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`,
@@ -2178,28 +2267,29 @@ export class StageController {
     // serviceTypes is cached for 15 minutes, so pulling the item row colors here
     // costs nothing — the colors ride along on a request already being made.
     const [items, categories, serviceTimes, timeZone, serviceTypes] = await Promise.all([
-      pcoService.listPlanItems(this.pcoAppId, this.pcoSecret, serviceTypeId, plan.id),
-      this.noteCategoryOrder(serviceTypeId),
+      pcoServicesApi.listPlanItems(serviceTypeId, plan.id, acct),
+      this.noteCategoryOrder(serviceTypeId, acct),
       this.rundownPart({
+        acct,
         what: "service times",
         serviceTypeId,
         keep: plan.id,
-        read: () => pcoService.listPlanServiceTimes(appId, secret, serviceTypeId, plan.id),
+        read: () => pcoLive.listPlanServiceTimes(serviceTypeId, plan.id, acct),
         none: { value: [] as string[], without: "with no service times to anchor the projected clock" },
       }),
       // Org-wide, so one outage however many types ask. Never read: the app's own zone.
       this.rundownPart<string | null>({
+        acct,
         what: "the time zone",
         serviceTypeId: null,
-        keep: appId,
-        read: () => pcoService.listOrgTimeZone(appId, secret),
+        read: () => pcoServicesApi.listOrgTimeZone(acct),
         none: { value: appTimeZone(), without: "in this server's time zone" },
       }),
       this.rundownPart({
+        acct,
         what: "service types",
         serviceTypeId: null,
-        keep: appId,
-        read: () => pcoService.listServiceTypes(appId, secret),
+        read: () => pcoServicesApi.listServiceTypes(acct),
         none: { value: [] as ServiceTypeDTO[], without: "with no item row colours" },
       }),
     ]);
@@ -2262,16 +2352,9 @@ export class StageController {
     attachmentId: string,
     opts?: { fresh?: boolean; version?: string },
   ): Promise<{ url: string; contentType: string | null }> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new Error("Planning Center not configured");
+    const acct = pcoHttp.account();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
-    return pcoService.openAttachment(
-      this.pcoAppId,
-      this.pcoSecret,
-      this.state.serviceTypeId,
-      this.state.planId,
-      attachmentId,
-      opts,
-    );
+    return pcoServicesApi.openAttachment(this.state.serviceTypeId, this.state.planId, attachmentId, opts, acct);
   }
 
   /** Plan id we've already auto-advanced away from, so rollover fires once. */
@@ -2297,13 +2380,16 @@ export class StageController {
     // A hold is about the plan it was set for. Cleared here, before any return below:
     // an end that cannot be read keeps a hold, but only this plan's.
     if (this.state.rolloverHeld && this.state.rolloverHeld.planId !== planId) this.setRolloverHeld(null);
-    if (this.state.planMode !== "auto" || !this.pcoAppId || !this.pcoSecret || !this.state.serviceTypeId || !planId) {
+    if (this.state.planMode !== "auto" || !pcoHttp.configured || !this.state.serviceTypeId || !planId) {
       return this.setRolloverHeld(null);
     }
     if (this.autoAdvancedFromPlanId === planId) return this.setRolloverHeld(null);
     const retry = this.rolloverRetry?.planId === planId ? this.rolloverRetry : null;
     if (retry && Date.now() < retry.at) return this.setRolloverHeld(null);
     const ended = await this.planEnd(this.state.serviceTypeId, planId);
+    // The followed plan can change while its end is read. What came back is about a
+    // plan no longer followed: no hold for it, no rollover off the one chosen since.
+    if (this.state.planId !== planId) return;
     // An end that cannot be read changes nothing: a held plan stays said, and none is
     // said on a guess.
     if (!ended) return;
@@ -2316,12 +2402,12 @@ export class StageController {
     // attention for as long as it holds, with the way to pick another plan.
     if (this.followedPlanLive()) {
       this.setRolloverHeld({ planId, planTitle: this.state.planTitle, planDates: this.state.planDates, endsAt: new Date(end).toISOString() });
-      if (this.rolloverWaitSaidFor !== this.state.planId) {
-        this.rolloverWaitSaidFor = this.state.planId;
+      if (this.rolloverWaitSaidFor !== planId) {
+        this.rolloverWaitSaidFor = planId;
         const live = this.lastLive!;
         const item = live.currentItemTitle ?? live.label ?? live.currentItemId;
         console.log(
-          `[stage-controller] auto rollover waits: plan ${scrub(this.state.planId)} ended ${scrub(Math.round((Date.now() - end) / 60_000))} min ago, Planning Center still reports it live (item ${scrub(item)})`,
+          `[stage-controller] auto rollover waits: plan ${scrub(planId)} ended ${scrub(Math.round((Date.now() - end) / 60_000))} min ago, Planning Center still reports it live (item ${scrub(item)})`,
         );
       }
       return;
@@ -2331,20 +2417,25 @@ export class StageController {
     console.log(
       `[stage-controller] auto rollover — plan ${scrub(planId)} ended >1h ago, selecting next`,
     );
-    const from = planId;
-    this.autoAdvancedFromPlanId = from;
-    await this.selectGlobalNextPlan().catch((err) =>
+    this.autoAdvancedFromPlanId = planId;
+    await this.selectGlobalNextPlan({ from: planId }).catch((err) =>
       console.error("[stage-controller] auto rollover error:", scrubError(err)),
     );
+    // Auto mode turned off while it scanned: nothing was applied, and the rollover
+    // is not spent, so turning it back on rolls over from this plan.
+    if (this.state.planMode !== "auto") {
+      this.autoAdvancedFromPlanId = null;
+      return;
+    }
     // A retry is keyed to its plan, so one left behind by a plan that moved is
     // never read again: nothing to clear here.
-    if (this.state.planId !== from) return;
+    if (this.state.planId !== planId) return;
     // Nothing moved: Planning Center could not be read, so the rollover is not
     // spent. Tried again after a wait that doubles, not on the next 1 s tick.
     this.autoAdvancedFromPlanId = null;
     const delayMs = retry ? Math.min(retry.delayMs * 2, StageController.ROLLOVER_RETRY_MAX_MS) : StageController.ROLLOVER_RETRY_MS;
-    this.rolloverRetry = { planId: from, at: Date.now() + delayMs, delayMs };
-    console.warn(`[stage-controller] auto rollover — still on plan ${scrub(from)}; trying again in ${scrub(Math.round(delayMs / 1000))} s`);
+    this.rolloverRetry = { planId, at: Date.now() + delayMs, delayMs };
+    console.warn(`[stage-controller] auto rollover — still on plan ${scrub(planId)}; trying again in ${scrub(Math.round(delayMs / 1000))} s`);
   }
 
   /** What Home's Needs attention says about a held plan. Broadcast only when it changes:
@@ -2366,10 +2457,10 @@ export class StageController {
 
   /** Whether the followed plan's service ended more than the rollover grace ago.
    *  An end that cannot be read is not over: the plan is not dropped on a guess. */
-  private async followedPlanOver(): Promise<boolean> {
+  private async followedPlanOver(acct?: PcoAccount): Promise<boolean> {
     if (!this.state.serviceTypeId || !this.state.planId) return false;
     if (this.followedPlanLive()) return false;
-    return (await this.planEnd(this.state.serviceTypeId, this.state.planId))?.over === true;
+    return (await this.planEnd(this.state.serviceTypeId, this.state.planId, acct))?.over === true;
   }
 
   /**
@@ -2380,33 +2471,33 @@ export class StageController {
    * the rollover fired, the scan picked the same plan back, and a retry was armed.
    * Not the live check: each caller asks that in its own place.
    */
-  private async planEnd(serviceTypeId: string, planId: string): Promise<{ at: number; over: boolean } | null> {
+  private async planEnd(serviceTypeId: string, planId: string, acct?: PcoAccount): Promise<{ at: number; over: boolean } | null> {
     // A failed read is "cannot say", which every caller reads as not over: the
     // plan is kept rather than dropped on a guess. Said once per outage of the
     // type, not once per live tick.
     const key = `end:${serviceTypeId}`;
     let endIso: string | null;
     try {
-      endIso = await pcoService.getServiceEnd(this.pcoAppId!, this.pcoSecret!, serviceTypeId, planId);
-    } catch (err) {
-      const decision = this.plansOutage.fail(key, errorMessage(err), Date.now());
-      if (decision.log) {
-        console.warn(`[plans] could not read when a plan's service ends, so it is not treated as over: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`);
-      }
+      endIso = await this.reads.read(key, () => pcoLive.getServiceEnd(serviceTypeId, planId, acct), {
+        outage: {
+          key,
+          back: (note) => `[plans] plan service ends can be read again${note}`,
+          down: (cause, note) => `[plans] could not read when a plan's service ends, so it is not treated as over: ${cause}${note}`,
+        },
+      });
+    } catch {
       return null;
     }
-    const recovered = this.plansOutage.ok(key, Date.now());
-    if (recovered.log) console.log(`[plans] plan service ends can be read again${scrub(recovered.note)}`);
     const at = endIso ? Date.parse(endIso) : NaN;
     if (!Number.isFinite(at)) return null;
     return { at, over: Date.now() > at + StageController.ROLLOVER_GRACE_MS };
   }
 
   async setPlan(id: string): Promise<StageState> {
-    this.assertPco();
+    const acct = pcoHttp.account();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
     // Any plan the manual picker offers, the last 30 days included.
-    const found = await this.findPlan(this.state.serviceTypeId, id);
+    const found = await this.findPlan(this.state.serviceTypeId, id, undefined, acct);
     if (!found) throw new Error(`Plan ${id} not found`);
 
     console.log(`[stage-controller] setPlan → ${scrub(id)} (${scrub(found.title)})`);
@@ -2415,14 +2506,10 @@ export class StageController {
   }
 
   async selectNextPlan(): Promise<StageState> {
-    this.assertPco();
+    const acct = pcoHttp.account();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
 
-    const plans = await pcoService.listUpcomingPlans(
-      this.pcoAppId!,
-      this.pcoSecret!,
-      this.state.serviceTypeId,
-    );
+    const plans = await pcoServicesApi.listUpcomingPlans(this.state.serviceTypeId, acct);
 
     if (plans.length === 0) {
       console.log("[stage-controller] selectNextPlan: no upcoming plans");
@@ -2450,12 +2537,23 @@ export class StageController {
    * Cross-service-type auto-follow: finds the nearest upcoming plan across all
    * allowed service types and switches to it. Empty allowedServiceTypeIds = all
    * service types are candidates.
+   *
+   * `from` is the plan an auto rollover is moving off. The scan reads Planning
+   * Center for seconds, and an operator can pick a plan or turn auto mode off
+   * meanwhile: with `from` it applies nothing once either has happened.
    */
-  async selectGlobalNextPlan(opts: { surfaceHold?: boolean } = {}): Promise<StageState> {
-    this.assertPco();
+  async selectGlobalNextPlan(opts: { surfaceHold?: boolean; from?: string } = {}): Promise<StageState> {
+    const acct = pcoHttp.account();
+    // The plan the scan expects to find followed, until it changes it itself.
+    let expected: string | null | undefined = opts.from;
+    const overtaken = (): boolean => {
+      if (expected === undefined || (this.state.planId === expected && this.state.planMode === "auto")) return false;
+      console.log(`[stage-controller] auto rollover — the plan or the mode changed while Planning Center was read; leaving what was chosen`);
+      return true;
+    };
     console.log("[stage-controller] selectGlobalNextPlan — scanning allowed service types");
 
-    const allTypes = await pcoService.listServiceTypes(this.pcoAppId!, this.pcoSecret!);
+    const allTypes = await pcoServicesApi.listServiceTypes(acct);
     const allowed = this.state.allowedServiceTypeIds;
     const candidates =
       allowed.length === 0
@@ -2476,8 +2574,8 @@ export class StageController {
 
     for (const type of candidates) {
       try {
-        const plans = await pcoService.listUpcomingPlans(this.pcoAppId!, this.pcoSecret!, type.id);
-        const recovered = this.plansOutage.ok(`hold:${type.id}`, Date.now());
+        const plans = await pcoServicesApi.listUpcomingPlans(type.id, acct);
+        const recovered = this.reads.outages.ok(`hold:${type.id}`, Date.now());
         if (recovered.log) {
           console.log(`[plans] ${scrub(type.name)}'s plans can be read again; auto mode follows the nearest plan again${scrub(recovered.note)}`);
         }
@@ -2496,7 +2594,7 @@ export class StageController {
         // into a burst of concurrent /plan_times calls that PCO answered with 429s.
         let nearest: PlanDTO | null = null;
         for (const p of plans) {
-          if ((await this.planEnd(type.id, p.id))?.over) {
+          if ((await this.planEnd(type.id, p.id, acct))?.over) {
             // Never the followed plan while Planning Center reports it live: a
             // service running long is not finished, whatever its planned end.
             const liveNow = p.id === this.state.planId && type.id === this.state.serviceTypeId && this.followedPlanLive();
@@ -2537,7 +2635,7 @@ export class StageController {
     // on one failed poll, and back on the next good one. The caller logs the throw.
     // Not for a plan already over: keeping it would hold last Sunday on screen
     // until every type answered. That one clears, as an empty week does.
-    if (!best && failed > 0 && !(await this.followedPlanOverSaid())) {
+    if (!best && failed > 0 && !(await this.followedPlanOverSaid(acct))) {
       throw new Error(`could not read the upcoming plans of ${failed} of ${candidates.length} service types; keeping the current plan`);
     }
 
@@ -2545,9 +2643,9 @@ export class StageController {
     // answer says nothing about the followed plan, which may well be sooner: the
     // plan holds, and moves only to one another type reports live now.
     const heldReason = this.state.planId && this.state.serviceTypeId ? failures.get(this.state.serviceTypeId) : undefined;
-    if (best && heldReason !== undefined && !(await this.followedPlanOverSaid())) {
-      const live = await this.liveElsewhere(answered);
-      if (!live.candidate) return this.holdFollowedPlan(candidates, heldReason, live.why, opts.surfaceHold === true);
+    if (best && heldReason !== undefined && !(await this.followedPlanOverSaid(acct))) {
+      const live = await this.liveElsewhere(answered, acct);
+      if (!live.candidate) return overtaken() ? this.state : this.holdFollowedPlan(candidates, heldReason, live.why, opts.surfaceHold === true);
       console.log(
         `[plans] following ${scrub(live.candidate.type.name)}'s plan ${scrub(live.candidate.plan.id)} (${scrub(live.candidate.plan.title)}), live in Planning Center, while the followed plan's service type cannot be read`,
       );
@@ -2557,10 +2655,12 @@ export class StageController {
     if (!best) {
       // No candidate has any upcoming plans — clear plan, keep service type or set null.
       console.log("[stage-controller] selectGlobalNextPlan — no upcoming plans found across all candidates");
+      if (overtaken()) return this.state;
       await this.clearPlan();
       return this.state;
     }
 
+    if (overtaken()) return this.state;
     // The service type's name and the plan's title are whatever somebody typed
     // into Planning Center. A plan titled `Sunday AM\n[stage-controller] plan
     // switched to 99999` used to become a second line on /log — which renders
@@ -2570,8 +2670,12 @@ export class StageController {
     );
 
     // Switch service type if needed and reload display slots.
-    if (this.state.serviceTypeId !== best.type.id) await this.applyServiceType(best.type);
-
+    if (this.state.serviceTypeId !== best.type.id) {
+      await this.applyServiceType(best.type);
+      // It follows no plan now, which is what the check before applyPlan expects.
+      if (expected !== undefined) expected = null;
+    }
+    if (overtaken()) return this.state;
     await this.applyPlan(best.plan);
     return this.state;
   }
@@ -2582,7 +2686,7 @@ export class StageController {
    * itself settles it without asking: switching away from a running service would
    * stop its recording. Asked only on that path, never on a normal poll.
    */
-  private async liveElsewhere(answered: Candidate[]): Promise<{ candidate: Candidate | null; why: string }> {
+  private async liveElsewhere(answered: Candidate[], acct: PcoAccount): Promise<{ candidate: Candidate | null; why: string }> {
     // A stale reading counts while its service is near now: the followed type
     // failing is exactly when its live read fails too.
     if (this.followedPlanLive()) {
@@ -2592,7 +2696,7 @@ export class StageController {
     const bySoonest = [...answered].sort((a, b) => (a.plan.sortDate ?? "\uffff").localeCompare(b.plan.sortDate ?? "\uffff"));
     for (const c of bySoonest) {
       try {
-        const live = await pcoService.getLive(this.pcoAppId!, this.pcoSecret!, c.type.id, c.plan.id, this.pcoCountdownTarget);
+        const live = await pcoLive.getLive(c.type.id, c.plan.id, acct);
         // What a recorder would start on: in an item, and near now. Stepping
         // through next week's plan in Planning Center Live is not a service.
         if (serviceRunning(live) && shouldRecordLive(live, false)) return { candidate: c, why: "" };
@@ -2607,8 +2711,8 @@ export class StageController {
   }
 
   /** followedPlanOver, said when it decides not to keep the plan. */
-  private async followedPlanOverSaid(): Promise<boolean> {
-    const over = await this.followedPlanOver();
+  private async followedPlanOverSaid(acct?: PcoAccount): Promise<boolean> {
+    const over = await this.followedPlanOver(acct);
     if (over) {
       console.log(`[plans] the followed plan ${scrub(this.state.planId)} (${scrub(this.state.planTitle)}) is over; not keeping it while Planning Center cannot be read in full`);
     }
@@ -2621,7 +2725,7 @@ export class StageController {
     const typeId = this.state.serviceTypeId!;
     const typeName = candidates.find((t) => t.id === typeId)?.name ?? this.state.serviceTypeName ?? typeId;
     // The kind carries `why`, so a live read that starts failing mid-hold is news.
-    const decision = this.plansOutage.fail(`hold:${typeId}`, `${reason}|${why}`, Date.now());
+    const decision = this.reads.outages.fail(`hold:${typeId}`, `${reason}|${why}`, Date.now());
     if (decision.log) {
       console.warn(
         `[plans] holding the followed plan ${scrub(this.state.planId)} (${scrub(this.state.planTitle)}): ${scrub(typeName)}'s plans could not be read — ${scrubCause(reason)}; ${scrub(why)}${scrub(decision.note)}`,
@@ -2640,8 +2744,7 @@ export class StageController {
     // to five minutes, and a type just removed lingered in it — where stepping
     // onto one of its plans wrote a real override for a service type the operator
     // had turned off, under an ordinary success toast.
-    this.upcomingCache = null;
-    this.upcomingOutage = null;
+    this.reads.clear((key) => key.startsWith(UPCOMING_LIST));
     this.broadcast();
 
     // Returns NOW. The re-selection sweep used to be awaited here, which froze the
@@ -2759,11 +2862,9 @@ export class StageController {
       );
       return { members: [] as TeamMemberDTO[], reason: scrub(raw) };
     };
-    if (!this.pcoAppId || !this.pcoSecret) return unavailable("Planning Center is not configured.");
+    if (!pcoHttp.configured) return unavailable("Planning Center is not configured.");
     try {
-      const members = await pcoService.listTeamMembers(
-        this.pcoAppId,
-        this.pcoSecret,
+      const members = await pcoServicesApi.listTeamMembers(
         serviceTypeId,
         planId,
       );
@@ -3003,8 +3104,13 @@ export class StageController {
     const boardId = this.boardFor(scope, key);
     const promoted = await slotsStore.promoteOverride(boardId, planId);
     if (!promoted) {
+      // Saved but not promoted: the store skips a slot list it cannot read.
+      const saved = (await slotsStore.getOverride(boardId, planId)) !== null;
       throw new SlotsNotFoundError(
-        `No slots are saved for that plan on ${scope} ${key}, so there is nothing to promote.`,
+        saved
+          ? `The slots saved for that plan on ${scope} ${key} are not a list the server can read, so they were not made the default. They stay saved as they are; the log names them.`
+          : `No slots are saved for that plan on ${scope} ${key}, so there is nothing to promote.`,
+        saved ? 409 : 404,
       );
     }
     console.log(
@@ -3148,10 +3254,13 @@ export class StageController {
       .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));
   }
 
-  /** A name a board may have: trimmed and not blank. */
+  /** A name a board may have: trimmed, not blank, one line, and at most
+   *  MAX_BOARD_NAME characters. It is drawn on one line on the Mic slots page
+   *  and quoted in every refusal that names the board. */
   private boardName(name: unknown): string {
     const trimmed = typeof name === "string" ? name.trim() : "";
     if (!trimmed) throw new SlotsNotFoundError("A board needs a name.", 400);
+    if (!isOneLine(trimmed, MAX_BOARD_NAME)) throw new SlotsNotFoundError(`A board name must be one line of at most ${MAX_BOARD_NAME} characters.`, 400);
     return trimmed;
   }
 
@@ -3171,14 +3280,13 @@ export class StageController {
       return this.duplicateBoardRecord(from.boardId, name);
     }
     if (from && "presetId" in from) {
-      const preset = (await presetsStore.load()).find((p) => p.id === from.presetId);
-      if (!preset) throw new SlotsNotFoundError(`There is no saved layout ${from.presetId}.`);
+      const preset = this.savedLayout(await presetsStore.load(), from.presetId);
       const into = target ?? (this.state.serviceTypeId ? { kind: "default" as const, serviceTypeId: this.state.serviceTypeId } : null);
       if (!into) throw new SlotsNotFoundError("No service type is selected, so there is nowhere to put the saved layout.", 400);
       // The same check a slot save makes: an override under another type's plan
       // is one resolve never shows and pruning never dates.
       await this.assertTargetPlanBelongs(into);
-      const slots = preset.slots.map((s) => ({ ...s, id: randomUUID() }));
+      const slots = this.presetSlots(preset).map((s) => ({ ...s, id: randomUUID() }));
       const dated = this.datedTarget(into);
       const layouts =
         dated.kind === "default"
@@ -3199,8 +3307,11 @@ export class StageController {
     const before = this.boards.get(this.boardFor("board", boardId)) as SlotBoardMeta;
     const name = patch.name !== undefined ? this.boardName(patch.name) : undefined;
     const cw = patch.columnWidthIn;
-    if (cw !== undefined && cw !== null && positiveOrNull(cw) === null) {
-      throw new SlotsNotFoundError("A column width must be a positive number of inches, or null.", 400);
+    if (cw !== undefined && cw !== null && (positiveOrNull(cw) === null || cw > MAX_COLUMN_WIDTH_IN)) {
+      throw new SlotsNotFoundError(
+        `A column width must be more than 0 and at most ${MAX_COLUMN_WIDTH_IN} inches, or null.`,
+        400,
+      );
     }
     const saved = await slotsStore.updateBoard(boardId, { ...(name !== undefined ? { name } : {}), ...(cw !== undefined ? { columnWidthIn: cw } : {}) });
     if (!saved) throw new SlotsNotFoundError(`There is no board ${boardId}.`);
@@ -3221,7 +3332,7 @@ export class StageController {
   /** `POST /api/boards/:id/duplicate`: the new board's id. */
   async duplicateBoard(boardId: string, rawName?: unknown): Promise<string> {
     const src = this.boards.get(this.boardFor("board", boardId)) as SlotBoardMeta;
-    const name = rawName === undefined ? `${src.name} copy` : this.boardName(rawName);
+    const name = rawName === undefined ? copyName(src.name, MAX_BOARD_NAME) : this.boardName(rawName);
     return this.duplicateBoardRecord(boardId, name);
   }
 
@@ -3656,7 +3767,7 @@ export class StageController {
 
   /** The keyword that lets a plan item start the testimonies by itself. */
   async setBaptismAutoStart(partial: Partial<BaptismAutoStart>): Promise<StageState> {
-    const cur = this.state.baptismAutoStart ?? { enabled: false, testimonyKeyword: "baptism stories" };
+    const cur = readBaptismAutoStart(this.state.baptismAutoStart);
     const next: BaptismAutoStart = { ...cur, ...partial, testimonyKeyword: (partial.testimonyKeyword ?? cur.testimonyKeyword).slice(0, MAX_TESTIMONY_KEYWORD) };
     await this.commitSetting({ baptismAutoStart: next });
     this.broadcast();
@@ -3677,8 +3788,7 @@ export class StageController {
    * Rejects an unknown zone rather than storing it: a typo here would silently
    * move every schedule and day-of-week condition back to the host clock.
    */
-  async setTimezone(tz: string | null): Promise<StageState> {
-    const next = tz && tz.trim() ? tz.trim() : null;
+  async setTimezone(next: string | null): Promise<StageState> {
     if (next !== null && !isValidTimeZone(next)) throw new Error(`Unknown time zone: ${next}`);
     console.log(`[stage-controller] setTimezone -> ${scrub(next ?? "follow host")} (host is ${scrub(hostTimeZone())})`);
     await this.commitSetting({ timezone: next });
@@ -3713,16 +3823,17 @@ export class StageController {
   private plansByType = new Map<string, string[]>();
 
   async refreshServiceWindows(): Promise<void> {
-    if (!this.pcoAppId || !this.pcoSecret) {
+    if (!pcoHttp.configured) {
       this.windowsByPlan.clear();
       this.plansByType.clear();
       serviceWindow.setWindows([]);
       return;
     }
+    const acct = pcoHttp.account();
     const { leadMin, tailMin } = this.state.reconnectSchedule;
     const leadMs = leadMin * 60_000, tailMs = tailMin * 60_000;
     try {
-      const allTypes = await pcoService.listServiceTypes(this.pcoAppId, this.pcoSecret);
+      const allTypes = await pcoServicesApi.listServiceTypes(acct);
       const allowed = this.state.allowedServiceTypeIds;
       const types = allowed.length ? allTypes.filter((t) => allowed.includes(t.id)) : allTypes;
       const windows: { open: number; close: number }[] = [];
@@ -3746,7 +3857,7 @@ export class StageController {
       };
       for (const t of types) {
         let listed = true;
-        const plans = await pcoService.listUpcomingPlans(this.pcoAppId, this.pcoSecret, t.id).catch(() => {
+        const plans = await pcoServicesApi.listUpcomingPlans(t.id, acct).catch(() => {
           gaps++;
           listed = false;
           return [] as PlanDTO[];
@@ -3761,7 +3872,7 @@ export class StageController {
         for (const p of next) {
           const key = `${t.id}:${p.id}`;
           let read = true;
-          const times = await pcoService.listPlanTimes(this.pcoAppId, this.pcoSecret, t.id, p.id).catch(() => {
+          const times = await pcoLive.listPlanTimes(t.id, p.id, acct).catch(() => {
             gaps++;
             read = false;
             return [];
@@ -3776,6 +3887,13 @@ export class StageController {
           byPlan.set(key, { open: Math.min(...starts) - leadMs, close: (ends.length ? Math.max(...ends) : Math.max(...starts)) + tailMs });
         }
       }
+      // Planning Center switched off or to another account while this read ran: what it
+      // found is no longer the schedule, and the run the change started has set or will
+      // set the windows. Left to that run, as an answer from the old account would be.
+      if (!pcoHttp.inUse(acct)) {
+        console.log("[stage-controller] reconnect windows read under a Planning Center account no longer in use; discarded");
+        return;
+      }
       this.windowsByPlan = byPlan;
       this.plansByType = plansByType;
       windows.push(...byPlan.values());
@@ -3785,6 +3903,7 @@ export class StageController {
         serviceWindow.markUnknown();
         console.warn(`[stage-controller] reconnect windows recomputed with ${scrub(gaps)} plan read(s) failing, so the schedule counts as unknown until the next refresh; ${scrub(kept)} window(s) kept from the last good read`);
       } else {
+        this.noteIfKnown();
         console.log(`[stage-controller] reconnect windows recomputed: ${scrub(windows.length)}`);
       }
     } catch (err) {
@@ -3861,7 +3980,10 @@ export class StageController {
           const until = serviceWindow.activeUntil(now.getTime());
           console.log(`[stage-controller] auto-update waits: its scheduled time fell inside a planned service window, open until ${scrub(clockWithDayOf(until ?? now.getTime(), now.getTime()))}; it applies at the first check after the window closes, with no service under way`);
         } else {
-          console.log(`[stage-controller] auto-update waits: a service is under way (${scrub(this.serviceActivity().reasons.join(", "))}); it applies at the first check after it is not, outside a service window`);
+          // An unknown state holds it as a service would (service-activity.ts restartLock), for a while.
+          const reasons = this.serviceActivity().reasons;
+          const forAWhile = reasons.includes(STATE_UNKNOWN) ? `; not knowing holds it at most ${UNKNOWN_HOLD_MS / 60_000} min from the start or the last time the state was known` : "";
+          console.log(`[stage-controller] auto-update waits: a service is under way (${scrub(reasons.join(", "), 400)})${scrub(forAWhile)}; it applies at the first check after it is not, outside a service window`);
         }
       }
       if (decision.apply) {
@@ -4019,14 +4141,14 @@ export class StageController {
    *  channel label. Persisted + broadcast so kiosks recolor live. */
   async setCaptionChannelColor(channel: string, color: string | null): Promise<StageState> {
     const key = channel.trim();
+    // The route holds both to their rules (a channel name, a hex color or null); these
+    // are for a caller that did not, and refuse rather than answer ok having saved nothing.
     // A restore refuses these keys, so a save must never write one.
-    if (!key || !isSafeKey(key)) return this.state;
+    if (!key || !isSafeKey(key)) throw new Refused("a caption channel needs a name");
+    if (color !== null && !CAPTION_COLOR.test(color.trim())) throw new Refused("a caption color is a hex color, or null to go back to automatic");
     const colors = new Map(Object.entries(this.state.captionChannelColors));
-    if (color && CAPTION_COLOR.test(color.trim())) {
-      colors.set(key, normalizeCaptionColor(color));
-    } else {
-      colors.delete(key); // null/invalid → revert to auto
-    }
+    if (color !== null) colors.set(key, normalizeCaptionColor(color));
+    else colors.delete(key);
     const next = Object.fromEntries(colors);
     await this.commitSetting({ captionChannelColors: next });
     this.broadcast();
@@ -4075,6 +4197,24 @@ export class StageController {
 
   // ── Presets ───────────────────────────────────────────────────────────
 
+  /** The saved layout (slot preset) with this id, or a 404 (the id logged): recall,
+   *  rename, overwrite, delete and a board made from one all refuse the same way. */
+  private savedLayout(presets: readonly SlotPreset[], id: string): SlotPreset {
+    const preset = presets.find((p) => p.id === id);
+    if (!preset) {
+      // The reply names it as the page does; the id is for whoever reads the log.
+      console.warn(`[stage-controller] saved layout refused: ${scrub(id)} not found`);
+      throw new SlotsNotFoundError("That saved layout no longer exists.");
+    }
+    return preset;
+  }
+
+  /** Refuses as a write to it would when there is no saved layout with this id:
+   *  a PATCH that changes nothing still says the layout is gone. */
+  async requirePreset(id: string): Promise<void> {
+    this.savedLayout(await presetsStore.load(), id);
+  }
+
   async listPresets(): Promise<SlotPreset[]> {
     return presetsStore.load();
   }
@@ -4113,7 +4253,6 @@ export class StageController {
   }
 
   private async savePresetOf(boardId: string | null, what: string, name: string): Promise<SlotPreset[]> {
-    const presets = await presetsStore.load();
     const rawSlots = boardId ? (this.rawSlotsByBoard.get(boardId) ?? (await this.rawFor(boardId))) : [];
     // REFUSE rather than save nothing. This used to be `?? []`, so a target with
     // no entry in rawSlotsByView — every custom view, whose slots live per layout
@@ -4132,9 +4271,7 @@ export class StageController {
       createdAt: new Date().toISOString(),
       ...(boardId ? { boardId } : {}),
     };
-    const updated = [...presets, newPreset];
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => [...presets, newPreset]);
   }
 
   /**
@@ -4151,9 +4288,7 @@ export class StageController {
     slotsTarget?: SlotsTarget,
   ): Promise<{ state: StageState; viewId: string }> {
     const viewId = this.viewIdForTarget(target);
-    const presets = await presetsStore.load();
-    const preset = presets.find((p) => p.id === id);
-    if (!preset) throw new Error(`Preset ${id} not found`);
+    const preset = this.savedLayout(await presetsStore.load(), id);
 
     // Refuse rather than write somewhere nothing reads. A custom view's slots live
     // per layout object, and a view that owns no slots at all (one embedding
@@ -4169,19 +4304,40 @@ export class StageController {
     console.log(`[stage-controller] applyPreset "${scrub(preset.name)}" (${scrub(id)}) for view=${scrub(viewId)}`);
 
     // Deep-clone with fresh slot ids so applied slots are independent of the preset.
-    const slots: Slot[] = preset.slots.map((s) => ({ ...s, id: randomUUID() }));
+    const slots: Slot[] = this.presetSlots(preset).map((s) => ({ ...s, id: randomUUID() }));
     // Lands on whichever target the editor is showing: recalling an arrangement
     // while looking at this week's board must not rewrite the type's default.
     const state = await this.setViewSlots(viewId, slots, slotsTarget);
     return { state, viewId };
   }
 
+  /**
+   * A saved layout's slots, to recall. Refused (400) when any of them cannot
+   * be read: recalling the rest would report success having placed less than
+   * the layout holds. The preset stays saved as it is, and the log names each
+   * slot (readableSlots); saving over it replaces them.
+   */
+  private presetSlots(preset: SlotPreset): Slot[] {
+    const stored: unknown = preset.slots;
+    const slots = readableSlots(stored, `saved layout "${preset.name}"`);
+    const unreadable = Array.isArray(stored) ? stored.length - slots.length : 1;
+    if (unreadable > 0) {
+      throw new SlotsNotFoundError(
+        `The saved layout "${preset.name}" has ${unreadable === 1 ? "a slot" : `${unreadable} slots`} the server cannot read, so it was not recalled. The log names ${unreadable === 1 ? "it" : "them"}; save over the layout to replace ${unreadable === 1 ? "it" : "them"}.`,
+        400,
+      );
+    }
+    return slots;
+  }
+
   async deletePreset(id: string): Promise<SlotPreset[]> {
+    // Checked on the list the write is built on: a delete of one already gone is a 404.
+    const presets = await presetsStore.update((presets) => {
+      this.savedLayout(presets, id);
+      return presets.filter((p) => p.id !== id);
+    });
     console.log(`[stage-controller] deletePreset ${scrub(id)}`);
-    const presets = await presetsStore.load();
-    const updated = presets.filter((p) => p.id !== id);
-    await presetsStore.save(updated);
-    return updated;
+    return presets;
   }
 
   /** Add a saved layout from data. `boardId` records the board it came from, so
@@ -4189,7 +4345,6 @@ export class StageController {
    *  as a pointer at nothing. */
   async importPreset(name: string, slots: Slot[], boardId?: string): Promise<SlotPreset[]> {
     if (boardId !== undefined) this.boardFor("board", boardId);
-    const presets = await presetsStore.load();
     const newPreset: SlotPreset = {
       id: randomUUID(),
       name: name.trim() || "Imported",
@@ -4198,38 +4353,38 @@ export class StageController {
       ...(boardId !== undefined ? { boardId } : {}),
     };
     console.log(`[stage-controller] importPreset "${scrub(newPreset.name)}" (${scrub(newPreset.slots.length)} slots)`);
-    const updated = [...presets, newPreset];
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => [...presets, newPreset]);
   }
 
   /** Reorder the preset bank to match `orderedIds` (unknown ids ignored, missing
    *  ones appended) — mirrors reorderViews. */
   async reorderPresets(orderedIds: string[]): Promise<SlotPreset[]> {
-    const presets = await presetsStore.load();
-    const byId = new Map(presets.map((p) => [p.id, p]));
-    const reordered: SlotPreset[] = [];
-    for (const id of orderedIds) {
-      const p = byId.get(id);
-      if (p) {
-        reordered.push(p);
-        byId.delete(id);
+    const reordered = await presetsStore.update((presets) => {
+      const byId = new Map(presets.map((p) => [p.id, p]));
+      const out: SlotPreset[] = [];
+      for (const id of orderedIds) {
+        const p = byId.get(id);
+        if (p) {
+          out.push(p);
+          byId.delete(id);
+        }
       }
-    }
-    for (const p of byId.values()) reordered.push(p);
+      for (const p of byId.values()) out.push(p);
+      return out;
+    });
     console.log(`[stage-controller] reorderPresets → ${scrub(reordered.map((p) => p.id).join(", "))}`);
-    await presetsStore.save(reordered);
     return reordered;
   }
 
   async renamePreset(id: string, name: string): Promise<SlotPreset[]> {
-    const presets = await presetsStore.load();
     const trimmed = name.trim();
-    if (!trimmed) return presets;
+    if (!trimmed) return presetsStore.load();
+    const presets = await presetsStore.update((presets) => {
+      this.savedLayout(presets, id);
+      return presets.map((p) => (p.id === id ? { ...p, name: trimmed } : p));
+    });
     console.log(`[stage-controller] renamePreset ${scrub(id)} → "${scrub(trimmed)}"`);
-    const updated = presets.map((p) => (p.id === id ? { ...p, name: trimmed } : p));
-    await presetsStore.save(updated);
-    return updated;
+    return presets;
   }
 
   /** Replace a preset's slots with the target view's current slots (a "save over"
@@ -4244,8 +4399,6 @@ export class StageController {
   // way savePreset reads them, so a custom view's one widget counts.
   async overwritePreset(id: string, target: string, explicitSlots?: Slot[], newBoardId?: string): Promise<SlotPreset[]> {
     if (newBoardId !== undefined) this.boardFor("board", newBoardId);
-    const presets = await presetsStore.load();
-    if (!presets.find((p) => p.id === id)) throw new Error(`Preset ${id} not found`);
     let rawSlots: Slot[];
     if (explicitSlots !== undefined) {
       rawSlots = explicitSlots;
@@ -4257,13 +4410,12 @@ export class StageController {
       throw new SlotsNotFoundError("A saved layout cannot be overwritten with no slots.", 400);
     }
     console.log(`[stage-controller] overwritePreset ${scrub(id)} (${scrub(rawSlots.length)} slots)`);
-    const updated = presets.map((p) =>
-      p.id === id
-        ? { ...p, slots: stripResolvedFields(rawSlots).map((s) => ({ ...s, id: randomUUID() })), ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) }
-        : p,
-    );
-    await presetsStore.save(updated);
-    return updated;
+    const slots = stripResolvedFields(rawSlots).map((s) => ({ ...s, id: randomUUID() }));
+    // Checked on the list the write is built on: a delete landing first is a 404.
+    return presetsStore.update((presets) => {
+      this.savedLayout(presets, id);
+      return presets.map((p) => (p.id === id ? { ...p, slots, ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) } : p));
+    });
   }
 
   // ── Views (content) ─────────────────────────────────────────────────
@@ -4340,7 +4492,7 @@ export class StageController {
   /**
    * The one write behind every setter that changes fields on a single view: patch
    * it, log, assign the state, save, recompute, broadcast. The views twin of
-   * commitOutputPatch, for the setters with nothing of their own to do between the
+   * patchOutput, for the setters with nothing of their own to do between the
    * save and the broadcast. The caller has already refused what it refuses and
    * built `logLine` with scrub() on every value it carries.
    */
@@ -4483,14 +4635,26 @@ export class StageController {
     return this.viewWrites.enqueue(() => this.setViewSlotsLayoutNow(id, slotsLayout));
   }
 
+  /**
+   * The column width a screen's or widget's old `slotsLayout` sets on its board:
+   * a positive number, held to the ceiling a PATCH is (MAX_COLUMN_WIDTH_IN, as a
+   * restore and an import hold it). Anything else sets nothing, as a
+   * non-positive one never did, rather than failing a save half-way through.
+   */
+  private async adoptColumnWidth(boardId: string | null, raw: unknown): Promise<void> {
+    const sent = positiveOrNull(raw);
+    const columnWidthIn = fitColumnWidth(sent);
+    if (columnWidthIn === null || !boardId || !this.boards.has(boardId) || this.boards.get(boardId)?.columnWidthIn === columnWidthIn) return;
+    if (sent !== columnWidthIn) {
+      console.log(`[boards] "${scrub(this.boards.get(boardId)!.name)}" (${scrub(boardId)}): a column width of ${scrub(sent)}in was held to ${scrub(MAX_COLUMN_WIDTH_IN)}in, the widest a board may be`);
+    }
+    await this.updateBoard(boardId, { columnWidthIn });
+  }
+
   private async setViewSlotsLayoutNow(id: string, slotsLayout: ViewSlotsLayout | null): Promise<StageState> {
     const view = this.requireView(id, "views:setSlotsLayout");
     const displayWidthIn = slotsLayout ? positiveOrNull(slotsLayout.displayWidthIn) : null;
-    const columnWidthIn = slotsLayout ? positiveOrNull(slotsLayout.columnWidthIn) : null;
-    const boardId = viewBoardId(view);
-    if (columnWidthIn !== null && boardId && this.boards.has(boardId) && this.boards.get(boardId)?.columnWidthIn !== columnWidthIn) {
-      await this.updateBoard(boardId, { columnWidthIn });
-    }
+    await this.adoptColumnWidth(viewBoardId(view), slotsLayout?.columnWidthIn);
     return this.commitViewPatch(
       id,
       { slotsLayout: displayWidthIn !== null ? { displayWidthIn } : null },
@@ -4576,7 +4740,7 @@ export class StageController {
 
   private async setViewLayoutNow(id: string, layout: LayoutDTO, expectedRev?: number): Promise<StageState> {
     const current = this.requireView(id, "views:setLayout");
-    const rev = current.layoutRev ?? 0;
+    const rev = layoutRevOf(current.layoutRev);
     if (expectedRev !== undefined && expectedRev !== rev) {
       console.log(`[stage-controller] setViewLayout id=${scrub(id)} refused: the editor opened rev=${scrub(expectedRev)}, it is at rev=${scrub(rev)}`);
       throw new LayoutConflictError(id, expectedRev, rev);
@@ -4587,7 +4751,10 @@ export class StageController {
     // start may be weeks away. A failure is logged and the layout saves as sent.
     const converted = await runActionButtonMigration([{ ...current, layout: pointedGrids }], { onSave: true, deps: await liveRulesDeps() });
     if (converted.failure) console.error(scrub(converted.failure));
-    const pointed = converted.views[0]!.layout!;
+    const sent = converted.views[0]!.layout!;
+    // What the editor never showed (an entry that is not a layout object) is
+    // kept: see keepUnreadableObjects.
+    const pointed = { ...sent, objects: keepUnreadableObjects(current.layout?.objects, sent.objects) };
     const views = this.state.views.map((v) => (v.id === id ? { ...v, layout: pointed, layoutRev: rev + 1 } : v));
     const objectCount = Array.isArray(layout.objects) ? layout.objects.length : 0;
     console.log(`[stage-controller] setViewLayout id=${scrub(id)} (${scrub(objectCount)} objects) rev=${scrub(rev + 1)}`);
@@ -4633,7 +4800,7 @@ export class StageController {
           : o,
       );
       if (objects === view.layout.objects) return null;
-      const layoutRev = (view.layoutRev ?? 0) + 1;
+      const layoutRev = layoutRevOf(view.layoutRev) + 1;
       await this.commitViewPatch(
         view.id,
         { layout: { ...view.layout, objects }, layoutRev },
@@ -4703,10 +4870,7 @@ export class StageController {
       } else {
         boardId = typeof c.boardId === "string" && c.boardId ? c.boardId : (stored.get(objectId) ?? null);
       }
-      const columnWidthIn = positiveOrNull(c.slotsLayout?.columnWidthIn);
-      if (columnWidthIn !== null && boardId && this.boards.has(boardId) && this.boards.get(boardId)?.columnWidthIn !== columnWidthIn) {
-        await this.updateBoard(boardId, { columnWidthIn });
-      }
+      await this.adoptColumnWidth(boardId, c.slotsLayout?.columnWidthIn);
       const displayWidthIn = "slotsLayout" in c ? positiveOrNull(c.slotsLayout?.displayWidthIn) : gridDisplayWidthIn(c);
       replace.set(objectId, pointedGrid(c, boardId, displayWidthIn));
     }
@@ -4784,7 +4948,7 @@ export class StageController {
       if (!boardId || !this.boards.has(boardId)) return boardId;
       let id = fresh.get(boardId);
       if (!id) {
-        id = await this.duplicateBoardRecord(boardId, `${this.boards.get(boardId)?.name ?? boardId} copy`);
+        id = await this.duplicateBoardRecord(boardId, copyName(this.boards.get(boardId)?.name ?? boardId, MAX_BOARD_NAME));
         fresh.set(boardId, id);
       }
       return id;
@@ -4813,7 +4977,7 @@ export class StageController {
   private async copyViewRecord(id: string, name: string | undefined, copyBoards: boolean): Promise<View> {
     const src = this.requireView(id, "views:duplicate");
     const newId = await this.allocateViewId();
-    const cloned = this.cloneViewRecord(src, newId, name?.trim() || `${src.name} copy`);
+    const cloned = this.cloneViewRecord(src, newId, name?.trim() || copyName(src.name, MAX_VIEW_NAME));
     const copy = copyBoards ? await this.giveCopyItsOwnBoards(cloned.copy) : cloned.copy;
     console.log(
       `[stage-controller] duplicateView ${scrub(id)} → ${scrub(newId)} "${scrub(copy.name)}"${scrub(copyBoards ? " with its own boards" : "")}`,
@@ -5093,7 +5257,7 @@ export class StageController {
             // the same synchronous turn as the assignment below: createScreen
             // checks the same things first so a refusal costs nothing, but by the
             // time this runs another write may have taken the slug or turned the
-            // view into something else. See commitOutputPatch's `check`.
+            // view into something else. See patchOutput.
             if (slug) {
               const verdict = validateSlug(slug, [...this.takenSlugs(), id]);
               if (!verdict.ok) throw new Error(verdict.reason);
@@ -5108,7 +5272,7 @@ export class StageController {
             const outputs = [...this.state.outputs, created];
             // State FIRST, in the same synchronous turn as the read above and
             // before the write — what createView, duplicateView and
-            // commitOutputPatch all do. Assigning it after the await instead let
+            // patchOutput all do. Assigning it after the await instead let
             // this line clobber, in memory, an edit that landed while the write
             // was in flight. The queue above is what stops the disk half: that
             // edit's patch used to land AFTER this write and replace the whole
@@ -5143,62 +5307,177 @@ export class StageController {
   }
 
   async renameOutput(id: string, name: string): Promise<StageState> {
-    const trimmed = name.trim();
-    if (!trimmed) throw new Error("outputs:rename — name must be non-empty");
-    this.requireOutput(id, "outputs:rename");
-    return this.commitOutputPatch(
-      id,
-      { name: trimmed },
-      `[stage-controller] renameOutput id=${scrub(id)} name="${scrub(trimmed)}"`,
-    );
+    return this.patchOutput(id, { name });
   }
 
   /**
-   * Write fields onto one Output and push the result everywhere it has to go.
+   * Set any of a screen's fields in ONE write: every field is checked before any
+   * lands, so refusing one leaves the screen as it was. PATCH /api/outputs/:id
+   * used to write them one at a time, and a rotation refused after a blackout
+   * answered 400 with the screen already black.
    *
-   * The tail every single-field output mutator shared, verbatim, in SIX places:
-   * patch the array, persist, re-resolve so each kiosk's ResolvedOutput
-   * descriptor follows, broadcast, return. Extracted when "hide the top bar"
-   * would have made it a seventh — the duplication this repository pays for
-   * most, and the one whose copies drift. A caller that refuses some values
-   * (setOutputView, setOutputSlug) validates first and then comes
-   * here.
-   *
-   * One entry, patched. Writes of the whole list (dropView's unroute,
-   * removeOutput, reorderOutputs, stripUnknownOutputGroups) call commitOutputs,
-   * which this ends in; the legacy migration at boot writes views alongside and
-   * patches directly.
-   *
-   * `recomputeResolved` is not optional and not a caller's choice: an Output
-   * field the kiosk reads lives on ResolvedOutput too, so skipping it leaves
-   * every display rendering the previous value.
-   *
-   * `check` is where a caller that refuses some values refuses them. It runs
-   * inside the write queue, against the state as it is at that moment, in the
-   * same synchronous turn as the assignment, and throws to refuse. A check run
-   * before the call joined the queue is a check on a state that may be gone by
-   * the time the write lands: two screens both found /wing free and both took
-   * it.
+   * A value refused whatever the state (a rotation of 45, an empty name) is
+   * refused before the queue. One judged against the state (a slug another
+   * screen holds, a group or view deleted meanwhile, the view's kind against
+   * `expectSurface`) is judged in the write's turn, before anything is assigned.
+   * Each field that changes logs its own line. A field already set that way
+   * (text size, rotation, video mode) writes nothing, and a patch of only those
+   * writes nothing at all.
    */
-  private async commitOutputPatch(
-    id: string,
-    patch: Partial<Output>,
-    logLine: string,
-    check?: (output: Output) => void,
-  ): Promise<StageState> {
-    await this.outputWrites.enqueue(async () => {
-      if (check) {
-        const current = this.state.outputs.find((o) => o.id === id);
-        if (!current) throw new Error(`output ${id} not found`);
-        check(current);
+  async patchOutput(id: string, fields: OutputPatch): Promise<StageState> {
+    this.requireOutput(id, "outputs:update");
+    const steps: OutputStep[] = [];
+    let roleBefore: { controlSurface: boolean; screen: string } | undefined;
+    const { viewId } = fields;
+    if (viewId !== undefined) {
+      if (viewId !== null) this.requireView(viewId, "outputs:setView");
+      // Home has no geometry: it is a stack of cards sized for a browser column,
+      // edited in its own tab, so on a screen it would render as exactly that. The
+      // picker does not offer it, but an API call or a restored config still can.
+      if (viewId === HOME_VIEW_ID) {
+        throw new Error(
+          `"Home" is the operator's front page, not a screen. Make a view for this screen instead.`,
+        );
       }
-      console.log(scrub(logLine, 400));
-      const outputs = this.state.outputs.map((o) => (o.id === id ? { ...o, ...patch } : o));
-      await this.commitOutputs(outputs);
+      // Either kind of view may go on any screen: the view decides whether the
+      // screen's buttons work, so there is no pairing to refuse. Asking the
+      // operator before a screen goes live is the client's job; `expectSurface` is
+      // how it makes the server hold the answer to what it asked about.
+      steps.push({
+        // Against the views as they are in the write's turn: a view deleted while
+        // this waited its turn must not be pointed at.
+        build: (current) => {
+          const view = viewId === null ? undefined : this.requireView(viewId, "outputs:setView");
+          if (viewId !== null) this.assertViewNotBeingDeleted(viewId);
+          if (view) this.assertViewIsExpectedKind(view, fields.expectSurface);
+          roleBefore = { controlSurface: screenIsControlSurface(current, this.state.views), screen: screenName(current) };
+          return { viewId };
+        },
+        log: () => `[stage-controller] setOutputView output=${scrub(id)} → view=${scrub(viewId ?? "(none)")}`,
+      });
+    }
+    if (fields.name !== undefined) {
+      const name = fields.name.trim();
+      if (!name) throw new Error("outputs:rename — name must be non-empty");
+      steps.push({ build: () => ({ name }), log: () => `[stage-controller] renameOutput id=${scrub(id)} name="${scrub(name)}"` });
+    }
+    const { blackout, locked, hideTopBar, allowHls } = fields;
+    if (blackout !== undefined) {
+      steps.push({ build: () => ({ blackout }), log: () => `[stage-controller] setOutputBlackout output=${scrub(id)} → ${scrub(blackout ? "ON" : "off")}` });
+    }
+    if (locked !== undefined) {
+      steps.push({ build: () => ({ locked }), log: () => `[stage-controller] setOutputLocked output=${scrub(id)} → ${scrub(locked ? "LOCKED" : "unlocked")}` });
+    }
+    if (hideTopBar !== undefined) {
+      steps.push({ build: () => ({ hideTopBar }), log: () => `[stage-controller] setOutputHideTopBar output=${scrub(id)} → ${scrub(hideTopBar ? "HIDDEN" : "shown")}` });
+    }
+    if (allowHls !== undefined) {
+      steps.push({ build: () => ({ allowHls }), log: () => `[stage-controller] setOutputAllowHls output=${scrub(id)} → ${scrub(allowHls ? "allowed" : "WebRTC only")}` });
+    }
+    // The fields typed `unknown` count as sent when their key is there, whatever
+    // the value: setOutputGroups(id, undefined) is a refusal, not a no-op.
+    const sent = (k: keyof OutputPatch): boolean => Object.hasOwn(fields, k);
+    const { groups } = fields;
+    if (sent("groups")) {
+      if (!isStringList(groups)) {
+        throw new Error("outputs:setGroups — groups must be an array of group ids");
+      }
+      let names = "";
+      steps.push({
+        // Against the groups as they are in the write's turn: one deleted while this
+        // waited would be written on dangling, after the strip a delete runs.
+        build: () => {
+          const config = messagingStore.get().groups;
+          const known = new Set(config.map((g) => g.id));
+          const missing = groups.find((g) => !known.has(g));
+          if (missing !== undefined) {
+            throw new Error(`outputs:setGroups — no message group has the id ${missing}`);
+          }
+          const chosen = config.filter((g) => groups.includes(g.id));
+          names = chosen.map((g) => g.name).join(", ");
+          return { groups: chosen.map((g) => g.id) };
+        },
+        log: () => `[stage-controller] setOutputGroups output=${scrub(id)} → ${scrub(names || "no groups")}`,
+      });
+    }
+    if (sent("textSize")) {
+      // A display opened with `?text=` on every boot sends the size it already has;
+      // writing it each time would rewrite the settings file and log a line.
+      if (!isStorableTextSize(fields.textSize)) {
+        throw new Error(`outputs:setTextSize — textSize must be a number from ${MIN_TEXT_SIZE} to ${MAX_TEXT_SIZE}`);
+      }
+      const textSize = clampTextSize(fields.textSize);
+      steps.push({
+        build: (current) => (current.textSize === textSize ? null : { textSize }),
+        log: () => `[stage-controller] setOutputTextSize output=${scrub(id)} → ${scrub(textSize)}%`,
+      });
+    }
+    const { rotation } = fields;
+    if (sent("rotation")) {
+      if (!isRotation(rotation)) {
+        throw new Error(`outputs:setRotation — rotation must be one of ${ROTATIONS.join(", ")}`);
+      }
+      steps.push({
+        build: (current) => ((current.rotation ?? 0) === rotation ? null : { rotation }),
+        log: () => `[stage-controller] setOutputRotation output=${scrub(id)} → ${scrub(rotation)}`,
+      });
+    }
+    const { videoMode } = fields;
+    if (sent("videoMode")) {
+      if (!isVideoMode(videoMode)) {
+        throw new Error(`outputs:setVideoMode — videoMode must be one of ${VIDEO_MODES.join(", ")}`);
+      }
+      steps.push({
+        build: (current) => ((current.videoMode ?? DEFAULT_VIDEO_MODE) === videoMode ? null : { videoMode }),
+        log: () => `[stage-controller] setOutputVideoMode output=${scrub(id)} → ${scrub(videoMode)}`,
+      });
+    }
+    if (fields.slug !== undefined) {
+      const slug = fields.slug.trim().toLowerCase();
+      steps.push({
+        build: () => {
+          const verdict = validateSlug(slug, this.takenSlugs(id));
+          if (!verdict.ok) throw new Error(verdict.reason);
+          return { slug: slug === "" ? undefined : slug };
+        },
+        log: () => `[stage-controller] setOutputSlug id=${scrub(id)} slug="${scrub(slug)}"`,
+      });
+    }
+    if (sent("groups")) await messagingStore.init();
+    const changed: OutputStep[] = [];
+    await this.outputWrites.enqueue(async () => {
+      // Looked up in the write's turn: a rename queued behind a remove of the same
+      // screen logged the rename and answered 200 having written nothing.
+      const current = this.state.outputs.find((o) => o.id === id);
+      if (!current) throw new Error(`output ${id} not found`);
+      // Every step builds, and so refuses, before the one assignment, in the same
+      // synchronous turn: a check made before the queue is a check on a state that
+      // may be gone by the time the write lands (two screens both found /wing free
+      // and both took it).
+      let next: Partial<Output> = {};
+      for (const step of steps) {
+        const part = step.build(current);
+        if (!part) continue;
+        next = { ...next, ...part };
+        changed.push(step);
+      }
+      if (changed.length === 0) return;
+      for (const step of changed) console.log(scrub(step.log(), 400));
+      await this.commitOutputs(this.state.outputs.map((o) => (o.id === id ? { ...o, ...next } : o)));
     });
-    this.recomputeResolved();
-    this.broadcast();
-    return this.state;
+    // Not optional: an Output field the kiosk reads lives on ResolvedOutput too,
+    // so skipping the re-resolve leaves every display rendering the previous value.
+    if (changed.length > 0) {
+      this.recomputeResolved();
+      this.broadcast();
+    }
+    const state = this.state;
+    if (roleBefore && changed.length > 0) {
+      const view = viewId === null ? undefined : state.views.find((v) => v.id === viewId);
+      const isControlSurface = viewIsConsole(view);
+      if (isControlSurface !== roleBefore.controlSurface) this.logRoleFlip(roleBefore.screen, isControlSurface, view?.name);
+    }
+    return state;
   }
 
   /**
@@ -5211,17 +5490,7 @@ export class StageController {
    * that page instead of the display.
    */
   async setOutputSlug(id: string, slug: string): Promise<StageState> {
-    this.requireOutput(id, "outputs:slug");
-    const trimmed = slug.trim().toLowerCase();
-    return this.commitOutputPatch(
-      id,
-      { slug: trimmed === "" ? undefined : trimmed },
-      `[stage-controller] setOutputSlug id=${scrub(id)} slug="${scrub(trimmed)}"`,
-      () => {
-        const verdict = validateSlug(trimmed, this.takenSlugs(id));
-        if (!verdict.ok) throw new Error(verdict.reason);
-      },
-    );
+    return this.patchOutput(id, { slug });
   }
 
   /** Every screen id and friendly link in use, except `exceptId`'s own: re-saving
@@ -5241,40 +5510,7 @@ export class StageController {
    * Companion recall, a script.
    */
   async setOutputView(id: string, viewId: string | null, opts: { expectSurface?: ViewSurface } = {}): Promise<StageState> {
-    this.requireOutput(id, "outputs:setView");
-    if (viewId !== null) this.requireView(viewId, "outputs:setView");
-    // Home has no geometry: it is a stack of cards sized for a browser column,
-    // edited in its own tab, so on a screen it would render as exactly that. The
-    // picker does not offer it, but an API call or a restored config still can.
-    if (viewId === HOME_VIEW_ID) {
-      throw new Error(
-        `"Home" is the operator's front page, not a screen. Make a view for this screen instead.`,
-      );
-    }
-    // Either kind of view may go on any screen: the view decides whether the
-    // screen's buttons work, so there is no pairing to refuse. Asking the
-    // operator before a screen goes live is the client's job; `expectSurface` is
-    // how it makes the server hold the answer to what it asked about.
-    let wasControlSurface = false;
-    let flippedScreenName = id;
-    const state = await this.commitOutputPatch(
-      id,
-      { viewId },
-      `[stage-controller] setOutputView output=${scrub(id)} → view=${scrub(viewId ?? "(none)")}`,
-      // Inside the write, against the views as they are then: a view deleted while
-      // this waited its turn must not be pointed at.
-      (current) => {
-        const view = viewId === null ? undefined : this.requireView(viewId, "outputs:setView");
-        if (viewId !== null) this.assertViewNotBeingDeleted(viewId);
-        if (view) this.assertViewIsExpectedKind(view, opts.expectSurface);
-        wasControlSurface = screenIsControlSurface(current, this.state.views);
-        flippedScreenName = screenName(current);
-      },
-    );
-    const view = viewId === null ? undefined : state.views.find((v) => v.id === viewId);
-    const isControlSurface = viewIsConsole(view);
-    if (isControlSurface !== wasControlSurface) this.logRoleFlip(flippedScreenName, isControlSurface, view?.name);
-    return state;
+    return this.patchOutput(id, { viewId, expectSurface: opts.expectSurface });
   }
 
   /** One `[screens]` line for a screen whose role just changed, so the log answers
@@ -5282,7 +5518,7 @@ export class StageController {
   private logRoleFlip(screen: string, nowControlSurface: boolean, viewName: string | undefined): void {
     console.log(
       `[screens] "${scrub(screen)}" is now ${scrub(nowControlSurface ? "a control surface" : "read-only")} ` +
-        `(${viewName === undefined ? "shows nothing" : `shows "${scrub(viewName)}"`})`,
+        `(${scrub(viewName === undefined ? "shows nothing" : `shows "${viewName}"`)})`,
     );
   }
 
@@ -5443,11 +5679,7 @@ export class StageController {
         // `expectSurface` again, in addOutput's own turn: the check above costs
         // nothing when it fails, this one holds against a write that lands between.
         run: () => this.addOutput({ name, viewId, slug: slug || undefined, ...(existing ? { expectSurface: input.expectSurface } : {}) }, (made) => { output = made; }),
-        undo: async () => {
-          const made = output;
-          if (!made || !this.state.outputs.some((o) => o.id === made.id)) return false;
-          await this.removeOutput(made.id);
-        },
+        undo: async () => (output ? this.dropOutput(output.id) : false),
       },
       // Decided here from the INPUT, not from `viewId`: that is still null while
       // this list is built, because a view made for the screen does not exist yet.
@@ -5674,48 +5906,32 @@ export class StageController {
 
   /** Toggle (or set) a full black blackout on an output, independent of its View. */
   async setOutputBlackout(id: string, blackout: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setBlackout");
-    return this.commitOutputPatch(
-      id,
-      { blackout },
-      `[stage-controller] setOutputBlackout output=${scrub(id)} → ${scrub(blackout ? "ON" : "off")}`,
-    );
+    return this.patchOutput(id, { blackout });
   }
+
 
   /** Lock/unlock an output's kiosk chrome (hides the QR/settings + home logo links
    *  so a handed-out display link can't navigate away). */
   async setOutputLocked(id: string, locked: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setLocked");
-    return this.commitOutputPatch(
-      id,
-      { locked },
-      `[stage-controller] setOutputLocked output=${scrub(id)} → ${scrub(locked ? "LOCKED" : "unlocked")}`,
-    );
+    return this.patchOutput(id, { locked });
   }
+
 
   /** Show or hide an output's kiosk top bar (brand, plan context and QR). Per
    *  display: a stage-facing wall wants the strip back, another screen wants the
    *  context. Independent of the lock, which keeps the bar and strips its links. */
   async setOutputHideTopBar(id: string, hideTopBar: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setHideTopBar");
-    return this.commitOutputPatch(
-      id,
-      { hideTopBar },
-      `[stage-controller] setOutputHideTopBar output=${scrub(id)} → ${scrub(hideTopBar ? "HIDDEN" : "shown")}`,
-    );
+    return this.patchOutput(id, { hideTopBar });
   }
+
 
   /** Allow or refuse HLS playback on this output's Video widgets. Off keeps a
    *  struggling Pi on WebRTC only, at the cost of any feed that needs HLS
    *  (B-frames) refusing to play here at all. */
   async setOutputAllowHls(id: string, allowHls: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setAllowHls");
-    return this.commitOutputPatch(
-      id,
-      { allowHls },
-      `[stage-controller] setOutputAllowHls output=${scrub(id)} → ${scrub(allowHls ? "allowed" : "WebRTC only")}`,
-    );
+    return this.patchOutput(id, { allowHls });
   }
+
 
   /**
    * Put a screen in message groups. Every id must be a group that exists in the
@@ -5725,24 +5941,9 @@ export class StageController {
    * whatever else is in the body.
    */
   async setOutputGroups(id: string, groups: unknown): Promise<StageState> {
-    this.requireOutput(id, "outputs:setGroups");
-    if (!isStringList(groups)) {
-      throw new Error("outputs:setGroups — groups must be an array of group ids");
-    }
-    await messagingStore.init();
-    const config = messagingStore.get().groups;
-    const known = new Set(config.map((g) => g.id));
-    const missing = groups.find((g) => !known.has(g));
-    if (missing !== undefined) {
-      throw new Error(`outputs:setGroups — no message group has the id ${missing}`);
-    }
-    const chosen = config.filter((g) => groups.includes(g.id));
-    return this.commitOutputPatch(
-      id,
-      { groups: chosen.map((g) => g.id) },
-      `[stage-controller] setOutputGroups output=${scrub(id)} → ${scrub(chosen.map((g) => g.name).join(", ") || "no groups")}`,
-    );
+    return this.patchOutput(id, { groups });
   }
+
 
   /**
    * How many screens hold each message group that is not in `known`. Read only:
@@ -5807,18 +6008,9 @@ export class StageController {
    *  a display opened with `?text=` on every boot would otherwise rewrite the
    *  settings file and log a line each time. */
   async setOutputTextSize(id: string, textSize: unknown): Promise<StageState> {
-    const current = this.requireOutput(id, "outputs:setTextSize");
-    if (!isStorableTextSize(textSize)) {
-      throw new Error(`outputs:setTextSize — textSize must be a number from ${MIN_TEXT_SIZE} to ${MAX_TEXT_SIZE}`);
-    }
-    const size = clampTextSize(textSize);
-    if (current.textSize === size) return this.state;
-    return this.commitOutputPatch(
-      id,
-      { textSize: size },
-      `[stage-controller] setOutputTextSize output=${scrub(id)} → ${scrub(size)}%`,
-    );
+    return this.patchOutput(id, { textSize });
   }
+
 
   /**
    * Set how far the Mac output helper turns this screen's picture. Refuses
@@ -5827,17 +6019,9 @@ export class StageController {
    * absent.
    */
   async setOutputRotation(id: string, rotation: unknown): Promise<StageState> {
-    const current = this.requireOutput(id, "outputs:setRotation");
-    if (!isRotation(rotation)) {
-      throw new Error(`outputs:setRotation — rotation must be one of ${ROTATIONS.join(", ")}`);
-    }
-    if ((current.rotation ?? 0) === rotation) return this.state;
-    return this.commitOutputPatch(
-      id,
-      { rotation },
-      `[stage-controller] setOutputRotation output=${scrub(id)} → ${scrub(rotation)}`,
-    );
+    return this.patchOutput(id, { rotation });
   }
+
 
   /**
    * Set the video mode a DeckLink port sends this screen in. Refuses a name that
@@ -5845,17 +6029,9 @@ export class StageController {
    * when the screen already has that mode, the default counting for absent.
    */
   async setOutputVideoMode(id: string, videoMode: unknown): Promise<StageState> {
-    const current = this.requireOutput(id, "outputs:setVideoMode");
-    if (!isVideoMode(videoMode)) {
-      throw new Error(`outputs:setVideoMode — videoMode must be one of ${VIDEO_MODES.join(", ")}`);
-    }
-    if ((current.videoMode ?? DEFAULT_VIDEO_MODE) === videoMode) return this.state;
-    return this.commitOutputPatch(
-      id,
-      { videoMode },
-      `[stage-controller] setOutputVideoMode output=${scrub(id)} → ${scrub(videoMode)}`,
-    );
+    return this.patchOutput(id, { videoMode });
   }
+
 
   /** Reorder outputs to match the given id order (drag-and-drop). */
   async reorderOutputs(orderedIds: string[]): Promise<StageState> {
@@ -5879,18 +6055,29 @@ export class StageController {
   }
 
   async removeOutput(id: string): Promise<StageState> {
-    if (this.state.outputs.length <= 1) {
-      throw new Error("outputs:remove — cannot remove the last output");
-    }
-    this.requireOutput(id, "outputs:remove");
-    console.log(`[stage-controller] removeOutput id=${scrub(id)}`);
-    await this.outputWrites.enqueue(async () => {
-      const outputs = this.state.outputs.filter((o) => o.id !== id);
-      await this.commitOutputs(outputs);
-    });
-    this.recomputeResolved();
-    this.broadcast();
+    if (!(await this.dropOutput(id))) throw new Error(`outputs:remove — output ${id} not found`);
     return this.state;
+  }
+
+  /**
+   * Remove a screen, judged in its outputs turn: two removes on a two-screen
+   * install both passed a check made before the queue, and left none. False, and
+   * nothing written, when the screen is already gone, which is createScreen's
+   * undo finding nothing to put back.
+   */
+  private async dropOutput(id: string): Promise<boolean> {
+    const dropped = await this.outputWrites.enqueue(async () => {
+      if (!this.state.outputs.some((o) => o.id === id)) return false;
+      if (this.state.outputs.length <= 1) throw new Error("outputs:remove — cannot remove the last output");
+      console.log(`[stage-controller] removeOutput id=${scrub(id)}`);
+      await this.commitOutputs(this.state.outputs.filter((o) => o.id !== id));
+      return true;
+    });
+    if (dropped) {
+      this.recomputeResolved();
+      this.broadcast();
+    }
+    return dropped;
   }
 
   // ── Legacy display aliases (back-compat for /api/displays + Apple app) ──
@@ -5928,7 +6115,11 @@ export class StageController {
    */
   async reloadViews(): Promise<StageState> {
     return this.viewWrites.enqueue(async () => {
-      this.state = { ...this.state, views: await viewsStore.load() };
+      // The notes too: an import writes an imported view's notes and
+      // checklists through notesStore, and a console shows what this state
+      // holds, so without them the imported objects read empty until the next
+      // edit, and typing into one replaced what the file carried.
+      this.state = { ...this.state, views: await viewsStore.load(), notesByObject: notesStore.all() };
       // An import adds boards as well as views, and the rows of every board an
       // imported screen or widget shows are on disk but not yet in memory.
       // recomputeResolved reads rawSlotsByBoard, so without this an imported
@@ -5947,8 +6138,15 @@ export class StageController {
     // unattended periodic tick only invalidates the active plan, so static
     // metadata (service types, note categories, team positions, other plans'
     // service times) stays cached instead of being re-fetched every interval.
-    if (full) pcoService.clearCache();
-    else if (this.state.planId) pcoService.clearPlanCache(this.state.planId);
+    if (full) {
+      pcoServicesApi.clearCache();
+      // The Calendar client keeps its own cache (calendar and tag names, events)
+      // and nothing else clears it, so a rename would otherwise show for 15 min.
+      pcoCalendarService.clearCache();
+      // Cleared first: the walls' read below must not see the stale entries.
+      // Refresh now is a clean re-pull: the walls take it too.
+      this.calendarInputsChanged("refresh now");
+    } else if (this.state.planId) pcoServicesApi.clearPlanCache(this.state.planId);
 
     void this.refreshServiceWindows(); // keep reconnect windows current with PCO
 
@@ -5975,9 +6173,12 @@ export class StageController {
     this.stopAutoRefresh();
     console.log(`[stage-controller] auto-refresh every ${scrub(Math.round(intervalMs / 60000))} min`);
     this.autoRefreshIntervalMs = intervalMs;
-    this.autoRefreshTimer = setInterval(() => {
-      void this.autoRefreshTick();
-    }, intervalMs);
+    this.autoRefreshTimer = armInterval(
+      () => void this.autoRefreshTick(),
+      intervalMs,
+      // A value saved before the route held it to a range runs at the nearer end.
+      { min: PCO_REFRESH_MIN.min * 60_000, max: PCO_REFRESH_MIN.max * 60_000, what: "[stage-controller] auto-refresh" },
+    );
     // The roster timer ticks at a fixed cadence but only does work inside a
     // service window, so it costs nothing the rest of the week (see
     // rosterRefreshTick).
@@ -6073,7 +6274,7 @@ export class StageController {
     // slow window can outlast the 60s cadence. Either way, two writers racing over
     // this.teamMembers is what we are avoiding.
     if (this.isRefreshing || this.rosterRefreshing) return;
-    if (!this.state.pcoConfigured || !this.pcoAppId || !this.pcoSecret) return;
+    if (!this.state.pcoConfigured || !pcoHttp.configured) return;
     const { serviceTypeId, planId } = this.state;
     if (!serviceTypeId || !planId) return;
 
@@ -6349,7 +6550,7 @@ export class StageController {
     return this.commitState({ views }, () => viewsStore.save(views), { resolve: true });
   }
 
-  /** The outputs list, committed to settings.json. Only inside outputWrites (see commitOutputPatch). */
+  /** The outputs list, committed to settings.json. Only inside outputWrites (see patchOutput). */
   private commitOutputs(outputs: Output[]): Promise<void> {
     return this.commitState({ outputs }, () => settingsStore.patch({ outputs }), { resolve: true });
   }
@@ -6412,12 +6613,6 @@ export class StageController {
    */
   private allocateViewId(existing: readonly View[] = this.state.views): Promise<string> {
     return settingsStore.allocateIds("view", (next) => next(existing.map((v) => v.id)));
-  }
-
-  private assertPco(): void {
-    if (!this.pcoAppId || !this.pcoSecret) {
-      throw new Error("PCO not configured — add App ID and Secret in Integrations settings");
-    }
   }
 
   /**
@@ -6494,7 +6689,7 @@ export class StageController {
     opts: { fresh?: boolean } = {},
   ): Promise<void> {
     const key = `${serviceTypeId}:${planId}`;
-    if (opts.fresh) pcoService.clearTeamMembersCache(this.pcoAppId!, serviceTypeId, planId);
+    if (opts.fresh) pcoServicesApi.clearTeamMembersCache(serviceTypeId, planId);
     // Rides along with the roster, read CONCURRENTLY: a cold cache or a 429
     // backoff on the tags must not hold the roster up. Every caller re-resolves
     // straight after, and the service caches the tags on its LONG tier, so this is
@@ -6502,9 +6697,7 @@ export class StageController {
     // roster cannot be failed by it; both are awaited before this returns.
     const tagRead = this.prepTags.refresh();
     try {
-      const fetched = await pcoService.listTeamMembers(
-        this.pcoAppId!,
-        this.pcoSecret!,
+      const fetched = await pcoServicesApi.listTeamMembers(
         serviceTypeId,
         planId,
       );

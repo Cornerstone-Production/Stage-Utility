@@ -62,19 +62,25 @@ SafeSpace space ID — is stored in the encrypted secret store, never in
 `settings.json`, and is therefore **not carried in a config snapshot**. Restore a
 snapshot onto another box and those fields come back empty for you to re-enter.
 
-In the dialog a stored credential shows as bullets. Three things you can do with
-it, and they mean different things:
+In the dialog a stored credential shows as grey bullets in an empty field: the
+bullets are a placeholder, never the value, so what you type is the whole new
+value. Three things you can do with it, and they mean different things:
 
 | You do | What happens |
 | --- | --- |
-| Leave the bullets alone | The stored value is untouched, unless the save changes where it is sent (below) |
+| Leave the field empty | The stored value is untouched, unless the save changes where it is sent (below) |
 | Type a new value | It replaces the stored one |
-| Clear the field and save | The stored value is **deleted** |
+| Press Backspace or Delete in the field (the bullets go), then save | The stored value is **deleted** |
 
 Clearing is how you take a credential back off the box — there is no separate
 button for it. It is recorded on `/log` as
 `[integration-manager] cleared N stored credential(s) on <id>`, naming the fields
 and never the values.
+
+A save whose credential holds bullets with other text (`••••••••abc`) is refused
+with `400` and changes nothing; the dialog says to clear the field and type the whole value, and
+`/log` records `[integration-manager] refused a save on <id>: <field> held the
+hidden placeholder with text added`.
 
 A box upgrading from a build that kept a credential in `settings.json` moves it
 into the secret store on the next start, and says how many it moved on `/log`.
@@ -121,7 +127,7 @@ REAPER is the cleanest end-to-end template for a polling integration — see
 3. DTO in its own module under `main/types/` (`live.ts`, `pvp.ts`), re-exported
    from `main/types/stage.ts` (+ mirror in `renderer/types.d.ts`), extending
    `RevisionedStatus`.
-4. SSE hydrate + `GET /api/<id>/status` in `remote-server.ts`; in `api.ts`, an
+4. SSE hydrate in `event-stream.ts` + `GET /api/<id>/status` in `remote-server.ts`; in `api.ts`, an
    `invoke` case and its `IpcChannel` member (skip either and `tsc` fails).
 5. Live hook `renderer/main/use-<id>-state.ts`, built on `useStatusChannel`;
    layout object render case + inspector, with the object's `integration` field in
@@ -164,10 +170,10 @@ list through `integration-row-list.tsx`, their badge through `TargetBadge` or
 
 A `type: "number"` field prefills when nothing is saved: its `default` if it
 declares one, otherwise its `placeholder` when that parses as a number. A field
-where BLANK is the setting — a poll interval that falls back to the service's
-own, a port that is not configured yet — declares neither, and carries
+where BLANK is the setting — a port that is not configured yet, an interval
+that means "same as" another — declares neither, and carries
 `unsetHint` instead: the short string its empty box shows, and the opt-in to
-being blankable at all. Three do (`propresenter.pollMs`, `ross-tsl.port`,
+being blankable at all. Two do (`ross-tsl.port`,
 `sensource.attendancePollSeconds`). Their box opens empty, clearing one back to
 blank is a save the operator can make, and a stepper pressed on a blank one
 lands on the lowest value the field permits — its `min`, or zero where it
@@ -181,8 +187,8 @@ biconditional.
 stored in it. A value saved before the bound existed keeps its number and goes
 on being displayed; only a value the operator enters in that edit is pulled
 inside the bounds. Clamping a stored value on a click in and a click out was a
-silent config change nobody asked for: `propresenter.pollMs` 100 became 200, and
-because the poller ignores anything under 200 that box went from falling back to
+silent config change nobody asked for: a poll interval of 100 became 200, and
+because the poller ignored anything under 200 that box went from falling back to
 one request a second to making five. Bounds may therefore be added to an
 existing field without rewriting anybody's setting.
 

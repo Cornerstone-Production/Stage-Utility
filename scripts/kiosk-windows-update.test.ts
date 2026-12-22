@@ -14,9 +14,10 @@
 // file ownership and ACLs (a standard user pre-creating a file in ProgramData is
 // modelled as a file this test plants, which says where the script reads and
 // writes, not who owns what), and install-windows.ps1 itself, which needs the
-// ScheduledTasks module and an elevated token. Those need a Windows PC. Of the
-// installer only Save-KioskScript and Install-Launcher are run, lifted out of the
-// file by its parser.
+// ScheduledTasks module and an elevated token. Those need a Windows PC:
+// scripts/test-windows-acl.ps1 runs them on one in CI
+// (.github/workflows/kiosk-windows.yml). Of the installer only Save-KioskScript
+// and Install-Launcher are run here, lifted out of the file by its parser.
 
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
@@ -35,6 +36,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIOSK = path.join(HERE, "kiosk");
 const UPDATER = path.join(KIOSK, "kiosk-update-windows.ps1");
 const hasPwsh = spawnSync("sh", ["-c", "command -v pwsh"]).status === 0;
+const hasBash = spawnSync("sh", ["-c", "command -v bash"]).status === 0;
 const sha = (b: Buffer | string) => crypto.createHash("sha256").update(b).digest("hex");
 /** The release signing key these tests sign with, made for this run; and another. */
 const KEY = testSigningKey();
@@ -57,6 +59,8 @@ interface Fake {
   launcher: Buffer;
   /** True to drop the connection instead of serving the launcher. */
   failDownload: boolean;
+  /** Paths answered with a redirect to /moved/<path>, which serves the same thing. */
+  redirect?: string[];
   /** Called as the launcher is requested, before it is answered. */
   onDownload?: () => void;
   /** The launcher's signature: the release key's over `launcher` unless set; null for none (404). */
@@ -72,6 +76,12 @@ async function fakeServer(): Promise<Fake> {
   fake.server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     fake.paths.push(url.pathname);
+    if (fake.redirect?.includes(url.pathname)) {
+      res.writeHead(302, { location: `${fake.base}/moved${url.pathname}${url.search}` });
+      res.end();
+      return;
+    }
+    url.pathname = url.pathname.replace(/^\/moved/, "");
     if (url.pathname === "/kiosk/kiosk-windows.ps1.sig" && fake.sig !== null) {
       res.writeHead(200, { "content-type": "application/octet-stream" });
       res.end(fake.sig ?? KEY.sign(fake.launcher));
@@ -196,7 +206,7 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
       const script = path.join(state, "port-probe.ps1");
       fs.writeFileSync(script, `${lines.slice(0, upTo).join("\n")}\n"PORT=$Port"\n`);
       if (written !== null) fs.writeFileSync(path.join(state, "port"), written);
-      const r = await pwsh(["-File", script], {});
+      const r = await pwsh(["-File", script], { LOCALAPPDATA: path.join(state, "local") });
       assert.equal(r.status, 0, r.err);
       return /^PORT=(.*)$/m.exec(r.out)?.[1] ?? "";
     };
@@ -210,6 +220,221 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
         fs.rmSync(path.join(state, "port"), { force: true });
         assert.equal(await portOf(junk), "8789", `port file ${JSON.stringify(junk)}`);
       }
+    });
+  });
+
+  describe("the launcher without a device id or token", () => {
+    // The whole launcher, run from a state folder as kiosk.ps1 is, with a pinned
+    // server so it goes straight to opening the screen. Opening it is stubbed: there
+    // is no Chrome or Edge here, so it would be Start-Process.
+    const launch = async (files: Record<string, string>, open = '"OPENED $args"') => {
+      const dir = fs.mkdtempSync(path.join(state, "launch-"));
+      for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+      const launcher = fs.readFileSync(path.join(KIOSK, "kiosk-windows.ps1"), "utf8");
+      fs.writeFileSync(path.join(dir, "kiosk.ps1"), `function Start-Process { ${open} }\n${launcher}`);
+      const local = path.join(dir, "local");
+      const r = await pwsh(["-File", path.join(dir, "kiosk.ps1")], { LOCALAPPDATA: local });
+      const logFile = path.join(local, "StageUtility", "kiosk.log");
+      return { ...r, log: fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8") : "" };
+    };
+    /** As long as a real token, which the log scrubs; not a random one, which a secret scan would flag. */
+    const TOKEN = "f".repeat(48);
+
+    it("stops with exit 1 and a [kiosk] line when there is no token, rather than opening /enroll without one", async () => {
+      const r = await launch({ "device-id": "dev-1", server: "http://192.0.2.10:8788" });
+      assert.equal(r.status, 1, r.out + r.err);
+      assert.doesNotMatch(r.out, /OPENED/);
+      assert.match(r.log, /^\S+Z \[kiosk\] no device id or token in .*; run the installer again$/m);
+    });
+
+    it("stops the same way when there is no device id", async () => {
+      const r = await launch({ token: TOKEN, server: "http://192.0.2.10:8788" });
+      assert.equal(r.status, 1, r.out + r.err);
+      assert.doesNotMatch(r.out, /OPENED/);
+      assert.match(r.log, /\[kiosk\] no device id or token/);
+    });
+
+    it("takes the token out of a line it logs, when an error message carries the /enroll address", async () => {
+      // Opening the screen fails with a message naming the /enroll address: the
+      // launcher stops, and logs why.
+      const r = await launch({ "device-id": "dev-1", token: TOKEN, server: "http://192.0.2.10:8788" }, 'throw "could not open $target"');
+      assert.equal(r.status, 1, r.out + r.err);
+      assert.match(r.log, /\[kiosk\] stopped: could not open http:\/\/192\.0\.2\.10:8788\/enroll\?device=dev-1&token=<token>/);
+      assert.ok(!r.log.includes(TOKEN), r.log);
+      assert.ok(!(r.out + r.err).includes(TOKEN), "the console line carries the token");
+    });
+
+    it("opens a start page holding the /enroll address, keeping the token off the command line, and logs nothing for a launch that worked", async () => {
+      const r = await launch({ "device-id": "dev-1", token: TOKEN, server: "http://192.0.2.10:8788" });
+      assert.equal(r.status, 0, r.out + r.err);
+      const opened = /^OPENED (.*)$/m.exec(r.out)?.[1] ?? "";
+      assert.match(opened, /^file:\/\/\/.*\/local\/StageUtility\/start\.html$/);
+      assert.ok(!opened.includes(TOKEN), opened);
+      const html = fs.readFileSync(fileURLToPath(opened), "utf8");
+      assert.match(html, new RegExp(`^var server = "http://192\\.0\\.2\\.10:8788", host = "192\\.0\\.2\\.10:8788", target = "http://192\\.0\\.2\\.10:8788/enroll\\?device=dev-1&token=${TOKEN}";$`, "m"));
+      assert.equal(r.log, "");
+    });
+
+    it("puts only cleaned text from the state folder in the start page, so a quote cannot end its string", async () => {
+      const r = await launch({ "device-id": 'dev"-1', token: `${TOKEN}"`, server: "http://192.0.2.10:8788" });
+      assert.equal(r.status, 0, r.out + r.err);
+      const html = fs.readFileSync(fileURLToPath(/^OPENED (.*)$/m.exec(r.out)?.[1] ?? ""), "utf8");
+      assert.match(html, new RegExp(`target = "http://192\\.0\\.2\\.10:8788/enroll\\?device=dev-1&token=${TOKEN}";`));
+    });
+  });
+
+  // The launcher's choice of server, with the network stubbed: Send-Probe answers
+  // from `replies`, and the owner of the server file is what `owner` says, which a
+  // file under pwsh off Windows does not have. Those two are put in after the
+  // launcher's own functions, so they stand in for them.
+  describe("the launcher's server file and discovery replies", () => {
+    const SERVED = '{"stageUtility":"server","v":1,"serverId":"srv-b","name":"B","url":"http://192.0.2.20:8788","claimed":false}';
+    const TOKEN = "f".repeat(48);
+    const find = async (server: string | null, opts: { owner?: string; link?: boolean; replies?: string[]; bound?: string } = {}) => {
+      const dir = fs.mkdtempSync(path.join(state, "find-"));
+      if (opts.bound !== undefined) {
+        fs.mkdirSync(path.join(dir, "local", "StageUtility"), { recursive: true });
+        fs.writeFileSync(path.join(dir, "local", "StageUtility", "bound-to"), opts.bound);
+      }
+      fs.writeFileSync(path.join(dir, "device-id"), "dev-1");
+      fs.writeFileSync(path.join(dir, "token"), TOKEN);
+      if (server !== null) {
+        if (opts.link) {
+          fs.writeFileSync(path.join(dir, "elsewhere"), server);
+          fs.symlinkSync(path.join(dir, "elsewhere"), path.join(dir, "server"));
+        } else {
+          fs.writeFileSync(path.join(dir, "server"), server);
+        }
+      }
+      const launcher = fs.readFileSync(path.join(KIOSK, "kiosk-windows.ps1"), "utf8");
+      const at = launcher.indexOf("# A server file skips discovery");
+      assert.ok(at > 0, "the launcher has no server file block: this test puts its stubs before it");
+      const replies = (opts.replies ?? [SERVED]).map((r) => `'${r.replace(/'/g, "''")}'`).join(", ");
+      const stub = [
+        `function Get-FileOwnerSid([string]$Path) { '${opts.owner ?? ""}' }`,
+        "function Get-MacAddress { @() }",
+        "$script:probes = 0",
+        `function Send-Probe($probe) { $script:probes++; if ($script:probes -gt 1) { throw 'probed twice' }; Set-Content -LiteralPath (Join-Path $StateDir 'probe') -Value $probe; @(${replies}) }`,
+        "",
+      ].join("\n");
+      fs.writeFileSync(path.join(dir, "kiosk.ps1"), `function Start-Process { "OPENED $args" }\n${launcher.slice(0, at)}${stub}${launcher.slice(at)}`);
+      const local = path.join(dir, "local");
+      const r = await pwsh(["-File", path.join(dir, "kiosk.ps1")], { LOCALAPPDATA: local });
+      const logFile = path.join(local, "StageUtility", "kiosk.log");
+      const opened = /^OPENED (.*)$/m.exec(r.out)?.[1];
+      const html = opened ? fs.readFileSync(fileURLToPath(opened), "utf8") : "";
+      const probe = path.join(dir, "probe");
+      return {
+        status: r.status, err: r.err,
+        probe: fs.existsSync(probe) ? fs.readFileSync(probe, "utf8").trim() : "",
+        server: /^var server = "([^"]*)"/m.exec(html)?.[1] ?? "",
+        log: fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8").replace(/^\S+Z /gm, "").trim() : "",
+      };
+    };
+
+    it("uses a server file Administrators own, trailing slash and all, without probing", async () => {
+      const r = await find("http://192.0.2.10:8788/\n", { owner: "S-1-5-32-544", replies: [] });
+      assert.equal(r.status, 0, r.err);
+      assert.equal(r.server, "http://192.0.2.10:8788");
+      assert.equal(r.log, "");
+    });
+
+    it("takes a server file with no scheme as http", async () => {
+      const r = await find("192.0.2.10:8788", { owner: "S-1-5-18", replies: [] });
+      assert.equal(r.server, "http://192.0.2.10:8788");
+    });
+
+    it("ignores a server file another account owns, says so, and finds the server by discovery", async () => {
+      const r = await find("http://192.0.2.66:8788", { owner: "S-1-5-21-1-2-3-1001" });
+      assert.equal(r.status, 0, r.err);
+      assert.equal(r.server, "http://192.0.2.20:8788");
+      assert.match(r.log, /^\[kiosk\] ignored .*server, as it is owned by S-1-5-21-1-2-3-1001, not SYSTEM or Administrators; finding the server by discovery instead$/);
+    });
+
+    it("ignores a server file that is a link, and finds the server by discovery", async () => {
+      const r = await find("http://192.0.2.66:8788", { link: true });
+      assert.equal(r.server, "http://192.0.2.20:8788");
+      assert.match(r.log, /^\[kiosk\] ignored .*server, as it is a link; finding the server by discovery instead$/);
+    });
+
+    it("finds the server by discovery when the server file is not an address", async () => {
+      const r = await find("--gpu-launcher=sh\n");
+      assert.equal(r.server, "http://192.0.2.20:8788");
+      assert.match(r.log, /^\[kiosk\] .*server is not an http:\/\/ or https:\/\/ address with only a host and port; finding the server by discovery instead$/);
+    });
+
+    it("drops a crafted reply that arrives first, says so, and opens the first well-formed one", async () => {
+      const crafted = SERVED.replace("http://192.0.2.20:8788", "javascript:alert(1)").replace("srv-b", "srv-evil");
+      const other = SERVED.replace("192.0.2.20", "192.0.2.30").replace("srv-b", "srv-c");
+      const r = await find(null, { replies: [crafted, SERVED, other] });
+      assert.equal(r.server, "http://192.0.2.20:8788");
+      assert.equal(r.log, "[kiosk] ignored a discovery reply whose url or serverId is not a Stage Utility server's");
+    });
+
+    it("does not send a bound-to that is not a server id, so a screen poisoned before this fix recovers", async () => {
+      const r = await find(null, { bound: 'x\\"' });
+      const probe = JSON.parse(r.probe) as { boundTo?: string };
+      assert.equal(probe.boundTo, undefined);
+      assert.equal(r.server, "http://192.0.2.20:8788");
+    });
+
+    it("sends the bound-to it holds when it is a server id", async () => {
+      const r = await find(null, { bound: "srv-b" });
+      assert.equal((JSON.parse(r.probe) as { boundTo?: string }).boundTo, "srv-b");
+    });
+
+    for (const [label, crafted] of [
+      ["a serverId with a quote", SERVED.replace('"srv-b"', '"x\\""')],
+      ["a serverId over 128 characters", SERVED.replace("srv-b", "s".repeat(129))],
+      ["a url with a path", SERVED.replace("8788", "8788/x")],
+      ["a url on a port browsers block", SERVED.replace("8788", "6000")],
+    ] as const) {
+      it(`drops a reply with ${label}`, async () => {
+        const r = await find(null, { replies: [crafted] });
+        assert.equal(r.server, "", "it opened something");
+        assert.match(r.log, /ignored a discovery reply/);
+      });
+    }
+  });
+
+  // The address rule is install-linux.sh's, so a Windows screen and a Pi take and
+  // refuse the same servers. Both are run over the same addresses here.
+  describe("the launcher's address check, against the Linux launcher's", { skip: !hasBash && "bash is not installed" }, () => {
+    const LINUX = path.join(KIOSK, "install-linux.sh");
+    const ADDRESSES = [
+      "http://192.0.2.10:8788", "http://192.0.2.10:8788/", "192.0.2.10:8788", "https://stage.example:443", "http://stage.local",
+      "HTTP://192.0.2.10", "http://192.0.2.10:8788/x", "http://192.0.2.10:8788?a=b", 'http://192.0.2.10"', "file:///etc/passwd",
+      "javascript:alert(1)", "--gpu-launcher=sh", "http://999.1.1.1", "http://192.168.1.500", "http://192.168.1.50:99999",
+      "http://192.0.2.10:0", "http://192.168.1.500.", "http://1.2.3.4.5.", "http://a.0x10", "http://a.0xZZ", "http://192.0.2.10:22",
+      "http://192.0.2.10:6000", "http://192.0.2.10:010080", "http://192.0.2.10:08788", "http://[2001:db8::1]:8788", "http://",
+      "http://a_b:8788", "http://stage.", "http://01.2.3.4",
+    ];
+    it("takes and refuses the same addresses, and the same ports", async () => {
+      const installer = fs.readFileSync(LINUX, "utf8");
+      const badPorts = /^BAD_PORTS="([0-9 ]+)"$/m.exec(installer)?.[1];
+      assert.ok(badPorts, "install-linux.sh sets no BAD_PORTS");
+      const body = /<<LAUNCHER\n([\s\S]*?)\nLAUNCHER\n/.exec(installer)?.[1];
+      assert.ok(body, "install-linux.sh has no launcher");
+      const rendered = spawnSync("bash", ["-c", `cat <<LAUNCHER\n${body}\nLAUNCHER`], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", STATE_DIR: "/x", PORT: "8789", BAD_PORTS: badPorts } }).stdout;
+      const fn = /^server_url\(\) \{\n[\s\S]*?\n\}$/m.exec(rendered)?.[0];
+      assert.ok(fn, "the Linux launcher has no server_url()");
+      const linux = ADDRESSES.map((a) => spawnSync("bash", ["-c", `BAD_PORTS="${badPorts}"\n${fn}\nserver_url "$1"`, "bash", a], { encoding: "utf8" }).stdout);
+
+      const lines = fs.readFileSync(path.join(KIOSK, "kiosk-windows.ps1"), "utf8").split("\n");
+      const from = lines.findIndex((l) => l.startsWith("function Get-CleanText"));
+      const to = lines.findIndex((l, i) => i > from && l.startsWith("$Port = "));
+      assert.ok(from >= 0 && to > from, "kiosk-windows.ps1: no address check found");
+      const script = path.join(state, "urls.ps1");
+      fs.writeFileSync(script, `${lines.slice(from, to).join("\n")}\n$BadPorts -join ' '\nforeach ($a in (Get-Content -LiteralPath $env:ADDRESSES)) { 'URL=' + (Get-ServerUrl $a) }\n`);
+      const list = path.join(state, "addresses");
+      fs.writeFileSync(list, ADDRESSES.join("\n"));
+      const r = await pwsh(["-File", script], { ADDRESSES: list });
+      assert.equal(r.status, 0, r.err);
+      const out = r.out.split("\n");
+      assert.equal(out[0].trim(), badPorts, "kiosk-windows.ps1's $BadPorts is not install-linux.sh's BAD_PORTS");
+      const windows = out.filter((l) => l.startsWith("URL=")).map((l) => l.slice(4).trim());
+      assert.deepEqual(ADDRESSES.map((a, i) => [a, windows[i]]), ADDRESSES.map((a, i) => [a, linux[i]]));
+      assert.ok(linux.filter(Boolean).length >= 5 && linux.filter((u) => !u).length >= 15, `the list no longer tests both sides: ${JSON.stringify(linux)}`);
     });
   });
 
@@ -278,6 +503,39 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
       await runUpdater();
       assert.equal(log().length, 3, "silent again after it answered, so a second outage is said too");
     });
+
+    // The server never answers these with a redirect, so one is refused: nothing on
+    // the way can send the download elsewhere, or from https down to http.
+    it("follows no redirect from the check: nothing is downloaded, and the moved address is never asked", async () => {
+      const f = await serve();
+      f.answer = updateToNew();
+      pointAt(f.base);
+      f.redirect = ["/api/machine-updates/check"];
+      const r = await runUpdater();
+      assert.equal(r.status, 0, r.out + r.err);
+      assert.deepEqual(launcher(), OLD);
+      assert.equal(f.downloads, 0);
+      assert.deepEqual(f.paths.filter((p) => p.startsWith("/moved/")), []);
+      // Answered without one, the same server's update goes through.
+      f.redirect = [];
+      await runUpdater();
+      assert.deepEqual(launcher(), NEW);
+    });
+
+    for (const download of ["/kiosk/kiosk-windows.ps1", "/kiosk/kiosk-windows.ps1.sig"]) {
+      it(`follows no redirect from ${download}: retrying, the launcher left as it is, the moved address never asked`, async () => {
+        const f = await serve();
+        f.answer = updateToNew();
+        pointAt(f.base);
+        f.redirect = [download];
+        const r = await runUpdater();
+        assert.equal(r.status, 0, r.out + r.err);
+        assert.deepEqual(launcher(), OLD);
+        assert.equal(readStatus().state, "retrying");
+        assert.deepEqual(f.paths.filter((p) => p.startsWith("/moved/")), []);
+        assert.deepEqual(leftovers(), []);
+      });
+    }
 
     it("update: downloads, verifies and replaces the launcher byte for byte, and the next check says it updated", async () => {
       const f = await serve();
@@ -794,6 +1052,20 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
       assert.ok(!fs.existsSync(path.join(state, "kiosk.ps1")), "the refused launcher was not installed");
       assert.deepEqual(leftovers(), [], "the refused download was not left in Program Files");
     });
+
+    for (const at of ["/kiosk/kiosk-windows.ps1", "/api/machine-updates/check"]) {
+      it(`follows no redirect from ${at}, and installs nothing`, async () => {
+        const f = await serve();
+        f.answer = { version: sha(NEW), update: false, reason: "x" };
+        f.redirect = [at];
+        noLauncher();
+        const r = await install(f.base);
+        assert.notEqual(r.status, 0, r.out);
+        assert.ok(!fs.existsSync(path.join(state, "kiosk.ps1")));
+        assert.deepEqual(f.paths.filter((p) => p.startsWith("/moved/")), []);
+        assert.deepEqual(leftovers(), []);
+      });
+    }
 
     it("leaves a launcher already there alone when the download is refused", async () => {
       const f = await serve();

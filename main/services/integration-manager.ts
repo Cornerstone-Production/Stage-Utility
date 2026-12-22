@@ -5,6 +5,9 @@
 import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 import type { IntegrationDescriptor, IntegrationState } from "../types/integrations.js";
+import { DESCRIPTORS, PCO_DESCRIPTOR, PRODCOM_REDACT_KEY, PRODCOM_REDACT_OFF } from "./integration-descriptors.js";
+
+export { PRODCOM_REDACT_KEY, PRODCOM_REDACT_OFF, PRODCOM_REDACT_ON } from "./integration-descriptors.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 import type { PeopleCountDTO } from "../types/stage.js";
 import { addBroadcastListener, broadcast } from "./broadcaster.js";
@@ -15,7 +18,7 @@ import { youtubeService, configComplete, type YouTubeConfig, type YouTubeMode } 
 import { pvpService } from "./pvp-service.js";
 import { reaperService } from "./reaper-service.js";
 import { scoresService } from "./scores-service.js";
-import { scoresStore } from "./scores-store.js";
+import { scoresFavourites } from "./scores-store.js";
 import { oscManager } from "./osc-manager.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
 import { prodcomService } from "./prodcom-service.js";
@@ -24,10 +27,7 @@ import { secretsMatch } from "./secret-compare.js";
 import { secretsStore } from "./secrets.js";
 import {
   DEFAULT_POLL_SECONDS as SENSOURCE_DEFAULT_POLL_SECONDS,
-  MIN_POLL_SECONDS as SENSOURCE_MIN_POLL_SECONDS,
   SAFESPACE_DEFAULT_POLL_SECONDS,
-  SAFESPACE_MAX_POLL_SECONDS,
-  SAFESPACE_MIN_POLL_SECONDS,
   type SenSourceConfig,
   sensourceService,
 } from "./sensource-service.js";
@@ -35,8 +35,9 @@ import { settingsStore } from "./settings-store.js";
 import type { ConnectionManagedId, IntegrationId } from "./integration-ids.js";
 import { credentialTargetMoved, describeTarget } from "./credential-target.js";
 import {
-  configNumber,
+  configPort,
   credentialTargetFor,
+  credentialTargetIds,
   hostPortOf,
   obsTarget,
   positiveConfigNumber,
@@ -46,6 +47,9 @@ import {
 } from "./integration-targets.js";
 import type { ConnState } from "./integration-base.js";
 import { smaartService } from "./smaart-service.js";
+import { pcoHttp } from "./pco-http.js";
+import { pcoLive } from "./pco-live.js";
+import { pcoServicesApi } from "./pco-services-api.js";
 import { stageController } from "./stage-controller.js";
 import { type TslFeed, tslService } from "./tsl-service.js";
 import { relayConnectionState, relayLifecycle } from "./video/relay-lifecycle.js";
@@ -57,178 +61,12 @@ import { WriteQueue } from "./write-queue.js";
 // written again here. A leaf module, so the panels can import it too.
 import { hasSecretValue, isTypedSecret, MASK } from "./mask.js";
 // What each value in a credential field asks for: keep, clear, set or ignore.
-import { foldSecret } from "./credential-fold.js";
-
-// PCO integration descriptor.
-const PCO_DESCRIPTOR: IntegrationDescriptor = {
-  id: "planning-center",
-  kind: "lineup",
-  label: "Planning Center",
-  description:
-    "Pulls your Planning Center service plans into Stage — the live rundown, item order and pre-service countdown.",
-  docs: "planning-center",
-  configSchema: [
-    {
-      key: "appId",
-      label: "App ID",
-      type: "text",
-      placeholder: "your-app-id",
-      help: "Create a Personal Access Token at api.planningcenteronline.com → Developers → Personal Access Tokens. The App ID and Secret are shown there.",
-    },
-    {
-      key: "secret",
-      label: "Secret",
-      type: "password",
-      placeholder: "your-secret",
-      help: "The Secret half of your PCO Personal Access Token. Stored encrypted on this machine.",
-    },
-    {
-      key: "refreshIntervalMin",
-      label: "Refresh interval",
-      type: "select",
-      placeholder: "How often to pull the latest plan from PCO.",
-      help: "How often Stage Utility re-syncs the plan, team roster, and photos from Planning Center. The live on-air countdown updates continuously regardless of this setting.",
-      options: [
-        { value: "5", label: "5 minutes" },
-        { value: "15", label: "15 minutes" },
-        { value: "30", label: "30 minutes" },
-        { value: "60", label: "1 hour" },
-        { value: "120", label: "2 hours" },
-      ],
-    },
-    {
-      key: "countdownTarget",
-      label: "Pre-service countdown",
-      type: "select",
-      default: "plan-start",
-      help: "What the countdown counts down to before a service is live. \"Plan start\" matches PCO's green timer (the top of the plan / doors) by counting to the service time minus any pre-service items above a \"service start\"-type header; if no such header exists it uses the service time. \"Service start time\" always counts to the PCO service time.",
-      options: [
-        { value: "plan-start", label: "Plan start (matches PCO)" },
-        { value: "service-time", label: "Service start time" },
-      ],
-    },
-  ],
-};
-
-// Wireless integration descriptor — master enable toggle only.
-// Per-connection config is managed via wireless:* IPC handlers.
-const WIRELESS_DESCRIPTOR: IntegrationDescriptor = {
-  id: "wireless",
-  kind: "wireless",
-  label: "Wireless Gear",
-  description:
-    "Puts your wireless mics' RF, audio and battery on a stage display, one channel per slot. Shure and Sennheiser receivers.",
-  docs: "wireless",
-  configSchema: [],
-};
-
-// Companion integration descriptor. It runs in BOTH directions, which is why it
-// is the only descriptor that is `inbound` and still carries config:
-//
-//  - inbound, and unconfigurable: the Companion module opens an HTTP/SSE
-//    connection to this app, and the row counts the clients attached. Nothing
-//    here gates that, which is why there is still no enable switch.
-//  - outbound, and optional: with a host and port filled in, this app can press
-//    a named Companion button (see companion-api.ts) so a rule — or a voice
-//    call — can turn the projectors on.
-//
-// The host is left blank on purpose. Empty means "we do not dial Companion", and
-// every outbound path answers "Companion host is not configured" rather than
-// guessing at localhost.
-const COMPANION_DESCRIPTOR: IntegrationDescriptor = {
-  id: "companion",
-  kind: "control",
-  label: "Bitfocus Companion",
-  description:
-    "Lets a Bitfocus Companion surface — a Stream Deck — control Stage and read its state. The module dials in on its own; fill in the host to let rules press Companion buttons back.",
-  docs: "companion",
-  inbound: true,
-  configSchema: [
-    {
-      key: "host",
-      label: "Companion Host",
-      type: "text",
-      placeholder: "192.168.1.100",
-      help:
-        "Only needed to press Companion buttons FROM Stage Utility. Leave blank and the module still connects as before.",
-    },
-    {
-      key: "port",
-      label: "API Port",
-      type: "number",
-      default: DEFAULT_COMPANION_PORT,
-      min: 1,
-      max: 65535,
-      help: "Companion's web and HTTP API port. Settings -> Protocols -> HTTP must be on.",
-    },
-  ],
-};
-
-// ProPresenter integration — reads live slide/item status from the 7.9+ local
-// HTTP API (LAN, no auth). Powers the dashboard display.
-const PROPRESENTER_DESCRIPTOR: IntegrationDescriptor = {
-  id: "propresenter",
-  kind: "control",
-  label: "ProPresenter",
-  description:
-    "Shows ProPresenter's current and next slide, its section, and slide thumbnails.",
-  docs: "propresenter",
-  configSchema: [
-    {
-      key: "name",
-      label: "Name",
-      type: "text",
-      placeholder: "Main (e.g. Auditorium 1)",
-    },
-    {
-      key: "host",
-      label: "ProPresenter Host",
-      type: "text",
-      placeholder: "192.168.1.100",
-    },
-    {
-      key: "port",
-      label: "API Port",
-      type: "number",
-      placeholder: "1025",
-    },
-    {
-      key: "pollMs",
-      label: "Poll interval (ms)",
-      type: "number",
-      // 1000, not the 500 this said for as long as it has existed. The fallback
-      // is propresenter-service's POLL_INTERVAL_MS and that is 1000 — as
-      // docs/integrations/propresenter.md has always said — so the form was
-      // advertising a rate the service does not run, which is exactly what
-      // `default` above forbids and a placeholder does just as loudly, since
-      // initialConfig reads a numeric placeholder AS the shown default. It is
-      // not numeric here on purpose: 500 IS the right number one panel over, for
-      // an EXTRA ProPresenter instance, because that panel writes 500 to disk
-      // when it adds one. This field's blank is a fallback, not a stored value.
-      placeholder: "1000 when blank; 200 is the floor",
-      // The floor the service really enforces (`pollMs >= 200`), below which it
-      // silently substitutes 1000 — a form that accepted 50 showed one rate and
-      // ran another. No ceiling: the extra-instances panel caps itself at 10s,
-      // but nothing in the service does, and an operator who wants a 30s
-      // fallback poll is not wrong.
-      min: 200,
-      unsetHint: "1000",
-    },
-  ],
-};
+import { foldSecret, MaskWithTextRefused } from "./credential-fold.js";
 
 // configNumber, positiveConfigNumber and hostPortOf live in integration-targets.ts,
 // beside the targets that decide where each stored credential may be sent.
 
-/**
- * `config` with each of the integration's secret keys set to the mask when a
- * credential is stored behind it and to "" when there is none, so no secret
- * ever sits in the state map.
- *
- * hasSecretValue, not truthiness: a whitespace-only value already on disk from
- * an older build would otherwise mask as a stored credential on every surface
- * that reads this, while every reader that trims saw none.
- */
+/** Use hasSecretValue rather than truthiness so empty or invalid stored values stay unmasked. */
 function maskSecrets(
   id: string,
   config: Record<string, unknown>,
@@ -253,31 +91,16 @@ function parsePropInstances(raw: unknown): PropInstanceConfig[] {
     if (!r || typeof r !== "object") continue;
     const o = r as Record<string, unknown>;
     if (typeof o.id !== "string" || !o.id) continue;
-    const portNum = configNumber(o.port);
-    const pollNum = configNumber(o.pollMs);
     out.push({
       id: o.id,
       name: typeof o.name === "string" && o.name.trim() ? o.name : o.id,
       host: typeof o.host === "string" ? o.host.trim() : "",
-      port: Number.isFinite(portNum) ? portNum : 0,
-      pollMs: Number.isFinite(pollNum) ? pollNum : undefined,
+      port: configPort(o.port) ?? 0,
       enabled: o.enabled !== false,
     });
   }
   return out;
 }
-
-/**
- * The ProdCom config key and the one value that means "show it in full".
- *
- * Constants, not two spellings, because the descriptor below declares the field
- * and applyProdcom reads it, and a settings control that renders but changes
- * nothing is exactly what a typo in one of those two places produces. Here the
- * compiler will not let them drift apart.
- */
-export const PRODCOM_REDACT_KEY = "redactSensitive";
-export const PRODCOM_REDACT_OFF = "off";
-export const PRODCOM_REDACT_ON = "on";
 
 /**
  * Whether a saved ProdCom config means "hide keywords ProdCom marks sensitive".
@@ -290,496 +113,6 @@ export const PRODCOM_REDACT_ON = "on";
 export function prodcomRedactionOn(config: Record<string, unknown> | undefined): boolean {
   return config?.[PRODCOM_REDACT_KEY] !== PRODCOM_REDACT_OFF;
 }
-
-// ProdCom integration — subscribes to the live transcription feed from ProdCom's
-// HTTP Application API (default port 24480). Powers the transcription display.
-const PRODCOM_DESCRIPTOR: IntegrationDescriptor = {
-  id: "prodcom",
-  kind: "lineup",
-  label: "ProdCom",
-  description:
-    "Puts live production transcription — captions — on a stage display.",
-  docs: "prodcom",
-  configSchema: [
-    {
-      key: "host",
-      label: "ProdCom Host",
-      type: "text",
-      placeholder: "192.168.1.201",
-    },
-    {
-      key: "port",
-      label: "API Port",
-      type: "number",
-      placeholder: "24480",
-    },
-    {
-      key: "apiKey",
-      label: "API Key",
-      type: "password",
-      placeholder: "(only if Require Authentication is on)",
-    },
-    {
-      key: PRODCOM_REDACT_KEY,
-      label: "Hide sensitive keywords",
-      type: "select",
-      default: PRODCOM_REDACT_ON,
-      options: [
-        { value: PRODCOM_REDACT_ON, label: "On" },
-        { value: PRODCOM_REDACT_OFF, label: "Off" },
-      ],
-      help:
-        "ProdCom keywords marked sensitive are replaced with asterisks before a line is sent to any display. Only affects what THIS app shows — ProdCom's own redaction is unchanged, and the setting does not edit your keywords. The unredacted transcript stays readable at /api/prodcom/transcript/raw, which is gated by STAGE_UTILITY_LOG_TOKEN the same way /log is.",
-    },
-  ],
-};
-
-// Smaart integration — connects to Smaart's API (JSON-over-WebSocket, default
-// port 26000) for live SPL meter values. Modern API (Smaart 8.3+) only.
-const SMAART_DESCRIPTOR: IntegrationDescriptor = {
-  id: "smaart",
-  kind: "control",
-  label: "Smaart (SPL)",
-  description:
-    "Puts FOH sound-level (SPL) readings from Smaart on a stage display.",
-  docs: "smaart",
-  configSchema: [
-    {
-      key: "host",
-      label: "Smaart Host",
-      type: "text",
-      placeholder: "192.168.1.50",
-    },
-    {
-      key: "port",
-      label: "API Port",
-      type: "number",
-      placeholder: "26000",
-    },
-    {
-      key: "password",
-      label: "API Password",
-      type: "password",
-      placeholder: "(only if the Smaart API requires authentication)",
-    },
-  ],
-};
-
-// OBS Studio integration — connects to OBS's built-in obs-websocket v5 server
-// (Tools → WebSocket Server Settings; default port 4455) for live output state
-// (e.g. recording) shown by the custom-layout "OBS status" object.
-const OBS_DESCRIPTOR: IntegrationDescriptor = {
-  id: "obs",
-  kind: "control",
-  label: "OBS Studio",
-  description:
-    "Shows whether OBS is recording, streaming, or running its virtual camera.",
-  docs: "obs",
-  configSchema: [
-    {
-      key: "host",
-      label: "OBS Host",
-      type: "text",
-      placeholder: "192.168.1.50",
-    },
-    {
-      key: "port",
-      label: "WebSocket Port",
-      type: "number",
-      placeholder: "4455",
-    },
-    {
-      key: "password",
-      label: "Server Password",
-      type: "password",
-      placeholder: "(from OBS → Tools → WebSocket Server Settings)",
-    },
-  ],
-};
-
-// REAPER integration — polls REAPER's built-in Web Interface (Preferences →
-// Control/OSC/web → "Web browser interface") for live transport state (e.g.
-// recording), shown by the custom-layout "REAPER status" object. No secret: the
-// LAN web interface runs without auth in the common setup.
-const REAPER_DESCRIPTOR: IntegrationDescriptor = {
-  id: "reaper",
-  kind: "control",
-  label: "REAPER",
-  description:
-    "Shows whether REAPER is recording.",
-  docs: "reaper",
-  configSchema: [
-    {
-      key: "host",
-      label: "REAPER Host",
-      type: "text",
-      placeholder: "192.168.1.50",
-    },
-    {
-      key: "port",
-      label: "Web Interface Port",
-      type: "number",
-      placeholder: "8080",
-    },
-  ],
-};
-
-// ProVideoPlayer — polls PVP's Network API (Preferences → Network → Network API)
-// for the transport state of every layer, shown by the custom-layout
-// "ProVideoPlayer layers" object and drivable from automation rules.
-//
-// PVP has no thumbnail, preview or frame endpoint of any kind, so nothing here
-// can ever show a picture of what is on screen — only its name, its state and how
-// much of it is left. The description says so, because an operator setting this
-// up is entitled to know that before they go looking for a preview.
-const PVP_DESCRIPTOR: IntegrationDescriptor = {
-  id: "pvp",
-  kind: "control",
-  label: "ProVideoPlayer",
-  description:
-    "Shows what ProVideoPlayer has on each layer, and lets automation rules fire cues and clear, hide, mute and fade layers. Names, states and times — PVP offers no preview image of any kind.",
-  docs: "provideoplayer",
-  configSchema: [
-    { key: "host", label: "ProVideoPlayer Host", type: "text", placeholder: "192.168.1.50" },
-    {
-      key: "port",
-      label: "Network API Port",
-      type: "number",
-      // What a real PVP install shows under Preferences → Network → Network API.
-      // A prefill, not an assumption: initialConfig only uses it when nothing is
-      // saved, so an install whose port differs keeps its own. The help stays,
-      // because a default that silently disagreed with it would be worse than
-      // none — the number below is the Network API port, not the documentation
-      // port PVP also advertises.
-      default: 50742,
-      help: "From Preferences → Network → Network API. Not the documentation port.",
-    },
-    {
-      key: "https",
-      label: "Use HTTPS",
-      type: "select",
-      options: [
-        { value: "off", label: "Off" },
-        { value: "on", label: "On" },
-      ],
-      default: "off",
-      help: "Match PVP's own 'Use HTTPS Connection' setting. PVP normally uses a self-signed certificate, which this app will not accept.",
-    },
-    { key: "token", label: "API Token", type: "password", help: "Only if Require Authentication is on in PVP." },
-    {
-      key: "imageDurationSec",
-      label: "Image duration",
-      type: "number",
-      // PVP's API never reports this — a still's timeRemaining and timeElapsed
-      // are both always 0 — so it cannot be read off the box, only entered here
-      // to match what the operator set in PVP itself. It is a DEFAULT, not a
-      // fact this integration observed, and the help says so.
-      default: 20,
-      help: "From PVP's Preferences → Import → Image Duration. The hold a still counts down from, on widgets that ask.",
-    },
-  ],
-};
-
-/**
- * Resi — is the encoder streaming, and since when.
- *
- * Account credentials rather than a scoped key because the endpoint that can
- * answer this is Resi's INTERNAL one. Their published Go Live API cannot see a
- * stream it did not start, which rules it out for anyone whose Resi goes live
- * on a schedule. The description says so plainly: an operator handing over a
- * full login deserves to know why, and that it may stop working.
- */
-const RESI_DESCRIPTOR: IntegrationDescriptor = {
-  id: "resi",
-  kind: "control",
-  label: "Resi",
-  description:
-    "Shows whether Resi is streaming, wherever the recording widgets appear. Signs in with your Resi account, because Resi's own API cannot see a stream that started on a schedule.",
-  docs: "resi",
-  configSchema: [
-    { key: "username", label: "Resi Email", type: "text", placeholder: "you@example.org" },
-    { key: "password", label: "Resi Password", type: "password" },
-    {
-      key: "encoderIds",
-      label: "Encoders to watch",
-      type: "text",
-      placeholder: "leave blank for all",
-    },
-  ],
-};
-
-/**
- * YouTube — two ways to ask, because setup burden should match what is asked.
- *
- * The default reads the channel the way a viewer's client would: an API key and
- * a channel, no consent flow, and it answers the question worth asking when
- * Resi restreams here — is it actually reaching viewers. OAuth is the second
- * mode, for a channel whose broadcasts are private or unlisted, and it costs a
- * consent round-trip and a refresh token to look after.
- */
-const YOUTUBE_DESCRIPTOR: IntegrationDescriptor = {
-  id: "youtube",
-  kind: "control",
-  label: "YouTube",
-  description:
-    "Shows whether you are live on YouTube and for how long, with the start time YouTube itself reports.",
-  docs: "youtube",
-  configSchema: [
-    {
-      key: "mode",
-      label: "How to check",
-      type: "select",
-      default: "key",
-      options: [
-        { value: "key", label: "Public channel" },
-        { value: "oauth", label: "My broadcasts" },
-      ],
-      help:
-        "Public channel needs an API key and your channel, and sees anything a viewer could — including whether a Resi restream actually arrived. My broadcasts also sees private and unlisted streams, but needs an OAuth client and a refresh token to look after.",
-    },
-    {
-      key: "apiKey",
-      label: "API key",
-      type: "password",
-      showIf: { key: "mode", equals: "key" },
-    },
-    {
-      key: "channel",
-      label: "Channel",
-      type: "text",
-      placeholder: "@yourchurch or a channel id",
-      showIf: { key: "mode", equals: "key" },
-      help: "The channel handle or id. Found in your channel's URL.",
-    },
-    { key: "clientId", label: "OAuth Client ID", type: "text", showIf: { key: "mode", equals: "oauth" } },
-    { key: "clientSecret", label: "OAuth Client Secret", type: "password", showIf: { key: "mode", equals: "oauth" } },
-    // Device-flow connect row, replacing a pasted refresh token as the default
-    // path — see youtube-connect.ts. Still the field the refresh token itself
-    // lives behind: `oauth-device` never puts the secret in an input, which is
-    // why integration-secret-parity.test.ts accepts it beside "password".
-    { key: "refreshToken", label: "Connection", type: "oauth-device", showIf: { key: "mode", equals: "oauth" } },
-  ],
-};
-
-/**
- * Video — the relay that turns a push/pull feed into video for layouts and
- * Home. No config fields: the switch is the whole of "set up", and every
- * feed and port lives on its own page (Video feeds) and its own card
- * (Advanced) rather than in this dialog — see bespokePanelFor in
- * integrations-panel.tsx.
- */
-const VIDEO_DESCRIPTOR: IntegrationDescriptor = {
-  id: "video",
-  kind: "control",
-  label: "Video feeds",
-  description: "Runs the relay that turns encoder and camera streams into video for layouts and Home.",
-  docs: "video-feeds",
-  configSchema: [],
-};
-
-// OSC integration — sends OSC to LAN gear from custom-layout buttons and reflects
-// device state back. Targets are managed as a separate list (like wireless), so
-// the descriptor itself carries no config fields.
-const OSC_DESCRIPTOR: IntegrationDescriptor = {
-  id: "osc",
-  kind: "control",
-  label: "OSC",
-  description:
-    "Adds layout buttons that send OSC to gear on your LAN — consoles, media servers — and reflect that gear's state back.",
-  docs: "osc",
-  configSchema: [],
-};
-
-// RossTalk — outbound command control of Ross gear. Like OSC, targets are a
-// separately managed list, so the descriptor carries no config fields.
-const ROSSTALK_DESCRIPTOR: IntegrationDescriptor = {
-  id: "rosstalk",
-  kind: "control",
-  label: "RossTalk (Carbonite / Ultrix)",
-  description:
-    "Sends RossTalk commands to Ross gear: custom controls and switching on a Carbonite, routing and salvos on an Ultrix.",
-  docs: "rosstalk",
-  configSchema: [],
-};
-
-// Upper bound on the poll-interval FORM FIELD only. The poller deliberately has
-// no ceiling — an operator throttling to stay inside an API quota is allowed any
-// interval — so this lives here with the descriptor rather than being exported
-// from the service as an invariant the service does not enforce.
-const SENSOURCE_MAX_POLL_SECONDS = 3600;
-
-// SenSource Vea people-counter integration — polls the Vea API for live people
-// counts (attendance / occupancy), shown by the custom-layout "People counter"
-// object. The operator enters an API client id + secret (created in the Vea
-// app); a directly-issued long-lived token can be pasted instead. Location/zone
-// selection is handled by a dedicated picker (saved as non-secret config).
-const SENSOURCE_DESCRIPTOR: IntegrationDescriptor = {
-  id: "sensource",
-  kind: "control",
-  label: "SenSource Vea",
-  description:
-    "Brings live attendance and room occupancy from SenSource Vea onto displays and graphs.",
-  docs: "sensource",
-  configSchema: [
-    {
-      key: "clientId",
-      label: "API Client ID",
-      type: "text",
-      placeholder: "(from Vea → API clients)",
-      help: "Create an API client in the Vea web app (Settings → API clients). It gives you an ID + secret — enter both. Stage Utility handles the token exchange for you.",
-    },
-    {
-      key: "clientSecret",
-      label: "API Client Secret",
-      type: "password",
-      placeholder: "(from Vea → API clients)",
-      help: "The Secret half of the Vea API client (created alongside the Client ID in Vea → API clients). Stored encrypted on this machine.",
-    },
-    {
-      key: "apiToken",
-      label: "Static token (optional)",
-      type: "password",
-      placeholder: "(only if your Vea account issues a long-lived token)",
-      help: "Leave blank in the normal case — the client ID + secret above are all you need. Only fill this if your Vea account issues a long-lived token you'd rather use directly.",
-    },
-    {
-      key: "pollSeconds",
-      label: "Poll interval (s)",
-      type: "number",
-      placeholder: String(SENSOURCE_DEFAULT_POLL_SECONDS),
-      default: SENSOURCE_DEFAULT_POLL_SECONDS,
-      min: SENSOURCE_MIN_POLL_SECONDS,
-      max: SENSOURCE_MAX_POLL_SECONDS,
-      help: "How often Stage asks Vea for the count. Vea's own numbers advance about every 78 seconds, so the interval is the delay Stage adds on top of that: at 15s the count is at worst 15s behind what the Vea dashboard shows. Below 10s buys nothing — the source has not moved. Raise it to cut API calls.",
-    },
-    {
-      key: "attendancePollSeconds",
-      label: "Attendance interval (s)",
-      type: "number",
-      // Deliberately no default and no numeric placeholder — see
-      // "the attendance interval has no default of its own" in
-      // sensource-poll-cadence.test.ts. Attendance is not opt-in the way
-      // SafeSpace is, so a concrete number here — shown as this field's value
-      // the moment the card is opened, and saved back if the operator saves it
-      // for any other reason — would raise request volume for anyone whose own
-      // poll interval above is not that number, which is most installs that
-      // have ever touched it.
-      //
-      // Which only works if the form can actually SHOW unset. It could not: the
-      // field seeded "", the render site turned that into 0, and a click in and
-      // a click out of that 0 clamped it to the floor below and made it a real
-      // setting. `unsetHint` is what makes blank a state the operator can see
-      // and get back to; getSensourceConfig's fallback to pollSeconds is
-      // unchanged.
-      //
-      // "Same as above", not "Same as poll interval": measured in a browser at
-      // 121.2px against 105px of room in the 176px field, so the longer string
-      // was clipped mid-word. The field directly above is "Poll interval (s)",
-      // and the help below says "the poll interval above" in the same words.
-      unsetHint: "Same as above",
-      min: SENSOURCE_MIN_POLL_SECONDS,
-      max: SENSOURCE_MAX_POLL_SECONDS,
-      help: "How often to re-read just today's attendance count, separate from the poll interval above. Blank reproduces today's behaviour exactly: attendance updates only as often as the rest of the card. Set it lower than the poll interval to catch attendance up to a faster occupancy reading — SafeSpace below, or a shorter interval than this card is normally left at — at the cost of one extra request to Vea per tick at whatever rate you choose. Same 10s floor and the same Vea flakiness as the poll interval, because it is the same API. Left at or above the poll interval, it changes nothing.",
-    },
-    {
-      key: "safeSpaceId",
-      label: "SafeSpace space ID (optional)",
-      type: "password",
-      placeholder: "(only if your site has SafeSpace)",
-      help: "Optional. If your site also has SenSource SafeSpace, paste the space ID from its live-occupancy embed URL (SafeSpace → the space → the address of its live value ends in the ID). It replaces only the occupancy number with SafeSpace's live reading, which is much fresher than Vea's; attendance, zones, peak and capacity keep coming from Vea. Leave blank to use Vea for everything. The ID is the whole of the endpoint's authority — anyone who has it can read your occupancy without logging in — so it is stored encrypted like a password and is NOT carried in a config snapshot. Restore a snapshot onto another box and Stage says SafeSpace needs its ID re-entered rather than quietly falling back to Vea.",
-    },
-    {
-      key: "safeSpacePollSeconds",
-      label: "SafeSpace interval (s)",
-      type: "number",
-      placeholder: String(SAFESPACE_DEFAULT_POLL_SECONDS),
-      default: SAFESPACE_DEFAULT_POLL_SECONDS,
-      min: SAFESPACE_MIN_POLL_SECONDS,
-      max: SAFESPACE_MAX_POLL_SECONDS,
-      help: "How often to read the SafeSpace value. Separate from the Vea interval above, because a live number is only worth having if it is read often. SafeSpace rate-limits and Stage reads its limit headers and backs off on its own, but there is nothing to win below 10s. The ceiling is 60s because a reading older than that is no fresher than Vea's and the occupancy goes back to Vea — to read it less often than that, clear the space ID instead. Ignored while the space ID is blank.",
-    },
-  ],
-};
-
-// Ross MultiViewer (TSL UMD) integration — pushes a people count to a Ross
-// multiviewer tile as on-tile text via TSL UMD 3.1 over TCP. Which count drives
-// which tile is configured as "feeds" (a custom panel), saved as non-secret
-// config; the descriptor schema carries just the switcher host + TSL port.
-const ROSS_TSL_DESCRIPTOR: IntegrationDescriptor = {
-  id: "ross-tsl",
-  kind: "control",
-  label: "Ross MultiViewer (TSL UMD)",
-  description:
-    "Puts a people count onto a Ross multiviewer tile as on-tile text, over TSL UMD.",
-  docs: "ross-tsl",
-  configSchema: [
-    {
-      key: "host",
-      label: "Switcher Host",
-      type: "text",
-      placeholder: "192.168.1.60",
-    },
-    {
-      key: "port",
-      label: "TSL Port",
-      type: "number",
-      placeholder: "(TSL UMD input port on the Ross)",
-      // No number to suggest — it is whatever the switcher is set to, which is
-      // why the placeholder above names the setting instead of a value. Blank
-      // therefore means UNCONFIGURED rather than "fall back to something", and
-      // getRossTslConfig already reads it that way (anything not > 0 is null).
-      unsetHint: "Not set",
-      // Same bounds as Companion's own port field. getRossTslConfig discards
-      // anything not > 0 silently, while configuredFor() calls any config value
-      // that is neither "" nor null "the operator set this up" — so without a
-      // floor the field could hold a number that reads as configured on the card
-      // and connects to nothing.
-      //
-      // The gesture that reached it is the MINUS press, not the plus: from the
-      // 0 this field used to render, `-` stepped to -1, and typing 0 or a
-      // negative did the same. `+` gave 1 both before and after this bound, so
-      // the commit that added it named the wrong click.
-      min: 1,
-      max: 65535,
-    },
-  ],
-};
-
-// Live scores — follows chosen teams on ESPN's public scoreboard API. No account
-// and no key: the endpoints are public and unauthenticated, which is also why
-// there is no contract and why the poll runs on a schedule rather than a fixed
-// interval. `configSchema` is empty because the only setting is WHICH TEAMS, and
-// a searchable multi-league team picker is not expressible as a ConfigField —
-// ScoresTeamsPanel renders it instead (see integrations-panel.tsx).
-const SCORES_DESCRIPTOR: IntegrationDescriptor = {
-  id: "scores",
-  kind: "control",
-  label: "Live scores",
-  description:
-    "Follows your teams' live scores from ESPN and shows them in the context bar, on Home, and on a stage display.",
-  docs: "scores",
-  configSchema: [],
-};
-
-const DESCRIPTORS: IntegrationDescriptor[] = [
-  PCO_DESCRIPTOR,
-  WIRELESS_DESCRIPTOR,
-  COMPANION_DESCRIPTOR,
-  PROPRESENTER_DESCRIPTOR,
-  PRODCOM_DESCRIPTOR,
-  SMAART_DESCRIPTOR,
-  OBS_DESCRIPTOR,
-  REAPER_DESCRIPTOR,
-  PVP_DESCRIPTOR,
-  RESI_DESCRIPTOR,
-  YOUTUBE_DESCRIPTOR,
-  VIDEO_DESCRIPTOR,
-  OSC_DESCRIPTOR,
-  ROSSTALK_DESCRIPTOR,
-  SENSOURCE_DESCRIPTOR,
-  ROSS_TSL_DESCRIPTOR,
-  SCORES_DESCRIPTOR,
-];
 
 /** Derived from the descriptors rather than listed again, so an integration
  *  cannot be inbound in one place and dialable in another. */
@@ -828,31 +161,11 @@ export interface OutOfBandSetup {
 }
 
 /**
- * Integrations that keep their setup somewhere OTHER than `state.config`, and
- * what "set up" means for each.
- *
- * These declare `configSchema: []`, so `state.config` is `{}` — and
- * `Object.values({}).some(…)`, the fallback every other integration uses, is
- * false forever. Without an entry here an integration is therefore NEVER
- * configured: its card reopens itself on every visit to the page and it never
- * leaves "Not set up". Live scores shipped exactly that way.
- *
- * Each answer is the operator's own list, which is also what the applier already
- * treats as "ready to start" — an OSC row with no targets and a scores row with
- * no teams are equally not set up, and saying so keeps the card open on the
- * panel that would let them finish. `empty-schema-configured.test.ts` fails if a
+ * Integrations that keep their setup outside `state.config` (their schema is
+ * empty, so the generic "any value present" fallback is false forever), and
+ * what "set up" means for each. `empty-schema-configured.test.ts` fails if a
  * schema-less integration is added without an entry.
  */
-// A MAP keyed by IntegrationId, not a record keyed by string, for the two
-// reasons SECRET_KEYS below is one:
-//
-// A typo'd key on a `Record<string, …>` is a valid entry that nothing ever looks
-// up, so the integration it was meant for stays permanently "Not set up" — the
-// exact failure this table was added to fix, arriving back through the table
-// itself. And the read below takes an id that came off an HTTP body, where a
-// record answers `Object.prototype` for "__proto__" and a truthy non-function
-// reaches the call. Most integrations answer from their config and belong
-// nowhere near here, so most ids are legitimately absent.
 const OUT_OF_BAND_CONFIGURED = new Map<IntegrationId, (setup: OutOfBandSetup) => boolean>([
   ["wireless", (s) => s.wirelessConnections > 0],
   ["osc", (s) => s.oscTargets > 0],
@@ -864,41 +177,6 @@ const OUT_OF_BAND_CONFIGURED = new Map<IntegrationId, (setup: OutOfBandSetup) =>
 /** Ids that answer "configured" from their own list rather than from config. */
 export const OUT_OF_BAND_CONFIGURED_IDS: readonly string[] = [...OUT_OF_BAND_CONFIGURED.keys()];
 
-/**
- * Fold a request body into the config to persist and the secrets to store.
- *
- * EXPORTED, and the only copy. This lived inline in `setConfig`, and the test
- * guarding it reimplemented the loop — so deleting the guard left the suite
- * green, which was demonstrated before the extraction. `setConfig` cannot be
- * driven from a unit test (it needs `init()`, which starts the reconnect timers
- * and never lets the process exit, and it ends by dialling the integration), so
- * the choice was a copy in the test or one function both use. This is the latter.
- *
- * The key comes off an HTTP body, and `out[key] = value` is a property write
- * with a caller-chosen name. `JSON.parse` keeps "__proto__" as an own
- * enumerable key, `Object.entries` yields it, and plain assignment then sets the
- * object's PROTOTYPE rather than a field on it. CodeQL calls this
- * js/remote-property-injection and rates it high.
- *
- * A key is now ACCEPTED rather than screened — it must match
- * {@link CONFIG_KEY} and must not be one of the two reserved names that pattern
- * still admits. A positive rule cannot be outflanked by a name nobody thought
- * of, which a skip-list can.
- *
- * The pattern was chosen against the data, not guessed: all 23 config keys the
- * 16 integrations use match it, INCLUDING the two that no `configSchema`
- * declares — sensource's `zoneIds` and `locationId`, which carry the operator's
- * zone selection. An allowlist built from the schemas, which is what the CodeQL
- * rule nudges toward, would silently delete that selection on the next save.
- *
- * And the targets have NULL prototypes, so even a write that reached one could
- * only make an ordinary own key. Belt and braces: the pattern does not depend on
- * the reserved list, and the null prototype does not depend on either.
- *
- * Skipped rather than rejected: an integration has a fixed set of fields and
- * none is called this, so a body carrying one is junk or an attempt, and neither
- * deserves a 500.
- */
 /** The shape of every config key the app actually uses. Anchored, no `_`, so
  *  "__proto__" cannot match however it is spelled. */
 const CONFIG_KEY = /^[A-Za-z][A-Za-z0-9]*$/;
@@ -906,29 +184,25 @@ const CONFIG_KEY = /^[A-Za-z][A-Za-z0-9]*$/;
 /** The two names {@link CONFIG_KEY} admits that must still never be written. */
 const RESERVED_KEYS: ReadonlySet<string> = new Set(["constructor", "prototype"]);
 
+/** Accept CONFIG_KEY matches except reserved names, skip junk and write into null-prototype targets. */
 export function foldConfigEntries(
   entries: Record<string, unknown>,
   secretKeys: readonly string[],
   id = "?",
-): { config: Record<string, unknown>; secrets: Record<string, string>; clearedSecrets: string[] } {
+): { config: Record<string, unknown>; secrets: Record<string, string>; clearedSecrets: string[]; refusedSecrets: string[] } {
   const config: Record<string, unknown> = Object.create(null);
   const secrets: Record<string, string> = Object.create(null);
   const clearedSecrets: string[] = [];
+  // The mask with text in it: the caller refuses the whole save (see credential-fold.ts).
+  const refusedSecrets: string[] = [];
   for (const [rawKey, value] of Object.entries(entries)) {
     if (!CONFIG_KEY.test(rawKey) || RESERVED_KEYS.has(rawKey)) {
-      // `rawKey` is a key straight off an HTTP body: POST /api/integrations/:id/config
-      // checks only that `config` is an object, so a key carrying a newline used to
-      // become a second record on /log, which renders `white-space: pre-wrap`.
       console.warn(
         `[integration-manager] ignoring unusable config key on ${scrub(id)}: ${scrub(rawKey)}`,
       );
       continue;
     }
-    // `rawKey` itself, and it is safe to write. CONFIG_KEY is fully anchored and
-    // carries no flags, so `exec(rawKey)![0]` was always exactly `rawKey` — a
-    // no-op dressed as a narrowing step, which reads as a guard that is not one.
-    // What makes the write safe is the anchored test above plus the reserved
-    // list, both already done, on a null-prototype object.
+    // CONFIG_KEY admits the original key as written.
     const key = rawKey;
     if (secretKeys.includes(key)) {
       // Mask keeps, blank clears, a string sets, anything else is ignored and
@@ -936,6 +210,7 @@ export function foldConfigEntries(
       const edit = foldSecret(value);
       if (edit.kind === "clear") clearedSecrets.push(key);
       else if (edit.kind === "set") secrets[key] = edit.value;
+      else if (edit.kind === "refuse") refusedSecrets.push(key);
       else if (edit.kind === "ignore") {
         // The TYPE, never the value — this is a credential slot.
         console.warn(
@@ -948,7 +223,7 @@ export function foldConfigEntries(
       config[key] = value;
     }
   }
-  return { config, secrets, clearedSecrets };
+  return { config, secrets, clearedSecrets, refusedSecrets };
 }
 
 /**
@@ -964,17 +239,11 @@ export function configuredFor(
   inbound: boolean,
 ): boolean {
   if (inbound) return true; // the other end dials us — nothing to set up
-  // Cast at the READ, deliberately: the ids reaching here come off HTTP bodies
-  // and descriptors as plain strings, while the table is keyed by IntegrationId
-  // so a typo in the table itself is a compile error. An unknown id here is a
-  // miss, which is the same answer a string-keyed table would have given.
+  // Cast at the read: ids arrive as plain strings, the table is keyed by IntegrationId.
   const outOfBand = OUT_OF_BAND_CONFIGURED.get(state.id as IntegrationId);
   if (outOfBand) return outOfBand(setup);
-  // YouTube asks for one of two sets of fields depending on how it is set to
-  // check, so "any value present" would call it configured the moment the mode
-  // select alone was saved — and the page would stop listing the one thing
-  // still needed. The masked secrets read as present here, which is right:
-  // a mask means a secret is stored.
+  // Two field sets depending on mode, so "any value present" would pass on the mode select alone.
+  // A masked secret counts as present: the mask means one is stored.
   if (state.id === "youtube") {
     const c = state.config;
     return configComplete({
@@ -986,25 +255,14 @@ export function configuredFor(
       refreshToken: String(c.refreshToken ?? ""),
     });
   }
+  // Defaulted selects (countdown target) would pass "any value present"; only the credentials count.
+  if (state.id === "planning-center") {
+    return String(state.config.appId ?? "") !== "" && String(state.config.secret ?? "") !== "";
+  }
   return Object.values(state.config).some((v) => v !== "" && v != null);
 }
 
-// Keys that are secrets for each integration id.
-//
-// A MAP, not a record — the house rule for anything looked up by a key that came
-// from outside. secretKeysFor() is called on every key of settings.json's
-// `integrationConfigs`, and `JSON.parse('{"__proto__":{}}')` keeps "__proto__"
-// as an own enumerable key that Object.entries yields. On a record that read
-// answers `Object.prototype`, which is truthy, so the `?? []` never fires and
-// `.filter` on it is a TypeError inside init() — no boot, from a hand-edited or
-// damaged settings.json. "constructor" and "toString" do it too. A Map answers
-// `undefined` for all of them because it has no prototype chain to walk.
-//
-// Still typed by IntegrationId for the same reason as OUT_OF_BAND_CONFIGURED
-// above, and the cost of a typo here is worse: an id that does not match falls
-// back to `[]`, so every field of that integration — passwords and tokens
-// included — is written to settings.json as ordinary config instead of to
-// secrets.bin.
+// A Map keyed by IntegrationId checks ids at compile time and avoids prototype lookups.
 const SECRET_KEYS = new Map<IntegrationId, readonly string[]>([
   ["planning-center", ["secret"]],
   ["wireless", []],
@@ -1023,42 +281,14 @@ const SECRET_KEYS = new Map<IntegrationId, readonly string[]>([
   // live under secretsStore's own `video:<feedId>` slot (video-service.ts),
   // never under this integration's own id — there is no video-level secret.
   ["video", []],
-  // safeSpaceId is here for the reason safespace-client.ts states in capitals:
-  // "THE SPACE ID IS THE ENTIRE CREDENTIAL. There is no key, no token and no
-  // account check." It was ordinary config, so it sat in settings.json and rode
-  // verbatim into every config snapshot — a bundle the UI presents as safe to
-  // hand to somebody.
+  // safeSpaceId is the entire credential (see safespace-client.ts), so it must not ride into config snapshots.
   ["sensource", ["clientSecret", "apiToken", "safeSpaceId"]],
   ["ross-tsl", []],
 ]);
 
-/**
- * The non-secret record that SafeSpace is switched on.
- *
- * The space id WAS the switch, and it now lives in secrets.bin — which a config
- * snapshot deliberately does not carry. Without this, a restored box cannot tell
- * "the operator never wanted SafeSpace" from "the operator wanted it and the id
- * did not travel", and the second one falls back to Vea looking perfectly
- * healthy. That silent fallback is the failure this key exists to prevent.
- *
- * Written as `true` or REMOVED, never `false`: configuredFor() reads any
- * non-empty, non-null config value as "the operator set this up", so a literal
- * `false` would make an otherwise untouched SenSource card claim to be
- * configured.
- *
- * Not in `configSchema` deliberately — it is not a field anyone fills in, it is
- * derived from whether the id was saved. sensource's `zoneIds` and `locationId`
- * are non-schema config keys for the same kind of reason.
- */
+/** The SafeSpace marker is written as true or removed. */
 const SAFESPACE_ENABLED_KEY = "safeSpaceEnabled";
 
-/** The secret field names for an integration id, or none. A helper rather than a
- *  bare lookup because SECRET_KEYS is keyed by IntegrationId — so a typo in the
- *  TABLE is a compile error — while every call site carries a plain string, some
- *  of them straight off a JSON-parsed settings.json.
- *
- *  Exported for integration-secret-parity.test.ts, which pins this table against
- *  the `password` fields the descriptors declare. */
 export function secretKeysFor(id: string): readonly string[] {
   return SECRET_KEYS.get(id as IntegrationId) ?? [];
 }
@@ -1074,29 +304,7 @@ export interface SecretMigration {
   moved: string[];
 }
 
-/**
- * Plan the move of any credential still sitting in settings.json.
- *
- * settings.json is in CONFIG_FILES, so anything left in it rides VERBATIM into
- * every config snapshot and every automatic backup — a bundle the UI presents as
- * safe to keep on a drive or hand to somebody. SafeSpace's space id was ordinary
- * config until this release and is exactly that: safespace-client.ts calls it
- * "THE ENTIRE CREDENTIAL", with no key and no account check behind it.
- *
- * Without this an upgrading box keeps the cleartext in that file forever — init
- * masks the field from the API, so nothing would ever reveal it — AND SafeSpace
- * stops working the moment the masked value replaces the real one. That second
- * half is the silent failure: the occupancy would quietly go back to Vea.
- * wireless-manager's boot migration exists for the same pair of reasons.
- *
- * Written on the whole SECRET_KEYS table rather than on safeSpaceId alone. Any
- * slot that ever leaked into settings.json is cleaned up by the same pass, and a
- * slot added later is covered without anybody remembering this function.
- *
- * Pure and exported so the guard can drive the real classifier: `init()` cannot
- * be called from a unit test (it starts the reconnect timers and never lets the
- * process exit).
- */
+/** Plan the credential move without writing to disk. Leave masks in neither the secret values nor the cleaned config. */
 export function planSecretMigration(
   configs: Record<string, Record<string, unknown>>,
 ): SecretMigration | null {
@@ -1106,9 +314,7 @@ export function planSecretMigration(
   for (const [id, cfg] of Object.entries(configs)) {
     const keys = secretKeysFor(id).filter((k) => {
       const v = cfg[k];
-      // A mask is not a value: an older build wrote "••••" into settings.json
-      // for a slot whose real value was already in secrets.bin, and storing that
-      // would replace the credential with a row of bullets.
+      // A mask is not a value; storing it would replace the credential with bullets.
       return isTypedSecret(v);
     });
     if (keys.length === 0) continue;
@@ -1117,13 +323,10 @@ export function planSecretMigration(
     for (const key of keys) {
       values[key] = cfg[key] as string;
       delete rest[key];
-      // The key NAME. The value is the thing this whole pass exists to stop
-      // appearing anywhere it can be read.
+      // The key name only, never the value.
       moved.push(`${id}.${key}`);
     }
-    // The presence of the id was SafeSpace's switch. Moving the id out of
-    // settings.json takes the switch with it unless this is recorded, and a box
-    // that upgrades would come back with SafeSpace silently off.
+    // The id's presence was SafeSpace's switch; record it or the upgrade turns SafeSpace off.
     if (id === "sensource" && keys.includes("safeSpaceId")) rest[SAFESPACE_ENABLED_KEY] = true;
     found[id] = values;
     cleaned[id] = rest;
@@ -1142,34 +345,6 @@ export type SecretMigrationResult =
   /** Nothing was moved. `why` is a short phrase for an integration row. */
   | { moved: false; why: string };
 
-/**
- * Carry out a {@link planSecretMigration}.
- *
- * secrets.bin WINS a collision. Every slot but safeSpaceId has been masked at
- * init since the slot existed, so a value still in settings.json for one of
- * those is a stale copy from before the split, not the value in use.
- *
- * NEVER THROWS, and that is the whole reason for the try below. init() is
- * awaited at server.ts's module top level, where a rejection surfaces as an
- * uncaughtException (not an unhandledRejection — the handlers differ, and this
- * was measured against this repo's own pair), which exits 100 for the supervisor
- * to restart. A read-only data directory, a full disk or an EACCES after a chown
- * during an install then fails the same write on the next boot, forever, with
- * the HTTP server never binding — so /log and /api/version are gone too, which
- * is the stretch server.ts's own crash-handler comment calls least diagnosable.
- *
- * Continuing is safe because every step is already ordered so the NEXT boot can
- * recover: the secrets are written before the settings are cleaned, and the
- * SafeSpace marker before the removal. So a failure anywhere leaves the
- * credentials where the next boot looks for them.
- *
- * @returns what happened. `moved: false` is not a failure to hand upwards — the
- *   caller cannot retry it and must not die of it — but it is not nothing
- *   either: init() puts `why` on the affected integrations' rows, because a
- *   credential still in settings.json is in every config snapshot, and a
- *   credential that never reached secrets.bin is one that integration no longer
- *   has. A log line alone is a thing somebody has to notice.
- */
 /**
  * The standing note each affected integration's row carries when a boot
  * migration could not finish — empty when it did.
@@ -1195,28 +370,23 @@ export function secretMigrationNotes(
   return new Map(Object.keys(plan.found).map((id) => [id, note]));
 }
 
+/**
+ * Return failures so a persistent write error cannot cause a boot loop.
+ * Existing secrets win. Write secrets first, then the SafeSpace marker, then
+ * remove the old keys so the next boot can resume after any failed step.
+ */
 export async function applySecretMigration(plan: SecretMigration): Promise<SecretMigrationResult> {
-  // Not onto a secrets.bin that exists and will not decrypt. Writing would set
-  // the old file aside as secrets.bin.unreadable-* — which is the right thing
-  // when an OPERATOR re-enters a credential, and the wrong thing here: it spends
-  // that one-time preservation unasked, and after it "fix the key and restart"
-  // no longer recovers in place. Nothing is lost by waiting; the values are
-  // still in settings.json and the next boot migrates them.
-  if (await secretsStore.isUnreadable()) {
+  const notNow = await secretsStore.notNow();
+  if (notNow !== null) {
     console.error(
-      `[integration-manager] ${scrub(plan.moved.length)} credential(s) are still in settings.json ` +
-        "and could not be moved: secrets.bin exists but will not decrypt. Fix the encryption key " +
-        "and restart — they will move then, and until they do they remain in every config snapshot.",
+      `[integration-manager] ${scrub(plan.moved.length)} credential(s) stay in settings.json, and in every config snapshot, ` +
+        `until a boot can move them: ${scrub(notNow, 1000)}`,
     );
-    return { moved: false, why: "secrets.bin will not decrypt" };
+    return { moved: false, why: notNow };
   }
   console.log(
     `[integration-manager] migrating ${scrub(plan.moved.length)} stored credential(s) out of settings.json: ${scrub(plan.moved.join(", "))}`,
   );
-  // ONE try around the whole sequence, not one per await. Per-step handling
-  // would have nothing extra to offer: the ordering below already guarantees
-  // that a failure at ANY step leaves a state the next boot recovers from, so
-  // there is exactly one thing to say and one place to say it.
   try {
     const toStore: Record<string, Record<string, string>> = {};
     for (const [id, values] of Object.entries(plan.found)) {
@@ -1224,18 +394,9 @@ export async function applySecretMigration(plan: SecretMigration): Promise<Secre
       for (const [key, value] of Object.entries(values)) if (!next[key]) next[key] = value;
       toStore[id] = next;
     }
-    // One write for the whole blob — secrets.ts re-encrypts the entire file per
-    // save, and this can touch several integrations at once.
+    // Batch writes because each save re-encrypts the whole file.
     await secretsStore.setManySecrets(toStore);
     for (const id of Object.keys(plan.found)) {
-      // Two calls, because a merge cannot delete — and in THIS order.
-      //
-      // Every step is ordered so that a failure leaves a state the next boot can
-      // still recover from. The secrets are written first, so the value exists in
-      // both places before it exists in only one. The marker is written before the
-      // removal, so a removal that throws leaves the credential still in
-      // settings.json — which is where the next boot looks for it — rather than
-      // gone from the config with nothing recording that SafeSpace was on.
       if (plan.configs[id]?.[SAFESPACE_ENABLED_KEY] === true) {
         await settingsStore.patchIntegrationConfig(id, { [SAFESPACE_ENABLED_KEY]: true });
       }
@@ -1245,9 +406,6 @@ export async function applySecretMigration(plan: SecretMigration): Promise<Secre
       await settingsStore.removeIntegrationConfigKeys(id, secretKeysFor(id));
     }
   } catch (err) {
-    // NOT swallowed and NOT rethrown: rethrowing here is the boot loop (see the
-    // note on this function). The failure is returned as a value, and init()
-    // puts it on the affected integrations' rows as well as here.
     const why = errorMessage(err);
     console.error(
       `[integration-manager] ${scrub(plan.moved.length)} credential(s) could not be moved out of ` +
@@ -1282,6 +440,8 @@ class IntegrationManager {
    * test can drive it.
    */
   private migrationNotes = new Map<string, string>();
+  /** The removed ProPresenter poll interval is reported once per run; see noteRemovedPollInterval. */
+  private pollRemovalNoted = false;
 
   // ── Init ──────────────────────────────────────────────────────────────
 
@@ -1332,13 +492,16 @@ class IntegrationManager {
     // Initialize wireless connections manager (loads persisted connections,
     // connects enabled real-driver ones).
     await wirelessManager.init();
-    // Reflect initial summary state in the master wireless IntegrationState.
-    this.refreshWirelessSummary();
 
     // Start the ProPresenter poller if it's enabled + configured.
     this.applyPropresenter();
-    // Start the ProdCom transcript stream if enabled + configured.
-    void this.applyProdcom();
+    // Start the ProdCom transcript stream if enabled + configured. A failure is
+    // the ProdCom row's: init() rejecting would stop the server coming up.
+    await this.applyProdcom().catch((err: unknown) => {
+      const why = errorMessage(err);
+      console.error(`[integration-manager] ProdCom did not start: ${scrub(why)}`);
+      this.setConnectionState("prodcom", "error", why);
+    });
     // Start the Smaart SPL connection if enabled + configured.
     await this.applySmaart();
     // Start the OBS connection if enabled + configured.
@@ -1358,25 +521,11 @@ class IntegrationManager {
     this.applyVideo();
     // Start the OSC manager (UDP send + feedback listener; per-target enable).
     await oscManager.init();
-    this.refreshOscSummary();
-
     await rosstalkManager.init();
-    this.refreshRossTalkSummary();
     // Start the SenSource Vea poller if it's enabled + has credentials.
     await this.applySensource();
-    // Forward live people counts to the Ross TSL sender (it ignores them when
-    // disconnected), then start it if enabled + configured.
-    addBroadcastListener((channel, payload) => {
-      if (channel === "people:count") tslService.onPeopleCount(payload as PeopleCountDTO);
-      // Keep each master row in step with the list that IS its setup. Both halves
-      // matter: the summary is the badge ("2 of 3 target(s)"), which only init
-      // and the master toggle used to refresh, and the broadcast is what carries
-      // `configured` — which now follows the list length, so adding the first
-      // receiver or target has to reach the page that is showing "Not set up".
-      // Unconditional rather than change-gated: adding a target that is switched
-      // off moves `configured` without moving the badge at all.
-      this.onSetupListChanged(channel);
-    });
+    this.followBroadcasts();
+    // Then the Ross TSL sender, which the people counts above now reach.
     await this.applyRossTsl();
 
     // Last, so the engine's seeding sees a settled system. Its own seeding guard
@@ -1431,7 +580,7 @@ class IntegrationManager {
       wirelessConnections: wirelessManager.listConnections().length,
       oscTargets: oscManager.listTargets().length,
       rossTalkTargets: rosstalkManager.listTargets().length,
-      followedTeams: scoresStore.get().favourites.length,
+      followedTeams: this.followedTeams,
       // current(), not state(): getStates() is synchronous and this runs on
       // every broadcast — see current()'s own comment on why it exists.
       // Only a pull or push feed needs the relay at all — an embed or
@@ -1441,26 +590,12 @@ class IntegrationManager {
     };
   }
 
-  /** Live count of connected Companion-module clients (pushed from remote-server
+  /** Live count of connected Companion-module clients (pushed from event-stream
    *  as SSE streams marked with the X-Companion-Module header connect/close). */
   private companionClients = 0;
-  /**
-   * What the OUTBOUND half last said, or null for nothing to say.
-   *
-   * Companion's row is two independent facts on one message line, and each has
-   * its own writer: how many modules are dialled IN (setCompanionClients, from
-   * remote-server as SSE streams open and close) and what this app found when it
-   * last dialled OUT. Whichever wrote last used to be the whole message, so a
-   * module reconnecting erased "12 of 52 connection(s) in error", and — worse —
-   * erased the reason a Test had failed and flipped the row from error back to
-   * connected. Both now compose in applyCompanionRow.
-   *
-   * ONE slot for the outbound half, holding either the Test's answer or the
-   * hourly reconcile's connection health, because they are one fact reported at
-   * two moments. Last writer wins WITHIN the slot, and that is correct: the
-   * reconcile only reaches its health read having just read the export off the
-   * same Companion, so it is newer evidence than a Test that failed an hour ago.
-   */
+  /** How many teams scores follows, as of the last apply: read on every states frame, so not read from the store. */
+  private followedTeams = 0;
+  /** The inbound and outbound writers compose in applyCompanionRow. */
   private companionOutbound: { failed: boolean; message: string } | null = null;
 
   setCompanionClients(count: number): void {
@@ -1468,29 +603,15 @@ class IntegrationManager {
     this.applyCompanionRow();
   }
 
-  /**
-   * What this app found the last time it dialled Companion.
-   *
-   * `message` null clears the slot — a host that just changed, no host at all, or
-   * a Companion too old to report its connection status. `failed` is what puts
-   * the row in error, and only a Test sets it: see applyCompanionRow.
-   */
+  /** Last outbound result; `message` null clears the slot. Only a Test sets `failed`. */
   setCompanionOutbound(message: string | null, opts: { failed?: boolean } = {}): void {
     this.companionOutbound = message === null ? null : { failed: opts.failed ?? false, message };
     this.applyCompanionRow();
   }
 
   /**
-   * The Companion row: the inbound client count, then whatever the outbound half
-   * last said.
-   *
-   * `error` comes from a FAILED TEST and from nothing else. A Test is this app
-   * dialling Companion and being unable to, which is this integration being
-   * down; connections in error behind a Companion that answered are gear in the
-   * building, and a red row for a light in an office is a row an operator learns
-   * to ignore. Note that the row therefore CAN be in error — an earlier comment
-   * on companion-info-panel.tsx claimed it never was, which was wrong and is the
-   * ordinary case for a Companion that is switched off.
+   * The Companion row: the inbound client count, then the outbound half's last message.
+   * `error` comes from a failed Test only: gear in error behind a Companion that answered is not this integration being down.
    */
   private applyCompanionRow(): void {
     const count = this.companionClients;
@@ -1506,22 +627,7 @@ class IntegrationManager {
     this.broadcastStates();
   }
 
-  /**
-   * Wire one service's connection reporting, then start or stop it to match the
-   * integration's enabled + configured state.
-   *
-   * Every applier of a dialled service was this same body: attach a listener that
-   * forwards to setConnectionState and broadcasts, read `enabled`, read the
-   * config, then either announce "connecting" and configure, or stop and report
-   * disconnected.
-   * The pairing is the part worth having once -- an applier that stopped a
-   * service without reporting it disconnected leaves the UI showing a live badge
-   * for a service that is not running.
-   *
-   * `plan` is called whether or not the integration is enabled, matching what the
-   * appliers did: reading config has no side effects, and keeping the order
-   * means this is a pure extraction.
-   */
+  /** Pair stop() with a disconnected report so the badge follows the service. */
   private async applyService(
     id: ConnectionManagedId,
     service: {
@@ -1598,11 +704,21 @@ class IntegrationManager {
     if (!state) throw new Error(`Unknown integration: ${id}`);
 
     const secretKeys = secretKeysFor(id);
-    const { config: nonSecretConfig, secrets: newSecrets, clearedSecrets } = foldConfigEntries(
+    const { config: nonSecretConfig, secrets: newSecrets, clearedSecrets, refusedSecrets } = foldConfigEntries(
       config,
       secretKeys,
       id,
     );
+    // Refused before anything is written: a save is all or nothing, and the
+    // operator retypes the field (credential-fold.ts says why it is refused).
+    if (refusedSecrets.length > 0) {
+      console.warn(
+        `[integration-manager] refused a save on ${scrub(id)}: ${scrub(refusedSecrets.join(", "))} held the hidden ` +
+          "placeholder with text added. Nothing was changed.",
+      );
+      const fields = DESCRIPTORS.find((d) => d.id === id)?.configSchema ?? [];
+      throw new MaskWithTextRefused(refusedSecrets.map((k) => fields.find((f) => f.key === k)?.label ?? k));
+    }
 
     // THE MARKER IS DERIVED, SO IT NEVER COMES OFF A REQUEST BODY.
     //
@@ -1636,6 +752,21 @@ class IntegrationManager {
     // the warning state, and it never reaches settings.json as a literal.
     const safeSpaceOff = nonSecretConfig[SAFESPACE_ENABLED_KEY] === false;
     delete nonSecretConfig[SAFESPACE_ENABLED_KEY];
+
+    // A save that sets or clears a credential while secrets.bin cannot be used is
+    // refused here, before settings.json is written: refused means nothing changed,
+    // not the host saved without the password entered for it.
+    if (Object.keys(newSecrets).length > 0 || clearedSecrets.length > 0) await secretsStore.assertWritable();
+    // So is one that moves the address a stored credential was entered for: the
+    // credential cannot be read, so it cannot be cleared, and once the key is
+    // fixed it would go to the new address. Judged on the config as it stands
+    // with this body merged, the way the swap below merges it.
+    if (credentialTargetIds().includes(id)) {
+      const current = (await settingsStore.load()).integrationConfigs?.[id] ?? {};
+      if (credentialTargetMoved(credentialTargetFor(id, current), credentialTargetFor(id, { ...current, ...nonSecretConfig }))) {
+        await secretsStore.assertWritable();
+      }
+    }
 
     // Read here rather than after the config write: the marker decision below
     // needs to know whether a credential was really stored. A read, so it
@@ -1693,36 +824,17 @@ class IntegrationManager {
       }
     }
 
-    // Persist non-secret config.
-    //
-    // swapIntegrationConfig, not load-then-patch. `patch` is atomic for the
-    // values handed to it, and this hands it a whole `integrationConfigs` map
-    // built from a load() taken OUTSIDE the write queue — so two integrations
-    // saved at once both read the map before either write lands, and the second
-    // writes one that never heard of the first. Merging inside store.update is
-    // what makes the read and the write indivisible.
-    //
-    // It returns the merged config because the mask below needs it, and the
-    // config it replaced because the address check below does. Reading either
-    // off a second load() is the other half of the same race.
+    // Read and write integration config in one atomic update.
     const { before, merged } = await settingsStore.swapIntegrationConfig(id, nonSecretConfig);
 
-    // A stored credential goes only where it was entered for. The form posts an
-    // unchanged password back as the mask, which keeps it, so a save that moved
-    // the host or port would otherwise send the old credential to the new
-    // address on the next connect or Test. One the body supplies again is the
-    // operator's, for the new address, and stays.
+    // Clear old credentials when the target moves unless the operator supplied them for the new target.
     const targetBefore = credentialTargetFor(id, before);
     const targetAfter = credentialTargetFor(id, merged);
     const movedAway = credentialTargetMoved(targetBefore, targetAfter)
       ? secretKeys.filter((k) => k in existingSecrets && !(k in newSecrets) && !clearedSecrets.includes(k))
       : [];
 
-    // Persist secrets: merge so unchanged ones survive, and DELETE the ones the
-    // operator emptied or whose address moved. Written as one blob rather than
-    // key by key, because secrets.ts re-encrypts the whole file on every save.
-    // `existingSecrets` and `removed` are read above, where the SafeSpace marker
-    // decision needs them.
+    // Write secrets together because each save re-encrypts the whole file.
     const nextSecrets = { ...existingSecrets, ...newSecrets };
     for (const key of [...clearedSecrets, ...movedAway]) delete nextSecrets[key];
     // Only when something actually changed. A save that touches no secret used
@@ -1861,9 +973,7 @@ class IntegrationManager {
           return { ok: false, message: "App ID and Secret are required" };
         }
         // Test by listing service types — minimal request.
-        const { pcoService } = await import("./pco-service.js");
-        const types = await pcoService.listServiceTypes(appId, secret);
-        const msg = `Connected — found ${types.length} service type(s)`;
+        const msg = `Connected — found ${await pcoServicesApi.checkCredentials(appId, secret)} service type(s)`;
         this.setConnectionState("planning-center", "connected", msg);
         this.broadcastStates();
         return { ok: true, message: msg };
@@ -1956,7 +1066,12 @@ class IntegrationManager {
           return { ok: false, message: "Host and Port are required" };
         }
         const secrets = await secretsStore.getSecrets("obs");
-        return this.reportTest("obs", await obsService.test(host, port, secrets.password ?? null));
+        const result = this.reportTest("obs", await obsService.test(host, port, secrets.password ?? null));
+        // A stand-down tells the operator to save or test to try again: a Test
+        // that passes starts the connection, or the row would read connected
+        // over a link nobody is holding.
+        if (result.ok && state.enabled) obsService.resume();
+        return result;
       }
 
       if (id === "reaper") {
@@ -2061,9 +1176,12 @@ class IntegrationManager {
     message: string | null,
   ): void {
     const state = this.states.get(id);
-    if (state) {
-      this.states.set(id, { ...state, connection, message });
-    }
+    if (!state) return;
+    this.states.set(id, { ...state, connection, message });
+    // The instances payload says the primary's state as it says each extra's: every write to the
+    // row (the stream's listener, "Connecting to", switched off, a Test's answer or its throw)
+    // reaches it from here, so no caller can set one without the other.
+    if (id === "propresenter") propresenterManager.setPrimaryConnection(connection, message);
   }
 
   private getPcoRefreshIntervalMs(): number {
@@ -2072,12 +1190,21 @@ class IntegrationManager {
     return min * 60 * 1000;
   }
 
-  private getPropresenterTarget(): { host: string | null; port: number | null; pollMs: number | null } {
-    const cfg = this.states.get("propresenter")?.config ?? {};
-    return { ...hostPortOf(cfg, null), pollMs: positiveConfigNumber(cfg.pollMs) };
+  private getPropresenterTarget(): { host: string | null; port: number | null } {
+    return hostPortOf(this.states.get("propresenter")?.config ?? {}, null);
   }
 
-  /** Start/stop the ProPresenter poller to match enabled + configured state. */
+  /** A poll interval saved before polling was removed stays in the config, unread. Says so once per run. */
+  private noteRemovedPollInterval(cfg: Record<string, unknown>): void {
+    if (this.pollRemovalNoted) return;
+    const rows = Array.isArray(cfg.instances) ? cfg.instances : [];
+    const saved = [cfg, ...rows].some((c) => c && typeof c === "object" && (c as Record<string, unknown>).pollMs != null && (c as Record<string, unknown>).pollMs !== "");
+    if (!saved) return;
+    this.pollRemovalNoted = true;
+    console.log("[propresenter] a saved poll interval is ignored: the polling fallback was removed");
+  }
+
+  /** Start/stop the ProPresenter status stream to match enabled + configured state. */
   private applyPropresenter(): void {
     // Reflect live reachability on the Integrations card badge. Idempotent —
     // setting the same listener again just overwrites it.
@@ -2087,13 +1214,13 @@ class IntegrationManager {
     });
 
     const enabled = this.states.get("propresenter")?.enabled ?? false;
-    const { host, port, pollMs } = this.getPropresenterTarget();
+    const { host, port } = this.getPropresenterTarget();
     // WHERE, on every pass, from whatever the settings now say — before the
     // enablement branch and outside it. Both disable paths below skip straight
     // to stop(), and while stop() also set the target the old address survived a
     // save that changed it: the rule editor then read macros off the machine the
     // operator had just stopped using. See ProPresenterService.setTarget.
-    propresenterService.setTarget(host, port, pollMs ?? undefined);
+    propresenterService.setTarget(host, port);
     if (enabled && host && port) {
       // start() opens the status stream; the listener flips this to
       // connected/error once it is up, or once the fallback poll answers.
@@ -2116,6 +1243,7 @@ class IntegrationManager {
 
     // Extra ProPresenter instances (additional auditoriums) — only while enabled.
     const cfg = this.states.get("propresenter")?.config ?? {};
+    this.noteRemovedPollInterval(cfg);
     const defaultName = typeof cfg.name === "string" ? cfg.name : null;
     propresenterManager.apply(defaultName, enabled ? parsePropInstances(cfg.instances) : []);
   }
@@ -2250,34 +1378,50 @@ class IntegrationManager {
   }
 
   /**
-   * Re-apply the scores poll after the followed teams changed.
-   *
-   * Public because the favourites live in their own store rather than in
-   * `integrationConfigs`, so saving them does not go through setConfig. It must
-   * still go through the applier and not straight to `configure()`: the applier
-   * is what honours the integration's ENABLED flag, and calling configure()
-   * directly would start polling ESPN for an operator who had deliberately
-   * switched the integration off.
-   */
-  /**
    * Channels announcing a change to a list that IS an integration's setup, and
    * what each one has to re-derive.
    *
-   * A table rather than four identical `if` clauses, and it is not only tidying:
-   * scores was the ONE out-of-band integration wired by an explicit call from
-   * its route instead of by this broadcast, so a second writer of setFavourites
-   * that forgot `refreshScores()` would leave the poller stopped with the panel
-   * saying it was following teams. The store now announces the change like the
-   * other three, and this is where all four are answered.
+   * The applier, not `configure()`, for scores: it is what honours the
+   * integration's ENABLED flag, and configuring the service straight from a route
+   * would start polling for an operator who had switched scores off.
    */
-  private get setupListRefreshers(): Record<string, () => void | Promise<void>> {
-    return {
-      "wireless:connections-changed": () => this.refreshWirelessSummary(),
-      "osc:targets-changed": () => this.refreshOscSummary(),
-      "rosstalk:targets-changed": () => this.refreshRossTalkSummary(),
-      "scores:favourites-changed": () => this.applyScores(),
-    };
+  /**
+   * Subscribe to the broadcasts this manager follows, then read the wireless, OSC
+   * and RossTalk rows from where their lists stand now.
+   *
+   * Both, in that order. Those lists connect in the background and broadcast only
+   * on change, and boot starts a dozen other integrations between starting them
+   * and getting here. A receiver that connected in that gap announced itself to
+   * nobody, so its row (and every display's status object reading it) said
+   * Disconnected while the log said connected, until something next changed. The
+   * read takes whatever happened before the subscription; the subscription takes
+   * everything after, so nothing falls between them whatever the order of boot.
+   */
+  private followBroadcasts(): void {
+    addBroadcastListener((channel, payload) => {
+      // Live people counts reach the Ross TSL sender, which ignores them while
+      // it is disconnected.
+      if (channel === "people:count") tslService.onPeopleCount(payload as PeopleCountDTO);
+      // Keep each master row in step with the list that IS its setup. Both halves
+      // matter: the summary is the badge ("2 of 3 target(s)"), and the broadcast
+      // is what carries `configured`, which follows the list length, so adding
+      // the first receiver or target has to reach the page showing "Not set up".
+      // Unconditional rather than change-gated: adding a target that is switched
+      // off moves `configured` without moving the badge at all.
+      this.onSetupListChanged(channel);
+    });
+    this.refreshWirelessSummary();
+    this.refreshOscSummary();
+    this.refreshRossTalkSummary();
+    this.broadcastStates();
   }
+
+  private readonly setupListRefreshers: Record<string, () => void | Promise<void>> = {
+    "wireless:connections-changed": () => this.refreshWirelessSummary(),
+    "osc:targets-changed": () => this.refreshOscSummary(),
+    "rosstalk:targets-changed": () => this.refreshRossTalkSummary(),
+    "scores:favourites-changed": () => this.applyScores(),
+  };
 
   /**
    * One of those lists changed: re-derive, then send the states frame.
@@ -2309,15 +1453,6 @@ class IntegrationManager {
     })();
   }
 
-  async refreshScores(): Promise<void> {
-    await this.applyScores();
-    // The followed-teams list IS scores' setup, so `configured` just changed and
-    // the panel is holding a cached copy. applyService only broadcasts when the
-    // service's own connection listener fires, which it does not when scores is
-    // switched off — the case where the card is sitting in "Not set up".
-    this.broadcastStates();
-  }
-
   /**
    * Start/stop the ESPN scores poll to match enabled + configured state.
    *
@@ -2326,9 +1461,9 @@ class IntegrationManager {
    * a poller with nothing to ask about.
    */
   private async applyScores(): Promise<void> {
-    await scoresStore.init();
+    const { favourites } = await scoresFavourites.load();
+    this.followedTeams = favourites.length;
     await this.applyService("scores", scoresService, () => {
-      const favourites = scoresStore.get().favourites;
       return favourites.length > 0
         ? {
             connecting: `Following ${favourites.length} team(s)`,
@@ -2463,11 +1598,12 @@ class IntegrationManager {
    * through `setConfig`'s ordinary secret path — it is in SECRET_KEYS for
    * "youtube" — so it lands in secrets.bin exactly like a pasted one; the
    * channel title is plain config beside it. `test()` then runs so the card
-   * turns green without waiting for the next poll.
+   * shows the answer without waiting for the next poll, and its result is
+   * returned: a token Google issued can still fail the first check.
    */
-  async saveYouTubeConnection(refreshToken: string, channelTitle: string): Promise<void> {
+  async saveYouTubeConnection(refreshToken: string, channelTitle: string): Promise<{ ok: boolean; message?: string }> {
     await this.setConfig("youtube", { refreshToken, channelTitle });
-    await this.test("youtube");
+    return await this.test("youtube");
   }
 
   /** Resolve the SenSource config from non-secret state + the secrets store. */
@@ -2564,57 +1700,35 @@ class IntegrationManager {
     const secret = await this.getPcoSecret();
     const settings = await settingsStore.load();
     const target = settings.integrationConfigs?.["planning-center"]?.countdownTarget === "service-time" ? "service-time" : "plan-start";
-    stageController.setPcoCredentials(appId, secret, target);
+    pcoLive.setCountdownTarget(target);
+    pcoHttp.configure(appId, secret);
 
     if (!appId || !secret) {
       this.setConnectionState("planning-center", "disconnected", null);
       return;
     }
-    // Credentials being PRESENT is not the same as them being VALID. This used to
-    // report "connected" on any non-empty pair, so a revoked or mistyped token
-    // showed a green badge while every refresh failed with "PCO auth failed" —
-    // the panel and the app disagreed and the panel was the convincing one.
-    // Ask PCO instead. Unlike the other integrations there is no socket whose
-    // success speaks for itself: PCO is stateless HTTPS, so a request IS the check.
+    // Present is not valid: PCO is stateless HTTPS, so only a request proves the credentials.
     this.setConnectionState("planning-center", "connecting", "Checking credentials…");
   }
 
-  /**
-   * Puts the stage controller in step with Planning Center's switch as saved: on
-   * loads the stored credentials, off clears them. The switch is read from disk,
-   * not taken from the caller, and calls run one at a time, so an off that lands
-   * while an on is still loading has the last word, and a restart with it off
-   * comes back off.
-   *
-   * @returns whether it is on, so the caller can decide whether to check it.
-   */
+  /** Reconcile on one queue so switching off wins over any earlier credential load. */
   private reconcilePco(): Promise<boolean> {
     return this.onPcoQueue(async (on) => {
       if (on) {
         await this.applyPcoCredentials();
       } else {
-        stageController.setPcoCredentials(null, null);
+        pcoHttp.configure(null, null);
         this.setConnectionState("planning-center", "disconnected", null);
       }
       return on;
     });
   }
 
-  /**
-   * Boot's Planning Center step: apply the stored credentials if it is switched on.
-   * This leaves the badge on "connecting" and kicks the real check off in the
-   * background — startup must not block on a round-trip to PCO over the internet
-   * (a slow or down link would delay every display coming up). Its own method so a
-   * test can run it; init() cannot be run in one.
-   */
+  /** Run the boot check in the background so startup can proceed. */
   private async startPco(): Promise<void> {
     if (await this.reconcilePco()) void this.verifyPcoCredentials();
   }
 
-  /**
-   * Run `work` on the Planning Center queue, after every reconcile queued before it,
-   * with the switch as saved on disk at that moment.
-   */
   private onPcoQueue<T>(work: (on: boolean) => Promise<T>): Promise<T> {
     return this.pcoReconcile.enqueue(async () => {
       const settings = await settingsStore.load();
@@ -2622,24 +1736,11 @@ class IntegrationManager {
     });
   }
 
-  // Background: the caller has already answered. verifyPcoCredentials() puts its own
-  // failure on the tile and starts the refresh, so this only says the check was wanted.
   private verifyPcoThenRefresh(): void {
     void this.verifyPcoCredentials({ refresh: true });
   }
 
-  /**
-   * Ask PCO whether the stored credentials actually work and report the truth.
-   * Never throws — a failure is a reported state, not an exception, so it can be
-   * called at startup without risking init.
-   *
-   * The request runs off the queue (a save must not wait on PCO), but what it
-   * found lands on it, and only while Planning Center is still switched on: an off
-   * that landed while PCO was answering has the last word, so the tile is not put
-   * back to "connected" and nothing is started for an integration that is off.
-   *
-   * @returns true when PCO accepted the credentials and they were acted on.
-   */
+  /** Check credentials off-queue so saves can proceed, then apply the answer on-queue only while enabled. */
   private async verifyPcoCredentials(opts: { refresh?: boolean } = {}): Promise<boolean> {
     const appId = await this.getPcoAppId();
     const secret = await this.getPcoSecret();
@@ -2650,8 +1751,7 @@ class IntegrationManager {
     }
     let answer: { ok: true; types: number } | { ok: false; message: string };
     try {
-      const { pcoService } = await import("./pco-service.js");
-      answer = { ok: true, types: (await pcoService.listServiceTypes(appId, secret)).length };
+      answer = { ok: true, types: await pcoServicesApi.checkCredentials(appId, secret) };
     } catch (err) {
       answer = { ok: false, message: errorMessage(err) };
     }
@@ -2668,12 +1768,7 @@ class IntegrationManager {
       }
       this.setConnectionState("planning-center", "connected", `Connected — ${answer.types} service type(s)`);
       this.broadcastStates();
-      // The poller backs off for five minutes after an auth failure, so without
-      // this, fixing the credentials would leave the countdown frozen until the
-      // backoff ran out. start() on a running poller polls at once with the new
-      // credentials; a tick still waiting on the old ones is dropped, never a
-      // second poll chain. Awaited here, on the queue, so an off cannot land
-      // between the check and the start.
+      // Restart the poller to bypass its five-minute auth backoff.
       try {
         const { livePoller } = await import("./live-poller.js");
         livePoller.start();
@@ -2684,7 +1779,7 @@ class IntegrationManager {
         this.broadcastStates();
         return false;
       }
-      // Started, not awaited: a full lineup fetch must not hold the queue a save waits on.
+      // Keep the lineup fetch off the settings queue.
       if (opts.refresh) {
         void stageController.refresh().catch((err: unknown) => {
           console.error("[integration-manager] Planning Center refresh after its check failed", scrubError(err));
@@ -2695,8 +1790,6 @@ class IntegrationManager {
     try {
       return await landed;
     } catch (err) {
-      // The queue could not run it (the saved switch would not load), and both callers `void` this:
-      // the tile says so instead of staying at "connecting", and nothing is left unhandled.
       const message = errorMessage(err);
       console.warn(`[integration-manager] Planning Center's credential check could not be applied: ${scrubCause(message)}`);
       this.setConnectionState("planning-center", "error", replyText(message));
@@ -2729,7 +1822,7 @@ class IntegrationManager {
    * carries simulate mode, because a connected badge would otherwise imply commands
    * are reaching the device when they are being swallowed.
    */
-  refreshRossTalkSummary(): void {
+  private refreshRossTalkSummary(): void {
     const targets = rosstalkManager.listTargets();
     const enabled = targets.filter((t) => t.enabled);
     const connected = enabled.filter((t) => t.connection === "connected").length;
@@ -2744,7 +1837,7 @@ class IntegrationManager {
   }
 
   /** Reflect an aggregated summary of OSC targets on the master "osc" state. */
-  refreshOscSummary(): void {
+  private refreshOscSummary(): void {
     const targets = oscManager.listTargets();
     const enabled = targets.filter((t) => t.enabled).length;
     if (enabled > 0) {

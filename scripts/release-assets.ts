@@ -10,17 +10,31 @@
 // can be added afterwards; this names what is missing, on the run page and in the log, so the
 // gap is seen rather than found by a Mac that cannot install the helper.
 //
-//   ARCHIVES   the archive names the archives job built, one per line
+//   V          the version
 //   HELPER     "true" when the tagged tree builds the Mac output helper
 //   ARCHES     the helper's architectures, space-separated
 //   PRESENT    the asset names the release has, one per line
-//   V          the version, for the log line
 
 import * as fs from "node:fs";
 import { isMain } from "./is-main.ts";
 
+/**
+ * The platforms scripts/build-artifacts.sh builds an archive for (its PLATFORMS;
+ * release-assets.test.ts holds the two equal). The expected archives come from
+ * here, not from what the build left in dist/: a platform that built nothing is
+ * missing from both, and the release would read as complete.
+ */
+export const ARCHIVE_PLATFORMS = [
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-arm64",
+  "linux-x64",
+  "win-x64",
+];
+
 /** Every asset a release of this tree carries. */
-export function expectedAssets({ archives, helper, arches }: { archives: string[]; helper: boolean; arches: string[] }): string[] {
+export function expectedAssets({ version, helper, arches }: { version: string; helper: boolean; arches: string[] }): string[] {
+  const archives = ARCHIVE_PLATFORMS.map((p) => `stage-utility-${version}-${p}.tar.gz`);
   const zips = helper ? arches.map((a) => `StageUtilityOutput-${a}.zip`) : [];
   return [...archives, "kiosk-windows.ps1.sig", ...zips.flatMap((z) => [z, `${z}.sig`])].sort();
 }
@@ -39,16 +53,21 @@ export function missingLine(version: string, missing: string[]): string | null {
 
 function main() {
   const env = process.env;
+  const version = env.V ?? "";
+  if (!version) {
+    console.log("::error title=Release assets::[release] V is not set, so the release's assets cannot be named");
+    process.exit(1);
+  }
   const lines = (s: string | undefined) => (s ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-  const expected = expectedAssets({ archives: lines(env.ARCHIVES), helper: env.HELPER === "true", arches: (env.ARCHES ?? "").split(/\s+/).filter(Boolean) });
+  const expected = expectedAssets({ version, helper: env.HELPER === "true", arches: (env.ARCHES ?? "").split(/\s+/).filter(Boolean) });
   const missing = missingAssets(expected, lines(env.PRESENT));
-  const line = missingLine(env.V ?? "", missing);
+  const line = missingLine(version, missing);
   if (line) {
     console.log(line);
     console.log(`::error title=Release assets::${line}`);
     if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `\n${line}\n`);
   } else {
-    console.log(`[release] v${env.V} has all ${expected.length} assets`);
+    console.log(`[release] v${version} has all ${expected.length} assets`);
   }
   if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `missing=${missing.join(" ")}\n`);
 }

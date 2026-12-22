@@ -57,13 +57,8 @@ type Poller = {
   connect: () => Promise<void>;
   emit: (dto: PeopleCountDTO) => void;
   last: PeopleCountDTO;
-  token: string | null;
-  tokenExpiresAt: number;
-  tokenIssuedAt: number;
-  tokenGen: number;
-  authInFlight: Promise<string> | null;
-  lastExchangeAt: number;
-  exchangeBlockedUntil: number;
+  /** The live Vea session: the token and the exchange behind it. */
+  session: { token: string | null; tokenExpiresAt: number; tokenIssuedAt: number; tokenGen: number };
   lastSharedClientLogAt: number;
   carriedDay: {
     peak: number;
@@ -660,13 +655,13 @@ describe("SenSource token rejection", () => {
     // API client has just authenticated. Minting again invalidates THEIR token,
     // and the two of them walk the exchange endpoint into a 429.
     stubFetch({ dataStatus: () => 401 });
-    svc.token = "issued-just-now";
+    svc.session.token = "issued-just-now";
     // A hand-injected token needs a generation: the poll's verdict asks "is the
     // token that was rejected still the one in hand", and generation 0 means
     // "none was ever minted", which is not what this case is about.
-    svc.tokenGen = 1;
-    svc.tokenIssuedAt = clock.ms - 5_000;
-    svc.tokenExpiresAt = clock.ms + 59 * 60_000;
+    svc.session.tokenGen = 1;
+    svc.session.tokenIssuedAt = clock.ms - 5_000;
+    svc.session.tokenExpiresAt = clock.ms + 59 * 60_000;
 
     await poll();
 
@@ -679,7 +674,7 @@ describe("SenSource token rejection", () => {
     assert.equal(shared.length, 1, `expected one shared-client line, got ${shared.length}:\n${logs.join("\n")}`);
     assert.match(shared[0], /token rejected 5s after issue/);
 
-    assert.equal(svc.token, null, "the rejected token was not marked due for the next poll");
+    assert.equal(svc.session.token, null, "the rejected token was not marked due for the next poll");
 
     // The NEXT poll is where a new one is minted — deferred, not inline.
     clock.ms += 15_000;
@@ -711,14 +706,14 @@ describe("SenSource token rejection", () => {
     stubFetch({ dayStatus: () => (dayOk ? 200 : 401) });
 
     await poll(); // proves the token
-    const proven = svc.token;
+    const proven = svc.session.token;
     assert.notEqual(proven, null, "the first poll did not obtain a token");
 
     dayOk = false;
     clock.ms += 15_000;
     await poll();
 
-    assert.equal(svc.token, proven, "an endpoint's 401 threw away a token that was working");
+    assert.equal(svc.session.token, proven, "an endpoint's 401 threw away a token that was working");
     assert.equal(exchangeRequests().length, 1, "a proven token was re-minted over one endpoint's 401");
     assert.equal(
       logs.filter((l) => l.includes("another instance may be using")).length,
@@ -742,15 +737,15 @@ describe("SenSource token rejection", () => {
       rejectBody: () => {
         if (!expired) {
           expired = true;
-          svc.tokenExpiresAt = clock.ms - 1;
+          svc.session.tokenExpiresAt = clock.ms - 1;
         }
         return "token is invalid or expired";
       },
     });
-    svc.token = "the-one-that-was-sent";
-    svc.tokenGen = 1;
-    svc.tokenIssuedAt = clock.ms - 30 * 60_000;
-    svc.tokenExpiresAt = clock.ms + 200;
+    svc.session.token = "the-one-that-was-sent";
+    svc.session.tokenGen = 1;
+    svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
+    svc.session.tokenExpiresAt = clock.ms + 200;
 
     await poll();
 
@@ -810,10 +805,10 @@ describe("SenSource token rejection", () => {
         return 200;
       },
     });
-    svc.token = "old";
-    svc.tokenGen = 1;
-    svc.tokenIssuedAt = clock.ms - 30 * 60_000;
-    svc.tokenExpiresAt = clock.ms + 40 * 60_000;
+    svc.session.token = "old";
+    svc.session.tokenGen = 1;
+    svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
+    svc.session.tokenExpiresAt = clock.ms + 40 * 60_000;
 
     await poll();
 
@@ -833,22 +828,22 @@ describe("SenSource token rejection", () => {
     // old and perfectly good, and gets thrown away with a shared-client
     // accusation attached.
     stubFetch({ dataStatus: () => 401, trafficDelayMs: 400 });
-    svc.token = "gen-one";
-    svc.tokenGen = 1;
-    svc.tokenIssuedAt = clock.ms - 30 * 60_000;
-    svc.tokenExpiresAt = clock.ms + 40 * 60_000;
+    svc.session.token = "gen-one";
+    svc.session.tokenGen = 1;
+    svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
+    svc.session.tokenExpiresAt = clock.ms + 40 * 60_000;
 
     const inFlight = poll();
     // Mid-flight, a token from somewhere else in the process: the settings page
     // testing the connection, or an expiry racing this poll.
     await new Promise((r) => setTimeout(r, 200));
-    svc.token = "gen-two";
-    svc.tokenGen = 2;
-    svc.tokenIssuedAt = clock.ms;
-    svc.tokenExpiresAt = clock.ms + 59 * 60_000;
+    svc.session.token = "gen-two";
+    svc.session.tokenGen = 2;
+    svc.session.tokenIssuedAt = clock.ms;
+    svc.session.tokenExpiresAt = clock.ms + 59 * 60_000;
     await inFlight;
 
-    assert.equal(svc.token, "gen-two", "a token minted mid-poll was thrown away by an older request's 401");
+    assert.equal(svc.session.token, "gen-two", "a token minted mid-poll was thrown away by an older request's 401");
     assert.equal(
       logs.filter((l) => l.includes("another instance may be using")).length,
       0,
@@ -891,10 +886,10 @@ describe("SenSource token rejection", () => {
     // retry deleted. Traffic 401s, the day request does not, so nothing here is
     // a token verdict: the retry is the only thing that can move this number.
     stubFetch({ trafficStatus: () => 401 });
-    svc.token = "old-but-unexpired";
-    svc.tokenGen = 1;
-    svc.tokenIssuedAt = clock.ms - 30 * 60_000;
-    svc.tokenExpiresAt = clock.ms + 20 * 60_000;
+    svc.session.token = "old-but-unexpired";
+    svc.session.tokenGen = 1;
+    svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
+    svc.session.tokenExpiresAt = clock.ms + 20 * 60_000;
 
     await poll();
 
@@ -909,7 +904,7 @@ describe("SenSource token rejection", () => {
       `the retry did not reuse the token it was rejected on: ${trafficAuth.join(" | ")}`,
     );
     assert.equal(exchangeRequests().length, 0, "one endpoint's 401 minted a new token");
-    assert.equal(svc.token, "old-but-unexpired", "one endpoint's 401 threw the token away");
+    assert.equal(svc.session.token, "old-but-unexpired", "one endpoint's 401 threw the token away");
   });
 
   it("replaces a token that EVERY request rejects, rather than holding it to expiry", async () => {
@@ -920,7 +915,7 @@ describe("SenSource token rejection", () => {
     stubFetch({ dataStatus: () => (allOk ? 200 : 401) });
 
     await poll(); // mints and uses a token
-    const dead = svc.token;
+    const dead = svc.session.token;
     assert.notEqual(dead, null, "the first poll did not obtain a token");
     assert.equal(exchangeRequests().length, 1);
 
@@ -934,7 +929,7 @@ describe("SenSource token rejection", () => {
       2,
       `the dead token was never replaced (${exchangeRequests().length} exchange(s) issued); it would be held until tokenExpiresAt`,
     );
-    assert.notEqual(svc.token, dead, "the poll went on holding a token every request rejects");
+    assert.notEqual(svc.session.token, dead, "the poll went on holding a token every request rejects");
   });
 
   it("does not blame a fast 401 beside a slow 200 on a second instance", async () => {
@@ -993,10 +988,10 @@ describe("SenSource token rejection", () => {
     // /log had nothing that said it was over.
     let dayOk = false;
     stubFetch({ dayStatus: () => (dayOk ? 200 : 401) });
-    svc.token = "old";
-    svc.tokenGen = 1;
-    svc.tokenIssuedAt = clock.ms - 30 * 60_000;
-    svc.tokenExpiresAt = clock.ms + 40 * 60_000;
+    svc.session.token = "old";
+    svc.session.tokenGen = 1;
+    svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
+    svc.session.tokenExpiresAt = clock.ms + 40 * 60_000;
 
     for (let i = 0; i < 3; i++) {
       await poll();
@@ -1028,10 +1023,10 @@ describe("SenSource token rejection", () => {
     // failure, not to the text that came back.
     let n = 0;
     stubFetch({ dayStatus: () => 401, rejectBody: () => `rejected at 10:0${n++} — request ${n}` });
-    svc.token = "old";
-    svc.tokenGen = 1;
-    svc.tokenIssuedAt = clock.ms - 30 * 60_000;
-    svc.tokenExpiresAt = clock.ms + 40 * 60_000;
+    svc.session.token = "old";
+    svc.session.tokenGen = 1;
+    svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
+    svc.session.tokenExpiresAt = clock.ms + 40 * 60_000;
 
     for (let i = 0; i < 12; i++) {
       await poll();

@@ -25,7 +25,7 @@ const { captureConsole } = await import("../fixtures/capture-console.js");
 const KEY = "st1:p1:t1";
 const DATE = "2026-10-18";
 
-function archive(sessions: { id: string }[]): Uint8Array {
+function archive(sessions: object[]): Uint8Array {
   const manifest = {
     kind: "stage-utility-archive",
     version: 1,
@@ -48,7 +48,9 @@ describe("with baptism.json there and unreadable", () => {
 
   it("an import that would add sessions refuses before writing anything", async (t) => {
     captureConsole(t, "error");
-    await assert.rejects(importArchive(archive([{ id: "b1" }])), /baptism\.json/);
+    // A whole session, so the refusal is the store's, not the archive check's.
+    const session = { id: "b1", startedAt: `${DATE}T14:00:00.000Z`, finishedAt: `${DATE}T14:30:00.000Z`, people: [], title: null, serviceTypeId: null, planId: null };
+    await assert.rejects(importArchive(archive([session])), { name: "StoreReadError", message: /^baptism\.json/ });
     assert.equal(await splHistoryStore.get(KEY), null, "a record was written before the refusal");
   });
 

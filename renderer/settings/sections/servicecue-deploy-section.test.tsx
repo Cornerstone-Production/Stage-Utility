@@ -31,6 +31,10 @@ const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../test-fixtures/router.js");
 const { FORM_MASK, MASK } = await import("../../../main/services/mask.js");
 
+/** A secret field showing a stored secret: empty, with the mask as its placeholder, never as its value. */
+const STORED = { value: "", placeholder: FORM_MASK };
+const shown = (el: HTMLInputElement) => ({ value: el.value, placeholder: el.placeholder });
+
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(async () => {
   await settle();
@@ -345,7 +349,7 @@ describe("Generate new token", () => {
     await press();
     await choose("Replace the token");
     await eventually(() => assert.match(blockText(), /New token set at/));
-    type(tokField(), "");
+    fireEvent.keyDown(tokField(), { key: "Backspace" });
     await leave(tokField());
     await choose("Delete the token");
     await eventually(() =>
@@ -376,7 +380,17 @@ describe("the section", () => {
     const guide = screen.getByRole("link", { name: "How to make one" }) as HTMLAnchorElement;
     assert.match(guide.href, /\/docs\/ops\/servicecue-on-the-web\.md#keeping-it-up-to-date$/);
     assert.equal(acctField().value, ACCOUNT);
+    // A stored token shows as the mask, as it always did; the mockup's placeholder is what an empty one shows.
+    assert.deepEqual(shown(tokField()), STORED);
+    cleanup();
+    await with_(NO_TOKEN());
     assert.equal(tokField().placeholder, "Paste a token to turn updating on");
+  });
+
+  test("the API token field is masked and asks the browser not to offer it to a password manager", async () => {
+    await with_(deployOf());
+    assert.equal(tokField().type, "password");
+    assert.equal(tokField().autocomplete, "new-password", "autoComplete=off is ignored on a password field, so the token can land in the password manager");
   });
 
   test("has no switch of its own: the card's one switch is the only one", async () => {
@@ -624,7 +638,7 @@ describe("the Cloudflare connection disclosure", () => {
 describe("the API token", () => {
   test("is never shown: a stored one reads as the mask, and nothing the card draws holds it", async () => {
     await with_(deployOf());
-    assert.equal(tokField().value, FORM_MASK);
+    assert.deepEqual(shown(tokField()), STORED);
     assert.equal(tokField().type, "password");
     assert.ok(!(document.body.textContent ?? "").includes(TOKEN));
   });
@@ -636,7 +650,7 @@ describe("the API token", () => {
     assert.equal(tokField().type, "password");
     await leave(tokField());
     assert.deepEqual(server.posts, [["credentials", { accountId: ACCOUNT, token: TOKEN }]]);
-    await eventually(() => assert.equal(tokField().value, FORM_MASK));
+    await eventually(() => assert.deepEqual(shown(tokField()), STORED));
     assert.ok(!(document.body.textContent ?? "").includes(TOKEN));
     assert.equal(status(), "Up to date: build 3f2a91c (1.28.0), deployed 21 Oct, 8:14 AM");
   });
@@ -652,7 +666,7 @@ describe("the API token", () => {
 
   test("clearing it asks first, and on yes sends an empty token, and updating is off", async () => {
     await with_(deployOf());
-    type(tokField(), "");
+    fireEvent.keyDown(tokField(), { key: "Backspace" });
     await leave(tokField());
     const d = await dialog();
     assert.ok((d.textContent ?? "").includes("Stop keeping the page up to date?"));
@@ -667,12 +681,12 @@ describe("the API token", () => {
 
   test("saying no to that puts the mask back and sends nothing", async () => {
     await with_(deployOf());
-    type(tokField(), "");
+    fireEvent.keyDown(tokField(), { key: "Backspace" });
     await leave(tokField());
     await answer("Cancel");
     await settle();
     assert.deepEqual(server.posts, []);
-    assert.equal(tokField().value, FORM_MASK);
+    assert.deepEqual(shown(tokField()), STORED);
     assert.ok(status().startsWith("Up to date:"));
   });
 
@@ -696,7 +710,7 @@ describe("the API token", () => {
     await settle();
     assert.deepEqual(server.posts, []);
     assert.equal(acctField().value, ACCOUNT);
-    assert.equal(tokField().value, FORM_MASK);
+    assert.deepEqual(shown(tokField()), STORED);
     assert.ok(status().startsWith("Up to date:"));
   });
 
@@ -715,7 +729,7 @@ describe("the API token", () => {
       type(tokField(), TOKEN);
       await leave(tokField());
       await eventually(() => assert.ok(sectionText().includes("Cloudflare did not accept that account ID.")));
-      assert.equal(tokField().value, FORM_MASK);
+      assert.deepEqual(shown(tokField()), STORED);
       assert.equal(acctField().value, ACCOUNT);
       await leave(tokField());
       await leave(acctField());

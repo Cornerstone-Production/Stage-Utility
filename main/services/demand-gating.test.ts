@@ -135,10 +135,7 @@ async function scheduledDelayMs(svc: Poller): Promise<number> {
 // ProPresenter used to be the third entry in this table. It is not a poller any
 // more: it holds one server-sent-event stream per instance for as long as the
 // instance is configured, so in the steady state there is no cadence to gate and
-// no work to skip when nobody is watching. Its fallback poll — taken only when a
-// ProPresenter refuses `status/updates` — does still ask `inDemand`, and is
-// covered by "the fallback poll still backs off when nobody is watching" in
-// propresenter-stream.test.ts, which can force that path.
+// no work to skip when nobody is watching.
 //
 // Kept here as a note rather than deleted silently: an entry vanishing from a
 // gate table is exactly how one of these regressions gets back in.

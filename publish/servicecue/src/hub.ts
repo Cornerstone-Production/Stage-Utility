@@ -21,7 +21,7 @@ import {
   type HubStatus,
 } from "../../../main/types/servicecue-publish.js";
 import { buildOf } from "./build.js";
-import { admit, limitsFrom, type Held } from "./capacity.js";
+import { addressKey, admit, limitsFrom, type Held } from "./capacity.js";
 import type { Env } from "./env.js";
 import { json } from "./headers.js";
 import type { HubApi } from "./hub-api.js";
@@ -242,7 +242,7 @@ export class PublishHub extends DurableObject<Env> implements HubApi {
     if (!verdict.admit) {
       console.warn(
         verdict.why === "address"
-          ? `[servicecue-hub] ${address ?? "an unknown address"} holds ${limits.perAddress} sockets already: refusing another`
+          ? `[servicecue-hub] ${addressKey(address) ?? "an unknown address"} holds ${limits.perAddress} sockets already: refusing another`
           : `[servicecue-hub] ${limits.max} viewers are connected and none is idle: refusing another`,
       );
       return verdict.why === "address"

@@ -69,7 +69,9 @@ Any saved slots.json from before this release will not load; the migration in
 slots-store.ts rewrites them on first read.
 ```
 
-A `!` bumps the **major** version, and so does the text `BREAKING CHANGE` anywhere in a commit body, so do not write that phrase in a body unless you mean it. Nothing in this repo has used one yet, which is
+A `!` bumps the **major** version, and so does a Conventional Commits footer: a body
+line that starts `BREAKING CHANGE:` or `BREAKING-CHANGE:`. The phrase elsewhere in a
+body is prose and counts for nothing. Nothing in this repo has used one yet, which is
 worth keeping true — most "breaking" changes here can be handled with a migration
 in the store instead, the way the data-dir rename was.
 
@@ -234,6 +236,10 @@ How that turns into a number, and how a running server gets the result, is in
 
 `package.json` is bumped and committed forward, then tagged. **Nothing is ever
 force-pushed** — deployments track `beta` and a rewrite breaks their in-app updater.
+Releases are immutable on GitHub, so each published release is locked to the commit
+its tag was at, and the workflow refuses to publish a tag that moved between
+tagging and publishing ([A tag that moved is not
+published](ops/distribution.md#a-tag-that-moved-is-not-published)).
 The workflow runs lint, type-check, tests and build over the merged tree, on every
 push to `main` and on `beta`'s head at the top of the hour after a merge, releasable
 or not, and only then tags, so a red build cannot become a release. It is the one gate a push gets: the CI workflow runs on
@@ -320,10 +326,36 @@ git diff --numstat origin/beta...HEAD -- main renderer publish scripts ':(exclud
 git diff --numstat origin/beta...HEAD -- '*.test.*' '**/test/**' | awk '{a+=$1; d+=$2} END {printf "tests +%d -%d\n", a, d}'
 ```
 
+`npm run type-check` compiles the whole app, then `main/` on its own
+(`main/tsconfig.json`), then the tooling scripts. The second pass is why a server
+file must import every type it names: the renderer declares `View`, `Output`, `Slot`
+and about a hundred more as globals, and the whole-app pass lets a server file use
+one it never imported. `main/` may not import `renderer/`; shared code lives under
+`main/` and the renderer imports it as `@main/...`. A test that must drive renderer
+code against the server is named in that config's `exclude`, which
+`main/main-program.test.ts` holds to an exact list.
+
 CI runs the same four, plus `npm audit --audit-level=high`. Lint is clean; a new
 warning is yours to fix. Two cheap checks run on every pull request and are worth
 running first: `node scripts/check-public-hygiene.ts` (see
 [Public hygiene](#public-hygiene)) and `node scripts/check-commit-subjects.ts`.
+
+A test never resolves the machine's own data directory: under the test runner,
+`getUserDataPath` (`main/services/app-paths.ts`) throws, and fails the file's process,
+when `STAGE_UTILITY_DATA` is unset. Call `tempDataDir()`
+(`main/services/fixtures/temp-data-dir.ts`) at the top of any test that reaches code
+reading it.
+
+`npm test` runs three test files at once (`--test-concurrency=3` in
+`scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
+`--test-concurrency` passed after `--` wins. Each test file's process loads tsx
+through `scripts/tsx-cached.mjs`, which keeps tsx's compiled output in the checkout's
+`node_modules/.cache/tsx` rather than the machine-wide temporary directory. tsx keys an
+entry on the file's absolute path and its source, so a checkout shares nothing with
+another, and an edited file is compiled afresh rather than run stale. A cache holding
+one checkout's files keeps the expiry pass tsx makes on each miss cheap. A test's own
+temporary files still go to the system temporary directory. Delete the folder to start
+cold.
 
 CI runs them side by side rather than one after another: lint, type-check, build
 and the audit in one job, the test suite split across four more with
@@ -383,7 +415,7 @@ lists. A PR that touches only documentation (Markdown, anywhere; an image or any
 file under `docs/` is not) runs none of them, and `build` passes. Documentation the test suite reads is
 not documentation for this: the release notes and their overrides, the integration
 pages, `docs/contributing.md` and `docs/reference/widgets.md` (`TEST_INPUTS` in the
-script). A PR that touches only test files (`*.test.ts`, `.tsx`, `.mjs`) and
+script). A PR that touches only test files (`*.test.ts`, `.tsx`) and
 documentation skips the app build, and runs lint, type-check, the audit, every test
 shard and the Worker's job. A PR that touches only `publish/servicecue/` and
 documentation runs the Worker's job alone, which then also lints the package, runs the
@@ -394,7 +426,9 @@ true: it watches the files each test file's process reads or imports through Nod
 `fs` (not a directory listing, a `git` query or a process started without the
 test's flags) and fails,
 naming the test and the file, when a test reads documentation the script would skip
-it for, or a root test outside `WORKER_TESTS` reads the Worker. Anything else (tests
+it for, or a root test outside `WORKER_TESTS` reads the Worker. It also fails, naming the test, when a
+test dials `planningcenteronline.com`: answer the transport with `stubPcoRequest`
+(`main/services/fixtures/pco-request.ts`) instead. Anything else (tests
 and the Worker together, support code a test imports, a listing that cannot be read,
 comes back empty or may be cut off, a manual run) runs everything. The secret scan,
 commit-lint and public-hygiene workflows are separate and run on every PR, whatever
@@ -419,6 +453,20 @@ release PR from `beta` to `main` therefore shows no CI job of its own: its
 
 Chain them with `&&`, not `;`. With `;` a failure scrolls past and the commit
 lands anyway — that is how a type error once reached `beta`.
+
+While working, run `npm run test:affected` in place of the full suite. It runs only
+the test files that import a file your branch changed, directly or through any chain
+of imports (against `origin/beta`, plus uncommitted and untracked files; `--base <ref>` picks another base,
+`--list` prints the selection and runs nothing, and file paths after it stand in for
+the changes). It runs the whole suite, saying why on one line, when it cannot be sure:
+a changed `package.json`, lockfile or tsconfig, the test runner or what it loads, a
+deleted file, or a non-documentation file nothing imports. It follows imports only, so a
+test that reads or spawns a file at run time is missed: the full `npm test` stays the
+gate before a pull request, and is what CI runs.
+
+Wrap the run in `~/.local/bin/su-heavy` when it is more than a handful of files, and
+always when it falls back to the full suite; a run of one file or a few you name goes
+straight to `node scripts/run-tests.ts <files>`. `--list` first tells you which it is.
 
 Green is not finished. Two more questions, answered in the PR body:
 
@@ -471,8 +519,9 @@ naming the check and giving the reason on the same line:
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'why')]
 ```
 
-`scripts/lint-shell.sh` rejects a `disable=` that names no `SCxxxx` check, and a
-`.shellcheckrc`. For zizmor, fix the workflow rather than adding a
+`scripts/lint-shell.sh` rejects a `disable=` that names no `SCxxxx` check (every
+`disable=` on a directive, not only the first), and a `.shellcheckrc`;
+`scripts/lint-powershell.ps1` rejects a suppression with no `Justification`. For zizmor, fix the workflow rather than adding a
 `# zizmor: ignore`.
 
 zizmor and the secret scan upload SARIF to code scanning, so their findings show
@@ -494,6 +543,8 @@ Node only erases types, so `tsconfig.tooling.json` makes `npm run type-check` re
 what it cannot run: no `enum`, `namespace` or constructor parameter property; a
 type-only import says `import type`; no path alias. A script run by `tsx` that imports
 `main/` is left out of that project and is checked by `tsconfig.json` alone.
+
+`npx tsx scripts/size-report.ts` reports code, comment and blank lines for the tracked source, by area, production and tests apart, with the 20 largest production files; `--json` prints the same as JSON and `--area N` lists one area's files, largest first.
 
 A relative import names its `.ts` file. tsc cannot hold the tooling to that: it
 resolves `./x.js` to `x.ts`, which plain Node does not. `scripts/tooling-imports.test.ts`
@@ -678,59 +729,77 @@ code: the module exists and exports every name in its Call column.
 | Module | Answers | Call |
 |---|---|---|
 | `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
+| `main/services/app-version.ts` | What version is running? (`package.json` in a checkout, the `VERSION` file in a packaged install; a bundle's `appVersion` stamp is this) | `pkgVersion` |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
+| `main/services/cached-read.ts` | One read shared while it is out and kept for a while, that an invalidate stops any read already out from filling | `CachedRead` |
 | `main/services/canonical-json.ts` | Do two records say the same thing? | `canonicalJson`, `sameJson` |
-| `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout | `readCapped`, `streamToPart`, `downloadWatchdog` |
+| `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout; a GET to a device on the LAN, under a cap and one deadline for the whole answer | `readCapped`, `streamToPart`, `downloadWatchdog`, `httpGetText` |
 | `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |
+| `main/services/companion-export.ts` | Which style layers a Companion key draws | `enabledLayers` |
 | `main/services/cue-name.ts` | A cue name from typed words | `deriveCueName` |
 | `main/services/data-store.ts` | Persisting a store | `DataStore` |
 | `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |
 | `main/services/errors.ts` | An error as text | `errorMessage` |
 | `main/services/export-filename.ts` | A download's file name header | `attachmentDisposition` |
+| `main/services/field-rules.ts` | Is this field off the wire one the server takes? (a route lets the refusal throw; a restore check runs it inside `checked`) | `oneLine`, `optionalOneLine`, `oneOf`, `isPcoId`, `isWireId`, `isWireKey` (an id used as a property name), `canonicalInstant` (an ISO date and time as toISOString spells it, one with no zone read in the app time zone, or null) |
 | `main/services/file-exists.ts` | Is there a file at this path? | `fileExists` |
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
-| `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons) | `scanSource` |
+| `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons; through the type checker, the string each call to a function passes whatever name reaches it, and each subclass hands a base constructor, with every other reference listed) | `scanSource`, `SourceProgram`, `sourceFiles` |
+| `main/services/fixtures/own-process.ts` | A process a test started: reading its pid file, signalling it, ending it at teardown | `readPidFile` (waits for the whole number, not the file), `pidOrThrow` around any pid a test signals itself, `ownProcess` with `killIfStillOurs` |
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
+| `main/services/image-files.ts` | Raster dimensions declared in an image header | `imageDimensions` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
 | `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Did one start or stop? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `serviceStarted`, `serviceStopped`, `nearStart` with `countdownStartMs`, `shouldRecordLive`; `asPcoLive` for a pco:live channel payload |
+| `main/services/parse-json.ts` | Parsing JSON from a file or an answer: the failure says where, never what | `parseJson`, `parseJsonResponse` (in place of `res.json()`) |
+| `main/services/pco-http.ts` | A request to Planning Center: its auth header, version pin, concurrency gate, rate limit and retry. The one transport for Services, Live, People and Calendar | `pcoHttp` |
+| `main/services/pco-live.ts` | Which of a plan's service times is the relevant one? | `pickServiceTime` |
+| `main/services/pco-read-cache.ts` | Caching a Planning Center read: its TTL, a held failure, a shared read in flight, the last good answer, its outage lines | `PcoReadCache`, `PCO_FAILURE_HOLD_MS` |
 | `main/services/publish-target.ts` | Where a publisher sends, and hiding its token in what it says | `resolvePublishTarget`, `hideSecrets` |
+| `main/services/refused.ts` | A request refused in words (a body that breaks a rule, an id that names nothing), with its status | `Refused` carrying 400, 404 or 409; a route lets it throw and the dispatcher answers it. A refusal that answers with a body stays its own class |
 | `main/services/repeat-log.ts` | Logging a failure once per outage, not once per retry | `OutageLog`, `RepeatLog` |
 | `main/services/reply-error.ts` | What a failure says to the caller: no path, no stack | `replyMessage` for a thrown value, `replyText` for a message in hand; a route's `error()` already runs its message through it |
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
-| `main/services/routes/context.ts` | Reading a request body; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
+| `main/services/routes/context.ts` | Reading a request body; a partial update's typed fields, or the one a route needs; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `typedFields`, `requiredField` (one field a route cannot do without), `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
-| `main/services/scrub.ts` | Outside text in a log line | `scrub`, `scrubCause`, `scrubError` |
+| `main/services/scrub.ts` | Outside text in a log line; a network address in text that is kept | `scrub`, `scrubCause`, `scrubError`, `hideAddresses` |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
-| `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity` |
+| `main/services/serial-queue.ts` | Running async work one piece at a time, in the order it was queued, on the server or in the browser (writes whose answers must land in order) | `WriteQueue` |
+| `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity`; `unknownHolds`, whether not knowing the service state holds an update now (30 minutes at most; every update asks it: the server's, a Mac helper's, the page deploy); `restartLock` for the server's own restart |
 | `main/services/service-key.ts` | Which service occurrence is this? | `currentServiceKey` |
 | `main/services/service-recorder.ts` | Opening and closing a service record | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
-| `main/services/timers.ts` | Clearing a timer held in a nullable field; the next delay of a backing-off retry | `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
-| `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
-| `main/types/is-record.ts` | Is this value a plain object? | `isRecord` |
+| `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
+| `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
+| `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store; `stageWrite` for a writer that must stage several files before replacing any | `WriteQueue`, `KeyedQueue`, `atomicWrite`, `stageWrite` |
+| `main/services/zip-bounded.ts` | Unpacking an uploaded zip, counting what it really inflates to rather than what its headers claim | `inflateBounded` (each entry to a writer), `unzipToMemory`, `ZipLimitError` |
+| `main/types/css-color.ts` | Is this text a color the app stores, and what is it as numbers? (the picker and the server read one grammar) | `parseColor`, `isColorText` |
+| `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
+| `main/types/views.ts` | A view's layout revision as the number a save counts on from (a stored `"3"` is 3), and whether a value already is one | `layoutRevOf`, `isLayoutRev` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
 | `renderer/lib/age-label.ts` | How long ago, in words | `ageLabel`, `formatAge` |
-| `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push | `applyReplyUnlessPushed` |
+| `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push; a fetch with its timeout armed and read, for a request whose reply is not JSON (`fetchWithin`) | `applyReplyUnlessPushed`, `fetchWithin` |
 | `renderer/lib/app-zone.ts` | Which zone a page answers "what day is it" in | `appZoneOf` |
 | `renderer/lib/clipboard.ts` | Copying to the clipboard | `copyText` (returns whether it worked), `copyWithToast` |
 | `renderer/lib/clock-format.ts` | A time or date of an instant shown in the browser, in the app's zone and hour cycle | `formatClock`, `formatDate`, `formatDateTime` (`viewerZone()` to choose the page's own machine) |
+| `renderer/lib/download.ts` | Saving a file from the browser; a file the server answers as an attachment, fetched so a refusal is a toast (`fetchDownload` in `renderer/lib/api.ts`) | `downloadBlob`, `downloadJson`, `fileSlug` |
 | `renderer/lib/keyboard-target.ts` | Should a key press run a shortcut? | `isTypingTarget`, `modalOpen`, `isMod` |
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
+| `renderer/lib/mask-field.ts` | A secret input over a stored credential: empty, the mask as its placeholder, Backspace to clear | `secretInputProps` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
 | `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
-| `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry | `nextRetryDelay` |
+| `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry; spreading out clients that failed together | `nextRetryDelay`, `withJitter` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
-| `renderer/lib/uid.ts` | A new id in the browser | `uid` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
-| `renderer/lib/use-element-size.ts` | An element's measured size | `useElementSize` |
+| `renderer/lib/use-element-size.ts` | An element's measured size; the one place a `ResizeObserver` is made | `useElementSize`, `observeResize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |
 | `renderer/lib/use-name-draft.ts` | A name field that saves when it is left | `useNameDraft` |
 | `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
 | `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
 | `renderer/lib/zoned-time-input.ts` | A time typed into a field, in the app zone | `toZonedTimeInput`, `fromZonedTimeInput` |
-| `renderer/test-dom.ts` | A renderer test waiting for React | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper |
+| `renderer/main/use-record-live.ts` | Is this History record the one a recorder is writing now? (an open record is not, on its own) | `useRecordLive`, `isRecordLive` |
+| `renderer/test-dom.ts` | A renderer test waiting for React, or setting the page's clock to its fixture's day | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper. `pinPageClock` for dated fixtures that render anything reading the page's clock |
 
 ## Live data and storage
 
@@ -749,11 +818,16 @@ work is efficient from the start rather than optimised later.
   Anything a recorder needs keeps running.
 - **Serialise once per broadcast**, not once per client, and throttle
   high-frequency or O(n) payloads and drop frames that change nothing.
-- **Persist through `DataStore`.** It writes atomically (temp file, then rename)
-  and, when a file will not parse, moves it aside as `.corrupt-<ts>` rather than
-  treating it as empty and overwriting it. Never hand-roll file writes. Each
-  store declares itself `"config"` or `"runtime"` in its constructor, which is
-  what decides whether backups carry it.
+- **Persist through `DataStore`.** It writes atomically and durably (temp file,
+  fsync, rename, directory fsync), serves readers only what has landed, as a
+  copy, and hands `update()` mutators a copy. A change built on what the store
+  holds goes through `update()`, which runs it on the committed value in the
+  store's queue; `save()` is for a whole value that did not come from a read, and
+  `load()` then `save()` loses any save in between. When a file will not parse,
+  it moves it aside as `.corrupt-<ts>` rather than treating it as empty and
+  overwriting it. Never hand-roll file writes. Each store declares itself
+  `"config"` or `"runtime"` in its constructor, which is what decides whether
+  backups carry it.
 - **Key request-derived lookups with `Map`.** A store indexed by anything that
   arrives in a request (a view, display, plan or service-type id) holds a `Map`
   in memory and converts to a plain object only at the disk boundary.
@@ -777,6 +851,25 @@ difference.
 - Check UI work at the machine's LAN address, not `localhost`. To simulate a
   missing API on a dev server, delete it in the page:
   `Object.defineProperty(crypto, "randomUUID", { value: undefined })`.
+
+Displays also run in old embedded browsers, a Ross Ultritouch panel's among them.
+Nothing a panel can load (`index.html` for a display, `app.html` for
+`/servicecue`, and every chunk either reaches, shared modules from `main/`
+included) may use a regex lookbehind, `(?<=` or `(?<!`: an engine without one
+fails to parse the chunk and the page goes blank. Match the character and keep
+it, or test it in code. The same browser has no dynamic viewport units (`dvh`,
+`svh`, `lvh`) and drops a declaration that uses one, so a page sized by `100dvh`
+alone has no height. A page that owns the screen takes `su-h-viewport`
+(`renderer/styles.css`: `100vh`, then `100dvh` behind `@supports`); any other use
+of a dynamic unit sits behind `supports-[height:100dvh]:` with a `vh` value
+before it. Not two declarations in one rule: the build's minifier keeps only the
+last. `scripts/check-display-bundle.ts` fails CI on a lookbehind in the build, and
+on a dynamic unit with no fallback in a stylesheet or inline style the pages load.
+It may have no `ResizeObserver` either, and `new ResizeObserver` in a layout
+effect throws at mount and blanks the layout around it: observe a box through
+`observeResize` (`renderer/lib/use-element-size.ts`), which falls back to window
+resizes. `fit-one-measurement.test.ts` fails on a `new ResizeObserver` anywhere
+else.
 
 ## React state
 
@@ -854,33 +947,50 @@ because they are believed.
 
 ## Public hygiene
 
-This repository is public, so tracked files carry no real addresses, people or
-places. `node scripts/check-public-hygiene.ts` reads every file `git ls-files`
-lists (binaries and lockfiles are skipped) and exits 1 on any of:
+This repository is public, so tracked files and commit messages carry no real
+addresses, people or places. `node scripts/check-public-hygiene.ts` reads every
+file `git ls-files` lists and exits 1 on any of the rules below. In CI it runs as
+`node scripts/check-public-hygiene.ts --commits origin/<base> --pr-title`, which also reads
+the subject and body of every commit in the PR (subjects become the public
+release notes) and the PR's title, which it takes from `$PR_TITLE`. A base that
+cannot be read fails the check rather than reading no commits, and an empty
+`$PR_TITLE` fails it rather than passing a title it did not read.
+
+Lockfiles are skipped, and so is a file whose extension and first bytes both
+name one binary format (PNG, JPEG, GIF, ZIP, fonts and the others listed in the
+script). Neither alone makes a file binary, and neither does a NUL byte: every
+other file is read as text, UTF-16 when it has a byte-order mark, with NULs
+dropped. A
+tracked symlink is read as its target path, which is what git publishes for it.
 
 | Rule | Fails on | Use instead |
 |---|---|---|
-| Private IPv4 | an address in 10/8, 172.16/12, 192.168/16, 100.64/10 (carrier-grade NAT, Tailscale) or 169.254/16 (link-local), outside `192.168.1.x`, `10.0.0.x` and `192.168.0.x`. The cloud-metadata endpoint `169.254.169.254` is allowed by name | `192.168.1.50` for a machine on the LAN; `10.0.0.x` for a second network |
-| Email | an address not at `example.com`, `example.org` or `example.net` (or a subdomain), a reserved TLD (`.example`, `.test`, `.invalid`, `.localhost`) or `users.noreply.github.com`. Three addresses are allowed by name: `noreply@anthropic.com`, `git@github.com` and the RFC 2617 example `testrealm@host.com` | `someone@example.org` |
-| Home path | a macOS, Linux or Windows home-directory path (a Windows one also with doubled backslashes) whose user is not `x`, `op`, `pi`, `someone`, `<someone>`, `youruser` or `Shared` | `/Users/someone/...` |
-| Private term | a case-insensitive substring match against a list the repository keeps secret. A term is also found when it is wrapped over two lines of a comment, or separated by doubled or non-breaking spaces | a generic name: "The Gathering", "Main Room", `Main_Projector` |
+| Private IPv4 | an address in 10/8, 172.16/12, 192.168/16, 100.64/10 (carrier-grade NAT, Tailscale) or 169.254/16 (link-local), outside `192.168.1.x` and `10.0.0.x`. Three whole addresses are allowed by name: the cloud-metadata endpoint `169.254.169.254`, `192.168.0.0` (INSTALL.md's firewall rule) and RossTalk's default device address `192.168.0.123`; the rest of `192.168.0.x` fails | `192.168.1.50` for a machine on the LAN; `10.0.0.x` for a second network |
+| IPv6 | a unique-local (starting `fc` or `fd`), link-local (`fe80` to `febf`) or global unicast address. Allowed: the documentation ranges `2001:db8::/32` and `3fff::/20`, and a unique-local or link-local address in `fd00::/64` or `fe80::/64` whose interface id fits in 16 bits. Loopback, multicast, IPv4-mapped and unassigned shapes (the app's `c1::3` ids) name no one and are not flagged | `2001:db8::1`, `fe80::1`, `fd00::5` |
+| Email | an address not at `example.com`, `example.org` or `example.net` (or a subdomain), a reserved TLD (`.example`, `.test`, `.invalid`, `.localhost`) or `users.noreply.github.com`. Four addresses are allowed by name: `noreply@anthropic.com`, `git@github.com`, Dependabot's sign-off `support@github.com` and the RFC 2617 example `testrealm@host.com` | `someone@example.org` |
+| Home path | a macOS, Linux or Windows home-directory path whose user is not `x`, `op`, `pi`, `someone`, `<someone>`, `youruser` or `Shared`. A Windows one in any case, with its backslashes single, doubled or quadrupled (a path in a string, or in JSON in a string) | `/Users/someone/...` |
+| LAN host name | a `.local`, `.lan` or `.home.arpa` name that is not one of the role names the script lists (`stage.local`, `cam.local`, `stage-utility.local` and the like) | `stage.local` |
+| Private term | a case-insensitive substring match against a list the repository keeps secret. Each file is also matched after folding: full-width and other compatibility forms made plain, invisible characters (zero-width space, soft hyphen) removed, camelCase split, and any run of punctuation, whitespace or comment markers read as one gap. So a term is found as `FOO_BAR`, `fooBar`, `foo-bar`, `"Foo" + "Bar"` over two lines, or wrapped in a comment. A term of two or more words with at least six letters is also found with no gap at all (`foobar`); a one-word term is never joined across words | a generic name: "The Gathering", "Main Room", `Main_Projector` |
 
 ### What it prints
 
-One line per finding, `path:line: rule`. For the three generic rules the line
-includes the matched value (`private IPv4 192.168.1.50`). A private-term finding
-prints only `private term #N`, the entry's 1-based position in the list, never the
-term. A term found in a file's name reports line `0`, with the term in the path
-replaced by `***`. A term wrapped over lines is reported on the line where it
-starts.
+One line per finding, `path:line: rule`. For the generic rules the line includes
+the matched value (`private IPv4 192.168.1.50`). A private-term finding prints
+only `private term #N`, the entry's 1-based position in the list, never the term.
+A term found in a file's name reports line `0`, with the term in the path replaced
+by `***`, or the whole path withheld when the term is there only in a folded form
+(`FooBar`). A term over several lines is reported on the line where it starts. A
+finding in a commit message reads `commit <sha>:line: rule`, and one in the PR's
+title `pull request title:1: rule`.
 
 A home path whose user is a variable (`$USER`, `${ME}`, `$(id -un)`,
 `%USERNAME%`) names nobody and is not flagged.
 
-A line containing `hygiene-allow` is skipped by every rule. Reserve it for a
-genuine exception, with the reason beside it. Each line whose finding was skipped
-this way is listed at the end of the output, under
-`[hygiene] N line(s) skipped by hygiene-allow`, so an exception is never invisible.
+A line containing `hygiene-allow` is skipped by every rule except the private
+term, which has no legitimate exception. Reserve it for a genuine exception, with
+the reason beside it. Each line whose finding was skipped this way is listed at
+the end of the output, under `[hygiene] N line(s) skipped by hygiene-allow`, so an
+exception is never invisible.
 
 ### What it protects, and what it does not
 
@@ -910,7 +1020,7 @@ Setting it again replaces the whole list. Entries are numbered by position, so
 ### When there is no list
 
 With no list the check prints `PRIVATE_TERMS not set; checking generic rules
-only` and runs the first three rules. A fork's PR and a Dependabot PR see exactly
+only` and runs every rule but the private term. A fork's PR and a Dependabot PR see exactly
 that, because neither can read the repository secret.
 
 The workflow sets `REQUIRE_TERMS=1` for a PR from a branch of this repository

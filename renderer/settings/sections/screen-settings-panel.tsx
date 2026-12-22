@@ -39,7 +39,7 @@ import { releaseDevice, setOutputEnabled } from "../../app/screens/screen-device
 import { readUpdate, TONE_CLASS, UpdateButton, type UpdateReading } from "../../app/screens/machine-update";
 import { cardOf, outputModeLine, outputSwitchState } from "../../app/screens/output-helpers";
 import { MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP } from "@main/types/text-size";
-import { modeChoices, ROTATIONS, type Rotation } from "@main/types/output-format";
+import { isVideoMode, modeChoices, ROTATIONS, type Rotation, type VideoMode } from "@main/types/output-format";
 import type { DeviceOutput } from "@main/types/kiosk";
 import type { OutputHealth } from "@main/types/output-health";
 import type { MessageGroups } from "../../main/use-message-groups";
@@ -83,7 +83,7 @@ export interface ScreenPanelActions {
   onSetHideTopBar: (id: string, hideTopBar: boolean) => void;
   onSetTextSize: (id: string, size: number) => void;
   onSetRotation: (id: string, rotation: Rotation) => void;
-  onSetVideoMode: (id: string, videoMode: string) => void;
+  onSetVideoMode: (id: string, videoMode: VideoMode) => void;
   onSetAllowHls: (id: string, allowHls: boolean) => void;
   onSetGroups: (id: string, groups: string[]) => void;
   onSetShowInSidebar: (viewId: string, show: boolean) => void;
@@ -299,7 +299,7 @@ function OutputDeviceSection({ output, device, online, health, reported, update,
 
       {device.output.kind === "decklink" && (
         <SettingRow label="Format" help="What the port sends. The house standard is the default.">
-          <Select value={mode} onValueChange={(v: string) => actions.onSetVideoMode(output.id, v)}>
+          <Select value={mode} onValueChange={(v: string) => isVideoMode(v) && actions.onSetVideoMode(output.id, v)}>
             <SelectTrigger aria-label="Format" className="w-36">
               <SelectValue />
             </SelectTrigger>
@@ -378,7 +378,7 @@ function OutputDeviceSection({ output, device, online, health, reported, update,
           onClick={async () => {
             setBusy(true);
             try {
-              await releaseDevice(device.id, output.name);
+              await releaseDevice(device.id, output.name, device.hostname || device.label || "this device");
             } finally {
               setBusy(false);
             }

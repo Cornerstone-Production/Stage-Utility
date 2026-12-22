@@ -27,6 +27,7 @@ import {
   __resetWatches,
   notePressForLearning,
   probeRefs,
+  PROBE_EVERY_MS,
   probeStateCandidates,
   probeTargets,
   stateProbeDeps,
@@ -40,7 +41,7 @@ import {
 } from "./companion-state-learn.js";
 import { SETTLE_MS, SETTLE_POLL_MS } from "./cue-states.js";
 import { cuePairs } from "./cue-pairs.js";
-import { CALL_TRIGGER_ID } from "./automation-triggers.js";
+import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { CompanionButton } from "./companion-export.js";
 import type { Rule } from "../types/automation.js";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
@@ -63,6 +64,15 @@ let reads: string[] = [];
 let unreachable = "";
 /** Every trigger patch that was written. */
 let writes: { ruleId: string; patch: Record<string, string> }[] = [];
+/** Each rule's trigger params as the stubbed write sees them: the last press's, with what was written since. */
+let stored = new Map<string, Record<string, string | number>>();
+
+/** A press, its params becoming what the stubbed write folds into. */
+function press(input: Parameters<typeof notePressForLearning>[0]): void {
+  stored.set(input.ruleId, input.params);
+  notePressForLearning(input);
+}
+
 /** Set to make the write fail. */
 let writeFails = "";
 /** The pending injected timers, oldest first. */
@@ -124,9 +134,15 @@ beforeEach(() => {
     // The tests drive the timers by hand; a cancelled one is simply never run
     // because the watch it belonged to is no longer the current one.
   };
-  stateProbeDeps.updateTrigger = async (ruleId, patch) => {
+  stored = new Map();
+  stateProbeDeps.updateTrigger = async (ruleId, _base, build) => {
     if (writeFails) throw new Error(writeFails);
+    const params = stored.get(ruleId) ?? {};
+    const patch = build(params);
+    if (!patch) return false;
     writes.push({ ruleId, patch });
+    stored.set(ruleId, { ...params, ...patch });
+    return true;
   };
 });
 
@@ -297,6 +313,30 @@ describe("probing", () => {
     assert.equal(reads.length, CANDIDATE_VARIABLES.length);
   });
 
+  test("a pass that takes time is still due an hour after it STARTED", async () => {
+    // Stamped after the reads, a probe that took a few seconds recorded a time
+    // later than the next hourly pass's own start, which skipped it: every two
+    // hours instead of every hour.
+    const start = clock;
+    const read = stateProbeDeps.read;
+    stateProbeDeps.read = async (ref) => {
+      clock += 1000;
+      return read(ref);
+    };
+    const { pairs, found } = pairAnd();
+    const first = await probeStateCandidates(pairs, found);
+    assert.equal(parseLearning(first[0]!.patch).probedAt, new Date(start).toISOString());
+    const again = pairAnd(first[0]!.patch);
+    assert.equal(probeTargets(again.pairs, again.found, start + PROBE_EVERY_MS).length, 1);
+  });
+
+  test("a connection labelled custom is not probed, and does not stop later pairs", async () => {
+    const custom = pairAnd({}, { on: { learnConnections: ["custom"] }, off: { learnConnections: [] } });
+    assert.deepEqual(probeTargets(custom.pairs, custom.found, clock), []);
+    assert.deepEqual(await probeStateCandidates(custom.pairs, custom.found), []);
+    assert.deepEqual(reads, [], "nothing was asked of the custom-variables namespace");
+  });
+
   test("stops asking after three probes that find nothing, with a line", async () => {
     // THE COST. A connection that publishes none of the 19 names would
     // otherwise be asked 19 times an hour for the rest of the year, learning
@@ -349,6 +389,76 @@ describe("probing", () => {
   });
 });
 
+describe("batching", () => {
+  /** Hold every read open, so how many are in flight at once is observable. */
+  function holdReads(throwsOn = "") {
+    let inFlight = 0;
+    let peak = 0;
+    const answer = stateProbeDeps.read;
+    stateProbeDeps.read = async (ref) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await flush();
+      inFlight--;
+      if (ref === throwsOn) throw new Error("boom");
+      return answer(ref);
+    };
+    return () => peak;
+  }
+  const refs = Array.from({ length: 10 }, (_, i) => `Rack:v${i}`);
+
+  test("probeRefs asks four at a time", async () => {
+    const peak = holdReads();
+    await probeRefs(refs);
+    assert.equal(reads.length, 10);
+    assert.equal(peak(), 4);
+  });
+
+  test("probeRefs stops after the batch that met a transport error, not before it ends", async () => {
+    stateProbeDeps.read = async (ref) => {
+      reads.push(ref);
+      return ref === "Rack:v1"
+        ? { error: "fetch failed" }
+        : { error: `no such variable ${ref} in Companion` };
+    };
+    assert.equal(await probeRefs(refs), null);
+    assert.deepEqual(reads, refs.slice(0, 4), "the batch it was in finishes; the next never starts");
+  });
+
+  test("probeRefs keeps going past 404s", async () => {
+    await probeRefs(refs);
+    assert.deepEqual(reads, refs);
+  });
+
+  test("a read that rejects is the transport error, and its batch still finishes", async () => {
+    stateProbeDeps.read = async (ref) => {
+      reads.push(ref);
+      if (ref === "Rack:v2") throw new Error("socket hang up");
+      return { value: "x" };
+    };
+    assert.equal(await probeRefs(refs), null);
+    assert.deepEqual(reads, refs.slice(0, 4));
+  });
+
+  test("a press's before-snapshot reads four at a time, and a rejection loses only that ref", async () => {
+    const peak = holdReads("Rack:v3");
+    values = new Map(refs.map((r) => [r, "a"]));
+    press({
+      ruleId: "id-rack_on",
+      base: "rack",
+      want: "on",
+      params: learningParams(refs, {
+        attempts: 0,
+        observed: new Map(),
+        probedAt: new Date(clock).toISOString(),
+      }),
+    });
+    for (let i = 0; i < 6; i++) await flush();
+    assert.equal(peak(), 4);
+    assert.equal(reads.length, 9, "the ref that threw is not recorded, and did not stop the others");
+  });
+});
+
 describe("watching a press", () => {
   const learningOn = (candidates: string[], observed: [string, { values: string[] }][] = []) =>
     learningParams(candidates, {
@@ -363,7 +473,7 @@ describe("watching a press", () => {
     // needs, and Companion polls the device on its own interval anyway — the
     // reason the settle window exists at all.
     values = new Map([["Rack:status", "Standby"]]);
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "on",
@@ -375,7 +485,7 @@ describe("watching a press", () => {
 
   test("does nothing for a pair with no candidates", async () => {
     // Nearly every press in the building. No Companion traffic, no timer.
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params: {} });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: {} });
     await tick(SETTLE_MS);
     assert.deepEqual(reads, []);
     assert.deepEqual(timers, []);
@@ -388,7 +498,7 @@ describe("watching a press", () => {
       observed: new Map(),
       stopped: "bound",
     });
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params: stopped });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: stopped });
     await tick(SETTLE_MS);
     assert.deepEqual(reads, []);
     assert.deepEqual(writes, []);
@@ -398,7 +508,7 @@ describe("watching a press", () => {
     // The whole feature, end to end over the injected clock: a device that
     // catches up two seconds after each press.
     values = new Map([["Rack:status", "Standby"]]);
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "on",
@@ -406,13 +516,13 @@ describe("watching a press", () => {
     });
     await tick(0);
     values.set("Rack:status", "Active");
-    await tick(SETTLE_POLL_MS * 3);
+    await tick(SETTLE_MS + SETTLE_POLL_MS);
     assert.equal(writes.length, 1, "the first press records what it saw");
     assert.equal(writes[0]?.patch.stateVariable, undefined, "one direction is not a binding");
     const after = parseLearning(writes[0]!.patch);
-    assert.deepEqual(after.observed.get("Rack:status"), { on: "Active", values: ["Active"] });
+    assert.deepEqual(after.observed.get("Rack:status"), { on: "Active", values: ["Standby", "Active"] });
 
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "off",
@@ -420,7 +530,7 @@ describe("watching a press", () => {
     });
     await tick(0);
     values.set("Rack:status", "Standby");
-    await tick(SETTLE_POLL_MS * 3);
+    await tick(SETTLE_MS + SETTLE_POLL_MS);
     assert.equal(writes.length, 2);
     assert.deepEqual(
       {
@@ -436,35 +546,64 @@ describe("watching a press", () => {
     assert.equal(parseLearning(writes[1]!.patch).stopped, "bound");
   });
 
-  test("stops polling a candidate the moment it moves", async () => {
-    // Re-reading a candidate whose settled value is already known costs seven
-    // more GETs to learn nothing — and it only shows up with a SECOND candidate
-    // still moving, because a window in which everything has moved ends early.
-    values = new Map([["Rack:status", "Standby"], ["Rack:mute", "0"]]);
-    notePressForLearning({
-      ruleId: "id-rack_on",
-      base: "rack",
-      want: "on",
-      params: learningOn(["Rack:status", "Rack:mute"]),
-    });
+  test("binds what the device settled to, not the first value that differed", async () => {
+    // A recorder: ON goes Stopped, Starting, then Recording; OFF goes Recording,
+    // Stopped. Bound on the first change this learned Starting / Stopped and the
+    // pair read unknown for the whole recording. The sequences are driven
+    // through the polls, one value per second.
+    const drive = async (steps: string[]) => {
+      for (const step of steps) {
+        values.set("Rack:rec", step);
+        await tick(SETTLE_POLL_MS);
+      }
+      await tick(SETTLE_MS);
+    };
+    values = new Map([["Rack:rec", "Stopped"]]);
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: learningOn(["Rack:rec"]) });
+    await tick(0);
+    await drive(["Starting", "Recording"]);
+    assert.equal(writes.length, 1);
+    assert.equal(parseLearning(writes[0]!.patch).observed.get("Rack:rec")?.on, "Recording");
+
+    press({ ruleId: "id-rack_on", base: "rack", want: "off", params: writes[0]!.patch });
+    await tick(0);
+    await drive(["Stopped"]);
+    assert.equal(writes.length, 2);
+    assert.deepEqual(
+      {
+        variable: writes[1]!.patch.stateVariable,
+        on: writes[1]!.patch.stateOnValue,
+        off: writes[1]!.patch.stateOffValue,
+      },
+      { variable: "Rack:rec", on: "Recording", off: "Stopped" },
+    );
+  });
+
+  test("a candidate that flickers and returns settles to where it began", async () => {
+    // A momentary `last_command`: it moved, and by the end of the window it has
+    // not. Nothing was learned from it.
+    values = new Map([["Rack:status", "Standby"]]);
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: learningOn(["Rack:status"]) });
+    await tick(0);
+    values.set("Rack:status", "Blip");
+    await tick(SETTLE_POLL_MS);
+    values.set("Rack:status", "Standby");
+    await tick(SETTLE_MS + SETTLE_POLL_MS);
+    assert.deepEqual([...parseLearning(writes[0]!.patch).observed], []);
+  });
+
+  test("a candidate that moved is polled to the end of the window like any other", async () => {
+    values = new Map([["Rack:status", "Standby"]]);
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: learningOn(["Rack:status"]) });
     await tick(0);
     values.set("Rack:status", "Active");
     await tick(SETTLE_MS + SETTLE_POLL_MS);
-    assert.deepEqual(
-      reads.filter((r) => r === "Rack:status"),
-      ["Rack:status", "Rack:status"],
-      "the before read and the one poll that saw it move",
-    );
-    assert.equal(
-      reads.filter((r) => r === "Rack:mute").length,
-      1 + SETTLE_MS / SETTLE_POLL_MS,
-      "the static one is polled to the end of the window",
-    );
+    assert.equal(reads.length, 1 + SETTLE_MS / SETTLE_POLL_MS, "one read per second, once each");
   });
 
   test("a candidate that never moves is polled to the end of the window and ruled out", async () => {
     values = new Map([["Rack:status", "Standby"]]);
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "on",
@@ -482,7 +621,7 @@ describe("watching a press", () => {
       values = new Map([["Rack:status", "Standby"]]);
       let params: Record<string, string | number> = learningOn(["Rack:status"]);
       for (let i = 0; i < 3; i++) {
-        notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params });
+        press({ ruleId: "id-rack_on", base: "rack", want: "on", params });
         await tick(SETTLE_MS + SETTLE_POLL_MS);
         params = writes.at(-1)!.patch;
       }
@@ -497,9 +636,9 @@ describe("watching a press", () => {
   test("a second press inside the window restarts the watch rather than running two", async () => {
     values = new Map([["Rack:status", "Standby"]]);
     const params = learningOn(["Rack:status"]);
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params });
     await tick(SETTLE_POLL_MS);
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "off", params });
+    press({ ruleId: "id-rack_on", base: "rack", want: "off", params });
     values.set("Rack:status", "Idle");
     await tick(SETTLE_MS + SETTLE_POLL_MS);
     // ONE write, for the second press's direction. Two watches on one pair
@@ -508,7 +647,7 @@ describe("watching a press", () => {
     assert.equal(writes.length, 1);
     assert.deepEqual(parseLearning(writes[0]!.patch).observed.get("Rack:status"), {
       off: "Idle",
-      values: ["Idle"],
+      values: ["Standby", "Idle"],
     });
   });
 
@@ -516,7 +655,7 @@ describe("watching a press", () => {
     const lines = await captureConsoleDuringAsync(["warn"], async () => {
       values = new Map([["Rack:status", "Standby"]]);
       writeFails = "EROFS: read-only file system";
-      notePressForLearning({
+      press({
         ruleId: "id-rack_on",
         base: "rack",
         want: "on",
@@ -524,7 +663,7 @@ describe("watching a press", () => {
       });
       await tick(0);
       values.set("Rack:status", "Active");
-      await tick(SETTLE_POLL_MS * 2);
+      await tick(SETTLE_MS + SETTLE_POLL_MS);
     });
     assert.deepEqual(writes, []);
     assert.equal(lines.length, 1);
@@ -533,7 +672,7 @@ describe("watching a press", () => {
 
   test("an unreachable Companion mid-window learns nothing and spends the press", async () => {
     values = new Map([["Rack:status", "Standby"]]);
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "on",
@@ -568,27 +707,27 @@ describe("a candidate ref that is a key on Object.prototype", () => {
 
   test("a `constructor` candidate is folded in rather than taking the process down", async () => {
     values = new Map([["constructor", "Idle"]]);
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params: hand("constructor") });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: hand("constructor") });
     await tick(0);
     values.set("constructor", "Active");
-    await tick(SETTLE_POLL_MS * 3);
+    await tick(SETTLE_MS + SETTLE_POLL_MS);
     assert.equal(writes.length, 1, "the observation was never written");
     assert.deepEqual(
       [...parseLearning(writes[0]!.patch).observed],
-      [["constructor", { on: "Active", values: ["Active"] }]],
+      [["constructor", { on: "Active", values: ["Idle", "Active"] }]],
     );
   });
 
   test("a `__proto__` candidate is remembered, and pollutes nothing", async () => {
     values = new Map([["__proto__", "Idle"]]);
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params: hand("__proto__") });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: hand("__proto__") });
     await tick(0);
     values.set("__proto__", "Active");
-    await tick(SETTLE_POLL_MS * 3);
+    await tick(SETTLE_MS + SETTLE_POLL_MS);
     assert.equal(writes.length, 1);
     assert.deepEqual(
       [...parseLearning(writes[0]!.patch).observed],
-      [["__proto__", { on: "Active", values: ["Active"] }]],
+      [["__proto__", { on: "Active", values: ["Idle", "Active"] }]],
     );
     assert.equal((({}) as Record<string, unknown>).on, undefined, "Object.prototype was polluted");
   });

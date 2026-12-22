@@ -1,32 +1,6 @@
-// auto-apply-gate.ts — whether the server installs an update on its own right now.
-//
-// The server's own updater runs at the hour (and day) the operator chose, and
-// never near a service. Two things hold it:
-//
-//   - a service under way: service-activity.ts's answer, the one the update lock
-//     reads (Planning Center in an item, or a recorder still open);
-//   - the service window: the time around a rehearsal or service, worked out
-//     from the cached plans (service-window.ts), the same window the Mac helpers'
-//     updates and the page deploy wait out. Whether Planning Center's live
-//     reading is current does not matter: an unattended restart minutes before
-//     a service, or between two, is what this is for, and Planning Center reports
-//     nothing live then.
-//
-// A scheduled hour declined for a window, or for a service under way, leaves the
-// update OWED: it applies at the first check with neither, rather than at the next
-// scheduled hour. A schedule that always falls in a window (Sunday 03:00 with a
-// Thursday rehearsal), or a slot a service ran over, would otherwise be lost for
-// the week, or never apply at all, and say nothing.
-//
-// Outside a window, with nothing under way, the scheduled hour applies, even while
-// Planning Center is not answering: waiting for it would hold every update for as
-// long as an outage, or bad credentials, lasted.
-//
-// The operator's Update now is not this gate: it holds only while a service is
-// under way, and can be overridden.
-//
-// Pure: stage-controller.ts gathers the inputs. The settings it reads come
-// through migrateAutoUpdate, here so its tests call the real one.
+// A scheduled update held for a service window or a live service stays owed and
+// applies at the first clear check. Outside a window, a Planning Center outage
+// alone cannot hold it indefinitely. The operator's Update now uses its own gate.
 
 import type { AutoUpdateSettings } from "../types/stage.js";
 import { isUpdateMode } from "../types/state.js";
@@ -36,7 +10,7 @@ export interface AutoApplyInput {
   cfg: AutoUpdateSettings;
   behind: number;
   updating: boolean;
-  /** A service is under way (service-activity.ts): a Planning Center item, or a recorder still open. */
+  /** A service is under way, or its state is not known (service-activity.ts restartLock). */
   serviceLive: boolean;
   /** When the cached service window open now closes, or null outside one. */
   windowUntil: number | null;

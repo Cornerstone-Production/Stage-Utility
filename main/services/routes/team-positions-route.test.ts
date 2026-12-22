@@ -1,6 +1,6 @@
 // GET /api/team-positions, driven through the real handler and the real
 // controller, with Planning Center replaced at the one seam below it: the
-// `pcoService` singleton's two reads.
+// `pcoServicesApi` singleton's two reads.
 //
 // The slot editor edits ONE service type's board, which is not always the selected
 // type. The route used to take no type at all, so editing another type's board
@@ -11,20 +11,21 @@ import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
+import type { ServiceTypeDTO, TeamPositionDTO } from "../../types/stage.js";
 
 tempDataDir("team-positions-route-");
 
 const { stateRoutes } = await import("./state-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
-const { pcoService } = await import("../pco-service.js");
+const { pcoHttp } = await import("../pco-http.js");
+const { pcoServicesApi } = await import("../pco-services-api.js");
 
 const ctl = stageController as unknown as {
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   state: Record<string, unknown>;
 };
-const pco = pcoService as unknown as {
+const pco = pcoServicesApi as unknown as {
   listServiceTypes: (a: string, s: string) => Promise<ServiceTypeDTO[]>;
   listTeamPositions: (a: string, s: string, serviceTypeId: string) => Promise<TeamPositionDTO[]>;
 };
@@ -51,11 +52,10 @@ beforeEach((t) => {
   asked = [];
   failing = new Set();
   warned = captureConsole(t, "warn");
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...ctl.state, serviceTypeId: "101" };
   pco.listServiceTypes = async () => TYPES;
-  pco.listTeamPositions = async (_a, _s, id) => {
+  pco.listTeamPositions = async (id) => {
     asked.push(id);
     if (failing.has(id)) throw new Error("Planning Center returned 503");
     return POSITIONS[id] ?? [];

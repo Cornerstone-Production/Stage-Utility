@@ -1,18 +1,12 @@
-// rosstalk-manager.ts — owns RossTalk targets and their TCP connections.
-//
-// One persistent socket per enabled target (port 7788). The protocol is SEND-ONLY:
-// nothing is parsed on read, incoming bytes are drained so the socket buffer cannot
-// grow. Unlike OSC (UDP), a successful TCP connect genuinely proves reachability, so
-// the badge here is honest.
 
 import { randomUUID } from "node:crypto";
 import * as net from "node:net";
 
 import type { RossTalkFamily, RossTalkTarget, RossTalkTargetConfig } from "../types/rosstalk.js";
 import { broadcast } from "./broadcaster.js";
-import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
+import { ConnectionLifecycle, dialTarget, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { ROSSTALK_COMMANDS, formatCommand, sanitiseRaw } from "./rosstalk-commands.js";
-import { rosstalkStore } from "./rosstalk-store.js";
+import { rosstalkSettings, rosstalkTargets } from "./rosstalk-store.js";
 import { errorMessage } from "./errors.js";
 import { scrubCause } from "./scrub.js";
 import { SavedList } from "./saved-list.js";
@@ -21,10 +15,8 @@ import { configOf, idleTarget, newTargetName, requireTarget, withLiveState } fro
 const DEFAULT_PORT = 7788;
 
 /** One target's socket. */
-export class RossTalkConnection extends ConnectionLifecycle {
+export class RossTalkConnection extends ConnectionLifecycle<{ host: string; port: number }> {
   private socket: net.Socket | null = null;
-  private host: string | null = null;
-  private port: number = DEFAULT_PORT;
 
   constructor(
     targetId: string,
@@ -36,14 +28,7 @@ export class RossTalkConnection extends ConnectionLifecycle {
   }
 
   configure(host: string | null, port: number): void {
-    this.host = host?.trim() || null;
-    this.port = port > 0 ? Math.floor(port) : DEFAULT_PORT;
-    this.resetReport();
-    this.restart();
-  }
-
-  protected get configured(): boolean {
-    return !!this.host;
+    this.retarget(dialTarget(host, port > 0 ? port : DEFAULT_PORT));
   }
 
   protected override teardown(): void {
@@ -56,46 +41,31 @@ export class RossTalkConnection extends ConnectionLifecycle {
   }
 
   protected async connect(): Promise<void> {
-    if (!this.running || !this.host) return;
-    // `close` asks whether its socket's run is still current: a restart destroys
-    // this socket, and its `close` lands after start() has set `running` back to
-    // true, so a `running` check queued a reconnect that opened a second socket
-    // over the live one. `connect` and `error` need no check: a destroyed socket
-    // emits neither, and a replaced run's socket has always been destroyed
-    // (teardown).
+    const t = this.target;
+    if (!this.running || !t) return;
+    // close checks its captured run because a restart can begin before the old socket closes.
     const run = this.run;
-    const sock = net.connect({ host: this.host, port: this.port });
+    const sock = net.connect({ host: t.host, port: t.port });
     sock.unref(); // an idle output socket must not hold the process open
     this.socket = sock;
-    sock.on("connect", () => {
-      this.resetBackoff();
-      this.report("connected", `Connected to ${this.host}:${this.port}`);
-    });
-    // Send-only protocol: drain anything the device sends so the buffer can't grow.
+    sock.on("connect", () => this.reachable(`Connected to ${t.host}:${t.port}`));
+    // RossTalk is send-only. Drain any incoming bytes.
     sock.on("data", () => {});
     sock.on("error", (err) => {
-      this.noteOutage(`${this.host}:${this.port} unreachable (${err.message})`);
-      this.report("error", `Can't reach ${this.host}:${this.port} — ${err.message}`);
+      this.noteOutage(`${t.host}:${t.port} unreachable (${err.message})`);
+      this.report("error", `Can't reach ${t.host}:${t.port} — ${err.message}`);
     });
     sock.on("close", () => {
       if (this.socket === sock) this.socket = null;
-      if (this.current(run)) this.scheduleReconnect();
+      this.scheduleReconnect(run);
     });
   }
 
-  /**
-   * A fixed 30s ceiling rather than the shared window-aware cap. Nothing
-   * subscribes to an output, so the shared cap reads it as dormant and stretches
-   * retries toward 30 minutes — a switcher powered on mid-week would sit
-   * unreachable that long. Same reasoning as tsl-service.
-   */
+  /** Use a fixed 30-second ceiling because an output has no subscribers and the shared cap treats it as dormant. */
   protected override get reconnectCeilingMs(): number {
     return OUTPUT_RECONNECT_CEILING_MS;
   }
 
-  /** A waiting reconnect must not keep the process alive — otherwise a shutdown
-   *  (or a test run) hangs until the timer fires. The socket is unref'd for the
-   *  same reason in connect(). */
   protected override get unrefReconnect(): boolean {
     return true;
   }
@@ -109,8 +79,8 @@ export class RossTalkConnection extends ConnectionLifecycle {
 class RossTalkManager {
   private targets: RossTalkTarget[] = [];
   private conns = new Map<string, RossTalkConnection>();
+  private applied = new Map<string, string>();
   private simulate = true;
-  /** Every change to `targets` after init goes through here: see saved-list.ts. */
   private readonly saved = new SavedList<RossTalkTarget>({
     tag: "rosstalk",
     noun: "RossTalk target",
@@ -118,18 +88,17 @@ class RossTalkManager {
     write: (list) => {
       this.targets = withLiveState(list, this.targets);
     },
-    save: (next) => rosstalkStore.saveTargets(next.map(configOf)),
-    switchOff: (t) => ({ ...t, enabled: false }),
+    save: (next) => rosstalkTargets.save(next.map(configOf)),
+    switching: { off: (t) => ({ ...t, enabled: false }), back: (t, was) => ({ ...t, enabled: was.enabled }) },
   });
 
   async init(): Promise<void> {
-    const saved = await rosstalkStore.loadTargets();
+    const saved = await rosstalkTargets.load();
     this.targets = saved.map(idleTarget);
-    this.simulate = await rosstalkStore.loadSimulate();
+    this.simulate = (await rosstalkSettings.load()).simulate !== false;
     this.reapply();
   }
 
-  /** Add the targets a view import carries that are not here: see SavedList.addMissing. */
   async importTargets(incoming: readonly RossTalkTargetConfig[]): Promise<{ added: RossTalkTarget[]; kept: RossTalkTarget[] }> {
     const result = await this.saved.addMissing(incoming.map(idleTarget));
     if (result.added.length > 0) this.reapply();
@@ -147,19 +116,13 @@ class RossTalkManager {
   /** The latest setSimulate call, so a save still out cannot undo a newer choice. */
   private simulateCall = 0;
 
-  /**
-   * Simulate ON is the safe state (cues are logged, never sent to the switcher), so
-   * turning it on applies at once and stays on even if its save fails: the failure is
-   * logged and rethrown. Turning it OFF lets cues command the switcher, so it waits
-   * for the save and stays on if the save fails. The two failures are not alike: a
-   * lost ON would still be safe, a lost OFF would be a switcher that cues reach while
-   * the disk says otherwise.
-   */
+  // Apply simulate ON immediately to prevent sends.
+  // Wait for a successful save before applying OFF so a failed write cannot enable sends.
   async setSimulate(on: boolean): Promise<{ simulate: boolean }> {
     const call = ++this.simulateCall;
     if (on) this.simulate = true;
     try {
-      await rosstalkStore.saveSimulate(on);
+      await rosstalkSettings.update((c) => ({ ...c, simulate: on }));
     } catch (err) {
       if (on) {
         this.broadcastTargets();
@@ -189,11 +152,7 @@ class RossTalkManager {
     return this.listTargets();
   }
 
-  /**
-   * Switching a target off is taking it out of service, so it applies at once and
-   * stays off if its save fails (see saved-list.ts). Every other change, switching
-   * one on included, waits for its save.
-   */
+  /** Switching off takes effect immediately. */
   async updateTarget(params: {
     id: string;
     patch: Partial<Pick<RossTalkTargetConfig, "name" | "enabled" | "config">>;
@@ -211,19 +170,19 @@ class RossTalkManager {
       return list.map((x) => (x.id === t.id ? next : x));
     };
     await this.saved.update(params.id, p.enabled === false, change, () => {
-      this.reapply();
+      this.reapply(params.id);
       this.broadcastTargets();
     });
-    this.reapply();
+    this.reapply(params.id);
     return this.listTargets();
   }
 
-  /** Out of service at once, like switching it off: see updateTarget. */
   async removeTarget(params: { id: string }): Promise<RossTalkTarget[]> {
     requireTarget(this.targets, params.id, "RossTalk");
     const saving = this.saved.withdraw(params.id, "remove");
     this.conns.get(params.id)?.stop();
     this.conns.delete(params.id);
+    this.applied.delete(params.id);
     this.broadcastTargets();
     await saving;
     return this.listTargets();
@@ -247,15 +206,10 @@ class RossTalkManager {
     });
   }
 
-  /**
-   * Validate, format, then either log (simulate) or write. Validation always runs
-   * BEFORE the socket is touched: the protocol never replies, so a malformed command
-   * would otherwise be a silent no-op on a live switcher.
-   */
-  async send(
+  prepare(
     targetId: string,
     req: { commandId?: string; params?: Record<string, string | number>; raw?: string },
-  ): Promise<{ ok: true; line: string; simulated: boolean }> {
+  ): { name: string; line: string } {
     const t = requireTarget(this.targets, targetId, "RossTalk");
 
     let line: string;
@@ -274,36 +228,59 @@ class RossTalkManager {
     } else {
       throw new Error("RossTalk: send needs commandId or raw");
     }
+    return { name: t.name, line };
+  }
+
+  async send(
+    targetId: string,
+    req: { commandId?: string; params?: Record<string, string | number>; raw?: string },
+  ): Promise<{ ok: true; line: string; simulated: boolean }> {
+    const { name, line } = this.prepare(targetId, req);
 
     if (this.simulate) {
-      console.log(`[rosstalk] SIMULATE ${t.name}: ${line}`);
-      broadcast("rosstalk:simulated", { targetId, targetName: t.name, line, at: new Date().toISOString() });
+      console.log(`[rosstalk] SIMULATE ${name}: ${line}`);
+      broadcast("rosstalk:simulated", { targetId, targetName: name, line, at: new Date().toISOString() });
       return { ok: true, line, simulated: true };
     }
 
     const conn = this.conns.get(targetId);
-    if (!conn) throw new Error(`RossTalk: target "${t.name}" is not enabled`);
+    if (!conn) throw new Error(`RossTalk: target "${name}" is not enabled`);
     conn.write(line);
     return { ok: true, line, simulated: false };
   }
 
-  /** Stop every connection. Used on shutdown and by tests so the event loop can
-   *  drain — without it a persistent socket keeps the process alive. */
+  /** Stop every connection (shutdown and tests, so a persistent socket does not keep the process alive). */
   stopAll(): void {
     for (const conn of this.conns.values()) conn.stop();
     this.conns.clear();
+    this.applied.clear();
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────
 
-  private reapply(): void {
+  /**
+   * Bring the sockets in line with the list, restarting only a target whose
+   * connection settings changed (a restart drops a healthy switcher). A target
+   * that is off reads disconnected; ends with a broadcast so add and rename reach
+   * the page. `retryId` names the target just saved: if in error it restarts too.
+   */
+  private reapply(retryId?: string): void {
     for (const t of this.targets) {
       const existing = this.conns.get(t.id);
       if (!t.enabled) {
         existing?.stop();
         this.conns.delete(t.id);
+        this.applied.delete(t.id);
+        t.connection = "disconnected";
+        t.message = null;
         continue;
       }
+      const host = t.config.host ?? null;
+      const port = Number(t.config.port) || DEFAULT_PORT;
+      const key = `${host?.trim() ?? ""}:${port}`;
+      // A target in error that the operator just saved retries now, not at the end of its backoff.
+      const retry = t.id === retryId && t.connection === "error";
+      if (existing && this.applied.get(t.id) === key && !retry) continue;
       const conn =
         existing ??
         new RossTalkConnection(t.id, (state, message) => {
@@ -314,8 +291,10 @@ class RossTalkManager {
           this.broadcastTargets();
         });
       this.conns.set(t.id, conn);
-      conn.configure(t.config.host ?? null, Number(t.config.port) || DEFAULT_PORT);
+      this.applied.set(t.id, key);
+      conn.configure(host, port);
     }
+    this.broadcastTargets();
   }
 
   private broadcastTargets(): void {

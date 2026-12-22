@@ -24,6 +24,9 @@
 
 import { clamp } from "./clamp.js";
 import { toError } from "./errors.js";
+import { scrub } from "./scrub.js";
+import { armTimeout, cleared } from "./timers.js";
+import { num, str } from "../types/json-read.js";
 
 /** Flattened SPL metric values keyed exactly as Smaart names them. */
 export interface SplMetrics {
@@ -61,12 +64,14 @@ export interface SmaartAdapter {
   connect(opts: { password?: string | null }): Promise<void>;
   /** Query the list of calibrated inputs (meters). */
   listInputs(): Promise<SmaartInput[]>;
-  /** Open an SPL stream for one input. Returns a closer. */
+  /** Open an SPL stream for one input. Returns a closer. onClose fires once,
+   *  with why when the adapter gave up on the stream itself (a socket that never
+   *  opened, or one that went silent), and without when it closed or errored. */
   openSplStream(
     input: SmaartInput,
     targetFPS: number,
     onReading: (r: SplReading) => void,
-    onClose: () => void,
+    onClose: (stall?: SplStreamStall) => void,
   ): () => void;
   /** Tear down the control connection (and is a no-op if already closed). */
   close(): void;
@@ -74,6 +79,12 @@ export interface SmaartAdapter {
 
 const CONNECT_TIMEOUT_MS = 6000;
 const REQUEST_TIMEOUT_MS = 5000;
+/** A meter pushes at its target rate (1 to 8 fps) for as long as it logs, so
+ *  10 s without a frame is a stalled or half-open socket, not a quiet room. */
+export const STREAM_IDLE_MS = 10_000;
+
+/** Why the adapter closed an SPL stream itself. */
+export type SplStreamStall = "connect-timeout" | "idle";
 /** Version paths to probe, newest first. Config may pin one to skip probing. */
 const DEFAULT_VERSION_PATHS = ["/api/v4/", "/api/v3/", "/api/v2/"];
 
@@ -82,13 +93,6 @@ interface Pending {
   resolve: (value: Record<string, unknown>) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
-}
-
-function num(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-function str(v: unknown): string | null {
-  return typeof v === "string" ? v : null;
 }
 
 /** From a supportedApiVersions list (`[{ "3": "/api/v3/" }, …]`), the non-empty
@@ -105,9 +109,11 @@ function bestVersionPaths(list: unknown[]): string[] {
   return entries.sort((a, b) => b.ver - a.ver).map((e) => e.path);
 }
 
-/** Flatten Smaart's `metrics: [{k:v}, …]` into `{ k: v }`, keeping finite numbers. */
-function flattenMetrics(raw: unknown): SplMetrics {
-  const out: SplMetrics = {};
+/** Flatten Smaart's `metrics: [{k:v}, …]` into `{ k: v }`, keeping finite numbers.
+ *  Keyed by the device's metric names, so it has no prototype: a name such as
+ *  toString or __proto__ is a reading, not Object.prototype's. Exported for its test. */
+export function flattenMetrics(raw: unknown): SplMetrics {
+  const out: SplMetrics = Object.create(null);
   if (!Array.isArray(raw)) return out;
   for (const entry of raw) {
     if (entry && typeof entry === "object") {
@@ -127,6 +133,8 @@ export class ModernSmaartAdapter implements SmaartAdapter {
   private control: WebSocket | null = null;
   private seq = 1;
   private pending: Pending[] = [];
+  /** An unmatched reply is said once per control connection, not once per frame. */
+  private strayLogged = false;
 
   constructor(
     private readonly host: string,
@@ -165,6 +173,7 @@ export class ModernSmaartAdapter implements SmaartAdapter {
       const outcome = await this.negotiate(ws);
       if (outcome.kind === "root") {
         this.control = ws;
+        this.strayLogged = false;
         this.attachSteadyHandlers(ws);
         this.apiVersion = path.replace(/\D/g, "") || "?";
         this.serverInfo = {
@@ -271,12 +280,22 @@ export class ModernSmaartAdapter implements SmaartAdapter {
     } catch {
       return;
     }
-    // Prefer correlating by sequenceNumber; fall back to FIFO (the server does
-    // not always echo it, and we keep request volume low + serialized).
+    // Correlate by sequenceNumber. A number this client issued that is no longer
+    // pending is a late reply to a request that timed out, and must not resolve
+    // the next one. Any other frame (no number, or one this client never issued:
+    // the server does not always echo ours) goes FIFO, as requests are few and
+    // serialized.
     const echoed = num(msg.sequenceNumber);
-    let idx = echoed != null ? this.pending.findIndex((p) => p.seq === echoed) : -1;
-    if (idx === -1 && this.pending.length) idx = 0;
-    if (idx === -1) return;
+    const ours = echoed !== null && echoed >= 1 && echoed < this.seq;
+    let idx = ours ? this.pending.findIndex((p) => p.seq === echoed) : -1;
+    if (!ours && this.pending.length) idx = 0;
+    if (idx === -1) {
+      if (echoed !== null && !this.strayLogged) {
+        this.strayLogged = true;
+        console.warn(`[smaart] dropped a reply to no pending request (sequence ${scrub(echoed)}); further ones go unlogged`);
+      }
+      return;
+    }
     const [p] = this.pending.splice(idx, 1);
     clearTimeout(p.timer);
     p.resolve(msg);
@@ -340,16 +359,36 @@ export class ModernSmaartAdapter implements SmaartAdapter {
     input: SmaartInput,
     targetFPS: number,
     onReading: (r: SplReading) => void,
-    onClose: () => void,
+    onClose: (stall?: SplStreamStall) => void,
   ): () => void {
     let ws: WebSocket | null = new WebSocket(this.wsUrl(input.streamEndpoint));
     let done = false;
-    const finish = () => {
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (stall?: SplStreamStall) => {
       if (done) return;
       done = true;
-      onClose();
+      timer = cleared(timer);
+      onClose(stall);
     };
+    const closer = (stall?: SplStreamStall) => {
+      const w = ws;
+      ws = null;
+      finish(stall);
+      try {
+        w?.close();
+      } catch {
+        /* ignore */
+      }
+    };
+    // One timer: first the connect deadline, then the idle watchdog each frame re-arms.
+    const arm = (ms: number, stall: SplStreamStall) => {
+      timer = cleared(timer);
+      timer = armTimeout(() => closer(stall), ms);
+    };
+    arm(CONNECT_TIMEOUT_MS, "connect-timeout");
     ws.addEventListener("open", () => {
+      if (done) return;
+      arm(STREAM_IDLE_MS, "idle");
       // Streams start at 8 fps (the max); throttle to the requested rate.
       const fps = clamp(Math.floor(targetFPS), 1, 8);
       if (fps < 8) {
@@ -361,6 +400,8 @@ export class ModernSmaartAdapter implements SmaartAdapter {
       }
     });
     ws.addEventListener("message", (ev) => {
+      // A frame already queued when the stream closed is not a reading.
+      if (done) return;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
@@ -368,6 +409,7 @@ export class ModernSmaartAdapter implements SmaartAdapter {
         return;
       }
       if (!Array.isArray(msg.metrics)) return; // ignore the set-targetFPS ack
+      arm(STREAM_IDLE_MS, "idle");
       onReading({
         deviceName: str(msg.deviceName) ?? input.deviceName,
         channelName: str(msg.channelName) ?? input.channelName,
@@ -377,16 +419,7 @@ export class ModernSmaartAdapter implements SmaartAdapter {
     });
     ws.addEventListener("error", () => finish());
     ws.addEventListener("close", () => finish());
-    return () => {
-      const w = ws;
-      ws = null;
-      finish();
-      try {
-        w?.close();
-      } catch {
-        /* ignore */
-      }
-    };
+    return () => closer();
   }
 
   private teardownControl(): void {

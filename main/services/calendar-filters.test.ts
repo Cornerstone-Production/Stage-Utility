@@ -21,13 +21,16 @@ import { describe, it, before, beforeEach } from "node:test";
 
 import type { CalendarWindow } from "../types/calendar.js";
 import type { View } from "../types/stage.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-calendar-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
+const { pcoHttp } = await import("./pco-http.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { gridWindow } = await import("./calendar-grid.js");
+const { appTimeZone } = await import("./app-timezone.js");
 
 type Mutable = {
   state: { views: View[]; [k: string]: unknown };
@@ -42,15 +45,13 @@ let asked: CalendarWindow[] = [];
 before(() => {
   // The seam the client's own tests use, one level up: nothing here should reach
   // the network, and a test that did would be answering about the internet.
-  (pcoCalendarService as unknown as { listEventInstances: unknown }).listEventInstances = async (
-    _appId: string,
-    _secret: string,
-    opts: CalendarWindow,
-  ) => {
+  (pcoCalendarService as unknown as { listEventInstances: unknown }).listEventInstances = async (opts: CalendarWindow) => {
     asked.push(opts);
     return [];
   };
-  stageController.setPcoCredentials("test-app-id", "test-secret");
+  // An account without configure(), whose listeners make the controller read its service
+  // windows from Planning Center.
+  setPcoAccount(pcoHttp, "test-app-id", "test-secret");
 });
 
 beforeEach(() => {
@@ -103,7 +104,7 @@ describe("the filters the operator chose reach Planning Center", () => {
     // failing on the calendar rather than on the code. This still fails if the
     // window is narrowed to a calendar month, which is what it is for.
     await stageController.getCalendarGrid("v-open");
-    const expected = gridWindow(new Date().toISOString());
+    const expected = gridWindow(new Date().toISOString(), appTimeZone());
     assert.equal(asked[0].fromIso, expected.fromIso);
     assert.equal(asked[0].toIso, expected.toIso);
   });

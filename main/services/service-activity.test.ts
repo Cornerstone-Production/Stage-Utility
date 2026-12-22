@@ -15,11 +15,16 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-service-activity-", { home: true });
 
-const { serviceActivity, serviceActivityOf } = await import("./service-activity.js");
+const { restartLock, serviceActivity, serviceActivityOf } = await import("./service-activity.js");
+const { STATE_UNKNOWN, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
 const { stageController } = await import("./stage-controller.js");
+const { pcoHttp } = await import("./pco-http.js");
+// As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
+pcoHttp.configure(null, null);
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
@@ -32,7 +37,7 @@ const { callRoute } = await import("./routes/route-harness.js");
 const { pkgVersion } = await import("./updater.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
-type Ctl = { lastLive: unknown; liveStale: boolean; state: Record<string, unknown>; pcoAppId: string | null; pcoSecret: string | null };
+type Ctl = { lastLive: unknown; liveStale: boolean; state: Record<string, unknown> };
 const ctl = stageController as unknown as Ctl;
 const recorders = [splRecorder, attendanceRecorder, serviceTimelineRecorder] as unknown as { current: unknown }[];
 
@@ -55,13 +60,12 @@ const IN_AN_ITEM = {
 const OPEN_RECORD = { endedAt: null };
 const CLOSED_RECORD = { endedAt: at(-60_000) };
 
-let saved: { lastLive: unknown; liveStale: boolean; state: Record<string, unknown>; pcoAppId: string | null; pcoSecret: string | null; current: unknown[] };
+let saved: { lastLive: unknown; liveStale: boolean; state: Record<string, unknown>; account: [string | null, string | null]; current: unknown[] };
 
 beforeEach(() => {
-  saved = { lastLive: ctl.lastLive, liveStale: ctl.liveStale, state: ctl.state, pcoAppId: ctl.pcoAppId, pcoSecret: ctl.pcoSecret, current: recorders.map((r) => r.current) };
+  saved = { lastLive: ctl.lastLive, liveStale: ctl.liveStale, state: ctl.state, account: [null, null], current: recorders.map((r) => r.current) };
   // No Planning Center credentials: the service times count as known, so only "under way" can hold anything.
-  ctl.pcoAppId = null;
-  ctl.pcoSecret = null;
+  saved.account = setPcoAccount(pcoHttp, null, null);
   ctl.state = {
     ...ctl.state,
     autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(NOW.getTime()).hour },
@@ -75,8 +79,7 @@ afterEach(() => {
   ctl.lastLive = saved.lastLive;
   ctl.liveStale = saved.liveStale;
   ctl.state = saved.state;
-  ctl.pcoAppId = saved.pcoAppId;
-  ctl.pcoSecret = saved.pcoSecret;
+  setPcoAccount(pcoHttp, ...saved.account);
   recorders.forEach((r, i) => (r.current = saved.current[i]));
   serviceWindow.setWindows([]);
 });
@@ -174,8 +177,7 @@ describe("whether a service is under way, as every restart and deploy asks it", 
   describe("through a Planning Center outage that began mid-service", () => {
     /** Planning Center set up and a plan followed, its last reading kept while reads fail. */
     const outage = (live: unknown) => {
-      ctl.pcoAppId = "app";
-      ctl.pcoSecret = "secret";
+      setPcoAccount(pcoHttp, "app", "secret");
       ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1" };
       ctl.lastLive = live;
       ctl.liveStale = true;
@@ -194,7 +196,11 @@ describe("whether a service is under way, as every restart and deploy asks it", 
       outage({ ...IN_AN_ITEM, serviceTimeStartsAt: started, liveStartAt: started });
       for (const r of recorders) r.current = OPEN_RECORD;
       assert.deepEqual(serviceActivity(), { active: false, reasons: [] });
-      await allSay(false, "an outage that began fourteen hours into a service");
+      // Not a service under way. But while the reads fail the state is not known, and a
+      // restart holds for that alone: the update lock and the auto-update say so, and the
+      // deploy and the machine updates decline it by their own unknown answer.
+      assert.deepEqual(restartLock(), { active: true, reasons: [STATE_UNKNOWN] });
+      assert.deepEqual(await consumers(), { "update lock": true, "auto-update": true, "page deploy": false, "machine update": false });
     });
   });
 
@@ -210,5 +216,62 @@ describe("whether a service is under way, as every restart and deploy asks it", 
     ctl.lastLive = COUNTDOWN_DAYS_AHEAD;
     const r = await callRoute(kioskDeviceRoutes, `/api/machine-updates/check?machine=mac-2&platform=macos&have=0.0.1`);
     assert.deepEqual(r.json, { version: pkgVersion(), update: true, reason: "Helper 0.0.1. Updating to " + pkgVersion() });
+  });
+});
+
+// Henry's rule, for every update while the service state is unknown: this server's
+// restart and update, a Mac helper's update, and the ServiceCue page's deploy. Each
+// is held for UNKNOWN_HOLD_MS after boot or the last good Planning Center read, then
+// goes ahead, and the lapse is said once on [updater], whichever caller asks first.
+describe("an unknown service state holds every update for 30 minutes, then none", () => {
+  const MIN = 60_000;
+  const LAPSE = /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/;
+  /** Planning Center set up and not read: the state is unknown. The clock is this many minutes into the hold. */
+  const unknownAt = (t: TestContext, minutes: number): number => {
+    setPcoAccount(pcoHttp, "app", "secret");
+    ctl.lastLive = null;
+    serviceWindow.markUnknown();
+    const now = stageController.unknownHoldEndsAt() - UNKNOWN_HOLD_MS + minutes * MIN;
+    t.mock.timers.enable({ apis: ["Date"], now });
+    // The auto-update's scheduled hour is the faked one, so only the hold can stop it.
+    ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now).hour } };
+    return now;
+  };
+  const machine = async (id: string) =>
+    (await callRoute(kioskDeviceRoutes, `/api/machine-updates/check?machine=${id}&platform=macos&have=0.0.1`)).json as { update: boolean; reason: string };
+  const lock = async () => (await callRoute(systemRoutes, "/api/update/lock")).json as { active: boolean; reasons: string[] };
+
+  it("at 29 minutes each caller holds: the update lock, the auto-update, a Mac helper and the page deploy", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    const now = unknownAt(t, 29);
+    assert.deepEqual(await lock(), { active: true, reasons: [STATE_UNKNOWN] });
+    assert.deepEqual(stageController.shouldAutoApply(1, new Date(now)), { apply: false, why: "live" });
+    assert.equal((await machine("mac-hold")).update, false, "a Mac helper updated inside the 30 minutes");
+    assert.equal(deployerDeps.unknownHolds(), true, "the page deploy went ahead inside the 30 minutes");
+    assert.deepEqual(lines.filter((l) => LAPSE.test(l)), []);
+  });
+
+  it("at 31 minutes none holds, and the lapse is said once across all of them", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    const now = unknownAt(t, 31);
+    assert.deepEqual(await lock(), { active: false, reasons: [] });
+    assert.equal(stageController.shouldAutoApply(1, new Date(now)).apply, true, "the auto-update stayed held past the 30 minutes");
+    assert.deepEqual(await machine("mac-go"), { version: pkgVersion(), update: true, reason: "Helper 0.0.1. Updating to " + pkgVersion() });
+    assert.equal(deployerDeps.unknownHolds(), false, "the page deploy stayed held past the 30 minutes");
+    await lock();
+    assert.equal(lines.filter((l) => LAPSE.test(l)).length, 1, lines.join("\n"));
+  });
+
+  it("past the 30 minutes, a service known live still holds the machines and the page", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const now = unknownAt(t, 90);
+    // Planning Center said a service started ten minutes ago, then stopped answering.
+    const iso = (ms: number) => new Date(now + ms).toISOString();
+    ctl.lastLive = { ...IN_AN_ITEM, liveStartAt: iso(-MIN), serviceTimeStartsAt: iso(-10 * MIN), serverNow: iso(0) };
+    ctl.liveStale = true;
+    serviceWindow.setWindows([]);
+    const m = await machine("mac-live");
+    assert.equal(m.update, false, m.reason);
+    assert.equal(deployerDeps.serviceActivity().active, true);
   });
 });

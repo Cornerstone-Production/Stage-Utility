@@ -14,8 +14,9 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 import type { SectionHandlers } from "../types.js";
+import type { ClearedCredential } from "../../../main/services/restore-credentials.js";
 
 const teardown = installRenderDom();
 
@@ -26,6 +27,7 @@ const { AdvancedSection } = await import("./advanced-section.js");
 const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
+const { __resetToastsForTests, toast } = await import("../../components/ui/toast.js");
 
 const OWN = "3f2a9c1e-5b7d-4e21-9a0c-6d8e2f41b7a3";
 const OTHER = "7c1e04ab-92f3-4d6a-b1e8-0f5c3a9d2e64";
@@ -43,13 +45,16 @@ let fetchStub: { restore: () => void } | null = null;
 /** How many screens /api/devices says are set up here. */
 let boundHere = 0;
 
-function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean } = {}) {
+function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[]; credentialsCleared?: ClearedCredential[] } = {}) {
   restores = [];
   boundHere = opts.bound ?? 0;
   fetchStub = stubFetchWithLog((url, init) => {
     if (url.includes("/api/config/import") || url.includes("/recall")) {
-      restores.push({ url, body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown> });
-      return ok({ ok: true, applied: [], restarting: true });
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      restores.push({ url, body });
+      // The server's update lock: a service under way refuses a restore without override.
+      if (opts.locked && body.override !== true) return reply(409, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
+      return ok({ ok: true, applied: [], restarting: true, ...(opts.leftOut ? { leftOut: opts.leftOut } : {}), ...(opts.credentialsCleared ? { credentialsCleared: opts.credentialsCleared } : {}) });
     }
     if (url.includes("/api/config/snapshots")) {
       return ok([{
@@ -158,6 +163,135 @@ describe("Upload & restore", () => {
   });
 });
 
+describe("what a restore left out", () => {
+  const LEFT = `Left out view "Odd kind": this version does not know its kind. It is still in the backup file.`;
+  const shown = () => (document.body.textContent ?? "").includes(LEFT);
+  // Shown on a toast that stays until dismissed: the server restarts under it.
+  // Spied and passed through, so it is drawn as well.
+  const realError = toast.error;
+  let sticky: boolean | undefined;
+  // The toast store outlives a mount: an earlier test's toast must not answer for this one.
+  beforeEach(() => {
+    __resetToastsForTests();
+    sticky = undefined;
+    toast.error = (message, opts) => {
+      if (message === LEFT) sticky = opts?.sticky;
+      realError(message, opts);
+    };
+  });
+  afterEach(() => {
+    toast.error = realError;
+  });
+
+  test("Upload & restore shows the reply's left-out view", async () => {
+    stubFetch(null, { leftOut: [LEFT] });
+    mount();
+    await settle();
+    const dialog = await upload(OWN);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
+    await eventually(() => assert.equal(shown(), true, "the left-out view is not on screen"));
+    assert.equal(sticky, true, "the left-out view is on a toast that runs out");
+  });
+
+  test("Recall shows it too", async () => {
+    stubFetch(OWN, { leftOut: [LEFT] });
+    mount();
+    await settle();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
+    await eventually(() => assert.equal(shown(), true, "the left-out view is not on screen"));
+    assert.equal(sticky, true, "the left-out view is on a toast that runs out");
+  });
+});
+
+describe("the credentials a restore cleared", () => {
+  // Names only, from the reply: a backup carries no secrets, so one whose address
+  // the restore changed was cleared, and the operator has to type it again. On a
+  // toast of its own that stays until dismissed, as the left-out views are.
+  const realError = toast.error;
+  let said: { message: string; sticky?: boolean }[] = [];
+  beforeEach(() => {
+    __resetToastsForTests();
+    said = [];
+    toast.error = (message, opts) => {
+      said.push({ message: String(message), sticky: opts?.sticky });
+      realError(message, opts);
+    };
+  });
+  afterEach(() => {
+    toast.error = realError;
+  });
+  const onScreen = (text: string) => (document.body.textContent ?? "").includes(text);
+
+  const moved = (...names: string[]) => names.map((name) => ({ name, reason: "moved" as const }));
+  const unreadable = (...names: string[]) => names.map((name) => ({ name, reason: "unreadable" as const }));
+  const certificate = (...names: string[]) => names.map((name) => ({ name, reason: "certificate" as const }));
+  const cases: [string, ClearedCredential[], string][] = [
+    ["one moved", moved("OBS"), "Enter the password or key for OBS again. The restore cleared it so it could not be sent to a different address."],
+    [
+      "three moved",
+      moved("OBS", "ProPresenter", 'Shure connection "Stage"'),
+      'Enter the passwords or keys for OBS, ProPresenter and Shure connection "Stage" again. The restore cleared them so they could not be sent to a different address.',
+    ],
+    [
+      "seven moved",
+      moved("A", "B", "C", "D", "E", "F", "G"),
+      "Enter the passwords or keys for A, B, C, D, E and 2 more again. The restore cleared them so they could not be sent to a different address.",
+    ],
+    ["one unreadable", unreadable("OBS Studio"), "The saved settings for OBS Studio could not be read, so its password or key was cleared; enter it again."],
+    [
+      "two unreadable",
+      unreadable("OBS Studio", "ProdCom"),
+      "The saved settings for OBS Studio and ProdCom could not be read, so their passwords or keys were cleared; enter them again.",
+    ],
+    [
+      "one certificate",
+      certificate('Sennheiser Spectera connection "Base"'),
+      'The certificate for Sennheiser Spectera connection "Base" changed, so its password was cleared; enter it again.',
+    ],
+    [
+      "all three, each naming only its own",
+      [...unreadable("OBS Studio"), ...moved('video feed "Lobby"', 'video feed "Stage"'), ...certificate('Sennheiser Spectera connection "Base"')],
+      'Enter the passwords or keys for video feed "Lobby" and video feed "Stage" again. The restore cleared them so they could not be sent to a different address. ' +
+        "The saved settings for OBS Studio could not be read, so its password or key was cleared; enter it again. " +
+        'The certificate for Sennheiser Spectera connection "Base" changed, so its password was cleared; enter it again.',
+    ],
+  ];
+  for (const [what, cleared, text] of cases) {
+    test(`Upload & restore says why on a toast that stays: ${what}`, async () => {
+      stubFetch(null, { credentialsCleared: cleared });
+      mount();
+      await settle();
+      const dialog = await upload(OWN);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
+      await eventually(() => assert.equal(onScreen(text), true, `not on screen: ${text}\n${said.map((s) => s.message).join("\n")}`));
+      assert.deepEqual(said.filter((s) => s.message === text), [{ message: text, sticky: true }], "said once, on a toast that runs out");
+    });
+  }
+
+  test("Recall names them too", async () => {
+    stubFetch(OWN, { credentialsCleared: moved("OBS") });
+    mount();
+    await settle();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
+    await eventually(() => assert.equal(onScreen(cases[0][2]), true, "the cleared credential is not on screen"));
+    assert.equal(said.find((s) => s.message === cases[0][2])?.sticky, true);
+  });
+
+  test("a restore that cleared none says nothing about credentials", async () => {
+    stubFetch(null);
+    mount();
+    await settle();
+    const dialog = await upload(OWN);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
+    await eventually(() => assert.equal(onScreen("Restored."), true));
+    assert.equal(onScreen("Enter the password"), false);
+  });
+});
+
 describe("Recall", () => {
   test("a snapshot saved under another server's id asks, and sends the answer", async () => {
     stubFetch(OTHER);
@@ -243,5 +377,39 @@ describe("the release line: said exactly when this server's screens will be rele
     fireEvent.click(within(dialog).getByRole("checkbox"));
     await settle();
     assert.match(dialogText(dialog), LINE);
+  });
+});
+
+// A restore restarts the server, so the server refuses one while a service is under
+// way (409 locked). The panel asks the same override question Restart asks, and sends
+// override only once it is confirmed.
+describe("a restore during a service", () => {
+  async function refused(confirm: boolean) {
+    stubFetch(OWN, { locked: true });
+    mount();
+    await settle();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Recall" }));
+    const ask = await eventually(() => {
+      const d = screen.getByRole("alertdialog");
+      assert.match(dialogText(d), /Service in progress/);
+      assert.match(dialogText(d), /A PCO service is live/);
+      return d;
+    });
+    fireEvent.click(within(ask).getByRole("button", { name: confirm ? "Override & restore anyway" : "Cancel" }));
+    await settle();
+  }
+
+  test("asks after the 409, and confirmed, sends the restore again with override: true", async () => {
+    await refused(true);
+    await eventually(() => assert.equal(restores.length, 2));
+    assert.equal(restores[0].body.override, false);
+    assert.equal(restores[1].body.override, true);
+  });
+
+  test("declined, sends nothing more", async () => {
+    await refused(false);
+    await settle();
+    assert.equal(restores.length, 1);
   });
 });

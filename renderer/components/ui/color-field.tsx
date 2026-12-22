@@ -60,7 +60,7 @@ import {
  */
 const SWATCHES: { value: string; label: string }[] = [
   { value: "#ffffff", label: "White" },
-  { value: "#9a9aa2", label: "Gray" },
+  { value: "#9b9b9b", label: "Gray" },
   { value: "#141414", label: "Near black" },
   { value: "#e5484d", label: "Red" },
   { value: "#ffc53d", label: "Amber" },
@@ -81,6 +81,7 @@ function Slider({
   background,
   label,
   thumbColor,
+  percent = false,
 }: {
   value: number;
   max: number;
@@ -88,6 +89,8 @@ function Slider({
   background: string;
   label: string;
   thumbColor: string;
+  /** A 0..1 value read out as a percentage: rounding 0.3 to a whole number says 0. */
+  percent?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const pick = useCallback(
@@ -109,8 +112,9 @@ function Slider({
       role="slider"
       aria-label={label}
       aria-valuemin={0}
-      aria-valuemax={max}
-      aria-valuenow={Math.round(value)}
+      aria-valuemax={percent ? 100 : max}
+      aria-valuenow={Math.round(percent ? value * 100 : value)}
+      aria-valuetext={percent ? `${Math.round(value * 100)}%` : undefined}
       tabIndex={0}
       onPointerDown={down}
       onPointerMove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && pick(e.clientX)}
@@ -411,6 +415,7 @@ function ColorPanel({
           label={`${label} opacity`}
           value={draft.a}
           max={1}
+          percent
           onChange={(a) => commit({ ...draft, a })}
           thumbColor={swatchCss}
           background={`linear-gradient(to right, transparent, ${formatColor({ ...current, a: 1 })}), ${CHECKS}`}
@@ -566,6 +571,7 @@ export function ColorField({
   label = "Color",
   className,
   icon,
+  pressed,
 }: {
   value: string | null | undefined;
   onChange: (css: string) => void;
@@ -579,6 +585,9 @@ export function ColorField({
   className?: string;
   /** See IconEditing — present only when the thing being coloured is an icon. */
   icon?: IconEditing;
+  /** Set when this swatch is one choice in a row of toggle swatches and says
+   *  whether it is the one in use; omitted, the trigger carries no pressed state. */
+  pressed?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   // Opening THIS one closes whichever was open. `open` is per-instance state,
@@ -638,6 +647,7 @@ export function ColorField({
         aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-pressed={pressed}
         onClick={() => setOpen((o) => !o)}
         className={cn(
           "size-7 shrink-0 rounded-md border border-line-strong transition-shadow",

@@ -179,7 +179,8 @@ export function LazyPreview({
       return;
     }
     const obs = new IntersectionObserver(
-      ([entry]) => setVisible(entry.isIntersecting),
+      // A batch is oldest first: the last entry is where the card is now.
+      (entries) => setVisible(entries[entries.length - 1]?.isIntersecting ?? false),
       { root: scrollParent(el), rootMargin: "200px" },
     );
     obs.observe(el);
@@ -327,10 +328,7 @@ export function LazyPreview({
               className="pointer-events-none absolute inset-0 grid place-items-center bg-black/0 opacity-0 transition-all duration-(--motion-quick) group-hover:bg-black/45 group-hover:opacity-100 group-focus-visible:bg-black/45 group-focus-visible:opacity-100"
               aria-hidden="true"
             >
-              {/* A SOLID neutral grey, not white at reduced opacity: the icon should
-                  look like an affordance, not like it is disappearing. #d4d4d4 is
-                  strictly R=G=B, per the no-colour-cast rule for dark surfaces. */}
-              <ExpandIcon className="size-7 text-[#d4d4d4]" strokeWidth={1.5} />
+              <ExpandIcon className="size-7 text-white/85" strokeWidth={1.5} />
             </span>
           )}
           {/* After the scrim, so the hover and focus wash does not dim it. */}
@@ -344,7 +342,7 @@ export function LazyPreview({
             onClick={onExpand}
             title={expandLabel}
             aria-label={expandLabel}
-            className="absolute right-1.5 top-1.5 grid size-7 place-items-center rounded-md bg-black/55 text-[#d4d4d4] opacity-0 transition-opacity duration-(--motion-quick) hover:bg-black/75 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus group-hover:opacity-100"
+            className="absolute right-1.5 top-1.5 grid size-7 place-items-center rounded-md bg-black/55 text-white/85 opacity-0 transition-opacity duration-(--motion-quick) hover:bg-black/75 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus group-hover:opacity-100"
           >
             <ExpandIcon className="size-4" strokeWidth={1.75} />
           </button>

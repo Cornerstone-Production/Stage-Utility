@@ -275,6 +275,24 @@ describe("when the notes cannot be had", () => {
     assert.deepEqual(online.notes[0].lines, ["back online"]);
   });
 
+  test("a failure reason that carries a newline cannot forge a log line or reach the reply raw", async () => {
+    const forged = "boom\n[updater] forged line";
+    const r = await runningReleaseNotes(deps({ list: new Error(forged) }));
+    assert.equal(r.ok, false);
+    assert.ok(!r.ok && !r.reason.includes("\n"), `the reply carries a raw newline: ${JSON.stringify(!r.ok && r.reason)}`);
+    assert.ok(!logged[0].includes("\n"), `the log line carries a raw newline: ${JSON.stringify(logged[0])}`);
+    assert.match(logged[0], /boom\\n\[updater\] forged line/);
+  });
+
+  test("the line the app itself logs is scrubbed, not just the one a test seam sees", async (t) => {
+    const lines: unknown[][] = [];
+    t.mock.method(console, "warn", (...args: unknown[]) => void lines.push(args));
+    const { warn: _unused, ...noWarn } = deps({ list: new Error("boom\nforged") });
+    await runningReleaseNotes(noWarn);
+    assert.equal(lines.length, 1);
+    assert.ok(!String(lines[0][0]).includes("\n"), `console got a raw newline: ${JSON.stringify(lines[0][0])}`);
+  });
+
   test("a release GitHub does not have is a failure, not an empty dialog", async () => {
     const r = await runningReleaseNotes(deps({ list: [] }));
     assert.equal(r.ok, false);
@@ -399,11 +417,6 @@ describe("the stored file, as older builds wrote it", () => {
     });
   });
 
-  test("a file that is not an object at all reads as the defaults", async () => {
-    await fs.writeFile(FILE, JSON.stringify(["not", "a", "store"]));
-    await updateNoticesStore.reload();
-    assert.deepEqual(await updateNoticesStore.load(), { announcedTag: null, justUpdated: null, releaseNotes: null });
-  });
 });
 
 describe("notes that could not be kept", () => {
@@ -422,5 +435,19 @@ describe("notes that could not be kept", () => {
     assert.ok(r.ok && r.keepFailed, "the answer does not say they were not kept");
     assert.ok(!r.keepFailed.includes(TMP), `the answer names the data folder: ${r.keepFailed}`);
     assert.ok(logged.some((l) => l.includes(TMP)), `the log lost the cause: ${logged.join("\n")}`);
+  });
+});
+
+describe("a file that is not an object at all", () => {
+  test("reads as the defaults, is moved aside whole, and the next save lands", async () => {
+    await fs.rm(FILE, { recursive: true, force: true });
+    await fs.writeFile(FILE, JSON.stringify(["not", "a", "store"]));
+    await updateNoticesStore.reload();
+    assert.deepEqual(await updateNoticesStore.load(), { announcedTag: null, justUpdated: null, releaseNotes: null });
+    assert.equal(updateNoticesStore.refusingSaves(), null, "saves are refused");
+    const aside = (await fs.readdir(path.dirname(FILE))).filter((f) => f.startsWith(`${path.basename(FILE)}.corrupt-`));
+    assert.equal(aside.length, 1);
+    await updateNoticesStore.save({ announcedTag: "v1.0.0", justUpdated: null, releaseNotes: null });
+    assert.equal(JSON.parse(await fs.readFile(FILE, "utf8")).announcedTag, "v1.0.0");
   });
 });

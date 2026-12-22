@@ -1,36 +1,16 @@
-// pvp-actions.ts — the automation actions that drive ProVideoPlayer.
-//
-// EVERY ONE OF THESE VERIFIES. PVP answers a POST with HTTP 200 and an empty
-// body whether or not anything happened — no echo of the applied value, no
-// confirmation, nothing to read — and it applies the change a BEAT after the
-// 200. So neither the response nor an immediate re-read is evidence, and an
-// action that reported success on a 200 would be a rule that appears to run,
-// logs "fired", and never touches a screen. That is the swallowed failure this
-// repo has a rule about, wearing a different costume.
-//
-// The shape, without exception: resolve what the rule named, honour simulate,
-// then ONE call to pvpService.command(path, body, { what, holds }). `holds` is
-// asked of a fresh read of transportState, and a `holds` that says no is a
-// FAILURE returned to the operator — never a log line.
-//
-// No try/catch around command(). It converts a transport failure into a returned
-// result, so a catch here could only log, which is forbidden.
+// PVP can return 200 before it applies a command. Verify every action by reading the workspace back.
 
 import { errorMessage } from "./errors.js";
 import type { ActionDef, ActionResult } from "../types/automation.js";
 import { findPvpLayer, hasContent, type PvpLayerDTO } from "../types/pvp.js";
 import { pvpService } from "./pvp-service.js";
 import { externKeyed } from "../types/extern-keyed.js";
+import { scrub } from "./scrub.js";
 
 const ok = (detail: string): ActionResult => ({ ok: true, detail });
 const fail = (detail: string): ActionResult => ({ ok: false, detail });
 
-/** The two things these actions touch, behind a seam. Tests replace them;
- *  nothing else should. Kept narrow on purpose — the point is to be able to
- *  assert that an action which cannot confirm its write reports a FAILURE.
- *
- *  pvp-service.test.ts exercises the REAL command() over a stubbed transport, so
- *  the method itself is not proved by this double. */
+/** The two things these actions touch, behind a seam so tests can replace them; an action that cannot confirm its write must report a failure. */
 export const pvpDeps: {
   readLayers: () => Promise<PvpLayerDTO[]>;
   command: (
@@ -64,28 +44,12 @@ const CUE_PARAM = {
   help: "The cue's name in ProVideoPlayer, exactly as it appears there. A cue whose name is only digits cannot be used — PVP reads an all-digits value as a position, never a name.",
 };
 
-/**
- * Turn the rule's layer NAME into the uuid the API addresses.
- *
- * A name in the rule and a uuid on the wire, because those are the right answers
- * to two different questions: a name is what the operator sees in PVP and what
- * survives being typed into a form, and a uuid is what PVP's own endpoints take
- * unambiguously — PVP reads an all-digits path parameter as an INDEX, never a
- * name, so a layer called "2" could not be addressed by name at all.
- *
- * A name that matches nothing is a failure with the names that DO exist in it.
- * "Layer not found" alone would leave an operator guessing at a typo. A name
- * two or more layers share is a failure too, never the first of them: see
- * findPvpLayer.
- */
 async function resolveLayer(
   params: Record<string, unknown>,
 ): Promise<{ layer: PvpLayerDTO } | { error: string }> {
   const name = String(params.layer ?? "");
   if (!name.trim()) return { error: "no layer name configured" };
-  // Through readWorkspace, which is the same try/catch producing the same
-  // message. Two copies of a read that turns a throw into an operator-facing
-  // string is two places for the wording, and the recovery, to drift.
+  // Through readWorkspace: one place turns a throw into the operator-facing message.
   const got = await readWorkspace();
   if ("error" in got) return got;
   const layers = got.layers;
@@ -102,19 +66,10 @@ async function resolveLayer(
   return { layer: found.layer };
 }
 
-/** A layer from a fresh read, by uuid. The verify predicates work on uuid rather
- *  than name so a rename between the write and the read cannot make a failed
- *  action look successful. */
 const byUuid = (layers: readonly PvpLayerDTO[], uuid: string): PvpLayerDTO | undefined =>
   layers.find((l) => l.uuid === uuid);
 
-/**
- * A path segment PVP will read as a NAME.
- *
- * PVP reads an all-digits parameter as an INDEX, so "2024" would address the
- * 2024th entry rather than the playlist called 2024 — refused here rather than
- * fired at something the operator did not mean.
- */
+/** PVP treats an all-digits name as an index. */
 function nameSegment(raw: unknown, what: string): { value: string } | { error: string } {
   const v = String(raw ?? "").trim();
   if (!v) return { error: `no ${what} name configured` };
@@ -129,21 +84,7 @@ function nameSegment(raw: unknown, what: string): { value: string } | { error: s
 const sameName = (a: string | null, b: string): boolean =>
   (a ?? "").trim().toLowerCase() === b.trim().toLowerCase();
 
-/**
- * Did THIS trigger land, as opposed to having landed at some point in the past?
- *
- * `lastCueName` alone cannot answer that, and getting this wrong is the exact
- * failure the whole integration is built against. It is RESIDUAL — it names the
- * last cue that touched the layer and never clears, so after a rule has once
- * fired "MAIN GRAPHIC", every later attempt to fire "MAIN GRAPHIC" would find it
- * already there and confirm instantly, even against a PVP that answered 200 and
- * did nothing, and even on a layer that has since been cleared to black.
- *
- * So it takes a PRE-IMAGE and requires the cue to be there AND something to have
- * observably moved: the cue name changed, the media changed, or the clip's clock
- * jumped backwards (a restart). A layer we had never seen before counts as
- * moved, because it cannot have been carrying this cue already.
- */
+/** Compare a pre-image because lastCueName can still describe an earlier trigger. */
 function cueLandedSince(before: PvpLayerDTO | undefined, after: PvpLayerDTO | undefined, cue: string): boolean {
   if (!after || !sameName(after.lastCueName, cue)) return false;
   if (!before) return true;
@@ -161,10 +102,7 @@ function cueLandedSince(before: PvpLayerDTO | undefined, after: PvpLayerDTO | un
 const byUuidMap = (layers: readonly PvpLayerDTO[]): Map<string, PvpLayerDTO> =>
   new Map(layers.map((l) => [l.uuid, l]));
 
-/**
- * The whole workspace, or a failure. Every trigger action needs a pre-image, and
- * a trigger that cannot take one cannot be confirmed, so it must not be sent.
- */
+/** The whole workspace, or a failure: a trigger that cannot take a pre-image cannot be confirmed, so it is not sent. */
 async function readWorkspace(): Promise<{ layers: PvpLayerDTO[] } | { error: string }> {
   try {
     return { layers: await pvpDeps.readLayers() };
@@ -173,11 +111,6 @@ async function readWorkspace(): Promise<{ layers: PvpLayerDTO[] } | { error: str
   }
 }
 
-/**
- * Hide / unhide / mute / unmute. One function because the four are mechanically
- * identical and only the words differ — written out four times, one of them ends
- * up verifying the wrong field and reporting a working action as failed forever.
- */
 function flagAction(
   id: string,
   label: string,
@@ -207,10 +140,6 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
   "pvp.clear-layer": {
     id: "pvp.clear-layer",
     label: "Clear a ProVideoPlayer layer",
-    // Never tested against a layer holding content — the research only ever
-    // cleared an empty one. It ships anyway BECAUSE it verifies: if the clear
-    // does nothing, the rule reports a failure rather than a success, which is
-    // the whole point of the design.
     help: "Takes whatever is on that layer off screen. Confirmed by reading PVP's state back — if the layer still holds content, this reports a failure rather than a success.",
     params: [LAYER_PARAM],
     run: async (params, ctx) => {
@@ -219,11 +148,7 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
       if (ctx.simulate) return ok(`would clear layer ${r.layer.name}`);
       return await pvpDeps.command(`/clear/layer/${r.layer.uuid}`, undefined, {
         what: `layer ${r.layer.name} cleared`,
-        // The PRESENCE of media is the only reliable has-content signal. Not
-        // isPlaying (a still reports true) and not the cue name, which is
-        // residual and survives a clear on every layer we have seen — a verify
-        // that asked about the cue would report a working clear as failed
-        // forever.
+        // Presence of media is the only has-content signal: isPlaying is true for a still and the cue name survives a clear.
         holds: (layers) => { const l = byUuid(layers, r.layer.uuid); return !!l && !hasContent(l); },
       });
     },
@@ -232,17 +157,13 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
   "pvp.clear-workspace": {
     id: "pvp.clear-workspace",
     label: "Clear every ProVideoPlayer layer",
-    // Never tested live either, and the description says so: the research
-    // declined to fire it because it blanks every screen at once, which is not
-    // something to try during a service.
     help: "Takes everything off every layer at once. Blanks every screen PVP is driving. Confirmed by reading PVP's state back.",
     params: [],
     run: async (_params, ctx) => {
       if (ctx.simulate) return ok("would clear every layer");
       return await pvpDeps.command("/clear/workspace", undefined, {
         what: "every layer cleared",
-        // `layers.length > 0` is load-bearing: every() is vacuously true on an
-        // empty read, so a workspace we failed to read would report success.
+        // Require a nonempty readback because an all-clear predicate is vacuously true on an empty list.
         holds: (layers) => layers.length > 0 && !layers.some(hasContent),
       });
     },
@@ -259,17 +180,24 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
     help: "0 is invisible, 100 is fully opaque. Confirmed by reading PVP's state back.",
     params: [
       LAYER_PARAM,
-      // Percent, not the 0..1 the API takes: an operator types 50, not 0.5. The
-      // themed NumberInput renders this from `type: "number"`, with these bounds.
       { key: "percent", label: "Opacity (%)", type: "number", min: 0, max: 100 },
     ],
     run: async (params, ctx) => {
-      const raw = Number(params.percent);
-      // Rejected here rather than sent. PVP SILENTLY CLAMPS an out-of-range value
-      // to 1 and answers 200, so sending 500 would set the layer fully opaque and
-      // report success at "500%" — a wrong action that looks like a right one.
+      // Number("") and Number(null) are 0, which would set the layer invisible
+      // and report success: a missing percent is refused before it is coerced.
+      const given = params.percent;
+      const raw =
+        typeof given === "number" || (typeof given === "string" && given.trim() !== "")
+          ? Number(given)
+          : NaN;
+      // Validate opacity because PVP silently clamps invalid values.
       if (!Number.isFinite(raw) || raw < 0 || raw > 100) {
-        return fail(`opacity must be between 0 and 100, not "${String(params.percent)}"`);
+        const reason =
+          given === undefined || given === null || given === ""
+            ? "no opacity percent configured"
+            : `opacity must be between 0 and 100, not "${String(given)}"`;
+        console.warn(`[pvp] set-layer-opacity refused: ${scrub(reason)}`);
+        return fail(reason);
       }
       const r = await resolveLayer(params);
       if ("error" in r) return fail(r.error);
@@ -277,9 +205,7 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
       if (ctx.simulate) return ok(`would set layer ${r.layer.name} to ${raw}%`);
       return await pvpDeps.command(`/opacity/layer/${r.layer.uuid}`, { value }, {
         what: `layer ${r.layer.name} set to ${raw}%`,
-        // A tolerance, not equality: the value crosses JSON and comes back
-        // through whatever precision PVP keeps it in, and an exact float compare
-        // would report a working action as failed.
+        // Allow for rounding through the API's float readback.
         holds: (layers) => {
           const l = byUuid(layers, r.layer.uuid);
           return !!l && Math.abs(l.opacity - value) < 0.01;
@@ -300,22 +226,15 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
       if ("error" in cue) return fail(cue.error);
       const cueName = String(params.cue).trim();
       if (ctx.simulate) return ok(`would fire cue "${cueName}"`);
-      // A pre-image, BEFORE the POST. Without it the residual cue name makes a
-      // repeat trigger confirm itself instantly against a PVP that did nothing.
       const pre = await readWorkspace();
       if ("error" in pre) return fail(pre.error);
       const before = byUuidMap(pre.layers);
-      // Said in the message rather than hidden: if some layer is already carrying
-      // this cue, only a restart or a media change can confirm a fresh trigger,
-      // so a still already sitting on it cannot be confirmed at all.
       const stale = pre.layers.some((l) => sameName(l.lastCueName, cueName));
       return await pvpDeps.command(`/trigger/playlist/${playlist.value}/cue/${cue.value}`, undefined, {
         what: stale
           ? `cue "${cueName}" fired (it was already the last cue here, so only a restart can confirm it)`
           : `cue "${cueName}" fired`,
-        // ANY layer, because this form does not say which one it will land on —
-        // PVP decides that from the cue. Asking about a specific layer here would
-        // report a working trigger as failed.
+        // Any layer: PVP picks it from the cue.
         holds: (layers) => layers.some((l) => cueLandedSince(before.get(l.uuid), l, cueName)),
       });
     },

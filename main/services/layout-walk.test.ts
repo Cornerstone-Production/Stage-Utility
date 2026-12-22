@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { LayoutObject } from "../types/views.js";
-import { uid } from "../../renderer/lib/uid.js";
+import { uid } from "./uid.js";
 import { cloneWithFreshIds, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 
 const o = (id: string, children?: LayoutObject[]): LayoutObject =>
@@ -84,4 +84,64 @@ describe("cloneWithFreshIds", () => {
       for (const id of ids) assert.match(id, /^id-[0-9a-f-]{36}$/, `generation ${generation + 1}`);
     }
   });
+});
+
+describe("an entry that is not a layout object (a hand-edited or restored file)", () => {
+  // `null`, or an object whose config is null: every walker callback reads
+  // `o.config.type`, and one doing it on such an entry made every boot exit.
+  const junk = (): LayoutObject[] =>
+    [o("a"), null, { id: "x", config: null }, o("b", [null, { id: "y", config: null }, o("c")] as unknown as LayoutObject[])] as unknown as LayoutObject[];
+
+  test("walkLayoutObjects visits only the objects", () => {
+    const seen: string[] = [];
+    walkLayoutObjects(junk(), (x) => seen.push(`${x.id}:${x.config.type}`));
+    assert.deepEqual(seen, ["a:text", "b:text", "c:text"]);
+  });
+
+  test("mapLayoutObjects maps only the objects, and keeps the rest where they were", () => {
+    const src = junk();
+    const out = mapLayoutObjects(src, (x) => ({ ...x, config: { ...x.config, type: "mapped" } }) as unknown as LayoutObject);
+    assert.equal(out[1], null);
+    assert.deepEqual(out[2], { id: "x", config: null });
+    assert.equal((out[3]!.children as unknown[])[0], null);
+    assert.equal(out[3]!.children![2]!.config.type as string, "mapped");
+  });
+
+  test("cloneWithFreshIds copies them as they are", () => {
+    const copy = cloneWithFreshIds(o("b", [null, { id: "y", config: null }, o("c")] as unknown as LayoutObject[]), () => "new");
+    assert.equal((copy.children as unknown[])[0], null);
+    assert.deepEqual(copy.children![1], { id: "y", config: null });
+    assert.equal(copy.children![2]!.id, "new");
+  });
+});
+
+describe("what a route takes is what a walker visits", () => {
+  // Two predicates once judged this: the route's took `config: []` as no
+  // config and the walkers' took it as one. Every shape is checked both ways.
+  const layout = (objects: unknown[]) => ({ version: 1, canvas: { width: 1920, height: 1080 }, objects });
+  const SHAPES: [string, unknown][] = [
+    ["a config record", { id: "a", config: { type: "text" } }],
+    ["config: []", { id: "a", config: [] }],
+    ["config: null", { id: "a", config: null }],
+    ["no config", { id: "a" }],
+    ["a list", [{ config: {} }]],
+    ["null", null],
+  ];
+  // Agreement alone stays green if both sides take `config: []`: say what each does.
+  test("config: [] is neither walked nor taken by a route", async () => {
+    const { isLayoutBody } = await import("../types/views.js");
+    const visited: unknown[] = [];
+    walkLayoutObjects([{ id: "a", config: [] }] as never, (x) => void visited.push(x));
+    assert.deepEqual(visited, []);
+    assert.equal(isLayoutBody(layout([{ id: "a", config: [] }])), false);
+  });
+
+  for (const [what, o] of SHAPES) {
+    test(what, async () => {
+      const { isLayoutBody } = await import("../types/views.js");
+      const visited: unknown[] = [];
+      walkLayoutObjects([o] as never, (x) => void visited.push(x));
+      assert.equal(isLayoutBody(layout([o])), visited.length === 1);
+    });
+  }
 });

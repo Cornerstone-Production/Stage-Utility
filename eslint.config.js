@@ -73,6 +73,15 @@ export default [
           message: "Use errorMessage(err) from @main/services/errors instead of re-writing the ternary.",
         },
         {
+          // The pathname of a file URL keeps its percent-encoding ("Stage Utility" becomes
+          // "Stage%20Utility"), and on Windows a leading slash before the drive. Seven tests
+          // read their own folder this way and failed in a checkout whose path has a space.
+          selector:
+            "MemberExpression[property.name='pathname'][object.type='NewExpression']" +
+            ":matches([object.arguments.0.object.type='MetaProperty'], [object.arguments.1.object.type='MetaProperty'])",
+          message: "Use fileURLToPath(new URL(..., import.meta.url)) from node:url: URL.pathname keeps %20 and breaks on Windows.",
+        },
+        {
           // A toast is read by the operator. String(err) on a real Error gives
           // "Error: <message>" (and on a rejected IPC call, a wrapped prefix), so
           // 47 toasts were changed to errorMessage() in one sweep and nothing

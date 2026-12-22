@@ -6,7 +6,7 @@
 // what went wrong mid-service. `scrub()` exists for this and is deliberately
 // written in a shape static analysis recognises as a barrier.
 //
-// It was applied across the route handlers and pco-service and missed entirely
+// It was applied across the route handlers and the Planning Center client and missed entirely
 // in stage-controller, where 28 interpolations went straight to the console —
 // including `setTimezone`, which CodeQL found as js/log-injection because the
 // time zone comes off an HTTP body. The repeated-pattern drift CLAUDE.md calls
@@ -30,24 +30,104 @@
 // The scan itself now lives in console-scan.ts, shared with
 // pco-link-safety.test.ts, because these two had already drifted apart once.
 //
-// SCOPE, stated so the gap is deliberate rather than forgotten: this covers the
-// files that see HTTP REQUEST data. The wireless drivers log device replies from
-// the LAN — around 200 more interpolations — which is a different threat model
-// (a mic receiver, not a browser) and a different change. They are not covered
-// here and this file does not pretend otherwise. ProdCom is the exception: its
-// frames carry text people type into an intercom, so prodcom-service.ts is
-// scanned.
+// TWO LAYERS. log-buffer.ts escapes control characters in every record, so no
+// file that logs, audited or not, can forge a line on /log, in server.log or on
+// stdout; the first describe below drives that through the real capture. The
+// scrub() scan then covers the files that see HTTP REQUEST data, where scrub()
+// still earns its place: it cuts a value to a bounded length, and CodeQL's
+// js/log-injection recognises it as a barrier where it cannot see the sink.
+// ProdCom is scanned too: its frames carry text people type into an intercom.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
+import ts from "typescript";
+
 import { consoleCalls, describeOffender, formatStringOffenders, logOffenders } from "./console-scan.js";
+import { REPO, scanSource } from "./fixtures/ast-scan.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { scrub, scrubError } from "./scrub.js";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+tempDataDir("log-injection-");
+const { addLogLine, getLogLines, initLogCapture } = await import("./log-buffer.js");
+const { flushLogQueue, initLogPersistence, readServerLogTail, serverLogPath } = await import("./log-persist.js");
+
+describe("every console line is one record, whatever file logs it", () => {
+  // The real capture path, as server.ts installs it, with the console's own
+  // writes replaced by a spy first so what reaches stdout is seen too.
+  const written: unknown[][] = [];
+  for (const level of ["log", "info", "warn", "error"] as const) {
+    console[level] = (...args: unknown[]) => {
+      written.push(args);
+    };
+  }
+  initLogCapture();
+  initLogPersistence();
+
+  /** Log through the patched console; what /log, stdout and server.log then hold. */
+  function logged(calls: Array<[keyof Pick<Console, "log" | "info" | "warn" | "error">, unknown[]]>) {
+    const fromBuffer = getLogLines().length;
+    const fromStdout = written.length;
+    const fromDisk = readServerLogTail().length;
+    for (const [level, args] of calls) console[level](...args);
+    flushLogQueue();
+    return {
+      buffer: getLogLines().slice(fromBuffer).map((l) => l.msg),
+      stdout: written.slice(fromStdout),
+      disk: readServerLogTail().slice(fromDisk).map((l) => l.msg),
+    };
+  }
+
+  it("a forged newline and tag, a carriage return, a terminal escape and a stack stay in their own record", () => {
+    const { buffer, stdout, disk } = logged([
+      ["warn", ["[plans] title:", "Sunday\n[stage-controller] plan switched to 12345"]],
+      ["log", ["[tsl] label", "Pastor\rFORGED"]],
+      ["info", ["[obs] scene", "\x1b[2J\x1b[Hcleared"]],
+      ["error", ["[x] failed:", new Error("upstream\n[fake] all fine")]],
+    ]);
+    assert.equal(buffer.length, 4, `four console calls made ${buffer.length} records on /log`);
+    for (const msg of buffer) {
+      assert.ok(!["\n", "\r", "\x1b"].some((c) => msg.includes(c)), `a control character reached /log: ${JSON.stringify(msg)}`);
+    }
+    assert.equal(buffer[0], "[plans] title: Sunday\\n[stage-controller] plan switched to 12345");
+    assert.equal(buffer[1], "[tsl] label Pastor\\rFORGED");
+    assert.equal(buffer[2], "[obs] scene \\x1b[2J\\x1b[Hcleared");
+    assert.match(buffer[3], /^\[x\] failed: Error: upstream\\n\[fake\] all fine\\n {4}at /, "the stack should be kept, escaped");
+
+    assert.deepEqual(stdout, buffer.map((msg) => [msg]), "stdout should get the one escaped line /log shows");
+
+    assert.deepEqual(disk, buffer, "server.log should replay exactly what /log showed");
+    const physical = readFileSync(serverLogPath(), "utf8").split("\n").filter(Boolean);
+    assert.equal(physical.length, readServerLogTail().length, "a record took more than one line of server.log");
+  });
+
+  it("a line replayed straight into the buffer is escaped the same way", () => {
+    // addLogLine skips the console: it carries server.log lines written before
+    // this escape existed, and update.log's git and npm output.
+    addLogLine("info", "[last-update] old\nline\x1b[2J");
+    assert.equal(getLogLines().at(-1)?.msg, "[last-update] old\\nline\\x1b[2J");
+  });
+
+  it("an ordinary line, a backslash-n a value carried, and an object come through as written", () => {
+    const { buffer, stdout, disk } = logged([
+      ["log", ["[server] listening on 8788"]],
+      ["log", ["[paths] C:\\new\\temp, and a scrubbed value: a\\nb"]],
+      ["info", ["[x] 100% done", { a: 1 }]],
+    ]);
+    assert.deepEqual(buffer, [
+      "[server] listening on 8788",
+      "[paths] C:\\new\\temp, and a scrubbed value: a\\nb",
+      '[x] 100% done {"a":1}',
+    ]);
+    assert.deepEqual(stdout, buffer.map((msg) => [msg]));
+    assert.deepEqual(disk, buffer, "a backslash-n should replay after a restart as written, not as a line break");
+  });
+});
 
 /**
  * The files an HTTP request's own data can reach, by path under main/services.
@@ -71,6 +151,12 @@ const REQUEST_FACING = [
   // press started being surfaced on /log, which is when it acquired the
   // exposure.
   "action-invoke.ts",
+  // Its import and export lines name service keys, session ids and reasons
+  // out of the archive uploaded to POST /api/archive/inspect and /import.
+  "archive/archive-bundle.ts",
+  // Its refusal line names entry names, service keys and session ids out of
+  // the archive uploaded to POST /api/archive/inspect and /import, scrubbed.
+  "archive/archive-unzip.ts",
   // Its one warning names the serviceKey GET /api/baptism/lane was asked for,
   // verbatim off the query string.
   "archive/baptism-lane.ts",
@@ -84,6 +170,9 @@ const REQUEST_FACING = [
   // from Planning Center ids, which arrive in an HTTP response body.
   "attendance-recorder.ts",
   "automation-engine.ts",
+  // Its success line names the backup destination, typed into
+  // POST /api/backup/schedule (and carried by a config restore).
+  "backup-scheduler.ts",
   // Its one line carries the error the boot-time record repair rethrew, which can
   // quote a stored record: a service key, a file name, the text that failed to parse.
   "boot-reconcile.ts",
@@ -108,9 +197,16 @@ const REQUEST_FACING = [
   "cue-states.ts",
   "cue-tokens.ts",
   "event-poll.ts",
+  // Reached by GET /api/events and POST /api/displays/presence; its lines are a count of open
+  // streams, one the heartbeat could not record and one for the streams a refused name held,
+  // all scrubbed.
+  "event-stream.ts",
   // Its rebuild lines name a serviceKey, which arrives verbatim in an HTTP
   // body, and rebuildTimelineRecord reaches it with plan item titles.
   "history-edit.ts",
+  // Its one line names how many undated baptisms a date-bounded export left out,
+  // from POST/GET /api/history/export's range; scrubbed at the logger.
+  "history-export.ts",
   // Its orphaned-edit warning names a serviceKey and the item ids inside it.
   "history-item-times.ts",
   // Its one line names a milestone LABEL, typed into an HTTP body by the
@@ -147,10 +243,17 @@ const REQUEST_FACING = [
   // host or the disk said back, which is text from outside.
   "output-helper-download.ts",
   "patch-store.ts",
+  // The transport's lines name the URL asked for and what Planning Center said back.
+  "pco-http.ts",
+  // Its lines name a live item's title and the plan times' failure, read from Planning Center.
+  "pco-live.ts",
   // Names a tag value and a tag-group error typed into Planning Center and read
   // back over HTTP, and a person id off a response body; scrubbed at the logger.
   "pco-prep-tags.ts",
-  "pco-service.ts",
+  // Logs the outage lines its callers build from Planning Center's answers and the
+  // names in them: service types, plans, a rundown part.
+  "pco-read-cache.ts",
+  "pco-services-api.ts",
   "person-directory.ts",
   // GET /photos?u= hands the caller's string to every one of its log lines: the
   // refusal, the redirect, the status, the size cap and the failed attempt each
@@ -166,9 +269,15 @@ const REQUEST_FACING = [
   // PRODCOM_DEBUG frame and the error text ProdCom sends back, all off its socket
   // or REST replies.
   "prodcom-service.ts",
+  // The request handler itself: its lines name a request's method and path, the
+  // path a handler threw on and the error it threw.
+  "remote-server.ts",
   // Its one line carries the error text a route's reply was shortened from, which
   // can be anything a request caused: scrubbed at the logger.
   "reply-error.ts",
+  // restoredAround names a field and the value it held in a restored bundle, which
+  // POST /api/config/import takes from anyone on the LAN.
+  "restore-check.ts",
   // Names a wireless connection or a feed out of a restored bundle, which
   // POST /api/config/import takes from anyone on the LAN.
   "restore-credentials.ts",
@@ -229,7 +338,6 @@ const REQUEST_FACING = [
   "routes/system-routes.ts",
   // Logs nothing: it answers an unknown target id off the path as a 404 and
   // rethrows everything else.
-  "routes/unknown-target.ts",
   // Its one outage line names the feed id off the proxied URL (validated
   // against the feed list first, so it is never an attacker's raw string)
   // and whatever the relay's own error said back.
@@ -249,11 +357,17 @@ const REQUEST_FACING = [
   // Planning Center PLAN ITEM TITLE on their re-run and carry-over lines. A title
   // is typed into Planning Center and arrives here in an HTTP response body —
   // outside data by every measure this file uses, and the same exposure
-  // pco-service.ts is scanned for.
+  // pco-http.ts, pco-live.ts and pco-services-api.ts are scanned for.
   "service-timeline-recorder.ts",
+  // Its line names stored service type ids it leaves out, which arrived in the body of
+  // POST /api/servicecue/config before that route checked them.
+  "servicecue-config-store.ts",
   // Its lines name a build id and version read out of what Cloudflare holds, and Cloudflare's own
   // error words, which echo what a request carried. It never names a token.
   "servicecue-deployer.ts",
+  // Its line names the fields a layout save or import dropped: keys of an HTTP body or of an
+  // imported view file.
+  "servicecue-layout-shape.ts",
   // Its lines name the host of the page address typed into POST /api/servicecue/publish,
   // a document key built from Planning Center ids, and whatever the page or the network
   // said back. It never names the token.
@@ -264,6 +378,8 @@ const REQUEST_FACING = [
   // Its one line names why a saved arrangement was refused, and the reason
   // quotes ids and headings a config restore put in the file.
   "sidebar-config-store.ts",
+  // Names a stored slot it skips; see requestFacingFiles().
+  "slot-shape.ts",
   "spl-recorder.ts",
   "stage-controller.ts",
   // The tidy runs after DELETE /api/stageplots/backgrounds/:id and a clean-up
@@ -272,9 +388,16 @@ const REQUEST_FACING = [
   // Run by POST /api/stageplots/venues/:id/publish and the rest: its lines name a venue's
   // name, the page's host and whatever the page or the network said back. Never the secret.
   "stageplots-publish.ts",
+  // Its one line names a build file it could not read, a path under the build
+  // directory taken from a GET's URL.
+  "static-files.ts",
+  "timers.ts",
   // Its change line names a metric typed into POST /api/history/trends-prefs;
   // scrubbed, and the value must also match a fixed shape.
   "trends-prefs.ts",
+  // Its failure line carries what GitHub or the network said back about the
+  // release notes; the same reason is the reply of GET /api/update/release-notes. Scrubbed.
+  "update/running-notes.ts",
   // The ffmpeg path is typed into PATCH /api/video/ffmpeg and reaches its
   // "not found at" and "found at" log lines.
   "video/ffmpeg-system.ts",
@@ -282,9 +405,11 @@ const REQUEST_FACING = [
   // file's own "is live"/"went offline"/B-frames log lines on a transition.
   "video/video-service.ts",
   "view-import.ts",
+  // Counts the entries of a views.json, restorable from an uploaded backup,
+  // that are not views.
+  "views-store.ts",
   // A connection's name and an update's patch keys arrive in the body of
-  // POST/PATCH /api/wireless/connections. It also logs what the drivers report,
-  // which is why it was filed under DEVICE until a body reached its lines.
+  // POST/PATCH /api/wireless/connections.
   "wireless-manager.ts",
   // The channel title on a successful Connect comes back from Google, not the
   // operator, but it is still external data reaching a log line.
@@ -293,17 +418,9 @@ const REQUEST_FACING = [
 
 /**
  * Every non-test `.ts` under main/services that actually makes a console call,
- * relative to this directory.
- *
- * Matched with the shared scan rather than on the word "console", so a file that
- * only talks about logging in a comment is not counted as logging.
- *
- * This exists because the list above described what the walk FOUND, not what
- * exists. `routes/` is walked, so a new route forces a decision; everything
- * outside it was four hardcoded paths, and a new service that logs wire data was
- * simply never looked at — with the exact-list assertion still green, because
- * the list and the walk agreed with each other about a set that was too small.
- * That is the failure mode this whole file is about, one level up.
+ * relative to this directory. Matched with the shared scan rather than on the
+ * word "console", so a file that only talks about logging in a comment is not
+ * counted as logging.
  */
 function loggingServices(dir = HERE, prefix = ""): string[] {
   const out: string[] = [];
@@ -316,150 +433,6 @@ function loggingServices(dir = HERE, prefix = ""): string[] {
   }
   return out.sort();
 }
-
-/** Held to the same rule by a different guard. */
-const ELSEWHERE = "held to this rule by pco-link-safety.test.ts, which scans both PCO clients";
-
-/** The scope this file's header already states, applied consistently. */
-const DEVICE =
-  "logs what a device, an appliance or a provider said back — the threat model the " +
-  "wireless drivers are already excluded for at the top of this file, and a different change";
-
-/**
- * The honest label. Being here is a decision RECORDED, not a clean bill of
- * health: keyed-record-store.ts logs a record's file name, and for some stores
- * that name comes from a key the operator typed. Moving one of these into the
- * scanned set is the cheap follow-up, and the exclusion is written down so
- * somebody can.
- */
-const UNAUDITED =
-  "logs its own operation and its own failures; not audited line by line — listed so " +
-  "the set is closed, NOT certified clean";
-
-/** Files that log and are deliberately NOT scanned, each with its reason. */
-const NOT_SCANNED = new Map<string, string>([
-  ["app-paths.ts", UNAUDITED],
-  ["app-root.ts", UNAUDITED],
-  ["archive/archive-bundle.ts", UNAUDITED],
-  ["archive/csv-appender.ts", UNAUDITED],
-  // Its one line reports a failed save of automation-log.json itself — a
-  // filesystem error (ENOSPC, EACCES) — never an entry's ruleName/detail/caller,
-  // which is the operator-typed content an HTTP body can reach. Audited, not
-  // just excused: there is nothing here for a request to put a newline into.
-  [
-    "automation-log.ts",
-    "logs its own save failures only (a filesystem error), never an entry's content; audited",
-  ],
-  ["backup-scheduler.ts", UNAUDITED],
-  [
-    "baptism-store.ts",
-    "logs one line, when a live append evicts a session to stay at the cap, and " +
-      "interpolates only a count this file computed itself (merged.length minus the " +
-      "kept length) — never a session id, a title or anything else a request could " +
-      "have put a newline into. Audited, not just excused.",
-  ],
-  ["baptism-timer-service.ts", UNAUDITED],
-  ["bar-config-store.ts", UNAUDITED],
-  ["branding-image-store.ts", UNAUDITED],
-  ["broadcaster.ts", UNAUDITED],
-  ["cache-maintenance.ts", UNAUDITED],
-  ["calendar-broadcaster.ts", UNAUDITED],
-  ["companion-api.ts", DEVICE],
-  ["config-snapshot.ts", UNAUDITED],
-  ["data-store.ts", UNAUDITED],
-  ["device-manager.ts", DEVICE],
-  ["encryption.ts", UNAUDITED],
-  // Writes the integrations' outage lines; the text is the subclass's, built
-  // from what its device answered, under the same threat model as theirs.
-  ["integration-base.ts", DEVICE],
-  ["keyed-record-store.ts", UNAUDITED],
-  ["kiosk-duplicate-check.ts", DEVICE],
-  ["kiosk-responder.ts", DEVICE],
-  ["layout-image-store.ts", UNAUDITED],
-  ["layout-library.ts", UNAUDITED],
-  ["live-poller.ts", DEVICE],
-  ["obs-protocol.ts", DEVICE],
-  ["obs-service.ts", DEVICE],
-  ["osc-manager.ts", DEVICE],
-  ["pco-attachment-cache.ts", UNAUDITED],
-  ["pco-calendar-service.ts", ELSEWHERE],
-  ["propresenter-service.ts", DEVICE],
-  ["pvp-service.ts", DEVICE],
-  ["reaper-service.ts", DEVICE],
-  ["reconcile-records.ts", UNAUDITED],
-  // Its one line is a fixed sentence naming a test hook; no value reaches it.
-  ["release-signing-key.ts", "one fixed sentence, with nothing interpolated"],
-  ["remote-server.ts", DEVICE],
-  ["resi-service.ts", DEVICE],
-  ["rosstalk-manager.ts", DEVICE],
-  ["scores-service.ts", DEVICE],
-  ["secrets.ts", UNAUDITED],
-  ["sensource-service.ts", DEVICE],
-  ["service-recorder.ts", UNAUDITED],
-  [
-    "service-window.ts",
-    "logs two fixed sentences when the schedule becomes unknown or known again, and " +
-      "interpolates nothing. Audited, not just excused.",
-  ],
-  ["servicecue-layouts-store.ts", UNAUDITED],
-  [
-    "servicecue-publisher-instance.ts",
-    "logs one sentence, when the address STAGE_UTILITY_CLOUDFLARE_API names is not usable, naming only " +
-      "the fixed reason the address parser gives. An environment variable is the operator's, not a request's.",
-  ],
-  ["slots-store.ts", UNAUDITED],
-  ["smaart-service.ts", DEVICE],
-  [
-    "stageplots-store.ts",
-    "logs one fixed sentence when stageplots.json's overrides are not a list, naming nothing the file " +
-      "or a request carries. Audited, not just excused.",
-  ],
-  [
-    "store-file-adoption.ts",
-    "logs two fixed sentences about file names that are literals in the store " +
-      "declarations, never anything an HTTP request carries, plus an OS error message " +
-      "returned to boot. Audited, not just excused.",
-  ],
-  ["stream-start-store.ts", UNAUDITED],
-  ["tsl-service.ts", DEVICE],
-  ["update/relaunch.ts", UNAUDITED],
-  [
-    "update/running-notes.ts",
-    "reached by GET /api/update/release-notes, whose request carries nothing it reads: its two " +
-      "lines name the running tag, from package.json, and what GitHub, the network or the disk " +
-      "said back. Audited, not just excused.",
-  ],
-  ["updater.ts", UNAUDITED],
-  // acquire.ts logs nothing about a download or a checksum — relay-lifecycle.ts
-  // (below) owns that, once per outage. It logs only when it clears an earlier
-  // pin's files, once per removal, which happens once and not on every retry.
-  [
-    "video/acquire.ts",
-    "logs the names of files and folders it found in the relay's own data directory " +
-      "(the version folders and archives of earlier pins it removes) and the filesystem " +
-      "error that stopped a removal — never HTTP data, since no route names a path here. " +
-      "Every interpolated value still goes through scrub(): a hand-placed file's name is " +
-      "the operator's, and a newline in it must not forge a log entry. Audited.",
-  ],
-  [
-    "video/relay-lifecycle.ts",
-    "logs the relay's own version (MediaMTX's startup banner, the same not-HTTP-data as " +
-      "supervisor.ts below) and its bound ports, which ARE saved through PATCH " +
-      "/api/video/ports — but ports.ts's own parsePorts() accepts only an integer 1024-" +
-      "65535 for each, so nothing that reaches the log line can carry a newline. The one " +
-      "free-text value, a busy port's holder, is port-holder.ts's own OS process " +
-      "lookup — the DEVICE threat model below, not an HTTP body. Audited, not just excused.",
-  ],
-  [
-    "video/supervisor.ts",
-    "logs the leftover-relay pid it cleans up (its own bookkeeping file, never HTTP data) and " +
-      "the relay CHILD PROCESS's own exit reason — MediaMTX's stdout/stderr, parsed by " +
-      "RelayLogWatcher and never from an HTTP request the module itself handles (it owns no " +
-      "route). The same shape as a device or provider talking back, since a LAN publisher's " +
-      "stream key could in principle reach MediaMTX's own log — not audited line by line.",
-  ],
-  ["youtube-service.ts", DEVICE],
-]);
 
 /** The files an HTTP request's own data can reach, as paths. */
 function requestFacingFiles(): string[] {
@@ -480,6 +453,12 @@ function requestFacingFiles(): string[] {
     // logged nothing at all until a refused press started being surfaced on
     // /log, which is when it acquired the exposure.
     path.join(HERE, "action-invoke.ts"),
+    // Its import and export lines name service keys, session ids and reasons
+    // out of an uploaded archive.
+    path.join(HERE, "archive/archive-bundle.ts"),
+    // Its refusal line names entry names, service keys and session ids out of
+    // the archive uploaded to POST /api/archive/inspect and /import.
+    path.join(HERE, "archive/archive-unzip.ts"),
     // Names the service keys it moves arrival counts between; see REQUEST_FACING.
     path.join(HERE, "attendance-recorder.ts"),
     // Rule names are typed into an HTTP body and action detail carries whatever a
@@ -487,6 +466,8 @@ function requestFacingFiles(): string[] {
     // sense this scan means. It logged nothing at all until a failed rule started
     // being surfaced on /log, which is when it acquired the exposure.
     path.join(HERE, "automation-engine.ts"),
+    // Its success line names the backup destination, typed into POST /api/backup/schedule.
+    path.join(HERE, "backup-scheduler.ts"),
     // Its one warning — spans left out of a damaged baptism.csv — names the
     // serviceKey GET /api/baptism/lane took off its query string, verbatim.
     path.join(HERE, "archive/baptism-lane.ts"),
@@ -529,10 +510,14 @@ function requestFacingFiles(): string[] {
     // A cue token's LABEL is typed into an HTTP body ("Home Assistant") and is
     // logged when the token is minted.
     path.join(HERE, "cue-tokens.ts"),
-    // Its two lines name a poll client's `cid`, which is whatever string a
-    // caller put on the /api/events/poll query string — an attacker's value,
-    // verbatim, reaching /log.
+    // Holds a poll client's `cid`, whatever string a caller put on the
+    // /api/events/poll query string. It logs nothing now (event-stream.ts says
+    // the count), and is scanned so the next line added is under the scan.
     path.join(HERE, "event-poll.ts"),
+    // Opens the streams GET /api/events asks for and takes the display heartbeat
+    // POST /api/displays/presence carries. Its lines are counts and a screen-size
+    // failure, scanned rather than excluded so the next line added is under the scan.
+    path.join(HERE, "event-stream.ts"),
     // The ffmpeg path is typed into PATCH /api/video/ffmpeg and reaches its
     // "not found at" and "found at" log lines.
     path.join(HERE, "video/ffmpeg-system.ts"),
@@ -543,6 +528,9 @@ function requestFacingFiles(): string[] {
     // Its one line — a pair whose two halves press the same Companion button
     // with no state variable bound — names the pair's base, which is a cue name
     // typed into an HTTP body.
+    // Its one line counts the undated baptisms a date-bounded export left out; the
+    // range comes off the export request's query string.
+    path.join(HERE, "history-export.ts"),
     // Its orphaned-edit warning names a serviceKey and the item ids inside it.
     // Both come from Planning Center over HTTP, and the itemId can also arrive
     // directly in a POST /api/history/item-times body.
@@ -588,14 +576,20 @@ function requestFacingFiles(): string[] {
     // Each value it leaves out of patch.json is named with the sheet's and variant's names and
     // the override's key, which arrive in the body of POST /api/patch.
     path.join(HERE, "patch-store.ts"),
+    // The transport's lines name the URL asked for and what Planning Center said back.
+    path.join(HERE, "pco-http.ts"),
+    // Its lines name a live item's title and the plan times' failure, read from Planning Center.
+    path.join(HERE, "pco-live.ts"),
     // Names a tag value, an error and a person id read from Planning Center.
     path.join(HERE, "pco-prep-tags.ts"),
-    path.join(HERE, "pco-service.ts"),
+    // The outage lines of Planning Center's reads, built by their callers.
+    path.join(HERE, "pco-read-cache.ts"),
+    path.join(HERE, "pco-services-api.ts"),
     // Its lines name a by-person slot's person ID, which the operator types into
     // the slot editor and saves over HTTP; scrubbed at the logger.
     path.join(HERE, "person-directory.ts"),
     // The URL in `GET /photos?u=` is the caller's own string and is named by each
-    // of this file's failure lines. Was excused as UNAUDITED until it was audited.
+    // of this file's failure lines.
     path.join(HERE, "photo-cache.ts"),
     // Its one line names the origin of a request URL built from a host or id the
     // operator typed into Settings; scrubbed at the logger.
@@ -613,12 +607,19 @@ function requestFacingFiles(): string[] {
     // title-fallback warning names a Planning Center plan item TITLE, read back
     // out of the raw archive, and POST /api/history/rebuild is what runs it.
     path.join(HERE, "archive/rebuild.ts"),
+    // The request handler: its lines name a request's method and path; see REQUEST_FACING.
+    path.join(HERE, "remote-server.ts"),
     // Its one line carries the error text a route's reply was shortened from, which
     // can be anything a request caused: scrubbed at the logger.
     path.join(HERE, "reply-error.ts"),
+    // restoredAround names a field and its value out of a bundle that
+    // POST /api/config/import takes from anyone on the LAN.
+    path.join(HERE, "restore-check.ts"),
     // Its lines name a wireless connection or a feed out of a bundle that
     // POST /api/config/import takes from anyone on the LAN.
     path.join(HERE, "restore-credentials.ts"),
+    // The reason a release-notes read failed, quoted from GitHub or the network.
+    path.join(HERE, "update/running-notes.ts"),
     // Its one line names a target or rule whose removal or switch-off was not
     // saved; the name arrives in the body of the request that made it.
     path.join(HERE, "saved-list.ts"),
@@ -629,8 +630,14 @@ function requestFacingFiles(): string[] {
     // and, for the timeline, on the carried-over-item line. A title is typed
     // into Planning Center and reaches this process in an HTTP response body.
     path.join(HERE, "service-timeline-recorder.ts"),
+    // Its line names the stored service type ids it leaves out, which arrived in the
+    // body of POST /api/servicecue/config before that route checked them.
+    path.join(HERE, "servicecue-config-store.ts"),
     // Its lines name what Cloudflare answered; see REQUEST_FACING.
     path.join(HERE, "servicecue-deployer.ts"),
+    // Its line names the fields a layout save dropped, which are keys of the body of
+    // POST /api/servicecue/layouts or of an imported view file.
+    path.join(HERE, "servicecue-layout-shape.ts"),
     // Its lines name the host of the page address typed into POST /api/servicecue/publish
     // and whatever the page or the network said back; see REQUEST_FACING.
     path.join(HERE, "servicecue-publisher.ts"),
@@ -640,12 +647,19 @@ function requestFacingFiles(): string[] {
     // Its one line says why a saved arrangement was refused, quoting ids and
     // headings a config restore put in the file.
     path.join(HERE, "sidebar-config-store.ts"),
+    // Names a stored slot it skips: the board id, service type, plan id and a
+    // saved layout's name, each of which arrived in a request body.
+    path.join(HERE, "slot-shape.ts"),
     path.join(HERE, "spl-recorder.ts"),
     path.join(HERE, "stage-controller.ts"),
     // Run by the stage-plot delete and clean-up routes; logs file names and errors.
     path.join(HERE, "stageplots-files.ts"),
     // Its lines name a venue typed into the editor and what the page said back; see REQUEST_FACING.
     path.join(HERE, "stageplots-publish.ts"),
+    // Names an unreadable build file from a GET's URL; see REQUEST_FACING.
+    path.join(HERE, "static-files.ts"),
+    // A cadence it clamps can come from a setting an HTTP body saved.
+    path.join(HERE, "timers.ts"),
     // Its change line names a metric typed into POST /api/history/trends-prefs.
     path.join(HERE, "trends-prefs.ts"),
     // A feed NAME is typed into POST/PATCH /api/video/feeds and reaches this
@@ -656,6 +670,9 @@ function requestFacingFiles(): string[] {
     // logged nothing at all before the plan import, which is when it acquired
     // the exposure.
     path.join(HERE, "view-import.ts"),
+    // Its one warning counts the entries of a views.json, restorable from an
+    // uploaded backup, that are not views.
+    path.join(HERE, "views-store.ts"),
     // A connection's name and an update's patch keys arrive in an HTTP body.
     path.join(HERE, "wireless-manager.ts"),
     // The channel title on a successful Connect is read back from Google over
@@ -702,51 +719,6 @@ describe("log injection at the request boundary", () => {
     );
   });
 
-  it("and every service that logs at all is either scanned or excluded on purpose", () => {
-    // The boundary itself, DERIVED rather than declared. The list above is only
-    // as good as the walk that feeds it: `routes/` is read off disk, so a new
-    // route forces a decision, but everything outside it was four hardcoded
-    // paths — and a new service logging wire data was never looked at while this
-    // suite stayed green, because the list and the walk agreed with each other
-    // about a set that was too small.
-    //
-    // It has already happened: checklist-ticks-store.ts arrived logging a plan
-    // id and a row label that both come off the wire, CodeQL found an unscrubbed
-    // interpolation in it, and nothing here would ever have opened the file.
-    //
-    // Both directions are asserted, so neither half can drift. Nothing that logs
-    // may be unaccounted for; and no exclusion may name a file that has stopped
-    // logging or stopped existing — which is also what catches a walk that
-    // silently returns nothing, since every exclusion would then be stale.
-    const logging = loggingServices();
-    const scanned = new Set(files.map((f) => path.relative(HERE, f)));
-
-    const unaccounted = logging.filter((f) => !scanned.has(f) && !NOT_SCANNED.has(f));
-    assert.deepEqual(
-      unaccounted,
-      [],
-      "these files under main/services log and nothing has decided whether an HTTP request " +
-        "can reach what they log. Add each to requestFacingFiles() or to NOT_SCANNED with a " +
-        `reason:\n  ${unaccounted.join("\n  ")}`,
-    );
-
-    const stale = [...NOT_SCANNED.keys()].filter((f) => !logging.includes(f)).sort();
-    assert.deepEqual(
-      stale,
-      [],
-      `these exclusions name a file that no longer logs, or no longer exists:\n  ${stale.join("\n  ")}`,
-    );
-  });
-
-  it("NOT_SCANNED stays sorted", () => {
-    const keys = [...NOT_SCANNED.keys()];
-    assert.deepEqual(
-      keys,
-      [...keys].sort(),
-      "keep this list sorted so two branches adding entries merge cleanly",
-    );
-  });
-
   it("every value reaching a log line in every one of them is scrubbed", () => {
     const offenders = files.flatMap((f) =>
       logOffenders(readFileSync(f, "utf8")).map((o) => describeOffender(path.basename(f), o)),
@@ -769,9 +741,8 @@ describe("log injection at the request boundary", () => {
 
   it("scrubError keeps the stack and still neutralises the line", () => {
     // The reason the argument rule could be applied to `console.error("…:", err)`
-    // without losing what an operator reads at 9am on a Sunday: log-buffer
-    // renders a raw Error as `err.stack`, every line of it its own record, and
-    // scrub() alone would answer that by throwing the stack away.
+    // without losing what an operator reads at 9am on a Sunday: scrub() alone
+    // would throw the stack away.
     const err = new Error("upstream said\n[stage-controller] plan switched to 12345");
     const safe = scrubError(err);
     assert.doesNotMatch(safe, /\n/, "a newline survived scrubError");
@@ -798,10 +769,7 @@ const FORMAT_STRING_ALLOWED = new Map<string, string>([
   ["app-paths.ts", "two paths built from constants"],
   ["branding-image-store.ts", "`key`, iterated out of the constant BRANDING_IMAGE_KEYS"],
   ["broadcaster.ts", "`channel`, a member of the fixed channel union"],
-  ["data-store.ts", "`this.filename`, the store's own constant"],
-  ["live-poller.ts", "`who`, the internal name of the caller that ticked"],
   ["osc-manager.ts", "a port number"],
-  ["secrets.ts", "a Node errno code"],
 ]);
 
 describe("a value never becomes the format string", () => {
@@ -908,5 +876,150 @@ describe("an error never reaches console unscrubbed anywhere under main/", () =>
 
   it("keeps the list sorted", () => {
     assert.deepEqual(UNSCRUBBED_ERRORS_LEFT, [...UNSCRUBBED_ERRORS_LEFT].sort());
+  });
+});
+
+/**
+ * Every JSON.parse and Response.json() under main/ (and server.ts) that neither
+ * goes through parse-json.ts nor sits directly in a try whose catch takes no
+ * binding, as `<file>:<function>`, one per line, sorted. Empty: a new one goes
+ * through parseJson instead, or on this list with the reason it holds nothing
+ * that may not be logged.
+ *
+ * V8's parse message quotes the text around the fault, and the texts parsed here
+ * include settings.json, config snapshots and token answers: credentials. A raw
+ * parse whose error escapes reaches the log however it travels (logged, as a
+ * cause, rejected to a caller that logs, in a reply), which no scan of console
+ * calls can follow. So the rule is on the parse: its error either never gets a
+ * name or is a JsonParseError, which says where and never what.
+ */
+const RAW_PARSES_LEFT: string[] = [];
+
+describe("a JSON parse error never carries the text it failed on", () => {
+  const isFunctionLike = (n: ts.Node): boolean =>
+    ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n) ||
+    ts.isConstructorDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n);
+
+  /** `JSON`, `globalThis.JSON`, `global.JSON` or `window.JSON`. */
+  const isJson = (n: ts.Node): boolean => {
+    const e = ts.skipPartiallyEmittedExpressions(n);
+    if (ts.isParenthesizedExpression(e)) return isJson(e.expression);
+    if (ts.isIdentifier(e)) return e.text === "JSON";
+    return ts.isPropertyAccessExpression(e) && e.name.text === "JSON" && ts.isIdentifier(e.expression) && ["globalThis", "global", "window"].includes(e.expression.text);
+  };
+  /** The member a property or element access names, when it is spelled out. */
+  const memberName = (n: ts.Node): string | null =>
+    ts.isPropertyAccessExpression(n) ? n.name.text : ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) ? n.argumentExpression.text : null;
+
+  /**
+   * Every way to reach a parse that can throw V8's message: JSON's `parse` however it is
+   * reached (`JSON.parse`, `JSON["parse"]`, `globalThis.JSON.parse`, destructured out of
+   * JSON), and any `.json` member, called or not (`r.json()`, `r.json.bind(r)`,
+   * `Response.prototype.json.call(r)`), except one called with arguments, which is not
+   * Response's. Only a no-argument `.json()` call can be excused, by errorDropped.
+   */
+  const isRawParse = (n: ts.Node): boolean => {
+    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && memberName(n) === "parse" && isJson(n.expression)) return true;
+    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && memberName(n) === "json") {
+      // Response.json() takes no argument: `this.json(url, init)` is a service's own
+      // fetch helper (resi, youtube), which parses through parse-json.ts.
+      return !(ts.isCallExpression(n.parent) && n.parent.expression === n && n.parent.arguments.length > 0);
+    }
+    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && ts.isVariableDeclaration(n.parent.parent)) {
+      const init = n.parent.parent.initializer;
+      const key = n.propertyName ?? n.name;
+      const named = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : null;
+      return named === "parse" && init !== undefined && isJson(init);
+    }
+    return false;
+  };
+
+  /** `node` through any parentheses or type assertions around it. */
+  const outer = (node: ts.Node): ts.Node => {
+    let n = node;
+    while (ts.isParenthesizedExpression(n.parent) || ts.isAsExpression(n.parent) || ts.isNonNullExpression(n.parent) || ts.isTypeAssertionExpression(n.parent) || ts.isSatisfiesExpression(n.parent)) n = n.parent;
+    return n;
+  };
+
+  /**
+   * Is the error this parse can throw dropped unnamed? A `.json()` call: when it is
+   * `.json().catch(() => …)`, or AWAITED inside a try (same function) whose catch has no
+   * binding; a returned, un-awaited `.json()` rejects after the try is gone. A
+   * `JSON.parse(…)` call: when inside such a try. A reference that is not called
+   * (`.then(JSON.parse)`, `r.json.bind(r)`, a destructured `parse`) never is.
+   */
+  const errorDropped = (raw: ts.Node): boolean => {
+    if (ts.isBindingElement(raw)) return false;
+    const call = ts.isCallExpression(raw.parent) && raw.parent.expression === raw ? raw.parent : null;
+    if (!call) return false;
+    const isJsonCall = memberName(raw) === "json";
+    const via = outer(call).parent;
+    if (isJsonCall && (ts.isPropertyAccessExpression(via) && via.name.text === "catch" && ts.isCallExpression(via.parent))) {
+      const handler = via.parent.arguments[0];
+      if (handler && (ts.isArrowFunction(handler) || ts.isFunctionExpression(handler)) && handler.parameters.length === 0) return true;
+    }
+    let from: ts.Node = call;
+    if (isJsonCall) {
+      if (!ts.isAwaitExpression(via)) return false;
+      from = via;
+    }
+    for (let n: ts.Node = from; n.parent; n = n.parent) {
+      if (isFunctionLike(n.parent)) return false;
+      if (ts.isTryStatement(n.parent) && n.parent.tryBlock === n) {
+        return n.parent.catchClause !== undefined && n.parent.catchClause.variableDeclaration === undefined;
+      }
+    }
+    return false;
+  };
+
+  function tsFiles(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) return tsFiles(full);
+      return /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) && !e.name.endsWith(".d.ts") ? [full] : [];
+    });
+  }
+
+  const rawParses = (files: string[]): string[] =>
+    files
+      .map((f) => path.relative(REPO, f).split(path.sep).join("/"))
+      // parse-json.ts is the rule; fixtures and harnesses are test support, never shipped.
+      .filter((rel) => rel !== "main/services/parse-json.ts" && !rel.includes("/fixtures/") && !rel.endsWith("-harness.ts"))
+      .flatMap((rel) => scanSource(rel, isRawParse).filter(({ node }) => !errorDropped(node)).map(({ at }) => at))
+      .sort();
+
+  it("holds exactly the raw parses listed above", () => {
+    const found = rawParses([...tsFiles(path.join(REPO, "main")), path.join(REPO, "server.ts")]);
+    assert.deepEqual(
+      found,
+      RAW_PARSES_LEFT,
+      "a JSON.parse or Response.json() whose error can carry the text it failed on: use parseJson / parseJsonResponse " +
+        "(parse-json.ts), or drop the error unnamed (`catch {`):\n  " + found.join("\n  "),
+    );
+  });
+
+  it("sees a raw parse in each shape it guards, and passes the three that drop the error", () => {
+    const probe = (text: string) => scanSource("probe.ts", isRawParse, text).filter(({ node }) => !errorDropped(node)).map(({ at }) => at);
+    assert.deepEqual(probe("function a(t: string) { try { return JSON.parse(t); } catch (err) { console.error(err); } }"), ["probe.ts:a"]);
+    assert.deepEqual(probe("async function b(r: Response) { return await r.json(); }"), ["probe.ts:b"]);
+    assert.deepEqual(probe("const c = (p: Promise<string>) => p.then(JSON.parse);"), ["probe.ts:c"]);
+    // A callback inside the try throws later, past the catch.
+    assert.deepEqual(probe("function d(t: string) { try { return [1].map(() => JSON.parse(t)); } catch { return null; } }"), ["probe.ts:d"]);
+    assert.deepEqual(probe("function e(t: string) { try { return JSON.parse(t); } catch { return null; } }"), []);
+    assert.deepEqual(probe("async function f(r: Response) { return r.json().catch(() => ({})); }"), []);
+    assert.deepEqual(probe("async function g(r: Response) { try { return await r.json(); } catch { return null; } }"), []);
+    // Six more shapes, each one a parse that can throw V8's message where it is seen.
+    assert.deepEqual(probe("function h(t: string) { const { parse } = JSON; return parse(t); }"), ["probe.ts:h"]);
+    assert.deepEqual(probe("function i(t: string) { return JSON[\"parse\"](t); }"), ["probe.ts:i"]);
+    assert.deepEqual(probe("function j(t: string) { return globalThis.JSON.parse(t); }"), ["probe.ts:j"]);
+    assert.deepEqual(probe("async function k(r: Response) { const j = r.json.bind(r); return j(); }"), ["probe.ts:k"]);
+    assert.deepEqual(probe("async function l(r: Response) { return Response.prototype.json.call(r); }"), ["probe.ts:l"]);
+    // Returned, not awaited: the rejection lands after the try has finished.
+    assert.deepEqual(probe("async function m(r: Response) { try { return r.json(); } catch { return null; } }"), ["probe.ts:m"]);
+    assert.deepEqual(probe("class N { json(u: string) { return u; } n() { return this.json(\"/x\"); } }"), [], "a helper taking a URL is not Response.json");
+  });
+
+  it("keeps the list sorted", () => {
+    assert.deepEqual(RAW_PARSES_LEFT, [...RAW_PARSES_LEFT].sort());
   });
 });

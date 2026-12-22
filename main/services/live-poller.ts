@@ -17,7 +17,7 @@
 // "PCO's rate limit is 100 req/20s" is NOT a fact to plan against. PCO documents
 // the limit as dynamic and per-endpoint and says applications should never
 // hard-code one. So the cadence backs off from what PCO actually reports on its
-// response headers — see pcoService.rateLimitTight() and pco-rate-limit.ts.
+// response headers — see pcoHttp.rateLimitTight() and pco-rate-limit.ts.
 
 import type { PcoLiveDTO } from "../types/stage.js";
 import { inLiveItem } from "./live-service-gate.js";
@@ -27,18 +27,13 @@ import { broadcast, channelHasSubscribers } from "./broadcaster.js";
 import { splRecorder } from "./spl-recorder.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
-import { PcoAuthError, pcoService } from "./pco-service.js";
+import { PcoAuthError, pcoHttp } from "./pco-http.js";
 import { RepeatLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
 import { stageController } from "./stage-controller.js";
 import { Ticker } from "./ticker.js";
-import { scrubError } from "./scrub.js";
+import { scrubCause } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
-
-/** Fire-and-forget a per-tick side effect, naming it if it fails. */
-function fireAndLog(who: string, p: Promise<unknown>): void {
-  void p.catch((err) => console.error(`[live-poller] ${who} tick failed:`, scrubError(err)));
-}
 
 const LIVE_INTERVAL_MS = 1000;
 // Preservice/idle: still poll often enough to notice a service going live quickly
@@ -119,6 +114,10 @@ class LivePoller {
   private readonly errors = new RepeatLog("[live-poller] fetch error:");
   /** The same, for a throw from the work done with a read that succeeded. */
   private readonly actErrors = new RepeatLog("[live-poller] tick failed after the read:");
+  /** One RepeatLog per fire-and-forget side effect, made on its first report: a
+   *  recorder whose disk is full fails on every tick, and a stack a second would
+   *  evict the rest of /log. */
+  private readonly sideEffectErrors = new Map<string, RepeatLog>();
   /** The one poll chain: see ticker.ts for why a second cannot start. */
   private readonly ticker = new Ticker<LiveTick>({
     tick: () => this.tick(),
@@ -225,10 +224,27 @@ class LivePoller {
    * change that actually returns headroom — the concurrency gate only stops a
    * burst, and this is a steady drip. The countdown ticks client-side from
    * liveStartAt, so a longer poll costs the freshness of an item CHANGE, not
-   * the smoothness of the clock. pcoService logs the transition once.
+   * the smoothness of the clock. pcoHttp logs the transition once.
    */
   private rateFactor(): number {
-    return pcoService.rateLimitTight() ? RATE_TIGHT_FACTOR : 1;
+    return pcoHttp.rateLimitTight() ? RATE_TIGHT_FACTOR : 1;
+  }
+
+  /** Fire-and-forget a per-tick side effect: its failure is said once per outage
+   *  (the cause, no stack), and so is its recovery. */
+  private fireAndLog(who: string, p: Promise<unknown>): void {
+    const outage = this.sideEffectErrors.get(who) ?? new RepeatLog(`[live-poller] ${who} tick failed:`);
+    this.sideEffectErrors.set(who, outage);
+    void p.then(
+      () => {
+        const healed = outage.ok(Date.now());
+        if (healed.line) console.log(healed.line);
+      },
+      (err: unknown) => {
+        const failed = outage.fail(scrubCause(errorMessage(err)), Date.now());
+        if (failed.line) console.error(failed.line);
+      },
+    );
   }
 
   /** A read that finished after a start() or stop(); nothing acts on it. */
@@ -319,17 +335,17 @@ class LivePoller {
       // rejection is unhandled, and Node's default is to take the whole server —
       // and every stage display with it — down mid-service.
       // Fold the current SPL reading into the live item's running max/avg.
-      fireAndLog("spl-recorder", splRecorder.onLiveTick(live));
+      this.fireAndLog("spl-recorder", splRecorder.onLiveTick(live));
       // Sample the live attendance/occupancy into the service's trend.
-      fireAndLog("attendance-recorder", attendanceRecorder.onLiveTick(live));
+      this.fireAndLog("attendance-recorder", attendanceRecorder.onLiveTick(live));
       // Record the actual rundown timing (item starts/durations vs planned).
-      fireAndLog("service-timeline-recorder", serviceTimelineRecorder.onLiveTick(live));
+      this.fireAndLog("service-timeline-recorder", serviceTimelineRecorder.onLiveTick(live));
       // Start the baptism timer from the plan, when it has been told how.
-      fireAndLog("baptism-timer", baptismTimerService.onLiveTick(live));
+      this.fireAndLog("baptism-timer", baptismTimerService.onLiveTick(live));
     }
 
     // Auto mode: roll to the next event once the current one ended (+1h grace).
-    fireAndLog("auto-advance", stageController.maybeAutoAdvance());
+    this.fireAndLog("auto-advance", stageController.maybeAutoAdvance());
   }
 }
 

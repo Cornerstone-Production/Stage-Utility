@@ -11,8 +11,11 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
-import { pcoService } from "./pco-service.js";
-import { jsonApi, restorePcoRequest, stubPcoRequest } from "./fixtures/pco-request.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+import { pcoHttp } from "./pco-http.js";
+import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
+
+setPcoAccount(pcoHttp, "app", "secret");
 
 /** An Item as PCO returns it, pointing at an arrangement (or at none). */
 function itemNode(id: string, sequence: number, arrangementId: string | null) {
@@ -32,13 +35,13 @@ const arrangement = (id: string, attributes: Record<string, unknown>) => ({ id, 
 let urls: string[] = [];
 
 function stub(data: unknown[], included: unknown[]) {
-  urls = stubPcoRequest(pcoService, () => jsonApi(data, included)).urls;
+  urls = stubPcoRequest(pcoHttp, () => jsonApi(data, included)).urls;
 }
 
 describe("a plan item's meter", () => {
   beforeEach(() => {
-    pcoService.clearCache();
-    restorePcoRequest(pcoService);
+    pcoServicesApi.clearCache();
+    restorePcoRequest(pcoHttp);
   });
 
   it("is the included arrangement's meter, beside its bpm and name", async () => {
@@ -49,7 +52,7 @@ describe("a plan item's meter", () => {
         arrangement("arr-2", { bpm: 72, meter: "6/8", name: "Elevation Worship" }),
       ],
     );
-    const items = await pcoService.listPlanItems("app", "secret", "11", "21");
+    const items = await pcoServicesApi.listPlanItems("11", "21");
     assert.deepEqual(
       items.map((i) => [i.id, i.bpm, i.meter, i.arrangementName]),
       [["a", 128, "4/4", "Elevation Rhythm"], ["b", 72, "6/8", "Elevation Worship"]],
@@ -68,14 +71,14 @@ describe("a plan item's meter", () => {
         arrangement("arr-3", { bpm: 100, meter: 4, name: "Wrong type" }),
       ],
     );
-    const items = await pcoService.listPlanItems("app", "secret", "11", "21");
+    const items = await pcoServicesApi.listPlanItems("11", "21");
     assert.deepEqual(items.map((i) => i.meter), [null, null, null]);
     assert.deepEqual(items.map((i) => i.bpm), [100, 100, 100], "bpm must not depend on meter");
   });
 
   it("is null for an item with no arrangement", async () => {
     stub([itemNode("a", 0, null)], []);
-    const [item] = await pcoService.listPlanItems("app", "secret", "11", "21");
+    const [item] = await pcoServicesApi.listPlanItems("11", "21");
     assert.equal(item!.meter, null);
     assert.equal(item!.bpm, null);
   });

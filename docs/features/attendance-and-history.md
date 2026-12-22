@@ -635,7 +635,8 @@ rest.
 **The plot** draws one line per series with no fill behind the plot area. The
 time axis is ticked every thirty minutes — every ten on a service under ninety —
 on the clock's own half hours, so a service starting at 19:47 is ticked at 20:00
-and 20:30.
+and 20:30. An axis that would carry more than forty ticks that way is ticked every
+hour, then at midnight every whole number of days, labelled with the date.
 
 Time before and after the service proper is hatched at 45°, with a hairline at
 each boundary, so the arrival ramp and the emptying-room taper are visibly not
@@ -736,9 +737,10 @@ with no reading for its metric).
 Every one of these is remembered **per browser** — they are view preferences,
 not recording settings: `attendance:visibleMetrics`, `spl:visibleFigures`,
 `spl:visibleSeries`, `spl:visibleMetrics` (the table columns) and `spl:plotMetric`
-(the plotted metric). A browser that has never chosen table columns is seeded
-once from the server's shared metric list, and after that its own choice is its
-own. A plotted metric picked in one tab reaches the browser's other open tabs; a
+(the plotted metric). A browser that has never chosen table columns shows
+each recording's own default: its *SPL* and *LAeq* metrics, whichever it
+carries, or its first two when it carries neither. Once it chooses, that choice
+is its own. A plotted metric picked in one tab reaches the browser's other open tabs; a
 browser that will not store it (private mode, a full quota) plots it anyway
 until the page is closed, and says it could not remember the choice.
 
@@ -746,7 +748,10 @@ While a service is recording, the chart grows with it: new samples extend the li
 in place, the newest stretch draws in, the live edge carries a pulsing dot, the
 current item's block grows, and the time axis widens in ten-minute steps rather
 than sliding on every sample. All of that motion is off when the machine asks for
-reduced motion; the live edge itself stays, because it is information.
+reduced motion; the live edge itself stays, because it is information. A chart is
+live only while its recorder is writing that record: a record still open that no
+recorder is writing (one a crash left open, until a start closes it and saves the
+close, or one an archive import brought in open) ends at its last sample, not now.
 
 ### Recent services on Home
 
@@ -811,7 +816,10 @@ that recorded wrong — a pre-roll that reads eleven minutes because the plan wa
 still being shuffled in Planning Center — is corrected to what it actually ran,
 and the row's Actual, its delta, and the header's Actual and Avg overrun figures
 all follow. A corrected row is marked **edited**, with the recorded times in its
-tooltip and a **Reset** beside it that puts them back.
+tooltip and a **Reset** beside it that puts them back. Each item saves with
+its own **Save**; the form's Save, Cancel, Merge, a second Edit times or
+**All services** with an item's times typed but not saved asks before dropping
+them.
 
 The correction is an overlay, not a rewrite. The recorded stamps stay exactly as
 the recorder wrote them, so Reset always has something to restore. Neighbouring
@@ -869,6 +877,44 @@ direction. Attendance is stored per-service, so the two curves are re-expressed
 against a common start before they are joined; the merged trend reads as one
 continuous service rather than restarting at the seam. Each merged record ends
 at the later of the two recordings' ends.
+
+A recording with no start count (one older than start counts) holds the raw
+daily counts. Merged with a recording that has one, whichever way round, the
+other recording is converted to raw counts too, so the merged record has no
+start count, its figures read as the day's running total, and every count
+either recording held can still be read off it. A recording already joined
+without aligning (by an archive import or an earlier merge) holds counts from
+more than one start, so a merge with it joins the two as each stored them,
+keeps the target's start count and stays marked; the other recording's counts
+are then not exactly recoverable. **Recalculate**, **Edit times** and
+**Rebuild from raw** re-derive the peak, lowest and last of a record with no
+start count, or one joined without aligning, leave its samples and start count
+as stored, and say so on a `[history]` line:
+
+```
+[history] 100:200:1001: Recalculate re-derived the attendance figures; samples not re-based: it has no baseline, so its samples are raw counts
+```
+
+A merge or an archive import that converts a recording to raw counts says so
+once the record is saved:
+
+```
+[history-edit] merge 100:200:1001 -> 100:200:1002: attendance converted to raw counts to join a recording with no start count; its figures now read as the day's running total.
+[archive] import into 100:200:1002: attendance converted to raw counts to join a recording with no start count; its figures now read as the day's running total.
+```
+
+After such a merge or import, and after **Recalculate** on a recording with no
+start count, these read as the day's running total rather than the service's
+own count:
+
+- the History service header's "N entries"
+- the detail card's **Entries**
+- the **Entries** line of the History summary
+- the export's **Peak attendance** column and its **Attendance polls** sheet
+
+Trends, Home, the in-room figures and the chart's entries curve are unchanged.
+A recording with no start count that goes live again keeps counting in raw
+counts, so its earlier readings stay exact.
 
 ## Attendance metrics
 
@@ -936,6 +982,8 @@ the day you exported.
 
 | Sheet | Shape |
 |---|---|
+| `Services` | one row per service: timing, items and attendance figures, in the order the services started |
+| `PCO items` | one row per plan item: planned and actual length, in the order the services started, with a `Service time` column |
 | `SPL` | one row per plan item, every metric side by side |
 | `SPL data` | one row per item per metric — the shape a PivotTable wants |
 | `Attendance` | per service |
@@ -943,7 +991,8 @@ the day you exported.
 
 Both SPL sheets are real tables, so *Insert → PivotTable* opens with the range
 already filled in. A `Service time` column distinguishes a 9am from an 11am on the
-same date.
+same date; the `PCO items` sheet has one too, and it and `Services` list the day's
+services in the order they started, each service's rows together.
 
 The Baptisms sheet's `History` link is absolute — built from the host you exported
 from — and always points at the read-only `/history` page, never
@@ -954,7 +1003,10 @@ captured.
 A baptism session's `Date` — and the date range you picked — go by the linked
 service's own date in the app time zone, not the session's raw UTC timestamp, so
 a session recorded after 7pm still lands on the service's own day. A session with
-no linked service falls back to its own start time, zoned the same way.
+no linked service falls back to its own start time, zoned the same way; one whose
+start cannot be read has a blank `Date` and appears only in an export with no date
+range; a ranged export counts the ones it left out in an `Undated baptisms left out`
+row on the About sheet and says so on a `[history-export]` line in `/log`.
 
 Blank metric cells are normal: columns are the union across everything exported,
 so a service whose meter reported fewer metrics leaves the rest empty. Services

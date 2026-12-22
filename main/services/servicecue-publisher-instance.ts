@@ -13,14 +13,14 @@ import { errorMessage } from "./errors.js";
 import { scrubCause } from "./scrub.js";
 import { BRANDING_IMAGE_DIR } from "./branding-image-store.js";
 import { readImage } from "./image-files.js";
-import { pcoService } from "./pco-service.js";
+import { pcoHttp } from "./pco-http.js";
 import { cloudflareOrigin, type CloudflareOrigin } from "./servicecue-cloudflare.js";
 import { ServiceCueDeployer, type DeployerDeps } from "./servicecue-deployer.js";
 import { readDeployCredentials } from "./servicecue-deploy-store.js";
 import { localAllowed, parsePublishUrl } from "./servicecue-publish-rules.js";
 import { readPublishToken, servicecuePublishStore } from "./servicecue-publish-store.js";
 import { ServiceCuePublisher, type PublishSource } from "./servicecue-publisher.js";
-import { serviceActivity } from "./service-activity.js";
+import { serviceActivity, unknownHolds } from "./service-activity.js";
 import { serviceWindow } from "./service-window.js";
 import { splRecorder } from "./spl-recorder.js";
 import { stageController } from "./stage-controller.js";
@@ -38,7 +38,7 @@ export const appSource = {
   serviceTypes: () => stageController.listServiceTypes(),
   upcoming: (days) => stageController.getUpcomingPlanList(days),
   rundown: (typeId, planId) => stageController.getServiceCueRundown(typeId, planId),
-  pcoTight: () => pcoService.rateLimitTight(),
+  pcoTight: () => pcoHttp.rateLimitTight(),
   dormant: () => serviceWindow.isDormant(),
   brandingImage: (name) => readImage(BRANDING_IMAGE_DIR, name),
 } satisfies PublishSource;
@@ -72,7 +72,7 @@ export const deployerDeps: DeployerDeps = {
   // The app updater's and the Mac helpers' own tests: never through a service under way unless overridden, nor inside the window around one.
   serviceActivity,
   windowCloses: () => serviceWindow.activeUntil(),
-  serviceTimesKnown: () => stageController.serviceTimesKnown(),
+  unknownHolds,
   // Read back only for the address they were saved with: the page's current one. None, with no usable API address.
   credentials: async () => {
     if (apiOrigin === null) return null;
@@ -87,6 +87,6 @@ export const servicecuePublisher = new ServiceCuePublisher({
   source: appSource,
   loadSettings: async () => ({ ...(await servicecuePublishStore.load()) }),
   loadToken: readPublishToken,
-  version: pkgVersion,
+  version: () => runningVersion,
   deploy: servicecueDeployer,
 });

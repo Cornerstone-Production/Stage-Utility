@@ -29,9 +29,10 @@ import { DataStore } from "./data-store.js";
 import { asArray, asObject, checked, optional, refuse } from "./restore-check.js";
 import { HOST_NAMES_CHANNEL, alwaysAnswered, listableName } from "./host-name-rules.js";
 import { hostnameOf } from "./http-origin.js";
+import { plural } from "./plural.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
-import { cleared, clearedInterval } from "./timers.js";
+import { armTimeout, cleared, clearedInterval } from "./timers.js";
 
 /** Where an accepted name came from, for the card. */
 export type AcceptedSource = "added" | "accepted" | "seen";
@@ -70,7 +71,8 @@ export interface HostNamesView {
   dismissed: SeenName[];
 }
 
-export type HostNamesResult = { ok: true } | { ok: false; error: string };
+/** `lockout`: refused because the change would stop answering the name the request arrived by (a 409). */
+export type HostNamesResult = { ok: true } | { ok: false; error: string; lockout?: true };
 
 /** The most names remembered as seen. Past it the least established goes. */
 export const MAX_SEEN = 50;
@@ -102,6 +104,22 @@ export function clientOf(userAgent: string | undefined): string {
   if (/^curl\//.test(ua)) return "curl";
   const first = ua.split(/[\s/]/)[0]?.slice(0, 40);
   return first || "unknown";
+}
+
+/**
+ * One saved seen-name, or null when it is not one. The sort that lists the
+ * waiting names compares `lastSeen` as text and forgetOne() parses both dates,
+ * so a row missing either made init() throw, which stopped the server starting.
+ * The two address fields are display only and read as blank when absent.
+ */
+function seenRow(row: unknown): SeenName | null {
+  if (typeof row !== "object" || row === null) return null;
+  const r = row as Record<string, unknown>;
+  const { name, firstSeen, lastSeen, count } = r;
+  if (typeof name !== "string" || typeof firstSeen !== "string" || typeof lastSeen !== "string") return null;
+  if (Number.isNaN(Date.parse(firstSeen)) || Number.isNaN(Date.parse(lastSeen))) return null;
+  if (typeof count !== "number" || !Number.isFinite(count)) return null;
+  return { name, firstSeen, lastSeen, count, lastFrom: typeof r.lastFrom === "string" ? r.lastFrom : "", client: typeof r.client === "string" ? r.client : "" };
 }
 
 /** How long a name has been in use: first to last request. */
@@ -167,7 +185,19 @@ export class HostNames {
     };
     const seen = await this.seenStore.load();
     this.seen.clear();
-    for (const s of Array.isArray(seen.names) ? seen.names : []) if (typeof s?.name === "string") this.seen.set(s.name, s);
+    const rows: unknown[] = Array.isArray(seen.names) ? seen.names : [];
+    const skipped: string[] = [];
+    for (const row of rows) {
+      const s = seenRow(row);
+      if (s) this.seen.set(s.name, s);
+      else skipped.push(typeof (row as { name?: unknown } | null)?.name === "string" ? (row as SeenName).name : typeof row);
+    }
+    if (skipped.length > 0) {
+      const one = skipped.length === 1;
+      const shown = skipped.slice(0, 5).map((n) => `"${n.slice(0, 60)}"`).join(", ") + (skipped.length > 5 ? ", …" : "");
+      const detail = `skipped ${plural(skipped.length, "saved seen name")} that ${one ? "is" : "are"} not valid (${shown}); the next save of host-names-seen.json leaves ${one ? "it" : "them"} out`;
+      console.warn(`[security] host names: ${scrub(detail)}`);
+    }
     if (unreadable) {
       console.warn(
         `[security] host names: host-names.json could not be read (${scrub(unreadable.code)}), so refusal is off and the list is empty until it reads`,
@@ -218,6 +248,13 @@ export class HostNames {
     if (alwaysAnswered(name)) return true;
     if (this.config.accepted.some((a) => a.name === name)) return true;
     return this.automaticNames().some((a) => a.name === name);
+  }
+
+  /** Whether `currentHost`, the name a request arrived by, would stop being
+   *  answered once the list is exactly `listed`. Null (no Host) never is. */
+  private locksOut(currentHost: string | null, listed: ReadonlySet<string>): boolean {
+    if (!currentHost || alwaysAnswered(currentHost) || listed.has(currentHost)) return false;
+    return !this.automaticNames().some((a) => a.name === currentHost);
   }
 
   /** Whether a request by this Host is answered without the list: always
@@ -341,7 +378,7 @@ export class HostNames {
 
   private scheduleChange(): void {
     if (this.changeTimer) return;
-    this.changeTimer = setTimeout(() => {
+    this.changeTimer = armTimeout(() => {
       this.changeTimer = null;
       void this.flushSeen();
       this.changed();
@@ -429,8 +466,9 @@ export class HostNames {
     // answers for stays listed: the entry is still there if that address changes.
     for (const a of this.config.accepted) if (automatic.has(a.name)) wanted.add(a.name);
     if (wanted.size > MAX_LISTED) return { ok: false, error: `The list holds at most ${MAX_LISTED} names; untick some.` };
-    if (currentHost && !alwaysAnswered(currentHost) && !automatic.has(currentHost) && !wanted.has(currentHost)) {
-      return { ok: false, error: `You are using this server as "${currentHost}": keep it on the list, or turning refusal on would lock you out.` };
+    if (this.locksOut(currentHost, wanted)) {
+      console.log(`[security] host names: refused to turn refusal on without "${scrub(currentHost)}": the request arrived by that name`);
+      return { ok: false, lockout: true, error: `You are using this server as "${currentHost}": keep it on the list, or turning refusal on would lock you out.` };
     }
     const at = new Date(this.now()).toISOString();
     const priorByName = new Map(this.config.accepted.map((a) => [a.name, a]));
@@ -472,14 +510,28 @@ export class HostNames {
     return { ok: true };
   }
 
-  remove(name: string): Promise<void> {
-    return this.changes.enqueue(() => this.applyRemove(name));
+  /**
+   * Take a name off the list. Refused, changing nothing, when refusal is on and
+   * `currentHost`, the name this request arrived by, would stop being answered.
+   */
+  remove(name: string, currentHost?: string | null): Promise<HostNamesResult> {
+    return this.changes.enqueue(() => this.applyRemove(name, currentHost ?? null));
   }
 
-  private async applyRemove(name: string): Promise<void> {
-    if (!this.config.accepted.some((a) => a.name === name)) return;
+  private async applyRemove(name: string, currentHost: string | null): Promise<HostNamesResult> {
+    if (!this.config.accepted.some((a) => a.name === name)) return { ok: true };
+    const left = new Set(this.config.accepted.filter((a) => a.name !== name).map((a) => a.name));
+    if (this.enforcing && this.locksOut(currentHost, left)) {
+      console.log(`[security] host names: refused to remove "${scrub(currentHost)}": the request arrived by that name and refusal is on`);
+      return {
+        ok: false,
+        lockout: true,
+        error: `You are using this server as "${currentHost}": removing it while refusal is on would lock you out. Remove it from the server's IP address, or turn refusal off first.`,
+      };
+    }
     await this.commit({ ...this.config, accepted: this.config.accepted.filter((a) => a.name !== name) });
     console.log(`[security] host name "${scrub(name)}" removed from the list by the operator`);
+    return { ok: true };
   }
 
   /** Mark a waiting name as not the operator's. Only a name that is waiting. */

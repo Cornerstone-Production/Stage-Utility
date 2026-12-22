@@ -55,6 +55,12 @@ before Save all, and the edits stay. The page also re-reads every board when the
 tab is looked at again. Edits made while a save is in flight stay
 unsaved.
 
+One layout write runs at a time. While Save all, a copy, a revert or a set as
+default is being written, **Save all** and **Discard** are off, and starting a copy,
+revert or set as default says to wait. Edits made while a copy or revert is being
+written stay unsaved, like edits made during a save; the next Save all asks about
+them, since the saved layout moved under them.
+
 ### A board
 
 Each board is a section with its name, **Shown on** (each screen or widget that
@@ -397,7 +403,8 @@ edits included. Each row shows its name, the board it came from, its slot count 
 the date, with **Recall into** that board (or another, from the arrow beside it) and
 a **⋯** menu: **Overwrite** with the board named in the Save picker, **Rename**,
 **Export file** (a `.slots.json`) and **Delete**. Rows are dragged into order.
-**Import a file** reads such a file, and **Export the current board** writes one.
+**Import a file** reads such a file (one holding no slots says so and imports
+nothing), and **Export the current board** writes one.
 
 **Recall fills the editor only.** It replaces that board's slots in the editor,
 asks first if the board has unsaved edits, and nothing reaches a screen until Save

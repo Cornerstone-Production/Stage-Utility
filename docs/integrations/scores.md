@@ -100,7 +100,10 @@ One timer, and the cadence depends on what is actually happening:
 | Nothing on today | 30 min |
 
 Only leagues with a followed team are asked at all, and one league failing does
-not blank the others. Broadcasts go out on change only, so a poll that found
+not blank the others: the Integrations row shows the failure while the board
+stays up, and reads connected again on the first poll every league answers. A
+league that answers with no followed games has answered: the board goes offline
+only when no league answered at all. Broadcasts go out on change only, so a poll that found
 nothing new is not an update to every display.
 
 The listed start is when the two-minute tier ends, not when it stops mattering.
@@ -159,6 +162,15 @@ and reconstructing it would be our prose presented as theirs. It is not shown.
 The `POST` replaces the list outright — it does not merge — so a client sends one
 write at a time. Two in flight are unordered, and whichever arrives last is the
 list that is kept.
+
+The `POST` answers `400`, and saves nothing, when the list holds more than 100
+teams, an entry that is not an object, a league the build does not know, a team
+id that is not 1 to 32 letters, digits, `-` or `_`, a name or abbreviation that
+is not one line (at most 100 and 20 characters), a logo that is not an `http` or
+`https` URL of at most 500 characters, or a colour that is not `#rrggbb`. A team
+named twice is kept once. An entry identical to one already stored is saved back
+as it is and is not checked again, so a stored list that predates these rules
+can still have a team added to it.
 
 State is pushed on the `scores:status` SSE channel, and replayed to a client that
 connects after the last change — a display opened mid-game shows the score it is

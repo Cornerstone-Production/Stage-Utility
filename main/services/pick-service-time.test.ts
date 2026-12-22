@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { pickServiceTime } from "./pick-service-time.js";
+import { pickServiceTime } from "./pco-live.js";
 
 const at = (hhmm: string): string => `2026-08-09T${hhmm}:00.000Z`;
 const t = (id: string, startsAt: string, endsAt?: string) => ({ id, startsAt, endsAt: endsAt ?? null });
@@ -83,6 +83,19 @@ describe("mixed and degenerate input", () => {
     // Fail open: a stray row must not be able to retire a service that is running.
     const junk = [t("st-junk", "not a date"), NINE];
     assert.ok(pickServiceTime(junk, Date.parse(at("14:30"))) !== null);
+  });
+
+  it("never picks a time whose start does not parse over the real next service", () => {
+    // The row has no start to count down to or to key a recording by, and its NaN
+    // start broke the sort, so it could come out first.
+    const junk = t("st-junk", "not a date");
+    assert.equal(pickServiceTime([junk, NINE], Date.parse(at("14:30")))?.id, "st-9");
+    assert.equal(pickServiceTime([NINE, junk, ELEVEN], Date.parse(at("16:15")))?.id, "st-11");
+    assert.equal(pickServiceTime([junk, NINE, ELEVEN], Date.parse(at("18:00")))?.id, "st-11");
+  });
+
+  it("returns null when no time has a start that parses", () => {
+    assert.equal(pickServiceTime([t("st-junk", "not a date")], Date.parse(at("14:30"))), null);
   });
 
   it("does not care what order PCO returned them in", () => {

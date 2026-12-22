@@ -1,18 +1,17 @@
-// git-strategy.ts — updating a source checkout.
-//
-// This is the behaviour the app has always had, moved behind the interface
-// unchanged: scripts/update.sh pulls, reinstalls if the lockfile moved, builds,
-// and kills the server so the service manager relaunches it.
-//
-// Worth preserving deliberately: update.sh does every slow step while the server
-// keeps serving and signals it only as its final action. Displays stay up for the
-// whole pull and build; the outage is one restart. Every other strategy follows
-// that same ordering.
+// Every slow step runs while the server is serving. The kill comes last.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import type { UpdateStatus } from "../../types/stage.js";
+import { summarizeChangelog } from "../changelog.js";
+import { errorMessage } from "../errors.js";
+import { latestOnTrack, newerThan, unpublishedTags } from "../release-tags.js";
+import { scrubCause } from "../scrub.js";
+import { logUpdateEvent } from "../update-log.js";
 import type { InstallKind } from "./install-kind.js";
+import { CHANGELOG_CAP, NOTES_CAP, type ReleaseInfo } from "./release-check.js";
+import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type ReleaseSection } from "./release-notes.js";
 import type { ApplyOptions, SpawnPlan, UpdateStrategy } from "./strategy.js";
 
 export class GitStrategy implements UpdateStrategy {
@@ -20,7 +19,6 @@ export class GitStrategy implements UpdateStrategy {
 
   constructor(
     private readonly appRoot: string,
-    /** Injected so the Windows branch is reachable from a test on any host. */
     private readonly platform: NodeJS.Platform = process.platform,
     private readonly exists: (p: string) => boolean = fs.existsSync,
   ) {}
@@ -41,15 +39,16 @@ export class GitStrategy implements UpdateStrategy {
   }
 
   plan(o: ApplyOptions): SpawnPlan {
+    // Never a tag this server inherited: unset means "follow the tip".
+    const { STAGE_UPDATE_TAG: _inherited, ...inherited } = o.env;
     const env = {
-      ...o.env,
+      ...inherited,
       STAGE_UPDATE_BRANCH: o.track,
+      // Switching tracks: check out the branch, force-pointed at origin, first.
       STAGE_UPDATE_CHECKOUT: o.checkout ? "1" : "",
-      STAGE_UPDATE_DEFER_RESTART: o.deferRestart ? "1" : "",
+      // The release to land on; a track never released follows its tip.
       ...(o.version ? { STAGE_UPDATE_TAG: o.version } : {}),
     };
-    // update.ps1 is PowerShell, not bash. The pre-refactor updater branched on
-    // platform here; losing that would break Windows checkouts silently.
     if (this.platform === "win32") {
       return {
         command: "powershell.exe",
@@ -58,5 +57,168 @@ export class GitStrategy implements UpdateStrategy {
       };
     }
     return { command: "bash", args: [this.script()], env };
+  }
+}
+
+interface CheckoutIo {
+  git(args: string[], timeoutMs?: number): Promise<string>;
+  fetchReleases(): Promise<ReleaseInfo[]>;
+}
+
+/**
+ * The check on a checkout: what it runs and what its track offers. Chosen by
+ * whether this directory is a checkout, not by install kind, so it lives apart
+ * from GitStrategy: a declared tarball inside a checkout checks this way.
+ *
+ * Tags, not the branch tip: the release workflow tests and builds before it
+ * tags, and the tip may still be in CI. A track with no tags follows its tip.
+ */
+export class CheckoutCheck {
+  /** Tags whose hold has been logged, so an hourly check says it once. */
+  private readonly heldLogged = new Set<string>();
+  private publishedReadFailed = false;
+
+  constructor(private readonly io: CheckoutIo) {}
+
+  /** The status fields a check sets on a checkout. Throws when git fails. */
+  async check(): Promise<Partial<UpdateStatus>> {
+    const { git } = this.io;
+    const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
+    const upstream = `origin/${branch}`;
+    const allTags = await this.trackTags(branch, true);
+    const currentSha = await git(["rev-parse", "--short", "HEAD"]);
+    const currentDate = await git(["show", "-s", "--format=%cI", "HEAD"]);
+    // One request serves both the hold and the notes; a track with no tags needs neither.
+    const { tags, releases } =
+      allTags.length > 0 ? await this.publishedTags(allTags, branch) : { tags: allTags, releases: null };
+
+    const target = latestOnTrack(tags, branch);
+    const tagBased = target !== null;
+    // The newest tag at or behind HEAD: what this box is actually running.
+    const currentTag = tagBased
+      ? (await git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"]).catch(() => "")) || null
+      : null;
+
+    const targetRef = target ? target.tag : upstream;
+    const latestSha = await git(["rev-parse", "--short", targetRef]);
+    const latestDate = await git(["show", "-s", "--format=%cI", targetRef]);
+    const behind = Number.parseInt(await git(["rev-list", "--count", `HEAD..${targetRef}`]).catch(() => "0"), 10) || 0;
+    const releasesBehind = tagBased ? newerThan(tags, branch, currentTag).length : 0;
+
+    // Merged but not released: non-zero while a release builds, and stays so when
+    // one fails. Curated like the changelog, since a `ci:` or `docs:` commit never
+    // produces a release and would otherwise read as one waiting forever.
+    const unreleasedCommits = tagBased
+      ? summarizeChangelog(
+          (await git(["log", "--no-merges", "--format=%s", `${targetRef}..${upstream}`]).catch(() => "")).split("\n"),
+        ).length
+      : 0;
+    // `behind` is the git distance; `behindUserFacing` is what an operator would
+    // notice (the release workflow's own version bump is not news). Scoped to the
+    // target: commits awaiting release are not what Update brings.
+    const pending =
+      behind > 0 ? summarizeChangelog((await git(["log", "--no-merges", "--format=%s", `HEAD..${targetRef}`])).split("\n")) : [];
+
+    // The grouping the "Updated to" dialog renders exists only in the release
+    // notes, so a checkout reads them too. A failure costs the grouping, not the
+    // check: the flat list above still stands.
+    let changelogSections: ReleaseSection[] = [];
+    let changelogIntro: string | null = null;
+    if (tagBased && pending.length > 0 && releases) {
+      try {
+        const byTag = new Map(releases.map((r) => [r.tag, r]));
+        const newer = currentTag ? newerThan(tags, branch, currentTag) : target ? [target] : [];
+        changelogSections = mergeReleaseSections(
+          newer
+            .map((t) => parseReleaseSections(byTag.get(t.tag)?.body ?? null, NOTES_CAP))
+            .filter((sections) => sections.length > 0),
+          NOTES_CAP,
+        );
+        // The newest release's prose only; three releases would stack three intros.
+        changelogIntro = parseReleaseIntro(byTag.get(newer[0]?.tag ?? "")?.body ?? null);
+      } catch (err) {
+        console.warn(
+          `[updater] could not read release notes; the update dialog falls back to commit subjects: ${scrubCause(errorMessage(err))}`,
+        );
+      }
+    }
+
+    return {
+      isGitRepo: true,
+      branch,
+      trackSource: "git",
+      currentSha,
+      currentDate,
+      behind,
+      behindUserFacing: pending.length,
+      currentTag,
+      targetTag: target?.tag ?? null,
+      releasesBehind,
+      unreleasedCommits,
+      tagBased,
+      latestSha,
+      latestDate,
+      changelog: pending.slice(0, CHANGELOG_CAP),
+      changelogSections,
+      changelogIntro,
+    };
+  }
+
+  /** The published release tags on a track, for pinning a track switch. */
+  async candidateTags(branch: string): Promise<string[]> {
+    return (await this.publishedTags(await this.trackTags(branch, false), branch)).tags;
+  }
+
+  /**
+   * The tags reachable from a track's upstream, after fetching it. --tags so a
+   * box that has never seen them gets the full set; --force so a retagged
+   * release does not wedge the fetch. A tag cut on main is not a beta candidate
+   * until it lands in beta's history. `lenient` reads a failed listing as none.
+   */
+  private async trackTags(branch: string, lenient: boolean): Promise<string[]> {
+    await this.io.git(["fetch", "--quiet", "--tags", "--force", "origin", branch], 90_000);
+    const list = this.io.git(["tag", "--list", "v[0-9]*", "--merged", `origin/${branch}`]);
+    return (await (lenient ? list.catch(() => "") : list))
+      .split("\n")
+      .map((t) => t.trim())
+      .filter(Boolean);
+  }
+
+  /**
+   * The tags whose GitHub release is published. The workflow tags first and
+   * publishes the release (notes and signed assets) about 15 minutes later.
+   * Fails open: when the releases cannot be read nothing is held, and that is
+   * logged once per stretch. `releases` is returned for the notes.
+   */
+  private async publishedTags(
+    tags: string[],
+    branch: string,
+  ): Promise<{ tags: string[]; releases: ReleaseInfo[] | null }> {
+    let releases: ReleaseInfo[];
+    try {
+      releases = await this.io.fetchReleases();
+    } catch (err) {
+      if (!this.publishedReadFailed) {
+        logUpdateEvent(`could not read the published releases; choosing among all tags — ${errorMessage(err)}`);
+      }
+      this.publishedReadFailed = true;
+      return { tags, releases: null };
+    }
+    this.publishedReadFailed = false;
+    const held = unpublishedTags(tags, branch, releases.map((r) => r.tag));
+    for (const h of held) {
+      if (this.heldLogged.has(h.tag)) continue;
+      this.heldLogged.add(h.tag);
+      logUpdateEvent(`${h.tag} is tagged but its release is not published yet; waiting for it`);
+    }
+    const heldSet = new Set(held.map((h) => h.tag));
+    const kept = tags.filter((t) => !heldSet.has(t));
+    // Holding every tag would leave no target, and no target means the branch
+    // tip, unpinned: worse than the held tag. Take the tags as they are, and say so.
+    if (held.length > 0 && latestOnTrack(kept, branch) === null) {
+      logUpdateEvent(`no published release on ${branch} is in this checkout's tags; not holding ${held[0].tag}`);
+      return { tags, releases };
+    }
+    return { tags: kept, releases };
   }
 }

@@ -112,7 +112,7 @@ export function serviceRunning(live: PcoLiveDTO, opts: { stale?: boolean; nowMs?
  *
  * Not seen: the next service on the same plan started straight from the last
  * one parked past its SERVICE END. Two readings cannot tell that from a step
- * back: `serviceTimeId` is picked by the clock (pick-service-time.ts), so while
+ * back: `serviceTimeId` is picked by the clock (pickServiceTime in pco-live.ts), so while
  * Live sits parked through the gap it has usually rolled to the next service
  * already. The recorders can, because they hold the record's own occurrence.
  */

@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import { test } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("log-persist-");
@@ -68,6 +69,21 @@ test("a multi-line message round-trips as one entry", () => {
   assert.ok(last.msg.includes("\n"));
 });
 
+test("a literal backslash-n, and backslashes generally, replay as written", () => {
+  for (const msg of [String.raw`C:\new\temp`, String.raw`Error: x\n    at y`, "ends with \\", String.raw`\\n twice \\\n`]) {
+    persistLogLine(line(msg));
+    flushLogQueue();
+    assert.equal(readServerLogTail().at(-1)?.msg, msg);
+  }
+});
+
+test("a line written before backslashes were escaped reads as it always did", () => {
+  fs.appendFileSync(serverLogPath(), "2026-08-01T04:00:00.000Z\twarn\tError: boom\\n    at one\n");
+  const last = readServerLogTail().at(-1);
+  assert.equal(last?.level, "warn");
+  assert.equal(last?.msg, "Error: boom\n    at one");
+});
+
 test("a line written by hand, without the expected shape, is still surfaced", () => {
   fs.appendFileSync(serverLogPath(), "somebody echoed this straight into the file\n");
   assert.equal(readServerLogTail().at(-1)?.msg, "somebody echoed this straight into the file");
@@ -88,4 +104,33 @@ test("reading before anything is persisted returns nothing rather than throwing"
   // guarantee under test is that a missing file yields [] rather than an throw.
   process.env.STAGE_UTILITY_DATA = prev;
   assert.ok(Array.isArray(readServerLogTail()));
+});
+
+test("a write that fails is kept for the next flush and reported once per outage", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 8, 20, 15) });
+  const lines = captureConsole(t, "error", "log");
+  // A directory where the file should be: the append fails with EISDIR.
+  fs.rmSync(serverLogPath(), { force: true });
+  fs.mkdirSync(serverLogPath());
+  try {
+    persistLogLine(line("held one"));
+    flushLogQueue();
+    persistLogLine(line("held two"));
+    flushLogQueue();
+    flushLogQueue();
+  } finally {
+    // Ends the outage whatever the asserts below find.
+    fs.rmdirSync(serverLogPath());
+  }
+  const said = lines.filter((l) => l.includes("[log-persist] could not write server.log:"));
+  assert.equal(said.length, 1, `once per outage, not once per flush: ${lines.join(" | ")}`);
+  assert.match(said[0]!, /EISDIR/, "the cause is named");
+
+  flushLogQueue();
+  assert.deepEqual(readServerLogTail().map((l) => l.msg), ["held one", "held two"], "the failed lines were dropped, not kept");
+
+  t.mock.timers.tick(3 * 60_000);
+  persistLogLine(line("after"));
+  flushLogQueue();
+  assert.equal(lines.filter((l) => l.includes("[log-persist] could not write server.log: recovered")).length, 1, `no recovery line: ${lines.join(" | ")}`);
 });

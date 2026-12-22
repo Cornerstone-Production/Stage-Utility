@@ -79,7 +79,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Beta or main
@@ -122,7 +122,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Lint, type-check, build
@@ -146,7 +146,7 @@ jobs:
           # The suite asks git questions about history; see ci.yml.
           fetch-depth: 0
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Test
@@ -213,6 +213,9 @@ jobs:
       # actually reached the remote, so a run that stood down builds nothing.
       version: ${{ steps.version.outputs.version }}
       published: ${{ steps.push.outputs.pushed }}
+      # The commit the tag was pushed at. The create step refuses to publish
+      # when the tag on GitHub is no longer there.
+      commit: ${{ steps.push.outputs.bump }}
       last: ${{ steps.version.outputs.last }}
       stable: ${{ steps.version.outputs.stable }}
       prerelease: ${{ steps.version.outputs.prerelease }}
@@ -225,7 +228,7 @@ jobs:
       # Node for `node -p` and `npm version` only; this job installs nothing, so
       # no npm cache.
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -287,7 +290,10 @@ jobs:
           # base forward a second time. Measuring the level from LAST instead is
           # why -beta.N never once reached 2 across twenty prereleases.
           LAST=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo "")
-          STABLE=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -v -- '-' | head -1 || true)
+          # The tags are read on their own line so that a git failure fails the step; only
+          # "no stable tag yet" (grep finding nothing) may leave STABLE empty.
+          TAGS=$(git tag -l 'v[0-9]*' --sort=-v:refname)
+          STABLE=$(grep -v -- '-' <<<"$TAGS" | head -1 || true)
           echo "last tag: ${LAST:-<none>}  last stable: ${STABLE:-<none>}"
 
           # The level rule lives in scripts/release-level.sh so a test can drive it
@@ -459,7 +465,9 @@ jobs:
           git commit -m "chore(release): v$V [skip ci]"
           git tag "v$V"
 
-          # Push the branch fast-forward only, then the tag. Never a force.
+          # The branch, fast-forward only, and the tag in one atomic push: both
+          # land or neither does. A bump on the branch with no tag would fail every
+          # later run at `npm version`, on a package.json already at this version.
           #
           # A rejection here means the branch moved while we were verifying:
           # something merged during the gate, which on beta, where merges queue
@@ -476,8 +484,7 @@ jobs:
           # Only that rejection stands down. A push that fails for any other
           # reason (a bad token, a protected branch, the network) is an error: it
           # must not read as "someone else will release this".
-          if out=$(git push "$REMOTE" "HEAD:${GITHUB_REF_NAME}" 2>&1); then
-            git push "$REMOTE" "v$V"
+          if out=$(git push --atomic "$REMOTE" "HEAD:${GITHUB_REF_NAME}" "v$V" 2>&1); then
             echo "pushed=true" >> "$GITHUB_OUTPUT"
             echo "bump=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           else
@@ -617,7 +624,7 @@ jobs:
           set -euo pipefail
           echo "xcode=$(xcodebuild -version | tr -c 'A-Za-z0-9.\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -778,7 +785,7 @@ jobs:
           persist-credentials: false
           ref: v${{ needs.release.outputs.version }} # the tagged tree, not the branch
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -873,7 +880,7 @@ jobs:
           fetch-depth: 0
 
       # Node for the release notes and the tap formula, which install nothing.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -955,6 +962,7 @@ jobs:
           LAST: ${{ needs.release.outputs.last }}
           STABLE: ${{ needs.release.outputs.stable }}
           PRE: ${{ needs.release.outputs.prerelease }}
+          COMMIT: ${{ needs.release.outputs.commit }}
         run: |
           set -euo pipefail
           # Scope the notes the way the version is scoped: a stable release spans
@@ -1006,6 +1014,25 @@ jobs:
           else
             echo "::error title=Release signing::v$V is published WITHOUT signatures: $why. Every Mac helper and Windows kiosk refuses an unsigned update, so they stay on the version they have until a signed release."
           fi
+          # Releases here are immutable: whatever commit the tag is at when the
+          # release is created, the release is locked to for good. So the tag is
+          # read from GitHub, not this checkout, and must still be where the
+          # release job pushed it. A tag moved in between (minutes, while the
+          # builds ran) is refused, and nothing is published: the tag stays
+          # pushed with no release, which no updater installs.
+          if ! [[ "${COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Release commit::the release job handed over '${COMMIT:-}' as the commit it tagged, which is not a commit, so v$V cannot be checked and is not published."
+            exit 1
+          fi
+          if ! remote=$(git ls-remote origin "refs/tags/v$V" "refs/tags/v$V^{}"); then
+            echo "::error title=Release commit::could not read v$V from GitHub, so it is not published. Rerun this job."
+            exit 1
+          fi
+          at=$(awk -v t="refs/tags/v$V" '$2 == t "^{}" { p = $1 } $2 == t { l = $1 } END { print (p != "" ? p : l) }' <<<"$remote")
+          if [ "$at" != "$COMMIT" ]; then
+            echo "::error title=Release commit::v$V is at ${at:-no commit} on GitHub, but the release job tagged $COMMIT, so v$V is not published: the release would lock the moved tag for good. Put the tag back at $COMMIT and rerun this job."
+            exit 1
+          fi
           if [ "$PRE" = true ]; then kind=--prerelease; else kind=--latest; fi
           gh release create "v$V" \
             --title "v$V" \
@@ -1024,9 +1051,8 @@ jobs:
           ARCHES: arm64 x86_64
         run: |
           set -euo pipefail
-          ARCHIVES=$(find dist -maxdepth 1 -name '*.tar.gz' -exec basename {} \;)
           PRESENT=$(gh release view "v$V" --json assets --jq '.assets[].name')
-          export ARCHIVES PRESENT
+          export PRESENT
           node --no-warnings scripts/release-assets.ts
 
       - name: Update the Homebrew tap

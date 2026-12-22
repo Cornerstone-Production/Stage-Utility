@@ -16,12 +16,12 @@ import { isIP } from "node:net";
 
 import type { OscArg, OscFeedbackDTO, OscTarget, OscTargetConfig } from "../types/osc.js";
 import { broadcast } from "./broadcaster.js";
-import { decodePacket, encodeMessage } from "./osc-codec.js";
-import { logSwitchedOn, oscStore, takeSwitchedOnByRead } from "./osc-store.js";
-import { trailing } from "./timers.js";
+import { checkAddressLength, decodePacket, encodeMessage } from "./osc-codec.js";
+import { logSwitchedOn, oscStore, readSwitchedOnTargets } from "./osc-store.js";
+import { armInterval, trailing } from "./timers.js";
 import { settingsStore, type SettingsData } from "./settings-store.js";
 import { SavedList } from "./saved-list.js";
-import { configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
+import { OSC_SUBSCRIBE_SEC, configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 const FEEDBACK_THROTTLE_MS = 200;
@@ -34,17 +34,32 @@ export const oscDeps: { lookup: (hostname: string) => Promise<string[]> } = {
 /** How often hostname-configured targets are re-resolved. Consoles sit on DHCP,
  *  and a stale map is a target's feedback quietly falling back to the wildcard. */
 const RESOLVE_INTERVAL_MS = 5 * 60_000;
+const SUBSCRIBE_INTERVAL_MS = { min: OSC_SUBSCRIBE_SEC.min * 1000, max: OSC_SUBSCRIBE_SEC.max * 1000 };
 
 /**
  * How many arguments of one message are stored.
  *
- * There is no eviction on the feedback map — an X32 under `/xremote` already
- * fills it with several hundred addresses — so keeping every argument of every
- * message would multiply that by whatever the busiest reply carries. Eight
- * covers the shapes gear actually sends (a channel and a value; a colour, a
- * name and a level) with room to spare.
+ * An X32 under `/xremote` already fills the feedback map with several hundred
+ * addresses, so keeping every argument of every message would multiply that by
+ * whatever the busiest reply carries. Eight covers the shapes gear actually
+ * sends (a channel and a value; a colour, a name and a level) with room to spare.
  */
 const MAX_ARGS = 8;
+
+/**
+ * How many keys the feedback map holds.
+ *
+ * Any host on the LAN can send this port any address, and every new one became a
+ * key and a share of the 200 ms broadcast for the life of the process. A key is
+ * stored under the sending target and again under `*`, and arguments 1 to 7
+ * take a `#N` suffix, so an X32's several hundred addresses are well over a
+ * thousand keys: 256 would cut off the gear this exists for. At the cap a key
+ * already held keeps updating and a new one is dropped, said once.
+ */
+const MAX_FEEDBACK_KEYS = 4096;
+
+/** Senders named once for a packet that would not decode. Bounded: any LAN host can pick its own address. */
+const MAX_DECODE_FAIL_SENDERS = 256;
 
 class OscManager {
   private targets: OscTarget[] = [];
@@ -58,12 +73,17 @@ class OscManager {
       this.targets = list;
     },
     save: (next) => oscStore.save(next.map((t) => ({ ...configOf(t), offMeansOff: true }))),
-    switchOff: (t) => ({ ...t, enabled: false }),
+    switching: { off: (t) => ({ ...t, enabled: false }), back: (t, was) => ({ ...t, enabled: was.enabled }) },
   });
   private sendSocket: dgram.Socket | null = null;
   private recvSocket: dgram.Socket | null = null;
   private feedbackPort = 9000;
-  private feedback: Record<string, number | string | boolean> = {};
+  private readonly feedback = new Map<string, number | string | boolean>();
+  /** Said once while the map is full: see MAX_FEEDBACK_KEYS. Cleared when a removal makes room. */
+  private warnedFeedbackFull = false;
+  /** Targets whose keepalive send is failing, with why. Survives reapply(), which
+   *  re-fires the keepalive and would otherwise paint "connected" over it. */
+  private readonly keepaliveDown = new Map<string, string>();
   private subTimers = new Map<string, ReturnType<typeof setInterval>>();
   private readonly feedbackThrottle = trailing(FEEDBACK_THROTTLE_MS, () => {
     const settle = this.settleBroadcast; // before the broadcast: a re-entrant schedule makes a new one
@@ -105,6 +125,9 @@ class OscManager {
   /** Said once per process: a device sending more than MAX_ARGS is a standing
    *  condition, not an event, and one line per packet would bury the log. */
   private warnedLongMessage = false;
+  /** Senders already named for an undecodable packet, so a device sending one
+   *  every second is one line, not one per packet. */
+  private readonly decodeFailedFrom = new Set<string>();
 
   // ── Init ──────────────────────────────────────────────────────────────
 
@@ -112,7 +135,10 @@ class OscManager {
     console.log("[osc] init");
     const settings = await settingsStore.load();
     this.feedbackPort = settings.oscFeedbackPort ?? 9000;
-    const cfgs = await this.bridgeBeta4(settings, await oscStore.load(), takeSwitchedOnByRead());
+    const loaded = await oscStore.load();
+    const { switchedOn, unreadable } = await readSwitchedOnTargets();
+    if (unreadable) console.warn(`[osc] could not tell which targets osc-targets.json switches on: ${scrubCause(unreadable)}`);
+    const cfgs = await this.bridgeBeta4(settings, loaded, switchedOn);
     this.targets = cfgs.map(idleTarget);
     this.ensureSendSocket();
     this.reapply();
@@ -125,8 +151,8 @@ class OscManager {
    * settings.json, without marking the targets. A target off there was off on
    * purpose, so it stays off and is saved with the mark; then the flag goes. A
    * step that fails is said and left for the next start, which runs it again, and
-   * the targets are off in memory meanwhile, the store's list included: a boot
-   * step has nobody above it to throw to.
+   * the targets are off in memory meanwhile: a boot step has nobody above it to
+   * throw to.
    */
   private async bridgeBeta4(settings: SettingsData, cfgs: OscTargetConfig[], switchedOn: OscTargetConfig[]): Promise<OscTargetConfig[]> {
     if (settings.oscTargetsSwitchedOn !== true) {
@@ -139,12 +165,12 @@ class OscManager {
       return cfgs;
     }
     const off = new Set(switchedOn.map((t) => t.id));
-    // Off in the store's own list first (cfgs IS its cache), so a save that fails
-    // and is rolled back to it leaves the same answer an export would read.
-    for (const c of cfgs) if (off.has(c.id)) c.enabled = false;
+    const keepOff = (list: OscTargetConfig[]) => list.map((c) => (off.has(c.id) ? { ...c, enabled: false } : c));
+    // Off in memory whatever the save does; the store says off once it is on disk.
+    cfgs = keepOff(cfgs);
     if (off.size > 0) {
       try {
-        await oscStore.save(cfgs);
+        await oscStore.update(keepOff);
       } catch (err) {
         console.warn(`[osc] the targets switched off on 1.29.1-beta.4 are kept off, but that was not saved, so it runs again at the next start: ${scrubCause(errorMessage(err))}`);
         return cfgs;
@@ -171,7 +197,7 @@ class OscManager {
   }
 
   getFeedback(): OscFeedbackDTO {
-    return { values: { ...this.feedback } };
+    return { values: Object.fromEntries(this.feedback) };
   }
 
   /** The port feedback actually listens on: the socket's own bound port once
@@ -192,17 +218,7 @@ class OscManager {
     return { port: next };
   }
 
-  /**
-   * Re-derive runtime state + restart subscribe keepalives (after enable/config).
-   *
-   * The ONE place `t.connection`/`t.message` are decided, on purpose: a bind
-   * failure on the shared feedback socket used to be visible only in the log,
-   * because nothing that runs afterward — addTarget, updateTarget, a target
-   * reload — consulted it, so any of them would paint every card back to a
-   * plain green "connected" the next time they ran. Folding
-   * `feedbackBindError` in here means there is nowhere left for that to happen
-   * by accident.
-   */
+  /** Decide connection and message here, including feedbackBindError, so target edits cannot hide a bind failure. */
   reapply(): void {
     this.clearSubTimers();
     for (const t of this.targets) {
@@ -217,26 +233,56 @@ class OscManager {
         // Sending is a different socket and does not depend on the feedback
         // bind below, so the keepalive runs regardless of whether it succeeded.
         this.startSubscribe(t, host, port);
-        if (this.feedbackBindError) {
-          t.connection = "error";
-          t.message = `feedback port ${this.feedbackPort} unavailable (${this.feedbackBindError}) — sending still works`;
-        } else {
-          t.connection = "connected";
-          t.message = null;
-        }
+        this.applyUpState(t);
       }
+    }
+    // An outage belongs to a target that is on, in the list, and still sending a keepalive.
+    for (const id of [...this.keepaliveDown.keys()]) {
+      if (!this.targets.some((t) => t.id === id && t.enabled && t.config.subscribeAddress)) this.keepaliveDown.delete(id);
     }
     this.startResolving();
     this.broadcastTargets();
   }
 
-  /**
-   * Close both sockets and stop every timer.
-   *
-   * Called from the server's shutdown handler beside every other integration's
-   * stop(), which this was missing from. It is also what lets a test drive
-   * receive() without leaving a bound UDP socket holding the event loop open.
-   */
+  /** The state of an enabled target with an address: a failing keepalive and a
+   *  feedback port that would not bind each say so; otherwise it is ready. */
+  private applyUpState(t: OscTarget): void {
+    const down = this.keepaliveDown.get(t.id);
+    if (down !== undefined) {
+      t.connection = "error";
+      t.message = down;
+    } else if (this.feedbackBindError) {
+      t.connection = "error";
+      t.message = `feedback port ${this.feedbackPort} unavailable (${this.feedbackBindError}) — sending still works`;
+    } else {
+      t.connection = "connected";
+      t.message = null;
+    }
+  }
+
+  /** The keepalive send for `id` failed: the target is down until one succeeds. */
+  private keepaliveFailed(id: string, err: unknown): void {
+    const t = this.targets.find((c) => c.id === id);
+    if (!t?.enabled) return;
+    const reason = `the keepalive could not be sent: ${scrubCause(errorMessage(err))}`;
+    if (this.keepaliveDown.get(id) === reason) return;
+    // One line per outage, not per interval: the cause can change between sends.
+    if (!this.keepaliveDown.has(id)) console.warn(`[osc] target "${scrub(t.name)}" is down: ${reason}; said once until it recovers`);
+    this.keepaliveDown.set(id, reason);
+    this.applyUpState(t);
+    this.broadcastTargets();
+  }
+
+  /** A keepalive send for `id` went out: if it was down, it is up again. */
+  private keepaliveSucceeded(id: string): void {
+    if (!this.keepaliveDown.delete(id)) return;
+    const t = this.targets.find((c) => c.id === id);
+    if (!t?.enabled) return;
+    console.log(`[osc] target "${scrub(t.name)}" is reachable again: its keepalive was sent`);
+    this.applyUpState(t);
+    this.broadcastTargets();
+  }
+
   stop(): void {
     this.clearSubTimers();
     if (this.resolveTimer) {
@@ -250,9 +296,7 @@ class OscManager {
       try {
         this.sendSocket.close();
       } catch {
-        // Deliberate, and the same shape closeRecv() has always had: this runs
-        // during shutdown, dgram throws only when the socket is already closed,
-        // and there is no caller left who could act on it.
+        // Shutdown: dgram throws only when already closed, and no caller is left to act on it.
       }
       this.sendSocket = null;
     }
@@ -309,7 +353,8 @@ class OscManager {
     const saving = this.saved.withdraw(params.id, "remove");
     // Drop any feedback values held for the removed target.
     const prefix = `${params.id}::`;
-    for (const k of Object.keys(this.feedback)) if (k.startsWith(prefix)) delete this.feedback[k];
+    for (const k of [...this.feedback.keys()]) if (k.startsWith(prefix)) this.feedback.delete(k);
+    if (this.feedback.size < MAX_FEEDBACK_KEYS) this.warnedFeedbackFull = false;
     this.reapply();
     await saving;
     return this.listTargets();
@@ -330,14 +375,26 @@ class OscManager {
     }
   }
 
-  /** Send an OSC message to a target (called by the button → /api/osc/send). */
-  async send(targetId: string, address: string, args: OscArg[] = []): Promise<{ ok: boolean }> {
+  /**
+   * Everything about a send that can be refused before a packet leaves: the
+   * target, its switch, its address, the OSC address. Throws the refusal. A
+   * simulated rule run calls this too, so Simulate fails where the live run
+   * would, rather than saying "would send" over a send that is refused.
+   */
+  checkSend(targetId: string, address: string): { host: string; port: number } {
     const t = this.targets.find((c) => c.id === targetId);
     if (!t) throw new Error(`osc:send — unknown target: ${targetId}`);
     if (!t.enabled) throw new Error(`osc:send — target "${t.name}" is switched off`);
     const { host, port } = this.addrOf(t);
     if (!host || !port) throw new Error(`osc:send — target "${t.name}" has no host/port`);
     if (!address.startsWith("/")) throw new Error("OSC address must start with '/'");
+    checkAddressLength(address);
+    return { host, port };
+  }
+
+  /** Send an OSC message to a target (called by the button → /api/osc/send). */
+  async send(targetId: string, address: string, args: OscArg[] = []): Promise<{ ok: boolean }> {
+    const { host, port } = this.checkSend(targetId, address);
     await this.sendRaw(host, port, encodeMessage(address, args));
     return { ok: true };
   }
@@ -371,9 +428,18 @@ class OscManager {
     const addr = t.config.subscribeAddress;
     if (!addr) return;
     const intervalMs = Math.max(1, Math.floor(t.config.subscribeIntervalSec ?? 9)) * 1000;
-    const fire = () => void this.sendRaw(host, port, encodeMessage(addr, [])).catch(() => {});
+    // Built inside the chain: an address the codec refuses (one stored before it
+    // did) is this target's keepalive failing, said once on its row, not a throw
+    // out of reapply() at boot or out of the timer.
+    const fire = () =>
+      void Promise.resolve()
+        .then(() => this.sendRaw(host, port, encodeMessage(addr, [])))
+        .then(
+          () => this.keepaliveSucceeded(t.id),
+          (err: unknown) => this.keepaliveFailed(t.id, err),
+        );
     fire();
-    this.subTimers.set(t.id, setInterval(fire, intervalMs));
+    this.subTimers.set(t.id, armInterval(fire, intervalMs, { ...SUBSCRIBE_INTERVAL_MS, what: "[osc] subscribe" }));
   }
 
   private clearSubTimers(): void {
@@ -421,15 +487,6 @@ class OscManager {
     }
   }
 
-  /**
-   * The only caller that can act on a resolve failure, and all it can do is say
-   * so — the target keeps working for SEND (dgram resolves the hostname itself);
-   * what it loses is being told apart from every other sender.
-   *
-   * Said when it CHANGES, not every pass. A name that will never resolve is a
-   * standing condition, and a warning repeated every five minutes for the rest
-   * of the week is a log an operator learns to scroll past.
-   */
   private async reportResolve(): Promise<void> {
     const { resolved, failed } = await this.resolveHosts();
     const key = failed.join("; ");
@@ -445,14 +502,7 @@ class OscManager {
     if (resolved > 0) console.log(`[osc] ${resolved} address(es) resolved for hostname targets`);
   }
 
-  /**
-   * Map every hostname-configured target to the addresses it may send from.
-   *
-   * PARTIAL BY DESIGN: one unresolvable target must not cost the others their
-   * mapping, so the failures come back to the caller rather than aborting the
-   * pass. Targets configured with a literal IP never reach DNS — resolveTargetId
-   * matches those on the string, exactly as it always has.
-   */
+  /** Partial resolution is intentional so one failed hostname does not discard other results. */
   private async resolveHosts(): Promise<{ resolved: number; failed: string[] }> {
     const next = new Map<string, string>();
     const failed: string[] = [];
@@ -460,52 +510,25 @@ class OscManager {
       const { host } = this.addrOf(t);
       if (!host || isIP(host)) continue;
       try {
-        // FIRST CONFIGURED WINS, matching the literal lookup below, which is a
-        // `find`. Two targets on one address can only ever have one of them
-        // attributed, and the two tie-breaks disagreeing would make WHICH one
-        // depend on whether the target was typed as a name or an address.
+        // First configured wins, as with the literal address lookup.
         for (const ip of await oscDeps.lookup(host)) if (!next.has(ip)) next.set(ip, t.id);
       } catch (err) {
         failed.push(`${t.name} (${host}): ${errorMessage(err)}`);
       }
     }
     this.warnAboutSharedAddresses();
-    // Logged only when it CHANGES: a five-minute refresh that says the same
-    // thing forever is noise an operator learns to scroll past.
     const changed =
       next.size !== this.resolvedIps.size || [...next].some(([ip, id]) => this.resolvedIps.get(ip) !== id);
     this.resolvedIps = next;
     return { resolved: changed ? next.size : 0, failed };
   }
 
-  /**
-   * Which configured target sent this packet?
-   *
-   * The literal host match comes FIRST — that is what every IP-configured target
-   * has always used, and it does not wait on a DNS pass having finished. A
-   * target configured by NAME falls through to the resolved map, which is why
-   * one exists: `"console.local" === "192.0.2.5"` is never true, so its values
-   * landed under the wildcard alone and neither a button nor a rule could tell
-   * it from any other sender on the network.
-   */
   private resolveTargetId(sourceIp: string): string {
     const literal = this.targets.find((t) => this.addrOf(t).host === sourceIp);
     return literal?.id ?? this.resolvedIps.get(sourceIp) ?? "*";
   }
 
-  /**
-   * Two enabled targets configured with the same address.
-   *
-   * A packet carries a source ADDRESS and no port, so there is nothing in it to
-   * tell an X32 entry for sending from a second entry for its /xremote
-   * subscribe, or QLab from Companion on one Mac. Only the first target gets
-   * its own key; the rest are reachable only through the wildcard.
-   *
-   * A layout BUTTON survives that — resolveOscActive falls back to the wildcard.
-   * A RULE does not: a trigger scoped to the second target builds one key, that
-   * key is never written, and the rule fires never with nothing anywhere saying
-   * why. Which is what this line is for.
-   */
+  /** Feedback packets carry no target port, so rules for the second target at the same address never fire. */
   private warnAboutSharedAddresses(): void {
     const byAddress = new Map<string, string[]>();
     for (const t of this.targets) {
@@ -539,13 +562,7 @@ class OscManager {
     this.listening = new Promise((resolve) => {
       settle = resolve;
     });
-    // dgram reports almost every bind failure — EADDRINUSE chief among them —
-    // on this EVENT, asynchronously, never by throwing. The try/catch below
-    // catches only the rare synchronous throw (a malformed call), so this is
-    // the one that actually fires for a port already taken, and the one that
-    // used to only log: `this.recvSocket = s` below still ran, leaving every
-    // enabled target's card reporting "connected" with feedback silently gone
-    // for good.
+    // dgram reports bind failures on the error event.
     s.on("error", (e) => {
       console.error(`[osc] feedback socket error (port ${this.feedbackPort}):`, scrubError(e));
       this.reportFeedbackBind(errorMessage(e));
@@ -607,18 +624,7 @@ class OscManager {
     return this.listening;
   }
 
-  /**
-   * Record the outcome of a bind attempt and re-derive every target's
-   * connection state from it via reapply() — the one place that decides
-   * `t.connection`, so this cannot be silently overwritten by the next
-   * addTarget/updateTarget the way a direct assignment here could be.
-   *
-   * Said — and reapplied — only when the outcome CHANGES, not on every rebind
-   * with the same one: a port that stays taken is a standing condition, and
-   * reapply() rebuilds every target and restarts every keepalive timer, which
-   * is not free to do on every unrelated config change once this is already
-   * known.
-   */
+  /** Reapply only when the bind outcome changes. */
   private reportFeedbackBind(error: string | null): void {
     if (error === this.feedbackBindError) return;
     this.feedbackBindError = error;
@@ -648,7 +654,7 @@ class OscManager {
   receive(msg: Buffer, sourceIp: string): void {
     const tid = this.resolveTargetId(sourceIp);
     let changed = false;
-    for (const m of decodePacket(msg)) {
+    for (const m of decodePacket(msg, (err) => this.reportDecodeFailure(sourceIp, err))) {
       // A message with NO arguments is a bang: `true`, exactly as before.
       const args = m.args.length > 0 ? m.args.slice(0, MAX_ARGS) : [true];
       if (m.args.length > MAX_ARGS && !this.warnedLongMessage) {
@@ -661,6 +667,20 @@ class OscManager {
       for (const prefix of [tid, "*"]) changed = this.store(`${prefix}::${m.address}`, args) || changed;
     }
     if (changed) this.scheduleBroadcast();
+  }
+
+  /** Say once per sender that a packet from it would not decode. */
+  private reportDecodeFailure(sourceIp: string, err: unknown): void {
+    if (this.decodeFailedFrom.has(sourceIp)) return;
+    if (this.decodeFailedFrom.size >= MAX_DECODE_FAIL_SENDERS) {
+      if (this.decodeFailedFrom.size === MAX_DECODE_FAIL_SENDERS) {
+        this.decodeFailedFrom.add(""); // sentinel: the cap was announced
+        console.warn(`[osc] more than ${MAX_DECODE_FAIL_SENDERS} senders have sent packets that would not decode; no more are named`);
+      }
+      return;
+    }
+    this.decodeFailedFrom.add(sourceIp);
+    console.warn(`[osc] a packet from ${scrub(sourceIp)} would not decode and was dropped (${scrubCause(errorMessage(err))}); said once per sender`);
   }
 
   /**
@@ -686,10 +706,16 @@ class OscManager {
       const v = args[i];
       if (v === null || v === undefined) continue;
       const key = i === 0 ? base : `${base}#${i}`;
-      if (this.feedback[key] !== v) {
-        this.feedback[key] = v;
-        changed = true;
+      if (this.feedback.get(key) === v) continue;
+      if (!this.feedback.has(key) && this.feedback.size >= MAX_FEEDBACK_KEYS) {
+        if (!this.warnedFeedbackFull) {
+          this.warnedFeedbackFull = true;
+          console.warn(`[osc] the feedback map holds ${MAX_FEEDBACK_KEYS} values; values at addresses not seen before are dropped until a target is removed (said once)`);
+        }
+        continue;
       }
+      this.feedback.set(key, v);
+      changed = true;
     }
     // Stale trailing arguments. `/x 1 2 3` followed by `/x 1` would otherwise
     // leave `#1` and `#2` reading as current, and a rule watching `#1` would
@@ -698,8 +724,7 @@ class OscManager {
     // earlier message cannot strand a key above it.
     for (let i = Math.max(args.length, 1); i < MAX_ARGS; i++) {
       const key = `${base}#${i}`;
-      if (!(key in this.feedback)) continue;
-      delete this.feedback[key];
+      if (!this.feedback.delete(key)) continue;
       changed = true;
     }
     return changed;

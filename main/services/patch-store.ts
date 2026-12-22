@@ -7,7 +7,7 @@ import type { PatchFile, PatchSheet, PatchSheetKind } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { DataStore, StoreReadError } from "./data-store.js";
-import { normalizePatch } from "./patch-shape.js";
+import { normalizePatch, sheetNameDuplicates } from "./patch-shape.js";
 import { asArray, asObject, checked } from "./restore-check.js";
 import { scrub, scrubCause } from "./scrub.js";
 
@@ -71,6 +71,24 @@ export class PatchLinksNotUpdated extends Error {
   constructor(cause: unknown) {
     super("The patch was saved, but the stage plot connection points could not be updated to follow it. Saving the patch again retries it.", { cause });
     this.name = "PatchLinksNotUpdated";
+  }
+}
+
+/** A save made from an older patch than the one stored: another window saved since the page read it. Nothing is written. */
+export class PatchStale extends Error {
+  readonly code = "stale";
+  /** `current` is the stored file's updatedAt: a page that keeps its own changes saves them over it from there. */
+  constructor(readonly current: string) {
+    super("The patch was saved from another window since this page loaded it. Your changes are not saved.");
+    this.name = "PatchStale";
+  }
+}
+
+/** A save that would give two sheets one name where the stored file did not. Nothing is written. */
+export class PatchNameTaken extends Error {
+  constructor(name: string) {
+    super(`two sheets would be named "${name}"; rename one`);
+    this.name = "PatchNameTaken";
   }
 }
 
@@ -174,7 +192,7 @@ class PatchStore {
    */
   async loadStrict(): Promise<PatchFile> {
     const raw = await this.store.loadStrict();
-    if (this.store.loadedFromCorrupt && raw === EMPTY) throw new StoreReadError("patch.json", null, "was damaged and set aside, and nothing has been saved since");
+    if (this.store.servingDefaultsForCorrupt) throw new StoreReadError("patch.json", null, "was damaged and set aside, and nothing has been saved since");
     return this.read(raw);
   }
 
@@ -185,24 +203,51 @@ class PatchStore {
   }
 
   /**
-   * Replace the whole patch file, stamping updatedAt, and broadcast it on patch:updated.
+   * Replace the whole patch file, stamping updatedAt, and broadcast it on patch:updated. With `base`, throws PatchStale
+   * and writes nothing when the stored file is newer than it. Throws PatchNameTaken, writing nothing, when it would
+   * repeat a sheet name the stored file does not.
    * Returns the saved file, or throws PatchLinksNotUpdated when the patch is saved and a follower failed. The broadcast is here and not in a route because every saver
    * owes it: /patch, the editor and the stage plots publisher all follow the patch on it,
    * and a view import that saved variants without one left them all on the old patch.
    */
-  async save(file: PatchFile): Promise<PatchFile> {
-    let next!: PatchFile;
+  async save(file: PatchFile, base?: string): Promise<PatchFile> {
+    return (await this.update((stored) => {
+      // `base` is the updatedAt of the file the saver started from; read here, in the queue, so two saves from one base cannot both land.
+      if (base !== undefined && stampMs(base) < stampMs(stored.updatedAt)) throw new PatchStale(stored.updatedAt);
+      const names = sheetNameDuplicates(file, stored);
+      if (names.introduced) throw new PatchNameTaken(names.introduced);
+      for (const name of names.kept) {
+        if (this.said.has(`name:${name}`)) continue;
+        this.said.add(`name:${name}`);
+        console.warn(`[patch] two or more sheets are named "${scrub(name)}"; saved as they are, rename one in the editor`);
+      }
+      return file;
+    }))!;
+  }
+
+  /**
+   * Change the patch file as save() does, from the one committed when `change` runs, inside
+   * the store's queue: `change` gets a copy and returns the new file, or null for nothing to
+   * write (null is returned, and nothing is stamped or broadcast).
+   */
+  async update(change: (file: PatchFile) => PatchFile | null): Promise<PatchFile | null> {
+    let next = null as PatchFile | null;
     let before: PatchFile = EMPTY;
     let seq = 0;
     await this.store.update((prev) => {
+      const file = change(this.read(prev));
+      if (file === null) return prev;
       before = prev;
       seq = ++this.saves;
       // Stamped after the file it replaces, whatever the clock says: newest() orders by the stamp, and a save in the
       // same millisecond as the last, or after the clock stepped back (across a restart too, or a restore from a
       // machine whose clock ran ahead), would otherwise tie with or sort before the file it overtook.
-      next = { ...file, updatedAt: new Date(Math.min(LAST_STAMP_MS, Math.max(Date.now(), stampMs(prev.updatedAt) + 1))).toISOString() };
+      // Read as a load reads it, so the file stored, answered and broadcast is one every reader takes: a save may carry
+      // a number where text belongs (POST /api/patch accepts it as its digits), and every open /patch page trims it.
+      next = { ...this.read(file), updatedAt: new Date(Math.min(LAST_STAMP_MS, Math.max(Date.now(), stampMs(prev.updatedAt) + 1))).toISOString() };
       return next;
     });
+    if (next === null) return null;
     this.lastSaved = next;
     const replaced = this.read(before);
     const taken = [...this.unfollowed.keys()].sort((a, b) => a - b);

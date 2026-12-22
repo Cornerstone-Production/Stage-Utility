@@ -33,6 +33,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { installDom } from "../test-dom.js";
+import { withoutComments } from "../source-comments.js";
 
 const teardown = installDom();
 
@@ -220,10 +221,9 @@ describe("a tab opens at the top", () => {
     // of the shared constant onto an element, which prose in a comment cannot
     // satisfy, and requires EXACTLY one - a second named scroller would give the
     // router two elements answering to one selector.
-    const shell = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "shell.tsx"),
-      "utf8",
-    ).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const shell = withoutComments(
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), "shell.tsx"), "utf8"),
+    ).replace(/\s+/g, " "); // blanked comments leave runs of spaces inside the `{0,200}` windows below
     const assigned = [...shell.matchAll(/data-scroll-restoration-id=\{PAGE_SCROLLER_ID\}/g)];
     assert.equal(
       assigned.length,
@@ -255,10 +255,9 @@ describe("a tab opens at the top", () => {
     // Matched on the ASSIGNMENT of the property, and on it sitting on the same
     // element as the scroller's own name — a comment naming scroll-padding
     // cannot satisfy either half.
-    const shell = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "shell.tsx"),
-      "utf8",
-    ).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const shell = withoutComments(
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), "shell.tsx"), "utf8"),
+    ).replace(/\s+/g, " "); // blanked comments leave runs of spaces inside the `{0,200}` windows below
     assert.match(
       shell,
       /data-scroll-restoration-id=\{PAGE_SCROLLER_ID\}[\s\S]{0,400}?scrollPaddingTop:\s*"calc\(var\(--su-history-header-inset/,

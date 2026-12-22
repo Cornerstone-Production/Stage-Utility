@@ -493,7 +493,6 @@ describe("IPC channel wiring", () => {
       ["outputs:openWindow", "Electron-era window opener; the web build navigates directly"],
       ["spl:deleteHistory", "History deletes all three records via serviceTimeline:delete"],
       ["spl:listHistory", "superseded by the service-timeline list; route kept for the HTTP API"],
-      ["spl:setVisibleMetrics", "the History metric choice is a per-browser preference now (spl:visibleMetrics in localStorage); the server setting is READ once to seed it — spl:getVisibleMetrics still has a caller — and the route stays for the documented HTTP API"],
       ["stage:getRemoteUrl", "the remote URL is read from stage:getState instead"],
       ["stage:setNdiEnabled", "NDI schema is dormant on this branch; the UI ships with the native app"],
       ["views:reorder", "manual view ordering came out with the settings window; the route stays as the documented POST /api/views/reorder"],

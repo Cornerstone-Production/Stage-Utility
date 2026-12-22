@@ -9,7 +9,7 @@
 // One place decides it, so the jobs cannot drift from each other or from the docs:
 //
 //   docs    every file is documentation: nothing runs but the `build` summary
-//   test    test files (*.test.ts, .tsx, .mjs), with or without documentation: lint,
+//   test    test files (*.test.ts, .tsx), with or without documentation: lint,
 //           type-check, the audit, every test shard and the Worker's job, but not the
 //           app build, which no test file is part of
 //   worker  files under publish/servicecue/, with or without documentation: the
@@ -27,12 +27,13 @@
 // When in doubt it runs everything: a listing that could not be read, one that is
 // empty and one the action could not finish (`all=true`) are all `full`.
 //
-// Imports only node: builtins and is-main.ts, because the `scope` job checks out
-// scripts/ without installing anything.
+// Imports only node: builtins, is-main.ts and run-tests.ts (which imports no more),
+// because the `scope` job checks out scripts/ without installing anything.
 
 import * as fs from "node:fs";
 
 import { isMain } from "./is-main.ts";
+import { isTestFile } from "./run-tests.ts";
 
 /**
  * The root test files that read or import the Worker (publish/servicecue/), besides
@@ -42,7 +43,13 @@ import { isMain } from "./is-main.ts";
  * it reads a Worker file.
  */
 export const WORKER_TESTS = [
+  // Compiles the Worker sources the publish fixtures run in process, as part of main's own program.
+  "main/main-program.test.ts",
+  // Resolves channel names with the TypeScript checker over main's program, which takes in the Worker sources.
+  "main/services/automation-coverage.test.ts",
   "main/services/routes/servicecue-deploy-routes.test.ts",
+  "main/services/routes/servicecue-layouts-shape.test.ts",
+  "main/services/routes/servicecue-layouts-stored.test.ts",
   "main/services/routes/servicecue-publish-routes.test.ts",
   "main/services/routes/stageplots-routes.test.ts",
   "main/services/secret-compare.test.ts",
@@ -56,6 +63,8 @@ export const WORKER_TESTS = [
   "main/services/servicecue-publisher.test.ts",
   "main/services/stageplots-publish.test.ts",
   "main/services/stageplots-restore-drive.test.ts",
+  // Builds its import graph over the Worker's own source, which test:affected selects tests from.
+  "scripts/affected-tests.test.ts",
   "scripts/build-inputs.test.ts",
   "scripts/codeql-workflow.test.ts",
   "scripts/servicecue-bundle-deploy.test.ts",
@@ -65,6 +74,7 @@ export const WORKER_TESTS = [
   "scripts/servicecue-bundle.test.ts",
   "scripts/servicecue-deploy-script.test.ts",
   "scripts/servicecue-public-build.test.ts",
+  "scripts/servicecue-worker-imports.test.ts",
   "scripts/tooling-imports.test.ts",
   "scripts/tooling-invocations.test.ts",
 ];
@@ -117,7 +127,7 @@ export function isWorker(file: string): boolean {
   return file.startsWith("publish/servicecue/") && !isDocs(file);
 }
 
-const isTest = (file: string) => /\.test\.(?:ts|tsx|mjs)$/.test(file) && !isWorker(file);
+const isTest = (file: string) => isTestFile(file) && !isWorker(file);
 
 const make = (kind: Kind, reason: string): Scope => ({ kind, reason, runs: RUNS[kind] });
 

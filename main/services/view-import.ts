@@ -13,31 +13,34 @@ import { firstFree } from "./first-free.js";
 import { remapBundle } from "./view-remap.js";
 import { collectRefsFrom } from "./view-refs.js";
 import { runActionButtonMigration } from "./action-button-migration.js";
-import { viewsStore } from "./views-store.js";
+import { checkViewFields, viewsStore } from "./views-store.js";
 import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
 import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
+import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, slotListProblem } from "./slot-shape.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { scrub, scrubCause } from "./scrub.js";
+import { holdStoredNumber } from "./settings-rules.js";
 import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
+import { layoutProblem } from "./servicecue-layout-shape.js";
 import { oscManager } from "./osc-manager.js";
 import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
-import { OSC_CONFIG_RULES, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
+import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, fitTargetEntry, parseTargetPatch, withoutHost, type ConfigFieldRule } from "./target-list.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
-import { isRecord } from "../types/is-record.js";
+import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
 import { walkLayoutObjects } from "./layout-walk.js";
-import { isLayoutShape } from "../types/views.js";
-import type { Slot } from "../types/stage.js";
+import { MAX_VIEW_NAME } from "../types/views.js";
+import type { PatchFile, Slot } from "../types/stage.js";
 import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
-import type { NotesContent } from "./notes-store.js";
+import { readNotes } from "../types/notes.js";
 
 /**
  * Everything checked BEFORE anything is written.
@@ -69,17 +72,31 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
     // stored under it and deleting either would remove both.
     if (seenIds.has(v.id)) throw new Error(`import — the file has two views with id ${v.id}`);
     seenIds.add(v.id);
-    // null is legitimate — only a custom view has a layout at all.
-    if (v.layout != null && !isLayoutShape(v.layout)) {
-      throw new Error(`import — view "${v.name}" has a layout the renderer cannot draw`);
-    }
+    // Every field, by the check a restore applies to views.json: a view stored
+    // with a field a save would refuse is one a restore has to clean or leave out.
+    // Read through the legacy-field adoption the import itself applies below.
+    const [adopted] = adoptLegacyViewFields([v]);
+    checkViewFields(adopted as Record<string, unknown>, (field, value, problem) => {
+      throw new Error(`import — view "${cutText(v.name as string, 80)}": its ${field} ${problem} (it is ${cutText(JSON.stringify(value) ?? String(value), 80)})`);
+    });
   }
 
   const sd = o.sideData as Record<string, unknown> | undefined;
   if (sd != null && typeof sd !== "object") throw new Error("import — sideData is not an object");
+  // Read after the views are written, so a wrong shape here threw with them
+  // already stored, and a retry stored them twice.
+  if (sd?.notes != null && !isRecord(sd.notes)) throw new Error("import — notes is not an object");
+  if (o.images != null && !isRecord(o.images)) throw new Error("import — images is not an object");
+  if (o.missingImages != null && !(Array.isArray(o.missingImages) && o.missingImages.every((m) => typeof m === "string"))) {
+    throw new Error("import — missingImages is not a list of image names");
+  }
+  if (o.omittedImages != null && !(Array.isArray(o.omittedImages) && o.omittedImages.every((m) => typeof m === "string"))) {
+    throw new Error("import — omittedImages is not a list of image names");
+  }
   for (const [key, byServiceType] of Object.entries((sd?.slots ?? {}) as Record<string, unknown>)) {
     for (const [st, rows] of Object.entries((byServiceType ?? {}) as Record<string, unknown>)) {
-      if (!Array.isArray(rows)) throw new Error(`import — slot rows for ${key}/${st} are not a list`);
+      const problem = slotListProblem(rows);
+      if (problem) throw new Error(`import — the slot rows for ${key}/${st}: ${problem}`);
     }
   }
   if (sd?.boards != null) {
@@ -113,9 +130,12 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
   }
 
   if (o.targets != null) {
-    if (!isRecord(o.targets)) throw new Error("import — targets is not an object");
-    assertTargetList(o.targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
-    assertTargetList(o.targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
+    const targets = o.targets;
+    if (!isRecord(targets)) throw new Error("import — targets is not an object");
+    if (Array.isArray(targets.osc)) targets.osc = targets.osc.map(holdSubscribeInterval).map((t) => fitImportedTarget(t, "OSC", OSC_CONFIG_RULES));
+    if (Array.isArray(targets.rosstalk)) targets.rosstalk = targets.rosstalk.map((t) => fitImportedTarget(t, "RossTalk", ROSSTALK_CONFIG_RULES));
+    assertTargetList(targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
+    assertTargetList(targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
   }
 
   if (o.roots != null) {
@@ -162,9 +182,44 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
       if (typeof p.id !== "string" || !p.id || typeof p.name !== "string") {
         throw new Error("import — a preset has no id or name");
       }
-      if (!Array.isArray(p.slots)) throw new Error(`import — preset "${p.name}" has no slot list`);
+      const problem = slotListProblem(p.slots);
+      if (problem) throw new Error(`import — preset "${p.name}": its slots ${problem}`);
     }
   }
+}
+
+/**
+ * An OSC target's subscribe interval held to OSC_SUBSCRIBE_SEC rather than
+ * refused: a file exported before the range existed can hold any number, and
+ * refusing it refused the whole view. A number is rounded and clamped; anything
+ * else is left out, so the target runs at the default. One line says which.
+ */
+function holdSubscribeInterval(entry: unknown): unknown {
+  if (!isRecord(entry) || !isRecord(entry.config) || !Object.hasOwn(entry.config, "subscribeIntervalSec")) return entry;
+  const v = entry.config.subscribeIntervalSec;
+  const held = holdStoredNumber(v, OSC_SUBSCRIBE_SEC);
+  const config = { ...entry.config };
+  const who = `OSC target "${String(entry.name ?? entry.id)}"`;
+  if (held.kind === "left-out") {
+    delete config.subscribeIntervalSec;
+    console.log(`[view-import] ${scrub(who)}: subscribe interval ${scrub(JSON.stringify(v) ?? String(v))} is not a number; imported unset, so it runs at 9 s`);
+  } else {
+    config.subscribeIntervalSec = held.value;
+    if (held.changed) {
+      console.log(
+        `[view-import] ${scrub(who)}: subscribe interval ${scrub(JSON.stringify(v))} s is not a whole number of seconds from ${scrub(OSC_SUBSCRIBE_SEC.min)} to ${scrub(OSC_SUBSCRIBE_SEC.max)}; imported as ${scrub(held.value)}`,
+      );
+    }
+  }
+  return { ...entry, config };
+}
+
+/** A bundle's target made to fit what a target's own route takes (fitTargetEntry), one line saying each change. */
+function fitImportedTarget(entry: unknown, label: string, rules: Record<string, ConfigFieldRule>): unknown {
+  if (!isRecord(entry)) return entry;
+  return fitTargetEntry(entry, rules, (what, value, outcome) => {
+    console.log(`[view-import] ${scrub(`${label} ${what} was ${cutText(JSON.stringify(value) ?? "", 60)}; ${outcome}`)}`);
+  });
 }
 
 /**
@@ -332,9 +387,14 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const takenNames = new Set(existing.map((v) => v.name));
   const reportViews: ImportReport["views"] = [];
   const named = views.map((v) => {
-    const name = freeName(v.name, takenNames);
+    // Fitted to what a rename takes, as a board's name is: the file may come from
+    // a build that held names to nothing. A cut is reported as a rename.
+    // " (imported 2)" can push a name past the cap: room is made for it.
+    const fit = (): string => fitOneLine(v.name, MAX_VIEW_NAME - 16) || v.id;
+    let name = freeName(isOneLine(v.name, MAX_VIEW_NAME) ? v.name : fit(), takenNames);
+    if (name.length > MAX_VIEW_NAME) name = freeName(fit(), takenNames);
     takenNames.add(name);
-    reportViews.push(name === v.name ? { id: v.id, name } : { id: v.id, name, renamedFrom: v.name });
+    reportViews.push(name === v.name ? { id: v.id, name } : { id: v.id, name, renamedFrom: cutText(v.name, 200) });
     let next: View = { ...v, name };
     if (v.kind === "slots") {
       if (v.boardId !== undefined) next = { ...next, boardId: pointAt(v.boardId, `"${name}"`) };
@@ -389,8 +449,17 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       defaults.set(landing, withFreshIds(rows, randomUUID));
     }
     const meta = Object.hasOwn(incomingBoards, oldId) ? incomingBoards[oldId] : undefined;
-    const name = freeName(meta?.name ?? "Imported board", boardNames);
+    // Fitted to what a save takes rather than refused: the bundle may come from
+    // a build that held names and widths to nothing.
+    const carriedName = meta?.name ?? "Imported board";
+    const fittedName = fitOneLine(carriedName, MAX_BOARD_NAME) || "Imported board";
+    let name = freeName(fittedName, boardNames);
+    // " (imported 2)" can push a name past the cap: make room for it.
+    if (name.length > MAX_BOARD_NAME) name = freeName(fitOneLine(fittedName, MAX_BOARD_NAME - 16), boardNames);
     boardNames.add(name);
+    if (fittedName !== carriedName) skipped.push(`a board's name was cut to "${fittedName}": a board name is one line of at most ${MAX_BOARD_NAME} characters`);
+    const columnWidthIn = fitColumnWidth(meta?.columnWidthIn ?? null);
+    if (columnWidthIn !== (meta?.columnWidthIn ?? null)) skipped.push(`board "${fittedName}"'s column width was set to ${MAX_COLUMN_WIDTH_IN} inches, the widest a board may be`);
     // The bundle carries defaults only (see view-export), so this is where they
     // land — an imported board starts on its defaults, with no per-plan
     // exception to inherit.
@@ -399,7 +468,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     // board written here is one nothing on this machine has ever used. There is
     // nothing of the operator's to overwrite, and the Keep/Replace choice on the
     // import screen says as much.
-    newBoards.push({ boardId: newId, meta: { name, columnWidthIn: meta?.columnWidthIn ?? null, createdAt }, layouts: { defaults } });
+    newBoards.push({ boardId: newId, meta: { name, columnWidthIn, createdAt }, layouts: { defaults } });
     for (const [type, rows] of defaults) landedBoards.set(`${newId}\u0000${type}`, rows.length);
   }
   // The boards BEFORE the views that show them, in one write, the order
@@ -440,21 +509,38 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // After the save: a conversion whose import was refused is not one to announce.
   if (actions.line) console.log(scrub(actions.line));
 
+  // From here the views are stored. A write that fails is returned in `skipped`
+  // and logged, never thrown: thrown, the import read as failed with its views
+  // already here, and the operator's retry stored every view a second time.
+  const afterViews = async <T>(what: string, write: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await write();
+    } catch (err) {
+      const msg = errorMessage(err);
+      skipped.push(`${what} — could not be saved: ${replyText(msg)}`);
+      console.error(`[view-import] ${scrubCause(`${what} could not be saved: ${msg}`)}`);
+      return null;
+    }
+  };
+
   // Every board this import made, rows or none: a screen the file carried with
   // an empty board is still a board the operator now has.
   const slotBoards = boardIdMap.size;
   let slotRows = 0;
   for (const n of landedBoards.values()) slotRows += n;
 
-  await notesStore.init();
   for (const [oldId, content] of Object.entries(bundle.sideData?.notes ?? {})) {
     const newId = objectIdMap.get(oldId);
-    if (newId) await notesStore.set(newId, content as NotesContent);
+    if (!newId) continue;
+    const notes = readNotes(content);
+    if (notes.dropped.length > 0) skipped.push(`the notes in object ${oldId}: ${notes.dropped.join(" and ")} could not be read, and were left out`);
+    await afterViews(`the notes in object ${oldId}`, () => notesStore.set(newId, notes.content));
   }
 
   const svIncoming = bundledServiceCueLayouts(bundle.sideData);
   const svAfter = await serviceCueLayoutsStore.load();
-  const svHave = new Set(svAfter.map((l) => l.id));
+  // A stored layout the reader skips still holds its id: an imported one must not take it.
+  const svHave = new Set([...svAfter.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
   if (svIncoming.length) {
     // One pass, in the same shape as SavedList.addMissing: `svHave` has to grow
     // as we go. Filtering the add-list up front instead let two incoming presets
@@ -466,6 +552,13 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
         skipped.push("a ServiceCue layout with no id or name");
         continue;
       }
+      // A field of the wrong type would be stored and then skipped by every read: say so here instead.
+      const problem = layoutProblem(l, `Layout "${l.name}"`);
+      if (problem) {
+        skipped.push(`ServiceCue layout "${l.name}": a field is not valid`);
+        console.warn(`[view-import] skipped ServiceCue layout "${scrub(l.name)}": ${scrub(problem)}`);
+        continue;
+      }
       // A local preset of the same id wins, like a target does — but say so,
       // because the imported view then renders with the LOCAL columns.
       if (svHave.has(l.id)) skipped.push(`ServiceCue layout "${l.name}" — kept the one already here`);
@@ -473,7 +566,16 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     }
     // Through the store's own rules for a name and an address, which rename rather than
     // refuse: a throw here would come after the views were written.
-    const renamed = add.length ? await serviceCueLayoutsStore.importLayouts(add) : [];
+    const none = { renamed: [], cut: [] };
+    const imported = add.length ? await afterViews("ServiceCue layouts", () => serviceCueLayoutsStore.importLayouts(add)) : none;
+    // Not stored, so not here for a view to point at: named below.
+    if (!imported) for (const l of add) svHave.delete(l.id);
+    const { renamed, cut } = imported ?? none;
+    // Past a limit a save is held to: cut to fit, or left out, and then not here for a view to point at.
+    for (const c of cut) {
+      if (c.dropped) svHave.delete(c.id);
+      skipped.push(`ServiceCue layout "${c.name}" — ${c.dropped ? `left out: ${c.what}` : c.what}`);
+    }
     for (const r of renamed) {
       const why = r.from.trim() ? "that name was taken here" : "it had no name";
       skipped.push(`ServiceCue layout "${r.from}" — imported as "${r.to}", ${why}`);
@@ -492,7 +594,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   }
 
   // Targets: add what is missing, never touch what is here. A local definition
-  // is the operator's, and an import is not a reason to lose it.
+  // is the operator's, and an import is not a reason to lose it. What is added has
+  // no host: an address in a file is the source's rig, never dialled from here.
   const targetsAdded: ImportReport["targetsAdded"] = [];
   const targetsKept: ImportReport["targetsKept"] = [];
 
@@ -506,12 +609,17 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // targets it saved off, which would go silent here. Named only once added.
   if (bundle.targets?.osc?.length) {
     const { list, switchedOn } = readAsSwitchedOn(bundle.targets.osc);
-    const r = await oscManager.importTargets(list);
-    note("osc", r);
-    const added = new Set(r.added.map((t) => t.id));
-    logSwitchedOn("view import", switchedOn.filter((t) => added.has(t.id)));
+    const r = await afterViews("OSC targets", () => oscManager.importTargets(list.map(withoutHost)));
+    if (r) {
+      note("osc", r);
+      const added = new Set(r.added.map((t) => t.id));
+      logSwitchedOn("view import", switchedOn.filter((t) => added.has(t.id)));
+    }
   }
-  if (bundle.targets?.rosstalk?.length) note("rosstalk", await rosstalkManager.importTargets(bundle.targets.rosstalk));
+  if (bundle.targets?.rosstalk?.length) {
+    const r = await afterViews("RossTalk targets", () => rosstalkManager.importTargets(bundle.targets!.rosstalk.map(withoutHost)));
+    if (r) note("rosstalk", r);
+  }
 
   // Images. Content-addressed, so a logo already here collapses to the same file
   // rather than duplicating.
@@ -539,6 +647,9 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   for (const ref of bundle.missingImages ?? []) {
     skipped.push(`${ref} — the layout points at it, but it was missing when exported`);
   }
+  for (const ref of bundle.omittedImages ?? []) {
+    skipped.push(`${ref} — the layout points at it, but it was left out of the file to keep it small enough to import`);
+  }
 
   // ── Patch variants ────────────────────────────────────────────────────────
   //
@@ -548,112 +659,113 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const patchOutcomes: ImportReport["patchVariants"] = [];
   const incomingPatch = bundle.sideData?.patchVariants ?? [];
   if (incomingPatch.length && targetType) {
-    // A CLONE. patchStore.load() hands back the DataStore's own cached object,
-    // so mutating it and then deciding not to save (every "kept" outcome does)
-    // would leave the running server holding a patch file that is not on disk.
-    const file = structuredClone(await patchStore.load());
-    let changed = false;
-    for (const entry of incomingPatch) {
-      // By id, then by name: a destination that built its own "Analog" sheet has
-      // a different id for the same surface, and refusing on that alone would
-      // make the section useless on every machine but a clone.
-      const sheet = file.sheets.find((s) => s.id === entry.sheetId)
-        ?? file.sheets.find((s) => s.name === entry.sheetName);
-      const names = { sheetName: sheet?.name ?? entry.sheetName, variantName: entry.variant.name };
-      // The whole row, not just the word: "reassigned" carries the variant the
-      // assignment came off, and the log line says it too — an operator reading
-      // /log on a Sunday needs to know which of their variants stopped being
-      // used, not only that something was.
-      const say = (row: ImportReport["patchVariants"][number]): void => {
-        patchOutcomes.push(row);
-        const off = row.outcome === "reassigned" ? ` (was "${row.previousVariantName}")` : "";
-        console.log(
-          `[view-import] patch variant "${scrub(row.variantName)}" ` +
-          `on ${scrub(row.sheetName)}: ${scrub(row.outcome)}${scrub(off)}`,
-        );
-      };
-      if (!sheet) {
-        // Reported, not fatal: the views and boards are already correct, and a
-        // refusal here would throw them away over one sheet.
-        say({ ...names, outcome: "no-such-sheet" });
-        continue;
+    // Merged inside patchStore.update, onto the file committed when it runs, so a
+    // patch saved meanwhile is built on rather than replaced. One write for the
+    // whole file.
+    const merge = (file: PatchFile): PatchFile | null => {
+      let changed = false;
+      for (const entry of incomingPatch) {
+        // By id, then by name: a destination that built its own "Analog" sheet has
+        // a different id for the same surface, and refusing on that alone would
+        // make the section useless on every machine but a clone.
+        const sheet = file.sheets.find((s) => s.id === entry.sheetId)
+          ?? file.sheets.find((s) => s.name === entry.sheetName);
+        const names = { sheetName: sheet?.name ?? entry.sheetName, variantName: entry.variant.name };
+        // The whole row, not just the word: "reassigned" carries the variant the
+        // assignment came off, and the log line says it too — an operator reading
+        // /log on a Sunday needs to know which of their variants stopped being
+        // used, not only that something was.
+        // Logged once the write has landed, below: a row claimed here may yet be
+        // taken back by a failed save.
+        const say = (row: ImportReport["patchVariants"][number]): void => {
+          patchOutcomes.push(row);
+        };
+        if (!sheet) {
+          // Reported, not fatal: the views and boards are already correct, and a
+          // refusal here would throw them away over one sheet.
+          say({ ...names, outcome: "no-such-sheet" });
+          continue;
+        }
+        if (!isSafeKey(targetType)) {
+          skipped.push(`the patch assignment for service type "${targetType}"`);
+          continue;
+        }
+        sheet.assignments ??= { byServiceType: {}, byPlan: {} };
+        const assignedNow = Object.hasOwn(sheet.assignments.byServiceType, targetType)
+          ? sheet.assignments.byServiceType[targetType]
+          : undefined;
+        const clash = !!assignedNow && assignedNow !== entry.variant.id;
+        if (clash && onClash === "keep") {
+          // Nothing written at all — not even the variant. A variant nothing
+          // points at is clutter in the patch editor, not a useful spare.
+          say({ ...names, outcome: "kept" });
+          continue;
+        }
+        // Read BEFORE the variants array is touched, and only meaningful on a
+        // clash — the assignment is about to move off this one.
+        const previousVariantName = clash
+          ? sheet.variants.find((v) => v.id === assignedNow)?.name ?? assignedNow!
+          : undefined;
+        const at = sheet.variants.findIndex((v) => v.id === entry.variant.id);
+        let outcome: "added" | "assigned" | "kept" | "replaced";
+        if (at === -1) {
+          sheet.variants.push(entry.variant);
+          outcome = "added";
+        } else if (onClash === "replace") {
+          sheet.variants[at] = entry.variant;
+          outcome = "replaced";
+        } else {
+          outcome = assignedNow === entry.variant.id ? "kept" : "assigned";
+        }
+        // Rebuilt through Object.fromEntries rather than written with a computed
+        // property: the key is request-derived, and defining own properties from
+        // an entries list is not a property write on an object somebody else
+        // names. Same shape as slots-store.ts; the on-disk record is unchanged.
+        sheet.assignments.byServiceType = Object.fromEntries([
+          ...Object.entries(sheet.assignments.byServiceType).filter(([k]) => k !== targetType),
+          [targetType, entry.variant.id],
+        ]);
+        changed = true;
+        // A clash reaching here is Replace — Keep returned above. Whether the
+        // file's variant was new or overwritten, what the operator has to be told
+        // is that THEIR assignment moved; "added" said nothing about it.
+        say(previousVariantName !== undefined
+          ? { ...names, outcome: "reassigned", previousVariantName }
+          : { ...names, outcome });
       }
-      if (!isSafeKey(targetType)) {
-        skipped.push(`the patch assignment for service type "${targetType}"`);
-        continue;
-      }
-      sheet.assignments ??= { byServiceType: {}, byPlan: {} };
-      const assignedNow = Object.hasOwn(sheet.assignments.byServiceType, targetType)
-        ? sheet.assignments.byServiceType[targetType]
-        : undefined;
-      const clash = !!assignedNow && assignedNow !== entry.variant.id;
-      if (clash && onClash === "keep") {
-        // Nothing written at all — not even the variant. A variant nothing
-        // points at is clutter in the patch editor, not a useful spare.
-        say({ ...names, outcome: "kept" });
-        continue;
-      }
-      // Read BEFORE the variants array is touched, and only meaningful on a
-      // clash — the assignment is about to move off this one.
-      const previousVariantName = clash
-        ? sheet.variants.find((v) => v.id === assignedNow)?.name ?? assignedNow!
-        : undefined;
-      const at = sheet.variants.findIndex((v) => v.id === entry.variant.id);
-      let outcome: "added" | "assigned" | "kept" | "replaced";
-      if (at === -1) {
-        sheet.variants.push(entry.variant);
-        outcome = "added";
-      } else if (onClash === "replace") {
-        sheet.variants[at] = entry.variant;
-        outcome = "replaced";
-      } else {
-        outcome = assignedNow === entry.variant.id ? "kept" : "assigned";
-      }
-      // Rebuilt through Object.fromEntries rather than written with a computed
-      // property: the key is request-derived, and defining own properties from
-      // an entries list is not a property write on an object somebody else
-      // names. Same shape as slots-store.ts; the on-disk record is unchanged.
-      sheet.assignments.byServiceType = Object.fromEntries([
-        ...Object.entries(sheet.assignments.byServiceType).filter(([k]) => k !== targetType),
-        [targetType, entry.variant.id],
-      ]);
-      changed = true;
-      // A clash reaching here is Replace — Keep returned above. Whether the
-      // file's variant was new or overwritten, what the operator has to be told
-      // is that THEIR assignment moved; "added" said nothing about it.
-      say(previousVariantName !== undefined
-        ? { ...names, outcome: "reassigned", previousVariantName }
-        : { ...names, outcome });
-    }
-    // One write for the whole file: patchStore.save replaces it wholesale, so
-    // saving per sheet would be several read-modify-writes over the same bytes.
-    //
+      return changed ? file : null;
+    };
     // A throw here used to fail the WHOLE import, which by this point has
     // already committed the views, the boards, the notes, the images and the
     // targets. The failure is returned in `skipped` instead, and the outcomes
     // that claimed a write are dropped: a report saying "added" for a variant
     // that is not on disk is worse than one that says nothing landed.
-    if (changed) {
-      try {
-        await patchStore.save(file);
-      } catch (err) {
-        if (err instanceof PatchLinksNotUpdated) {
-          // Stored and announced: every outcome stands. Only the stage plot points did not follow.
-          skipped.push("patch variants — saved, but the stage plot connection points could not be updated to follow the patch; saving the patch again retries it");
-          console.error(`[view-import] patch variants saved, stage plot points not updated: ${scrubCause(errorMessage(err.cause))}`);
-        } else {
-          const msg = errorMessage(err);
-          skipped.push(`patch variants — could not be saved: ${replyText(msg)}`);
-          console.error(`[view-import] patch variants failed: ${scrubCause(msg)}`);
-          // "kept" and "no-such-sheet" wrote nothing either way, so they are still
-          // true. Everything else described a write that did not happen.
-          const survived = patchOutcomes.filter(
-            (o) => o.outcome === "kept" || o.outcome === "no-such-sheet",
-          );
-          patchOutcomes.length = 0;
-          patchOutcomes.push(...survived);
-        }
+    try {
+      await patchStore.update(merge);
+    } catch (err) {
+      if (err instanceof PatchLinksNotUpdated) {
+        // Stored and announced: every outcome stands. Only the stage plot points did not follow.
+        skipped.push("patch variants — saved, but the stage plot connection points could not be updated to follow the patch; saving the patch again retries it");
+        console.error(`[view-import] patch variants saved, stage plot points not updated: ${scrubCause(errorMessage(err.cause))}`);
+      } else {
+        const msg = errorMessage(err);
+        skipped.push(`patch variants — could not be saved: ${replyText(msg)}`);
+        console.error(`[view-import] patch variants failed: ${scrubCause(msg)}`);
+        // "kept" and "no-such-sheet" wrote nothing either way, so they are still
+        // true. Everything else described a write that did not happen.
+        const survived = patchOutcomes.filter(
+          (o) => o.outcome === "kept" || o.outcome === "no-such-sheet",
+        );
+        patchOutcomes.length = 0;
+        patchOutcomes.push(...survived);
       }
+    }
+    for (const row of patchOutcomes) {
+      const off = row.outcome === "reassigned" ? ` (was "${row.previousVariantName}")` : "";
+      console.log(
+        `[view-import] patch variant "${scrub(row.variantName)}" ` +
+        `on ${scrub(row.sheetName)}: ${scrub(row.outcome)}${scrub(off)}`,
+      );
     }
   }
 
@@ -665,32 +777,35 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const presets = { added: 0, kept: 0, replaced: 0 };
   const incomingPresets = bundle.sideData?.presets ?? [];
   if (incomingPresets.length) {
-    const current = await presetsStore.load();
-    const byId = new Map(current.map((p) => [p.id, p]));
-    for (const incoming of incomingPresets) {
-      // A bundle from an older build can carry resolved names and readings.
-      // The board it is recalled into is the source's id, which names nothing
-      // here or somebody else's board: this install's copy when that board
-      // travelled, none when it did not.
-      const { boardId: srcBoard, ...rest } = incoming;
-      const boardId = typeof srcBoard === "string" ? boardIdMap.get(srcBoard) : undefined;
-      const p = {
-        ...rest,
-        ...(Array.isArray(incoming.slots) ? { slots: stripResolvedFields(incoming.slots) } : {}),
-        ...(boardId ? { boardId } : {}),
-      };
-      if (!byId.has(p.id)) {
-        byId.set(p.id, p);
-        presets.added++;
-      } else if (onClash === "replace") {
-        byId.set(p.id, p);
-        presets.replaced++;
-      } else {
-        presets.kept++;
+    const mergePresets = (current: typeof incomingPresets) => {
+      presets.added = presets.kept = presets.replaced = 0;
+      const byId = new Map(current.map((p) => [p.id, p]));
+      for (const incoming of incomingPresets) {
+        // A bundle from an older build can carry resolved names and readings.
+        // The board it is recalled into is the source's id, which names nothing
+        // here or somebody else's board: this install's copy when that board
+        // travelled, none when it did not.
+        const { boardId: srcBoard, ...rest } = incoming;
+        const boardId = typeof srcBoard === "string" ? boardIdMap.get(srcBoard) : undefined;
+        const p = {
+          ...rest,
+          ...(Array.isArray(incoming.slots) ? { slots: stripResolvedFields(incoming.slots) } : {}),
+          ...(boardId ? { boardId } : {}),
+        };
+        if (!byId.has(p.id)) {
+          byId.set(p.id, p);
+          presets.added++;
+        } else if (onClash === "replace") {
+          byId.set(p.id, p);
+          presets.replaced++;
+        } else {
+          presets.kept++;
+        }
       }
-    }
+      return [...byId.values()];
+    };
     try {
-      await presetsStore.save([...byId.values()]);
+      await presetsStore.update(mergePresets);
       // Scrubbed as one string: see the note on the same shape in plan-export.
       const tally = `${presets.added} added, ${presets.kept} kept, ${presets.replaced} replaced`;
       console.log(`[view-import] presets: ${scrub(tally)}`);

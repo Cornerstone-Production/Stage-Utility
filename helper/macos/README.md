@@ -234,7 +234,26 @@ the output still appears under *Not set up yet* in a multi-output Mac. If the ho
 not resolve to an IPv4 address the helper says so once in the log. The address has to
 be the root of the server (`192.0.2.10:8788`): the server's redirects and assets start
 with `/`, so one with a path is refused, in the window and the log, with the address to
-use, and discovery runs as if there were no file.
+use. So is one that is not `http://` or
+`https://`, or whose host is not letters, digits, dots and hyphens (no user name, no
+IPv6 literal, an IPv4 address of four 0-255 octets) or whose port is not 1 to 65535,
+or is one browsers block (the Fetch standard's bad ports, such as 6667)
+(`EnrollURL.check`). The refusal names what is wrong ("a host with an underscore", "a
+port browsers block (6667)") as an error in the log and a note in the window. A
+refused file fails closed: no output probes or loads a page, rather than fall back to
+discovery, until the file is fixed. The file is read when the helper starts, so restart
+it after fixing it (`MacIdentity.serverSource`). An empty file counts as none. While
+there is a file, only datagrams whose source address is its host's are read: an answer
+from any other address cannot bind or release the output or name its server, and is
+logged once per search as `not the server file's host`. That checks the source
+address only, which a host on the same network can forge.
+
+**What a reply may say.** A reply's `url` is held to the same rule as the `server`
+file, and its `serverId` to 1 to 128 letters, digits, `.`, `_` and `-` (the server
+mints a UUID), refused rather than cut: the id goes into every later probe. Anything
+else is not a reply. The probe socket reads at most 32 datagrams each time it wakes
+the main thread, and logs the first datagram that is not a reply, then counts the rest
+until a reply is believed.
 
 A page that fails to load is retried after 2, 4, 8, 16 and then 30 s. After three
 failures in a row, or three failed health posts, discovery runs again, because the
@@ -263,11 +282,20 @@ broadcast probe having been refused. A server switched off on the same subnet gi
 error and neither holds, so it gets the first line only. The retries go on underneath;
 the screen goes when the page loads.
 
+**Only the server's own pages.** The browser host asks the app before every
+main-frame navigation (`navigating` in `stage_cef_host.h`, CEF's `OnBeforeBrowse`),
+and the app allows the origin of the address it last loaded, its own `data:` pages and
+`about:blank` (`NavigationGuard`). A page that moves itself anywhere else stays where
+it was; a server redirect anywhere else is a failed load, retried like any other. Each
+refused site is logged once (`[cef] … cancelled …`), up to 16 per server address.
+
 **Only the server it is bound to.** Once a server says an output is set up there
 (`claimed: true`), the output keeps that server's id as `boundTo`, sends it in every
-probe, and ignores answers from any other: anything on the network can answer a
-broadcast, and the answer names the address the output sends its token to. The first
-such answer is logged once. When that server answers `claimed: false` (the output was
+probe, and ignores answers that name another server id: anything on the network can
+answer a broadcast, and the answer names the address the output sends its token to.
+The first such answer is logged once. This filters by id, not by proof: with no `server`
+file, a host that echoes the bound id from a probe it heard is believed, and can
+release the output or, once its own server has been quiet, move it. When that server answers `claimed: false` (the output was
 released there) the output forgets it, logs `no longer has this output set up; forgot
 it`, and stops naming it, so any server can set it up. An output set up nowhere
 follows the first server to answer, in memory only, until a server says it is set up
@@ -300,7 +328,9 @@ then it will not follow another server.
 
 Every 10 s, an output that is showing a set-up screen posts (and one that is switched off but set up posts that it is off: [The switch](#the-switch))
 `{ at, dropped, enabled, fps, latencyMs, repeated }` to `/api/devices/<id>/health` with its token in the
-`x-device-token` header. A display's fps is its display link's tick rate; `repeated`
+`x-device-token` header. Health posts and the read of `/api/outputs` never follow a
+redirect (a `3xx` is a refused post) and give up after 10 s in all
+(`HealthReporter`). A display's fps is its display link's tick rate; `repeated`
 and `dropped` are 0. A card output's come from the shim's scheduler (`CardCounters`),
 the same for a DeckLink port and a virtual one: fps is frames sent per second, repeats
 included; `repeated` the percent of them that carried the previous picture again because
@@ -436,7 +466,9 @@ locked.
   picture, 10 s after it started, reads "No picture from the page. Sending black" in
   place of its frame rate, and the log says so; health reports every frame repeated.
   A page that drew and then stopped for 5 s reads "No new picture from the page.
-  Reloading it" while it is reloaded. Both clear, with a log line, at the next picture.
+  Reloading it". Either page is reloaded, with a log line for each attempt, until it
+  draws: a stall at 5, 10, 15, 23 and 39 s of silence, a page that never drew at 10,
+  15, 20, 28 and 44 s of sending, then every 30 s. Both clear, with a log line, at the next picture.
 - **Health** is the scheduler's own count, as for every card output (see
   [Health](#health)); falling behind is logged at the server's line.
 
@@ -519,7 +551,9 @@ How those times were chosen, and where the 20 ms goes, is in
 The scheduler is the one count of what went out (`CardCounters`: scheduled, repeated,
 dropped, resyncs, skipped). Health is taken from it, and once a second it decides
 whether the output is falling behind (`CardWatch` and `LagWatch`, core, tested). A page
-that has drawn no new picture for 5 s is reloaded.
+that has drawn no new picture for 5 s, or none at all 10 s after the port started
+sending, is reloaded, and reloaded again on a backoff to every 30 s while it stays
+silent.
 
 **`--virtual-sdi <n>`** adds n card outputs named "SDI n (virtual)", keyed
 `virtual-sdi-n` (so each keeps its device id and binding between runs), kind `decklink`,
@@ -633,8 +667,8 @@ renderer process ending, and the reload; the GPU process ending (Chromium starts
 another); a network service running in a helper process, once. The DeckLink layer's (category `decklink`): a port opened in a mode, refused
 one, lost or reopened, and a card output falling behind (a second with 5% or more of
 its frames repeated, the server's own line, or any dropped) and keeping up again after
-5 good seconds, on the change only. A page that drew nothing new for 5 s being reloaded
-is under `output`. Trouble that
+5 good seconds, on the change only. A silent page being reloaded (nothing new for 5 s,
+or nothing at all 10 s after sending started), each attempt, is under `output`. Trouble that
 continues (a probe socket that will not open, every probe failing to send) is logged
 when it starts and when it ends, not on every try. Healthy frames are not logged.
 Tokens never are: every line has the query and fragment cut from any address in it
@@ -658,6 +692,7 @@ it can).
 | `Sources/StageUtilityCEFHostAPI/` | The browser host's C API, and the few lines that open the host at run time. |
 | `CEFHost/` | The browser host, over CEF, built with CMake. |
 | `Tests/StageUtilityOutputCoreTests/` | swift-testing tests of the core. Nothing that needs Chromium running is unit-tested; that is driven end to end. |
+| `Tests/StageUtilityOutputTests/` | The app's own types over a fake browser host (the C table, filled with Swift closures): what a surface reports when Chromium cannot make its browser. Still no Chromium. |
 | `Vendor/DeckLink/`, `Sources/DeckLinkShim/`, `Sources/DeckLinkKit/`, `Sources/DeckLinkProbe/` | The DeckLink layer: the vendored SDK headers, the C++ shim and its scheduler, the Swift ports and Metal conversion, and a bench tool. See [DECKLINK.md](DECKLINK.md). |
 | `Tests/DeckLinkKitTests/` | The scheduler on a software clock, the driver with none installed, and the Metal conversion on this Mac's GPU. |
 

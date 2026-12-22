@@ -1,14 +1,7 @@
-// branding-image-store.ts — the app logo, empty-slot logo, default avatar and app icon, kept
-// as files rather than base64 inside settings.
+// branding-image-store.ts — the app logo, empty-slot logo, default avatar and app icon.
 //
-// They used to live inline, which cost twice over. Two of them ride in stage:state,
-// so 168 KB of base64 was re-sent to every display on every state change — 77% of
-// the whole payload — where a URL is forty bytes and is fetched once and cached
-// forever. And settings.json was 435 KB of which 431 KB was image data, so patching
-// a single boolean re-serialised the lot.
-//
-// The stored value is a `/branding-images/<hash>.<ext>` URL. `<img src>` accepts it
-// exactly as it accepted a data URL, so nothing downstream had to change.
+// Stored as files and referenced by `/branding-images/<hash>.<ext>` URL, so stage:state
+// and settings writes stay small; `<img src>` takes the URL as it took a data URL.
 
 import { LOGO_LIMIT_LABEL, MAX_LOGO_DATA_URL_CHARS } from "../types/limits.js";
 import { isDataUrl, readImage, saveImage } from "./image-files.js";
@@ -52,9 +45,6 @@ export function looksLikeStoredRef(v: unknown): v is string {
   return typeof v === "string" && STORED_REF.test(v);
 }
 
-/** The longest data URL a branding image may arrive as (~1.5 MB of image). */
-export const MAX_BRANDING_DATA_URL_CHARS = MAX_LOGO_DATA_URL_CHARS;
-
 /**
  * Why `v` is not a branding image value a save takes, or null when it is: null,
  * an image data URL within the cap, or — where `storedRefAllowed` — the shape of
@@ -66,7 +56,7 @@ export function brandingImageProblem(v: unknown, storedRefAllowed: boolean): str
   if (v === null) return null;
   if (storedRefAllowed && looksLikeStoredRef(v)) return null;
   if (!isDataUrl(v)) return `must be an image data URL${storedRefAllowed ? ", a stored image" : ""} or null`;
-  if (v.length > MAX_BRANDING_DATA_URL_CHARS) return `is too large (max ~${LOGO_LIMIT_LABEL})`;
+  if (v.length > MAX_LOGO_DATA_URL_CHARS) return `is too large (max ~${LOGO_LIMIT_LABEL})`;
   return null;
 }
 

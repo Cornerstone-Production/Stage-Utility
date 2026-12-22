@@ -2,7 +2,13 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { XIcon } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { errorMessage } from "@main/services/errors";
+// Not report-failure's logFailure, which says the same: the public pages share this kit, and report-failure is not in
+// their bundle (scripts/servicecue-public-build.test.ts). client-log already is, and stays quiet on a public page.
+import { logToServer } from "../../lib/client-log";
+import { useResyncOn } from "../../lib/use-resync-on";
 import { Button } from "./button";
+import { ErrorNote } from "./error-note";
 
 // ── Low-level Radix primitives (re-exported for advanced use) ─────────────────
 
@@ -123,12 +129,21 @@ interface DialogProps {
   /** Label on the primary action button. Defaults to "Confirm". */
   confirmLabel?: string;
   confirmDisabled?: boolean;
-  onConfirm?: () => void;
+  /**
+   * Closes the dialog, unless it returns false. One that returns a promise keeps the
+   * dialog open, Confirm off, until it settles, and closes only if it resolves to
+   * anything but false: a write that failed resolves false and keeps what was typed.
+   * A rejection keeps it open too, says why in the dialog until the next attempt, and
+   * is logged as a fault in the caller.
+   */
+  onConfirm?: () => void | boolean | Promise<void | boolean>;
   /** Optional controlled open state. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   children?: React.ReactNode;
 }
+
+const TEXT_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel", "password", "number"]);
 
 export function Dialog({
   trigger,
@@ -146,9 +161,39 @@ export function Dialog({
   const isOpen = isControlled ? open : internalOpen;
   const setOpen = isControlled ? (onOpenChange ?? (() => {})) : setInternalOpen;
 
+  const [busy, setBusy] = React.useState(false);
+  const [failure, setFailure] = React.useState<string | null>(null);
+  // A message about one attempt does not outlive the dialog it was shown in.
+  useResyncOn([isOpen], () => setFailure(null));
+
   function handleConfirm() {
-    onConfirm?.();
-    setOpen(false);
+    if (confirmDisabled || busy) return;
+    const outcome = onConfirm?.();
+    if (!(outcome instanceof Promise)) {
+      if (outcome !== false) setOpen(false);
+      return;
+    }
+    setFailure(null);
+    setBusy(true);
+    outcome
+      .then(
+        (ok) => ok !== false && setOpen(false),
+        (err: unknown) => {
+          logToServer("settings", `could not finish "${title}": ${errorMessage(err)}`);
+          setFailure(errorMessage(err));
+        },
+      )
+      .finally(() => setBusy(false));
+  }
+
+  // Enter in a single-line field confirms, as it does in a native dialog. Only an <input> of a typing kind: a textarea
+  // needs Enter for a newline, and Enter on a focused button (Cancel, a page tile, a select) already clicks that button.
+  // A key that commits an IME composition is not a confirm either.
+  function confirmOnEnter(e: React.KeyboardEvent) {
+    if (e.key !== "Enter" || e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (!(e.target instanceof HTMLInputElement) || !TEXT_INPUT_TYPES.has(e.target.type)) return;
+    e.preventDefault();
+    handleConfirm();
   }
 
   return (
@@ -162,6 +207,7 @@ export function Dialog({
       <DialogPortal>
         <DialogOverlay />
         <DialogPrimitive.Content
+          onKeyDown={confirmOnEnter}
           className={cn(
             "fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2",
             "w-full max-w-sm rounded-xl border border-line-strong bg-bg p-6 shadow-xl",
@@ -179,6 +225,7 @@ export function Dialog({
             </DialogPrimitive.Description>
           )}
           {children && <div className="mb-4">{children}</div>}
+          {failure && <ErrorNote className="mb-4">{failure}</ErrorNote>}
           <div className="flex items-center justify-end gap-2">
             <DialogPrimitive.Close asChild>
               <Button variant="transparent" size="small">Cancel</Button>
@@ -186,7 +233,7 @@ export function Dialog({
             <Button
               variant="accent"
               size="small"
-              disabled={confirmDisabled}
+              disabled={confirmDisabled || busy}
               onClick={handleConfirm}
             >
               {confirmLabel}

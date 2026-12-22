@@ -212,7 +212,11 @@ describe("leaving the service", () => {
     const manifests = t.mock.method(sampleArchive, "writeManifest", async () => {});
     const released = t.mock.method(sampleArchive, "closeService", async () => {});
     await tickNoItem(T0 + 25 * MIN, "occ-a");
-    await new Promise((r) => setImmediate(r)); // closeService follows writeManifest's promise
+    // SPL closes run in order on one chain, behind any earlier test's real manifest
+    // write, so closeService can land after the tick returns. Wait on the chain
+    // itself: this suite mocks Date and setTimeout, so a timer-based poll here
+    // never wakes, and once hung CI for 120 s.
+    await (splRecorder as unknown as { archiveClosing: Promise<void> }).archiveClosing;
 
     // Only this test's service counts. An earlier test's close (its record was
     // closed by a mode drop) chains a real manifest write before closeService,

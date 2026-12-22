@@ -1,34 +1,17 @@
-// main/services/video/ffmpeg-system.ts — finding the operating system's own
-// ffmpeg, and knowing whether it can do what the Video relay's audio features
-// need of it: decode AAC, encode Opus, read HTTP and write RTSP.
+// main/services/video/ffmpeg-system.ts — finding the operating system's own ffmpeg, and whether it can decode AAC,
+// encode Opus, read HTTP and write RTSP. The server never downloads ffmpeg: the OS package manager patches it.
 //
-// The server never downloads ffmpeg: the OS package manager patches it with
-// ordinary system updates. It is looked for in this order:
-//   1. the path set in Advanced (and only that, when one is set: a wrong path
-//      is reported, not quietly replaced by another ffmpeg);
-//   2. every ABSOLUTE directory on PATH (a relative or empty entry would be
-//      searched relative to the server's working directory, so it is skipped);
-//   3. /opt/homebrew/bin and /usr/local/bin on macOS and Linux, because a
-//      launchd service starts with a PATH that has no Homebrew in it.
+// Lookup order: the path set in Advanced (only that when set: a wrong path is reported, not replaced); every ABSOLUTE
+// directory on PATH (a relative or empty entry would resolve against the server's working directory); then
+// /opt/homebrew/bin and /usr/local/bin, because a launchd service has no Homebrew on PATH.
 //
-// What the server will run is limited, because the path comes from a settings
-// write. A candidate, from any of the three, is used only if:
-//   - its file name is exactly `ffmpeg` (`ffmpeg.exe` on Windows, any case);
-//   - the file it RESOLVES to (realpath) is named the same, so a link called
-//     ffmpeg that points at some other program is refused, while Homebrew's
-//     link into its Cellar is not;
-//   - on macOS and Linux, that resolved file is not writable by group or other
-//     and its directory is not writable by other (so /tmp and /var/tmp are out).
-// On Windows a configured path, and the file it resolves to, must be on a drive
-// (`C:\...`): a network share or device path (`\\host\share\`, `\\?\`) would
-// run a file from another machine. Not checked: who can write to the file's
-// folder on Windows, and the folders above the immediate one on macOS and Linux.
+// The path comes from a settings write, so a setting must not make the server run another program: the file and what
+// it resolves to must both be named `ffmpeg`, must not be group/other-writable (nor its directory other-writable),
+// and on Windows must be on a drive, not a network or device path. Not checked: who can write to the file's folder
+// on Windows, or the folders above the immediate one elsewhere.
 //
-// The candidate must then pass the capability check. It runs once per
-// configured path and the answer, good or bad, is kept until the path setting is
-// saved again (setFfmpegPath), so nothing here costs a spawn per caller.
-//
-// Failures are returned. Nothing here throws for a missing or broken ffmpeg.
+// The capability check runs once per configured path; the answer, good or bad, is kept until the path is saved again
+// (setFfmpegPath). Failures are returned, never thrown.
 
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
@@ -40,6 +23,7 @@ import { errorMessage } from "../errors.js";
 import { WriteQueue } from "../write-queue.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { ffmpegPathStore, loadFfmpegPath } from "./ffmpeg-path-store.js";
+import { isOneLine, MAX_PATH_LENGTH } from "../../types/is-record.js";
 
 /** Long enough for a cold start of a 80 MB binary on a slow disk; short enough
  *  that a hung one cannot hold up whatever asked. */
@@ -68,8 +52,7 @@ function isAbsoluteFor(p: string, platform: NodeJS.Platform): boolean {
 /** Why `p` cannot be the configured path, or null when it can. Existence is not
  *  looked at here. */
 export function configuredPathProblem(p: string, platform: NodeJS.Platform = process.platform): string | null {
-  // eslint-disable-next-line no-control-regex
-  if (p.length > 1024 || /[\u0000-\u001f\u007f]/.test(p)) return "That path is not valid.";
+  if (!isOneLine(p, MAX_PATH_LENGTH)) return "That path is not valid.";
   if (platform === "win32" && /^[\\/]{2}/.test(p)) return "Use a path on a local drive, like C:\\tools\\ffmpeg.exe, not a network share or device path.";
   if (!namesFfmpeg(p, platform)) return "The path must name an ffmpeg executable.";
   if (!isAbsoluteFor(p, platform)) {
@@ -97,18 +80,18 @@ interface Why {
 
 type RunResult = { ok: true; stdout: string } | ({ ok: false } & Why);
 
+/** A failure whose detail says no more than its reason unless given one. */
+const failure = (reason: string, detail: string = reason): { ok: false } & Why => ({ ok: false, reason, detail });
+
 function run(file: string, args: string[], timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve) => {
     execFile(file, args, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
       if (!err) return resolve({ ok: true, stdout });
       const e = err as { killed?: boolean; code?: unknown };
-      if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve({ ok: false, reason: "printed more than 8 MB", detail: "printed more than 8 MB" });
-      if (e.killed === true) {
-        const t = `did not answer within ${timeoutMs / 1000} s`;
-        return resolve({ ok: false, reason: t, detail: t });
-      }
+      if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(failure("printed more than 8 MB"));
+      if (e.killed === true) return resolve(failure(`did not answer within ${timeoutMs / 1000} s`));
       // errorMessage() quotes the command line, which holds the path.
-      resolve({ ok: false, reason: "it exited with an error", detail: errorMessage(err) });
+      resolve(failure("it exited with an error", errorMessage(err)));
     });
   });
 }
@@ -135,12 +118,12 @@ const REAL_FS: FsOps = { realpath: (p) => fs.realpath(p), isRunnable: isRunnable
 
 /** The rules in the header, applied to one candidate that exists. */
 async function vet(candidate: string, platform: NodeJS.Platform, ops: FsOps): Promise<Vetted> {
-  const refuse = (why: string, detail: string): Vetted => ({
+  const refuse = (why: string, detail: string = why): Vetted => ({
     ok: false,
     reason: `the ffmpeg found was refused: ${why}`,
     detail: `found at ${candidate} but it was refused: ${detail}`,
   });
-  if (!namesFfmpeg(candidate, platform)) return refuse("its file name is not ffmpeg", "its file name is not ffmpeg");
+  if (!namesFfmpeg(candidate, platform)) return refuse("its file name is not ffmpeg");
   let resolved: string;
   try {
     resolved = await ops.realpath(candidate);
@@ -317,7 +300,7 @@ export function createFfmpegFinder(deps: FfmpegFinderDeps): { find: () => Promis
     }
     const checked = await check(candidate, resolved, deps.timeoutMs ?? CHECK_TIMEOUT_MS);
     if (!checked.ok) return fail(checked.reason, checked.detail);
-    console.log(`[video] ffmpeg ${scrub(checked.version)} at ${scrub(candidate)}${resolved === candidate ? "" : ` (resolves to ${scrub(resolved)})`}`);
+    console.log(`[video] ffmpeg ${scrub(checked.version)} at ${scrub(candidate)}${scrub(resolved === candidate ? "" : ` (resolves to ${resolved})`)}`);
     return { ok: true, path: candidate, resolvedPath: resolved, version: checked.version, source };
   }
 

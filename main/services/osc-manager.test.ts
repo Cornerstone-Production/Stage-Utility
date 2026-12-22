@@ -23,6 +23,9 @@ const { decodePacket, encodeMessage } = await import("./osc-codec.js");
 const { oscStore } = await import("./osc-store.js");
 const { settingsStore } = await import("./settings-store.js");
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
 const BY_NAME = "22222222-2222-4222-8222-222222222222";
@@ -78,6 +81,113 @@ async function setTargets(list: typeof TARGETS): Promise<void> {
 beforeEach(() => setTargets(TARGETS));
 
 const values = () => oscManager.getFeedback().values;
+
+describe("a send with an argument that cannot be encoded", () => {
+  test("rejects, so the route replies with the reason and nothing goes out", async () => {
+    await assert.rejects(oscManager.send(BY_IP, "/ch/01/mix/fader", [{ type: "i", value: 2 ** 31 }]), /OSC argument 1 \(i\)/);
+  });
+});
+
+describe("a keepalive that cannot be sent", () => {
+  const DOWN = "33333333-3333-4333-8333-333333333333";
+  const flush = async () => {
+    for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  test("marks the target down, says so once per outage, and brings it back on the next success", async (t) => {
+    const warned = captureConsole(t, "warn");
+    const logged = captureConsole(t, "log");
+    (oscManager as unknown as { ensureSendSocket: () => void }).ensureSendSocket();
+    const sock = (oscManager as unknown as { sendSocket: dgram.Socket }).sendSocket;
+    let failing = true;
+    t.mock.method(sock, "send", ((_buf: Buffer, _port: number, _host: string, cb: (err: Error | null) => void) => {
+      cb(failing ? new Error("send ENETUNREACH") : null);
+    }) as never);
+    await setTargets([{ id: DOWN, name: "Keepalive desk", enabled: true, config: { host: IP_HOST, port: 8000, subscribeAddress: "/xremote", subscribeIntervalSec: 1 } }] as never);
+    await flush();
+    const state = () => oscManager.listTargets().find((x) => x.id === DOWN);
+    assert.equal(state()?.connection, "error", "a dead target still reads connected");
+    assert.match(state()?.message ?? "", /keepalive could not be sent.*ENETUNREACH/);
+    const said = () => warned.filter((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("is down")).length;
+    assert.equal(said(), 1, warned.join("|"));
+
+    // An edit re-fires the keepalive: the outage is neither hidden nor said again.
+    oscManager.reapply();
+    await flush();
+    assert.equal(state()?.connection, "error", "a reapply painted connected over the outage");
+    assert.equal(said(), 1, "the outage was said again");
+
+    failing = false;
+    oscManager.reapply();
+    await flush();
+    assert.equal(state()?.connection, "connected");
+    assert.equal(state()?.message, null);
+    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("reachable again")), logged.join("|"));
+  });
+});
+
+// A subscribe address saved before the codec refused one past 256 characters:
+// encoding it threw inside fire(), synchronously, so oscManager.init() threw at
+// boot and integration-manager, which awaits it with RossTalk, SenSource and TSL
+// after it, started none of them.
+describe("a stored subscribe address the codec will not encode", () => {
+  test("marks only that target down, says so once, and init() still finishes", async (t) => {
+    const warned = captureConsole(t, "warn");
+    captureConsole(t, "log");
+    const LONG = "44444444-4444-4444-8444-444444444444";
+    const FINE = "55555555-5555-4555-8555-555555555555";
+    (oscManager as unknown as { ensureSendSocket: () => void }).ensureSendSocket();
+    const sock = (oscManager as unknown as { sendSocket: dgram.Socket }).sendSocket;
+    t.mock.method(sock, "send", ((_buf: Buffer, _port: number, _host: string, cb: (err: Error | null) => void) => cb(null)) as never);
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([
+      { id: LONG, name: "Long address", enabled: true, offMeansOff: true, config: { host: IP_HOST, port: 8000, subscribeAddress: `/${"x".repeat(300)}`, subscribeIntervalSec: 1 } },
+      { id: FINE, name: "Fine address", enabled: true, offMeansOff: true, config: { host: IP_HOST, port: 8001, subscribeAddress: "/xremote", subscribeIntervalSec: 1 } },
+    ]), "utf8");
+    await settingsStore.patch({ oscFeedbackPort: PORT });
+    await oscStore.reload();
+    await oscManager.init();
+    for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+    const state = (id: string) => oscManager.listTargets().find((x) => x.id === id);
+    assert.equal(state(FINE)?.connection, "connected", "the other target's keepalive did not go out");
+    assert.equal(state(LONG)?.connection, "error", "a target whose keepalive cannot be built reads connected");
+    assert.match(state(LONG)?.message ?? "", /OSC address is at most 256 characters/);
+    assert.equal(warned.filter((l) => l.startsWith("[osc]") && l.includes("Long address") && l.includes("is down")).length, 1, warned.join("|"));
+    await oscManager.whenListening();
+  });
+});
+
+describe("the feedback map is bounded", () => {
+  const held = () => Object.keys(values()).length;
+  const CAP = 4096;
+
+  test("a sender inventing addresses stops growing it at the cap, said once; held keys keep updating", async (t) => {
+    const warned = captureConsole(t, "warn");
+    const map = (oscManager as unknown as { feedback: Map<string, unknown> }).feedback;
+    t.after(() => map.clear());
+    map.clear();
+    const stranger = "192.0.2.91";
+    oscManager.receive(encodeMessage("/held", [{ type: "i", value: 1 }]), stranger);
+    for (let i = 0; i < CAP + 500; i++) oscManager.receive(encodeMessage(`/invented/${i}`, [{ type: "i", value: i }]), stranger);
+    assert.equal(held(), CAP, "the map did not stop at its cap");
+    assert.equal(warned.filter((l) => l.startsWith("[osc]") && l.includes("feedback map holds")).length, 1, warned.join("|"));
+    oscManager.receive(encodeMessage("/held", [{ type: "i", value: 2 }]), stranger);
+    assert.equal(values()["*::/held"], 2, "a key already held stopped updating at the cap");
+    assert.equal(values()[`*::/invented/${CAP + 400}`], undefined, "a new key was stored past the cap");
+  });
+});
+
+describe("a packet that will not decode", () => {
+  test("is named once per sender on [osc], not once per packet", (t) => {
+    const warned = captureConsole(t, "warn");
+    const whole = encodeMessage("/x", [{ type: "i", value: 1 }]);
+    const truncated = whole.subarray(0, whole.length - 2);
+    for (let i = 0; i < 5; i++) oscManager.receive(truncated, "192.0.2.77");
+    oscManager.receive(truncated, "192.0.2.78");
+    const lines = warned.filter((l) => l.startsWith("[osc]") && l.includes("would not decode"));
+    assert.equal(lines.length, 2, warned.join("|"));
+    assert.ok(lines[0].includes("192.0.2.77") && lines[1].includes("192.0.2.78"), lines.join("|"));
+  });
+});
 
 describe("which target a packet is attributed to", () => {
   test("an IP-configured target keeps its own key", () => {
@@ -352,9 +462,14 @@ describe("the socket is wired to the ingest path", () => {
     const sender = dgram.createSocket("udp4");
     const packet = encodeMessage("/still/listening", [{ type: "i", value: 42 }]);
     try {
+      // Wait for the broadcast that CARRIES this datagram's value, not for any
+      // osc:feedback: earlier tests' receive() calls leave a throttled
+      // broadcast (200ms) pending, and one landing between the listener and
+      // the datagram resolved this early, before the packet had arrived.
       const fed = new Promise<void>((resolve) => {
-        addBroadcastListener((channel) => {
-          if (channel === "osc:feedback") resolve();
+        addBroadcastListener((channel, payload) => {
+          const values = (payload as { values?: Record<string, unknown> } | undefined)?.values;
+          if (channel === "osc:feedback" && values?.["*::/still/listening"] === 42) resolve();
         });
       });
       await new Promise<void>((resolve, reject) => {
@@ -491,7 +606,7 @@ describe("OSC targets are switched on", () => {
     await oscManager.whenListening();
   });
 
-  test("when the bridge cannot save, the store's list reads off, so an export carries them off, and the flag stays", async (t) => {
+  test("when the bridge cannot save, the file still says off, so an export carries them off, and the flag stays", async (t) => {
     captureConsole(t, "log");
     const warned = captureConsole(t, "warn");
     const OFF = "bcbcbcbc-0000-4000-8000-00000000000e";
@@ -505,9 +620,29 @@ describe("OSC targets are switched on", () => {
     } finally {
       await fs.chmod(TMP, 0o755);
     }
-    assert.equal((await oscStore.load()).find((x) => x.id === OFF)?.enabled, false, "the store's list shows beta.4's off ON after the failed save");
+    // An export reads the file, which the failed save left as it was: off.
+    const onDisk = JSON.parse(await fs.readFile(path.join(TMP, "osc-targets.json"), "utf8")) as { id: string; enabled: boolean }[];
+    assert.equal(onDisk.find((x) => x.id === OFF)?.enabled, false, "the file shows beta.4's off ON after the failed save");
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the running targets show beta.4's off ON");
     assert.equal((await settingsStore.load()).oscTargetsSwitchedOn, true, "the flag went with the targets unsaved");
     assert.ok(warned.some((l) => l.includes("runs again at the next start")), `no [osc] warning: ${warned.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("what a read switched on is judged against the file the start reads, not an earlier read of one since saved over", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const T = "bcbcbcbc-0000-4000-8000-00000000000f";
+    const target = { id: T, name: "Saved over", config: { host: IP_HOST, port: 8000 } };
+    // An earlier release's file: off, unmarked. Reading it switches the target on.
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ ...target, enabled: false }]), "utf8");
+    await oscStore.reload();
+    // The operator then saves it on, with the mark; the file no longer holds anything to switch on.
+    await oscStore.save([{ ...target, enabled: true, offMeansOff: true }]);
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
+    await oscManager.init();
+    // A read left over from the file as it WAS made the beta.4 bridge keep this one off.
+    assert.equal(oscManager.listTargets().find((x) => x.id === T)?.enabled, true, "a target the operator saved on was kept off by a read of the file before the save");
     await oscManager.whenListening();
   });
 

@@ -14,13 +14,15 @@
 // devices, endpoints and the default patch are the building's, and a variant is
 // an overlay of overrides on top of whatever the destination's own patch says.
 
-import { collectBundleParts, pickBoards, pickSlots, bundleEnvelope } from "./view-export.js";
+import { collectBundleParts, pickBoards, pickSlots, bundleEnvelope, withinImportLimit } from "./view-export.js";
 import { forEachSlotsGrid, gridBoardId, viewBoardId } from "./slot-boards.js";
 import { viewsStore } from "./views-store.js";
 import { slotsStore } from "./slots-store.js";
 import { patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
+import { readablePresets } from "./slot-shape.js";
 import { stageController } from "./stage-controller.js";
+import { Refused } from "./refused.js";
 import { scrub } from "./scrub.js";
 import type { ViewBundle } from "../types/view-bundle.js";
 
@@ -71,7 +73,7 @@ async function buildPlan(
   const type = types.find((t) => t.id === opts.serviceTypeId);
   // Loudly, before anything is read: a bundle naming a service type this server
   // has never heard of is a file the far end cannot describe either.
-  if (!type) throw new Error(`plan export — unknown service type ${opts.serviceTypeId}`);
+  if (!type) throw new Refused(`plan export — unknown service type ${opts.serviceTypeId}`);
 
   const all = await viewsStore.load();
   const defaults = await slotsStore.allDefaults();
@@ -98,7 +100,7 @@ async function buildPlan(
   });
 
   if (roots.length === 0) {
-    throw new Error(`plan export — nothing to export for ${type.name}: no view has a slot board for it`);
+    throw new Refused(`plan export — nothing to export for ${type.name}: no view has a slot board for it`);
   }
 
   const parts = await collectBundleParts(all, roots);
@@ -126,7 +128,8 @@ async function buildPlan(
     }
   }
 
-  const presets = opts.presets ? await presetsStore.load() : [];
+  // Each layout as a reader sees it: a slot the import would refuse is left out.
+  const presets = opts.presets ? readablePresets(await presetsStore.load()) : [];
 
   const bundle: ViewBundle = {
     ...(await bundleEnvelope()),
@@ -153,12 +156,10 @@ export async function buildPlanBundle(
   opts: PlanExportOptions,
   deps: PlanExportDeps = controllerTypes,
 ): Promise<ViewBundle> {
-  const { bundle, boards } = await buildPlan(opts, deps);
+  const { bundle: whole, boards } = await buildPlan(opts, deps);
+  const bundle = withinImportLimit(whole);
   const patch = bundle.sideData.patchVariants?.length ?? 0;
-  // The counts are built first and scrubbed as one string rather than
-  // interpolated raw. They are numbers and cannot forge a line, but the log
-  // scan's barrier is syntactic on purpose — an exemption for "obviously safe"
-  // is how a scan stops being a scan.
+  // Scrubbed as one string: the log scan is syntactic.
   const counts =
     `${bundle.views.length} views, ${boards} boards, ` +
     `patch ${patch ? "yes" : "no"}, presets ${bundle.sideData.presets?.length ?? 0}`;
@@ -167,12 +168,8 @@ export async function buildPlanBundle(
 }
 
 /**
- * What the dialog shows before the download.
- *
- * Built by the SAME code path with every section on, so the counts cannot
- * disagree with the file — INCLUDING the slots scope, which the caller passes.
- * Counted always at "type", the boards and rows line sat still while the
- * segmented control moved to "every type on those views" and the file grew.
+ * What the dialog shows before the download. Same path as the file, slots scope
+ * included, so the counts cannot disagree.
  */
 export async function planExportPreview(
   serviceTypeId: string,

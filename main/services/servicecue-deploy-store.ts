@@ -6,11 +6,10 @@
 // token's does, and they are read back only for that origin: credentials saved for one page are
 // not for another a stranger typed in. The routes drop them when the address changes.
 
+import { DEPLOY_SECRET_SLOT } from "./secret-slots.js";
 import { secretsStore } from "./secrets.js";
 import { ACCOUNT_ID_PATTERN } from "./servicecue-cloudflare.js";
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
-
-export const DEPLOY_SECRET_SLOT = "servicecue-deploy";
 
 export interface DeployCredentials {
   accountId: string;

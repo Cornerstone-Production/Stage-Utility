@@ -49,7 +49,9 @@ of the next hour, UTC, it dispatches the release workflow on `beta`, which runs 
 once and releases every merge since the last tag together. A later merge cancels the
 waiting run and starts its own for the same hour, so the hour's merges go out as one
 release. A merge less than two minutes before the hour waits for the hour after, so a
-burst of merges at :59 is one release, not two. The wait logs when it will dispatch, and
+burst of merges at :59 is one release, not two. The merge only sends a
+`repository_dispatch`, and the wait runs from that, so its hour-long run reports on the
+default branch, not as a pending check on `beta`'s head or the release PR. The wait logs when it will dispatch, and
 when it has:
 
 ```
@@ -123,6 +125,12 @@ stage-utility-<version>-<os>-<arch>.tar.gz
 
 Targets: `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win-x64`.
 
+The build refuses to archive an interface built from older files than the tree it
+packs, and it checks each Node runtime against nodejs.org's `SHASUMS256.txt` only
+after verifying that list's signature (`gpg`) against the release keys pinned in
+`scripts/node-release-keys.asc`. Refresh that file from the active keys of
+`github.com/nodejs/release-keys` when the Node team rotates a signer.
+
 When the release's tree has the [Mac output helper](../kiosk-devices.md#installing-the-mac-output-helper)
 (`helper/macos/build-app.sh`), it is built too, on two macOS runners side by side, one
 per architecture, and the same release carries two more assets:
@@ -188,6 +196,27 @@ error annotation, and every Mac helper and Windows kiosk refuses that release, s
 on the version it has, until a signed one. A partial or mismatched set is never
 attached.
 
+### A tag that moved is not published
+
+Because releases here are immutable, each published release is also locked to the
+commit its tag is at when the release is created; GitHub refuses to move or delete
+that tag afterwards. The tag is pushed minutes earlier, before the builds, so just
+before `gh release create` the artifacts job reads the tag from GitHub (`git
+ls-remote origin`, not its own checkout) and publishes only when it is still at the
+commit the release job pushed it at. A tag that moved in between, is gone, or cannot
+be read is refused on the run page, and so is a release job that handed over no
+well-formed commit:
+
+```
+Release commit: v1.29.1-beta.5 is at <commit> on GitHub, but the release job tagged <commit>, so v1.29.1-beta.5 is not published: the release would lock the moved tag for good. Put the tag back at <commit> and rerun this job.
+```
+
+Nothing is published then: the tag stays pushed with no release, and a server only
+updates to a published release. Put the tag back and re-run the failed jobs. This
+catches a tag moved by mistake while the builds run. It is not a control against
+someone who can write to the repository, who can still move a tag in the seconds
+between the check and the create; tag rulesets are the control for that.
+
 ## The release signing key
 
 The private key exists only as the GitHub Actions secret `RELEASE_SIGNING_KEY`. The
@@ -225,7 +254,7 @@ build toolchain — installed or to update. About 45 to 55 MB compressed and 150
 disk, most of it the runtime.
 
 The server is bundled into one file, `server.mjs`, with its pure-JavaScript
-packages (`fflate`, `read-excel-file`, `write-excel-file`) inside it. One package
+packages (`fflate`, `sax`, `write-excel-file`) inside it. One package
 cannot be: `sharp`, which converts stage-plot backgrounds, loads a compiled image
 library for the machine it runs on. The bundle leaves it as an import, and each
 archive carries a `node_modules/` beside `server.mjs` holding `sharp`, its JavaScript
@@ -241,8 +270,8 @@ compiled into `build/` by Vite. Nothing is compiled per platform.
 GitHub App, and from nobody else. A repository ruleset on both branches enforces that
 (step 5 below): it requires a pull request and restricts updates, and its bypass list
 names only those two. The workflow's own `GITHUB_TOKEN` cannot be put on that list, so
-the release job pushes the version-bump commit and the tag with a token minted from the
-app, in the step right before the push, which works with or without the ruleset. The token is scoped to this repository and to contents, and is revoked when the
+the release job pushes the version-bump commit and the tag, in one atomic push so
+neither lands without the other, with a token minted from the app, in the step right before the push, which works with or without the ruleset. The token is scoped to this repository and to contents, and is revoked when the
 job ends. The job's own token is read-only for contents.
 
 The app's private key is a secret of the `release` environment, not of the

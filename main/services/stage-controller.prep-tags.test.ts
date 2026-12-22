@@ -8,18 +8,21 @@
 //   - the roster tick re-resolves when ONLY the tags changed, and says so
 //   - a credential change forgets what the old credentials read
 //
-// Only `pcoService.listPersonPrepTags` and `listTeamMembers` are stubbed: they are
+// Only `pcoServicesApi.listPersonPrepTags` and `listTeamMembers` are stubbed: they are
 // the network.
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach } from "node:test";
 import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
+import type { Slot, TeamMemberDTO } from "../types/stage.js";
 
 tempDataDir("stage-prep-tags-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } = await import("./service-window.js");
 
 type Internals = {
@@ -27,14 +30,12 @@ type Internals = {
   broadcast: () => void;
   teamMembers: TeamMemberDTO[];
   teamMembersKey: string | null;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   prepTags: { map: ReadonlyMap<string, unknown>; reset: () => void };
   fetchTeamMembers: (serviceTypeId: string, planId: string, opts?: { fresh?: boolean }) => Promise<void>;
   rosterRefreshTick: () => Promise<void>;
 };
 const ctl = stageController as unknown as Internals;
-const svc = pcoService as unknown as { listPersonPrepTags: unknown; listTeamMembers: unknown };
+const svc = pcoServicesApi as unknown as { listPersonPrepTags: unknown; listTeamMembers: unknown };
 const realTags = svc.listPersonPrepTags;
 const realRoster = svc.listTeamMembers;
 const realBroadcast = ctl.broadcast;
@@ -74,8 +75,7 @@ beforeEach(() => {
   broadcasts = 0;
   ctl.broadcast = () => void broadcasts++;
   ctl.state = { ...ctl.state, pcoConfigured: true, serviceTypeId: "1001", planId: "2001" };
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoHttp, "app", "secret");
   ctl.teamMembers = [];
   ctl.teamMembersKey = null;
   ctl.prepTags.reset();
@@ -172,10 +172,9 @@ describe("prep tags through a credential change", () => {
   it("are forgotten, and read again under the new credentials", async () => {
     await ctl.fetchTeamMembers("1001", "2001");
     assert.equal(ctl.prepTags.map.size, 1);
-    stageController.setPcoCredentials(null, null);
+    pcoHttp.configure(null, null);
     assert.equal(ctl.prepTags.map.size, 0, "tags read under the old credentials must not outlive them");
-    ctl.pcoAppId = "app2";
-    ctl.pcoSecret = "secret2";
+    setPcoAccount(pcoHttp, "app2", "secret2");
     await ctl.fetchTeamMembers("1001", "2001");
     assert.equal(tagCalls, 2, "the new credentials get their own read");
     assert.equal(ctl.prepTags.map.size, 1);

@@ -13,6 +13,7 @@ import { ClockIcon, ChevronRightIcon, DownloadIcon, DropletIcon } from "lucide-r
 
 import { applyReplyUnlessPushed, invoke, onNotification, type ApiError } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
+import { logFailure } from "../../lib/report-failure";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { useHistoryLists } from "../../lib/use-history-lists";
 import { useServerNow } from "@renderer/lib/server-clock";
@@ -531,7 +532,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     splSettled,
     failed: listsFailed,
     reload,
-    reloadAttendance,
   } = useHistoryLists({
     spl: true,
     seed: { timeline: shown?.last.timeline, attendance: shown?.last.attendance, spl: shown?.last.spl },
@@ -592,8 +592,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   }, [selectedKey]);
 
   const [day, setDay] = useState<string | null>(null);
-  // Editing the service window (times) in the detail view.
-  const [editingTimes, setEditingTimes] = useState(false);
+  // The service the window form and the merge panel were opened for. Keyed,
+  // not a flag: a form is open only on its own service, and every write sends
+  // that service's key.
+  const [editingFor, setEditingFor] = useState<string | null>(null);
   const [editStart, setEditStart] = useState("");
   const [editEnd, setEditEnd] = useState("");
   /** The zone the open form was filled in, and so the zone it is read back in.
@@ -606,9 +608,15 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
    *  operator's edit arriving over SSE) drops through without clobbering a row
    *  being typed in elsewhere in the table. */
   const [itemTimeDraft, setItemTimeDraft] = useState<Record<string, { start: string; end: string }>>({});
-  /** Rows with a save in flight, so a double-click cannot send two. */
-  const [itemTimeSaving, setItemTimeSaving] = useState<Set<string>>(new Set());
-  const [merging, setMerging] = useState(false);
+  /** Row writes in flight (a row's times by rowKey(), an item's counted flag
+   *  by `counted:` and its id), so a second press cannot send another. */
+  const [rowWrites, setRowWrites] = useState<ReadonlySet<string>>(new Set());
+  const [mergingFor, setMergingFor] = useState<string | null>(null);
+  /** A service action (Save, Recalculate, Rebuild, Merge, Reset pacing) is out,
+   *  its confirm included; every button that writes is disabled until it
+   *  answers. A click is a discrete event, so React renders the disabled button
+   *  before a double-click's second press arrives. */
+  const [busy, setBusy] = useState(false);
   const [mergeTarget, setMergeTarget] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   // Export builder: date range + which sheets. None checked by default — the user
@@ -944,6 +952,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     setAttendance(null);
     setSpl(null);
     setReadFor(NO_READS_ANSWERED);
+    setEditingFor(null);
+    setMergingFor(null);
+    setMergeTarget("");
+    setItemTimeDraft({});
   });
 
   useEffect(() => {
@@ -1170,6 +1182,16 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       confirmLabel: "Delete",
       destructive: true,
     }))) return;
+    // Kept so a refusal can put the row back, less any store the server
+    // announced gone before another refused: see the catch.
+    const tl = list?.find((s) => s.serviceKey === key);
+    const att = attList.find((a) => a.serviceKey === key);
+    const announced = new Set<string>();
+    const offs = [TIMELINE_REMOVED_CHANNEL, ATTENDANCE_REMOVED_CHANNEL].map((ch) =>
+      onNotification(ch, (p) => {
+        if ((p as HistoryRecordRemoved | null)?.serviceKey === key) announced.add(ch);
+      }),
+    );
     setList((prev) => (prev ? prev.filter((s) => s.serviceKey !== key) : prev));
     // deleteServiceRecords removes the attendance record too (same serviceKey,
     // one of the three stores it always names in the confirm dialog above) — if
@@ -1182,11 +1204,19 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     } catch (e) {
       // Say why. The row reappearing on its own — which is all this used to do —
       // reads as a glitch, and the most likely reason for a refusal is one the
-      // operator can act on: the service is still recording.
-      reload();
-      // A failed re-read keeps the optimistic removal above applied, and logs.
-      reloadAttendance();
+      // operator can act on: the service is still recording. The row goes back
+      // from what the page held, not a re-read: a failed re-read empties the
+      // list, and a service still on disk went missing from the page.
+      if (tl && !announced.has(TIMELINE_REMOVED_CHANNEL)) {
+        setList((prev) => (prev && !prev.some((s) => s.serviceKey === key) ? [...prev, tl] : prev));
+      }
+      if (att && !announced.has(ATTENDANCE_REMOVED_CHANNEL)) {
+        setAttList((prev) => (prev.some((a) => a.serviceKey === key) ? prev : [...prev, att]));
+      }
       toast.error(`Couldn't delete that recording: ${errorMessage(e)}`);
+      logFailure("history", "delete a recording", e, key);
+    } finally {
+      for (const off of offs) off();
     }
   }
 
@@ -1228,6 +1258,26 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     // them. Leaving the tiles in place beside the header put Started, Planned,
     // Actual and Avg overrun on screen twice.
     const det = detail; // narrow for the async handler
+    const editingTimes = editingFor === det.serviceKey;
+    const merging = mergingFor === det.serviceKey;
+    /** Whether the page is still on `key` after an await. A write for a service
+     *  the operator has left is refused, and says so. */
+    function stillOn(key: string, what: string): boolean {
+      if (selectedKeyRef.current === key) return true;
+      toast.error(`${what} not sent: the page has moved off the service it was for`);
+      return false;
+    }
+    /** Run one service action at a time: see `busy`. */
+    async function oneAtATime(run: () => Promise<void>) {
+      setBusy(true);
+      try {
+        await run();
+      } finally {
+        setBusy(false);
+      }
+    }
+    /** Close a form only if it is still the one for `key`. */
+    const closeFor = (key: string) => (cur: string | null) => (cur === key ? null : cur);
     const linkedBap = linkBaptisms(baptisms ?? [], detail);
     // The Baptisms entry rides alongside SERVICE_SECTIONS's own three, in the
     // same order the cards actually sit in the page — the header takes this
@@ -1248,7 +1298,24 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       }
       await copyReport(buildReport(det, attendance, spl, linkedBap), "history");
     }
-    function startEditTimes() {
+    /**
+     * Whether the rows' typed times may be dropped. Each row saves with its own
+     * Save; closing or reopening the form, or leaving the service, drops what
+     * was typed and not saved, so that asks first. A row whose Save is out is
+     * not unsaved.
+     */
+    async function mayDropRows(): Promise<boolean> {
+      const unsaved = det.items.filter((it) => itemTimesDirty(it) && !rowWrites.has(rowKey(it))).length;
+      if (!editingTimes || unsaved === 0) return true;
+      return confirm({
+        title: "Discard unsaved item times?",
+        message: `${unsaved === 1 ? "One item has" : `${unsaved} items have`} times typed but not saved. Each item saves with the Save beside it.`,
+        confirmLabel: "Discard",
+        destructive: true,
+      });
+    }
+    async function startEditTimes() {
+      if (!(await mayDropRows())) return;
       // In the APP's zone, the one the server dates the service in. This
       // browser's own zone put an evening service a day out whenever its
       // calendar had rolled past the app's, and the stamps it sent back moved
@@ -1257,7 +1324,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       setEditStart(toZonedTimeInput(det.startedAt, zone));
       setEditEnd(toZonedTimeInput(det.endedAt, zone));
       setItemTimeDraft({}); // rows render from the record until they are typed in
-      setEditingTimes(true);
+      setMergingFor(null);
+      setEditingFor(det.serviceKey);
     }
     /**
      * Send only the fields the operator changed.
@@ -1271,7 +1339,20 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * first reading of its time after the start, so a service that ran past
      * midnight ends on the next day.
      */
-    async function saveTimes(trim = false) {
+    async function toggleMerge() {
+      if (!(await mayDropRows())) return;
+      setMergingFor(merging ? null : det.serviceKey);
+      setEditingFor(null);
+    }
+    async function saveTimes() {
+      if (await mayDropRows()) await sendTimes(false);
+    }
+    async function cancelEditTimes() {
+      if (await mayDropRows()) setEditingFor(closeFor(det.serviceKey));
+    }
+    async function sendTimes(trim: boolean) {
+      const key = det.serviceKey;
+      if (!stillOn(key, trim ? "Trim" : "Times")) return;
       const z = editZone;
       const recordedStart = Date.parse(det.startedAt);
       const startedAt = editStart !== toZonedTimeInput(det.startedAt, z)
@@ -1282,12 +1363,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         ? fromZonedTimeInput(editEnd, Number.isFinite(startMs) ? startMs + HALF_DAY_MS : Date.parse(det.endedAt ?? ""), z)
         : undefined;
       if (!startedAt && !endedAt) {
-        setEditingTimes(false);
+        setEditingFor(closeFor(key));
         return;
       }
       try {
-        await invoke("history:editWindow", { serviceKey: det.serviceKey, startedAt, endedAt, ...(trim ? { trim } : {}) });
-        setEditingTimes(false);
+        await invoke("history:editWindow", { serviceKey: key, startedAt, endedAt, ...(trim ? { trim } : {}) });
+        setEditingFor(closeFor(key));
         setReloadKey((k) => k + 1);
         toast.success("Service times updated");
       } catch (e) {
@@ -1299,10 +1380,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
             message: errorMessage(e),
             confirmLabel: "Trim",
             destructive: true,
-          })) await saveTimes(true);
+          })) await sendTimes(true);
           return;
         }
         toast.error(`Couldn't update times: ${errorMessage(e)}`);
+        logFailure("history", "update times", e);
       }
     }
     async function recalc() {
@@ -1314,6 +1396,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // Say why: a service still recording, or one whose record could not be
         // saved yet, is refused with a reason the operator can act on.
         toast.error(`Recalculate failed: ${errorMessage(e)}`);
+        logFailure("history", "recalculate attendance", e);
       }
     }
     async function rebuildFromRaw() {
@@ -1338,6 +1421,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // Say why. The most likely refusal — the service is still recording —
         // is one the operator can act on.
         toast.error(`Rebuild failed: ${errorMessage(e)}`);
+        logFailure("history", "rebuild history", e);
       }
     }
     async function doResetPacing() {
@@ -1352,24 +1436,31 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // Broadcasts service-timeline:history → detail refreshes via the SSE handler.
       } catch (e) {
         toast.error(`Couldn't reset pacing: ${errorMessage(e)}`);
+        logFailure("history", "reset pacing", e);
       }
     }
     // Other same-day recordings this one could merge into (fix a mis-split service).
     const mergeCandidates = (list ?? []).filter((s) => s.serviceKey !== det.serviceKey && s.serviceDate === det.serviceDate);
     async function doMerge() {
+      const source = det.serviceKey;
       const tgt = mergeCandidates.find((s) => s.serviceKey === mergeTarget);
-      if (!tgt) return;
+      if (!tgt) {
+        setMergeTarget("");
+        toast.error("Merge not sent: the service it was going into is no longer listed. Pick it again.");
+        return;
+      }
       if (!(await confirm({
         title: `Merge into "${tgt.planTitle ?? "the selected service"}"?`,
         message: "This recording's items + attendance samples move into the selected service (matching items aren't duplicated), then THIS record is deleted. Use to reunite a service that was split across two records.",
         confirmLabel: "Merge + delete this",
         destructive: true,
       }))) return;
+      if (!stillOn(source, "Merge")) return;
       try {
-        await invoke("history:merge", { sourceKey: det.serviceKey, targetKey: mergeTarget });
-        setMerging(false);
+        await invoke("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
+        setMergingFor(closeFor(source));
         setMergeTarget("");
-        setSelectedKey(mergeTarget); // jump to the record we merged into
+        setSelectedKey(tgt.serviceKey); // jump to the record we merged into
         reload(); // drop the now-deleted source from the list (avoid a dead row)
         // mergeServiceRecords deletes the source's attendance record too (same
         // serviceKey the timeline's own reload() above just dropped). Its
@@ -1378,11 +1469,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // draw an attendance-only "no items recorded" row and an extra Trends
         // point (rows/Trends both derive from list + attList). Same as
         // deleteService's optimistic removal just above.
-        setAttList((prev) => prev.filter((a) => a.serviceKey !== det.serviceKey));
+        setAttList((prev) => prev.filter((a) => a.serviceKey !== source));
         setReloadKey((k) => k + 1);
         toast.success("Merged");
       } catch (e) {
         toast.error(`Merge failed: ${errorMessage(e)}`);
+        logFailure("history", "merge services", e);
       }
     }
     /** An item stamp as its field shows it: seconds, unlike the service window
@@ -1411,14 +1503,16 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * overlay applied, so the push is as good as the answer and a newer one is
      * better. The answer is shown only when no push reached this tab while the
      * request was out: a client whose stream had dropped, or a round trip longer
-     * than the push, still sees its row change.
+     * than the push, still sees its row change. An answer for a service the
+     * page has since left is dropped: that page's own read shows the truth.
      */
     function setItemTimes(run: { itemId: string; sequence: number; startedAt: string | null; endedAt: string | null }) {
+      const key = det.serviceKey;
       return applyReplyUnlessPushed(
         "service-timeline:history",
-        () => invoke<ServiceTimeline>("history:setItemTimes", { serviceKey: det.serviceKey, ...run }),
+        () => invoke<ServiceTimeline>("history:setItemTimes", { serviceKey: key, ...run }),
         (saved) => {
-          if (saved && typeof saved === "object" && Array.isArray(saved.items)) setDetail(saved);
+          if (saved?.serviceKey === key && Array.isArray(saved.items) && selectedKeyRef.current === key) setDetail(saved);
         },
       );
     }
@@ -1434,8 +1528,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
      * row already commits on its own for the same reason.
      */
     async function saveItemTimes(it: ServiceTimelineItem) {
-      const key = rowKey(it);
-      if (itemTimeSaving.has(key)) return;
       const d = draftFor(it);
       // The RECORDED stamps — what the fields are compared against, and the anchor
       // for the date an HH:MM:SS is put back onto.
@@ -1463,55 +1555,60 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         if (recorded != null && typed === itemTimeInput(recorded)) return null;
         return fromZonedTimeInput(typed, Date.parse(recorded ?? it.startedAt), editZone) ?? null;
       };
-      const startedAt = field(d.start, wasStart);
-      const endedAt = field(d.end, wasEnd);
-      setItemTimeSaving((s) => new Set(s).add(key));
+      await commitRow(it, field(d.start, wasStart), field(d.end, wasEnd), "Item times updated", "Couldn't update this item");
+    }
+
+    /**
+     * Write one row's times, Save's or Reset's: one write per row at a time, so
+     * the two cannot race. Either way the draft goes and the row renders from
+     * the record — for Reset, "put it back" has to work mid-edit, which is
+     * exactly when an operator wants it.
+     */
+    async function commitRow(it: ServiceTimelineItem, startedAt: string | null, endedAt: string | null, done: string, failed: string) {
+      const key = rowKey(it);
+      await oneRowWrite(key, async () => {
+        try {
+          await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt, endedAt });
+          setItemTimeDraft((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+          toast.success(done);
+        } catch (e) {
+          toast.error(`${failed}: ${errorMessage(e)}`);
+          logFailure("history", "set an item's times", e, it.itemId);
+        }
+      });
+    }
+    /** Run one write per key at a time; its controls are disabled meanwhile. */
+    async function oneRowWrite(key: string, run: () => Promise<void>) {
+      if (rowWrites.has(key)) return;
+      setRowWrites((s) => new Set(s).add(key));
       try {
-        await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt, endedAt });
-        // Drop the draft so the row re-renders from the record.
-        setItemTimeDraft((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-        toast.success("Item times updated");
-      } catch (e) {
-        toast.error(`Couldn't update this item: ${errorMessage(e)}`);
+        await run();
       } finally {
-        setItemTimeSaving((s) => {
+        setRowWrites((s) => {
           const next = new Set(s);
           next.delete(key);
           return next;
         });
       }
     }
+    const countedKey = (it: ServiceTimelineItem) => `counted:${it.itemId}`;
 
-    /** Clear a row's override: the recorded times come back. */
-    async function resetItemTimes(it: ServiceTimelineItem) {
-      const key = rowKey(it);
-      try {
-        await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt: null, endedAt: null });
-        // Reset discards what was typed as well as what was stored — that is what
-        // makes it reachable on a dirty row: "put it back" has to work while the
-        // fields are mid-edit, which is exactly when an operator wants it.
-        setItemTimeDraft((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-        toast.success("Item times reset to the recording");
-      } catch (e) {
-        toast.error(`Couldn't reset this item: ${errorMessage(e)}`);
-      }
-    }
-
-    async function toggleCounted(item: ServiceTimelineItem) {
+    /** The box's own new value, sent once: a second click before the push
+     *  that flips it lands would send the same value again. */
+    async function toggleCounted(item: ServiceTimelineItem, counted: boolean) {
       // Broadcasts service-timeline:history → detail refreshes via the SSE handler.
-      try {
-        await invoke("history:setItemCounted", { serviceKey: det.serviceKey, itemId: item.itemId, counted: !isCountedItem(item, det) });
-      } catch (e) {
-        toast.error(`Couldn't update: ${errorMessage(e)}`);
-      }
+      await oneRowWrite(countedKey(item), async () => {
+        try {
+          await invoke("history:setItemCounted", { serviceKey: det.serviceKey, itemId: item.itemId, counted });
+        } catch (e) {
+          toast.error(`Couldn't update: ${errorMessage(e)}`);
+          logFailure("history", "set an item counted", e, item.itemId);
+        }
+      });
     }
     // The include/exclude checkbox column only shows while editing times.
     // A narrow table drops #, Plan, Started and Ended (the `wideOnly` cells) so
@@ -1551,13 +1648,14 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           readOnly={readOnly}
           meta={metaLine}
           sections={sections}
-          onBack={() => setSelectedKey(null)}
-          onEditTimes={startEditTimes}
+          onBack={() => void mayDropRows().then((drop) => drop && setSelectedKey(null))}
+          onEditTimes={() => void startEditTimes()}
           onCopyReport={copyServiceReport}
-          onMerge={mergeCandidates.length > 0 ? () => { setMerging((v) => !v); setEditingTimes(false); } : undefined}
-          onRebuild={rebuildFromRaw}
+          onMerge={mergeCandidates.length > 0 ? () => void toggleMerge() : undefined}
+          onRebuild={() => void oneAtATime(rebuildFromRaw)}
           onDelete={() => void deleteService(det.serviceKey, det.planTitle ?? det.serviceKey)}
-          onResetPacing={doResetPacing}
+          onResetPacing={() => void oneAtATime(doResetPacing)}
+          busy={busy}
         />
         {merging && (
           <div className="flex flex-wrap items-end gap-3 rounded-lg border border-warn-9/40 bg-warn-9/8 p-3">
@@ -1577,8 +1675,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                 </SelectContent>
               </Select>
             </label>
-            <Button variant="accent" size="small" disabled={!mergeTarget} onClick={doMerge}>Merge + delete this</Button>
-            <Button variant="transparent" size="small" onClick={() => setMerging(false)}>Cancel</Button>
+            <Button variant="accent" size="small" disabled={!mergeTarget || busy} onClick={() => void oneAtATime(doMerge)}>Merge + delete this</Button>
+            <Button variant="transparent" size="small" onClick={() => setMergingFor(null)}>Cancel</Button>
             <span className="text-caption2 text-fg-muted flex-1 min-w-[14rem]">
               Moves this recording's items + attendance samples into the chosen service (matching items aren't duplicated), then deletes this record. For reuniting a service split across two records (e.g. one that overran into the next occurrence).
             </span>
@@ -1594,9 +1692,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               End
               <input type="time" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
             </label>
-            <Button variant="accent" size="small" onClick={() => void saveTimes()}>Save</Button>
-            <Button variant="transparent" size="small" onClick={() => setEditingTimes(false)}>Cancel</Button>
-            <Button variant="transparent" size="small" onClick={recalc} tooltip="Re-derive peak/min from samples without changing the window">Recalculate</Button>
+            <Button variant="accent" size="small" disabled={busy} onClick={() => void oneAtATime(saveTimes)}>Save</Button>
+            <Button variant="transparent" size="small" onClick={() => void cancelEditTimes()}>Cancel</Button>
+            <Button variant="transparent" size="small" disabled={busy} onClick={() => void oneAtATime(recalc)} tooltip="Re-derive peak/min from samples without changing the window">Recalculate</Button>
             <span className="text-caption2 text-fg-muted flex-1 min-w-[14rem]">
               {/* The zone, said only when it differs from this browser's: the
                   rundown's read-only times are still in the browser's zone, and
@@ -1643,7 +1741,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
             const edited = it.editedFrom != null;
             const draft = draftFor(it);
             const dirty = itemTimesDirty(it);
-            const saving = itemTimeSaving.has(rowKey(it));
+            const saving = rowWrites.has(rowKey(it));
             return (
               // Keyed by sequence too: a plan item can run twice in one record
               // (reprised, or a second service caught before the split), and a
@@ -1655,7 +1753,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                   >
                     <Checkbox
                       checked={counted}
-                      onCheckedChange={() => toggleCounted(it)}
+                      disabled={rowWrites.has(countedKey(it))}
+                      onCheckedChange={(c) => void toggleCounted(it, c === true)}
                       className="justify-self-center"
                       aria-label={counted ? "Counted in the service timers" : "Excluded from the service timers"}
                     />
@@ -1689,8 +1788,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                   {editingTimes && edited && (
                     <button
                       className={cn("ml-2 rounded-md border border-line-strong px-1.5 py-px align-middle text-caption2 text-fg-muted hover:bg-fill", wideOnly)}
+                      disabled={saving}
                       aria-label={`Reset times — ${it.title || "item"}`}
-                      onClick={() => void resetItemTimes(it)}
+                      onClick={() => void commitRow(it, null, null, "Item times reset to the recording", "Couldn't reset this item")}
                     >
                       Reset
                     </button>

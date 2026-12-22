@@ -3,16 +3,19 @@
 // rewrites "every object" goes through here rather than carrying its own
 // recursion, where a container's children are one forgotten line from missing.
 //
-// Dependency-free on purpose: the renderer imports it as well as the server.
+// Pure, and importing only main/types: the renderer imports it as well as the server.
 
 import type { LayoutObject } from "../types/views.js";
+import { isWalkable } from "../types/layout-object.js";
 
-/** Visit every object, parent before children. */
+/** Visit every object, parent before children. An entry that is not a layout
+ *  object (see isWalkable) is skipped, not visited. */
 export function walkLayoutObjects(
   objects: readonly LayoutObject[],
   visit: (o: LayoutObject) => void,
 ): void {
   for (const o of objects) {
+    if (!isWalkable(o)) continue;
     visit(o);
     if (o.children?.length) walkLayoutObjects(o.children, visit);
   }
@@ -32,6 +35,8 @@ export function mapLayoutObjects(
 ): LayoutObject[] {
   let changed = false;
   const out = objects.map((o) => {
+    // Not a layout object: kept where it is, unmapped, so a rewrite never drops it.
+    if (!isWalkable(o)) return o;
     const self = map(o);
     const kids = self.children?.length ? mapLayoutObjects(self.children, map) : self.children;
     const next = kids === self.children ? self : { ...self, children: kids };
@@ -52,6 +57,8 @@ export function mapLayoutObjects(
  * was edited.
  */
 export function cloneWithFreshIds(o: LayoutObject, mint: () => string): LayoutObject {
+  // Not a layout object (see isWalkable): copied as it is, with nothing to mint.
+  if (!isWalkable(o)) return o;
   return {
     ...o,
     id: mint(),
@@ -59,4 +66,56 @@ export function cloneWithFreshIds(o: LayoutObject, mint: () => string): LayoutOb
     config: { ...o.config },
     children: o.children?.map((c) => cloneWithFreshIds(c, mint)),
   };
+}
+
+/**
+ * The objects a reader can draw, at every depth: an entry that is not a layout
+ * object (see isWalkable) is left out, and a `children` that is not a list read
+ * as none. Reference-preserving, like mapLayoutObjects: a tree with nothing to
+ * leave out comes back as the very same array. The stored file is not changed;
+ * see keepUnreadableObjects for the way back.
+ */
+export function readableObjects(objects: readonly LayoutObject[]): LayoutObject[] {
+  let changed = false;
+  const out: LayoutObject[] = [];
+  for (const o of objects) {
+    if (!isWalkable(o)) {
+      changed = true;
+      continue;
+    }
+    const kids: unknown = o.children;
+    const next = Array.isArray(kids) ? (kids.length ? readableObjects(kids) : kids) : undefined;
+    if (next === kids) out.push(o);
+    else {
+      changed = true;
+      out.push({ ...o, children: next });
+    }
+  }
+  return changed ? out : (objects as LayoutObject[]);
+}
+
+const NO_CHILDREN: LayoutObject[] = [];
+
+/**
+ * `next` with the `stored` tree's entries that are not layout objects put back:
+ * at the top level after the rest, and in each container `next` still has (by
+ * id) after its children. A save sends what readableObjects let the editor see,
+ * which is no decision to delete what it never showed; a container the save
+ * removed takes its unreadable children with it. Reference-preserving.
+ */
+export function keepUnreadableObjects(stored: unknown, next: LayoutObject[]): LayoutObject[] {
+  if (!Array.isArray(stored)) return next;
+  const lost = stored.filter((o) => !isWalkable(o)) as LayoutObject[];
+  const containers = new Map<string, unknown>();
+  for (const o of stored) if (isWalkable(o) && Array.isArray(o.children)) containers.set(o.id, o.children);
+  let changed = lost.length > 0;
+  const out = next.map((o) => {
+    if (!isWalkable(o) || !containers.has(o.id)) return o;
+    const own = o.children ?? NO_CHILDREN;
+    const kids = keepUnreadableObjects(containers.get(o.id), own);
+    if (kids === own) return o;
+    changed = true;
+    return { ...o, children: kids };
+  });
+  return changed ? [...out, ...lost] : next;
 }

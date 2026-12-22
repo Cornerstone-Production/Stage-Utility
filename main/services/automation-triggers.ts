@@ -11,10 +11,9 @@
 // every trigger in automation-triggers.test.ts.
 
 import type { ParamDef, TriggerDef } from "../types/automation.js";
-import { dueAt } from "./automation-due-time.js";
 import { findItemByTitle } from "./automation-pco-items.js";
 import { PREFERRED_METRICS } from "./spl-recorder.js";
-import { planTimeDueIn } from "./automation-plan-times.js";
+import { dueInWindow, planTimeDueIn } from "./automation-plan-times.js";
 import type { PlanTimeDTO } from "../types/stage.js";
 import { asPcoLive, serviceStarted, serviceStopped } from "./live-service-gate.js";
 import { externKeyed } from "../types/extern-keyed.js";
@@ -312,6 +311,10 @@ function outputTriggers(spec: {
       params: [],
       help: started.help,
       didFire: (prev, next) => {
+        // Both halves refuse an unreachable side. A drop publishes every output
+        // as false, so the first poll after the reconnect reads false -> true
+        // with nothing having started: that is unknown becoming known, not an edge.
+        if (!reachable(prev) || !reachable(next)) return false;
         return read(prev) !== true && read(next) === true;
       },
     }),
@@ -377,40 +380,19 @@ function recorderTriggers(
 }
 
 /**
- * Went-live / went-offline for one streaming platform.
- *
- * Same shape and the same refusal as the OBS output pair: a platform that has
- * gone unreachable reports `live: false`, and treating that as "the stream
- * stopped" would fire a stop rule because an API call timed out. On a Sunday
- * that could kill a recording or drop a scene while the service is still going
- * out. Unknown is not a value.
+ * Went-live / went-offline for one streaming platform: the same pair as an OBS
+ * output, reading `live`. A platform that has gone unreachable reports
+ * `live: false`, so neither edge may be read across a drop.
  */
 function streamTriggers(platform: string, channel: string, label: string): Record<string, TriggerDef> {
-  const asStream = (v: unknown) => (v ?? {}) as { connected?: boolean; live?: boolean };
-  return {
-    [`${platform}.went-live`]: def({
-      id: `${platform}.went-live`,
-      label: `${label} goes live`,
-      channel,
-      params: [],
-      help: `${label} reports the stream is live.`,
-      didFire: (prev, next) => {
-        return asStream(prev).live !== true && asStream(next).live === true;
-      },
-    }),
-    [`${platform}.went-offline`]: def({
-      id: `${platform}.went-offline`,
-      label: `${label} stops streaming`,
-      channel,
-      params: [],
-      help: `Does not fire when ${label} simply becomes unreachable — unreachable is unknown, not stopped.`,
-      didFire: (prev, next) => {
-        const n = asStream(next);
-        if (n.connected === false) return false;
-        return asStream(prev).live === true && n.live === false;
-      },
-    }),
-  };
+  return outputTriggers({
+    channel,
+    read: (snap) => (snap as { live?: boolean } | null | undefined)?.live,
+    reachable: (snap) => (snap as { connected?: boolean } | null | undefined)?.connected !== false,
+    device: label,
+    started: { id: `${platform}.went-live`, label: `${label} goes live`, help: `${label} reports the stream is live.` },
+    stopped: { id: `${platform}.went-offline`, label: `${label} stops streaming` },
+  });
 }
 
 // ── Inbound OSC ─────────────────────────────────────────────────────────────
@@ -535,22 +517,24 @@ function splCrossed(
   return crossed(splLevel(prev, meter, metric), splLevel(next, meter, metric), Number(params.threshold), dir);
 }
 
-/** slots:devices broadcasts Record<slotId, DeviceStatus>; the label a rule names
- *  is the device's own `name`, and a reading is null when the pack is offline. */
-type Dev = { name?: string | null; battery?: unknown; rfBars?: unknown };
-const asDevices = (v: unknown): Dev[] =>
-  v && typeof v === "object" && !Array.isArray(v) ? Object.values(v as Record<string, Dev>) : [];
+/** slots:devices broadcasts Record<slotId, SlotDevice> (stage-controller's
+ *  broadcastDevices). `name` is the bound device's own name, `battery` is a
+ *  percentage and `rf` is 0-5 bars; each is null when the pack is offline. */
+type Dev = { name?: string | null; battery?: unknown; rf?: unknown };
+const asDevices = (v: unknown): [string, Dev][] =>
+  v && typeof v === "object" && !Array.isArray(v) ? Object.entries(v as Record<string, Dev>) : [];
 
-/** Readings by device name for the watched slot (all slots when `slot` is blank).
+/** Readings by slot id for the watched device (every device when `name` is blank).
+ *  Paired by slot id so two slots sharing a device are each their own baseline.
  *  A pack with no reading is omitted entirely: unknown is not a low value. */
-function deviceReadings(v: unknown, slot: string, field: "battery" | "rfBars"): Map<string, number> {
+function deviceReadings(v: unknown, name: string, field: "battery" | "rf"): Map<string, number> {
   const out = new Map<string, number>();
-  for (const d of asDevices(v)) {
-    const name = (d?.name ?? "").trim();
-    if (!name) continue;
-    if (slot && name !== slot) continue;
+  for (const [slotId, d] of asDevices(v)) {
+    const deviceName = (typeof d?.name === "string" ? d.name : "").trim();
+    if (!deviceName) continue;
+    if (name && deviceName !== name) continue;
     const n = d[field];
-    if (typeof n === "number" && Number.isFinite(n)) out.set(name, n);
+    if (typeof n === "number" && Number.isFinite(n)) out.set(slotId, n);
   }
   return out;
 }
@@ -559,16 +543,13 @@ function deviceReadings(v: unknown, slot: string, field: "battery" | "rfBars"): 
 function deviceCrossedBelow(
   prev: unknown,
   next: unknown,
-  slot: string,
-  field: "battery" | "rfBars",
+  name: string,
+  field: "battery" | "rf",
   th: number,
 ): boolean {
-  if (!Number.isFinite(th)) return false;
-  const before = deviceReadings(prev, slot, field);
-  for (const [name, b] of deviceReadings(next, slot, field)) {
-    const a = before.get(name);
-    if (a === undefined) continue; // no baseline for this pack
-    if (a >= th && b < th) return true;
+  const before = deviceReadings(prev, name, field);
+  for (const [slotId, b] of deviceReadings(next, name, field)) {
+    if (crossed(before.get(slotId) ?? null, b, th, "below")) return true; // no baseline: false
   }
   return false;
 }
@@ -657,16 +638,6 @@ const DISPLAY_NAME: ParamDef = {
  * would make the exemption a lie the moment somebody broadcast on it.
  */
 export const CALL_CHANNEL = "cue:call";
-
-/**
- * The one trigger on CALL_CHANNEL. Named so callers do not spell it twice.
- *
- * DEFINED in cue-aliases.ts and re-exported here, where every caller already
- * imports it from. This file reaches node:url through spl-recorder's metric
- * list, so the settings page cannot import it — see the comment on the
- * definition.
- */
-export { CALL_TRIGGER_ID } from "./cue-aliases.js";
 
 /** Snake_case, so the name survives being said out loud and pasted into YAML. */
 const CUE_NAME_RE = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
@@ -826,6 +797,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
         key: "argument",
         label: "Argument",
         type: "number",
+        integer: true,
         min: 0,
         max: 7,
         optional: true,
@@ -878,9 +850,11 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
       // EQUALS is an edge too: the value must have CHANGED into a match. The
       // channel re-sends every address whenever any one of them moves, so a
       // level test would fire this rule every time somebody touched a fader
-      // somewhere else on the desk. An absent `before` counts as changed — the
-      // first time an address appears with the value is the moment it happened.
-      return before !== after && oscEquals(after, params.value);
+      // somewhere else on the desk. "Changed into" is judged by the rule's own
+      // comparison, not by identity: 1 becoming "1.0" or true, or "ON" becoming
+      // "on", was already a match and is no edge. An absent `before` matches
+      // nothing, so the first time an address appears with the value fires.
+      return !oscEquals(before, params.value) && oscEquals(after, params.value);
     },
   }),
 
@@ -942,6 +916,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
         key: "minutes",
         label: "Minutes before",
         type: "number",
+        integer: true,
         min: 1,
         max: 1440,
         help: "Keep this inside the reconnect lead time (Advanced) or the gear may still be off.",
@@ -1098,8 +1073,8 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "A pack's battery falls below",
     channel: "slots:devices",
     params: [
-      { key: "threshold", label: "Battery (%)", type: "number", min: 0, max: 100 },
-      { key: "slot", label: "Mic", type: "string", optional: true, help: "The mic's name. Leave blank for any." },
+      { key: "threshold", label: "Battery (%)", type: "number", integer: true, min: 0, max: 100 },
+      { key: "slot", label: "Mic", type: "string", optional: true, help: "The device's name, as its receiver channel names it. Leave blank for any." },
     ],
     help: "A pack going offline does not fire this — a missing reading is unknown, not low.",
     didFire: (prev, next, params) => {
@@ -1112,12 +1087,12 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "A pack's RF falls below",
     channel: "slots:devices",
     params: [
-      { key: "threshold", label: "RF bars", type: "number", min: 0, max: 5 },
-      { key: "slot", label: "Mic", type: "string", optional: true, help: "The mic's name. Leave blank for any." },
+      { key: "threshold", label: "RF bars", type: "number", integer: true, min: 0, max: 5 },
+      { key: "slot", label: "Mic", type: "string", optional: true, help: "The device's name, as its receiver channel names it. Leave blank for any." },
     ],
     help: "A pack going offline does not fire this — a missing reading is unknown, not low.",
     didFire: (prev, next, params) => {
-      return deviceCrossedBelow(prev, next, String(params.slot ?? "").trim(), "rfBars", Number(params.threshold));
+      return deviceCrossedBelow(prev, next, String(params.slot ?? "").trim(), "rf", Number(params.threshold));
     },
   }),
 
@@ -1125,7 +1100,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     id: "service.running-over",
     label: "The service runs over plan by",
     channel: "service-timeline:history",
-    params: [{ key: "minutes", label: "Minutes over", type: "number", min: 1, max: 120 }],
+    params: [{ key: "minutes", label: "Minutes over", type: "number", integer: true, min: 1, max: 120 }],
     help: "Measured across finished items, so it is checked as each item ends. Only ever measured within one service.",
     didFire: (prev, next, params) => {
       // Both readings must be the SAME occurrence. This channel carries any
@@ -1224,6 +1199,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
         key: "offsetMinutes",
         label: "Offset (minutes)",
         type: "number",
+        integer: true,
         min: -720,
         max: 720,
         help: "Negative fires before, positive after.",
@@ -1243,20 +1219,15 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
       // the upper bound instead would overlap successive windows and double-fire.
       const from = Date.parse(before.serverNow ?? "");
       const to = Date.parse(after.serverNow ?? "");
-      if (Number.isNaN(from) || Number.isNaN(to) || to <= from) return false;
 
       const item = findItemByTitle(after.itemSchedule ?? [], String(params.title ?? ""));
       if (!item) return false; // unknown item: never guess at a moment to fire
 
-      const due = dueAt({
-        anchor: params.anchor === "service-start" ? "service-start" : "item",
-        itemTimeIso: item.dueAt,
-        serviceStartIso: after.serviceTimeStartsAt ?? null,
-        offsetMinutes: Number(params.offsetMinutes) || 0,
-      });
-      if (due === null) return false;
-
-      return due > from && due <= to;
+      // An unreadable time parses to NaN, which dueInWindow refuses; falling back to
+      // the other anchor would fire at the wrong moment.
+      const iso = params.anchor === "service-start" ? after.serviceTimeStartsAt : item.dueAt;
+      const due = Date.parse(iso ?? "") + (Number(params.offsetMinutes) || 0) * 60_000;
+      return dueInWindow(due, from, to);
     },
   }),
 

@@ -11,7 +11,7 @@
 // Driven through apply(), the heartbeat's own writer and the files on disk.
 
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { after, describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { captureConsole } from "./fixtures/capture-console.js";
@@ -20,11 +20,14 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const TMP = tempDataDir("stage-restore-bindings-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { kioskDevicesStore, recordDisplayScreen, updateDevices, touch, BindingsRestoring } = await import("./kiosk-devices-store.js");
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
 const { oscManager } = await import("./osc-manager.js");
-const { rosstalkStore } = await import("./rosstalk-store.js");
+const { rosstalkSettings } = await import("./rosstalk-store.js");
 
 const SETTINGS = path.join(TMP, "settings.json");
 const DEVICES = path.join(TMP, "kiosk-devices.json");
@@ -97,7 +100,7 @@ describe("a restore landing while a removal's save is still owed", () => {
       files: { "osc-targets.json": restoredTargets },
     });
     // Any store's write: the disk takes writes again.
-    await rosstalkStore.saveSimulate(true);
+    await rosstalkSettings.update((c) => ({ ...c, simulate: true }));
     // Whatever that queued on the target list has run once a no-op queued after it has.
     await (oscManager as unknown as { saved: { queue: { enqueue: (fn: () => Promise<void>) => Promise<void> } } }).saved.queue.enqueue(async () => {});
     const ids = (JSON.parse(await fs.readFile(TARGETS, "utf8")) as { id: string }[]).map((x) => x.id);

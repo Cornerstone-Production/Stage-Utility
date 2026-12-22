@@ -75,15 +75,18 @@ interface Boot {
  *  `answers[n]`, every reply heard in that probe's two seconds, or by nobody. */
 type Agent = (bound: string | null, answers: string[][]) => Boot;
 
-function boot(once: (dir: string) => { out: string; err: string }): Agent {
+function boot(once: (dir: string) => { out: string; err: string }, boundTo = "bound-to"): Agent {
   return (bound, answers) => {
     const dir = fs.mkdtempSync(path.join(TMP, "state-"));
     fs.writeFileSync(path.join(dir, "device-id"), "dev-1");
     fs.writeFileSync(path.join(dir, "token"), "t");
-    if (bound) fs.writeFileSync(path.join(dir, "bound-to"), bound);
+    const file = path.join(dir, boundTo);
+    if (bound) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, bound);
+    }
     answers.forEach((replies, n) => fs.writeFileSync(path.join(dir, `reply.${n}`), replies.join("\n")));
     const { out, err } = once(dir);
-    const file = path.join(dir, "bound-to");
     const probes = path.join(dir, "probes");
     return {
       url: /^URL=(.*)$/m.exec(out)?.[1] ?? "",
@@ -119,27 +122,30 @@ function bashAgent(script: string): Agent {
 /** The PowerShell launcher, read from the file the server serves and the installer
  *  downloads, with `Send-Probe` replaced the same way. The loop is written into the
  *  state folder, which is where kiosk.ps1 runs from: it finds that folder as
- *  $PSScriptRoot, as it does on a PC. */
-function pwshAgent(): Agent {
+ *  $PSScriptRoot, as it does on a PC. It keeps bound-to in its own folder under
+ *  LOCALAPPDATA, which is put inside the state folder here. */
+function pwshAgent(boundTo = "local/StageUtility/bound-to"): Agent {
   const launcher = fs.readFileSync(path.join(ROOT, "scripts/kiosk/kiosk-windows.ps1"), "utf8");
   const stub = [
+    "function Get-MacAddress { @() }",
     "$script:n = 0",
     "function Send-Probe($probe) {",
-    "  $b = if (Test-Path $boundFile) { Get-Content $boundFile } else { '-' }",
+    // What the probe itself carries as boundTo, wherever the launcher read it from.
+    "  $b = if ($probe -match '\"boundTo\":\"([^\"]+)\"') { $matches[1] } else { '-' }",
     "  Add-Content (Join-Path $StateDir 'probes') $b",
     "  $f = Join-Path $StateDir \"reply.$($script:n)\"",
     "  $script:n++",
     "  if (Test-Path $f) { Get-Content $f }",
     "}",
   ].join("\n");
-  const loop = cut(launcher, "if (Test-Path $serverFile)", "$target =", stub);
+  const loop = cut(launcher, "# A server file skips discovery", "$target =", stub);
   return boot((dir) => {
     // Write-Host goes to the information stream; 6>&1 is not wanted, so it is
     // mirrored to stderr for the log check.
     const script = path.join(dir, "loop.ps1");
     fs.writeFileSync(script, `function Write-Host($m) { [Console]::Error.WriteLine($m) }\n${loop}\n"URL=$url"`);
-    return run("pwsh", ["-NoProfile", "-File", script]);
-  });
+    return run("pwsh", ["-NoProfile", "-File", script], { ...process.env, LOCALAPPDATA: path.join(dir, "local") });
+  }, boundTo);
 }
 
 const LAUNCHERS: { name: string; make: () => Agent; skip?: string | false }[] = [
@@ -187,8 +193,32 @@ for (const { name, make, skip } of LAUNCHERS) {
       });
     });
 
+    // Neither remembered nor set up there, so neither reply is preferred: the first
+    // to arrive is the one, in every launcher (the Linux and Mac ones took the last).
+    it("takes the first of two answers when neither server has this screen", () => {
+      assert.deepEqual(agent(null, [[R.aReleased, R.bUnclaimed]]), { url: A, probes: ["-"], bound: null, log: "" });
+      assert.deepEqual(agent(null, [[R.bUnclaimed, R.aReleased]]), { url: B, probes: ["-"], bound: null, log: "" });
+    });
+
     it("remembers a server that sends no claimed, the same in all three launchers", () => {
       assert.deepEqual(agent(null, [[OLD]]), { url: A, probes: ["-"], bound: "srv-a", log: "" });
     });
   });
 }
+
+// An older install's updater can put this launcher in place without the installer
+// having moved bound-to out of the state folder: it is read from there while the
+// launcher's own folder has none, and forgotten from there too.
+describe("the kiosk-windows.ps1 launcher with an older install's bound-to", { skip: !has("pwsh") && "pwsh is not installed" }, () => {
+  const agent = has("pwsh") ? pwshAgent("bound-to") : () => ({ url: "", probes: [], bound: null, log: "" });
+
+  it("names the server in the state folder's bound-to in its probe", () => {
+    assert.deepEqual(agent("srv-a", [[R.aClaimed]]).probes, ["srv-a"]);
+  });
+
+  it("released, forgets it there, so the next boot does not name it again", () => {
+    assert.deepEqual(agent("srv-a", [[R.aReleased], [R.bUnclaimed]]), {
+      url: B, probes: ["srv-a", "-"], bound: null, log: FORGOT,
+    });
+  });
+});

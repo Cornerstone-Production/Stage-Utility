@@ -144,6 +144,7 @@ const EXPECTED_CONFIG = [
 const EXPECTED_RUNTIME = [
   "attendance-history.json",
   "automation-log.json",
+  "automation-once-per-service.json",
   "baptism.json",
   "checklist-ticks.json",
   // Which one-time repairs of THIS machine's history have run.
@@ -206,7 +207,7 @@ describe("store classification", () => {
   });
 
   test("secrets and the encryption key are never in a snapshot", () => {
-    // The snapshot tells the operator it is safe to store.
+    // The snapshot tells the operator passwords and keys are not included.
     for (const forbidden of ["secrets.bin", "encryption.key"]) {
       assert.ok(!configFiles().includes(forbidden), `${forbidden} must never be backed up`);
     }

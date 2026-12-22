@@ -22,7 +22,10 @@ its **Network API** over HTTP:
   exponentially while PVP is unreachable.
 - Changing the host or port in Settings takes effect on the next poll, and a
   reply still arriving from the machine you switched away from is discarded —
-  neither its layers nor a failure it reports reaches a display.
+  neither its layers nor a failure it reports reaches a display or the log. The
+  new machine starts with its own playlist tree and its own log lines: a
+  playlist failure or a duplicated layer name the old machine already reported
+  is said again if the new one has it too.
 - It broadcasts **on change**, not on poll: the time codes are excluded from the
   comparison and the client ticks the progress bar itself from an anchor. With a
   video rolling that is around five frames per thirty seconds rather than thirty.
@@ -32,7 +35,8 @@ its **Network API** over HTTP:
   not a tick — a cue change, a scrub, a restart, or a display that has been
   asleep — and holds still while a clip is paused.
 - The API token, if you use one, is stored encrypted with the other secrets and
-  never appears in a log line.
+  never appears in a log line. **Test connection** and the poll send it the same
+  way, trimmed of spaces and line breaks either side.
 
 ## Setup
 
@@ -110,6 +114,8 @@ is wrong until the next poll. It is drawn quietly, never without a current cue t
 anchor it, never past the end of a playlist, and it can be switched off. The
 playlist tree is read at most once every five minutes — and again within thirty
 seconds if a layer plays a cue Stage has not seen — so it costs nothing per poll.
+Saving the integration forgets the tree, so a new machine is never labelled from
+the old one's playlists.
 That read runs beside the layer poll rather than in front of it, so a playlist
 endpoint that hangs cannot hold up the layer view; the cost is that a newly read
 tree first shows on the following poll, a second later.

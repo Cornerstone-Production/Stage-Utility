@@ -2,10 +2,6 @@
 //
 // Plans, items, teams and attachments as PCO returns them, plus the two things
 // built on top: ServiceCue layouts and the slot model the stage display fills.
-//
-// Split out of stage.ts, which had grown to 1,509 lines. Every name is still
-// re-exported from stage.ts, so no import anywhere had to change.
-
 
 export interface PcoItemTypeColor {
   /** "Header" / "Song" / "Media" for standard; the operator's text for custom. */
@@ -144,10 +140,7 @@ export interface ServiceCueLayout {
   showArrangement?: boolean;  // arrangement name in the title meta line
   showItemNotes?: boolean;    // description line (leader / cues) under the title
   showTotalTime?: boolean;    // total-time footer
-  /** Per-item peak SPL column. OFF by default — it is only meaningful with Smaart
-   *  connected, and an always-on "—" column wastes width on most layouts. This is
-   *  what the `script` View-kind used to render unconditionally; making it a
-   *  preset toggle is what let that View-kind stop being a second rundown. */
+  /** Per-item peak SPL column. Off by default: meaningful only with Smaart connected. */
   showMaxSpl?: boolean;
   /** What colors this layout's rows. Absent = "pco", so a layout saved before this
    *  existed keeps the behavior it had. */
@@ -265,15 +258,16 @@ export type SlotLink =
   | { kind: "pco"; matchBy: "position"; positions: SlotPositionMatch[] }
   | { kind: "static"; label: string; color: string }
   | { kind: "empty" }
-  // A horizontal gap used to align slot columns with physical chargers. Occupies
-  // width (see Slot.widthIn). Renders nothing unless `showEmptyImage` is set, in
-  // which case the empty-slot logo is centered in the gap.
-  /** `showEmptyImage` is no longer read — a spacer is a gap and nothing else. Kept
-   *  on the type so slots saved with it still load. */
-  | { kind: "spacer"; showEmptyImage?: boolean };
+  // A gap aligning columns with physical chargers; width from Slot.widthIn.
+  | { kind: "spacer" };
 
 export interface SlotDevice {
   status: "none" | "ok" | "warn" | "error";
+  /** The bound device's own name (its DeviceStatus.name), which is what an
+   *  automation rule's wireless triggers name. A slot id cannot: slots are given
+   *  new ids when a saved layout is recalled or a plan's board is copied. Absent
+   *  on an unbound slot. */
+  name?: string | null;
   rf: number | null;
   battery: number | null;
   freq: string | null;
@@ -386,11 +380,8 @@ export interface SlotBoardShownOn {
 }
 
 /** One entry of `GET /api/boards`. */
-export interface SlotBoardDTO {
+export interface SlotBoardDTO extends SlotBoardMeta {
   id: string;
-  name: string;
-  columnWidthIn: number | null;
-  createdAt: string;
   shownOn: SlotBoardShownOn[];
 }
 

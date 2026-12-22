@@ -45,7 +45,7 @@ import { readFingerprint } from "./companion-fingerprint.js";
 import { scrub } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
 import { CALL_TRIGGER_ID, calledCueName } from "./cue-aliases.js";
-import { builtinTone, isBuiltinRule, type CueTone } from "./builtin-cues.js";
+import { builtinTone, builtinUnavailable, isBuiltinRule, type CueTone } from "./builtin-cues.js";
 import type { CueStateName, CueStatesAnswer } from "./cue-states.js";
 import type { Rule } from "../types/automation.js";
 
@@ -172,6 +172,9 @@ export const cueManifestDeps: {
  * is unchanged by this option.
  */
 export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promise<CueManifest> {
+  // Before the awaits: a rule saved during them bumps it, and these rules must
+  // not go out labelled with the version that announces the newer ones.
+  const atVersion = version;
   const rules = await cueManifestDeps.rules();
   const pairs = cuePairs(rules);
   // Only when something is bound. An install with no bound pair must not pay a
@@ -271,7 +274,7 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
   reportHidden(hidden);
   const state = stageController.getState();
   return {
-    version,
+    version: atVersion,
     server: { name: state.appName, lanUrl: state.lanUrl ?? null },
     switches,
     buttons,
@@ -285,11 +288,13 @@ function roomOf(rule: Rule): string {
 /**
  * Can this cue press anything?
  *
- * False only for a `companion.press` whose button the reconcile has marked
- * missing. A cue with some other action, or one whose button has never been
- * picked, is not something this can say no about.
+ * False for a `companion.press` whose button the reconcile has marked missing,
+ * and for a built-in whose integration is not connected right now (Next item
+ * while Planning Center is down). A cue with some other action, or one whose
+ * button has never been picked, is not something this can say no about.
  */
 function pressable(rule: Rule): boolean {
+  if (builtinUnavailable(rule) !== null) return false;
   if (rule.action.id !== "companion.press") return true;
   return readFingerprint(rule.action.params).status !== "missing";
 }

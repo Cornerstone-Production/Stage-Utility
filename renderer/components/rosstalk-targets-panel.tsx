@@ -5,6 +5,7 @@ import { Loader2Icon, PlusIcon, TrashIcon } from "lucide-react";
 import { invoke, onNotification } from "../lib/api";
 import { Button, InfoHint, Input, NumberInput, Separator, Switch, toast } from "./ui";
 import { useSavedState } from "@renderer/lib/use-resync-on";
+import { TARGET_NAME_MAX, TARGET_TEXT_MAX } from "@main/services/target-list";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
 import { reportFailure } from "../lib/report-failure";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
@@ -35,7 +36,8 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
   // answering does not put back what is being typed in this one.
   const savedHost = String(target.config.host ?? "");
   const [host, setHost] = useSavedState(savedHost);
-  const [port, setPort] = useSavedState(Number(target.config.port ?? DEFAULT_PORT));
+  const savedPort = Number(target.config.port ?? DEFAULT_PORT);
+  const [port, setPort] = useSavedState(savedPort);
   const [family, setFamily] = useSavedState<RossTalkFamily>(target.config.family ?? "carbonite");
   const [testing, setTesting] = useState(false);
 
@@ -68,6 +70,7 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
           value={name.draft}
           onChange={(e) => name.setDraft(e.target.value)}
           onBlur={name.commit}
+          maxLength={TARGET_NAME_MAX}
           className="h-7 flex-1 min-w-0 text-footnote font-medium"
           aria-label="Target name"
         />
@@ -101,6 +104,7 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
             placeholder="192.168.1.50"
             onChange={(e) => setHost(e.target.value)}
             onBlur={() => host !== savedHost && void patch({ config: { host } })}
+            maxLength={TARGET_TEXT_MAX}
             className="h-7 text-footnote"
           />
         </label>
@@ -110,10 +114,9 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
             value={port}
             min={1}
             max={65535}
-            onChange={(v) => {
-              setPort(v);
-              void patch({ config: { port: v } });
-            }}
+            onChange={setPort}
+            // onChange fires per keystroke; each save reconnects the target.
+            onCommit={(v) => v !== savedPort && void patch({ config: { port: v } })}
             className="h-7 text-footnote"
           />
         </label>

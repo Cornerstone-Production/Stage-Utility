@@ -22,7 +22,8 @@ import { useState, type FocusEvent, type ReactNode } from "react";
 import { ErrorNote, Input, confirm } from "../../components/ui";
 import { ConnectionField } from "./connection-field";
 import { GuardedButton } from "./guarded-button";
-import { selectMask, typedTokenOf } from "./servicecue-token";
+import { secretInputProps } from "@renderer/lib/mask-field";
+import { typedTokenOf } from "./servicecue-token";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { invoke, isTimeoutError, type ApiError } from "../../lib/api";
 import { cn } from "../../lib/cn";
@@ -318,11 +319,10 @@ export function CloudflareCredentialFields({
             id={TOKEN_FIELD}
             className="font-mono"
             type="password"
-            placeholder="Paste a token to turn updating on"
-            value={tok}
+            // A stored token is the mask: shown as the placeholder of an empty field.
+            {...secretInputProps(tok, "Paste a token to turn updating on", onTok)}
             disabled={disabled}
-            autoComplete="off"
-            onFocus={(e) => selectMask(e, tok)}
+            autoComplete="new-password"
             onChange={(e) => onTok(e.target.value)}
             onBlur={onBlur}
           />
@@ -343,10 +343,10 @@ export function CloudflareCredentialFields({
 export interface DeployCache {
   /** Called before a write, so a poll in flight does not put back what it is changing. */
   quiet: () => Promise<void>;
-  /** A write's answer is the newest settings there are: it is kept in place of what had been read. */
-  setSettings: (next: PublishSettingsDTO) => void;
-  /** A refusal's own copy of the status, newer than the read. */
-  setDeploy: (next: DeployStatus) => void;
+  /** A write's answer is the newest settings there are: it is kept in place of what had been read, once a poll begun during the write is cancelled. */
+  setSettings: (next: PublishSettingsDTO) => Promise<void>;
+  /** A refusal's own copy of the status, newer than the read, kept the same way. */
+  setDeploy: (next: DeployStatus) => Promise<void>;
 }
 
 export function KeepPageUpToDate({
@@ -464,7 +464,7 @@ export function KeepPageUpToDate({
       body.accountId = acctDraft.trim();
     } else return;
     await run(async () => {
-      onAnswer(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", body));
+      await onAnswer(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", body));
     });
     // Whatever was typed is let go either way: a refused save is shown with the stored values back, so a token is pasted again on purpose and never re-sent by the next blur.
     forget();
@@ -490,7 +490,7 @@ export function KeepPageUpToDate({
             "servicecue:deployNow",
             confirmDowngrade || override ? flags : undefined,
           );
-          onAnswer(answer);
+          await onAnswer(answer);
           if (answer.already === "current") setSaid("Already up to date.");
           else if (answer.serviceState === "unknown")
             setSaid("Updated the page. Planning Center had not said whether a service is live, so this went ahead without knowing.");
@@ -503,7 +503,7 @@ export function KeepPageUpToDate({
           }
           const { status, code, body } = refusal(err);
           const refused = body.deploy as DeployStatus | undefined;
-          if (refused) onDeploy(refused);
+          if (refused) await onDeploy(refused);
           if (status === 409 && code === "service-live") {
             if (override) throw err;
             const reasons = Array.isArray(body.reasons) ? body.reasons.map(String) : (refused?.liveReasons ?? ["a service"]);

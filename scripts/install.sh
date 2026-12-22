@@ -39,7 +39,8 @@ while [[ $# -gt 0 ]]; do
     --user)     SERVICE_USER="$2"; shift 2 ;;
     --no-service) INSTALL_SERVICE=0; shift ;;
     -h|--help)
-      sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      # The leading comment block only: stop at the first line that is not a comment.
+      awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
       exit 0 ;;
     *) echo "error: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -48,6 +49,73 @@ done
 log()  { printf '\033[1;36m[install]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[install]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[install]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# The systemd unit. A value with a space in it (a checkout under "My Projects", a
+# data directory on a labelled volume) must survive systemd's own parsing:
+#   - ExecStart= and Environment= split on whitespace, so each word is wrapped in
+#     double quotes with \ and " escaped (systemd.syntax).
+#   - % starts a specifier in every value, so it is doubled; $ starts an
+#     environment substitution in ExecStart= only, so it is doubled there.
+#   - WorkingDirectory= takes the rest of the line as one path and does NOT unquote:
+#     a quoted value is kept literally and rejected as "not an absolute path". It is
+#     written bare, with only % doubled.
+unit_word() {
+  local w="${1//\\/\\\\}"
+  w="${w//\"/\\\"}"
+  printf '%s' "${w//%/%%}"
+}
+render_unit() {
+  local exec_node exec_server env_data work
+  exec_node="$(unit_word "${NODE_BIN}")"
+  exec_server="$(unit_word "${REPO_ROOT}/server.ts")"
+  exec_node="${exec_node//\$/\$\$}"
+  exec_server="${exec_server//\$/\$\$}"
+  env_data="$(unit_word "STAGE_UTILITY_DATA=${DATA_DIR}")"
+  work="${REPO_ROOT//%/%%}"
+  cat <<UNIT
+[Unit]
+Description=Stage Utility
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+WorkingDirectory=${work}
+Environment="${env_data}"
+Environment=NODE_ENV=production
+Environment=STAGE_UTILITY_FRIENDLY_PORT=${FRIENDLY_PORT}
+# Let the (non-root) service user bind the low friendly port (80) so the LAN URL
+# needs no port. Least-privilege: grants ONLY the bind-low-port capability.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+ExecStart="${exec_node}" --import tsx "${exec_server}"
+# Restart=always (not on-failure) so the in-app updater can restart the service by
+# exiting the process after it pulls + rebuilds.
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+# PIDs listening on $1, one per line. Returns 2 when no tool here can ask. Only
+# listeners: a browser connected to the port is not a stray server.
+listening_pids() {
+  local port="$1"
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -t -iTCP:"${port}" -sTCP:LISTEN 2>/dev/null || true
+  elif command -v fuser >/dev/null 2>&1; then
+    fuser -n tcp "${port}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' || true
+  elif command -v ss >/dev/null 2>&1; then
+    ss -H -ltnp "sport = :${port}" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u || true
+  else
+    return 2
+  fi
+}
+
+# Library mode for tests: define the functions above and stop.
+if [[ -n "${STAGE_INSTALL_SOURCED:-}" ]]; then return 0; fi
 
 # Installs the system's ffmpeg for the Video relay's audio conversion. Best
 # effort: whatever happens here, the install carries on, because video works
@@ -100,22 +168,12 @@ if [[ "${NODE_MAJOR}" -lt "${MIN_NODE_MAJOR}" ]]; then
 fi
 log "Node $(node -v) at ${NODE_BIN} — OK"
 
-# ── 2. Stop existing server (free the port before rebuilding) ─────────────────
 log "Repo: ${REPO_ROOT}"
 cd "${REPO_ROOT}"
-if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
-  log "Stopping ${SERVICE_NAME} service..."
-  systemctl stop "${SERVICE_NAME}"
-fi
-# Also kill any stray process holding the port (e.g. a manual server start).
-STRAY_PID="$(lsof -ti :${PORT} 2>/dev/null || true)"
-if [[ -n "${STRAY_PID}" ]]; then
-  warn "Killing stray process on port ${PORT} (PID ${STRAY_PID})..."
-  kill "${STRAY_PID}" 2>/dev/null || true
-  sleep 1
-fi
 
-# ── 3. Build ──────────────────────────────────────────────────────────────────
+# ── 2. Build ──────────────────────────────────────────────────────────────────
+# With the running server left up: a failed install leaves the displays on the
+# build they had. It is stopped in step 4, once the new build exists.
 log "Installing dependencies (npm ci --include=dev)..."
 # --include=dev so build tooling (vite, etc., in devDependencies) is installed
 # even if this runs in an environment with NODE_ENV=production preset.
@@ -123,7 +181,7 @@ npm ci --include=dev
 log "Building the web UI (npm run build)..."
 npm run build
 
-# ── 3b. Repo ownership ────────────────────────────────────────────────────────
+# ── 2b. Repo ownership ────────────────────────────────────────────────────────
 # `npm ci` / `npm run build` above ran as root (this script needs root for the
 # systemd unit), leaving node_modules/ and build/ root-owned. The in-app updater
 # runs as the SERVICE_USER and must be able to `git pull`, `npm ci`, and
@@ -135,10 +193,10 @@ if [[ "$(id -u)" -eq 0 ]] && id "${SERVICE_USER}" >/dev/null 2>&1; then
     warn "Could not chown ${REPO_ROOT} to ${SERVICE_USER}; in-app updates may fail with EACCES."
 fi
 
-# ── 3c. ffmpeg (optional) ─────────────────────────────────────────────────────
+# ── 2c. ffmpeg (optional) ─────────────────────────────────────────────────────
 install_ffmpeg
 
-# ── 4. Data directory ─────────────────────────────────────────────────────────
+# ── 3. Data directory ─────────────────────────────────────────────────────────
 log "Data directory: ${DATA_DIR} (owner: ${SERVICE_USER})"
 mkdir -p "${DATA_DIR}"
 if id "${SERVICE_USER}" >/dev/null 2>&1; then
@@ -146,6 +204,40 @@ if id "${SERVICE_USER}" >/dev/null 2>&1; then
     warn "Could not chown ${DATA_DIR} to ${SERVICE_USER} (run with sudo?). Continuing."
 else
   warn "User '${SERVICE_USER}' does not exist; skipping chown. Pass --user <name> for a real user."
+fi
+
+# ── 4. Stop the existing server (free the port for the new one) ───────────────
+# Started again on any failure from here until the restart below, so an install
+# that stops partway does not leave the service down.
+STOPPED=""
+start_previous() {
+  local status=$?
+  if [[ -n "${STOPPED}" && "${status}" -ne 0 ]]; then
+    warn "Install failed after stopping ${SERVICE_NAME}; starting it again on the build it had."
+    systemctl start "${SERVICE_NAME}" || warn "Could not start ${SERVICE_NAME}. Run: systemctl start ${SERVICE_NAME}"
+  fi
+}
+trap start_previous EXIT
+# --no-service is a build only: it never restarts the service afterwards, so it must not stop it.
+if [[ "${INSTALL_SERVICE}" -eq 1 ]] && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+  log "Stopping ${SERVICE_NAME} service..."
+  systemctl stop "${SERVICE_NAME}"
+  STOPPED=1
+fi
+# Also kill any stray process holding the port (e.g. a manual server start).
+if [[ "${INSTALL_SERVICE}" -eq 0 ]]; then
+  STRAY_PIDS="" SCAN_OK=1
+else
+  STRAY_PIDS="$(listening_pids "${PORT}")" && SCAN_OK=1 || SCAN_OK=""
+fi
+if [[ -z "${SCAN_OK}" ]]; then
+  warn "Skipped the check for a stray process on port ${PORT}: none of lsof, fuser or ss is installed."
+elif [[ -n "${STRAY_PIDS}" ]]; then
+  while IFS= read -r pid; do
+    warn "Killing stray process on port ${PORT} (PID ${pid})..."
+    kill "${pid}" 2>/dev/null || warn "Could not stop PID ${pid}; port ${PORT} may still be busy."
+  done <<< "${STRAY_PIDS}"
+  sleep 1
 fi
 
 # ── 5. systemd service ────────────────────────────────────────────────────────
@@ -166,31 +258,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 log "Writing ${UNIT_PATH}..."
-cat > "${UNIT_PATH}" <<UNIT
-[Unit]
-Description=Stage Utility
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=${SERVICE_USER}
-WorkingDirectory=${REPO_ROOT}
-Environment=STAGE_UTILITY_DATA=${DATA_DIR}
-Environment=NODE_ENV=production
-Environment=STAGE_UTILITY_FRIENDLY_PORT=${FRIENDLY_PORT}
-# Let the (non-root) service user bind the low friendly port (80) so the LAN URL
-# needs no port. Least-privilege: grants ONLY the bind-low-port capability.
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-ExecStart=${NODE_BIN} --import tsx ${REPO_ROOT}/server.ts
-# Restart=always (not on-failure) so the in-app updater can restart the service by
-# exiting the process after it pulls + rebuilds.
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-UNIT
+render_unit > "${UNIT_PATH}"
 
 log "Enabling and (re)starting the service..."
 systemctl daemon-reload
@@ -207,6 +275,7 @@ else
   exit 1
 fi
 systemctl restart "${SERVICE_NAME}"
+STOPPED=""
 
 sleep 1
 systemctl --no-pager --lines=0 status "${SERVICE_NAME}" || true

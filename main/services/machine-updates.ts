@@ -31,6 +31,7 @@
 // server it was installed from, as its installer did (docs/kiosk-devices.md,
 // "What it trusts").
 
+import { fitOneLine, UNSAFE_TEXT } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
 import { clockWithDayOf } from "./app-timezone.js";
 
@@ -141,6 +142,13 @@ export function parseCheck(q: URLSearchParams): CheckInput | { error: string } {
     if (v === null || v === "") return undefined;
     return v.length <= max ? v : undefined;
   };
+  // Shown on Screens as the sender gave it, from an unauthenticated LAN request:
+  // a line break or a direction override would make a machine's name read as
+  // something it is not.
+  for (const name of ["host", "target"]) {
+    const v = q.get(name);
+    if (v !== null && UNSAFE_TEXT.test(v)) return { error: `${name} must be one line of text` };
+  }
   const machine = text("machine", 128);
   if (!machine || !/^[A-Za-z0-9._-]+$/.test(machine)) return { error: "machine (the device id) is required" };
   const platform = q.get("platform");
@@ -156,8 +164,8 @@ export function parseCheck(q: URLSearchParams): CheckInput | { error: string } {
     have,
     state,
     target: text("target", MAX_VERSION),
-    // A machine's own words, cut rather than refused: a long reason is still a reason.
-    detail: q.get("detail")?.slice(0, MAX_TEXT) || undefined,
+    // A machine's own words, cut and put on one line rather than refused: a long reason is still a reason.
+    detail: fitOneLine(q.get("detail") ?? "", MAX_TEXT) || undefined,
     at: /^\d{1,12}$/.test(q.get("at") ?? "") ? Number(q.get("at")) : undefined,
   };
 }
@@ -172,9 +180,9 @@ export interface Gate {
   live: boolean;
   /** When the service window open now closes, or null when none is open. */
   windowCloses: number | null;
-  /** Whether the service times and live state are known: always, without
-   *  Planning Center; with it, once both have been read. */
-  serviceTimesKnown: boolean;
+  /** Not knowing the service state holds an update now (service-activity.ts unknownHolds):
+   *  never without Planning Center; with it, until both are read, for at most UNKNOWN_HOLD_MS. */
+  unknownHolds: boolean;
 }
 
 /**
@@ -183,7 +191,8 @@ export interface Gate {
  * A Mac restarts its helper to finish, which takes every output it drives off air
  * for about three seconds, so it never does while a service is live or within the
  * window around one (the app's one definition of "near a service", service-window
- * .ts), nor while Planning Center is set up and those times are not known yet.
+ * .ts), nor while Planning Center is set up and those times are not known yet, for
+ * as long as an unknown state holds (service-activity.ts unknownHolds).
  * Update now overrides the switch, the window and not knowing, because a person
  * asked; it does not override a live service, because a press on the wrong row
  * must not black out an SDI feed on air.
@@ -198,7 +207,7 @@ export function decide(input: Pick<CheckInput, "platform" | "have" | "state" | "
   if (input.platform === "windows") return { update: true };
   if (gate.live) return { update: false, why: "live" };
   if (gate.requested) return { update: true };
-  if (!gate.serviceTimesKnown) return { update: false, why: "unknown" };
+  if (gate.unknownHolds) return { update: false, why: "unknown" };
   if (gate.windowCloses !== null) return { update: false, why: "window", until: gate.windowCloses };
   return { update: true };
 }
@@ -381,13 +390,13 @@ export class MachineUpdates {
           else console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): updated its launcher; it takes effect at the next sign-in`);
           break;
         case "failed":
-          console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): the update${mac ? ` to ${scrub(t)}` : ""} failed${scrub(why)}; it is not tried again until someone asks from Screens`);
+          console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): the update${scrub(mac ? ` to ${t}` : "")} failed${scrub(why)}; it is not tried again until someone asks from Screens`);
           break;
         case "no-session":
           console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): an update is due, but nobody is logged in at the Mac to start and check the new helper; it waits for a login`);
           break;
         case "retrying":
-          console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): the update${mac ? ` to ${scrub(t)}` : ""} did not finish${scrub(why)}; it is tried again later`);
+          console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): the update${scrub(mac ? ` to ${t}` : "")} did not finish${scrub(why)}; it is tried again later`);
           break;
         case "not-running":
           console.log(`[helper-update] ${scrub(k)} ${scrub(host)} (${scrub(id)}): an update is due, but the helper was quit at the Mac; it updates once it runs again`);

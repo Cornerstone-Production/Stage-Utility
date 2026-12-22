@@ -7,7 +7,8 @@
 // Import is deliberately two steps. Choosing a file only inspects it and reports
 // what would happen; the button appears after. A confirmation dialog would be
 // dismissed unread, where "3 new, 41 already here" makes an archive from the wrong
-// box obvious while it is still a click away.
+// box obvious while it is still a click away. The one choice that destroys
+// something, Replace mine, is the exception: it asks, and says what goes.
 
 import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
@@ -23,6 +24,7 @@ import {
   FieldGroup,
   FieldLabel,
   FieldSet,
+  confirm,
   toast,
 } from "../../components/ui";
 import { logFailure } from "../../lib/report-failure";
@@ -53,6 +55,9 @@ interface ImportOutcome {
   merged: ServiceMeta[];
   replaced: ServiceMeta[];
   rawFilesFailed?: { file: string; reason: string }[];
+  /** Records written as they came although their fields are not what the
+   *  store keeps (archive-check.ts), each named on an [archive] log line. */
+  recordsFlagged?: { file: string; key: string; reason: string }[];
   /** Imported services whose boot-close gap was repaired, and why the repair
    *  could not run or save (ImportResult in archive-bundle.ts). */
   gapsRepaired: string[];
@@ -118,6 +123,18 @@ export function DataArchivePanel() {
 
   async function runImport() {
     if (!pending) return;
+    if (choice === "replace" && pending.plan.differingServices.length > 0) {
+      const n = pending.plan.differingServices.length;
+      const ok = await confirm({
+        title: `Replace ${plural(n, "service")} on this machine?`,
+        message:
+          `This discards this machine's recorded copy of ${summarise(pending.plan.differingServices)} ` +
+          `(items and samples included) and takes the archive's instead. It cannot be undone.`,
+        confirmLabel: "Replace",
+        destructive: true,
+      });
+      if (!ok) return;
+    }
     setBusy(true);
     try {
       const body = await postArchive<ImportOutcome>("/api/archive/import", await pending.file.arrayBuffer(), {
@@ -146,6 +163,13 @@ export function DataArchivePanel() {
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
             `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.`,
+        );
+      } else if (body.recordsFlagged?.length) {
+        toast.error(
+          `Import done${parts.length ? `: ${parts.join(", ")}` : ""}. ${plural(body.recordsFlagged.length, "record")} ` +
+            `in the file ${body.recordsFlagged.length === 1 ? "holds" : "hold"} a value this app does not expect and ` +
+            `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
+            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.`,
         );
       } else {
         toast.success(

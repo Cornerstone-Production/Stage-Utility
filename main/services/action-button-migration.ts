@@ -30,6 +30,7 @@ import type { Rule } from "../types/automation.js";
 import type { View } from "../types/stage.js";
 import type { LayoutObject } from "../types/views.js";
 import { calledCueName } from "./cue-aliases.js";
+import { withSteps } from "./rule-steps.js";
 import { deriveCueName } from "./cue-name.js";
 import { BUTTON_CUE, buttonCueRule, chosenLabel, namesTakenForNewCue, ruleParams } from "./cue-naming.js";
 import { slugForNewCue } from "./cue-slug.js";
@@ -159,12 +160,23 @@ export function migrationLine(m: Pick<ActionButtonMigration, "count" | "perView"
 /** What the pass reads and writes, so a test can swap any of it. */
 export interface ActionButtonMigrationDeps {
   loadRules(): Promise<Rule[]>;
-  /** Append `rules` to the ones already there. */
-  addRules(rules: Rule[]): Promise<void>;
+  /**
+   * Append `rules` to the ones already there. Never throws for a write that landed in part: it
+   * returns the rules that did land and the failure that stopped the rest (null when all landed).
+   */
+  addRules(rules: Rule[]): Promise<AddRulesResult>;
   /** Why the rules or the views would refuse a save, or null. */
   refusal(): Error | null;
   /** The registry's name for an action id. */
   actionLabel(actionId: string): string | undefined;
+}
+
+/** What an `addRules` write achieved. */
+export interface AddRulesResult {
+  /** The rules that are now stored, in order. */
+  written: Rule[];
+  /** Why the rest were not, or null. */
+  failure: unknown;
 }
 
 /** What one run did. */
@@ -185,8 +197,18 @@ async function storeDeps(): Promise<ActionButtonMigrationDeps> {
   // Lazily: the action registry reaches back into the stage controller, which calls this.
   const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
   return {
-    loadRules: () => automationStore.loadRules(),
-    addRules: async (rules) => automationStore.saveRules([...(await automationStore.loadRules()), ...rules]),
+    // Steps made readable as the engine makes them (rule-steps.ts): this pass runs at boot,
+    // before the engine, and one rule with no trigger stopped the server starting here.
+    loadRules: async () => (await automationStore.loadRules()).map((r) => withSteps(r).rule),
+    // One atomic write: all of them landed or none did.
+    addRules: async (rules) => {
+      try {
+        await automationStore.saveRules([...(await automationStore.loadRules()), ...rules]);
+        return { written: rules, failure: null };
+      } catch (failure) {
+        return { written: [], failure };
+      }
+    },
     refusal: () => automationStore.refusingSaves() ?? viewsStore.refusingSaves(),
     actionLabel: (id) => AUTOMATION_ACTIONS[id]?.label,
   };
@@ -204,8 +226,17 @@ export async function liveRulesDeps(): Promise<ActionButtonMigrationDeps> {
   return {
     ...(await storeDeps()),
     loadRules: async () => automationEngine.listRules(),
+    // One rule at a time through the engine, so a failure part-way leaves the earlier ones stored.
     addRules: async (rules) => {
-      for (const { id: _id, ...rule } of rules) await automationEngine.addRule(rule);
+      const written: Rule[] = [];
+      for (const { id: _id, ...rule } of rules) {
+        try {
+          written.push(await automationEngine.addRule(rule));
+        } catch (failure) {
+          return { written, failure };
+        }
+      }
+      return { written, failure: null };
     },
   };
 }
@@ -229,15 +260,31 @@ async function defaultDeps(): Promise<ActionButtonMigrationDeps> {
  * next start tries again over the same Buttons, which until then draw "Needs
  * converting" and do nothing (the app has no renderer that presses one).
  */
-export async function runActionButtonMigration(
+export function runActionButtonMigration(
   views: View[],
-  opts: {
-    /** Views arriving through an import rather than the start-up pass: worded as such on the log. */
-    onImport?: boolean;
-    /** A layout saved by the editor (an older tab can send the type back): worded as such. */
-    onSave?: boolean;
-    deps?: ActionButtonMigrationDeps;
-  } = {},
+  opts: ActionButtonMigrationOpts = {},
+): Promise<ActionButtonMigrationRun> {
+  // One pass at a time. A pass plans from the rules it read and writes after awaits; a second
+  // pass (an import during a layout save) planning from the same snapshot would give one Button
+  // two rules, or fail on the first one's cue name.
+  const run = passes.then(() => migrateOnce(views, opts));
+  passes = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+let passes: Promise<void> = Promise.resolve();
+
+interface ActionButtonMigrationOpts {
+  /** Views arriving through an import rather than the start-up pass: worded as such on the log. */
+  onImport?: boolean;
+  /** A layout saved by the editor (an older tab can send the type back): worded as such. */
+  onSave?: boolean;
+  deps?: ActionButtonMigrationDeps;
+}
+
+async function migrateOnce(
+  views: View[],
+  opts: ActionButtonMigrationOpts,
 ): Promise<ActionButtonMigrationRun> {
   const left = (failure: string | null): ActionButtonMigrationRun => ({ views, rulesWritten: 0, cuesWritten: [], line: null, failure });
   const d = opts.deps ?? (await defaultDeps());
@@ -262,13 +309,21 @@ export async function runActionButtonMigration(
   }
   if (plan.count === 0) return left(null);
   if (plan.rules.length > 0) {
-    try {
-      await d.addRules(plan.rules);
-    } catch (err) {
-      return left(
-        `[automation] ${plural(plan.count, "Run an action button")} were not converted: the cues could not be saved (${errorMessage(err)}). ` +
-          "They show Needs converting and do nothing until the next start converts them.",
-      );
+    const { written, failure } = await d.addRules(plan.rules);
+    if (failure !== null) {
+      // The rules that landed stay: a retry binds each Button to the rule that carries its
+      // `ownedBy`, so nothing is written twice. Said, so the operator can see what is kept.
+      const kept = written.map((r) => String(r.trigger.params.name));
+      return {
+        views,
+        rulesWritten: written.length,
+        cuesWritten: kept,
+        line: null,
+        failure:
+          `[automation] ${plural(plan.count, "Run an action button")} were not converted: only ${written.length} of ${plan.rules.length} cues could be saved (${errorMessage(failure)})` +
+          (kept.length > 0 ? `; kept ${kept.join(", ")}, which the next start reuses` : "") +
+          ". They show Needs converting and do nothing until the next start converts them.",
+      };
     }
   }
   return { views: plan.views, rulesWritten: plan.rules.length, cuesWritten: plan.rules.map((r) => String(r.trigger.params.name)), line: migrationLine(plan, opts.onSave ? "save" : opts.onImport), failure: null };

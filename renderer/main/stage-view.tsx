@@ -1,8 +1,11 @@
 import { Component, useEffect, useState, useSyncExternalStore } from "react";
 import { Tooltip } from "../components/ui/tooltip";
-import type { ReactNode, ErrorInfo } from "react";
+import type { ReactNode } from "react";
 import { getStreamStatus, onNotification, onSharedStreamChange, onStreamStatusChange, sharedStreamInUse } from "../lib/api";
 import { useLatestRef } from "../lib/use-latest-ref";
+import { logToServer } from "../lib/client-log";
+import { errorMessage } from "@main/services/errors";
+import { ownEntry } from "@main/types/extern-keyed";
 import { PREVIEW_MSG, readPreviewMessage, sendPreviewMessage, type PreviewLiveReport } from "./preview-messages";
 import { SlotPanel } from "../components/slot-panel";
 import { SlotsColumns } from "../components/slots-columns";
@@ -32,27 +35,47 @@ function getDisplayId(): string {
   return new URLSearchParams(window.location.search).get("display") ?? "display-1";
 }
 
-// ---- error boundary ---------------------------------------------------------
+// ---- error boundary ----------------------------------------------------------
 
 interface ErrorBoundaryState {
   error: Error | null;
 }
 
-class StageErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+interface StageErrorBoundaryProps {
+  children: ReactNode;
+  /** Each new state frame is a fresh try: one undrawable frame must not keep a
+   *  wall on the error screen until somebody walks over and reloads it. */
+  resetKey: unknown;
+  /** Which screen and view failed, for the line on /log. */
+  what: string;
+}
+
+class StageErrorBoundary extends Component<StageErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null };
+  /** This failure streak is already on /log. Every telemetry merge is a new
+   *  frame, so a view that keeps failing would otherwise write a line each time
+   *  and spend the client-log allowance; a render that commits clean re-arms it. */
+  private logged = false;
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { error };
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("[StageView] render error", error, info);
+  componentDidCatch(error: unknown) {
+    if (this.logged) return;
+    this.logged = true;
+    logToServer("displays", `${this.props.what} failed to draw; the error screen shows until a frame draws: ${errorMessage(error)}`);
+  }
+
+  componentDidUpdate(prev: StageErrorBoundaryProps) {
+    if (!this.state.error) this.logged = false;
+    else if (prev.resetKey !== this.props.resetKey) this.setState({ error: null });
   }
 
   render() {
     if (this.state.error) {
       return (
-        <div className="flex flex-col items-center justify-center h-[100dvh] kiosk-surface gap-4">
+        <div className="flex flex-col items-center justify-center su-h-viewport kiosk-surface gap-4">
           <AlertCircleIcon className="size-8 text-red-10" />
           <p className="text-headline text-fg">Display error — please reload</p>
           <p className="text-caption1 text-fg-muted">{this.state.error.message}</p>
@@ -246,7 +269,7 @@ function ScreenTopBar({ state, screen }: { state: StageState; screen: ScreenChro
 
 function KioskLoading() {
   return (
-    <div className="flex flex-col items-center justify-center h-[100dvh] kiosk-surface gap-3">
+    <div className="flex flex-col items-center justify-center su-h-viewport kiosk-surface gap-3">
       <Loader2Icon className="size-8 text-fg-subtle animate-spin" />
       <p className="text-headline text-fg-muted">Loading stage…</p>
     </div>
@@ -255,7 +278,7 @@ function KioskLoading() {
 
 function KioskNotConfigured({ state, screen }: { state: StageState; screen: ScreenChrome }) {
   return (
-    <div className="flex flex-col h-[100dvh] kiosk-surface">
+    <div className="flex flex-col su-h-viewport kiosk-surface">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
         <MonitorIcon className="size-12 text-fg-subtle" />
@@ -270,7 +293,7 @@ function KioskNotConfigured({ state, screen }: { state: StageState; screen: Scre
 
 function KioskEmpty({ state, screen }: { state: StageState; screen: ScreenChrome }) {
   return (
-    <div className="flex flex-col h-[100dvh] kiosk-surface">
+    <div className="flex flex-col su-h-viewport kiosk-surface">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
         <MonitorIcon className="size-12 text-fg-subtle" />
@@ -286,7 +309,7 @@ function KioskEmpty({ state, screen }: { state: StageState; screen: ScreenChrome
 // Shown when an output exists but has no View routed to it.
 function KioskUnrouted({ state, screen }: { state: StageState; screen: ScreenChrome }) {
   return (
-    <div className="flex flex-col h-[100dvh] kiosk-surface">
+    <div className="flex flex-col su-h-viewport kiosk-surface">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
         <MonitorIcon className="size-12 text-fg-subtle" />
@@ -314,7 +337,7 @@ function KioskUnrouted({ state, screen }: { state: StageState; screen: ScreenChr
 // could read. The fg ramp is 16.67 / 9.71 / 4.50:1 and is inside the guarantee.
 function KioskViewMissing({ state, screen }: { state: StageState; screen: ScreenChrome }) {
   return (
-    <div className="flex flex-col h-[100dvh] kiosk-surface">
+    <div className="flex flex-col su-h-viewport kiosk-surface">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
         <MonitorIcon className="size-12 text-fg-subtle" />
@@ -336,7 +359,7 @@ function KioskViewMissing({ state, screen }: { state: StageState; screen: Screen
  */
 function KioskError({ message, title = "Could not load stage state" }: { message: string; title?: string }) {
   return (
-    <div className="flex flex-col items-center justify-center h-[100dvh] kiosk-surface gap-4 px-12 text-center">
+    <div className="flex flex-col items-center justify-center su-h-viewport kiosk-surface gap-4 px-12 text-center">
       <AlertCircleIcon className="size-10 text-red-10" />
       <p className="text-title3 text-fg font-semibold">{title}</p>
       <p className="text-caption1 text-fg-muted">{message}</p>
@@ -431,7 +454,7 @@ function KioskFrame({
   // stage-view-paths.test.tsx renders all of them against it.
   if (!KIND_DRAWS_TOP_BAR[kind]) {
     return (
-      <div className="h-[100dvh] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      <div className="su-h-viewport pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
         {children}
       </div>
     );
@@ -440,7 +463,7 @@ function KioskFrame({
   // shell uses, so a view that sizes to h-full fills exactly what is left rather
   // than overflowing the viewport by the height of the bar.
   return (
-    <div className="flex flex-col h-[100dvh] overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+    <div className="flex flex-col su-h-viewport overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex-1 min-h-0">{children}</div>
     </div>
@@ -638,7 +661,7 @@ export function StageView() {
       case "empty":
         return <KioskEmpty state={state} screen={screen} />;
       case "view":
-        return renderView(screen, state, previewViewId, previewDraftSlots, own);
+        return <RoutedView screen={screen} state={state} previewViewId={previewViewId} previewDraftSlots={previewDraftSlots} own={own} />;
       default: {
         const _never: never = screen;
         void _never;
@@ -652,27 +675,39 @@ export function StageView() {
   // screen stays black.
   return (
     <>
-      <StageErrorBoundary>{body}</StageErrorBoundary>
+      <StageErrorBoundary resetKey={state} what={drawSite(displayId, screen)}>{body}</StageErrorBoundary>
       {own && <MessageAlertOverlay groups={own.groups} />}
     </>
   );
+}
+
+/** Which screen, and which view on it, a draw failure was on: for its line on /log. */
+function drawSite(displayId: string, screen: StageScreen): string {
+  if (screen.k !== "view") return `display "${displayId}" (${screen.k})`;
+  return `display "${displayId}" view "${screen.view?.name ?? "?"}" (${screen.kind})`;
 }
 
 /**
  * What a routed View draws, once resolveScreen has decided a View is what this
  * screen shows.
  *
- * A plain function rather than a component, so the rendered tree is exactly the
- * one the chain of returns produced — nothing new between the kiosk shell and
- * the view.
+ * A component, not a function StageView calls, so it renders INSIDE the error
+ * boundary: a throw choosing or ordering what to draw (a malformed slot list)
+ * lands on the display's error screen and clears on the next frame.
  */
-function renderView(
-  screen: Extract<StageScreen, { k: "view" }>,
-  state: StageState,
-  previewViewId: string | null,
-  previewDraftSlots: Slot[] | null,
-  own: OwnScreen | null,
-): ReactNode {
+function RoutedView({
+  screen,
+  state,
+  previewViewId,
+  previewDraftSlots,
+  own,
+}: {
+  screen: Extract<StageScreen, { k: "view" }>;
+  state: StageState;
+  previewViewId: string | null;
+  previewDraftSlots: Slot[] | null;
+  own: OwnScreen | null;
+}): ReactNode {
   const { kind, view: activeView, displayId, isPreview, interactive, allowHls } = screen;
 
   switch (kind) {
@@ -686,7 +721,7 @@ function renderView(
       // what a blank custom View shows.
       if (!layout) return <KioskEmpty state={state} screen={screen} />;
       return (
-        <div className="flex flex-col h-[100dvh] overflow-hidden kiosk-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+        <div className="flex flex-col su-h-viewport overflow-hidden kiosk-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
           <ScreenTopBar state={state} screen={screen} />
           <div className="flex-1 min-h-0">
             {/* Controls are live only on a screen whose view is a console. A
@@ -794,11 +829,11 @@ function renderView(
   // an unsaved draft pushed from the Views editor (already resolved) takes
   // precedence so edits show live; null draft falls back to saved state.
   const displaySlots = previewViewId
-    ? (previewDraftSlots ?? state.slotsByView?.[previewViewId] ?? [])
+    ? (previewDraftSlots ?? ownEntry(state.slotsByView, previewViewId) ?? [])
     // Derived rather than read from a second copy: slotsByDisplay held exactly
     // slotsByView[thisOutput'sView], and shipping both put ~6 KB of duplicate slot
     // data in every state broadcast to every display.
-    : (state.slotsByView?.[state.resolvedByOutput?.[displayId]?.viewId ?? ""] ?? []);
+    : (ownEntry(state.slotsByView, ownEntry(state.resolvedByOutput, displayId)?.viewId ?? "") ?? []);
   const sortedSlots = [...displaySlots].sort((a, b) => a.order - b.order);
 
   // Physical alignment: when the screen has a display width and its board a
@@ -811,7 +846,7 @@ function renderView(
   }
 
   return (
-    <div className="flex flex-col h-[100dvh] overscroll-none overflow-hidden bg-transparent pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+    <div className="flex flex-col su-h-viewport overscroll-none overflow-hidden bg-transparent pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <ScreenTopBar state={state} screen={screen} />
       {/* Desktop / kiosk: fill-height columns (stacked slots share a column).
           With a slotsLayout, columns are inch-sized and centered so they line up

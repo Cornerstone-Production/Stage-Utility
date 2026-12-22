@@ -38,6 +38,7 @@ import {
   niceAxis,
   splitRuns,
   tenMinuteDomainEnd,
+  ticksByDay,
   timeTicks,
   type ChartPoint,
   type ChartSeries,
@@ -47,6 +48,7 @@ import { laneLabel, laneSegments, segmentAt, type LaneItem, type LaneSegment } f
 import { makeTextMeasurer } from "./measure-text";
 import { StatStrip, type StatFigure, type StripHover } from "./stat-strip";
 import { useLatestRef } from "../../../lib/use-latest-ref";
+import { maxOf, minOf } from "../../../lib/extent";
 
 /** Sampling gap past which the line breaks rather than spanning the silence. */
 const GAP_MS = 3 * 60_000;
@@ -259,8 +261,8 @@ export function HistoryChart({
   const all = useMemo(() => shown.flatMap((s) => s.points), [shown]);
   const axis = useMemo(() => niceAxis(all.map((p) => p.v), yScale), [all, yScale]);
 
-  const firstT = all.length ? Math.min(...all.map((p) => p.t)) : NaN;
-  const lastT = all.length ? Math.max(...all.map((p) => p.t)) : NaN;
+  const firstT = all.length ? minOf(all.map((p) => p.t)) : NaN;
+  const lastT = all.length ? maxOf(all.map((p) => p.t)) : NaN;
   const now = useWallClock(live, nowMs);
   // A live record's right edge is the clock, not the newest sample: a service
   // whose counter has been quiet for two minutes should show two minutes of
@@ -308,10 +310,12 @@ export function HistoryChart({
   // browser's zone names the wrong day (or year) whenever the two disagree.
   const spansYears = Number.isFinite(domainStart) && Number.isFinite(domainEnd)
     && zonedParts(domainStart, displayTimeZone()).year !== zonedParts(domainEnd, displayTimeZone()).year;
+  // A clock axis stepped in whole days (a record that ran on for days) names
+  // the day: "00:00" under every tick says nothing.
   const axisText = (t: number) =>
     xAxis === "date"
       ? formatDate(t, spansYears ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" })
-      : formatClock(t);
+      : ticksByDay(domainEnd - domainStart) ? formatDate(t, { month: "short", day: "numeric" }) : formatClock(t);
 
   const labelledTicks = useMemo(
     () => keepAxisLabels(axisTicks, { xOf, text: axisText, measure, plotX0, plotX1 }),
@@ -1326,10 +1330,19 @@ function useEasedValue(target: number, ms: number): number {
   // from there — a flick backwards on every step, which is what a stepping
   // animation looks like when you try to ease it after the fact.
   useLayoutEffect(() => {
-    if (!Number.isFinite(target)) return;
+    // Whenever there is no tween to run, drop any one in flight: the cleanup
+    // below has already cancelled its frame, so leaving `tween` set would pin
+    // the value mid-ease instead of at `target`.
+    if (!Number.isFinite(target)) {
+      setTween(null);
+      return;
+    }
     const from = fromRef.current;
     fromRef.current = target;
-    if (ms <= 0 || !Number.isFinite(from) || from === target || typeof requestAnimationFrame !== "function") return;
+    if (ms <= 0 || !Number.isFinite(from) || from === target || typeof requestAnimationFrame !== "function") {
+      setTween(null);
+      return;
+    }
     setTween(from);
     const start = Date.now();
     let raf = requestAnimationFrame(function tick() {

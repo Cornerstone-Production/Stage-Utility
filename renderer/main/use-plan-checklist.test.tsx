@@ -18,7 +18,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+import { captureClientLog } from "../test-log-capture.js";
 
 const teardown = installDom();
 
@@ -30,6 +31,9 @@ const teardown = installDom();
 };
 
 const PLAN_ID = "plan-alpha";
+const OTHER_PLAN = "plan-bravo";
+/** The plan the stubbed server is on: what /api/state and the checklist read say. */
+let serverPlan = PLAN_ID;
 
 /** Rows as the server would answer them. */
 let checklistRowsOnServer = [
@@ -42,6 +46,8 @@ let checklistFails = false;
 const tickFails = new Set<string>();
 /** Held until released, so two ticks can genuinely overlap in flight. */
 let holdTick: Promise<void> | null = null;
+/** Held until released, so a read can land while a tick is still in flight. */
+let holdRead: Promise<void> | null = null;
 /** Every checklist:get the page issued, so "one read for the page" is countable. */
 let checklistReads = 0;
 
@@ -49,7 +55,7 @@ let checklistReads = 0;
   const ok = (payload: unknown) =>
     ({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) });
 
-  if (url.includes("/api/state")) return ok({ planId: PLAN_ID, hourCycle: "24h", accentColor: null });
+  if (url.includes("/api/state")) return ok({ planId: serverPlan, hourCycle: "24h", accentColor: null });
 
   if (url.includes("/api/pco/checklist/tick")) {
     const body = JSON.parse(String(init?.body ?? "{}")) as { key: string; done: boolean };
@@ -65,10 +71,11 @@ let checklistReads = 0;
 
   if (url.includes("/api/pco/checklist")) {
     checklistReads++;
+    if (holdRead) await holdRead;
     if (checklistFails) {
       return { ok: false, status: 502, json: async () => ({ error: "planning center unreachable" }), text: async () => '{"error":"planning center unreachable"}' };
     }
-    return ok({ planId: PLAN_ID, rows: checklistRowsOnServer, unconfigured: false });
+    return ok({ planId: serverPlan, rows: checklistRowsOnServer, unconfigured: false });
   }
 
   return ok({});
@@ -98,6 +105,8 @@ beforeEach(() => {
   checklistReads = 0;
   tickFails.clear();
   holdTick = null;
+  holdRead = null;
+  serverPlan = PLAN_ID;
   checklistRowsOnServer = [
     { key: "prod:batteries", text: "Wireless batteries fresh", done: false },
     { key: "prod:co2", text: "CO2 tank hooked up", done: false },
@@ -163,6 +172,29 @@ describe("one list behind every widget", () => {
     );
   });
 
+  test("THE GUARD: a row keyed like an Object.prototype member is not read as ticked", async () => {
+    // `r.key in pending` walked the prototype, so with ANY tick in flight a row
+    // keyed "constructor" took Object's constructor function as its `done`.
+    checklistRowsOnServer = [
+      { key: "constructor", text: "Row with a hostile key", done: false },
+      { key: "__proto__", text: "Row with a hostile key too", done: false },
+      { key: "prod:co2", text: "CO2 tank hooked up", done: false },
+    ];
+    let releaseTick: () => void = () => {};
+    holdTick = new Promise<void>((r) => { releaseTick = r; });
+    render(React.createElement(Widget, { name: "home" }));
+    await settled();
+
+    fireEvent.click(row("home", "prod:co2") as HTMLElement);
+    await settled();
+
+    assert.equal(row("home", "prod:co2")?.textContent, "done", "the tick in flight is not showing");
+    assert.equal(row("home", "constructor")?.textContent, "todo", "an inherited member was read as a pending tick");
+    assert.equal(row("home", "__proto__")?.textContent, "todo", "an inherited member was read as a pending tick");
+    releaseTick();
+    await settled();
+  });
+
   test("THE GUARD: a failed tick snaps its row back, even with another tick in flight", async () => {
     // The optimistic value is keyed per ROW; the sequence that decides which
     // answer wins must be too. With one counter for the whole store, ticking a
@@ -199,6 +231,79 @@ describe("one list behind every widget", () => {
     );
   });
 
+  // A tick in flight is not answered by a read, so a read for the SAME plan must
+  // keep it, and a read for ANOTHER plan must not: row keys come from the note
+  // text, so a weekly row has the same key next week and plan B's read would show
+  // plan A's unsaved tick. The reads below are reached the only way a second read
+  // of one plan can happen: a read for another plan fails, leaving `error` set, and
+  // the page comes back to the first plan.
+  const showing = () => document.querySelector('[data-testid="co2"]')?.textContent;
+  const reload = () => act(async () => { await stage.reloadStageState(); });
+
+  function TickNow() {
+    const { rows, toggle } = usePlanChecklist();
+    return React.createElement(
+      "div",
+      null,
+      React.createElement("button", { "data-testid": "tick", onClick: () => void toggle("prod:co2", true) }, "tick"),
+      React.createElement("span", { "data-testid": "co2" }, rows.find((r) => r.key === "prod:co2")?.done ? "done" : "todo"),
+    );
+  }
+
+  /** Plan A loaded, then a failed read for plan B leaves `error` set, then the tick
+   *  is sent and held, and the page returns to plan A with its read held open. */
+  async function backToPlanAWithTickInFlight(readFails: boolean): Promise<{ releaseRead: () => void; releaseTick: () => void }> {
+    render(React.createElement(TickNow));
+    await settled();
+    checklistFails = true;
+    serverPlan = OTHER_PLAN;
+    await reload();
+    await settled();
+    let releaseTick!: () => void;
+    holdTick = new Promise<void>((r) => { releaseTick = r; });
+    fireEvent.click(document.querySelector('[data-testid="tick"]') as HTMLElement);
+    let releaseRead!: () => void;
+    holdRead = new Promise<void>((r) => { releaseRead = r; });
+    checklistFails = readFails;
+    serverPlan = PLAN_ID;
+    await reload();
+    await settled(); // plan A's second read is in flight
+    return { releaseRead, releaseTick };
+  }
+
+  test("THE GUARD: a read of the same plan landing during a tick does not un-tick the box", async () => {
+    const { releaseRead, releaseTick } = await backToPlanAWithTickInFlight(false);
+    releaseRead();
+    await settled();
+    assert.equal(showing(), "done", "the read's answer un-ticked a box whose tick was still in flight");
+    releaseTick();
+    await settled();
+    assert.equal(showing(), "done", "the tick's own answer did not land");
+  });
+
+  test("THE GUARD: a FAILED read of the same plan during a tick does not un-tick the box", async () => {
+    const { releaseRead, releaseTick } = await backToPlanAWithTickInFlight(true);
+    releaseRead();
+    await settled();
+    assert.equal(showing(), "done", "a failed read un-ticked a box whose tick was still in flight");
+    releaseTick();
+    await settled();
+  });
+
+  test("THE GUARD: another plan's read does not show this plan's tick in flight", async () => {
+    render(React.createElement(TickNow));
+    await settled();
+    let releaseTick!: () => void;
+    holdTick = new Promise<void>((r) => { releaseTick = r; });
+    fireEvent.click(document.querySelector('[data-testid="tick"]') as HTMLElement);
+    serverPlan = OTHER_PLAN;
+    await reload();
+    await settled();
+    assert.equal(showing(), "todo", "plan B showed plan A's unsaved tick, because both have a row with the same key");
+    releaseTick();
+    await settled();
+  });
+
   test("a page of many widgets issues ONE read, not one each", async () => {
     // A nine-tile producer multiview asked Planning Center nine times for the
     // same list. Exact, not a ceiling: the point is that the count does not
@@ -222,8 +327,12 @@ describe("a failed read is not an empty plan", () => {
     // legitimately has nothing on it. The operator was then told to choose plan
     // notes they had already chosen.
     checklistFails = true;
+    const log = captureClientLog();
     render(React.createElement(Widget, { name: "object" }));
     await settled();
+    log.restore();
+    // The same failure is on /log, where the operator debugging it reads.
+    await eventually(() => assert.ok(log.lines.some((l) => l.tag === "plan-checklist" && l.message === "could not read the plan's notes: planning center unreachable"), `not on /log: ${JSON.stringify(log.lines)}`));
 
     const shown = document.querySelector('[data-error="object"]')?.textContent ?? "";
     assert.notEqual(shown, "", "a failed read looked exactly like a plan with no notes on it");
@@ -237,5 +346,61 @@ describe("a failed read is not an empty plan", () => {
     render(React.createElement(Widget, { name: "object" }));
     await settled();
     assert.equal(document.querySelector('[data-error="object"]')?.textContent, "");
+  });
+});
+
+describe("a failed read is tried again while its consumers stay mounted", () => {
+  /** setTimeout with the 60 s retry held back, so the test fires it by hand. Every
+   *  other delay (settled()'s 10 ms waits, React's own) runs for real. */
+  function holdRetryTimer() {
+    const realSetTimeout = globalThis.setTimeout;
+    const held: (() => void)[] = [];
+    globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms === 60_000) {
+        held.push(fn);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(fn, ms, ...rest);
+    }) as typeof setTimeout;
+    return { held, restore: () => void (globalThis.setTimeout = realSetTimeout) };
+  }
+
+  test("THE GUARD: a read that failed is retried, and the error clears when it answers", async () => {
+    // Retry-on-next-mount only helps a surface that mounts late. A wall that booted
+    // while Planning Center was unreachable stays mounted all week, so the error
+    // note sat on it until somebody reloaded the page.
+    const timers = holdRetryTimer();
+    try {
+      checklistFails = true;
+      render(React.createElement(Widget, { name: "object" }));
+      await settled();
+      assert.equal(checklistReads, 1);
+      assert.notEqual(document.querySelector('[data-error="object"]')?.textContent, "", "the failure never showed");
+      assert.equal(timers.held.length, 1, "no 60 s retry was scheduled after the failed read");
+
+      checklistFails = false;
+      await act(async () => timers.held[0]());
+      await settled();
+      assert.equal(checklistReads, 2, "the retry did not read");
+      assert.equal(document.querySelector('[data-error="object"]')?.textContent, "", "the error outlived a read that answered");
+      assert.equal(document.querySelectorAll('[data-row^="object:"]').length, 2, "the rows never arrived");
+    } finally {
+      timers.restore();
+    }
+  });
+
+  test("with nothing mounted any more, the retry reads nothing", async () => {
+    const timers = holdRetryTimer();
+    try {
+      checklistFails = true;
+      render(React.createElement(Widget, { name: "object" }));
+      await settled();
+      cleanup();
+      await act(async () => timers.held[0]());
+      await settled();
+      assert.equal(checklistReads, 1, "a retry read for a page nobody is showing");
+    } finally {
+      timers.restore();
+    }
   });
 });

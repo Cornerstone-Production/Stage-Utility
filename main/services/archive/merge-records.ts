@@ -2,22 +2,15 @@
 //
 // The case this exists for: one service, two machines, neither with the whole
 // thing. A box that restarted at 09:20 is missing twenty minutes another box has.
-// Replacing would trade one gap for another; skipping keeps the gap.
 //
-// The rule throughout is FILL, NEVER OVERWRITE. Anything this box already has is
-// kept exactly as it is; only what is missing is taken from the archive. That makes
-// the result predictable and the operation safe to run twice.
-//
-// One thing is deliberately NOT merged: the per-item SPL aggregates when both sides
-// have the same item. `max`/`leq`/`count` can be combined exactly — energy-weighted
-// by count — but only if the two recordings cover DISJOINT seconds, and two boxes
-// watching the same live service overlap almost entirely. Combining them would
-// count the same sound twice and inflate the result. Where both sides recorded an
-// item, this keeps the local figures and says so. (The raw CSVs are merged by
-// timestamp, so the samples needed to recompute it properly are retained.)
+// Fill, never overwrite: only what this box lacks is taken, so the operation is
+// safe to run twice. Where both sides recorded an item, the local SPL figures
+// stay: two boxes on one service overlap, so combining them would count the same
+// sound twice. (The raw CSVs merge by whole row, so a rebuild can recompute it.)
 
+import { cellsUnder } from "../csv.js";
 import type { AttendanceSample } from "../../types/history.js";
-import { alignAttendance, attendanceStats, finiteOrNull, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
+import { alignAttendance, attendanceStats, finiteOrNull, frameOffset, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
 
 /** Union two arrays of objects by a key field, keeping the local entry on a clash. */
 export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | null | undefined): T[] {
@@ -33,22 +26,9 @@ export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | nu
  * Union per-item entries, keeping the local entry where both sides have the
  * same RUN of the same item.
  *
- * A plan item can appear more than once in one record — a reprise, or a second
- * service whose occurrence split was missed — and `itemId` alone is therefore not
- * an identity: keyed on it, a source recording with two runs of Doors
- * contributed at most one, and the second was silently dropped by every merge
- * path in the app.
- *
- * The key is the item id plus its RUN INDEX (the nth appearance of that id in
- * that record), and deliberately NOT `sequence`. Each recording numbers its own
- * items, and two boxes watching one service number them differently the moment
- * one of them missed anything: keyed on `itemId:sequence`, the SAME run recorded
- * by both sides fails to match and is taken again, so the merged record shows
- * one item twice with two different levels and merging stops being idempotent.
- * Run index matches those, and its own failure — two boxes that disagree about
- * how many times an item ran — can only ever lose a run of that one item, never
- * duplicate anything and never touch another item. Gaps are what a merge is for;
- * invented duplicates are not.
+ * Keyed on itemId + RUN INDEX (nth appearance), not sequence: each box numbers
+ * its own items, so sequence would re-take a run both recorded. A disagreement on
+ * run count can only lose a run of that item, never duplicate one.
  */
 export function mergeItemRuns<T extends { itemId: string }>(mine: T[], theirs: T[]): T[] {
   const runKeys = (items: T[]): string[] => {
@@ -64,33 +44,137 @@ export function mergeItemRuns<T extends { itemId: string }>(mine: T[], theirs: T
   return [...mine, ...theirs.filter((_, i) => !mineKeys.has(theirKeys[i]!))];
 }
 
+/**
+ * Union two recordings' runs (mergeItemRuns) and number them in time order.
+ * The one merge for item runs: History's merge and an archive import's.
+ *
+ * Each recording numbers its own items, so the two sides' sequences are two
+ * schemes: sorted by them and kept, items came out of order and two runs of
+ * one item could both be numbered 2. A run whose start cannot be read sorts
+ * after every run whose start can, in the order given, so the order is total.
+ *
+ * Renumbers the run objects in place: a timeline merge finds each item time
+ * correction by the object it was bound to before (bindItemTimeEdits, and the
+ * import's own binding), so they must be the same objects.
+ */
+export function mergeRunsInTimeOrder<T extends { itemId: string; startedAt?: unknown; sequence?: number }>(
+  mine: T[],
+  theirs: T[],
+): T[] {
+  const keyed = mergeItemRuns(mine, theirs).map((run) => {
+    const t = typeof run.startedAt === "string" ? Date.parse(run.startedAt) : Number.NaN;
+    return { run, t: Number.isFinite(t) ? t : Infinity };
+  });
+  // Compared, not subtracted: two unreadable starts are both Infinity.
+  keyed.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
+  return keyed.map(({ run }, i) => {
+    run.sequence = i;
+    return run;
+  });
+}
+
 /** Fill fields that are null/undefined locally from the incoming record. Never
  *  replaces a value this box actually has. */
 export function fillMissingFields<T extends Record<string, unknown>>(mine: T, theirs: T, skip: string[] = []): T {
   const out = { ...mine };
   for (const [k, v] of Object.entries(theirs)) {
     if (skip.includes(k)) continue;
-    if (out[k] === null || out[k] === undefined) (out as Record<string, unknown>)[k] = v;
+    // Defined, not assigned: `theirs` is uploaded, and assigning a "__proto__"
+    // key would set out's prototype rather than a field.
+    if (!Object.hasOwn(out, k) || out[k] === null || out[k] === undefined) {
+      Object.defineProperty(out, k, { value: v, writable: true, enumerable: true, configurable: true });
+    }
   }
   return out;
 }
 
-interface SplItem {
+interface SplStat {
+  max?: number | null;
+  leq?: number | null;
+  count?: number;
+}
+/** What carryPrimaryReading reads and sets on a run. */
+interface PrimaryReading {
+  metrics?: Record<string, SplStat>;
+  maxSpl?: number | null;
+  leqSpl?: number | null;
+  sampleCount?: number;
+}
+interface SplItem extends PrimaryReading {
   itemId: string;
   sequence?: number;
+  startedAt?: unknown;
 }
 interface SplRecord {
   items?: SplItem[];
+  metricKey?: string | null;
   [k: string]: unknown;
 }
 
-/** Runs this box never recorded are taken; runs it has are left untouched. */
-export function mergeSplRecord(mine: SplRecord, theirs: SplRecord): SplRecord {
-  const merged = mergeItemRuns(mine.items ?? [], theirs.items ?? []);
-  return {
-    ...fillMissingFields(mine, theirs, ["items"]),
-    items: merged.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0)),
-  };
+/**
+ * Put runs recorded under one primary metric (`from`) into a record whose
+ * primary metric is `to`. An item's maxSpl, leqSpl and sampleCount are the
+ * reading of its record's metricKey, and History reads them as that metric
+ * wherever the item's `metrics` lacks it: two machines set to different
+ * primary readings (LAeq on one, Peak on the other) would show the other
+ * machine's Peak as this record's LAeq.
+ *
+ * So the reading is carried by name: an item that holds `from` only in the
+ * single-metric fields (a record older than per-metric stats) gets it in
+ * `metrics` under its own name, and the single-metric fields are set from
+ * `metrics[to]`, or emptied when the item never read `to`. Changes the items
+ * in place; returns how many have no reading of `to`.
+ */
+export function carryPrimaryReading(items: PrimaryReading[], from: string | null | undefined, to: string | null | undefined): number {
+  if (!to || from === to) return 0;
+  let without = 0;
+  for (const item of items) {
+    const metrics: Record<string, SplStat> =
+      item.metrics && typeof item.metrics === "object" ? item.metrics : (Object.create(null) as Record<string, SplStat>);
+    if (from && !Object.hasOwn(metrics, from) && item.maxSpl != null) {
+      Object.defineProperty(metrics, from, {
+        value: { max: item.maxSpl, avg: null, leq: item.leqSpl ?? null, count: item.sampleCount ?? 0 },
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    item.metrics = metrics;
+    const stat = Object.hasOwn(metrics, to) ? metrics[to] : undefined;
+    item.maxSpl = stat?.max ?? null;
+    item.leqSpl = stat?.leq ?? null;
+    item.sampleCount = stat?.count ?? 0;
+    if (!stat) without += 1;
+  }
+  return without;
+}
+
+/** What an SPL merge produced. */
+export interface MergedSplRecord {
+  record: SplRecord;
+  /** Runs taken from a recording with another primary metric that never read
+   *  this record's: no single reading, theirs kept by name (carryPrimaryReading). */
+  withoutPrimaryReading: number;
+}
+
+/**
+ * Runs this box never recorded are taken; runs it has are left untouched. The
+ * record's primary metric is this box's, or the archive's when this box has
+ * none, and every run is put in it (carryPrimaryReading).
+ */
+export function mergeSplRecord(mine: SplRecord, theirs: SplRecord): MergedSplRecord {
+  // Copies: the import compares the archive's records against this box's after
+  // this returns, and the runs are renumbered and re-read in place.
+  const a = structuredClone(mine);
+  const b = structuredClone(theirs);
+  const record: SplRecord = fillMissingFields(a, b, ["items"]);
+  const items = mergeRunsInTimeOrder(a.items ?? [], b.items ?? []);
+  const fromMine = new Set(a.items ?? []);
+  const withoutPrimaryReading =
+    carryPrimaryReading(items.filter((i) => fromMine.has(i)), a.metricKey, record.metricKey) +
+    carryPrimaryReading(items.filter((i) => !fromMine.has(i)), b.metricKey, record.metricKey);
+  record.items = items;
+  return { record, withoutPrimaryReading };
 }
 
 /** An attendance record as a bundle carries it: unvalidated, so every field
@@ -111,11 +195,15 @@ interface AttendanceRecord {
 /** What an attendance merge produced, and what it could not do. */
 export interface MergedAttendanceRecord {
   record: AttendanceRecord;
-  /** "unknown" when one side had no usable baseline, and "implausible" when
-   *  the two baselines cannot both be right (see framesDisagree):
-   *  either way the two series were joined as they stood, unshifted. Returned
-   *  so the import can say so. */
+  /** "unknown" when a baseline is present but not a number, and
+   *  "implausible" when the two baselines cannot both be right (see
+   *  framesDisagree) or one side already holds recordings joined without
+   *  aligning: either way the two series were joined as they stood,
+   *  unshifted. Returned so the import can say so. */
   frames: "aligned" | "unknown" | "implausible";
+  /** One side's attendance was converted to raw counts to join a record
+   *  with no baseline (see alignAttendance). */
+  convertedToRaw?: boolean;
   /** For "implausible": the numbers that gave it away. */
   implausible?: string;
   /** Incoming samples left out because they were not readings: no string
@@ -139,44 +227,29 @@ const PAIR_MS = 15_000;
  * Why two records' baselines cannot be aligned on, or null when they can (or
  * when there is nothing to judge by, and the baselines are trusted).
  *
- * Recalculate, Edit times and History's merge in v1.9.3 and v1.9.4 (fixed in
- * v1.10.0) wrote an already-baselined value (normally 0) into
- * attendanceBaseline and left the samples alone. Such a record claims to count
- * from 0 while its samples count from wherever its service began, and aligning
- * on it shifts the other recording by every entry before that service.
+ * Where the recordings overlap, readings within 15 s of each other must agree on
+ * baseline + sample; a median disagreement over max(20, 5% of level) means one
+ * baseline is wrong, and which cannot be told. A window trim, split save or crash
+ * leaves both agreeing, so none of those is flagged.
  *
- * Where the two recordings overlap — the restarted-box case this alignment is
- * for — the evidence is direct: both boxes read the same counter, so baseline
- * + sample must agree between readings taken within 15 seconds of each other.
- * A median disagreement over 20 people or 5% means one baseline is wrong, and
- * which one cannot be told. A window trim, a split save or a crash leaves both
- * agreeing, so none of those is flagged.
- *
- * Where they do not overlap there is no such evidence, and only the bug's own
- * signature is looked for: a baseline equal to the record's first sample (the
- * value the bug copied in, unchanged since) on a record whose daily total sits
- * well above baseline + its latest sample. A recorder's first sample is 0, so
- * in practice that is "baseline 0 and a total far above its counts", which a
- * legitimate record also shows when its counter really started at 0 and its
- * tail was trimmed or split-saved. Such a record is joined unshifted, as every
- * import did before this alignment existed, with a line on the log; the other
- * box's samples then read off by that box's own baseline. A corrupted record a
- * later fixed-code edit re-based is not recognised without an overlap.
+ * Without an overlap, only the copied-baseline signature is judged: a baseline
+ * equal to the record's first sample, with a daily total well above baseline +
+ * its latest sample. Such a record is joined unshifted, with a log line. A
+ * record a later edit re-based is not recognised without an overlap.
  */
 export function framesDisagree(mine: AttendanceRecord, theirs: AttendanceRecord): string | null {
-  const mineBase = finiteOrNull(mine.attendanceBaseline);
-  const theirBase = finiteOrNull(theirs.attendanceBaseline);
+  // A record with no baseline holds raw counts: its frame is 0, and an overlap
+  // that contradicts that is caught here like any other wrong baseline.
+  const mineBase = frameOffset(mine);
+  const theirBase = frameOffset(theirs);
   if (mineBase == null || theirBase == null) return null;
   const a = rawSeries(mine, mineBase);
   const b = rawSeries(theirs, theirBase);
   if (!a.length || !b.length) return null;
 
-  // A reading of this box's at an instant the archive also holds is a copy an
-  // earlier aligned import took from it (a fallback import's copies never
-  // reach here: the record they land in is marked unaligned and is not judged
-  // again). Paired with the archive's readings, a copy measures the archive
-  // against itself, not this box against the archive, so only this box's own
-  // readings are paired.
+  // A reading at an instant the archive also holds is a copy an earlier aligned
+  // import took from it; pairing it would measure the archive against itself, so
+  // only this box's own readings are paired. (Unaligned records are never judged.)
   const theirStamps = new Set(b.map(([t]) => t));
   const own = a.filter(([t]) => !theirStamps.has(t));
   const diffs: number[] = [];
@@ -213,14 +286,12 @@ export function framesDisagree(mine: AttendanceRecord, theirs: AttendanceRecord)
 }
 
 /**
- * The merge as it was before frames were aligned, for a pair whose baselines
- * cannot both be right: samples unioned unshifted (this box's on a clash), the
- * peaks recomputed over in-service samples and never lowered, everything else
- * filled, never overwritten. Three departures: this box's baseline is kept,
- * never filled from the archive's; the lowest room count and the raw daily
- * total, which no baseline touches, take what either machine saw; and the
- * result is marked attendanceUnaligned, because its samples are now in more
- * than one frame.
+ * The merge for a pair whose baselines cannot both be right: samples unioned
+ * unshifted (this box's on a clash), peaks recomputed over in-service samples and
+ * never lowered, everything else filled. Departures: this box's baseline is kept;
+ * the lowest room count and raw daily total take what either machine saw; and
+ * the result is marked attendanceUnaligned, as its samples are in more than one
+ * frame.
  */
 function fillOnlyAttendance(mine: AttendanceRecord, theirs: AttendanceRecord, readings: AttendanceSample[]): AttendanceRecord {
   const own = Array.isArray(mine.samples) ? mine.samples : [];
@@ -255,48 +326,33 @@ function isReading(s: unknown): s is AttendanceSample {
 }
 
 /**
- * Samples from both recordings, in ONE frame, oldest first; the figures
+ * Samples from both recordings in ONE frame, oldest first, with the figures
  * re-derived over the filled gaps.
  *
- * The two boxes' series are first shifted into the earlier of their two
- * baselines (alignAttendance, shared with History's merge). Each box stores
- * attendance as the raw counter minus its OWN baseline, so unshifted, a box that
- * restarted mid-service and opened its record twenty people later read twenty
- * low across the whole overlap: the curve saw-toothed, and the last and lowest
- * figures kept this box's pre-merge values.
+ * Series are shifted into the earlier baseline (alignAttendance, shared with
+ * History's merge). Only IN-SERVICE samples feed the figures: ramp and taper
+ * samples are tagged with a `phase` so they do not set the peak.
  *
- * The figures are recomputed, because a figure taken over a gap is wrong the
- * moment the gap is filled. Only IN-SERVICE samples feed them: the recorder tags
- * ramp and taper samples with a `phase` so an emptying or filling room does not
- * set the peak — a service whose stored peak was 1810 once came back as 1915 off
- * a taper sample.
+ * A stored figure bounds the result: the recorder takes peak and lowest off every
+ * reading but keeps a sample only every 30 s, so a recompute over samples alone
+ * could lower a peak this box saw. Peaks never fall below, nor the lowest rise
+ * above, what either recording stored; stored figures are shifted into the merged
+ * frame and count only from a recording with in-service samples (a ramp-only
+ * record's stored 0 means "none"). Last is the later recording's own;
+ * totalAttendance takes the larger. A union with no in-service samples keeps this
+ * box's figures.
  *
- * Unlike History's merge, a figure a recording STORED bounds the result here,
- * rather than being replaced by the samples: the recorder takes peak and lowest
- * off every reading but keeps a sample only every 30 seconds, so a recompute
- * over samples alone could lower a peak this box actually saw. The peaks never
- * fall below, and the lowest never rises above, what either recording stored.
- * Stored attendance is shifted into the merged frame first, and a recording's
- * stored figures count only when it has in-service samples (a ramp-only
- * record's stored 0 means "none", not "zero people"). Last is the later
- * recording's own. totalAttendance, the raw daily counter, takes the later
- * (larger) of the two. A union with no in-service samples at all keeps this
- * box's figures, as before.
- *
- * The incoming record is unvalidated bundle input, so a sample that is not a
- * reading is left out and counted; this box's own samples are kept as they are.
- * The samples are not re-based to their first reading, as History's
- * recomputeAttendance does: the merged frame is the earlier record's own, whose
- * first reading is already its zero, and the rule here is fill, never rewrite.
+ * Incoming samples are unvalidated: a non-reading is left out and counted. The
+ * samples are not re-based to their first reading (History's recomputeAttendance
+ * does that); the merged frame is the earlier record's own.
  */
 export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: AttendanceRecord): MergedAttendanceRecord {
   const incoming: unknown[] = Array.isArray(theirs.samples) ? theirs.samples : [];
   const readings = incoming.filter(isReading);
   const skippedSamples = incoming.length - readings.length;
-  // A record joined without aligning (by an earlier import, or a History
-  // merge) holds more than one frame, and no baseline describes it: it is
-  // never aligned on again, so a re-import, an exchange back and forth, or a
-  // chain through a third machine decides the same way the first join did.
+  // A record joined without aligning holds more than one frame and is never
+  // aligned on again, so re-imports and chains through a third machine decide
+  // the way the first join did.
   const already = mine.attendanceUnaligned
     ? "this box's record already holds recordings joined without aligning them"
     : theirs.attendanceUnaligned
@@ -317,7 +373,7 @@ export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: Attendance
   };
   const totals = [mine.totalAttendance, theirs.totalAttendance].map(finiteOrNull).filter((v): v is number => v != null);
   if (totals.length) out.totalAttendance = Math.max(...totals);
-  const done = { record: out, frames: aligned.frames, skippedSamples };
+  const done = { record: out, frames: aligned.frames, skippedSamples, ...(aligned.convertedToRaw ? { convertedToRaw: true } : {}) };
 
   if (inServiceSamples(aligned.samples).length === 0) return done;
 
@@ -352,6 +408,7 @@ export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: Attendance
 interface TimelineItem {
   itemId: string;
   sequence?: number;
+  startedAt?: unknown;
 }
 interface TimelineItemTimeEdit {
   itemId: string;
@@ -376,35 +433,26 @@ export interface MergedTimelineRecord {
 /**
  * Union two timelines, and carry BOTH sides' item time corrections.
  *
- * `itemTimeEdits` used to ride through `fillMissingFields`, which is wrong twice
- * over. It copies the incoming array only when this box has none — so an import
- * into a record that had been corrected here dropped every incoming correction
- * without a word — and it copies them by VALUE, keys and all, so an incoming
- * correction naming `song#2` landed on whatever this box's `song#2` happened to
- * be, which after a run-level union is frequently a different run.
- *
- * Bound to the ITEM OBJECTS first and re-keyed from the merged list after, the
- * way mergeServiceRecords does it: `mergeItemRuns` returns the references it was
- * given, so identity is what survives. A correction whose run lost the clash —
- * "fill, never overwrite" means the local run wins — goes with it, and is
- * reported.
+ * Corrections are bound to item objects before the run union and re-keyed after
+ * it; a correction whose run lost the clash is returned, not dropped.
  */
-export function mergeTimelineRecord(mine: TimelineRecord, theirs: TimelineRecord): MergedTimelineRecord {
+export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: TimelineRecord): MergedTimelineRecord {
+  // Copies, as mergeSplRecord: the runs are renumbered in place.
+  const mine = structuredClone(theMine);
+  const theirs = structuredClone(theTheirs);
   const bound = new Map<TimelineItem, TimelineItemTimeEdit>();
   const bind = (rec: TimelineRecord) => {
     for (const edit of rec.itemTimeEdits ?? []) {
       const item = (rec.items ?? []).find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
       // Two corrections for one run cannot both apply; the last wins, as
-      // applyItemTimeEdits does, rather than the first silently shadowing it.
+      // overlaidTimeline does, rather than the first silently shadowing it.
       if (item) bound.set(item, edit);
     }
   };
   bind(mine);
   bind(theirs);
 
-  const merged = mergeItemRuns(mine.items ?? [], theirs.items ?? []).sort(
-    (a, b) => (a.sequence ?? 0) - (b.sequence ?? 0),
-  );
+  const merged = mergeRunsInTimeOrder(mine.items ?? [], theirs.items ?? []);
 
   const kept: TimelineItemTimeEdit[] = [];
   const carried = new Set<TimelineItemTimeEdit>();
@@ -419,8 +467,8 @@ export function mergeTimelineRecord(mine: TimelineRecord, theirs: TimelineRecord
   );
 
   const record: TimelineRecord = {
-    // itemTimeEdits is skipped here and set below: fillMissingFields would adopt
-    // the incoming array wholesale whenever this box had none.
+    // itemTimeEdits is set below, not filled: fillMissingFields would adopt the
+    // incoming array wholesale and by value.
     ...fillMissingFields(mine, theirs, ["items", "itemTimeEdits"]),
     items: merged,
   };
@@ -430,10 +478,16 @@ export function mergeTimelineRecord(mine: TimelineRecord, theirs: TimelineRecord
 }
 
 /**
- * Union two CSV texts on the first column (the timestamp), keeping the local row
- * where both have one. Returns null when the headers disagree, since rows written
- * against different column sets cannot be interleaved — the caller keeps both files
- * rather than producing a ragged one.
+ * Union two CSV texts as multisets of whole rows: each distinct row ends up with
+ * max(copies here, copies incoming) copies. Re-importing a box's own archive
+ * changes nothing (equal counts); two different rows stamped in the same
+ * millisecond both survive (a redundant pair recording one service); and a row
+ * that is genuinely there twice (two presses logged in one millisecond) is never
+ * collapsed to one, whichever side holds both. A doubled row on a retry is
+ * acceptable, a lost one is not. Sorted by the first column (the timestamp). Returns null when the headers disagree, since rows written
+ * against different column sets cannot be interleaved: the import refuses the
+ * archive before writing anything (see csvMergeFault in archive-bundle.ts) rather
+ * than keep one side's file.
  */
 export function mergeCsv(mine: string, theirs: string, parse: (t: string) => string[][], encode: (r: (string | number | null)[]) => string): string | null {
   const a = parse(mine);
@@ -443,8 +497,20 @@ export function mergeCsv(mine: string, theirs: string, parse: (t: string) => str
   const header = a[0];
   if (header.length !== b[0].length || !header.every((h, i) => h === b[0][i])) return null;
 
-  const seen = new Set(a.slice(1).map((r) => r[0]));
-  const extra = b.slice(1).filter((r) => !seen.has(r[0]));
+  // Keyed on the cells under the header (a torn row's glued tail cut, as
+  // History Merge's rewrite cuts it), so a row an earlier merge trimmed still
+  // matches the untrimmed copy in an older archive.
+  const rowKey = (r: string[]) => JSON.stringify(cellsUnder(header, r));
+  // Copies of each row this box holds that an incoming copy has not yet matched.
+  const unmatched = new Map<string, number>();
+  for (const r of a.slice(1)) unmatched.set(rowKey(r), (unmatched.get(rowKey(r)) ?? 0) + 1);
+  const extra = b.slice(1).filter((r) => {
+    const k = rowKey(r);
+    const n = unmatched.get(k) ?? 0;
+    if (n === 0) return true;
+    unmatched.set(k, n - 1);
+    return false;
+  });
   const rows = [...a.slice(1), ...extra].sort((x, y) => x[0].localeCompare(y[0]));
   return [header, ...rows].map((r) => encode(r)).join("");
 }

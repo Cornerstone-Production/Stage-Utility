@@ -31,6 +31,7 @@ const {
   stepIssues,
   stepsFor,
   suggestedName,
+  withKind,
 } = await import("./new-cue-flow.js");
 type CueDraft = import("./new-cue-flow.js").CueDraft;
 
@@ -138,6 +139,12 @@ describe("what a step needs before Next", () => {
     );
   });
 
+  test("If holds a time window the server would refuse, as it holds a required field", () => {
+    const window = (from: string) => auto({ conditions: [{ id: "time.between", params: { from, to: "17:00" } }] });
+    assert.equal(stepComplete("if", window("9am"), registry), false, "a window the server refuses with a 400 passed the If step");
+    assert.equal(stepComplete("if", window("09:00"), registry), true);
+  });
+
   test("Name, console and review need nothing", () => {
     for (const id of ["name", "console", "review"] as const) assert.equal(stepComplete(id, manual(), registry), true);
   });
@@ -147,6 +154,23 @@ describe("what a step needs before Next", () => {
     assert.equal(reachable(1, d, registry), true, "What it does is next after Kind");
     assert.equal(reachable(2, d, registry), false, "Name comes after an action that is not chosen");
     assert.equal(reachable(2, manual(), registry), true);
+  });
+});
+
+describe("choosing a kind", () => {
+  test("a different kind drops the cooldown, Once per service and Enabled the old one set", () => {
+    const auto: CueDraft = { ...emptyDraft("auto"), cooldownSec: 600, oncePerService: true, enabled: true, name: "kept" };
+    const manual = withKind(auto, "manual");
+    assert.equal(manual.kind, "manual");
+    assert.equal(cooldownOf(manual), MANUAL_COOLDOWN_SEC);
+    assert.equal(manual.oncePerService, false);
+    assert.equal(enabledOf(manual), true);
+    assert.equal(manual.name, "kept", "what is not kind-specific stays");
+  });
+
+  test("the kind it already is changes nothing", () => {
+    const auto: CueDraft = { ...emptyDraft("auto"), cooldownSec: 600 };
+    assert.equal(withKind(auto, "auto"), auto);
   });
 });
 

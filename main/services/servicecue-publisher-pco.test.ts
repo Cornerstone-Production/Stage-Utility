@@ -4,11 +4,12 @@
 // cannot show is that the app's own source is wired to the gate the live poller
 // shares: that a round which finds Planning Center's headroom tight really sends
 // Planning Center no request, and that the reads it does make are the ones the
-// in-building routes make. This runs pcoService's own cache and gate (fetch is the
+// in-building routes make. This runs pcoServicesApi's own cache and gate (fetch is the
 // only stub, answering in-process), the real stage controller's read paths, and the
 // real publisher with the app's source.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
@@ -18,13 +19,16 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-publish-pco-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { serviceCueConfigStore } = await import("./servicecue-config-store.js");
 const { ServiceCuePublisher } = await import("./servicecue-publisher.js");
 const { appSource } = await import("./servicecue-publisher-instance.js");
 const { RATE_COUNT_HEADER, RATE_LIMIT_HEADER, RATE_PERIOD_HEADER } = await import("./pco-rate-limit.js");
 
-type Mutable = { state: Record<string, unknown>; pcoAppId: string | null; pcoSecret: string | null };
+setPcoAccount(pcoHttp, "app", "secret");
+
+type Mutable = { state: Record<string, unknown>; reads: { clear(): void } };
 const ctl = stageController as unknown as Mutable;
 
 const DAY = 86_400_000;
@@ -34,6 +38,8 @@ let asked: string[] = [];
 let used = 5;
 /** What the stub answers every Planning Center request with: 401 is credentials it refuses. */
 let pcoStatus = 200;
+/** How many days out each plan the stub lists is: the plans are 1001, 1002, ... in this order. */
+let planDays = [3, 6];
 
 function stubPco(): void {
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
@@ -52,10 +58,10 @@ function stubPco(): void {
         u.searchParams.get("filter") === "past"
           ? json([])
           : json(
-              [1, 2].map((i) => ({
-                id: `100${i}`,
+              planDays.map((days, i) => ({
+                id: `100${i + 1}`,
                 type: "Plan",
-                attributes: { title: `Plan ${i}`, sort_date: new Date(Date.now() + i * 3 * DAY).toISOString(), dates: "soon" },
+                attributes: { title: `Plan ${i + 1}`, sort_date: new Date(Date.now() + days * DAY).toISOString(), dates: "soon" },
               })),
             );
     } else if (/\/item_note_categories$/.test(p)) body = json([{ id: "1", type: "ItemNoteCategory", attributes: { name: "Audio", sequence: 0 } }]);
@@ -82,15 +88,15 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  pcoService.clearCache();
-  pcoService.resetRateLimit();
+  pcoServicesApi.clearCache();
+  pcoHttp.resetRateLimit();
   used = 5;
   pcoStatus = 200;
+  planDays = [3, 6];
   asked = [];
   page.requests.length = 0;
   stubPco();
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...ctl.state, pcoConfigured: true, serviceTypeId: "100", planId: "1001" };
   await serviceCueConfigStore.save({ serviceTypeIds: ["100"] });
   pub = new ServiceCuePublisher({
@@ -125,6 +131,21 @@ describe("the publisher and the Planning Center gate", () => {
     assert.equal(asked.length, first, "an unchanged install went back to Planning Center inside its own cache lifetime");
   });
 
+  it("leaves off the page the rundown of a type whose next plan is past the switcher's 60 days, and its notes with it", async () => {
+    // Nothing followed on this type, so it opens on its nearest plan, 90 days out: Planning Center lists it, the switcher does not.
+    planDays = [90];
+    ctl.state = { ...ctl.state, planId: null };
+    // The controller keeps its own copy of the plan list, which outlives the API cache: the last case's list would be this one's.
+    ctl.reads.clear();
+    await pub.start();
+    await pub.runCycle();
+    await pub.trickle();
+    assert.deepEqual(JSON.parse(page.docs.get("plans-upcoming")!).plans, [], "the stub's plan is inside the switcher's window");
+    assert.deepEqual(page.putKeys().filter((k) => k.startsWith("rundown-")), [], "a rundown went out for a plan the switcher does not offer");
+    for (const r of page.requests) assert.equal(r.body.includes("Song"), false, `${r.method} ${r.path} carries an item of a plan the switcher does not offer`);
+    assert.deepEqual(page.manifests().at(-1)!.docs.filter((k) => k.startsWith("rundown-")), []);
+  });
+
   it("tells the page the zone the app's clocks run in, which is not the state's own null", async () => {
     // The wiring, not the rule: appSource.timeZone is what the page's clocks end up reading. The state
     // holds the operator's setting, null while the app follows the host, and the page needs a zone.
@@ -150,10 +171,10 @@ describe("the publisher and the Planning Center gate", () => {
     const lines = captureConsole(t, "log", "warn", "error");
     // One answer that says 90 of 100 used is what tightens the gate: the live poller's own read does it.
     used = 90;
-    await pcoService.listServiceTypes("app", "secret");
-    assert.equal(pcoService.rateLimitTight(), true, "the stub did not tighten the gate");
+    await pcoServicesApi.listServiceTypes();
+    assert.equal(pcoHttp.rateLimitTight(), true, "the stub did not tighten the gate");
     assert.equal(appSource.pcoTight(), true, "the publisher's source is not reading the gate the live poller uses");
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     asked = [];
 
     await pub.start();
@@ -166,8 +187,8 @@ describe("the publisher and the Planning Center gate", () => {
 
     // Headroom back: a response that says so is what clears it.
     used = 10;
-    await pcoService.listServiceTypes("app", "secret"); // cache cleared above, so this asks, and the answer says 10 of 100
-    assert.equal(pcoService.rateLimitTight(), false);
+    await pcoServicesApi.listServiceTypes(); // cache cleared above, so this asks, and the answer says 10 of 100
+    assert.equal(pcoHttp.rateLimitTight(), false);
     asked = [];
     await pub.runCycle();
     assert.ok(asked.length > 0, "the refresh did not resume");
@@ -188,7 +209,7 @@ describe("the publisher and the Planning Center gate", () => {
     assert.ok(page.docs.has("servicecue-layouts"), "the layouts still go out");
 
     pcoStatus = 200;
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     pub.nudge();
     await pub.runCycle();
     await pub.trickle();

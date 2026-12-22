@@ -1,49 +1,10 @@
-// output-helper-download.ts — the Mac output helper, served by the server it
-// installs against.
-//
-// The app is a few hundred MB because it bundles Chromium, so a Mac on a network
-// with no internet has to be able to get it from the server. The server is not
-// the source: GitHub's release for the version the server is running is. This
-// fetches that asset ONCE, checks it against the digest GitHub's releases API
-// serves for it (the same per-asset digest the app's own installers verify their
-// tarballs against), keeps it under the data directory, and serves it from there
-// from then on.
-//
-// What is bounded, and why each bound is here:
-//   - one fetch at a time per file: two Macs installing together must not start
-//     two 300 MB downloads of the same thing;
-//   - a size cap: a release host (or whatever answers in its place) that sends
-//     more than the helper can possibly weigh is refused, not stored; the
-//     release's JSON, which carries the digest, has its own much smaller cap;
-//   - a stall watchdog and a ceiling: a transfer that goes quiet for a minute ends,
-//     so the next request tries again instead of waiting behind it for ever; one
-//     that keeps moving, however slowly, is let finish, up to two hours in all;
-//   - a re-check of what is cached: a zip is hashed against its checksum again the
-//     first time it is served after the server starts, and whenever its size or
-//     modification time changes, so a file damaged on disk is dropped and fetched
-//     again instead of being served for ever. Later hits are one stat call.
-//
-// A file reaches the cache only after its digest matched. It is written to a
-// temporary name and renamed into place, so a request never sees half a file.
-//
-// The digest is cached per version beside the zip, as the one `shasum` line the
-// installer reads from /kiosk/<zip>.sha256, so a restart does not ask the API
-// again. There is no .sha256 file on the release; the server builds that line.
-// A release with no digest for the asset is refused with that reason, never
-// verified some other way.
-//
-// Each payload a machine updates itself from also has a signature on the release,
-// `<payload>.sig`, made in CI with a key this server never has (see
-// release-signing-key.ts): one per helper zip, and one for the Windows kiosk's
-// launcher, which the server serves from its own tree. The server fetches each
-// once, checks it against the digest the release lists for it, the same way as
-// the zip, caches it beside the zip and serves it as it is. It does not judge the
-// signature: the machine does, against the key it was installed with. A release
-// with no signature asset is a 404, and the machine then refuses the update.
-//
-// This is a cache, not a store: nothing here is the operator's work, and losing
-// it costs one download. It lives under cache/ in the data directory, beside the
-// photo cache, and is not part of a config backup.
+// output-helper-download.ts — the Mac output helper, served by the server it installs against.
+// The server is not the source: GitHub's release for the running version is. Each asset is fetched once,
+// verified against the digest the releases API lists for it (a release with no digest is refused, never
+// verified another way), cached under cache/ in the data directory (not backed up; losing it costs one
+// download) and served from there. A file reaches the cache only after its digest matched: written to a
+// temporary name, then renamed. Each payload's `<payload>.sig` is cached and served as it is; the machine
+// judges it against the key it was installed with, this server never does.
 
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -60,12 +21,7 @@ import { isRecord } from "../types/is-record.js";
 export const HELPER_ARCHES = ["arm64", "x86_64"] as const;
 export type HelperArch = (typeof HELPER_ARCHES)[number];
 
-/**
- * A file this module will serve: the zip for one architecture, its checksum line,
- * or the release's signature of a payload. `name` is the file's name, which is
- * also its name in the cache. The zip and a signature are also their names on the
- * release; the checksum line is built here and is not a release asset.
- */
+/** A file this module serves: a zip, its checksum line, or a payload's signature. `name` is also its cache name. */
 export type HelperAsset =
   | { kind: "zip" | "sha256"; arch: HelperArch; name: string }
   | { kind: "sig"; name: string };
@@ -73,9 +29,7 @@ export type HelperAsset =
 /** The zip or its checksum line: the assets that belong to one architecture. */
 type ArchAsset = Extract<HelperAsset, { arch: HelperArch }>;
 
-/** Every file this route serves, by name. The request path is only ever compared
- *  with these: the name that goes into the cache path and the outgoing URL is the
- *  table's own string, never text taken from the request. */
+/** Every file served, by name; the request path is only compared with these, never used in the cache path or URL. */
 const HELPER_ASSETS: readonly HelperAsset[] = [
   ...HELPER_ARCHES.flatMap((arch): HelperAsset[] => [
     { arch, kind: "zip", name: `StageUtilityOutput-${arch}.zip` },
@@ -92,15 +46,11 @@ export function parseHelperPath(pathname: string): HelperAsset | null {
   return HELPER_ASSETS.find((a) => pathname === `/kiosk/${a.name}`) ?? null;
 }
 
-/** The most the app can weigh. The Chromium framework is nearly all of it and a
- *  zip is a good deal under the bundle's 320 MB; this is the ceiling, not the
- *  expectation. */
+/** The most the app can weigh: a ceiling, not the expectation. */
 const DEFAULT_MAX_ZIP_BYTES = 1024 * 1024 * 1024;
-/** No bytes for this long (the connect and the response headers count) and the zip
- *  transfer is given up on. A slow link that keeps moving never trips it. */
+/** No bytes for this long ends the transfer; a slow link that keeps moving never trips it. */
 const DEFAULT_ZIP_IDLE_MS = 60 * 1000;
-/** The outright ceiling, for a host that trickles just fast enough never to go
- *  idle. About 145 MB per architecture, so this is ~20 kB/s. */
+/** Outright ceiling, for a host that trickles just fast enough never to go idle. */
 const DEFAULT_ZIP_TOTAL_MS = 2 * 60 * 60 * 1000;
 const DIGEST_TIMEOUT_MS = 15 * 1000;
 /** An RSA-3072 signature is 384 bytes; this is headroom, not the expectation. */
@@ -138,16 +88,8 @@ export interface ReleaseHosts {
   api: string;
 }
 
-/**
- * Where release assets and their digests come from: GitHub, unless the test hook
- * says otherwise.
- *
- * STAGE_UTILITY_TEST_RELEASE_BASE exists so a test can stand a local HTTP server
- * in for GitHub. Assets are served from its root and the releases API from
- * `<base>/api/releases/tags`, so one variable can never leave one half of the
- * fetch pointed at the real GitHub. It is not an operator setting and is not
- * documented as one; an unset variable, which is every real install, means GitHub.
- */
+/** GitHub, unless STAGE_UTILITY_TEST_RELEASE_BASE stands a local server in for it (assets at its root, the API under
+ *  `<base>/api/releases/tags`, so one variable cannot leave half the fetch on real GitHub). Not an operator setting. */
 export function releaseHosts(): ReleaseHosts {
   const base = process.env.STAGE_UTILITY_TEST_RELEASE_BASE?.trim();
   if (!base) return { download: GITHUB_RELEASE_DOWNLOAD, api: `${GITHUB_API_REPO}/releases/tags` };
@@ -160,16 +102,13 @@ export function releaseHosts(): ReleaseHosts {
 }
 let testHookAnnounced = false;
 
-/** The digest at the start of a checksum line: `shasum -a 256` prints
- *  "<hex>  <file>", and a bare hex digest is accepted too. Reads the line this
- *  server caches. */
+/** The digest at the start of a checksum line (`shasum -a 256` output, or a bare hex digest). */
 export function parseChecksum(text: string): string | null {
   const m = /^([0-9a-fA-F]{64})(?:\s|$)/.exec(text.trimStart());
   return m ? m[1].toLowerCase() : null;
 }
 
-/** Thrown for a failure whose reply is already decided; anything else thrown
- *  inside a fetch is turned into a 502 at the one place that catches. */
+/** A failure whose reply is already decided; anything else thrown in a fetch becomes a 502. */
 class Refusal extends Error {
   constructor(
     readonly status: 404 | 502,
@@ -179,12 +118,7 @@ class Refusal extends Error {
   }
 }
 
-/**
- * The hex SHA-256 in the `digest` of the asset named exactly `assetName` in a
- * release's JSON (GitHub writes it "sha256:<64 hex>"). Throws a Refusal that says
- * which part is missing: 404 when the release does not list the asset, 502 when it
- * answered with something that cannot be verified against.
- */
+/** The hex SHA-256 of the asset named exactly `assetName` in a release's JSON; throws a Refusal (404 unlisted, 502 unverifiable). */
 export function assetDigest(body: string, version: string, assetName: string): string {
   let release: unknown;
   try {
@@ -224,9 +158,7 @@ export class OutputHelperDownloads {
   private readonly hosts: () => ReleaseHosts;
   /** The version whose older siblings were last removed. */
   private prunedFor: string | null = null;
-  /** Cached zips this process has hashed since they last changed: path to the
-   *  size and mtime they had when they matched. A Map: the path is derived from a
-   *  request. */
+  /** Cached zips hashed since they last changed: path to the size and mtime they matched at. A Map: the path is request-derived. */
   private readonly verified = new Map<string, string>();
 
   constructor(private readonly deps: DownloadDeps) {
@@ -238,22 +170,14 @@ export class OutputHelperDownloads {
     this.hosts = deps.releaseHosts ?? releaseHosts;
   }
 
-  /** The file to send for this request, fetching it first when there is none.
-   *  The running version is read ONCE here (it is a synchronous read of
-   *  package.json) and carried through everything this request does. */
+  /** The file to send for this request, fetching it first when there is none. Reads the version once. */
   async resolve(asset: HelperAsset): Promise<Resolution> {
     const version = this.deps.version();
     await this.pruneOnce(version);
-    const r = await this.ensure(asset, version);
-    if (r.ok && r.source === "cache") {
-      console.log(`[output-helper] serving ${scrub(asset.name)} from the cache (${scrub(r.size)} bytes)`);
-    }
-    return r;
+    return this.ensure(asset, version);
   }
 
-  /** Older versions are removed on the first request of a running version, so a
-   *  server that updated and never fetches (it is offline, or its Macs are done)
-   *  still gives the disk back; fetching is not what triggers it. */
+  /** Older versions are removed on the first request of a running version, even when it never fetches. */
   private async pruneOnce(version: string): Promise<void> {
     if (this.prunedFor === version) return;
     this.prunedFor = version;
@@ -296,14 +220,7 @@ export class OutputHelperDownloads {
     }
   }
 
-  /**
-   * Whether a cached zip still hashes to its checksum. Checked the first time it
-   * is served after the server starts, and again only when its size or mtime has
-   * changed since; a hit that has not changed costs the stat the caller already
-   * made. A zip that does not match, or has no checksum left to be checked
-   * against, is removed together with its checksum so the caller fetches both
-   * again. 145 MB hashes in a second or two once, even on a Pi.
-   */
+  /** Whether a cached zip still hashes to its checksum: checked on first serve after start and when size or mtime changes. A mismatch removes zip and checksum. */
   private async zipStillMatches(file: string, have: FileStamp, version: string, asset: HelperAsset): Promise<boolean> {
     const stamp = stampOf(have);
     if (this.verified.get(file) === stamp) return true;
@@ -327,13 +244,7 @@ export class OutputHelperDownloads {
     return withoutDataDir(message, this.deps.dataDir());
   }
 
-  /**
-   * One GET of the release host, for the zip or for the release's record, with the
-   * same answer to each outcome: unreachable is a 404 (the Mac may try GitHub
-   * itself), a missing release or asset is a 404, anything else that is not a 200 a
-   * 502 that says when it is GitHub's rate limit. `zipName` is the asset this
-   * request is for, `subject` what is being fetched, `missing` what a 404 means.
-   */
+  /** One GET of the release host: unreachable or missing is a 404 (the Mac may try GitHub itself), any other non-200 a 502 that names GitHub's rate limit. */
   private async get(url: string, o: { zipName: string; version: string; subject: string; missing: string; signal: AbortSignal; headers?: Record<string, string> }): Promise<Response> {
     let res: Response;
     try {
@@ -369,8 +280,7 @@ export class OutputHelperDownloads {
     });
   }
 
-  /** The zip's digest from the releases API, written as the one `shasum` line the
-   *  installer reads. This is the only place the release is asked for a digest. */
+  /** The zip's digest from the releases API as one `shasum` line; the only place a digest is asked for. */
   private async fetchChecksum(asset: HelperAsset, file: string, version: string): Promise<Resolution> {
     const zipName = asset.name.replace(/\.sha256$/, "");
     const res = await this.getRelease(zipName, version, AbortSignal.timeout(this.digestTimeoutMs));
@@ -384,8 +294,7 @@ export class OutputHelperDownloads {
     return { ok: true, file, size: Buffer.byteLength(line), source: "release" };
   }
 
-  /** A payload's signature, fetched from the release and kept only once its
-   *  SHA-256 matched the digest the release lists for it, as the zip is. */
+  /** A payload's signature, kept once its SHA-256 matched the digest the release lists for it. */
   private async fetchSignature(asset: HelperAsset, file: string, version: string): Promise<Resolution> {
     // One limit over the record and the signature together: two small reads.
     const signal = AbortSignal.timeout(this.digestTimeoutMs);
@@ -440,8 +349,7 @@ export class OutputHelperDownloads {
     return { ok: true, file, size, source: "release" };
   }
 
-  /** The zip's transfer to its file, hashed on the way, and renamed into place
-   *  only when the digest matched. Returns the bytes written. */
+  /** The zip's transfer to its file, hashed on the way, renamed into place only on a digest match. Returns bytes written. */
   private async downloadZip(
     asset: HelperAsset,
     file: string,
@@ -499,14 +407,7 @@ export class OutputHelperDownloads {
   }
 }
 
-/**
- * The cache holds the running version only; an older release's zips are about
- * 290 MB a version and nobody will ask for them again. Removes every other version
- * directory under cache/output-helper and says which it removed and which it could
- * not, on tagged lines, and returns the same lists. Nothing is thrown: a cache that
- * cannot be tidied is not a reason to refuse a download. No cache yet is nothing to
- * remove.
- */
+/** Removes every cached version but the running one; logs and returns what it removed and could not. Never throws. */
 export async function pruneOutputHelperCache(dataDir: string, keepVersion: string): Promise<{ removed: string[]; failed: string[] }> {
   const root = cacheRoot(dataDir);
   const removed: string[] = [];
@@ -526,7 +427,7 @@ export async function pruneOutputHelperCache(dataDir: string, keepVersion: strin
       failed.push(`${entry}: ${errorMessage(err)}`);
     }
   }
-  if (removed.length > 0) console.log(`[output-helper] removed older cached releases: ${removed.map((r) => scrub(r)).join(", ")}`);
+  if (removed.length > 0) console.log(`[output-helper] removed older cached releases: ${scrub(removed.join(", "), 600)}`);
   for (const f of failed) console.warn(`[output-helper] could not remove an older cached release: ${scrub(f)}`);
   return { removed, failed };
 }
@@ -536,9 +437,7 @@ interface FileStamp {
   mtimeMs: number;
 }
 
-/** What "unchanged" means for a verified file: its size and its mtime to the
- *  millisecond, rounded as a Date rounds it (which is what utimes and most tools
- *  restore, and they have nothing finer). */
+/** A verified file's size and mtime to the millisecond, as a Date rounds it (what utimes restores). */
 const stampOf = (st: FileStamp): string => `${st.size}:${Math.round(st.mtimeMs)}`;
 
 async function statFile(file: string): Promise<FileStamp | null> {

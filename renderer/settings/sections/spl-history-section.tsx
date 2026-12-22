@@ -6,9 +6,7 @@ import {
   CustomizePopover,
   HistoryChart,
   addDefaultOnce,
-  hasStoredChoice,
   peakInstant,
-  seedStoredKeys,
   serviceWindowOf,
   useStoredKeys,
   type ChartPoint,
@@ -18,7 +16,7 @@ import {
 import { peakLabel, plottedMetric, type PlotPrefs, type Plotted, writePlotChoice } from "./sound-plot";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { toastStoreFailure } from "../../lib/store-failure-toast";
-import { reportFailure } from "../../lib/report-failure";
+import { useRecordLive } from "../../main/use-record-live";
 
 /** Per-metric stat for an item, with legacy single-metric fallback. */
 function metricStat(item: SplItemHistory, key: string, record: ServiceSplHistory): SplMetricStat | null {
@@ -164,13 +162,8 @@ addDefaultOnce(SERIES_STORAGE_KEY, PEAK_MARKS_KEY);
  * indistinguishable from "never chosen", so unticking the last metric sprang
  * both defaults back.
  *
- * The server setting is NOT deleted: it is read once to seed this entry
- * (`seedStoredKeys`), so an operator's existing selection survives the move.
- * Nothing writes it any more. It stays in settings rather than being removed —
- * it is the operator's own choice, and deleting an operator's data to tidy
- * something up is not a thing this repo does. Re-exposing it as an
- * organisation-wide default belongs with a control in the Integrations panel,
- * which is new UI and not this change.
+ * The old server value is not read. It stays in settings, unread, so an old
+ * backup restores and nothing an operator saved is deleted.
  */
 const SPL_METRICS_STORAGE_KEY = "spl:visibleMetrics";
 
@@ -223,7 +216,7 @@ interface SplSeriesResponse {
 type SeriesState =
   | { kind: "asking" }
   /** The route answered; `data.buckets` may still be empty. */
-  | { kind: "series"; data: SplSeriesResponse }
+  | { kind: "series"; data: SplSeriesResponse; stale?: true }
   /** 404 — this service has no raw rows at all. The per-item step draws. */
   | { kind: "none" }
   /** Anything else. NOT the per-item step: that would present a partial answer
@@ -302,7 +295,7 @@ export function SplDetail({
    * metric keeps an EMPTY list, which is a real choice and not a request for the
    * defaults back. `readStoredKeys` draws exactly that line.
    */
-  const [storedMetrics, storeMetric, reloadMetrics] = useStoredKeys(
+  const [storedMetrics, storeMetric] = useStoredKeys(
     SPL_METRICS_STORAGE_KEY,
     null,
     defaultVisible(allKeys),
@@ -311,38 +304,6 @@ export function SplDetail({
     () => storedMetrics.filter((k) => allKeys.includes(k)),
     [storedMetrics, allKeys],
   );
-
-  // Take the server's list over, once, for a browser that has never chosen.
-  // Before the first render, so the hook below reads the seeded value rather
-  // than the defaults for one frame.
-  const [seeded, setSeeded] = useState(() => hasStoredChoice(SPL_METRICS_STORAGE_KEY));
-  useEffect(() => {
-    if (seeded) return;
-    let cancelled = false;
-    invoke<{ metrics: string[] }>("spl:getVisibleMetrics")
-      .then((r) => {
-        if (cancelled) return;
-        // An EMPTY server list means nobody ever chose there either — leave this
-        // browser with no stored choice so it takes the per-record defaults,
-        // rather than freezing "show nothing" into it.
-        if (r.metrics?.length) {
-          seedStoredKeys(SPL_METRICS_STORAGE_KEY, r.metrics);
-          // The hook read the store before this landed, so it is holding the
-          // defaults. Without this re-read the seeded selection does not appear
-          // until the page is opened again.
-          reloadMetrics();
-        }
-        setSeeded(true);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setSeeded(true);
-        reportFailure("history", "read the saved Smaart metrics", err);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [seeded, reloadMetrics]);
 
   function toggleMetric(key: string) {
     const err = storeMetric(key);
@@ -372,7 +333,7 @@ export function SplDetail({
   }, [timeline]);
 
   const primaryKey = plotted?.metric ?? null;
-  const live = detail.endedAt == null;
+  const live = useRecordLive("spl:history", detail);
 
   // ── The raw series ──
   //
@@ -410,24 +371,30 @@ export function SplDetail({
 
     let cancelled = false;
     let lastLoadAt = 0;
+    // Reads can overlap (an item change bypasses the refetch floor), and the older answer
+    // can land last: only the newest read's answer is drawn.
+    let latest = 0;
+    // A failed re-read keeps the chart already drawn, marked stale; with none drawn it is unavailable.
+    const failed = (s: SeriesState): SeriesState => (s.kind === "series" ? { ...s, stale: true } : { kind: "unavailable" });
     const load = () => {
       lastLoadAt = Date.now();
+      const mine = ++latest;
       invoke<SplSeriesResponse>("spl:series", {
         serviceKey: detail.serviceKey,
         metric: primaryKey,
         bucketSec: BUCKET_SEC,
       })
         .then((r) => {
-          if (cancelled) return;
+          if (cancelled || mine !== latest) return;
           // Shape-checked, not just null-checked. This route is the one thing
           // on the page that can answer with something other than what it
           // promises — a proxy's error page, an older server, a 200 from the
           // wrong route — and a section that throws on `undefined.length` takes
           // the whole History tab down with it.
-          setState(Array.isArray(r?.buckets) ? { kind: "series", data: r } : { kind: "unavailable" });
+          setState((s) => (Array.isArray(r?.buckets) ? { kind: "series", data: r } : failed(s)));
         })
         .catch((err) => {
-          if (cancelled) return;
+          if (cancelled || mine !== latest) return;
           // A 404 is the EXPECTED answer for a record with no raw rows — one
           // from before the raw layer, or one whose archive was pruned — and it
           // is what selects the per-item fallback. Anything else is a failure,
@@ -435,7 +402,7 @@ export function SplDetail({
           // though it were the whole answer. The server logs the reason on a
           // [spl-series] line; the operator gets told the samples are missing,
           // not a quietly different chart.
-          setState(isNotFound(err) ? { kind: "none" } : { kind: "unavailable" });
+          setState((s) => (isNotFound(err) ? { kind: "none" } : failed(s)));
         });
     };
     load();
@@ -568,6 +535,13 @@ export function SplDetail({
   }
   return (
     <div className="flex flex-col gap-4">
+      {state.kind === "series" && state.stale && (
+        // The latest read failed, so this is the last one that worked. Said, not hidden:
+        // a chart that stopped advancing reads as a quiet room.
+        <p data-series-stale role="status" className="-mb-2 text-caption2 text-fg-subtle">
+          The latest read of the sound samples failed, so this chart may be behind. The server log says why, on a [spl-series] line.
+        </p>
+      )}
       {plotted?.wanted && (
         // The record lacks what was asked for. Said, not hidden: a chart quietly
         // plotting another metric is a wrong number under the right heading.

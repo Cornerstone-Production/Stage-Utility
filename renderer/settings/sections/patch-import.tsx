@@ -7,8 +7,9 @@ import { invoke } from "../../lib/api";
 // writer and the patch exporter, which this file has to agree with byte for
 // byte. Its local copies quoted `/[",\n]/` and missed \r, so a value with a
 // bare carriage return came back as two rows.
-import { encodeRows, parseTable } from "@main/services/csv";
+import { encodeForSpreadsheet, parseTable } from "@main/services/csv";
 import { plural } from "@main/services/plural";
+import { downloadBlob } from "../../lib/download";
 
 type FieldKey = "index" | "label" | "mic" | "phantom" | "console" | "from";
 const FIELDS: { key: FieldKey; label: string; required?: boolean }[] = [
@@ -31,6 +32,14 @@ function autoMap(headers: string[]): Record<FieldKey, number> {
     console: find(/console/),
     from: find(/snake|stage input|pocket|from|path|\bto\b/),
   };
+}
+
+/** A channel cell's number: one whole number, label text around it allowed ("Ch 3", "#3"), from 1 to the rack's
+ *  last channel. Null for anything else ("1-2", "1.5", past the rack), which is flagged and not imported. */
+function channelOf(cell: string, channels: number): number | null {
+  const m = /^\D*(\d+)\D*$/.exec(cell.trim());
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isInteger(n) && n >= 1 && n <= channels ? n : null;
 }
 
 const truthy = (v: string) => /^(x|y|yes|true|1|48v?)$/i.test(v.trim());
@@ -60,15 +69,14 @@ function parseHops(raw: string, devices: PatchDevice[]): { hops: PatchHop[]; lef
  */
 export function PatchImport({
   devices,
-  endpoints,
   dir,
   onChange,
   onClose,
 }: {
   devices: PatchDevice[];
-  endpoints: PatchEndpoint[];
   dir: "in" | "out";
-  onChange: (next: PatchEndpoint[]) => void;
+  /** An updater, run on the endpoints as they are when it applies. */
+  onChange: (change: (prev: PatchEndpoint[]) => PatchEndpoint[]) => void;
   onClose: () => void;
 }) {
   const racks = devices.filter((d) => d.kind === "rack");
@@ -109,41 +117,27 @@ export function PatchImport({
       dir === "in"
         ? [["1", "Kick In", "e901", "X", "1", `${sn} 1`], ["2", "Kick Out", "Beta 52", "", "2", `${sn} 2`], ["41", "Wireless 1", "", "", "41", ""]]
         : [["1", "Mains L", "1", `${sn} 1`], ["2", "IEM Vox 1", "2", ""]];
-    const csv = encodeRows([header, ...rows]);
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `patch-${dir === "in" ? "inputs" : "outputs"}-template.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const csv = encodeForSpreadsheet([header, ...rows]);
+    downloadBlob(`patch-${dir === "in" ? "inputs" : "outputs"}-template.csv`, new Blob([csv], { type: "text/csv" }));
   }
 
   const preview = useMemo(() => (parsed ? parsed.rows.slice(0, 3) : []), [parsed]);
+  const rack = racks.find((r) => r.id === rackId);
+  const channels = (dir === "in" ? rack?.inputs : rack?.outputs) ?? 0;
+  const channelCell = (r: string[]) => (r[map.index] ?? "").trim();
+  // Every row whose channel will not import, not only the previewed ones: a bad row 40 is as lost as a bad row 2.
+  const unusable = parsed && map.index >= 0 ? parsed.rows.filter((r) => channelOf(channelCell(r), channels) === null) : [];
 
   function apply() {
     if (!parsed || !rackId || map.index < 0) return;
     const key = (i: number) => `${rackId}:${dir}:${i}`;
-    const next = new Map<string, PatchEndpoint>(endpoints.map((e) => [`${e.rackId}:${e.dir}:${e.index}`, e]));
-    let added = 0;
+    const rows: { idx: number; cell: (k: FieldKey) => string }[] = [];
     for (const r of parsed.rows) {
-      const idx = parseInt((r[map.index] ?? "").replace(/[^\d]/g, ""), 10);
-      if (!Number.isFinite(idx) || idx <= 0) continue;
-      const cur = next.get(key(idx)) ?? { rackId, dir, index: idx };
-      const cell = (k: FieldKey) => (map[k] >= 0 ? (r[map[k]] ?? "").trim() : "");
-      const fromRaw = cell("from");
-      const { hops, leftover } = fromRaw ? parseHops(fromRaw, devices) : { hops: [], leftover: "" };
-      next.set(key(idx), {
-        ...cur,
-        label: cell("label") || cur.label,
-        mic: dir === "in" ? cell("mic") || cur.mic : cur.mic,
-        phantom: dir === "in" && map.phantom >= 0 ? truthy(cell("phantom")) : cur.phantom,
-        consoleChannel: cell("console") || cur.consoleChannel,
-        // Parse the routing column into path hops; unmatched text stays as a note.
-        path: hops.length ? hops : cur.path,
-        notes: fromRaw ? (hops.length ? leftover || cur.notes : fromRaw) : cur.notes,
-      });
-      added++;
+      const idx = channelOf(channelCell(r), channels);
+      if (idx === null) continue;
+      rows.push({ idx, cell: (k: FieldKey) => (map[k] >= 0 ? (r[map[k]] ?? "").trim() : "") });
     }
+    const added = rows.length;
 
     // Say what happened. `added` was counted and thrown away, so an import that
     // matched nothing was indistinguishable from one that worked: the panel just
@@ -151,6 +145,10 @@ export function PatchImport({
     // `continue` above, and the preview cannot warn about it because it prints
     // the raw cell rather than the parsed number — map a column like "Input A"
     // to Channel # and every row is dropped while the preview still looks full.
+    if (added === 0 && channels === 0) {
+      setErr(`${rack?.name ?? "This rack"} has no ${dir === "in" ? "inputs" : "outputs"}, so nothing was imported. Set its count under Devices, or import into another rack.`);
+      return;
+    }
     if (added === 0) {
       setErr(
         `None of the ${parsed.rows.length} rows had a usable channel number in "${parsed.headers[map.index] || `Col ${map.index + 1}`}". Nothing was imported — check the Channel # column.`,
@@ -158,8 +156,26 @@ export function PatchImport({
       return; // stay open, on the mapping the operator needs to correct
     }
 
-    onChange(Array.from(next.values()));
-    toast.success(`Imported ${plural(added, "channel")}`);
+    onChange((endpoints) => {
+      const next = new Map<string, PatchEndpoint>(endpoints.map((e) => [`${e.rackId}:${e.dir}:${e.index}`, e]));
+      for (const { idx, cell } of rows) {
+        const cur = next.get(key(idx)) ?? { rackId, dir, index: idx };
+        const fromRaw = cell("from");
+        const { hops, leftover } = fromRaw ? parseHops(fromRaw, devices) : { hops: [], leftover: "" };
+        next.set(key(idx), {
+          ...cur,
+          label: cell("label") || cur.label,
+          mic: dir === "in" ? cell("mic") || cur.mic : cur.mic,
+          phantom: dir === "in" && map.phantom >= 0 ? truthy(cell("phantom")) : cur.phantom,
+          consoleChannel: cell("console") || cur.consoleChannel,
+          // Parse the routing column into path hops; unmatched text stays as a note.
+          path: hops.length ? hops : cur.path,
+          notes: fromRaw ? (hops.length ? leftover || cur.notes : fromRaw) : cur.notes,
+        });
+      }
+      return Array.from(next.values());
+    });
+    toast.success(`Imported ${plural(added, "channel")}${unusable.length ? `; skipped ${unusable.length}` : ""}`);
     onClose();
   }
 
@@ -222,10 +238,20 @@ export function PatchImport({
               <div className="mb-1 font-semibold uppercase tracking-wider text-fg-subtle">Preview</div>
               {preview.map((r, i) => (
                 <div key={i} className="tabular-nums">
-                  #{(r[map.index] ?? "").trim() || "—"} · {map.label >= 0 ? (r[map.label] ?? "").trim() : "(no source)"}
+                  #{channelCell(r) || "—"} · {map.label >= 0 ? (r[map.label] ?? "").trim() : "(no source)"}
+                  {channelOf(channelCell(r), channels) === null && <span className="text-warn-11"> · skipped</span>}
                 </div>
               ))}
             </div>
+          )}
+          {unusable.length > 0 && channels > 0 && (
+            <p className="text-caption2 text-warn-11">
+              {unusable.length === 1 ? "1 row is" : `${unusable.length} rows are`} skipped: a channel must be one whole number from 1 to {channels} on {rack?.name ?? "this rack"}
+              {" "}({unusable.slice(0, 8).map((r) => (channelCell(r) ? `"${channelCell(r)}"` : "blank")).join(", ")}{unusable.length > 8 ? ", …" : ""}).
+            </p>
+          )}
+          {parsed.rows.length > 0 && channels === 0 && (
+            <p className="text-caption2 text-warn-11">{rack?.name ?? "This rack"} has no {dir === "in" ? "inputs" : "outputs"} to import into.</p>
           )}
 
           <div className="flex items-center gap-2">

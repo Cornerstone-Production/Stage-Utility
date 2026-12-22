@@ -10,12 +10,12 @@
 //
 // Here: the recent-broadcast ring buffer those polls read from, and the registry
 // of which poll clients are currently alive (so subscriber-gated producers count
-// them the way they count an open stream). remote-server.ts owns the HTTP.
+// them the way they count an open stream). remote-server.ts owns the HTTP;
+// event-stream.ts holds the routes that use them.
 //
 // Split out of remote-server.ts so the buffer and the expiry rules can be driven
 // directly by a test rather than through a socket.
 
-import { scrub } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
 
 /** One recorded broadcast, kept as the JSON string the transport will send. */
@@ -81,10 +81,6 @@ const BUFFER_MAX_AGE_MS = 60_000;
  *  rebooted). Generous next to the 2 s client cadence so a slow network or a
  *  backed-off client is not evicted mid-stride. */
 export const POLL_CLIENT_TTL_MS = 30_000;
-/** Ties the expiry log line's wording to the constant: change one and the other
- *  stops compiling. The line spells "30s" out because the log scan will not
- *  accept an unscrubbed interpolation, constant or not. */
-POLL_CLIENT_TTL_MS satisfies 30_000;
 /** How often the registry is swept for expiries. Only runs while at least one
  *  poll client exists — a timer looking for clients that are not there is the
  *  thing subscriptionsChanged exists to avoid. */
@@ -227,14 +223,13 @@ export class EventPollHub {
     const known = this.clients.has(cid);
     this.clients.set(cid, this.now());
     if (known) return false;
-    console.log(`[events] poll client ${scrub(cid)} started`);
     this.startSweep();
     this.subscriptionsChanged();
     return true;
   }
 
   /**
-   * Live poll-client ids, for the subscriber accounting in remote-server.
+   * Live poll-client ids, for the subscriber accounting in event-stream.
    *
    * An iterator, not an array. countSubscribers runs once per channel per
    * broadcast — on the 4 Hz metrics channel with a busy box that is thousands
@@ -243,6 +238,17 @@ export class EventPollHub {
    */
   clientIds(): IterableIterator<string> {
     return this.clients.keys();
+  }
+
+  /** How many poll clients are live. The transport logs it as a count, where it
+   *  once logged a line per client starting and expiring. */
+  clientCount(): number {
+    return this.clients.size;
+  }
+
+  /** Whether `cid` is a live poll client: one past the cap is still answered. */
+  holds(cid: string): boolean {
+    return this.clients.has(cid);
   }
 
   /** For tests: is the expiry sweep armed? */
@@ -260,12 +266,6 @@ export class EventPollHub {
       this.clients.delete(cid);
       this.onExpire(cid);
       expired++;
-      // The duration is spelled out rather than interpolated: log-injection's
-      // scan cannot tell a constant from wire data and rejects any unscrubbed
-      // interpolation, which is the right default. The `satisfies 30_000` on
-      // POLL_CLIENT_TTL_MS is what stops the two drifting: change the constant
-      // and this wording stops compiling.
-      console.log(`[events] poll client ${scrub(cid)} expired (no poll for 30s)`);
     }
     if (this.clients.size === 0) {
       this.stopSweep();

@@ -7,7 +7,8 @@
 // which on its own reads as the password having been lost, so each editor that
 // can do this says why, in the same words.
 
-import { isMask, isSecretStored } from "@main/services/mask";
+import { isMask } from "@main/services/mask";
+import { isSecretField } from "../components/integration-number-fields";
 import type { ConfigField } from "@main/types/integrations";
 
 import { joinWithAnd } from "./join-with-and";
@@ -28,7 +29,7 @@ export function droppedCredentialFields(
 ): ConfigField[] {
   if (!after) return [];
   return schema.filter((f) => {
-    if (f.type !== "password" || !isSecretStored(before[f.key]) || isSecretStored(after[f.key])) return false;
+    if (!isSecretField(f) || !isMask(before[f.key]) || isMask(after[f.key])) return false;
     const v = sent[f.key];
     return v === undefined || isMask(v);
   });

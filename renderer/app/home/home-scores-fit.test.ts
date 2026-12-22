@@ -50,6 +50,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import postcss from "postcss";
+import { withoutComments } from "../../source-comments.js";
 
 const CSS = postcss.parse(readFileSync(new URL("../../styles.css", import.meta.url), "utf8"));
 const CARDS = readFileSync(new URL("./cards.tsx", import.meta.url), "utf8");
@@ -167,10 +168,7 @@ function captionStatusClasses(): string {
   const card = CARDS.slice(CARDS.indexOf("export function ScoresCard"));
   const end = card.indexOf("{featured.shortDetail}");
   assert.ok(end > 0, "ScoresCard no longer renders featured.shortDetail");
-  const call = card
-    .slice(card.indexOf("cn(", card.indexOf("<h2")), end)
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/\/\/[^\n]*/g, "");
+  const call = withoutComments(card.slice(card.indexOf("cn(", card.indexOf("<h2")), end));
   // A strip that swallows the code it was meant to clean is how a scan goes
   // green on nothing at all. The call has to survive it.
   assert.ok(call.startsWith("cn("), "comment strip ate the cn( call");

@@ -6,8 +6,8 @@
 
 import type { ServiceSplHistory, SplServiceSummary } from "../types/stage.js";
 import { KeyedRecordStore } from "./keyed-record-store.js";
+import { isSafeFieldName } from "./safe-key.js";
 import { combineLeq } from "./spl-leq.js";
-import { settingsStore } from "./settings-store.js";
 
 /**
  * The record store, plus the one thing that is genuinely SPL's own.
@@ -15,10 +15,6 @@ import { settingsStore } from "./settings-store.js";
  * Extends rather than wraps: the four forwarding methods that used to sit here
  * restated the store's entire API and added nothing, and every time the store
  * grew a method this file had to be edited to expose it.
- *
- * The visible-metrics pair is not record storage at all — it lives in settings —
- * but it belongs to the SPL history surface the History tab reads, so it stays
- * beside it rather than becoming a fifth thing to import.
  */
 class SplHistoryStore extends KeyedRecordStore<ServiceSplHistory> {
   constructor() {
@@ -58,10 +54,14 @@ class SplHistoryStore extends KeyedRecordStore<ServiceSplHistory> {
       // fallback) while Trends → Sound, which reads this summary, left the same
       // service out. Mirrors metricStat() in spl-history-section.tsx.
       if (r.metricKey) keys.add(r.metricKey);
-      const metrics: Record<string, { leq: number | null; max: number | null; count: number }> = {};
+      // Keyed by metric names out of the stored records: no prototype to reach.
+      const metrics: Record<string, { leq: number | null; max: number | null; count: number }> = Object.create(null);
       for (const key of keys) {
+        if (!isSafeFieldName(key)) continue;
         const parts = r.items.map((it) => {
-          const stat = it.metrics?.[key];
+          // Own keys only: a stored record's metrics are a plain object, and
+          // a metric named toString would otherwise read Object.prototype's.
+          const stat = it.metrics && Object.hasOwn(it.metrics, key) ? it.metrics[key] : undefined;
           if (stat) return { leq: stat.leq ?? null, max: stat.max ?? null, count: stat.count ?? 0 };
           // Same fallback, same condition: only for the record's OWN legacy
           // metric name. An item that simply did not record THIS metric
@@ -94,18 +94,6 @@ class SplHistoryStore extends KeyedRecordStore<ServiceSplHistory> {
         metrics,
       };
     });
-  }
-
-  /** Smaart metric keys the History tab should surface (empty = auto default). */
-  async getVisibleMetrics(): Promise<string[]> {
-    const s = await settingsStore.get();
-    return s.splVisibleMetrics ?? [];
-  }
-
-  async setVisibleMetrics(metrics: string[]): Promise<string[]> {
-    const clean = metrics.filter((m): m is string => typeof m === "string");
-    await settingsStore.patch({ splVisibleMetrics: clean });
-    return clean;
   }
 }
 

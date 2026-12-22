@@ -1,36 +1,30 @@
 // The duplicate-id check, as a state machine with no socket.
 //
 // Two servers carrying one serverId both answer the screens bound to it, which
-// then switch between them. This module decides when to look for such a twin,
-// remembers who answered, and when to forget them. kiosk-responder.ts owns the
-// socket and hands over two things: a way to send the check, and the evidence it
-// hears (an answer carrying our id, or another server checking for our id). The
-// shape is kiosk-presence.ts's: module state, one responder per process.
+// then switch between them. kiosk-responder.ts owns the socket and hands over a
+// send function and the evidence heard (an answer carrying our id, or another
+// server checking for it). Module state, one responder per process.
 //
-// The schedule, in one place:
-//   - a round goes out when the responder starts (boot, the restart after a
-//     restore, discovery switched on) and when the id changes (checkNow);
-//   - evidence heard while nothing is running starts a round at once;
-//   - every round that finishes, counted or failed, schedules the next one only
-//     while something is flagged. With nothing flagged, no timer runs.
-//
-// An address clears after CLEAR_AFTER_MISSES counted rounds in a row with nothing
-// from it, so one lost datagram cannot flicker the flag.
+// A round goes out at start, on an id change, and on evidence heard while idle;
+// each finished round schedules the next only while something is flagged or
+// the send failed.
+// CLEAR_AFTER_MISSES rounds of silence clear an address, so one lost datagram
+// cannot flicker the flag.
 
 import type { DuplicateCheck, DuplicateServer } from "../types/kiosk.js";
+import { errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
-import { cleared } from "./timers.js";
+import { armTimeout, cleared } from "./timers.js";
 
 const RECHECK_MS = 60_000;
 const REPLY_WINDOW_MS = 3_000;
-/** Evidence is kept from this many addresses; the first heard are kept, and
- *  each was logged. */
+/** Evidence is kept from this many addresses; the first heard win. */
 const MAX_DUPLICATES = 8;
 const CLEAR_AFTER_MISSES = 2;
 
 export interface DuplicateCheckOptions {
   /** Send the check once, to every target. Answers null when it went out
-   *  anywhere, or why it went out nowhere. Never rejects. */
+   *  anywhere, or why it went out nowhere. A rejection counts as the reason. */
   send: () => Promise<string | null>;
   /** The id being checked for, for the log line. */
   serverId: () => string;
@@ -131,7 +125,7 @@ function checkNow(): void {
   windowTimer = cleared(windowTimer);
   const round = ++started;
   inFlight = true;
-  void o.send().then((failure) => {
+  void o.send().catch(errorMessage).then((failure) => {
     // Stopped, or overtaken by a newer round, while this was sending.
     if (round !== started || opts !== o) return;
     if (failure !== null) {
@@ -145,8 +139,7 @@ function checkNow(): void {
     // Out, and its answers still arriving: "nobody answered" is not true yet.
     check = { state: "checking", at: Date.now() };
     report();
-    // A newer round, a stop and a restart all clear this timer (checkNow, reset).
-    windowTimer = setTimeout(() => {
+    windowTimer = armTimeout(() => {
       windowTimer = null;
       countRound();
     }, o.replyWindowMs ?? REPLY_WINDOW_MS);
@@ -164,21 +157,21 @@ function countRound(): void {
       console.log(`[kiosk-responder] ${scrub(address)} no longer answers as this server`);
     }
   }
-  // The answers are counted: "ok", dated when the check went out.
   check = { state: "ok", at: check.at };
   finishRound();
 }
 
 /**
  * The end of every round, counted or failed: the one place the next is scheduled.
- * Only while something is flagged; a failed send while flagged still retries,
- * because a round that goes out is the only way a flag clears.
+ * Only while something is flagged, or the send failed: a round that goes out is
+ * the only way a flag clears, and a server that booted ahead of its network
+ * has not checked at all.
  */
 function finishRound(): void {
   inFlight = false;
   report();
-  if (recheckTimer || duplicates.size === 0 || !opts) return;
-  recheckTimer = setTimeout(() => {
+  if (recheckTimer || !opts || (duplicates.size === 0 && check.state !== "failed")) return;
+  recheckTimer = armTimeout(() => {
     recheckTimer = null;
     checkNow();
   }, opts.recheckMs ?? RECHECK_MS);
@@ -186,10 +179,8 @@ function finishRound(): void {
 }
 
 /**
- * Another server is answering with this server's id. Logged once per address,
- * when first heard; after that it only stays fresh. Heard while no round is out
- * and none is scheduled (another server's check, arriving out of the blue), it
- * starts one, so the flag has a round to clear by.
+ * Another server is answering with this server's id. Logged once per address.
+ * Heard while no round is out or scheduled, it starts one so the flag can clear.
  */
 export function heardDuplicate(address: string, how: string, from?: { url: string; name: string }): void {
   const o = opts;

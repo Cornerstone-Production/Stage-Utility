@@ -12,12 +12,15 @@ import { useState, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperti
 import { Tooltip } from "../components/ui/tooltip";
 import { advancePeakHold, type PeakHold } from "./peak-hold.js";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
+import { observeResize } from "@renderer/lib/use-element-size";
 import { VisualScale } from "@renderer/lib/visual-scale";
 import { useResyncOn, useSavedState } from "@renderer/lib/use-resync-on";
 import { useServerClock } from "@renderer/lib/server-clock";
 import { invoke } from "../lib/api";
 import { rasterizePdf } from "../lib/pdf-raster";
 import { logReadFailure, logToServer } from "../lib/client-log";
+import { errorMessage } from "@main/services/errors";
+import { scrubCause } from "@main/services/scrub";
 import { BrandLogo } from "../components/brand-logo";
 import { Readout } from "./readout";
 import { IDIOM_TYPES } from "@main/types/readout-types";
@@ -71,6 +74,7 @@ import { externKeyed } from "@main/types/extern-keyed";
 import { VideoObject } from "./video/video-object";
 import { LyricsObject } from "./lyrics-object";
 import { boxFits, useBoxFit } from "./fit-to-box";
+import { maxOf, minOf } from "../lib/extent";
 
 // Render context shared by every object renderer.
 export interface LayoutRenderCtx {
@@ -1060,7 +1064,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       // right NOW. See servicePacing() in service-pacing.ts for the math (also
       // used by History) — negative = ahead (green), positive = behind (red).
       const tol = 3; // within ±3s of plan reads "0:00"
-      const { deltaSec } = servicePacing(ctx.serviceTimeline, ctx.now);
+      const { deltaSec } = servicePacing(ctx.serviceTimeline, ctx.now, ctx.pcoLive);
       // Ahead/behind is derived from the drift where there IS one. In projected-
       // end mode the drift is optional — the timeline recorder may not be
       // running — so these stay false and the clock reads in the neutral colour.
@@ -1929,8 +1933,8 @@ function PeopleGraph({
   // no cap, so a packed 2,500-seat room scales up on its own. Three DISTINCT round
   // gridline labels with headroom above the peak (the old fixed rounding could print
   // duplicates like "2, 2, 1" on a 0–1 range).
-  const dataMin = Math.min(...vals);
-  const dataMax = Math.max(...vals);
+  const dataMin = minOf(vals);
+  const dataMax = maxOf(vals);
   let step = niceStepInt((dataMax - dataMin) / 2);
   let lo = Math.max(0, Math.floor(dataMin / step) * step);
   let hi = lo + 2 * step;
@@ -2515,8 +2519,11 @@ export async function loadProcessedAttachment(
     /** Ask whether what is on screen is still current: `etag` is the ETag of the
      *  file drawn. Answers "unchanged", without reading the body, if it is. */
     revalidate?: { etag: string };
+    /** Abort the request, and the work after it, when the caller no longer wants
+     *  the answer (the widget unmounted, or its target changed). */
+    signal?: AbortSignal;
   } = {},
-): Promise<{ dataUrl: string; width: number; height: number; etag: string | null } | "empty" | "unchanged" | null> {
+): Promise<{ dataUrl: string; width: number; height: number; etag: string | null } | "empty" | "unchanged"> {
   const bust = cacheBust ? `&plan=${encodeURIComponent(cacheBust)}` : "";
   // A re-check follows a 404 or a failure, which is exactly the answer the
   // browser must not reuse. A revalidation is a conditional request whatever the
@@ -2528,6 +2535,9 @@ export async function loadProcessedAttachment(
   // file is local work and is not on it.
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), PLAN_ATTACHMENT_FETCH_TIMEOUT_MS);
+  const abandoned = () => ctl.abort();
+  if (how.signal?.aborted) abandoned();
+  how.signal?.addEventListener("abort", abandoned);
   let ct: string;
   let buf: ArrayBuffer;
   let etag: string | null;
@@ -2537,15 +2547,26 @@ export async function loadProcessedAttachment(
       ...(cache ? { cache } : {}),
     });
     if (resp.status === 404) return "empty";
-    if (!resp.ok) return null;
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     etag = resp.headers.get("etag");
     if (how.revalidate && etag !== null && etag === how.revalidate.etag) return "unchanged";
     ct = resp.headers.get("content-type") ?? "";
     buf = await resp.arrayBuffer();
+  } catch (err) {
+    // Say which of the two ended it: the timer is ours, the signal is the caller's.
+    if (ctl.signal.aborted && !how.signal?.aborted) {
+      throw new Error(`no answer in ${PLAN_ATTACHMENT_FETCH_TIMEOUT_MS / 1000} s`, { cause: err });
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
+    how.signal?.removeEventListener("abort", abandoned);
   }
+  // Nobody is waiting for it: skip the decode and the pixel walk, which on a Pi
+  // are the expensive part.
+  if (how.signal?.aborted) throw new Error("abandoned");
   let canvas = ct.includes("pdf") ? await rasterizePdf(buf, opts.page) : await rasterizeImage(buf, ct);
+  if (how.signal?.aborted) throw new Error("abandoned");
   if (opts.crop && (opts.crop.top || opts.crop.right || opts.crop.bottom || opts.crop.left)) {
     canvas = cropCanvas(canvas, opts.crop);
   }
@@ -2615,6 +2636,7 @@ function PlanAttachment({
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const ctl = new AbortController();
     const sleep = (ms: number) =>
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, ms);
@@ -2622,30 +2644,50 @@ function PlanAttachment({
     void (async () => {
       let shown: "loading" | "empty" | "error" = "loading";
       let failures = 0; // consecutive failed loads
-      let logged = false;
+      let logged = false; // a failure is on /log and a recovery line is owed
+      let lastReason: string | null = null; // the failure last put on /log
       let drawnEtag: string | null | undefined; // undefined: nothing drawn yet
       for (let tries = 0; ; tries++) {
         const revalidating = drawnEtag !== undefined;
-        let result: Awaited<ReturnType<typeof loadProcessedAttachment>>;
+        let result: Awaited<ReturnType<typeof loadProcessedAttachment>> | null;
+        let reason = "";
         try {
           result = await loadProcessedAttachment(
             match,
             JSON.parse(optsKey) as AttachmentProcessOpts,
             planId,
-            revalidating ? { revalidate: { etag: drawnEtag! } } : { recheck: tries > 0 },
+            { signal: ctl.signal, ...(revalidating ? { revalidate: { etag: drawnEtag! } } : { recheck: tries > 0 }) },
           );
-        } catch {
+        } catch (err) {
           result = null;
+          reason = scrubCause(errorMessage(err));
         }
         if (cancelled) return;
+        // One line per outage and per CHANGE of reason, never one per retry. A
+        // wall stuck on "Couldn't load file" is otherwise invisible on /log, and
+        // a 404, a 500, a timeout and a bad PDF read the same on screen.
+        if (!result) {
+          if (reason !== lastReason) {
+            lastReason = reason;
+            logged = true;
+            logToServer(
+              "plan-file",
+              revalidating
+                ? `"${match}" could not be re-checked on ${window.location.pathname}: ${reason}; the picture on screen is kept`
+                : `"${match}" did not load on ${window.location.pathname}: ${reason}; retrying, then checking again every ${PLAN_ATTACHMENT_RECHECK_MS / 60_000} min`,
+            );
+          }
+        } else {
+          lastReason = null;
+          if (logged && result !== "empty") {
+            logged = false;
+            logToServer("plan-file", `"${match}" draws again on ${window.location.pathname}`);
+          }
+        }
         if (result && result !== "empty" && result !== "unchanged") {
           setSrc(result.dataUrl);
           setStatus("ready");
           drawnEtag = result.etag;
-          if (logged) {
-            logged = false;
-            logToServer("plan-file", `"${match}" draws again on ${window.location.pathname}`);
-          }
         } else if (!revalidating) {
           if (result === "empty") {
             failures = 0;
@@ -2658,16 +2700,6 @@ function PlanAttachment({
             if (shown === "loading") {
               shown = "error";
               setStatus("error");
-            }
-            if (failures > PLAN_ATTACHMENT_RETRY_MS.length && !logged) {
-              logged = true;
-              // The server cannot say which display this is, and a wall stuck on
-              // "Couldn't load file" is otherwise invisible on /log. Once per
-              // outage, not once per slow re-check, and a line when it recovers.
-              logToServer(
-                "plan-file",
-                `"${match}" still not loading on ${window.location.pathname} after ${failures} tries; checking again every ${PLAN_ATTACHMENT_RECHECK_MS / 60_000} min`,
-              );
             }
             await sleep(PLAN_ATTACHMENT_RETRY_MS[failures - 1] ?? PLAN_ATTACHMENT_RECHECK_MS);
           }
@@ -2685,6 +2717,7 @@ function PlanAttachment({
     })();
     return () => {
       cancelled = true;
+      ctl.abort();
       clearTimeout(timer);
     };
   }, [match, optsKey, planId]);
@@ -3007,9 +3040,7 @@ function ServiceOrderObject({
       if (Math.abs(desired - cur) > 0.005) setFitScale(desired);
     };
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeResize(el, measure);
   }, [autoFit, contentKey, H, fitScale, fitRef]);
 
   // Auto-hide scrollbar: only show the thin bar while actively scrolling.
@@ -3446,9 +3477,7 @@ export function LayoutRenderer({
       setMeasured(true);
     };
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(box);
-    return () => ro.disconnect();
+    return observeResize(box, measure);
   }, [box, layout.canvas.width, layout.canvas.height]);
 
   if (isLoading) {

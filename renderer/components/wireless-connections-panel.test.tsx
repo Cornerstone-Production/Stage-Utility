@@ -22,6 +22,7 @@ const { callRoute } = await import("../../main/services/routes/route-harness.js"
 const { wirelessManager } = await import("../../main/services/wireless-manager.js");
 const { wirelessSecretSlot } = await import("../../main/services/wireless-credentials.js");
 const { secretsStore } = await import("../../main/services/secrets.js");
+const { FORM_MASK } = await import("../../main/services/mask.js");
 const { installRealRoutesFetch } = await import("../test-fixtures/real-routes-fetch.js");
 const bridge = installRealRoutesFetch(
   [
@@ -31,11 +32,11 @@ const bridge = installRealRoutesFetch(
   callRoute,
 );
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider, Toaster } = await import("./ui/index.js");
-const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
+const { WirelessConnectionsPanel, draftOr, settleDraft } = await import("./wireless-connections-panel.js");
 
 after(async () => {
   await unmountAndTeardown(cleanup, teardown);
@@ -211,5 +212,181 @@ describe("a Spectera connection edited in the panel", () => {
         `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
       );
     });
+  });
+});
+
+describe("a stored password in the panel", () => {
+  /** A Spectera connection with a stored password, its card expanded; the last password field on the page. */
+  async function storedPassword(name: string): Promise<{ id: string; field: HTMLInputElement }> {
+    const list = await wirelessManager.addConnection({ name, providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443, password: "working-secret" } } });
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const field = await eventually(() => {
+      const all = document.querySelectorAll<HTMLInputElement>('input[type="password"]');
+      assert.ok(all.length > 0, "no password field");
+      return all[all.length - 1]!;
+    });
+    return { id, field };
+  }
+
+  const storedNow = async (id: string) => (await secretsStore.getSecrets(wirelessSecretSlot(id))).password;
+  const patches = (from: number) => bridge.writes.slice(from).filter((w) => w.method === "PATCH");
+
+  test("starts empty with the mask as its placeholder, and left alone sends nothing", async () => {
+    const { id, field } = await storedPassword("Masked untouched");
+    assert.equal(field.value, "", "the stored mask is the field's value, so typing appends to it");
+    assert.equal(field.placeholder, FORM_MASK);
+    const before = bridge.writes.length;
+    fireEvent.focus(field);
+    fireEvent.blur(field);
+    await settle({ turns: 3 });
+    assert.deepEqual(patches(before), [], "an untouched password field sent something");
+    assert.equal(await storedNow(id), "working-secret");
+  });
+
+  test("typed into, replaces the stored password with exactly what was typed", async () => {
+    const { id, field } = await storedPassword("Masked typed");
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "new-secret" } });
+    fireEvent.blur(field);
+    await eventually(async () => assert.equal(await storedNow(id), "new-secret"));
+  });
+
+  test("Backspace over the mask, then leaving, clears the stored password", async () => {
+    const { id, field } = await storedPassword("Masked cleared");
+    fireEvent.focus(field);
+    fireEvent.keyDown(field, { key: "Backspace" });
+    fireEvent.blur(field);
+    await eventually(async () => assert.equal(await storedNow(id), undefined, "the stored password could not be cleared"));
+  });
+
+  test("a value holding the mask's bullets is refused by the server, and the stored one kept", async () => {
+    // Pasted from somewhere that copied the bullets: the server's refusal is what stops it now.
+    const { id, field } = await storedPassword("Masked pasted");
+    const before = bridge.writes.length;
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: `${FORM_MASK}typed` } });
+    fireEvent.blur(field);
+    await settle({ turns: 3 });
+    assert.equal(patches(before).length, 1);
+    assert.equal(await storedNow(id), "working-secret", "the mask with text replaced the stored password");
+    await eventually(() => assert.equal(field.value, "", "the refused draft stayed in the field"));
+    assert.equal(field.placeholder, FORM_MASK);
+  });
+});
+
+describe("a wireless number field stepped once", () => {
+  /** A press and release on the field's Increase stepper. */
+  function increase(input: HTMLElement): void {
+    const plus = input.parentElement?.querySelector('button[aria-label="Increase"]');
+    assert.ok(plus, "no Increase stepper");
+    // One act: no render between press and release (see osc-targets-panel.test.tsx).
+    act(() => {
+      fireEvent.pointerDown(plus, { pointerId: 1, isPrimary: true, button: 0 });
+      fireEvent.pointerUp(plus, { pointerId: 1 });
+    });
+  }
+
+  test("saves the stepped polling interval", async () => {
+    await wirelessManager.setMeterRate(1000);
+    await mount();
+    const field = await eventually(() => {
+      const all = screen.getAllByLabelText("Polling interval in milliseconds") as HTMLInputElement[];
+      assert.equal(all.at(-1)!.value, "1000");
+      return all.at(-1)!;
+    });
+    increase(field);
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), 1100, "the interval saved was not the stepped one"));
+  });
+
+  test("saves the stepped port of a connection", async () => {
+    const list = await wirelessManager.addConnection({ name: "Stepped port", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443 } } });
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const port = await eventually(() => screen.getAllByRole("textbox", { name: "HTTPS Port" }).at(-1)!);
+    increase(port);
+    await eventually(() => assert.equal(wirelessManager.listConnections().find((c) => c.id === id)!.config.port, 444, "the port saved was not the stepped one"));
+  });
+});
+
+describe("a wireless connection's number fields while unset", () => {
+  async function openUlxd(name: string) {
+    const list = await wirelessManager.addConnection({ name, providerId: "shure-ulxd" });
+    const id = list[list.length - 1]!.id;
+    await mount();
+    const row = (await eventually(() => screen.getByDisplayValue(name))) as HTMLInputElement;
+    const expand = row.parentElement?.querySelector<HTMLButtonElement>('button[aria-label="Expand"]');
+    if (expand) fireEvent.click(expand);
+    const port = (await eventually(() => screen.getByRole("textbox", { name: "TCP Port" }))) as HTMLInputElement;
+    const channels = screen.getByRole("textbox", { name: "Number of Channels" }) as HTMLInputElement;
+    return { id, port, channels };
+  }
+
+  test("are empty and show the placeholder, not 0; touching them without typing saves nothing; clearing a set one saves it unset, not 0", async () => {
+    const { id, port, channels } = await openUlxd("Unset numbers");
+    assert.deepEqual([port.value, channels.value], ["", ""], "an unset number showed a value");
+    assert.deepEqual([port.placeholder, channels.placeholder], ["2202", "4"]);
+
+    const before = bridge.writes.length;
+    for (const input of [port, channels]) {
+      fireEvent.focus(input);
+      fireEvent.blur(input);
+    }
+    // Typed into and emptied again without leaving: still unset, so still nothing to save.
+    fireEvent.focus(port);
+    fireEvent.change(port, { target: { value: "5" } });
+    fireEvent.change(port, { target: { value: "" } });
+    fireEvent.blur(port);
+    await settle();
+    assert.equal(bridge.writes.slice(before).filter((w) => w.method === "PATCH").length, 0, "an unset field left unset was saved");
+    const config = () => wirelessManager.listConnections().find((c) => c.id === id)!.config;
+    assert.ok(config().port == null || config().port === "", `port stored as ${String(config().port)}`);
+
+    commit(port, "2300");
+    await eventually(() => assert.equal(config().port, 2300));
+    commit(port, "");
+    await eventually(() => assert.ok(config().port == null || config().port === "", `clearing stored ${String(config().port)}`));
+    assert.notEqual(config().port, 0);
+    assert.equal(port.value, "", "the cleared field did not stay empty");
+  });
+});
+
+// maxLength is the browser's to enforce, which jsdom does not do for typed text;
+// what is checked is that each field carries the bound the server refuses past.
+describe("a wireless connection's text fields", () => {
+  test("stop at the length the server takes, and a provider's own field is not held to the host's", async () => {
+    const list = await wirelessManager.addConnection({ name: "Bounded", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await mount();
+    const row = (await eventually(() => screen.getByDisplayValue("Bounded"))) as HTMLInputElement;
+    assert.equal(row.maxLength, 80, "the connection name has no bound");
+    // A connection with no address yet opens expanded; one that does not is opened.
+    const expand = row.parentElement?.querySelector<HTMLButtonElement>('button[aria-label="Expand"]');
+    if (expand) fireEvent.click(expand);
+    const host = (await eventually(() => screen.getByPlaceholderText("192.168.1.130"))) as HTMLInputElement;
+    const password = document.querySelector<HTMLInputElement>('input[type="password"]');
+    assert.equal(host.maxLength, 253, "the host has no bound");
+    assert.equal(password?.maxLength, -1, "the password was held to the host's bound");
+    await wirelessManager.removeConnection({ id });
+  });
+});
+
+describe("a field's draft is looked up by its own key", () => {
+  test("a key that is on every object's prototype has no draft", () => {
+    for (const key of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      assert.equal(draftOr({}, key, "saved"), "saved", `"${key}" was read as a draft of the field`);
+      const drafts = {};
+      assert.equal(settleDraft(drafts, key, "x"), drafts, `"${key}" was settled though nothing was typed`);
+    }
+    assert.equal(draftOr({ host: "typed" }, "host", "saved"), "typed");
+    assert.deepEqual(settleDraft({ host: "typed", port: 1 }, "host", "typed"), { port: 1 });
+    const typedAgain = { host: "typed again" };
+    assert.equal(settleDraft(typedAgain, "host", "typed"), typedAgain, "a draft typed since the save was dropped");
   });
 });

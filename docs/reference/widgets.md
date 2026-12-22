@@ -49,7 +49,9 @@ by default, and only offered in 12-hour format) are separate switches.
 
 **Timer** reads one of three sources, chosen at the top of its settings. A layout
 saved with a PCO countdown, Service timer, ProPresenter timer or Baptism timer
-opens as a Timer and draws the same.
+opens as a Timer and draws the same. A saved source this version does not know
+(a hand-edited or imported layout) reads as Service, and says so once on the log
+under `[layout]`.
 
 - **Service** — before the service, the time until it starts; while an item is
   live, that item's time left, counting up when the item has no length. The
@@ -117,6 +119,15 @@ while the current item runs long, so it answers "are we going to finish on time"
 not "was that item long". It needs a recorded service timeline; without one it
 shows nothing.
 
+A live cut or extension in Planning Center Live counts at once. Pacing projects
+where the current item will now end: cut a 30:00 item to 27:00 a minute in and a
+service 3:03 behind reads 0:03 behind straight away, holds there until 27:00,
+and then grows as the item runs past it. Each item is still judged against the
+length it had when it went live, so the figure does not jump when an edited item
+ends at or after the later of its edited and planned lengths; one that ends
+sooner moves pacing by the time it saved, as any item that ends early does. An
+item cut below what it has already run reads as ended now.
+
 An item Planning Center Live had already been sitting on before this recording
 began — left running from an earlier session, e.g. an operator who forgot to
 advance PCO Live after a previous service — does not count toward pacing: it is
@@ -126,7 +137,9 @@ pacing mid-service (on **History**, from the live service's page, or the console
 while a service is recording): items before the reset stop counting and the
 baseline moves to the reset instant, which is the tool for "this item ran long,
 stop holding it against the rest of the service" without touching the recording
-itself.
+itself. The item live through a reset is budgeted afresh from the reset, so a
+Planning Center Live cut or extension to that item, before or after the reset,
+does not move pacing; edits to later items do.
 
 Turn on **Projected end time** and the same widget leads with the wall-clock time
 the plan runs out instead of the drift figure. The drift moves under it when
@@ -134,7 +147,9 @@ the plan runs out instead of the drift figure. The drift moves under it when
 length, so it works with no recording running — but where it cannot answer it
 shows a dash rather than a time: no service live, the service already past its
 SERVICE END marker, or a plan whose lengths are not filled in. Items Planning
-Center marks as post-service are left out. The time renders in the app's time zone
+Center marks as post-service are left out. The live item's length includes any
+time added or taken off in Planning Center Live; one cut to 0:00 or below counts as
+over, so the rest of the plan runs from now. The time renders in the app's time zone
 and 12/24-hour setting ([Settings → Advanced](../ops/install-and-config.md#time-zone)),
 so a screen driven from a UTC server still reads the venue's clock.
 
@@ -151,9 +166,10 @@ eight minutes, and a page that has just loaded may show the browser's copy until
 first check. A check that finds the same file does nothing, and the old picture
 stays until the new one is ready. A failed
 check never swaps a picture, or the notice on screen, for another one. Switching
-plans loads the new plan's file at once. A display that is still failing after
-its quick retries logs a `[plan-file]` line once, so `/log` says which page and
-which file, and one more when the file draws again.
+plans loads the new plan's file at once. A display whose file fails to load, or
+whose check fails, logs a `[plan-file]` line the first time and again whenever the
+reason changes (an HTTP status, a timeout, a decode error), never once per retry,
+so `/log` says which page, which file and why, and one more when the file draws again.
 
 **Embedded view** and **Embedded screen** can be expanded: on an operator
 surface each tile carries a control in its bottom-right corner that grows it to
@@ -795,7 +811,9 @@ another WebRTC or HLS address plays over HLS when the address ends in `.m3u8`,
 or over WebRTC otherwise. Stage Utility cannot see whether either kind's
 source is live, so a failed attempt retries the same method rather than
 switching to the other, after a delay that starts at 1 second and doubles to
-30; playback that holds for 10 seconds starts the delay over. It never gives
+30, each wait shortened at random by up to half so that screens which dropped
+together do not retry together; playback that holds for 10 seconds starts the
+delay over. It never gives
 up on such a feed.
 
 **Listen.** On a Home card, the widget has a speaker button at the bottom right
@@ -845,14 +863,15 @@ segments can pause that long and catch up), it closes the session, shows
 **Offline**, and reconnects on the same delay as any other drop, whatever the
 connection itself reports: a source that stops sending, or a decoder that
 wedges, can leave a WebRTC connection reading "connected" for as long as it
-lasts. A screen whose browser does not count decoded frames for a feed is not
+lasts. A browser that does not count decoded frames at all is watched by its
+playback position instead; one whose count never moves for a feed is not
 watched this way. After WebRTC has shown a relay feed on a screen, a later
 session that connects but shows no frame is taken to be a silent source and
 retried over WebRTC rather than sent to HLS, up to 3 sessions in a row; a
 fourth falls back to HLS as below.
 
 A relay feed that falls back to HLS because WebRTC failed on this screen
-tries WebRTC again every 5 minutes, beside the HLS picture rather than in its
+tries WebRTC again every 2.5 to 5 minutes, beside the HLS picture rather than in its
 place, and moves over only once WebRTC is carrying frames — the picture never
 drops for the attempt.
 

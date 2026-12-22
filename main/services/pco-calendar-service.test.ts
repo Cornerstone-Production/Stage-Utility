@@ -20,9 +20,13 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import { CALENDAR_API_VERSION, pcoCalendarService } from "./pco-calendar-service.js";
-import { PCO_API_VERSION, pcoService } from "./pco-service.js";
+import { PCO_API_VERSION } from "./pco-http.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+import { pcoHttp } from "./pco-http.js";
 import { CALENDAR_REFRESH_MS } from "../types/calendar.js";
-import { jsonApi, restorePcoRequest, stubPcoRequest } from "./fixtures/pco-request.js";
+import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
+
+setPcoAccount(pcoHttp, "app", "secret");
 
 const FROM = "2026-03-01T06:00:00Z";
 const TO = "2026-04-01T05:59:59Z";
@@ -55,7 +59,7 @@ let urls: string[] = [];
 
 /** Stub PCO with a fixed payload; records every url it was asked for. */
 function stub(data: unknown[], included: unknown[] = [TAG_TEAL, TAG_AMBER]) {
-  urls = stubPcoRequest(pcoCalendarService, () => jsonApi(data, included)).urls;
+  urls = stubPcoRequest(pcoHttp, () => jsonApi(data, included)).urls;
 }
 
 /** The url the client actually asked for, with its percent-encoding undone —
@@ -73,7 +77,7 @@ describe("the window query", () => {
     // ends inside it must come back. A `starts_at` range satisfies the first
     // assertion and fails the second, which is exactly the shape of the bug.
     stub([]);
-    await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    await pcoCalendarService.listEventInstances(WINDOW);
     const url = askedFor();
     assert.ok(url.includes(`where[starts_at][lte]=${TO}`), `no starts_at<=windowEnd clause: ${url}`);
     assert.ok(url.includes(`where[ends_at][gte]=${FROM}`), `no ends_at>=windowStart clause: ${url}`);
@@ -87,14 +91,14 @@ describe("the window query", () => {
     // A bare date is read in PCO's org zone, which is not necessarily the app's,
     // and the error is a silent one-day shift of the whole grid.
     stub([]);
-    await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    await pcoCalendarService.listEventInstances(WINDOW);
     const url = askedFor();
     assert.ok(url.includes("T06:00:00Z"), `the window start lost its time of day: ${url}`);
     assert.ok(url.includes("T05:59:59Z"), `the window end lost its time of day: ${url}`);
 
     for (const bare of ["2026-03-01", "2026-03-01T06:00:00"]) {
       await assert.rejects(
-        () => pcoCalendarService.listEventInstances("app", "secret", { ...WINDOW, fromIso: bare }),
+        () => pcoCalendarService.listEventInstances({ ...WINDOW, fromIso: bare }),
         /explicit ISO instant/,
         `"${bare}" was accepted as a window bound`,
       );
@@ -103,7 +107,7 @@ describe("the window query", () => {
 
   it("filters calendars and tags server-side when asked", async () => {
     stub([]);
-    await pcoCalendarService.listEventInstances("app", "secret", {
+    await pcoCalendarService.listEventInstances({
       ...WINDOW,
       calendarIds: ["cal-1", "cal-2"],
       tagIds: ["tag-1"],
@@ -117,7 +121,7 @@ describe("the window query", () => {
     // An empty filter VALUE is not the same request as no filter: it asks PCO to
     // match the empty set, and a month that should be full comes back blank.
     stub([]);
-    await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    await pcoCalendarService.listEventInstances(WINDOW);
     const url = askedFor();
     assert.ok(!url.includes("where[calendar_ids]"), `an empty calendar filter was sent: ${url}`);
     assert.ok(!url.includes("where[tag_ids]"), `an empty tag filter was sent: ${url}`);
@@ -127,7 +131,7 @@ describe("the window query", () => {
     // `kind` is "standard" for events, vans, rooms and childcare alike, so a
     // filter on it looks like it is narrowing and is not.
     stub([]);
-    await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    await pcoCalendarService.listEventInstances(WINDOW);
     assert.ok(!askedFor().includes("kind"), "a kind filter was sent");
   });
 });
@@ -144,7 +148,7 @@ describe("mapping an instance", () => {
         published_ends_at: "2026-03-12T19:45:00Z",
       }),
     ]);
-    const [event] = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    const [event] = await pcoCalendarService.listEventInstances(WINDOW);
     assert.equal(event.startsAt, "2026-03-12T18:30:00Z");
     assert.equal(event.endsAt, "2026-03-12T19:45:00Z");
   });
@@ -160,7 +164,7 @@ describe("mapping an instance", () => {
         published_ends_at: null,
       }),
     ]);
-    const [event] = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    const [event] = await pcoCalendarService.listEventInstances(WINDOW);
     assert.equal(event.startsAt, "2026-03-12T18:00:00Z", "a null published start blanked the row");
     assert.equal(event.endsAt, "2026-03-12T20:00:00Z");
   });
@@ -169,7 +173,7 @@ describe("mapping an instance", () => {
     // The Calendar's own `color` is an enum of names; the TAG colour is the only
     // one with a value behind it.
     stub([instance("e1", {}, ["tag-1"])]);
-    const [event] = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    const [event] = await pcoCalendarService.listEventInstances(WINDOW);
     assert.deepEqual(event.tags, [{ id: "tag-1", name: "Alpha Ministry", color: "#1d9a8c" }]);
   });
 
@@ -177,7 +181,7 @@ describe("mapping an instance", () => {
     // Filtering is the operator's job, expressed in the tag filter. A client
     // that drops the untagged ones has made that choice for them, invisibly.
     stub([instance("e1", {}, []), instance("e2", {}, ["tag-2"])]);
-    const events = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    const events = await pcoCalendarService.listEventInstances(WINDOW);
     assert.deepEqual(events.map((e) => e.id), ["e1", "e2"]);
     assert.deepEqual(events[0].tags, []);
   });
@@ -191,16 +195,29 @@ describe("mapping an instance", () => {
         church_center_url: "https://example.church.center/events/1",
       }),
     ]);
-    const [event] = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    const [event] = await pcoCalendarService.listEventInstances(WINDOW);
     assert.equal(event.name, "All Day Sample");
     assert.equal(event.allDay, true);
     assert.equal(event.location, null, "an empty location must be null, not an empty label");
     assert.equal(event.churchCenterUrl, "https://example.church.center/events/1");
   });
 
+  it("trims text fields, and reads blank or non-text ones as absent", async () => {
+    stub([
+      instance("e1", { name: "  Padded Name  ", location: "   ", church_center_url: 5 }),
+      instance("e2", { name: "   ", location: "  Hall  " }),
+    ]);
+    const [a, b] = await pcoCalendarService.listEventInstances(WINDOW);
+    assert.equal(a.name, "Padded Name");
+    assert.equal(a.location, null);
+    assert.equal(a.churchCenterUrl, null);
+    assert.equal(b.name, "Untitled");
+    assert.equal(b.location, "Hall");
+  });
+
   it("drops an instance with no start rather than drawing a blank square", async () => {
     stub([instance("e1", { starts_at: null, published_starts_at: null }), instance("e2", {})]);
-    const events = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    const events = await pcoCalendarService.listEventInstances(WINDOW);
     assert.deepEqual(events.map((e) => e.id), ["e2"]);
   });
 });
@@ -216,7 +233,7 @@ describe("the pickers", () => {
       ],
       [],
     );
-    const calendars = await pcoCalendarService.listCalendars("app", "secret");
+    const calendars = await pcoCalendarService.listCalendars();
     assert.deepEqual(calendars, [
       { id: "c1", name: "First Calendar" },
       { id: "c2", name: "Second Calendar" },
@@ -236,7 +253,7 @@ describe("the pickers", () => {
       ],
       [{ id: "g1", type: "TagGroup", attributes: { name: "Sample Group" } }],
     );
-    const tags = await pcoCalendarService.listCalendarTags("app", "secret");
+    const tags = await pcoCalendarService.listCalendarTags();
     assert.deepEqual(tags, [
       { id: "tag-1", name: "Alpha Ministry", color: "#1d9a8c", groupName: "Sample Group" },
       { id: "tag-9", name: "Loose Tag", color: null, groupName: "Individual Tags" },
@@ -254,7 +271,7 @@ describe("the pickers", () => {
 //
 // These drive the real reader with a stub KEYED ON THE OFFSET in the url it is
 // asked for, so the loop actually walks. The loop itself is readPcoPages in
-// pco-service.ts, shared with the two /services/v2 readers that used to carry
+// pco-http.ts, shared with the two /services/v2 readers that used to carry
 // verbatim copies of it; there is one loop to guard, and this is it.
 describe("pagination", () => {
   /** The `offset` the client asked for, or 0 when it asked for the first page. */
@@ -270,7 +287,7 @@ describe("pagination", () => {
    * PCO's own.
    */
   function stubPaged(pages: unknown[][], nextOf: (page: number) => string | undefined): void {
-    urls = stubPcoRequest(pcoCalendarService, (url) => {
+    urls = stubPcoRequest(pcoHttp, (url) => {
       const page = offsetOf(url) / 100;
       const data = pages[page] ?? [];
       const next = nextOf(page);
@@ -308,7 +325,7 @@ describe("pagination", () => {
       ],
       (page) => (page < 2 ? pcoNext((page + 1) * 100) : undefined),
     );
-    const events = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    const events = await pcoCalendarService.listEventInstances(WINDOW);
     assert.equal(urls.length, 3, `expected exactly 3 requests, made ${urls.length}`);
     assert.deepEqual(events.map((e) => e.id), ["e1", "e2", "e3", "e4", "e5", "e6"]);
   });
@@ -321,7 +338,7 @@ describe("pagination", () => {
       ],
       (page) => (page < 1 ? pcoNext(100) : undefined),
     );
-    const events = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    const events = await pcoCalendarService.listEventInstances(WINDOW);
     assert.deepEqual(events.map((e) => e.id), ["e1", "e2", "e3"]);
   });
 
@@ -333,7 +350,7 @@ describe("pagination", () => {
       [[instance("e1", {})], [instance("e2", {})], [instance("e3", {})]],
       (page) => (page === 0 ? pcoNext(100) : pcoNext(100)),
     );
-    const events = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    const events = await pcoCalendarService.listEventInstances(WINDOW);
     assert.equal(urls.length, 2, `a non-advancing offset made ${urls.length} requests`);
     assert.deepEqual(events.map((e) => e.id), ["e1", "e2"]);
   });
@@ -344,7 +361,7 @@ describe("pagination", () => {
     // in /log rather than a month that is quietly missing its last week.
     const pages = Array.from({ length: 13 }, (_, i) => [instance(`e${i}`, {})]);
     stubPaged(pages, (page) => (page < 12 ? pcoNext((page + 1) * 100) : undefined));
-    const seen = await warnings(() => pcoCalendarService.listEventInstances("app", "secret", WINDOW));
+    const seen = await warnings(() => pcoCalendarService.listEventInstances(WINDOW));
     assert.equal(urls.length, 12, `the page bound let ${urls.length} requests through`);
     assert.equal(seen.length, 1, `expected one truncation warning, got ${seen.length}`);
     assert.match(seen[0], /page limit reached/);
@@ -359,7 +376,7 @@ describe("pagination", () => {
       [[instance("e1", {})], [instance("e2", {})]],
       (page) => (page === 0 ? "https://evil.example/calendar/v2/event_instances?per_page=100&offset=100" : undefined),
     );
-    await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    await pcoCalendarService.listEventInstances(WINDOW);
     assert.equal(urls.length, 2);
     const second = new URL(urls[1]);
     assert.equal(second.origin, "https://api.planningcenteronline.com", `page two went to ${second.origin}`);
@@ -369,7 +386,7 @@ describe("pagination", () => {
 
   it("asks for a full page, not one row at a time", async () => {
     stubPaged([[instance("e1", {})]], () => undefined);
-    await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    await pcoCalendarService.listEventInstances(WINDOW);
     assert.equal(new URL(urls[0]).searchParams.get("per_page"), "100");
   });
 });
@@ -379,8 +396,8 @@ describe("the cache", () => {
 
   it("serves a repeat reader of the same window from cache", async () => {
     stub([instance("e1", {})]);
-    await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
-    await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    await pcoCalendarService.listEventInstances(WINDOW);
+    await pcoCalendarService.listEventInstances(WINDOW);
     assert.equal(urls.length, 1, `the window was fetched ${urls.length} times`);
   });
 
@@ -388,17 +405,20 @@ describe("the cache", () => {
     // Two orgs must not share an entry: a window is not unique across installs,
     // and a shared cache would serve one church another's calendar.
     stub([instance("e1", {})]);
-    await pcoCalendarService.listEventInstances("appA", "secret", WINDOW);
+    setPcoAccount(pcoHttp, "appA", "secret");
+    await pcoCalendarService.listEventInstances(WINDOW);
     stub([instance("e2", {})]);
-    const second = await pcoCalendarService.listEventInstances("appB", "secret", WINDOW);
+    setPcoAccount(pcoHttp, "appB", "secret");
+    const second = await pcoCalendarService.listEventInstances(WINDOW);
     assert.deepEqual(second.map((e) => e.id), ["e2"], "the second org was served the first org's calendar");
   });
 
   it("keys by filter, so narrowing the tags is a different request", async () => {
     stub([instance("e1", {})]);
-    await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    setPcoAccount(pcoHttp, "app", "secret");
+    await pcoCalendarService.listEventInstances(WINDOW);
     stub([instance("e2", {})]);
-    const filtered = await pcoCalendarService.listEventInstances("app", "secret", { ...WINDOW, tagIds: ["tag-1"] });
+    const filtered = await pcoCalendarService.listEventInstances({ ...WINDOW, tagIds: ["tag-1"] });
     assert.deepEqual(filtered.map((e) => e.id), ["e2"], "a filtered read was served the unfiltered answer");
   });
 
@@ -428,14 +448,14 @@ describe("the cache", () => {
       // calendars, and holding it for the metadata TTL would make one blip look
       // permanent. TTL_EMPTY_MS is 30s; TTL_METADATA_MS is 15 minutes.
       stub([]);
-      await pcoCalendarService.listCalendars("app", "secret");
-      await at(45_000, () => pcoCalendarService.listCalendars("app", "secret"));
+      await pcoCalendarService.listCalendars();
+      await at(45_000, () => pcoCalendarService.listCalendars());
       assert.equal(urls.length, 2, "an empty calendar list was held past its 30s TTL");
 
       pcoCalendarService.clearCache();
       stub([{ id: "cal-1", type: "Calendar", attributes: { name: "Sample Calendar" } }]);
-      await pcoCalendarService.listCalendars("app", "secret");
-      await at(45_000, () => pcoCalendarService.listCalendars("app", "secret"));
+      await pcoCalendarService.listCalendars();
+      await at(45_000, () => pcoCalendarService.listCalendars());
       assert.equal(urls.length, 1, "a real calendar list was re-fetched 45s later");
     });
 
@@ -443,10 +463,10 @@ describe("the cache", () => {
       // TTL_EVENTS_MS is 3 minutes: an operator moves an event and expects to
       // see it move, but a grid that re-fetched on every render would hammer PCO.
       stub([instance("e1", {})]);
-      await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
-      await at(60_000, () => pcoCalendarService.listEventInstances("app", "secret", WINDOW));
+      await pcoCalendarService.listEventInstances(WINDOW);
+      await at(60_000, () => pcoCalendarService.listEventInstances(WINDOW));
       assert.equal(urls.length, 1, "the window was re-fetched a minute later");
-      await at(4 * 60_000, () => pcoCalendarService.listEventInstances("app", "secret", WINDOW));
+      await at(4 * 60_000, () => pcoCalendarService.listEventInstances(WINDOW));
       assert.equal(urls.length, 2, "the window was still being served four minutes later");
     });
 
@@ -457,9 +477,9 @@ describe("the cache", () => {
       const MARCH = WINDOW;
       const APRIL = { ...WINDOW, fromIso: "2026-04-01T05:00:00Z", toIso: "2026-05-01T04:59:59Z" };
       stub([instance("e1", {})]);
-      await pcoCalendarService.listEventInstances("app", "secret", MARCH);
-      await pcoCalendarService.listEventInstances("app", "secret", APRIL);
-      await pcoCalendarService.listEventInstances("app", "secret", MARCH);
+      await pcoCalendarService.listEventInstances(MARCH);
+      await pcoCalendarService.listEventInstances(APRIL);
+      await pcoCalendarService.listEventInstances(MARCH);
       assert.equal(urls.length, 2, "stepping to the next month evicted the one before it");
     });
   });
@@ -472,7 +492,7 @@ describe("the API version pin", () => {
   /** Run `body` with fetch stubbed; returns the headers each request carried. */
   async function captureHeaders(body: () => Promise<unknown>): Promise<Headers[]> {
     const realFetch = globalThis.fetch;
-    restorePcoRequest(pcoCalendarService); // the real transport, not the stub above
+    restorePcoRequest(pcoHttp); // the real transport, not the stub above
     const seen: Headers[] = [];
     globalThis.fetch = (async (_url: string, init: RequestInit) => {
       seen.push(new Headers(init.headers));
@@ -485,18 +505,18 @@ describe("the API version pin", () => {
       await body();
     } finally {
       globalThis.fetch = realFetch;
-      restorePcoRequest(pcoCalendarService);
+      restorePcoRequest(pcoHttp);
     }
     return seen;
   }
 
   beforeEach(() => {
     pcoCalendarService.clearCache();
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
   });
 
   it("sends X-PCO-API-Version on a calendar request", async () => {
-    const seen = await captureHeaders(() => pcoCalendarService.listCalendars("app", "secret"));
+    const seen = await captureHeaders(() => pcoCalendarService.listCalendars());
     assert.equal(seen.length, 1);
     assert.equal(
       seen[0].get("X-PCO-API-Version"),
@@ -534,7 +554,7 @@ describe("the API version pin", () => {
       PCO_API_VERSION,
       "the two products publish independent version lists; a shared date is how the Calendar pin went stale",
     );
-    const seen = await captureHeaders(() => pcoService.listServiceTypes("app", "secret"));
+    const seen = await captureHeaders(() => pcoServicesApi.listServiceTypes());
     assert.equal(seen.length, 1);
     assert.equal(seen[0].get("X-PCO-API-Version"), PCO_API_VERSION, "a /services/v2 request lost the pin");
     assert.ok(seen[0].get("Authorization")?.startsWith("Basic "), "the auth header is still built the same way");
@@ -558,11 +578,11 @@ describe("the event-instance cache against the server's own refresh", () => {
     Date.now = () => fake;
     try {
       stub([]);
-      await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+      await pcoCalendarService.listEventInstances(WINDOW);
       assert.equal(urls.length, 1, "the first read did not reach Planning Center");
 
       fake += CALENDAR_REFRESH_MS;
-      await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+      await pcoCalendarService.listEventInstances(WINDOW);
       assert.equal(
         urls.length,
         2,
@@ -581,9 +601,9 @@ describe("the event-instance cache against the server's own refresh", () => {
     Date.now = () => fake;
     try {
       stub([]);
-      await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+      await pcoCalendarService.listEventInstances(WINDOW);
       fake += CALENDAR_REFRESH_MS - 61_000;
-      await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+      await pcoCalendarService.listEventInstances(WINDOW);
       assert.equal(urls.length, 1, "a read a minute inside the TTL went to Planning Center anyway");
     } finally {
       Date.now = realNow;
@@ -595,5 +615,5 @@ describe("the event-instance cache against the server's own refresh", () => {
 // this is belt-and-braces rather than load-bearing — but the stub is a module
 // singleton, and leaving one installed is not a thing to rely on a runner for.
 process.on("exit", () => {
-  restorePcoRequest(pcoCalendarService);
+  restorePcoRequest(pcoHttp);
 });

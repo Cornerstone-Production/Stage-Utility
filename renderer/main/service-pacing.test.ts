@@ -134,3 +134,102 @@ describe("servicePacing", () => {
     assert.equal(deltaSec, -20);
   });
 });
+
+// A live cut or extension in Planning Center Live (its length_offset) moves pacing
+// at once, by the change: projected drift. The planned length recorded at go-live
+// is kept, so an item that completes is still judged actual - planned, and the
+// figure does not jump when it ends.
+describe("servicePacing: a live edit to the item's length", () => {
+  const T0 = Date.parse("2026-09-06T11:00:00.000Z");
+  const at = (sec: number) => new Date(T0 + sec * 1000).toISOString();
+  // Welcome ran 13:03 against 10:00, so +3:03 is carried into the 30:00 sermon.
+  const welcome = item({ itemId: "welcome", startedAt: at(0), endedAt: at(783), plannedLengthSec: 600, actualDurationSec: 783 });
+  const SERMON_START = 783;
+  const live = (lengthSec: number | null, currentItemId = "sermon") => ({ currentItemId, lengthSec });
+  const sermonLive = tl([welcome, item({ itemId: "sermon", startedAt: at(SERMON_START), plannedLengthSec: 1800 })]);
+  /** Pacing `sec` seconds into the sermon, with Live's length as given. */
+  const during = (sec: number, lengthSec: number | null) => servicePacing(sermonLive, T0 + (SERMON_START + sec) * 1000, live(lengthSec)).deltaSec;
+  /** Pacing the moment the sermon completes after `ran` seconds and the next item goes live. */
+  const completedAfter = (ran: number) => {
+    const end = SERMON_START + ran;
+    const record = tl([
+      welcome,
+      item({ itemId: "sermon", startedAt: at(SERMON_START), endedAt: at(end), plannedLengthSec: 1800, actualDurationSec: ran }),
+      item({ itemId: "response", startedAt: at(end), plannedLengthSec: 300 }),
+    ]);
+    return servicePacing(record, T0 + end * 1000, live(300, "response")).deltaSec;
+  };
+
+  it("a cut of 3:00 moves +3:03 to +0:03 at once, holds to 27:00, then ticks; no jump at completion", () => {
+    assert.equal(during(60, 1800), 183, "unedited: +3:03");
+    assert.equal(during(60, 1620), 3, "cut to 27:00: +0:03 at once");
+    assert.equal(during(1620, 1620), 3, "holds until 27:00");
+    assert.equal(during(1650, 1620), 33, "then ticks");
+    assert.equal(completedAfter(1620), 3, "ends at 27:00: still +0:03");
+  });
+
+  it("an extension of 3:00 moves +3:03 to +6:03, holds to 33:00, and completes at +6:03", () => {
+    assert.equal(during(60, 1980), 363);
+    assert.equal(during(1980, 1980), 363);
+    assert.equal(during(1990, 1980), 373);
+    assert.equal(completedAfter(1980), 363);
+  });
+
+  it("a cut below the time already run: the item is over, pacing ticks from what it has run", () => {
+    // 10:00 into the 30:00 sermon, cut to 5:00. Against the 30:00 plan it has
+    // run 20:00 short, so it reads +3:03 - 20:00 and ticks a second a second,
+    // which is exactly what completing it at that moment records.
+    assert.equal(during(600, 300), 183 - 1200);
+    assert.equal(during(610, 300), 183 - 1190);
+    assert.equal(completedAfter(610), 183 - 1190);
+  });
+
+  it("no edit: identical to the unedited math, every second", () => {
+    for (let s = 0; s <= 2400; s++) {
+      const now = T0 + (SERMON_START + s) * 1000;
+      const plain = servicePacing(sermonLive, now).deltaSec;
+      assert.equal(servicePacing(sermonLive, now, live(1800)).deltaSec, plain, `at ${s}s`);
+      assert.equal(servicePacing(sermonLive, now, live(null)).deltaSec, plain, `null length at ${s}s`);
+      assert.equal(servicePacing(sermonLive, now, null).deltaSec, plain, `no Live at ${s}s`);
+    }
+  });
+
+  // A reset re-budgets the item that was live through it from the reset instant,
+  // so an edit to that item is not projected: pacing reads 0 at the reset, while
+  // the item runs, and once it completes, whether the edit came before or after.
+  const RESET = SERMON_START + 1500; // 25:00 into the sermon
+  const withReset = tl([welcome, item({ itemId: "sermon", startedAt: at(SERMON_START), plannedLengthSec: 1800 })], at(RESET));
+  const resetDuring = (sec: number, lengthSec: number) => servicePacing(withReset, T0 + (SERMON_START + sec) * 1000, live(lengthSec)).deltaSec;
+  const resetCompletedAfter = (ran: number) => {
+    const end = SERMON_START + ran;
+    const record = tl(
+      [
+        welcome,
+        item({ itemId: "sermon", startedAt: at(SERMON_START), endedAt: at(end), plannedLengthSec: 1800, actualDurationSec: ran }),
+        item({ itemId: "response", startedAt: at(end), plannedLengthSec: 300 }),
+      ],
+      at(RESET),
+    );
+    return servicePacing(record, T0 + end * 1000, live(300, "response")).deltaSec;
+  };
+
+  it("a cut to 20:00 with a reset at 25:00 reads 0 at the reset, through the item, and after it", () => {
+    assert.equal(resetDuring(1500, 1200), 0, "at the reset (the cut before it does not stop it zeroing)");
+    assert.equal(resetDuring(1800, 1200), 0, "at 30:00");
+    assert.equal(resetDuring(2000, 1200), 0, "past it");
+    assert.equal(resetCompletedAfter(2000), 0, "completed: no jump");
+  });
+
+  it("an extension to 35:00 with a reset at 25:00 reads 0 the same way", () => {
+    assert.equal(resetDuring(1500, 2100), 0);
+    assert.equal(resetDuring(2000, 2100), 0);
+    assert.equal(resetCompletedAfter(2100), 0);
+  });
+
+  it("Live on another item, or an item recorded with no plan, ignores Live's length", () => {
+    assert.equal(servicePacing(sermonLive, T0 + (SERMON_START + 60) * 1000, live(1620, "welcome")).deltaSec, 183);
+    const unplanned = tl([welcome, item({ itemId: "sermon", startedAt: at(SERMON_START), plannedLengthSec: null })]);
+    const now = T0 + (SERMON_START + 60) * 1000;
+    assert.equal(servicePacing(unplanned, now, live(1620)).deltaSec, servicePacing(unplanned, now).deltaSec);
+  });
+});
