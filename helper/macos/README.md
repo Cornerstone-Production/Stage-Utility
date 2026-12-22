@@ -466,7 +466,9 @@ locked.
   picture, 10 s after it started, reads "No picture from the page. Sending black" in
   place of its frame rate, and the log says so; health reports every frame repeated.
   A page that drew and then stopped for 5 s reads "No new picture from the page.
-  Reloading it" while it is reloaded. Both clear, with a log line, at the next picture.
+  Reloading it". Either page is reloaded, with a log line for each attempt, until it
+  draws: a stall at 5, 10, 15, 23 and 39 s of silence, a page that never drew at 10,
+  15, 20, 28 and 44 s of sending, then every 30 s. Both clear, with a log line, at the next picture.
 - **Health** is the scheduler's own count, as for every card output (see
   [Health](#health)); falling behind is logged at the server's line.
 
@@ -549,7 +551,9 @@ How those times were chosen, and where the 20 ms goes, is in
 The scheduler is the one count of what went out (`CardCounters`: scheduled, repeated,
 dropped, resyncs, skipped). Health is taken from it, and once a second it decides
 whether the output is falling behind (`CardWatch` and `LagWatch`, core, tested). A page
-that has drawn no new picture for 5 s is reloaded.
+that has drawn no new picture for 5 s, or none at all 10 s after the port started
+sending, is reloaded, and reloaded again on a backoff to every 30 s while it stays
+silent.
 
 **`--virtual-sdi <n>`** adds n card outputs named "SDI n (virtual)", keyed
 `virtual-sdi-n` (so each keeps its device id and binding between runs), kind `decklink`,
@@ -663,8 +667,8 @@ renderer process ending, and the reload; the GPU process ending (Chromium starts
 another); a network service running in a helper process, once. The DeckLink layer's (category `decklink`): a port opened in a mode, refused
 one, lost or reopened, and a card output falling behind (a second with 5% or more of
 its frames repeated, the server's own line, or any dropped) and keeping up again after
-5 good seconds, on the change only. A page that drew nothing new for 5 s being reloaded
-is under `output`. Trouble that
+5 good seconds, on the change only. A silent page being reloaded (nothing new for 5 s,
+or nothing at all 10 s after sending started), each attempt, is under `output`. Trouble that
 continues (a probe socket that will not open, every probe failing to send) is logged
 when it starts and when it ends, not on every try. Healthy frames are not logged.
 Tokens never are: every line has the query and fragment cut from any address in it
