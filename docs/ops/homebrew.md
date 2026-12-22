@@ -134,8 +134,8 @@ the terminal path needs the extra step and this one does not.
 
 A Homebrew update checks the [update lock](updates-and-logs.md#the-update-lock)
 when it starts. The restart at the end is not held, because brew has already
-stopped the service and refusing would leave the server down, so a service that
-starts during a `brew upgrade` is restarted under.
+stopped the service and refusing would leave the server down, so if a service
+starts while a Homebrew upgrade is running, the server still restarts at the end of the upgrade.
 
 Switching tracks swaps which formula is installed, because brew has no notion of
 a channel within one formula:
