@@ -6,8 +6,9 @@
 // refused as stale on every save, since 3 is not "3". A restore now fits the
 // revision to the number it spells, on one line, never dropping it (an unset
 // revision is what marks Home as never edited); an import, through the same
-// check, refuses it. A save reads a stored revision through layoutRevOf, so a
-// views.json that already holds text counts on from its number.
+// check, refuses it. A save and a Button bind read a stored revision through
+// layoutRevOf, so a views.json that already holds text counts on from its
+// number (and loads as one: view-layout-rev-load.test.ts).
 //
 // createdAt is left as it is: nothing reads it, and an import accepts a number
 // there, which a restore must then take back unchanged (view-import.test.ts).
@@ -80,5 +81,17 @@ describe("saving a layout over a revision stored as text", () => {
     const r = await save({ layoutRev: 3 });
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.equal(rev(), 4);
+  });
+});
+
+describe("binding a Button over a revision stored as text", () => {
+  it("counts on from its number, as a layout save does", async () => {
+    const button = { id: "b1", x: 0, y: 0, w: 10, h: 10, z: 0, config: { type: "cue-button", cue: "" } };
+    const state = (stageController as unknown as { state: { views: View[] } }).state;
+    state.views = state.views.map((v) =>
+      v.id === "v1" ? ({ ...v, kind: "custom", layout: { ...LAYOUT, objects: [button] }, layoutRev: "3" } as unknown as View) : v,
+    );
+    assert.equal(await stageController.bindButtonCue({ viewId: "v1", objectId: "b1" }, "house_lights"), 4);
+    assert.equal(stageController.getViews().find((v) => v.id === "v1")?.layoutRev, 4);
   });
 });

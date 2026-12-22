@@ -6,7 +6,7 @@
 
 import type { View } from "../types/stage.js";
 import { isSelectionList } from "../types/calendar.js";
-import { isDisplayKind, isLayoutShape, isSlotsLayoutValue, layoutRevOf, MAX_NDI_SOURCE } from "../types/views.js";
+import { isDisplayKind, isLayoutRev, isLayoutShape, isSlotsLayoutValue, layoutRevOf, MAX_NDI_SOURCE } from "../types/views.js";
 import { DataStore, type KeepAside } from "./data-store.js";
 import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
@@ -145,7 +145,7 @@ export function checkViewFields(raw: Record<string, unknown>, bad: ViewFieldProb
   if (v.surface !== undefined && v.surface !== "display" && v.surface !== "console") drop("surface", "must be display or console");
   // Fitted, not dropped: an unset revision is what marks Home as never edited,
   // and dropping one would hand an operator's Home back to the default cards.
-  if (v.layoutRev != null && layoutRevOf(v.layoutRev) !== v.layoutRev) {
+  if (v.layoutRev != null && !isLayoutRev(v.layoutRev)) {
     const held = v.layoutRev;
     v.layoutRev = layoutRevOf(held);
     bad("layoutRev", held, "must be a whole number of at least 0", `not a whole number of at least 0; restored as ${v.layoutRev}`);
@@ -173,10 +173,26 @@ const keep: KeepAside<View[]> = {
   join: (views, kept) => [...views, ...(kept as unknown[])],
 };
 
+/**
+ * Each view's layoutRev as the number layoutRevOf reads it ("3" is 3, else 0),
+ * on load, so every reader (state, a save, an export) sees a number from the
+ * first read after an upgrade, and the next save writes it so. An older build
+ * could leave text there, which an import now refuses whole. Fitted, never
+ * dropped: an unset revision is what marks Home as never edited, and stays
+ * unset. A list with nothing to fit comes back as the same array.
+ */
+function fitStoredLayoutRevs(views: View[]): View[] {
+  const off = views.filter((v) => v.layoutRev != null && !isLayoutRev(v.layoutRev));
+  if (off.length === 0) return views;
+  const fits = off.map((v) => `${JSON.stringify(v.name)} ${JSON.stringify(v.layoutRev)} as ${layoutRevOf(v.layoutRev)}`).join(", ");
+  console.warn(`[stage-controller] views.json holds a layoutRev that is not a whole number on ${scrub(off.length)} views, read as a number (${scrub(fits, 500)}); written so on the next save`);
+  return views.map((v) => (off.includes(v) ? { ...v, layoutRev: layoutRevOf(v.layoutRev) } : v));
+}
+
 export const viewsStore = new DataStore<View[]>("views.json", [], "config", {
   restoreCheck,
   keep,
   // A view saved before ServiceCue was renamed names its layout with the old
   // field; it is read as the new one and written as the new one on the next save.
-  normalize: adoptLegacyViewFields,
+  normalize: (views) => fitStoredLayoutRevs(adoptLegacyViewFields(views)),
 });

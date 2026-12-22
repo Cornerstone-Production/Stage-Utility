@@ -568,7 +568,8 @@ are the exception: one bad field in them never refuses the restore.
   that is not true or false, a surface, a layout, a board id) is dropped back to
   its default. A layout revision that is not a whole number is restored as the
   number it spells (`"3"` as `3`), else `0`, never dropped, since an unset one
-  is what marks Home as never edited. A name that is not one line of at most 80 characters is cut to
+  is what marks Home as never edited. A `views.json` already holding one is read
+  the same way when it loads, and written so on the next save. A name that is not one line of at most 80 characters is cut to
   one, as a screen's is (a screen with no name at all is restored under its id).
   An entry that is not a view at all is kept for the reader to skip. A backup
   carries `views.json` as it is, so a view like this stays on the server it is

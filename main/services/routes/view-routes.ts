@@ -18,7 +18,7 @@ import { scrub } from "../scrub.js";
 import { MAX_SERVICE_TYPE_ID, MAX_SERVICE_TYPE_IDS } from "../settings-rules.js";
 import { isNameList, isOneLine, isStringList, storedOr } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
-import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, MAX_NDI_SOURCE, nameProblem, VIEW_KIND_IDS, VIEW_SURFACES, type ViewSurface } from "../../types/views.js";
+import { isLayoutBody, isLayoutObjectBody, isLayoutRev, isSlotsLayoutBody, LAYOUT_BODY_ERROR, MAX_NDI_SOURCE, nameProblem, VIEW_KIND_IDS, VIEW_SURFACES, type ViewSurface } from "../../types/views.js";
 import { oneOf } from "../field-rules.js";
 import type { ViewKind, LayoutDTO, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
@@ -352,7 +352,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       if ("kind" in body) oneOf(body.kind, "body.kind", VIEW_KIND_IDS);
       if ("surface" in body) oneOf(body.surface, "body.surface", VIEW_SURFACES);
       // A revision that is not one a save counts would skip the stale-edit check.
-      if (typed.layoutRev !== undefined && !(Number.isSafeInteger(typed.layoutRev) && typed.layoutRev >= 0)) {
+      if (typed.layoutRev !== undefined && !isLayoutRev(typed.layoutRev)) {
         error(res, "body.layoutRev must be the whole number of the revision the editor opened");
         return;
       }
