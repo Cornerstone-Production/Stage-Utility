@@ -13,8 +13,11 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { readForState } from "./fixtures/live-dto.js";
 
 tempDataDir("stage-spl-event-row-", { home: true });
+
+const { stageController } = await import("./stage-controller.js");
 
 const { splRecorder } = await import("./spl-recorder.js");
 const { sampleArchive } = await import("./archive/sample-archive.js");
@@ -59,7 +62,7 @@ describe("spl-recorder: the plan-item event row", () => {
       serviceEnded: false,
       serviceTimeId: "t-9am",
       serviceTimeStartsAt: null,
-    } as never);
+    } as never, readForState(stageController.getState()));
     await sampleArchive.flush();
 
     const rows = await readArchiveRows(serviceDirPath(SERVICE_KEY, SERVICE_DATE), "events");
@@ -106,7 +109,7 @@ describe("spl-recorder: the plan-item event row", () => {
       serviceEnded: false,
       serviceTimeId: "t-11am",
       serviceTimeStartsAt: null,
-    } as never);
+    } as never, readForState(stageController.getState()));
     await sampleArchive.flush();
 
     const rows = await readArchiveRows(serviceDirPath(key, SERVICE_DATE), "events");
