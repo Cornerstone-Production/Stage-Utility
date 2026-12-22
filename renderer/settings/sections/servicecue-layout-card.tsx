@@ -453,7 +453,7 @@ function Preview({ layout: l, roles, source: p }: { layout: ServiceCueLayout; ro
         )}
       </div>
       {skipped.length > 0 && (
-        <p className={cn("text-caption1 text-fg-subtle")}>
+        <p className="text-caption1 text-fg-subtle">
           {joinWithAnd(skipped.map((r) => r.name))} {skipped.length === 1 ? "has" : "have"} no category in {typeName}, so the preview leaves{" "}
           {skipped.length === 1 ? "it" : "them"} out.
         </p>
