@@ -41,8 +41,7 @@ const STAT_METRICS = [
 const ALL_METRIC_KEYS = [...CHART_METRICS.map((m) => m.key), ...STAT_METRICS.map((m) => m.key)];
 const METRICS_STORAGE_KEY = "attendance:visibleMetrics";
 /** The real attendance (in-room) + avg + the item lane, and the four figures the
- *  spec names: peak, lowest in service, average, samples. "Total entries"
- *  (cumulative) stays off unless picked. */
+ *  spec names: peak, lowest in service, average, samples. */
 const DEFAULT_METRICS = ["occupancy", "avg", "markers", "peak", "lowest", "average", "samples"];
 
 // `average` is new, and a new default reaches nobody who already has a stored
@@ -50,13 +49,6 @@ const DEFAULT_METRICS = ["occupancy", "avg", "markers", "peak", "lowest", "avera
 // when it was written. Added once, at module load so it lands before the first
 // read, and never again: re-adding it every load would undo an untick.
 addDefaultOnce(METRICS_STORAGE_KEY, "average");
-
-/**
- * Attendance — browse past services and their recorded attendance/occupancy
- * trend. One record per PCO service-time occurrence (same scheme as SPL History),
- * grouped by day with prev/next-day navigation. The detail view graphs attendance
- * and in-room occupancy throughout the service.
- */
 
 /** Per-service attendance for a sample series: value minus the first sample (the
  *  count when this service's recording began). Robust whether samples were stored
@@ -108,9 +100,7 @@ export function averageOccupancy(rec: ServiceAttendance): number | null {
   //
   // A LEGACY record — written before the phase tags existed — has no phase on
   // ANY sample, so every one of them is in-service by this test and it reads
-  // exactly as it always did. That needs no second branch, and the branch that
-  // used to be here (fall back to every sample) was unreachable for legacy
-  // records and wrong for the arriving one.
+  // exactly as it always did.
   if (!inService.length) return null;
   return Math.round(inService.reduce((s, p) => s + p.occupancy, 0) / inService.length);
 }
@@ -231,8 +221,7 @@ export function AttendanceDetail({ detail, timeline }: { detail: ServiceAttendan
     <HistoryChart
       series={series}
       items={items}
-      // ONE window for both charts — see service-window.ts. Sound had its own
-      // and never hatched.
+      // ONE window for both charts — see service-window.ts.
       window={serviceWindowOf({ timeline, attendance: detail })}
       yScale={{ kind: "count" }}
       figures={figures}
