@@ -228,9 +228,11 @@ an archive, and it treats the raw layer differently in each direction:
 
 - **An archive exported before a merge still holds the source.** Importing it
   brings the source back; see [Export and import](#export-and-import).
-- **Merging two recordings moves the raw rows.** The source's CSVs are rewritten
-  into the target's directory, chronologically and widened to the union of both
-  column sets, and the source directory is removed. Not optional: SPL rebuilds
+- **Merging two recordings moves the raw rows.** The source's rows are written
+  into the target's `spl.csv` (and the others by source) beside the target's own,
+  chronologically and widened to the union of both column sets, and the source
+  directory is removed. The target's rolled files (`spl.2.csv`, …) are left as
+  they are: readers walk rows in time order whatever file they are in. Not optional: SPL rebuilds
   its record from these rows after a restart, so a merge that left them behind
   reverted itself the next time the box came up. Every file on both sides is
   read first, so one that cannot be read refuses the merge with nothing moved.

@@ -9,11 +9,12 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { BaptismRawFields } from "../../types/stage.js";
+import { isNotFound } from "../errors.js";
 import { atomicWrite } from "../write-queue.js";
 import { serviceDirPath } from "./archive-paths.js";
-import { readArchiveRows, rolledFiles, rowsByTime, type ArchiveRow } from "./archive-rows.js";
+import { readArchiveRows, rolledFiles, rowsByTime, unreadableArchiveFile, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender } from "./csv-appender.js";
-import { encodeRow } from "../csv.js";
+import { cellsUnder, encodeRow, parseRows } from "../csv.js";
 
 export interface ServiceCtx {
   serviceKey: string;
@@ -171,9 +172,12 @@ class SampleArchive {
    * archive is the source of truth (a restart rebuilds from it), so merging only
    * the derived records would be undone.
    *
-   * Rewrites the target sorted by time over the union header (an appended earlier
-   * fragment would misdate every item). Every file is read before the first write.
-   * Returns rows moved per source. Throws to the operator.
+   * Rewrites the target's `base.csv` with its own rows and the source's, sorted
+   * by time over the union header. The target's rolled files are left as they
+   * are: every reader sorts by time, and a rewrite that folded them in had to
+   * delete them after, and doubled every row of one it could not. Every file
+   * is read before the first write. Returns rows moved per source. Throws to
+   * the operator.
    */
   async mergeInto(source: ServiceCtx, target: ServiceCtx): Promise<Record<string, number>> {
     const srcDir = serviceDirPath(source.serviceKey, source.serviceDate);
@@ -182,25 +186,21 @@ class SampleArchive {
 
     // Rows still queued land before the read, so they are merged, not lost.
     await Promise.all([this.closeService(source.serviceKey), this.closeService(target.serviceKey)]);
-    const plan: { base: string; srcRows: ArchiveRow[]; tgtRows: ArchiveRow[]; tgtRolled: string[] }[] = [];
+    const plan: { base: string; srcRows: ArchiveRow[]; tgtRows: ArchiveRow[] }[] = [];
     for (const base of ARCHIVE_SOURCES) {
       const srcRows = await readArchiveRows(srcDir, base);
       if (!srcRows || srcRows.length === 0) continue;
-      const tgtRows = (await readArchiveRows(tgtDir, base)) ?? [];
-      plan.push({ base, srcRows, tgtRows, tgtRolled: await rolledFiles(tgtDir, base) });
+      await readArchiveRows(tgtDir, base); // every target file reads, or nothing is written
+      plan.push({ base, srcRows, tgtRows: await baseFileRows(tgtDir, base) });
     }
 
     const moved: Record<string, number> = {};
-    for (const { base, srcRows, tgtRows, tgtRolled } of plan) {
+    for (const { base, srcRows, tgtRows } of plan) {
       const all = rowsByTime([...tgtRows, ...srcRows]);
       const header = unionHeader(all);
       await fs.mkdir(tgtDir, { recursive: true });
       const body = [encodeRow(header), ...all.map((r) => encodeRow(header.map((h) => r[h] ?? "")))].join("");
       await atomicWrite(path.join(tgtDir, `${base}.csv`), body);
-      // The union is in `${base}.csv`; rolled files would read back as duplicates.
-      for (const name of tgtRolled) {
-        if (name !== `${base}.csv`) await fs.rm(path.join(tgtDir, name), { force: true });
-      }
       moved[base] = srcRows.length;
     }
 
@@ -255,6 +255,27 @@ class SampleArchive {
     this.services.delete(serviceKey);
     return true;
   }
+}
+
+/** The rows of `base.csv` alone, the one file a merge rewrites; none when it
+ *  is not there. The caller has already read every file of the source. */
+async function baseFileRows(dir: string, base: string): Promise<ArchiveRow[]> {
+  let text: string;
+  try {
+    text = await fs.readFile(path.join(dir, `${base}.csv`), "utf8");
+  } catch (err) {
+    if (isNotFound(err)) return [];
+    throw unreadableArchiveFile(dir, `${base}.csv`, err);
+  }
+  const [header, ...rows] = parseRows(text);
+  if (!header) return [];
+  // As readArchiveRows keys them: no prototype, every column kept.
+  return rows.map((r) => {
+    const rec: ArchiveRow = Object.create(null);
+    const cells = cellsUnder(header, r);
+    header.forEach((h, i) => (rec[h] = cells[i]));
+    return rec;
+  });
 }
 
 /** Every column across the rows, `at` first, then first-seen order. */
