@@ -142,7 +142,6 @@ class CEFPage {
 
   func load(_ url: URL) { loader.show(url) }
   func reload() { loader.reload() }
-  var loading: Bool { loader.loading }
 
   func stop() {
     loader.stop()

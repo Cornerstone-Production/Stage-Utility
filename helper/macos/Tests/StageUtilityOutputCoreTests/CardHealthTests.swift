@@ -142,14 +142,11 @@ import Testing
 
   @Test func eachReloadIsItsOwnLogLine() {
     #expect(
-      StatusText.silentLine(label: "SDI 1", .stopped, seconds: 23, attempt: 4, retryIn: 16, reloading: true)
+      StatusText.silentLine(label: "SDI 1", .stopped, seconds: 23, attempt: 4, retryIn: 16)
         == "SDI 1: the page has drawn no new picture for 23 s; reloading it (attempt 4), again in 16 s if it stays silent, backing off to every 30 s")
     #expect(
-      StatusText.silentLine(label: "SDI 1", .neverDrawn, seconds: 10, attempt: 1, retryIn: 5, reloading: true)
+      StatusText.silentLine(label: "SDI 1", .neverDrawn, seconds: 10, attempt: 1, retryIn: 5)
         == "SDI 1: the page has drawn no picture in 10 s of sending; reloading it (attempt 1), again in 5 s if it stays silent, backing off to every 30 s")
-    #expect(
-      StatusText.silentLine(label: "SDI 1", .neverDrawn, seconds: 15, attempt: 2, retryIn: 5, reloading: false)
-        == "SDI 1: the page has drawn no picture in 15 s of sending; its load is still under way, so it is left to finish (attempt 2), again in 5 s if it stays silent, backing off to every 30 s")
   }
 
   /// One new picture ends the run, so a page that draws now and then is never

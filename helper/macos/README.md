@@ -468,9 +468,7 @@ locked.
   A page that drew and then stopped for 5 s reads "No new picture from the page.
   Reloading it". Either page is reloaded, with a log line for each attempt, until it
   draws: a stall at 5, 10, 15, 23 and 39 s of silence, a page that never drew at 10,
-  15, 20, 28 and 44 s of sending, then every 30 s. An attempt that comes while a load
-  is still under way leaves it to finish, and says so, since a reload would abort it.
-  Both clear, with a log line, at the next picture.
+  15, 20, 28 and 44 s of sending, then every 30 s. Both clear, with a log line, at the next picture.
 - **Health** is the scheduler's own count, as for every card output (see
   [Health](#health)); falling behind is logged at the server's line.
 

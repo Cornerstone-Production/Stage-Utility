@@ -22,10 +22,6 @@ public struct PageLoadTracker: Equatable {
   /// next load starts. What the browser reports about it is not the server's page:
   /// it neither commits a screen nor ends the run of failures.
   public private(set) var showingFailurePage = false
-  /// A load of the server's page has started and has neither finished nor failed.
-  /// Reloading it now would abort it, and an abort counts as nothing
-  /// (`navigationFailed`), so a load that was going to fail never would.
-  public private(set) var loading = false
   /// The reason last written to the log in this run of failures.
   private var loggedReason: String?
   /// When the current run of failures began; nil while the page is up.
@@ -68,7 +64,6 @@ public struct PageLoadTracker: Equatable {
 
   /// A load (or a reload) begins.
   public mutating func loadStarted() {
-    loading = true
     responseFailed = false
     failedInFlight = false
     showingFailurePage = false
@@ -117,7 +112,6 @@ public struct PageLoadTracker: Equatable {
       failedInFlight = false
       return .none
     }
-    loading = false
     let ended = failures
     failures = 0
     endRun()
@@ -158,7 +152,6 @@ public struct PageLoadTracker: Equatable {
   public static let abortedCode = -3
 
   private mutating func fail(_ reason: String) -> Outcome {
-    loading = false
     failures += 1
     if failures == 1 { failingSince = Date() }
     let log = reason != loggedReason
