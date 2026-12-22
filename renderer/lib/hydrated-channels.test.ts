@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-import { literalArgs } from "../../main/services/fixtures/ast-scan.js";
+import { stringArgs } from "../../main/services/fixtures/ast-scan.js";
 import { HYDRATED_CHANNELS } from "./api.js";
 
 // The server pushes a snapshot of these channels the moment a stream connects.
@@ -14,7 +14,11 @@ function serverHydratedChannels(): string[] {
   // hydrate, and a call the formatter wrapped across lines still is one. A hydrate
   // the scan cannot see is the WORSE direction: the "everything hydrated is
   // replayed" check below then passes for that channel by never considering it.
-  return literalArgs("main/services/event-stream.ts", "sseWrite", 1);
+  // A constant is read through to its string; a channel it cannot read fails here
+  // rather than going unseen.
+  const { values, unresolved } = stringArgs("main/services/event-stream.ts", "sseWrite", 1);
+  assert.deepEqual(unresolved, [], "a hydrate passes a channel the scan cannot read");
+  return values;
 }
 
 test("the scan finds exactly the channels the client expects to be hydrated", () => {

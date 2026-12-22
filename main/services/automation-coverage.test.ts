@@ -11,7 +11,7 @@ import { readdirSync } from "node:fs";
 import * as path from "node:path";
 
 import { AUTOMATION_CONDITIONS } from "./automation-conditions.js";
-import { literalArgs, REPO } from "./fixtures/ast-scan.js";
+import { REPO, stringArgs } from "./fixtures/ast-scan.js";
 import { AUTOMATION_TRIGGERS, CALL_CHANNEL, INTEGRATIONS } from "./automation-triggers.js";
 import { INTEGRATION_IDS } from "./integration-ids.js";
 
@@ -26,8 +26,11 @@ import { INTEGRATION_IDS } from "./integration-ids.js";
  * excluded.
  *
  * Parsed, not grepped (ast-scan.ts), so a comment or a string naming a call
- * cannot satisfy it, and SCAN_SANITY below fails if the walk or the parse ever
- * stops finding the channels we know are there.
+ * cannot satisfy it. A constant is read through to its string, in the file or
+ * imported (`broadcast(CUES_CHANNEL, …)`), and a call whose channel is neither
+ * is listed in UNRESOLVED below, exactly: a call the scan skipped is a channel
+ * it cannot see, which is how `broadcast(CALL_CHANNEL, {})` once passed "nothing
+ * broadcasts the call channel". The channels found are an exact list too.
  *
  * The integration channels (`obs:status`, `reaper:status`, `resi:status`,
  * `youtube:status`, `spl:metrics`, `people:count`) are passed to the
@@ -58,20 +61,92 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
-function scanBroadcastChannels(): Set<string> {
-  const found = new Set<string>(INTEGRATION_BASE_CHANNELS);
+function scanBroadcastChannels(): { channels: Set<string>; unresolved: string[] } {
+  const channels = new Set<string>(INTEGRATION_BASE_CHANNELS);
+  const unresolved: string[] = [];
   for (const file of sourceFiles(path.join(import.meta.dirname, "..", "services"))) {
     const rel = path.relative(REPO, file);
-    for (const channel of [...literalArgs(rel, "broadcast", 0), ...literalArgs(rel, "sseWrite", 1)]) found.add(channel);
+    for (const scan of [stringArgs(rel, "broadcast", 0), stringArgs(rel, "sseWrite", 1)]) {
+      for (const channel of scan.values) channels.add(channel);
+      unresolved.push(...scan.unresolved);
+    }
   }
-  return found;
+  return { channels, unresolved };
 }
 
-const BROADCAST_CHANNELS = scanBroadcastChannels();
+const { channels: BROADCAST_CHANNELS, unresolved: UNRESOLVED_CALLS } = scanBroadcastChannels();
 
-/** Channels the scan MUST find. If it stops finding these, the walk or the
- *  pattern is broken and every assertion below is passing on an empty set. */
-const SCAN_SANITY = ["pco:live", "stage:state-changed", "slots:devices", "prodcom:transcript"];
+/** Every channel broadcast under main/services, sorted, one per line. */
+const EXPECTED_CHANNELS = [
+  "attendance:history",
+  "automation:log",
+  "automation:rules",
+  "automation:settings",
+  "baptism:rebuilt",
+  "baptism:state",
+  "boards:changed",
+  "calendar:grid",
+  "companion:signals",
+  "cues",
+  "cues:all",
+  "display:refresh",
+  "displays:presence",
+  "home:snoozes",
+  "integrations:state-changed",
+  "kiosk:devices",
+  "messages:state",
+  "obs:status",
+  "osc:feedback",
+  "osc:targets-changed",
+  "patch:updated",
+  "pco:live",
+  "people:count",
+  "prodcom:channels",
+  "prodcom:transcript",
+  "propresenter:instances",
+  "propresenter:status",
+  "pvp:status",
+  "reaper:status",
+  "resi:status",
+  "rosstalk:simulated",
+  "rosstalk:targets-changed",
+  "scores:favourites-changed",
+  "scores:status",
+  "security:host-names",
+  "server:hello",
+  "service-timeline:history",
+  "servicecue:lists",
+  "settings:allowedServiceTypeIds-changed",
+  "slots:devices",
+  "spl:history",
+  "spl:metrics",
+  "stage:state-changed",
+  "stageplots:drafts",
+  "stageplots:updated",
+  "trends:prefs",
+  "update:notice",
+  "update:status",
+  "video:probe",
+  "video:state",
+  "wireless:channels",
+  "wireless:chargers",
+  "wireless:connections-changed",
+  "youtube:status",
+];
+
+/**
+ * The calls whose channel the scan cannot read, sorted, one per line. Each
+ * passes a channel it was handed: the integration bases publish the one their
+ * constructor took (INTEGRATION_BASE_CHANNELS), and history-removed the one its
+ * caller names. A new entry here is a channel no test checks.
+ */
+const EXPECTED_UNRESOLVED = [
+  "main/services/history-removed.ts:announceRemoved: channel",
+  "main/services/integration-base.ts:emit: this.channel",
+  "main/services/propresenter-service.ts:emit: this.channel",
+  "main/services/sensource-service.ts:emit: this.channel",
+  "main/services/smaart-service.ts:publish: this.channel",
+];
 
 describe("automation coverage", () => {
   test("every integration appears in at least one trigger or condition", () => {
@@ -117,16 +192,14 @@ describe("automation coverage", () => {
     }
   });
 
-  test("the scan actually reads the source", () => {
-    // Without this the two tests below pass on an empty set, which is how a
-    // source-reading guard goes quietly vacuous.
-    for (const channel of SCAN_SANITY) {
-      assert.ok(
-        BROADCAST_CHANNELS.has(channel),
-        `the broadcast scan found no "${channel}" — the walk or the pattern is broken`,
-      );
-    }
-    assert.ok(BROADCAST_CHANNELS.size >= 20, `only ${BROADCAST_CHANNELS.size} channels scanned`);
+  test("the scan finds exactly the channels broadcast", () => {
+    // EXACT, not a floor: without it the two tests around this pass on an empty
+    // set, and a floor cannot tell a channel added and another lost from no change.
+    assert.deepEqual([...BROADCAST_CHANNELS].sort(), EXPECTED_CHANNELS, "the channels broadcast under main/services changed; update EXPECTED_CHANNELS, deliberately");
+  });
+
+  test("every call the scan cannot read is one already known", () => {
+    assert.deepEqual([...UNRESOLVED_CALLS].sort(), EXPECTED_UNRESOLVED, "a broadcast or sseWrite passes a channel the scan cannot read: use a string or a const, or list it here");
   });
 
   test("nothing broadcasts the call channel", () => {

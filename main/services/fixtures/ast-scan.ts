@@ -41,21 +41,81 @@ export function scanSource(
   return out;
 }
 
-/** The string literal at argument `index` of every call to a function or method
- *  named `callee` in `file` (`broadcast("x")` and `hub.broadcast("x")` alike, and
- *  `"x" satisfies T`). A call whose argument there is not a literal is skipped; a
- *  comment or a string naming the call is not a call. */
-export function literalArgs(file: string, callee: string, index: number, text?: string): string[] {
-  const out: string[] = [];
+/** `node` with any `satisfies`, `as` or parentheses around it taken off. */
+function bare(node: ts.Expression): ts.Expression {
+  let e = node;
+  while (ts.isSatisfiesExpression(e) || ts.isAsExpression(e) || ts.isParenthesizedExpression(e)) e = e.expression;
+  return e;
+}
+
+/** Parsed source files, by repo-relative path: a resolution reads one module many times. */
+const parsed = new Map<string, ts.SourceFile>();
+function parse(file: string, text?: string): ts.SourceFile {
+  if (text !== undefined) return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  let source = parsed.get(file);
+  if (!source) {
+    source = ts.createSourceFile(file, readFileSync(path.join(REPO, file), "utf8"), ts.ScriptTarget.Latest, true);
+    parsed.set(file, source);
+  }
+  return source;
+}
+
+/**
+ * The string `name` holds in `source`: a top-level `const name = "…"` there, or
+ * an import of it from a relative module, followed to that module's own
+ * `export const`. Null for anything else (a `let`, a parameter, a computed value,
+ * a package import), which the caller lists rather than skips.
+ */
+function constantText(source: ts.SourceFile, name: string, depth = 0): string | null {
+  if (depth > 8) return null;
+  for (const st of source.statements) {
+    if (ts.isVariableStatement(st) && st.declarationList.flags & ts.NodeFlags.Const) {
+      for (const d of st.declarationList.declarations) {
+        if (!ts.isIdentifier(d.name) || d.name.text !== name || !d.initializer) continue;
+        const init = bare(d.initializer);
+        if (ts.isStringLiteralLike(init)) return init.text;
+        return ts.isIdentifier(init) ? constantText(source, init.text, depth + 1) : null;
+      }
+    }
+    if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier) && st.moduleSpecifier.text.startsWith(".")) {
+      const bindings = st.importClause?.namedBindings;
+      if (!bindings || !ts.isNamedImports(bindings)) continue;
+      const spec = bindings.elements.find((e) => e.name.text === name);
+      if (!spec) continue;
+      const from = path.join(path.dirname(source.fileName), st.moduleSpecifier.text).replace(/\.js$/, ".ts");
+      return constantText(parse(from), (spec.propertyName ?? spec.name).text, depth + 1);
+    }
+  }
+  return null;
+}
+
+/**
+ * The string at argument `index` of every call to a function or method named
+ * `callee` in `file` (`broadcast("x")` and `hub.broadcast("x")` alike, and
+ * `"x" satisfies T`), with a constant read through to its string: a
+ * `const X = "x"` in the file, or one imported from a relative module.
+ * `unresolved` is every call whose argument there is none of those, as
+ * `<file>:<function>: <argument>`, for the caller to hold to an exact list: a
+ * call skipped is a channel the scan cannot see. A comment or a string naming
+ * the call is not a call. `text` is the file as it is in the repo unless given.
+ */
+export function stringArgs(file: string, callee: string, index: number, text?: string): { values: string[]; unresolved: string[] } {
+  const source = parse(file, text);
+  const values: string[] = [];
+  const unresolved: string[] = [];
   scanSource(file, (n) => {
     if (!ts.isCallExpression(n)) return false;
     const e = n.expression;
     const name = ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : null;
-    let arg = n.arguments[index];
-    // `"x" satisfies typeof CHANNEL` and `("x")` are the literal still.
-    while (arg && (ts.isSatisfiesExpression(arg) || ts.isAsExpression(arg) || ts.isParenthesizedExpression(arg))) arg = arg.expression;
-    if (name === callee && arg && ts.isStringLiteralLike(arg)) out.push(arg.text);
+    const raw = n.arguments[index];
+    if (name !== callee || !raw) return false;
+    const arg = bare(raw);
+    const value = ts.isStringLiteralLike(arg) ? arg.text : ts.isIdentifier(arg) ? constantText(source, arg.text) : null;
+    if (value === null) return true;
+    values.push(value);
     return false;
-  }, text);
-  return out;
+  }, source.getFullText()).forEach(({ node, at }) => {
+    unresolved.push(`${at}: ${(node as ts.CallExpression).arguments[index]!.getText()}`);
+  });
+  return { values, unresolved };
 }
