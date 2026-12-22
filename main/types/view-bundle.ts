@@ -92,6 +92,9 @@ export interface ViewBundle {
    *  import can say so — otherwise neither end ever tells a human that the
    *  layout points at a picture which did not travel. */
   missingImages?: string[];
+  /** Images the export left out because the file would otherwise be past what an
+   *  import reads. Named for the same reason as missingImages. */
+  omittedImages?: string[];
 }
 
 export interface ImportReport {
