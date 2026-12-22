@@ -121,12 +121,16 @@ describe("the live position", () => {
     assert.notEqual(framesOf(h, "pco:live").at(-1)!.data, null);
     h.source.data.state = fixtureState({ serviceTypeId: HIDDEN.typeId, planId: HIDDEN.planId });
     h.source.data.live = { ...LIVE, label: "Canary Funeral" };
+    // Read for the hidden plan it follows now: the reading is current, so what keeps it off the page is that the page
+    // is not offered that plan. (Left read for 1001, the read-for check would hold it back on its own.)
+    h.source.data.liveFor = { serviceTypeId: HIDDEN.typeId, planId: HIDDEN.planId };
     h.emit("stage:state-changed");
     await h.pub.flush();
     assert.equal(framesOf(h, "pco:live").at(-1)!.data, null, "the live position of a plan that is not the page's stayed up");
     assert.equal(h.page.docs.get("pco-live"), "null");
     h.source.data.state = fixtureState();
     h.source.data.live = LIVE;
+    h.source.data.liveFor = { serviceTypeId: "100", planId: "1001" };
     h.emit("stage:state-changed");
     await h.pub.flush();
     assert.equal((framesOf(h, "pco:live").at(-1)!.data as { label: string }).label, "Welcome");
