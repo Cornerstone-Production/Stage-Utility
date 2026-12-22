@@ -14,24 +14,35 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-baptism-flush-", { home: true });
 
 import type { BaptismState } from "../types/stage.js";
-import { sleep } from "./baptism-save-harness.js";
 
 const { baptismTimerService: timer } = await import("./baptism-timer-service.js");
 const { baptismStore } = await import("./baptism-store.js");
 
 describe("flush()", () => {
-  it("without a flush, the debounced save still lands on its own", async () => {
+  // The debounce is on a mocked clock: the press's save goes out on a tick, and the save it started
+  // is awaited rather than polled for, so a stalled runner cannot cut a real wait short.
+  it("without a flush, the debounced save still lands on its own", async (t) => {
     timer.reset();
     await timer.flush();
-    timer.start();
-    assert.notEqual((await baptismStore.loadCurrent())?.phase, "testimony", "sanity: the press is not saved at once");
-    // Waits on the write, not a fixed time, so a loaded machine cannot fail it.
-    let phase: string | undefined;
-    for (let i = 0; i < 60 && phase !== "testimony"; i++) {
-      await sleep(50);
-      phase = (await baptismStore.loadCurrent())?.phase;
+    const realSave = baptismStore.saveCurrent.bind(baptismStore);
+    const saves: Promise<void>[] = [];
+    t.mock.method(baptismStore, "saveCurrent", (s: BaptismState) => {
+      const p = realSave(s);
+      saves.push(p);
+      return p;
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      timer.start();
+      assert.notEqual((await baptismStore.loadCurrent())?.phase, "testimony", "sanity: the press is not saved at once");
+      t.mock.timers.tick(800); // the debounce fires
+      assert.equal(saves.length, 1, "precondition: the debounced save started");
+      await Promise.all(saves);
+      assert.equal((await baptismStore.loadCurrent())?.phase, "testimony", "commit()'s debounced save never landed");
+    } finally {
+      t.mock.timers.reset();
     }
-    assert.equal(phase, "testimony", "commit()'s debounced save never landed");
+    t.mock.restoreAll();
     timer.reset();
     await timer.flush();
   });
@@ -79,6 +90,8 @@ describe("flush()", () => {
 });
 
 describe("the debounced save after a press", () => {
+  // The debounce and its retry are on a mocked clock: each wait is a tick, and the saves are awaited
+  // rather than polled for, so a stalled runner cannot cut a real wait short.
   it("is tried again when it fails, with no further press", async (t) => {
     timer.reset();
     await timer.flush();
@@ -86,19 +99,29 @@ describe("the debounced save after a press", () => {
     t.mock.method(console, "error", () => {});
     t.mock.method(console, "log", () => {});
     const realSave = baptismStore.saveCurrent.bind(baptismStore);
-    t.mock.method(baptismStore, "saveCurrent", async (s: BaptismState) => {
+    const saves: Promise<void>[] = [];
+    t.mock.method(baptismStore, "saveCurrent", (s: BaptismState) => {
       calls += 1;
-      if (calls === 1) throw new Error("disk full");
-      return realSave(s);
+      const p = calls === 1 ? Promise.reject(new Error("disk full")) : realSave(s);
+      saves.push(p);
+      return p;
     });
-    timer.start();
-    let phase: string | undefined;
-    for (let i = 0; i < 60 && phase !== "testimony"; i++) {
-      await sleep(50);
-      phase = (await baptismStore.loadCurrent())?.phase;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      timer.start();
+      t.mock.timers.tick(800); // the debounced save goes out and fails
+      assert.equal(calls, 1, "precondition: the debounced save started");
+      await Promise.allSettled(saves);
+      // The rejection is handled a few microtasks after it settles, and the retry is armed by that
+      // handler: let it run before the clock moves past the retry's wait.
+      await new Promise((r) => setImmediate(r));
+      t.mock.timers.tick(800); // the retry
+      await Promise.all(saves.slice(1));
+      assert.equal(calls, 2, "the failed save was never tried again");
+      assert.equal((await baptismStore.loadCurrent())?.phase, "testimony", "the press whose save failed never reached the disk");
+    } finally {
+      t.mock.timers.reset();
     }
-    assert.equal(phase, "testimony", "the press whose save failed never reached the disk");
-    assert.equal(calls, 2);
     t.mock.restoreAll();
     timer.reset();
     await timer.flush();
