@@ -5,8 +5,9 @@
 #
 # Writes a manifest the way the release workflow's sign job does
 # (scripts/release-manifest.sh write), signs it the way that job does
-# (scripts/sign-release-assets.sh, with this run's key standing in for the
-# RELEASE_SIGNING_KEY secret and its public half for the committed one), and checks
+# (scripts/sign-release-assets.sh, copied into a scratch tree with this run's key
+# standing in for the RELEASE_SIGNING_KEY secret and its public half for the
+# committed one), and checks
 # it the way a git install does (scripts/verify-release.ts check, the check
 # scripts/update.sh and scripts/update.ps1 run). Then it
 # tampers with the manifest, checks against another key, another tag and another
@@ -36,8 +37,17 @@ openssl pkey -in "$work/other.pem" -pubout -out "$work/other.pub.pem" 2>/dev/nul
 version=1.2.3-beta.4
 commit=0123456789abcdef0123456789abcdef01234567
 "$here/release-manifest.sh" write "$version" "$commit" >"$work/release-commit.txt"
-RELEASE_SIGNING_KEY="$(cat "$work/key.pem")" SIGN_TEST_PUBLIC_KEY="$work/pub.pem" \
-  "$here/sign-release-assets.sh" "$work/sig" "$work/release-commit.txt" >/dev/null ||
+# The signer checks the secret against the public key it finds where a checkout has
+# it, scripts/kiosk/release-signing.pub.pem beside scripts/sign-release-assets.sh,
+# and nothing in the environment points it elsewhere. So it runs from a copy in a
+# tree laid out that way, with the throwaway key's public half in that place, and
+# from that tree, so a signer that reads the path from the working directory finds
+# the same file.
+mkdir -p "$work/tree/scripts/kiosk"
+cp "$here/sign-release-assets.sh" "$work/tree/scripts/sign-release-assets.sh"
+cp "$work/pub.pem" "$work/tree/scripts/kiosk/release-signing.pub.pem"
+(cd "$work/tree" && env -u SIGN_TEST_PUBLIC_KEY RELEASE_SIGNING_KEY="$(cat "$work/key.pem")" \
+  bash scripts/sign-release-assets.sh "$work/sig" "$work/release-commit.txt" >/dev/null) ||
   fail "sign-release-assets.sh could not sign the manifest"
 sig="$work/sig/release-commit.txt.sig"
 
