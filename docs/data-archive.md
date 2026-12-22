@@ -97,7 +97,8 @@ decision, and it is one choice for the whole import:
 | **Replace mine** | discard the local copy of each and take the archive's |
 
 The choice applies only to services that actually differ, so the result matches the
-count shown.
+count shown. An import waits for a History edit or merge in progress, and one
+started during an import waits for it.
 
 **Do not import an archive exported before a History merge.** The import does not
 know about merges, so the service that was merged away arrives as new and comes

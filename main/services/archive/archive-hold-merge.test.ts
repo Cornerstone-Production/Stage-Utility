@@ -25,6 +25,7 @@ const { serviceDirPath } = await import("./archive-paths.js");
 const { readArchiveRows } = await import("./archive-rows.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { mergeServiceRecords } = await import("../history-edit.js");
+const { buildArchive, importArchive } = await import("./archive-bundle.js");
 
 const DATE = "2026-08-09";
 const HDR = "at,attendance,occupancy,rawAttendance";
@@ -174,4 +175,39 @@ test("a source row recorded while the merge writes the records, after the raw ro
   assert.ok(fired, "the hook never fired");
   assert.equal(await count(tDir, "attendance"), 5, "the source row recorded during the record legs was lost");
   assert.equal(await exists(aDir), false, "the merged-away source folder was recreated");
+});
+
+test("an archive import started during a merge waits for it, and both finish", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const A = "g1i-src", T = "g1i-tgt";
+  await attendanceStore.upsert(rec(T, 0));
+  await attendanceStore.upsert(rec(A, 10));
+  const aDir = await seed(A, "attendance.csv", [HDR, `${DATE}T14:10:00.000Z,0,0,0`, `${DATE}T14:11:00.000Z,10,10,10`, `${DATE}T14:12:00.000Z,55,55,55`]);
+  const zip = await buildArchive(); // A with 3 rows, 55 among them
+  // This box later lost row 55 (say, restored from an older backup); the operator re-imports to get it back.
+  await seed(A, "attendance.csv", [HDR, `${DATE}T14:10:00.000Z,0,0,0`, `${DATE}T14:11:00.000Z,10,10,10`]);
+  const r = rec(A, 10) as any;
+  r.planTitle = "Sunday (edited)";
+  await attendanceStore.upsert(r);
+  const tDir = await seed(T, "attendance.csv", [HDR, `${DATE}T14:00:00.000Z,0,0,0`, `${DATE}T14:01:00.000Z,10,10,10`]);
+  let importing: Promise<unknown> | null = null;
+  const undo = afterRead(path.join(aDir, "attendance.csv"), async () => {
+    importing = importArchive(zip, { mode: "merge" });
+    // An import that does not wait for the merge writes into A now, and the
+    // merge then deletes it with the folder.
+    await Promise.race([importing, wait(300)]);
+  });
+  try {
+    await mergeServiceRecords(A, T);
+  } finally {
+    undo();
+  }
+  assert.ok(importing, "the hook never fired");
+  const timedOut = Symbol("timed out");
+  assert.notEqual(await Promise.race([importing, wait(5_000).then(() => timedOut)]), timedOut, "the import never finished");
+  await sampleArchive.flush();
+  // The import ran after the merge, so it brought A back from the archive: 55
+  // is there once, in whichever folder now holds it.
+  const both = [...((await readArchiveRows(tDir, "attendance")) ?? []), ...((await readArchiveRows(aDir, "attendance")) ?? [])];
+  assert.equal(both.filter((x) => x.attendance === "55").length, 1, "row 55 the import wrote was lost or doubled");
 });

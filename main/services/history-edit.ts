@@ -136,6 +136,13 @@ function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>
   return (...args) => edits.enqueue(() => edit(...args));
 }
 
+/** Run `fn` on the edits' queue. For an archive import, which rewrites the
+ *  records and the raw folders a merge reads and rewrites: run beside one, it
+ *  wrote rows into a source folder the merge then deleted. */
+export function oneArchiveWriteAtATime<R>(fn: () => Promise<R>): Promise<R> {
+  return edits.enqueue(fn);
+}
+
 /** Deletes all three records and keeps the raw archive as the source of truth because deleting it is irreversible. */
 export const deleteServiceRecords = oneEditAtATime(async function deleteServiceRecords(
   serviceKey: string,

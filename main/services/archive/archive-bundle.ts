@@ -51,7 +51,8 @@ import {
   type Flagged,
 } from "./archive-check.js";
 import { atomicWrite } from "../write-queue.js";
-import { assertSaved, heldByRecorder } from "../history-edit.js";
+import { sampleArchive } from "./sample-archive.js";
+import { assertSaved, heldByRecorder, oneArchiveWriteAtATime } from "../history-edit.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
 import {
@@ -523,7 +524,8 @@ export async function importArchive(
   zip: Uint8Array,
   opts: { mode?: ServiceDisposition } = {},
 ): Promise<ImportResult> {
-  return withBundle(zip, (bundle) => importBundle(bundle, opts.mode ?? "skip"));
+  // On the History edits' queue: a merge running beside it deleted what it wrote.
+  return withBundle(zip, (bundle) => oneArchiveWriteAtATime(() => importBundle(bundle, opts.mode ?? "skip")));
 }
 
 async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<ImportResult> {
@@ -670,60 +672,65 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // Raw files. A null dir means the service predates the archive and has none.
   // Merging unions whole rows, counting copies; replacing overwrites the file outright.
   const rawFilesFailed: { file: string; reason: string }[] = [];
-  for (const s of touched) {
-    if (!s.dir) continue;
-    // s.dir is the manifest's claim: used only to match entry names; the
-    // destination is recomputed by serviceDirName, so a crafted manifest cannot
-    // walk out of the archive root.
-    const prefix = `archive/${s.dir}/`;
-    const dirName = serviceDirName(s.serviceKey, s.serviceDate);
-    for (const name of files.names()) {
-      if (!name.startsWith(prefix)) continue;
-      // Reject '', '.', '..' and NUL leaves: '..' joins to the archive root (EISDIR
-      // after records were written), '.' writes a file where the service dir belongs.
-      const leaf = path.basename(name);
-      if (leaf === "" || leaf === "." || leaf === ".." || leaf.includes("\0")) {
-        console.warn(`[archive] skipped a bundle entry with an unusable name: ${scrub(JSON.stringify(name))}`);
-        continue;
-      }
-      const dest = path.join(archiveRoot(), dirName, leaf);
-      // Strictly under the root, never the root itself.
-      if (!isInside(archiveRoot(), dest) || path.resolve(dest) === path.resolve(archiveRoot())) continue;
-      try {
-        // Read here, one entry at a time: only this one is in memory.
-        const bytes = (await files.read(name))!;
-        await fs.mkdir(path.dirname(dest), { recursive: true });
-        let out = new TextDecoder().decode(bytes);
-        if (merge.has(s.serviceKey) && name.endsWith(".csv")) {
-          let existing = "";
-          try {
-            existing = await fs.readFile(dest, "utf8");
-          } catch (err) {
-            // Nothing here yet: take theirs whole. A file that is there and
-            // cannot be read fails this member rather than being replaced.
-            if (!isNotFound(err)) throw err;
-          }
-          // csvMergeFault refused the archive for a column set that disagrees;
-          // a file changed since is this member's failure, not a ragged file.
-          if (existing) {
-            const merged = mergeCsv(existing, out, parseRows, encodeRow);
-            if (merged === null) throw new Error("its columns no longer match the file here");
-            out = merged;
-          }
+  // Held while they are written: a row the recorder appended between the read
+  // of a file below and its write was written over.
+  const writing = touched.filter((s) => s.dir).map((s) => serviceDirName(s.serviceKey, s.serviceDate));
+  await sampleArchive.withHold(writing, async () => {
+    for (const s of touched) {
+      if (!s.dir) continue;
+      // s.dir is the manifest's claim: used only to match entry names; the
+      // destination is recomputed by serviceDirName, so a crafted manifest cannot
+      // walk out of the archive root.
+      const prefix = `archive/${s.dir}/`;
+      const dirName = serviceDirName(s.serviceKey, s.serviceDate);
+      for (const name of files.names()) {
+        if (!name.startsWith(prefix)) continue;
+        // Reject '', '.', '..' and NUL leaves: '..' joins to the archive root (EISDIR
+        // after records were written), '.' writes a file where the service dir belongs.
+        const leaf = path.basename(name);
+        if (leaf === "" || leaf === "." || leaf === ".." || leaf.includes("\0")) {
+          console.warn(`[archive] skipped a bundle entry with an unusable name: ${scrub(JSON.stringify(name))}`);
+          continue;
         }
-        // atomicWrite: a torn merge would truncate this box's own rows. The
-        // appender reopens by path, so a rename cannot strand a live recording.
-        await atomicWrite(dest, name.endsWith(".csv") ? out : bytes);
-      } catch (err) {
-        // Raw-file failures are returned, not thrown: records already landed.
-        const reason = replyText(errorMessage(err));
-        // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
-        // format string (a `%s` would consume the reason).
-        console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
-        rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason });
+        const dest = path.join(archiveRoot(), dirName, leaf);
+        // Strictly under the root, never the root itself.
+        if (!isInside(archiveRoot(), dest) || path.resolve(dest) === path.resolve(archiveRoot())) continue;
+        try {
+          // Read here, one entry at a time: only this one is in memory.
+          const bytes = (await files.read(name))!;
+          await fs.mkdir(path.dirname(dest), { recursive: true });
+          let out = new TextDecoder().decode(bytes);
+          if (merge.has(s.serviceKey) && name.endsWith(".csv")) {
+            let existing = "";
+            try {
+              existing = await fs.readFile(dest, "utf8");
+            } catch (err) {
+              // Nothing here yet: take theirs whole. A file that is there and
+              // cannot be read fails this member rather than being replaced.
+              if (!isNotFound(err)) throw err;
+            }
+            // csvMergeFault refused the archive for a column set that disagrees;
+            // a file changed since is this member's failure, not a ragged file.
+            if (existing) {
+              const merged = mergeCsv(existing, out, parseRows, encodeRow);
+              if (merged === null) throw new Error("its columns no longer match the file here");
+              out = merged;
+            }
+          }
+          // atomicWrite: a torn merge would truncate this box's own rows. The
+          // appender reopens by path, so a rename cannot strand a live recording.
+          await atomicWrite(dest, name.endsWith(".csv") ? out : bytes);
+        } catch (err) {
+          // Raw-file failures are returned, not thrown: records already landed.
+          const reason = replyText(errorMessage(err));
+          // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
+          // format string (a `%s` would consume the reason).
+          console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
+          rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason });
+        }
       }
     }
-  }
+  });
 
   // Sessions dedupe on id, not serviceKey (one service can hold several). Call
   // addSessions once: addSession re-applies the cap per call.
