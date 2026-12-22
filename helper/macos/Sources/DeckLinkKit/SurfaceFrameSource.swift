@@ -21,7 +21,7 @@ import StageUtilityOutputCore
 /// picture that finds all four busy is dropped, and the next is taken.
 ///
 /// Sendable by hand: its state is behind `lock`, which is never held while the GPU
-/// works; `present` is called from one thread, the conversions finish on Metal's,
+/// works or a frame buffer is made; `present` is called from one thread, the conversions finish on Metal's,
 /// and `onBeginFrame` is set before the port that calls it opens.
 public final class SurfaceFrameSource: CardFrameSource, @unchecked Sendable {
   private struct Staged {
@@ -55,6 +55,9 @@ public final class SurfaceFrameSource: CardFrameSource, @unchecked Sendable {
   private var unanswered: UInt64?
   private let conversions = DispatchGroup()
   private let now: @Sendable () -> UInt64
+  /// Makes one frame buffer, `rowBytes` x `height`. Called outside `lock`: a few
+  /// megabytes each, four at a time on a size change.
+  private let makeFrameBuffer: (_ rowBytes: Int, _ height: Int) throws -> MTLBuffer
 
   /// Called on the output's clock thread each time a slot's picture is to be
   /// started: an engine that renders on command sends its begin frame from here.
@@ -62,11 +65,20 @@ public final class SurfaceFrameSource: CardFrameSource, @unchecked Sendable {
   public var onBeginFrame: ((CardFrameRequest) -> Void)?
 
   /// - Parameter now: the host clock in nanoseconds, the same as the card's.
-  public init(
+  public convenience init(
     converter: UYVYConverter, now: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+  ) {
+    self.init(converter: converter, now: now) { try converter.makeFrameBuffer(rowBytes: $0, height: $1) }
+  }
+
+  /// - Parameter makeFrameBuffer: for tests, which watch the lock while it runs.
+  init(
+    converter: UYVYConverter, now: @escaping @Sendable () -> UInt64,
+    makeFrameBuffer: @escaping (_ rowBytes: Int, _ height: Int) throws -> MTLBuffer
   ) {
     self.converter = converter
     self.now = now
+    self.makeFrameBuffer = makeFrameBuffer
   }
 
   /// The screen's `rotation`, applied from the next picture presented.
@@ -148,7 +160,11 @@ public final class SurfaceFrameSource: CardFrameSource, @unchecked Sendable {
       var size: (width: Int, height: Int)
       var content: UInt64
     }
-    let chosen: Chosen? = try lock.withLock {
+    // The size to convert to, and whether the buffers must be made again for it.
+    // They are made with the lock free, so a fill on the card's clock thread is
+    // never held up by the allocation, and swapped in under it in one step, so no
+    // fill sees some buffers made and others not.
+    let wanted: (size: (width: Int, height: Int), remake: Bool, answered: UInt64)? = try lock.withLock {
       if let failure = lateFailure {
         lateFailure = nil
         throw failure
@@ -161,11 +177,23 @@ public final class SurfaceFrameSource: CardFrameSource, @unchecked Sendable {
         unanswered = nil
       }
       guard let size = _frameSize else { return nil }
-      if stagedSize.map({ $0.width != size.width || $0.height != size.height }) ?? true {
+      let remake = stagedSize.map { $0.width != size.width || $0.height != size.height } ?? true
+      if remake, reading != nil { throw UYVYConverter.Failure.gpu("the frame changed size mid-frame") }
+      return (size, remake, answered)
+    }
+    guard let wanted else { return }
+    let size = wanted.size
+    let made = try wanted.remake
+      ? (0..<Self.buffers).map { _ in try makeFrameBuffer(size.width * 2, size.height) } : nil
+    let chosen: Chosen? = try lock.withLock {
+      // The card changed size again while they were made: these are the wrong size,
+      // and so is this picture. The next one makes them at the new size.
+      guard let current = _frameSize, current.width == size.width, current.height == size.height else { return nil }
+      let stale = stagedSize.map { $0.width != size.width || $0.height != size.height } ?? true
+      if stale {
+        guard let made else { return nil }
         guard reading == nil else { throw UYVYConverter.Failure.gpu("the frame changed size mid-frame") }
-        staged = try (0..<Self.buffers).map { _ in
-          Staged(buffer: try converter.makeFrameBuffer(rowBytes: size.width * 2, height: size.height))
-        }
+        staged = made.map { Staged(buffer: $0) }
         stagedSize = size
         generation += 1
         converting = []
@@ -177,7 +205,7 @@ public final class SurfaceFrameSource: CardFrameSource, @unchecked Sendable {
       converting.insert(slot)
       return Chosen(
         slot: slot, generation: generation, buffer: staged[slot].buffer, copy: staged[slot].copy, rotation: _rotation,
-        size: size, content: contentNs ?? answered)
+        size: size, content: contentNs ?? wanted.answered)
     }
     guard let chosen else { return }
     conversions.enter()
