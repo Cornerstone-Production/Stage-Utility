@@ -17,12 +17,10 @@
 // scroll HAPPENED after a change and that it went where the post-change geometry
 // says, so a scroll left over from mount cannot pass it.
 //
-// WHAT IS NOT HERE: that the row is visibly centred on a real wall, with real
-// fonts and a real ResizeObserver's timing; and that the first PAINTED frame is
-// already the stacked shape (the width is measured in a layout effect, before
-// paint). jsdom paints nothing, and `act` runs a passive effect before any
-// assertion here could look, so a measurement moved back into useEffect stays
-// green below. Both are driven in a browser, sampling the DOM on every frame.
+// WHAT IS NOT HERE: that the row is visibly centred on a wall, with real fonts and
+// a real ResizeObserver's timing. jsdom paints nothing; that is driven in a
+// browser. The first FRAME is here: its test commits with `flushSync` outside
+// `act`, because `act` would run a passive effect before anything could look.
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
@@ -197,6 +195,30 @@ describe("the live row stays centred while the layout settles", () => {
     await mount();
     assert.equal(stacked(), true, "a 500px box drew the wide table first");
     assertCentredAfter(0, "mount");
+  });
+
+  test("the first committed frame is already the stacked shape, so the width is measured before paint", async () => {
+    // Outside `act`: act flushes passive effects before an assertion could look, so
+    // a measurement moved into useEffect would pass every test above. flushSync
+    // commits and runs layout effects only, which is what a frame sees.
+    env.width = 500;
+    const prevAct = g.IS_REACT_ACT_ENVIRONMENT;
+    g.IS_REACT_ACT_ENVIRONMENT = false;
+    const { createRoot } = await import("react-dom/client");
+    const { flushSync } = await import("react-dom");
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let wide = true;
+    try {
+      flushSync(() => root.render(el()));
+      wide = document.querySelector("table") !== null;
+    } finally {
+      flushSync(() => root.unmount());
+      host.remove();
+      g.IS_REACT_ACT_ENVIRONMENT = prevAct;
+    }
+    assert.equal(wide, false, "the first frame after the commit drew the wide table");
   });
 
   test("a width change that switches the shape re-centres", async () => {
