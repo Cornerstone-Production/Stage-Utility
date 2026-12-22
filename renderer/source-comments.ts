@@ -5,10 +5,7 @@
 // what has to hold is the order of two writes or the absence of a colour token,
 // and neither survives being mocked apart from the hook it lives in. Every one
 // of those assertions has the same failure mode: a comment saying the thing the
-// scan is looking for satisfies it. CLAUDE.md lists that twice among the guards
-// in this repo that passed on the exact defect they were written for, and both
-// renderer scans had it — one stripped comments in a single assertion out of
-// four, the other never stripped `//` at all.
+// scan is looking for satisfies it.
 //
 // Blanked rather than deleted, and character for character: line numbers,
 // offsets and the boundaries a caller cut on all stay where they were.

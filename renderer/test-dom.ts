@@ -577,10 +577,6 @@ export const isPlumbing = (url: string): boolean => url.startsWith("/api/events"
  * are arguments rather than something this module holds because `cleanup` comes
  * from an `await import("@testing-library/react")` that has not run yet when
  * installDom is called.
- *
- * This is four lines and it was four copies before it was one — the same count,
- * and the same reasoning, as the installRenderDom note above. One copy had
- * already drifted to naming its own test count in prose.
  */
 export async function unmountAndTeardown(
   cleanup: () => void,
