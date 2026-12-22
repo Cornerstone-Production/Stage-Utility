@@ -212,7 +212,7 @@ function useKeepLiveRowCentred(
   wrapRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean,
   resume: { currentItemId: string | null | undefined; items: unknown; textScale: number },
-  layout: { width: number; height: number; shape: RundownShape; fitScale: number; columns: unknown; textSizeClass: string },
+  layout: { width: number; height: number; shape: RundownShape; fitScale: number; columnKeys: string; textSizeClass: string },
 ): void {
   const scrolledRef = useRef(false);
   const byHandRef = useRef(false);
@@ -249,14 +249,14 @@ function useKeepLiveRowCentred(
     scrolledRef.current = true;
   }, [rowRef, enabled, currentItemId, items, textScale]);
 
-  const { width, height, shape, fitScale, columns, textSizeClass } = layout;
+  const { width, height, shape, fitScale, columnKeys, textSizeClass } = layout;
   useLayoutEffect(() => {
     if (!enabled || byHandRef.current) return;
     const row = rowRef.current;
     if (!row) return;
     scrollRowIntoView(row, false);
     scrolledRef.current = true;
-  }, [rowRef, enabled, width, height, shape, fitScale, columns, textSizeClass]);
+  }, [rowRef, enabled, width, height, shape, fitScale, columnKeys, textSizeClass]);
 }
 
 export interface RundownColumn {
@@ -397,7 +397,11 @@ export function RundownTable({
   // do with the rundown.
   useKeepLiveRowCentred(currentRef, wrapRef, autoScroll,
     { currentItemId, items, textScale },
-    { width, height: box.height, shape, fitScale, columns, textSizeClass });
+    // The columns by their keys, not the array: a caller rebuilds the array when a
+    // column's values change (the SPL history lands as an item ends), and that is
+    // no new column. Keyed on the array, that push cut the item change's smooth
+    // scroll short with a jump. A value that does move the rows moves the height.
+    { width, height: box.height, shape, fitScale, columnKeys: columns.map((c) => c.key).join(" "), textSizeClass });
 
   if (shape === "stacked") {
     return (

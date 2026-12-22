@@ -158,12 +158,14 @@ const columnsOf = (n: number) => {
   return COLUMN_SETS.get(n)!;
 };
 
-type Props = { items?: unknown[]; currentItemId?: string; cols?: number; textSizeClass?: string };
+type Props = { items?: unknown[]; currentItemId?: string; cols?: number; textSizeClass?: string; freshColumns?: boolean };
 const el = (p: Props = {}) =>
   React.createElement("div", { "data-scroller": "1", style: { overflowY: "auto" } },
     React.createElement(RundownTable, {
       items: p.items ?? ITEMS,
-      columns: columnsOf(p.cols ?? env.cols),
+      // freshColumns: the same columns in a new array, as a caller hands over when a
+      // column's values change (an SPL push) and no column was added.
+      columns: p.freshColumns ? [...columnsOf(p.cols ?? env.cols)] : columnsOf(p.cols ?? env.cols),
       currentItemId: p.currentItemId ?? "i13",
       ...(p.textSizeClass != null ? { textSizeClass: p.textSizeClass } : {}),
     } as never));
@@ -249,6 +251,12 @@ describe("the live row stays centred while the layout settles", () => {
     assert.equal(last()!.behavior, "smooth");
     assert.equal(last()!.top, expectedTop());
   });
+
+  test("a column array rebuilt with the same columns (an SPL push as the item ends) does not cut the smooth scroll short", async () => {
+    await mount();
+    await rerender({ currentItemId: "i14", freshColumns: true });
+    assert.equal(last()!.behavior, "smooth", `the item change ended in a jump: ${JSON.stringify(calls)}`);
+  });
 });
 
 describe("a person who scrolled by hand is not pulled back", () => {
@@ -287,6 +295,38 @@ describe("a person who scrolled by hand is not pulled back", () => {
     const n = calls.length;
     await rerender({ items: ITEMS.map((it) => ({ ...it })) });
     assertCentredAfter(n, "rundown refresh");
+  });
+
+  test("a touch drag over the rundown is a hand scroll", async () => {
+    await mount();
+    document.querySelector(".bg-live-9\\/10")!.dispatchEvent(new window.Event("touchmove", { bubbles: true }));
+    const n = calls.length;
+    env.extra = 300;
+    await resized();
+    assert.equal(calls.length, n, `re-centred over a touch drag: ${JSON.stringify(calls.slice(n))}`);
+  });
+
+  test("a press on the scroller itself (its scrollbar) is a hand scroll", async () => {
+    await mount();
+    document.querySelector("[data-scroller]")!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
+    const n = calls.length;
+    env.extra = 300;
+    await resized();
+    assert.equal(calls.length, n, `re-centred over a scrollbar drag: ${JSON.stringify(calls.slice(n))}`);
+  });
+
+  test("a scrolling key is a hand scroll, and another key is not", async () => {
+    await mount();
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true, key: "a" }));
+    let n = calls.length;
+    env.extra = 300;
+    await resized();
+    assertCentredAfter(n, "height change after a key that does not scroll");
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true, key: "PageUp" }));
+    n = calls.length;
+    env.extra = 600;
+    await resized();
+    assert.equal(calls.length, n, `re-centred over a PageUp: ${JSON.stringify(calls.slice(n))}`);
   });
 
   test("a click that scrolled nothing is not a hand scroll", async () => {
