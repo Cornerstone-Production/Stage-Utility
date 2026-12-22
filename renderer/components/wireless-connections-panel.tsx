@@ -65,12 +65,12 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const raw = conn.config[field.key];
     return isSecretField(field) && typeof raw === "string" && raw !== "" ? FORM_MASK : (raw ?? "");
   };
-  const shownValue = (field: ConfigField) => (field.key in drafts ? drafts[field.key] : savedValue(field));
+  const shownValue = (field: ConfigField) => (Object.hasOwn(drafts, field.key) ? drafts[field.key] : savedValue(field));
   const edit = (key: string, value: unknown) => setDrafts((prev) => ({ ...prev, [key]: value }));
   /** Once a field's save has answered, or failed, show the saved value again, unless more was typed meanwhile. */
   const settled = (key: string, sent: unknown) =>
     setDrafts((prev) => {
-      if (!(key in prev) || !sameJson(prev[key], sent)) return prev;
+      if (!Object.hasOwn(prev, key) || !sameJson(prev[key], sent)) return prev;
       const { [key]: _sent, ...rest } = prev;
       return rest;
     });
