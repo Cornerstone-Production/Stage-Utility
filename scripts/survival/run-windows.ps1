@@ -85,7 +85,21 @@ try {
   }
 
   Stop-ScheduledTask -TaskName $taskName
-  Start-Sleep -Seconds 14
+  # Until the worker has finished or is gone, not a fixed number of seconds
+  # (lib.sh's wait_for_finish; the numbers are changed together). A worker that
+  # never wrote START has no pid to watch and gets the grace.
+  $finishBy = (Get-Date).AddSeconds(60)
+  $graceBy = (Get-Date).AddSeconds(5)
+  while ((Get-Date) -lt $finishBy) {
+    $content = Get-Content $log -Raw -ErrorAction SilentlyContinue
+    if ($content -match "FINISHED") { break }
+    if ($content -match "(?m)^START pid=(?<pid>\d+) ") {
+      if (-not (Get-Process -Id ([int]$Matches.pid) -ErrorAction SilentlyContinue)) { break }
+    } elseif ((Get-Date) -ge $graceBy) {
+      break
+    }
+    Start-Sleep -Milliseconds 250
+  }
 
   $content = Get-Content $log -Raw -ErrorAction SilentlyContinue
   if ($content -and $content -match "FINISHED") {
