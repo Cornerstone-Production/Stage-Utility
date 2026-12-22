@@ -1,5 +1,9 @@
 // A console, in the operator shell.
 //
+// Phase 3 gave a View a surface but gave a console nowhere to be: it rendered
+// only on a panel Output, which meant the one surface built for the operator was
+// the one the operator could not open. This is that place.
+//
 // The console renders through the SAME renderer a screen uses, so what is here
 // is what a panel shows. The only difference is the context: `shell` means
 // controls fire, drill-down works, and the layout can be edited in place.

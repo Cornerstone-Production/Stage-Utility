@@ -119,6 +119,7 @@ export function CardFrame({ o, children }: { o: LayoutObject; children: ReactNod
   );
 }
 
+/** One grid row, in pixels. Two of these plus a gap is a Large or an XL. */
 /**
  * One grid row, in pixels.
  *

@@ -37,6 +37,7 @@ export function displayWidthFor(board: SlotBoardDTO, views: readonly View[]): nu
     const w = displayWidthOf({ ...s, boardId: board.id }, views);
     if (w !== null) return w;
   }
+  // What a screen is assumed to be when none of the ones showing a board says.
   return DEFAULT_DISPLAY_WIDTH_IN;
 }
 
