@@ -126,6 +126,36 @@ describe("a keepalive that cannot be sent", () => {
   });
 });
 
+// A subscribe address saved before the codec refused one past 256 characters:
+// encoding it threw inside fire(), synchronously, so oscManager.init() threw at
+// boot and integration-manager, which awaits it with RossTalk, SenSource and TSL
+// after it, started none of them.
+describe("a stored subscribe address the codec will not encode", () => {
+  test("marks only that target down, says so once, and init() still finishes", async (t) => {
+    const warned = captureConsole(t, "warn");
+    captureConsole(t, "log");
+    const LONG = "44444444-4444-4444-8444-444444444444";
+    const FINE = "55555555-5555-4555-8555-555555555555";
+    (oscManager as unknown as { ensureSendSocket: () => void }).ensureSendSocket();
+    const sock = (oscManager as unknown as { sendSocket: dgram.Socket }).sendSocket;
+    t.mock.method(sock, "send", ((_buf: Buffer, _port: number, _host: string, cb: (err: Error | null) => void) => cb(null)) as never);
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([
+      { id: LONG, name: "Long address", enabled: true, offMeansOff: true, config: { host: IP_HOST, port: 8000, subscribeAddress: `/${"x".repeat(300)}`, subscribeIntervalSec: 1 } },
+      { id: FINE, name: "Fine address", enabled: true, offMeansOff: true, config: { host: IP_HOST, port: 8001, subscribeAddress: "/xremote", subscribeIntervalSec: 1 } },
+    ]), "utf8");
+    await settingsStore.patch({ oscFeedbackPort: PORT });
+    await oscStore.reload();
+    await oscManager.init();
+    for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+    const state = (id: string) => oscManager.listTargets().find((x) => x.id === id);
+    assert.equal(state(FINE)?.connection, "connected", "the other target's keepalive did not go out");
+    assert.equal(state(LONG)?.connection, "error", "a target whose keepalive cannot be built reads connected");
+    assert.match(state(LONG)?.message ?? "", /OSC address is at most 256 characters/);
+    assert.equal(warned.filter((l) => l.startsWith("[osc]") && l.includes("Long address") && l.includes("is down")).length, 1, warned.join("|"));
+    await oscManager.whenListening();
+  });
+});
+
 describe("the feedback map is bounded", () => {
   const held = () => Object.keys(values()).length;
   const CAP = 4096;

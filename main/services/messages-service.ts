@@ -165,7 +165,7 @@ export function checkSend(
     to = groups.filter((g) => wanted.has(g.id)).map((g) => g.id);
   }
 
-  const text = checkedText(input.text, "a message", MESSAGE_MAX);
+  const text = checkedText(input.text, "a message", MESSAGE_MAX, { multiline: true });
 
   if (input.alert !== undefined && typeof input.alert !== "boolean") {
     throw new MessageRefused("alert must be true or false");
