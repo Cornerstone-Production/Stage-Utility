@@ -406,6 +406,15 @@
   .text-caption1     { font-size: 12px; line-height: 16px; }
   .text-caption2     { font-size: 11px; line-height: 13px; }
 
+  /* The stage plot item popover is a bottom sheet in `text-footnote` on a phone
+     and a 12px popover from `sm` up. A variant cannot be put on the classes above:
+     Tailwind v4 only generates a variant for a utility it knows, and these are
+     plain rules in this layer, so `sm:text-caption1` was never emitted. Written out
+     here, after `.text-footnote`, so it wins at equal specificity. */
+  @media (width >= 40rem) {
+    .sm\:text-caption1 { font-size: 12px; line-height: 16px; }
+  }
+
   /* The whole viewport's height, for a page that owns the screen. The dynamic
      height where the browser has it, which follows a phone's toolbars; 100vh
      where it does not. An old panel browser (a Ross Ultritouch's) drops a
@@ -2149,9 +2158,14 @@ button.score-capsule:focus-visible {
   --su-plot-label: var(--su-print-ink);
   --legend-ink: var(--su-print-muted);
   --legend-on: var(--su-print-paper);
-  --su-surface-raised: var(--su-print-paper);
-  --su-fg-soft: var(--su-print-ink);
-  --su-fg-subtle: var(--su-print-muted);
+  /* The --color-* the utilities read, not the --su-* they resolve from:
+     `--color-fg-soft: var(--su-fg-soft)` is declared on :root and resolves there,
+     so redefining --su-fg-soft on this element changed nothing and a plot printed
+     from the dark app drew near-white legend text on white paper (see
+     .kiosk-surface for the same trap). */
+  --color-surface-raised: var(--su-print-paper);
+  --color-fg-soft: var(--su-print-ink);
+  --color-fg-subtle: var(--su-print-muted);
   background: var(--su-print-paper);
   color: var(--su-print-ink);
   color-scheme: light;

@@ -61,6 +61,17 @@ export function configOf<T extends { id: string; name: string; enabled: boolean;
 }
 
 /**
+ * `t` without its host. An address in a file (a view export, an import) is the
+ * source's rig: a box that took it in would dial a device nobody here chose. An
+ * export carries none, and an import keeps none, so what it adds has no host until
+ * the operator sets one.
+ */
+export function withoutHost<T extends { config: { host?: string } }>(t: T): T {
+  const { host: _host, ...config } = t.config;
+  return { ...t, config } as T;
+}
+
+/**
  * A list about to replace `live` in memory, with each entry's connection state
  * taken from `live`. A socket reports its state onto the row in memory while a
  * save is out, so the row an edit built before its save would otherwise put back

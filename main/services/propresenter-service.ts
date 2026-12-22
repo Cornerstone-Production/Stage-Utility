@@ -1076,6 +1076,8 @@ class ProPresenterManager {
   private extras = new Map<string, ProPresenterService>();
   private names = new Map<string, string>(); // id → display name (incl. "default")
   private conn = new Map<string, PropInstanceConn>(); // id → reachability (extras only)
+  /** The primary's reachability as its integration card shows it; null until the integration has said. */
+  private primaryConn: PropInstanceConn | null = null;
   private defaultName = "Main";
 
   init(): void {
@@ -1136,6 +1138,12 @@ class ProPresenterManager {
     this.broadcastCombined();
   }
 
+  /** The primary's connection state, as the Integrations card holds it: the instances payload carries it the way it carries each extra's. */
+  setPrimaryConnection(state: PropInstanceConn["state"], message: string | null): void {
+    this.primaryConn = { state, message };
+    this.broadcastCombined();
+  }
+
   private broadcastCombined(): void {
     broadcast("propresenter:instances", this.getInstancesDto());
   }
@@ -1146,10 +1154,10 @@ class ProPresenterManager {
       default: propresenterService.getStatus(),
     };
     for (const [id, svc] of this.extras) status[id] = svc.getStatus();
-    // The primary's rich state lives on its integration card; here we derive it
-    // from the polled status so the map is complete. Extras carry their own state.
+    // The primary's state is the one its integration card shows (setPrimaryConnection); until the
+    // integration has said, the streamed status stands in for it so the map is complete.
     const conn: Record<string, PropInstanceConn> = {
-      default: {
+      default: this.primaryConn ?? {
         state: propresenterService.getStatus().connected ? "connected" : "disconnected",
         message: null,
       },
