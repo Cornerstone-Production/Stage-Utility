@@ -24,8 +24,12 @@ export type ArchiveRow = Record<string, string>;
  * Throws a StoreReadError for a file that is there and cannot be read, rather
  * than answering from the rest: a merge removes the source directory after
  * moving what this returned.
+ *
+ * `rowsOf` keeps only the rows of the files it names, every file still read:
+ * a merge rewrites the target's `base.csv` alone, and writes nothing unless
+ * each of the target's files reads.
  */
-export async function readArchiveRows(dir: string, base: string): Promise<ArchiveRow[] | null> {
+export async function readArchiveRows(dir: string, base: string, rowsOf: (name: string) => boolean = () => true): Promise<ArchiveRow[] | null> {
   const out: ArchiveRow[] = [];
   let found = false;
   // Every rolled file that is there, not a walk that stops at the first
@@ -41,6 +45,7 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
       throw unreadableArchiveFile(dir, name, err);
     }
     found = true;
+    if (!rowsOf(name)) continue;
     // A loop, not push(...rows): a spread passes one argument per row, and a
     // file of about 120,000 rows overflows the stack.
     for (const row of archiveFileRows(text)) out.push(row);

@@ -274,6 +274,74 @@ test("once the raw rows have moved, a source row is written to the target at onc
   assert.equal(onDisk, 5, "the source row waited in memory for the record legs");
 });
 
+// The record legs hold the folders still, but write every row at once: a read
+// (the Baptisms lane, flushWithin) has nothing to wait for, and waited its
+// whole bound for the merge to end.
+test("once the raw rows have moved, a read of either folder waits only for its rows, not for the merge", async (t) => {
+  const lines = captureConsole(t, "log", "warn");
+  const { A, T, tDir } = await pair("readthrough");
+  const realUpsert = attendanceStore.upsert.bind(attendanceStore);
+  let reached!: () => void;
+  const atLegs = new Promise<void>((resolve) => (reached = resolve));
+  let go!: () => void;
+  const going = new Promise<void>((resolve) => (go = resolve));
+  let fired = false;
+  t.mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => {
+    if (!fired && r.serviceKey === T) {
+      fired = true;
+      reached();
+      await going;
+    }
+    return realUpsert(r as never);
+  });
+  const merging = mergeServiceRecords(A, T);
+  t.after(() => go());
+  await atLegs;
+  // As a page's read would come, from outside the merge.
+  sampleArchive.recordAttendance({ serviceKey: T, serviceDate: DATE }, { attendance: 96, occupancy: 96, rawAttendance: 96 });
+  const read = await sampleArchive.flushWithin(path.basename(tDir), 1_000);
+  assert.equal(read, true, "the read waited out its bound for a merge already through with the raw files");
+  assert.equal(await count(tDir, "attendance"), 5, "the row was not on disk when the read went ahead");
+  assert.ok(!lines.some((l) => l.includes("a read waited")), "a read was said to have waited");
+  go();
+  await merging;
+});
+
+test("a read that began while the merge read its files goes ahead once the raw rows have moved", async (t) => {
+  captureConsole(t, "log", "warn");
+  const { A, T, aDir, tDir } = await pair("readwait");
+  const realUpsert = attendanceStore.upsert.bind(attendanceStore);
+  let go!: () => void;
+  const going = new Promise<void>((resolve) => (go = resolve));
+  let fired = false;
+  t.mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => {
+    if (!fired && r.serviceKey === T) {
+      fired = true;
+      await going;
+    }
+    return realUpsert(r as never);
+  });
+  t.after(() => go());
+  let readNow!: () => void;
+  const atRead = new Promise<void>((resolve) => (readNow = resolve));
+  const undo = afterRead(path.join(aDir, "attendance.csv"), async () => {
+    sampleArchive.recordAttendance({ serviceKey: T, serviceDate: DATE }, { attendance: 97, occupancy: 97, rawAttendance: 97 });
+    readNow();
+    await new Promise<void>((resolve) => setImmediate(resolve)); // the read starts while the merge is still reading
+  });
+  t.after(undo);
+  const merging = mergeServiceRecords(A, T);
+  await atRead;
+  // From outside the merge, as a page's read comes.
+  const reading = sampleArchive.flushWithin(path.basename(tDir), 1_500);
+  for (let i = 0; i < 200 && !fired; i++) await settle();
+  assert.ok(fired, "setup: the merge never reached its records");
+  assert.equal(await reading, true, "the read went on waiting for a merge through with the raw files");
+  assert.equal(await count(tDir, "attendance"), 5);
+  go();
+  await merging;
+});
+
 test("a baptism rebuild reads rows still on their way to disk", async (t) => {
   captureConsole(t, "log", "warn", "error");
   const { rebuildServiceBaptisms } = await import("../history-edit.js");

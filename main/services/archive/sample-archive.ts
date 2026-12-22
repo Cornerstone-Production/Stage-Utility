@@ -12,12 +12,12 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { BaptismRawFields } from "../../types/stage.js";
-import { errnoCode, errorMessage, isNotFound } from "../errors.js";
+import { errnoCode, errorMessage } from "../errors.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { armTimeout, cleared } from "../timers.js";
 import { atomicWrite } from "../write-queue.js";
 import { archiveRoot, serviceDirName, serviceDirPath } from "./archive-paths.js";
-import { archiveFileRows, readArchiveRows, rolledFiles, rowsByTime, unreadableArchiveFile, type ArchiveRow } from "./archive-rows.js";
+import { readArchiveRows, rolledFiles, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
 import { encodeRow } from "../csv.js";
 
@@ -57,6 +57,8 @@ interface ParkedRow {
   headers: string[];
   row: Cell[];
   at: number;
+  /** The service it was recorded for, when a merge sends it into another (`ctx`). */
+  recordedFor?: ServiceCtx;
 }
 
 /**
@@ -92,6 +94,9 @@ interface HoldOp {
   removing: { folder: string; into: ServiceCtx } | null;
   /** The outermost withHold has returned. */
   done: boolean;
+  /** Resolves when it lets rows through (letThrough), so a flush waiting on it stops waiting. */
+  through: Promise<void>;
+  goThrough: () => void;
 }
 
 /** One folder a merge or an import is working on. */
@@ -346,6 +351,8 @@ class SampleArchive {
     }
     let rejectStop!: (err: HoldStoppedError) => void;
     const stop = new Promise<never>((_, reject) => (rejectStop = reject));
+    let goThrough!: () => void;
+    const through = new Promise<void>((resolve) => (goThrough = resolve));
     const op: HoldOp = {
       phase: "open",
       stoppedMessage: opts.stoppedMessage ?? MERGE_STOPPED,
@@ -357,6 +364,8 @@ class SampleArchive {
       replacing: null,
       removing: null,
       done: false,
+      through,
+      goThrough,
     };
     const holds = held.map((folder) => this.hold(folder, op));
     if (opts.startBy !== undefined) op.deadline = armTimeout(() => this.deadlinePassed(op), opts.startBy - Date.now());
@@ -428,8 +437,9 @@ class SampleArchive {
     const op = this.heldOp();
     op.phase = "through";
     const mine = [...this.holds.values()].filter((h) => h.op === op);
-    const drained = mine.flatMap((h) => h.parked.splice(0).map((p) => (h.movedTo ? { ...p, ctx: h.movedTo } : p)));
+    const drained = mine.flatMap((h) => h.parked.splice(0).map((p) => (h.movedTo ? { ...p, ctx: h.movedTo, recordedFor: p.ctx } : p)));
     this.writeHeld(drained);
+    op.goThrough();
   }
 
   /** The merge or import this code runs inside, unless it was stopped. */
@@ -490,7 +500,7 @@ class SampleArchive {
       this.holds.delete(hold.folder);
       hold.timer = cleared(hold.timer);
       const into = hold.movedTo;
-      for (const p of hold.parked) drained.push(into ? { ...p, ctx: into } : p);
+      for (const p of hold.parked) drained.push(into ? { ...p, ctx: into, recordedFor: p.ctx } : p);
       if (hold.parked.length > 0) {
         const waited = (Date.now() - hold.parked[0]!.at) / 1000;
         console.log(
@@ -506,16 +516,18 @@ class SampleArchive {
     for (const hold of done) hold.release();
   }
 
-  /** Hand rows a hold kept back to the writers, in the order they were recorded, and say whose they were. */
+  /** Hand rows a hold kept back to the writers, in the order they were recorded, and say whose they were: the service written into, and the one recorded for. */
   private writeHeld(rows: ParkedRow[]): void {
     rows.sort((a, b) => a.seq - b.seq);
     for (const p of rows) this.submit(p.ctx, p.base, p.headers, p.row, p.seq, p.at);
     const said = new Set<string>();
     for (const p of rows) {
-      const key = `${p.ctx.serviceKey}\n${p.base}`;
-      if (said.has(key)) continue;
-      said.add(key);
-      for (const fn of this.heldRowsWritten) fn(p.ctx, p.base);
+      for (const ctx of p.recordedFor ? [p.ctx, p.recordedFor] : [p.ctx]) {
+        const key = `${ctx.serviceKey}\n${p.base}`;
+        if (said.has(key)) continue;
+        said.add(key);
+        for (const fn of this.heldRowsWritten) fn(ctx, p.base);
+      }
     }
   }
 
@@ -550,9 +562,12 @@ class SampleArchive {
       if (mine.length > 0) throw new Error(`flush() inside withHold on ${mine.map((h) => h.folder).join(", ")}, which it holds, would never return`);
     }
     for (;;) {
-      const holds = folder === undefined ? [...this.holds.values()] : [this.holds.get(folder)].filter((h) => h !== undefined);
+      // A merge `through` with its raw files writes every row at once: nothing of it to wait for.
+      const holds = (folder === undefined ? [...this.holds.values()] : [this.holds.get(folder)]).filter(
+        (h): h is Hold => h !== undefined && h.op.phase !== "through",
+      );
       if (holds.length === 0) break;
-      await Promise.all(holds.map((h) => h.released));
+      await Promise.all(holds.map((h) => Promise.race([h.released, h.op.through])));
     }
     const waits: Promise<void>[] = [];
     for (const [f, exit] of this.exitRedirects) if ("beside" in exit && (folder === undefined || f === folder)) waits.push(exit.beside.chain);
@@ -702,8 +717,9 @@ class SampleArchive {
       for (const base of ARCHIVE_SOURCES) {
         const srcRows = await readArchiveRows(srcDir, base);
         if (!srcRows || srcRows.length === 0) continue;
-        await readArchiveRows(tgtDir, base); // every target file reads, or nothing is written
-        plan.push({ base, srcRows, tgtRows: await baseFileRows(tgtDir, base) });
+        // Every target file reads, or nothing is written; base.csv is the one it rewrites.
+        const tgtRows = (await readArchiveRows(tgtDir, base, (name) => name === `${base}.csv`)) ?? [];
+        plan.push({ base, srcRows, tgtRows });
       }
 
       const moved: Record<string, number> = {};
@@ -770,17 +786,6 @@ class SampleArchive {
     if (this.services.get(serviceKey) !== e || keepOpen()) return false;
     this.services.delete(serviceKey);
     return true;
-  }
-}
-
-/** The rows of `base.csv` alone, the one file a merge rewrites; none when it
- *  is not there. The caller has already read every file of the source. */
-async function baseFileRows(dir: string, base: string): Promise<ArchiveRow[]> {
-  try {
-    return archiveFileRows(await fs.readFile(path.join(dir, `${base}.csv`), "utf8"));
-  } catch (err) {
-    if (isNotFound(err)) return [];
-    throw unreadableArchiveFile(dir, `${base}.csv`, err);
   }
 }
 

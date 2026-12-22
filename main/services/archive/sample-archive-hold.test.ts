@@ -98,6 +98,58 @@ test("rows recorded through a long merge all land in the target, in the order th
   assert.deepEqual(await values(A), [], "the merged-away source folder was recreated");
 });
 
+// A Baptisms lane read that would not wait for the hold showed the folder
+// without the presses held back; the timer pushes the lane again when they are
+// written. Presses of a merged-away service were said only under the service
+// they were written into, which is not the one the timer shows.
+test("rows held for a merged-away service are said as written under the service they were recorded for too", async (t) => {
+  captureConsole(t, "log");
+  const A = "said-src", T = "said-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  const said: string[] = [];
+  const off = sampleArchive.onHeldRowsWritten((ctx, base) => said.push(`${ctx.serviceKey} ${base}`));
+  t.after(off);
+  const g = gate();
+  const paused = pauseAtRead(path.join(serviceDirPath(A, DATE), "attendance.csv"), g);
+  const merging = sampleArchive.mergeInto(ctxOf(A), ctxOf(T));
+  try {
+    await paused.arrived;
+    att(A, 71);
+    g.open();
+    await merging;
+  } finally {
+    paused.undo();
+  }
+  assert.deepEqual(said.sort(), ["said-src attendance", "said-tgt attendance"]);
+  await sampleArchive.flush();
+  assert.deepEqual((await values(T)).slice(-1), ["71"]);
+});
+
+test("a merge reads each of the target's files once", async (t) => {
+  captureConsole(t, "log");
+  const A = "once-src", T = "once-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  const file = path.join(serviceDirPath(T, DATE), "attendance.csv");
+  const real = fsp.readFile;
+  let reads = 0;
+  (fsp as any).readFile = async (p: unknown, ...rest: unknown[]) => {
+    if (String(p) === file) reads++;
+    return (real as any)(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    await sampleArchive.mergeInto(ctxOf(A), ctxOf(T));
+  } finally {
+    (fsp as any).readFile = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal(reads, 1);
+  await sampleArchive.flush();
+  assert.deepEqual(await values(T), ["2", "1"]);
+});
+
 test("a merge that throws lets go of its folders, and the rows it held are written where they were recorded", async (t) => {
   captureConsole(t, "log");
   const A = "throw-src", T = "throw-tgt";
