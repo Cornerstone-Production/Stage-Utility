@@ -18,10 +18,12 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { isRecord } from "../main/types/is-record.ts";
 import { pushedTag } from "./release-tag-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW = path.join(HERE, "..", ".github", "workflows", "release.yml");
+const HELPER_ARCH = "./.github/actions/helper-arch";
 
 interface Step {
   name?: string;
@@ -29,6 +31,8 @@ interface Step {
   if?: string;
   uses?: string;
   run?: string;
+  shell?: string;
+  "continue-on-error"?: boolean;
   with?: Record<string, unknown>;
   env?: Record<string, string>;
 }
@@ -40,27 +44,43 @@ interface Job {
   "runs-on"?: string;
   "timeout-minutes"?: number;
   outputs?: Record<string, string>;
-  permissions?: Record<string, string>;
+  permissions?: Record<string, string> | string;
   environment?: string;
+  env?: Record<string, string>;
   steps?: Step[];
 }
 const doc = parse(fs.readFileSync(WORKFLOW, "utf8")) as { on?: { push?: { branches?: string[] } }; jobs: Record<string, Job> };
 const jobs = doc.jobs;
+// The one architecture's build, shared by the helper job and its Intel fallback.
+const action = parse(fs.readFileSync(path.join(HERE, "..", HELPER_ARCH, "action.yml"), "utf8")) as { runs: { using?: string; steps: Step[] } };
+const actionSteps = action.runs.steps;
+const actionBuild = actionSteps.find((st) => st.run?.includes("build-app.sh"));
+/** A job's per-architecture build steps, as `arch` per step. */
+const archBuilds = (j: Job): { step: Step; arch: string }[] =>
+  (j.steps ?? []).filter((st) => st.uses?.startsWith(HELPER_ARCH)).map((step) => ({ step, arch: String(step.with?.["arch"]) }));
 const needsOf = (j: Job): string[] => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
+/**
+ * Every secret a part of the workflow names, one entry per mention, sorted. Any `secrets`
+ * not followed by `.NAME` (`secrets['X']`, `toJSON(secrets)`, a job's `secrets: inherit`)
+ * is an entry of its own, so it cannot hide every secret behind one word. The whole text
+ * is searched, prose included: a false red is a comment to reword, a false green a leak.
+ */
+const secretsIn = (value: unknown): string[] =>
+  [...JSON.stringify(value).matchAll(/\bsecrets\b(?:\.([A-Za-z_][A-Za-z0-9_]*)\b)?/g)].map((m) => m[1] ?? "secrets, not by name").sort();
 
 type Ctx = { published: string; present: string; helperResult?: string };
 
 /** Evaluate the subset of the expression language these `if`s use: always(),
- *  needs.<job>.outputs.<name> == '<literal>', needs.helper.result == '<literal>',
+ *  needs.<job>.outputs.<name> == '<literal>', needs.helper.result == or != '<literal>',
  *  &&, and ||. Anything else throws, so a new shape is noticed rather than read as true. */
 function evaluate(expr: string, ctx: Ctx): boolean {
   const body = expr.replace(/^\$\{\{\s*/, "").replace(/\s*\}\}$/, "");
   const clauseHolds = (clause: string): boolean => {
     if (clause === "always()") return true;
-    const result = /^needs\.helper\.result == '([^']*)'$/.exec(clause);
+    const result = /^needs\.helper\.result (==|!=) '([^']*)'$/.exec(clause);
     if (result) {
       if (ctx.helperResult === undefined) throw new Error("this evaluation has no helper result");
-      return ctx.helperResult === result[1];
+      return (ctx.helperResult === result[2]) === (result[1] === "==");
     }
     const m = /^needs\.([\w-]+)\.outputs\.(\w+) == '([^']*)'$/.exec(clause);
     if (!m) throw new Error(`cannot evaluate: ${clause}`);
@@ -127,48 +147,168 @@ describe("the helper job is gated on the build script being in the tree", () => 
     }
   });
 
-  it("builds both architectures, one runner each, through build-app.sh --arch and zips each", () => {
-    assert.deepEqual(helper.strategy?.matrix?.["arch"], ["arm64", "x86_64"]);
-    const build = helper.steps?.find((s) => s.run?.includes("build-app.sh"));
-    assert.ok(build?.run);
-    assert.equal(build.env?.["ARCH"], "${{ matrix.arch }}");
-    assert.match(build.run, /arch="\$ARCH"/);
-    assert.match(build.run, /helper\/macos\/build-app\.sh --arch "\$arch"/);
-    assert.match(build.run, /StageUtilityOutput-\$arch\.zip"/);
+  it("builds both architectures on the one runner, each through the shared action, neither stopping the other", () => {
+    assert.equal(helper.strategy, undefined, "a matrix asks GitHub for a Mac per architecture");
+    const builds = archBuilds(helper);
+    assert.deepEqual(builds.map((b) => b.arch), ["arm64", "x86_64"]);
+    for (const { step, arch } of builds) {
+      assert.equal(step.id, arch);
+      assert.equal(step["continue-on-error"], true, `a failed ${arch} build would skip the other`);
+      assert.equal(step.if, undefined, `${arch} is not always built`);
+      assert.equal(step.with?.["version"], "${{ needs.release.outputs.version }}");
+      assert.equal(step.with?.["xcode"], "${{ steps.toolchain.outputs.xcode }}");
+    }
   });
 
-  it("caches only the compiled CEF wrapper and the build tools, per architecture, keyed on what builds them", () => {
-    const cache = helper.steps?.find((s) => s.uses?.startsWith("actions/cache/restore@"));
+  it("is a composite action that builds through build-app.sh --arch and uploads only its own architecture's directory", () => {
+    assert.equal(action.runs.using, "composite");
+    assert.ok(actionBuild?.run, "the action has no build step");
+    assert.equal(actionBuild.shell, "bash");
+    assert.equal(actionBuild.env?.["ARCH"], "${{ inputs.arch }}");
+    assert.equal(actionBuild.env?.["V"], "${{ inputs.version }}");
+    const upload = actionSteps.find((st) => st.uses?.startsWith("actions/upload-artifact@"));
+    assert.ok(upload, "the action uploads nothing");
+    assert.equal(actionSteps.at(-1), upload, "the upload is not the last step, so a failed check can still ship");
+    assert.equal(upload.with?.["name"], "output-helper-${{ inputs.arch }}");
+    // The build step's own shell, for both architectures one after the other in one tree,
+    // as the helper job runs them, with the tools a Mac has stood in for.
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-arch-"));
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-arch-bin-"));
+    try {
+      fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
+      fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), '#!/bin/bash\nset -e\nmkdir -p "$OUT/StageUtilityOutput.app/Contents/MacOS"\necho "$2" > "$OUT/StageUtilityOutput.app/Contents/MacOS/StageUtilityOutput"\n', { mode: 0o755 });
+      const stub = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+      stub("lipo", 'cat "$2"');
+      stub("PlistBuddy", 'echo "$V"');
+      stub("codesign", "exit 0");
+      stub("shasum", "exit 0");
+      // ditto -c -k --keepParent <app> <zip>, or ditto -x -k <zip> <dir>
+      stub("ditto", 'if [ "$1" = -c ]; then echo zip > "$5"; else mkdir -p "$4"; fi');
+      // The one absolute path in the step, stood in for like the rest.
+      const script = actionBuild.run.replaceAll("/usr/libexec/PlistBuddy", "PlistBuddy");
+      for (const arch of ["arm64", "x86_64"]) {
+        const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH ?? ""}`, RUNNER_TEMP: path.join(tree, "tmp"), ARCH: arch, V: "1.2.3" } });
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        const uploaded = path.join(tree, String(upload.with?.["path"]).replace("${{ inputs.arch }}", arch));
+        assert.deepEqual(fs.readdirSync(uploaded), [`StageUtilityOutput-${arch}.zip`], `the ${arch} artifact would carry another architecture's file`);
+      }
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it("caches only the compiled CEF wrapper and the build tools, per architecture and runner, keyed on what builds them", () => {
+    const cache = actionSteps.find((s) => s.uses?.startsWith("actions/cache/restore@"));
     assert.ok(cache, "no cache restore step");
     assert.match(cache.uses!, /^actions\/cache\/restore@[0-9a-f]{40}$/, "pinned to a commit");
     const paths = String(cache.with?.["path"]).trim().split("\n").map((l) => l.trim()).sort();
     // Not helper/macos/.cef: CEF itself is downloaded and checksum-checked every run.
-    assert.deepEqual(paths, ["helper/macos/.cef-build/${{ matrix.arch }}", "helper/macos/.tools"]);
+    assert.deepEqual(paths, ["helper/macos/.cef-build/${{ inputs.arch }}", "helper/macos/.tools"]);
     const key = String(cache.with?.["key"]);
-    for (const part of ["${{ matrix.arch }}", "helper/macos/cef.json", "helper/macos/build-tools.txt", "helper/macos/CEFHost/**"]) assert.ok(key.includes(part), `the key does not depend on ${part}`);
-    const steps = helper.steps ?? [];
-    // ninja does not notice a new compiler, so objects built by another Xcode must not be restored.
-    const toolchain = steps.find((s) => s.id === "toolchain");
-    assert.match(toolchain?.run ?? "", /xcodebuild -version/, "the toolchain step does not read the Xcode version");
-    const selectXcode = steps.findIndex((s) => s.uses?.endsWith("/.github/actions/select-xcode"));
-    assert.ok(selectXcode >= 0, "the helper job does not select Xcode");
-    assert.ok(selectXcode < steps.indexOf(toolchain!), "the version is read before Xcode is selected");
-    assert.ok(steps.indexOf(toolchain!) < steps.indexOf(cache), "the version is read before the cache is restored");
-    const xcode = "${{ steps.toolchain.outputs.xcode }}";
-    assert.ok(key.includes(xcode), "the key does not depend on the Xcode version");
-    assert.ok(String(cache.with?.["restore-keys"]).includes(xcode), "restore-keys can restore objects built by another Xcode");
-    assert.ok(steps.indexOf(cache) < steps.findIndex((s) => s.run?.includes("build-app.sh")), "restored before the build");
+    const restoreKeys = String(cache.with?.["restore-keys"]);
+    // runner.arch: the Intel fallback must not restore a venv or CMake cache made on Apple silicon.
+    // inputs.xcode: ninja does not notice a new compiler, so objects built by another Xcode must not be restored.
+    for (const part of ["${{ inputs.arch }}", "${{ runner.arch }}", "${{ inputs.xcode }}", "helper/macos/cef.json", "helper/macos/build-tools.txt", "helper/macos/CEFHost/**"]) assert.ok(key.includes(part), `the key does not depend on ${part}`);
+    for (const part of ["${{ inputs.arch }}", "${{ runner.arch }}", "${{ inputs.xcode }}"]) assert.ok(restoreKeys.includes(part), `restore-keys can restore a cache made without regard to ${part}`);
+    assert.ok(actionSteps.indexOf(cache) < actionSteps.indexOf(actionBuild!), "restored before the build");
+    // Each job selects Xcode and reads its version before it builds.
+    for (const job of [helper, jobs["helper-fallback"]]) {
+      const steps = job.steps ?? [];
+      const toolchain = steps.find((s) => s.id === "toolchain");
+      assert.match(toolchain?.run ?? "", /xcodebuild -version/, "the toolchain step does not read the Xcode version");
+      const selectXcode = steps.findIndex((s) => s.uses?.endsWith("/.github/actions/select-xcode"));
+      assert.ok(selectXcode >= 0 && selectXcode < steps.indexOf(toolchain!), "the version is read before Xcode is selected");
+      for (const { step } of archBuilds(job)) assert.ok(steps.indexOf(toolchain!) < steps.indexOf(step), "built before the version is read");
+    }
   });
 
   it("saves the CEF wrapper under the key it restored, after the build", () => {
-    const steps = helper.steps ?? [];
-    const restore = steps.find((s) => s.uses?.startsWith("actions/cache/restore@"));
-    const save = steps.find((s) => s.uses?.startsWith("actions/cache/save@"));
+    const restore = actionSteps.find((s) => s.uses?.startsWith("actions/cache/restore@"));
+    const save = actionSteps.find((s) => s.uses?.startsWith("actions/cache/save@"));
     assert.ok(restore && save, "the cache is not split into a restore and a save");
     assert.match(save.uses!, /^actions\/cache\/save@[0-9a-f]{40}$/, "pinned to a commit");
     assert.equal(String(save.with?.["key"]), `\${{ steps.${restore.id}.outputs.cache-primary-key }}`, "the save does not use the restore's key");
     assert.deepEqual(String(save.with?.["path"]).trim(), String(restore.with?.["path"]).trim(), "the save and the restore name different paths");
-    assert.ok(steps.indexOf(save) > steps.findIndex((s) => s.run?.includes("build-app.sh")), "saved before the build");
+    assert.ok(actionSteps.indexOf(save) > actionSteps.indexOf(actionBuild!), "saved before the build");
+  });
+
+  it("ends failed, naming it, when either architecture did not build, though each step stays green", () => {
+    for (const job of [helper, jobs["helper-fallback"]]) {
+      const steps = job.steps ?? [];
+      const last = steps.at(-1);
+      assert.equal(last?.name, "Fail when an architecture did not build");
+      assert.equal(last.if, undefined);
+      // Every build step's outcome reaches it.
+      assert.deepEqual(last.env?.["OUTCOMES"], archBuilds(job).map(({ arch }) => `${arch}=\${{ steps.${arch}.outcome }}`).join(" "));
+      const run = (OUTCOMES: string) => spawnSync("bash", ["-c", last.run!], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", OUTCOMES } });
+      const failed = run("arm64=success x86_64=failure");
+      assert.equal(failed.status, 1, "a failed x86_64 build left the job green");
+      assert.match(failed.stdout, /::error title=Mac output helper::the x86_64 build did not succeed/);
+      assert.equal(run("arm64=cancelled x86_64=success").status, 1);
+      assert.equal(run("arm64=success x86_64=success").status, 0);
+      // The fallback skips what the helper job built.
+      assert.equal(run("arm64=success x86_64=skipped").status, 0);
+    }
+  });
+});
+
+describe("the Intel fallback builds what the helper job did not", () => {
+  const fallback = jobs["helper-fallback"];
+
+  it("runs on GitHub's Intel Mac runner, a pool of its own, bounded", () => {
+    assert.ok(fallback, "no helper-fallback job");
+    assert.equal(fallback["runs-on"], "macos-15-intel");
+    assert.ok(typeof fallback["timeout-minutes"] === "number" && fallback["timeout-minutes"] <= 90);
+  });
+
+  it("runs when the helper job did not succeed, for a published tag with the helper", () => {
+    assert.deepEqual(needsOf(fallback).sort(), ["helper", "helper-gate", "release"]);
+    // always(), not !cancelled(): a helper job GitHub cancelled for want of a runner is the case this job is for.
+    assert.ok((fallback.if as string).split("&&").map((c) => c.replace(/[${}\s]/g, "")).includes("always()"), "a starved helper job could skip the fallback with it");
+    const run = (helperResult: string, published = "true", present = "true") => evaluate(fallback.if as string, { published, present, helperResult });
+    assert.equal(run("success"), false, "built again what the helper job built");
+    for (const r of ["failure", "cancelled", "skipped"]) assert.equal(run(r), true, `the helper job ${r} and nothing builds`);
+    assert.equal(run("failure", "false"), false, "a stand-down builds nothing");
+    assert.equal(run("failure", "true", "false"), false, "a tree without the helper builds nothing");
+  });
+
+  it("builds each architecture with no zip from the helper job, and only those", () => {
+    const steps = fallback.steps ?? [];
+    const fetch = steps.find((st) => st.uses?.startsWith("actions/download-artifact@"));
+    const probe = steps.find((st) => st.id === "missing");
+    assert.ok(fetch && probe?.run, "the fallback does not look at what was uploaded");
+    assert.ok(steps.indexOf(fetch) < steps.indexOf(probe));
+    // Every name the action uploads matches the pattern.
+    const glob = new RegExp(`^${String(fetch.with?.["pattern"]).replace(/\*/g, ".*")}$`);
+    for (const arch of ["arm64", "x86_64"]) assert.match(`output-helper-${arch}`, glob);
+    assert.equal(fetch.with?.["merge-multiple"], true);
+    const builds = archBuilds(fallback);
+    assert.deepEqual(builds.map((b) => b.arch), archBuilds(jobs["helper"]).map((b) => b.arch));
+    for (const { step, arch } of builds) {
+      assert.equal(step.if, `steps.missing.outputs.${arch} == 'true'`);
+      assert.equal(step["continue-on-error"], true);
+    }
+    // The probe's own shell, with only x86_64 downloaded.
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-fallback-"));
+    try {
+      const dir = path.join(tree, String(fetch.with?.["path"]));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "StageUtilityOutput-x86_64.zip"), "x");
+      const out = path.join(tree, "out");
+      fs.writeFileSync(out, "");
+      const r = spawnSync("bash", ["-c", probe.run], { cwd: tree, encoding: "utf8", env: { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: out, ARCHES: String(fallback.env?.["ARCHES"]) } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(fs.readFileSync(out, "utf8").trim().split("\n").sort(), ["arm64=true", "x86_64=false"]);
+      assert.match(r.stdout, /\[release\] building arm64 on the Intel fallback/);
+      assert.equal(fs.existsSync(dir), false, "the downloaded zips are left where a build could pick them up");
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+    }
+  });
+
+  it("is waited for by the jobs that sign and publish the zips", () => {
+    for (const name of ["sign", "artifacts"]) assert.ok(needsOf(jobs[name]).includes("helper-fallback"), `${name} can run before the fallback's zip exists`);
   });
 });
 
@@ -247,9 +387,9 @@ describe("the release itself is unchanged by the helper", () => {
   });
 
   it("downloads every architecture that built, even when the other did not, by a pattern that matches each name", () => {
-    const upload = jobs["helper"].steps?.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
+    const upload = actionSteps.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
     assert.ok(upload, "upload step missing");
-    const names = (jobs["helper"].strategy?.matrix?.["arch"] as string[]).map((a) => String(upload.with?.["name"]).replace("${{ matrix.arch }}", a));
+    const names = archBuilds(jobs["helper"]).map(({ arch }) => String(upload.with?.["name"]).replace("${{ inputs.arch }}", arch));
     assert.deepEqual(names, ["output-helper-arm64", "output-helper-x86_64"]);
     for (const job of ["sign", "artifacts"]) {
       const download = jobs[job].steps?.find((s) => s.name === "Fetch the Mac output helper");
@@ -257,16 +397,17 @@ describe("the release itself is unchanged by the helper", () => {
       const glob = new RegExp(`^${String(download.with?.["pattern"]).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
       for (const n of names) assert.match(n, glob, `${job}'s pattern misses ${n}`);
       assert.equal(download.with?.["merge-multiple"], true, `${job} would put each zip in a folder of its own`);
-      // needs.helper.result is the whole matrix's: gating on it dropped arm64's good zip
-      // from v1.29.1-beta.5 because x86_64 never got a runner.
+      // Gating on a job's result dropped arm64's good zip from v1.29.1-beta.5 because
+      // x86_64 never got a runner; and a zip can come from either the helper job or its fallback.
       assert.equal(download.if, undefined, `${job} fetches the helper only when every architecture built`);
     }
   });
 
   it("attaches the helper's files to the one release-create call", () => {
     const create = artifacts.steps?.find((s) => s.run?.includes("gh release create"));
+    const choose = artifacts.steps?.find((s) => s.name === "Choose the release's assets");
     assert.ok(create?.run);
-    assert.match(create.run, /if \[ -d helper-dist \]; then assets\+=\(helper-dist\/StageUtilityOutput-\*\.zip\); fi/);
+    assert.match(choose?.run ?? "", /if \[ -d helper-dist \]; then assets\+=\(helper-dist\/StageUtilityOutput-\*\.zip\); fi/);
     assert.match(create.run, /gh release create "v\$V"[\s\S]*"\$\{assets\[@\]\}"/);
     assert.equal(create.run.match(/gh release create/g)?.length, 1);
     assert.equal(create.run.includes("gh release upload"), false, "a published release cannot be added to");
@@ -277,10 +418,12 @@ describe("the helper's download reaches the release", () => {
   const artifacts = jobs["artifacts"];
   const download = artifacts.steps?.find((st) => st.name === "Fetch the Mac output helper");
   const create = artifacts.steps?.find((st) => st.run?.includes("gh release create"));
+  const choose = artifacts.steps?.find((st) => st.name === "Choose the release's assets");
 
-  /** The create step's own shell, run for real on a temp tree with `gh` and `node` stood in for. */
-  function runCreate(populate: (tree: string) => void): { status: number | null; err: string; attached: string[] } {
+  /** The choose and create steps' own shells, run for real on a temp tree with `gh` and `node` stood in for. */
+  function runCreate(populate: (tree: string) => void, { pre = "true", latest = "" } = {}): { status: number | null; err: string; attached: string[]; args: string[] } {
     assert.ok(create?.run, "no create step");
+    assert.ok(choose?.run, "no step chooses the assets");
     const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-create-"));
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-create-bin-"));
     try {
@@ -294,15 +437,14 @@ describe("the helper's download reaches the release", () => {
       const { commit } = pushedTag(tree);
       // The step writes its notes to /tmp/notes.md; keep that inside the temp tree.
       const script = create.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md"));
-      const r = spawnSync("bash", ["-c", script], {
-        cwd: tree,
-        encoding: "utf8",
-        // No signatures here (scripts/release-signing-workflow.test.ts covers them):
-        // the release is still created, which is what these test.
-        env: { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tree, COMMIT: commit },
-      });
+      // No signatures here (scripts/release-signing-workflow.test.ts covers them):
+      // the release is still created, which is what these test.
+      const env = { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: pre, LATEST: latest, RUNNER_TEMP: tree, COMMIT: commit };
+      const chosen = spawnSync("bash", ["-c", choose.run!], { cwd: tree, encoding: "utf8", env });
+      assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
+      const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env });
       const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-      return { status: r.status, err: r.stderr, attached: args.filter((a) => !a.startsWith("-") && /\.(tar\.gz|zip|sha256)$/.test(a)).sort() };
+      return { status: r.status, err: r.stdout + r.stderr, attached: args.filter((a) => !a.startsWith("-") && /\.(tar\.gz|zip|sha256)$/.test(a)).sort(), args };
     } finally {
       fs.rmSync(tree, { recursive: true, force: true });
       fs.rmSync(bin, { recursive: true, force: true });
@@ -332,17 +474,347 @@ describe("the helper's download reaches the release", () => {
     assert.deepEqual(r.attached, TARBALLS);
   });
 
-  it("says so, with an error annotation, only when the helper build failed or was cancelled", () => {
-    const say = artifacts.steps?.find((st) => st.run?.includes("::error") && st.if?.includes("needs.helper.result"));
-    assert.ok(say, "no step annotates a failed helper build");
-    for (const [result, want] of [["failure", true], ["cancelled", true], ["success", false], ["skipped", false]] as const) {
-      assert.equal(evaluate(say.if as string, { published: "true", present: "true", helperResult: result }), want, `helper ${result}`);
+  // A stopped stable release re-run after a newer one shipped must not take Latest back.
+  it("marks a stable release Latest only as the decision step says, and publishes nothing without one", () => {
+    assert.equal(create?.env?.["LATEST"], "${{ steps.latest.outputs.latest }}");
+    for (const latest of ["true", "false"]) {
+      const r = runCreate(() => undefined, { pre: "false", latest });
+      assert.equal(r.status, 0, r.err);
+      assert.ok(r.args.includes(`--latest=${latest}`), r.args.join(" "));
+      assert.ok(!r.args.includes("--latest") && !r.args.includes("--prerelease"), r.args.join(" "));
     }
-    assert.match(say.run as string, /::error title=Mac output helper::.*failed or was cancelled.*released without StageUtilityOutput/);
-    // The release is still created, and not behind that condition: only an existing release skips it.
-    assert.equal(create?.if, "steps.existing.outputs.exists == 'false'", "the create step must not be conditional on the helper");
-    assert.ok((artifacts.steps ?? []).indexOf(say) < (artifacts.steps ?? []).indexOf(create as Step), "the annotation comes before the release is created");
+    const none = runCreate(() => undefined, { pre: "false" });
+    assert.equal(none.status, 1, none.err);
+    assert.deepEqual(none.args, [], "a release was created with no Latest decision");
+    assert.match(none.err, /::error title=Latest release::no decision whether v1\.2\.3 is Latest/);
+    // A prerelease is never Latest and needs no decision.
+    const beta = runCreate(() => undefined);
+    assert.equal(beta.status, 0, beta.err);
+    assert.ok(beta.args.includes("--prerelease") && !beta.args.some((a) => a.startsWith("--latest")), beta.args.join(" "));
+  });
+
+  const check = artifacts.steps?.find((st) => st.name === "Check the release is complete");
+  const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `dist/stage-utility-1.2.3-${p}.tar.gz`);
+  const ZIPS = ["helper-dist/StageUtilityOutput-arm64.zip", "helper-dist/StageUtilityOutput-x86_64.zip"];
+  const SIGS = ["sig-dist/kiosk-windows.ps1.sig", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/StageUtilityOutput-x86_64.zip.sig"];
+  const COMPLETE = [...ARCHIVES, ...ZIPS, ...SIGS];
+
+  /**
+   * The check step's own shell, run on a temp tree: the assets the choose step wrote, a
+   * tagged tree with or without the build script, and the release job's prerelease and result.
+   */
+  function runCheck({ pre, assets, script = true, result = "success", gate = "success" }: { pre: string; assets: string[]; script?: boolean; result?: string; gate?: string }) {
+    assert.ok(check?.run, "no step checks the release is complete before it is created");
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-release-check-"));
+    try {
+      if (script) {
+        fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
+        fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), "#!/bin/sh\n");
+      }
+      fs.symlinkSync(HERE, path.join(tree, "scripts"));
+      fs.writeFileSync(path.join(tree, "release-assets"), assets.map((a) => `${a}\n`).join(""));
+      // The step's env as the runner hands it over: the job's ARCHES, the release job's outputs and result.
+      assert.equal(check.env?.["PRE"], "${{ needs.release.outputs.prerelease }}");
+      assert.equal(check.env?.["V"], "${{ needs.release.outputs.version }}");
+      assert.equal(check.env?.["RELEASE_RESULT"], "${{ needs.release.result }}");
+      assert.equal(check.env?.["GATE_RESULT"], "${{ needs.helper-gate.result }}");
+      assert.equal(check.env?.["PUBLISHED"], "${{ steps.existing.outputs.exists }}");
+      const r = spawnSync("bash", ["-c", check.run], {
+        cwd: tree,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre, RELEASE_RESULT: result, GATE_RESULT: gate, PUBLISHED: "false", RUNNER_TEMP: tree },
+      });
+      return { status: r.status, out: r.stdout + r.stderr };
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+    }
+  }
+  const without = (...gone: string[]) => COMPLETE.filter((a) => !gone.includes(a));
+
+  it("comes after every fetch and the asset choice, before the create, and nothing after it runs once it stops", () => {
+    const steps = artifacts.steps ?? [];
+    const at = steps.indexOf(check!);
+    assert.ok(at >= 0 && at < steps.indexOf(create as Step), "the check does not come before the release is created");
+    assert.ok(steps.indexOf(choose as Step) < at, "the check does not come after the assets are chosen");
+    for (const fetch of steps.filter((st) => st.uses?.startsWith("actions/download-artifact@"))) assert.ok(steps.indexOf(fetch) < at, `${fetch.name} comes after the check`);
+    // The stop is a failed step, so every later step, the create among them, is skipped:
+    // none of them may carry a status function that runs it anyway.
+    for (const st of steps.slice(at + 1)) assert.doesNotMatch(st.if ?? "", /always\(\)|failure\(\)|cancelled\(\)/, `${st.name} runs after a stopped release`);
+    assert.equal(check?.if, undefined, "the check is conditional");
+    assert.equal(check?.["continue-on-error" as keyof Step], undefined, "the check cannot stop anything");
+    // The create attaches exactly the list the check was given.
+    assert.match(create?.run ?? "", /done < "\$RUNNER_TEMP\/release-assets"/);
+  });
+
+  // v1.31.0: arm64 never got a runner and the stable release went out without it.
+  for (const [label, gone] of [
+    ["a helper zip", ["helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig"]],
+    ["an archive", ["dist/stage-utility-1.2.3-linux-arm64.tar.gz"]],
+    ["a signature", ["sig-dist/StageUtilityOutput-x86_64.zip.sig"]],
+    ["every signature, as after a sign job that failed", SIGS],
+  ] as const) {
+    it(`stops a stable release missing ${label}, before it is published, naming every missing file`, () => {
+      const r = runCheck({ pre: "false", assets: without(...gone) });
+      assert.equal(r.status, 1, `a stable release missing ${label} was not stopped`);
+      const named = /::error title=Release assets::\[release\] v1\.2\.3 is not published: it is missing (.+?), and a stable release cannot be added to/.exec(r.out);
+      assert.ok(named, r.out);
+      assert.deepEqual(named[1]!.split(", "), gone.map((g) => g.replace(/.*\//, "")).sort());
+    });
+  }
+
+  it("names the jobs that make the missing files", () => {
+    const r = runCheck({ pre: "false", assets: without("dist/stage-utility-1.2.3-win-x64.tar.gz", "sig-dist/kiosk-windows.ps1.sig") });
+    assert.match(r.out, /`archives`, `sign` make these files/);
+  });
+
+  it("says Re-run failed jobs when the release job succeeded, and that nothing is tagged again", () => {
+    const r = runCheck({ pre: "false", assets: without(...SIGS), result: "success" });
+    assert.equal(r.status, 1);
+    assert.match(r.out, /Re-run failed jobs on this run/);
+    assert.match(r.out, /The release job succeeded, so it is not re-run, and nothing is tagged or bumped again/);
+  });
+
+  for (const result of ["failure", "cancelled", ""]) {
+    it(`never says Re-run failed jobs when the release job's result is '${result}': it names the jobs to re-run from their own pages`, () => {
+      const r = runCheck({ pre: "false", assets: without(ZIPS[0]!, ...SIGS), result });
+      assert.equal(r.status, 1);
+      assert.doesNotMatch(r.out, /re-run failed jobs/i, "that button re-runs the release job, which stands down and strands the tag");
+      assert.match(r.out, /re-run `helper`, `sign` from their own pages on this run/);
+      assert.match(r.out, /a re-run of the release job stands the run down and leaves v1\.2\.3 unpublished/);
+    });
+  }
+
+  // The helper job runs only on the gate's answer, and a re-run of `helper` from its page
+  // does not ask the gate again: a failed gate leaves it skipped.
+  it("names helper-gate, not helper, to re-run when the gate failed as well as the release job", () => {
+    const r = runCheck({ pre: "false", assets: without(...ZIPS, ...SIGS), result: "failure", gate: "failure" });
+    assert.equal(r.status, 1);
+    assert.match(r.out, /re-run `helper-gate`, `sign` from their own pages on this run/);
+    assert.doesNotMatch(r.out, /re-run `helper`/);
+  });
+
+  it("still publishes a beta missing a file, with an error annotation naming it", () => {
+    const r = runCheck({ pre: "true", assets: without(ZIPS[0]!, "sig-dist/StageUtilityOutput-arm64.zip.sig") });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /::error title=Release assets::\[release\] v1\.2\.3 published without: StageUtilityOutput-arm64\.zip, StageUtilityOutput-arm64\.zip\.sig/);
+  });
+
+  it("lets a complete release through, and a tree with no helper needs no zips", () => {
+    for (const pre of ["true", "false"]) {
+      const r = runCheck({ pre, assets: COMPLETE });
+      assert.equal(r.status, 0, r.out);
+      assert.doesNotMatch(r.out, /::error/);
+    }
+    const none = runCheck({ pre: "false", assets: [...ARCHIVES, SIGS[0]!], script: false });
+    assert.equal(none.status, 0, none.out);
+    assert.doesNotMatch(none.out, /::error/);
+    // With the script in the tree, the same set is short both zips.
+    assert.equal(runCheck({ pre: "false", assets: [...ARCHIVES, SIGS[0]!] }).status, 1);
+    // The create step is not itself conditional on the helper: only an existing release skips it.
+    assert.equal(create?.if, "steps.existing.outputs.exists == 'false'");
     assert.ok((artifacts.if as string).includes("always()"));
+  });
+});
+
+// `gh release create` with assets makes a draft, uploads, then publishes. A run killed part
+// way leaves the draft, and `gh release view` finds a draft by its tag: read as published,
+// the create and the check were skipped and the job went green with nothing published.
+describe("a draft left by an interrupted create counts as not published", () => {
+  const existing = jobs["artifacts"].steps?.find((st) => st.id === "existing");
+
+  /**
+   * The step's own shell with `gh` stood in for. `releases` is what GitHub holds for the
+   * tag ("draft" or "published"), in the order `gh release view` finds them, with ids from
+   * 100. The REST delete removes the release with that id. `gh release delete <tag>` looks
+   * the tag up again, and gh races a published and a draft lookup, so the stub resolves it
+   * to a published release whenever there is one. Returns the outputs, every gh call made
+   * and what is left.
+   */
+  function runExisting(releases: string[], viewError?: string) {
+    assert.ok(existing?.run, "no step asks whether the release is published");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-existing-"));
+    try {
+      const state = path.join(dir, "state");
+      const log = path.join(dir, "gh.log");
+      const output = path.join(dir, "output");
+      fs.writeFileSync(state, releases.map((r, i) => `${r} ${100 + i}\n`).join(""));
+      fs.writeFileSync(output, "");
+      fs.writeFileSync(
+        path.join(dir, "gh"),
+        [
+          "#!/bin/bash",
+          'echo "$*" >> "$GH_LOG"',
+          'if [ -n "${VIEW_ERROR:-}" ]; then echo "$VIEW_ERROR" >&2; exit 1; fi',
+          'drop() { grep -v -x "$1" "$STATE" > "$STATE.n"; mv "$STATE.n" "$STATE"; }',
+          'first=$(head -n 1 "$STATE")',
+          'case "$1 $2" in',
+          '  "release view")',
+          '    if [ -z "$first" ]; then echo "release not found" >&2; exit 1; fi',
+          `    [ "$3 $4 $5 $6 $7" = 'v1.2.3 --json isDraft,databaseId --jq "\\(.isDraft) \\(.databaseId)"' ] || { echo "unexpected: $*" >&2; exit 2; }`,
+          '    read -r kind id <<<"$first"',
+          '    if [ "$kind" = draft ]; then echo "true $id"; else echo "false $id"; fi ;;',
+          '  "api -X")',
+          '    id=${4##*/}',
+          '    [ "$3 ${4%/*}" = "DELETE repos/owner/repo/releases" ] || { echo "unexpected: $*" >&2; exit 2; }',
+          '    if grep -q -x "published $id" "$STATE"; then echo "deleted a published release" >&2; exit 3; fi',
+          '    grep -q -x "draft $id" "$STATE" || { echo "HTTP 404: Not Found" >&2; exit 1; }',
+          '    drop "draft $id" ;;',
+          '  "release delete")',
+          '    hit=$(grep -m 1 "^published " "$STATE" || head -n 1 "$STATE")',
+          '    drop "$hit" ;;',
+          '  *) echo "unexpected: $*" >&2; exit 2 ;;',
+          "esac",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const r = spawnSync("bash", ["-c", existing.run], {
+        encoding: "utf8",
+        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, GH_LOG: log, STATE: state, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: "1.2.3", ...(viewError ? { VIEW_ERROR: viewError } : {}) },
+      });
+      const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+      return { status: r.status, out: r.stdout + r.stderr, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean), calls, left: fs.readFileSync(state, "utf8").split("\n").filter(Boolean) };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const VIEW = 'release view v1.2.3 --json isDraft,databaseId --jq "\\(.isDraft) \\(.databaseId)"';
+  const DELETE = (id: number) => `api -X DELETE repos/owner/repo/releases/${id}`;
+
+  it("deletes the draft by its id, never its tag, and says the release is not published, so it is chosen, checked and created whole", () => {
+    const r = runExisting(["draft"]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=false"]);
+    assert.deepEqual(r.calls, [VIEW, DELETE(100), VIEW]);
+    assert.deepEqual(r.left, []);
+    assert.match(r.out, /\[release\] v1\.2\.3 has a draft release, left by a create that stopped part way/);
+  });
+
+  it("finds a published release beside a stale draft, and does not create it again", () => {
+    const r = runExisting(["draft", "published"]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=true"]);
+    // By the id seen to be a draft: `gh release delete <tag>` may find the published one.
+    assert.deepEqual(r.left, ["published 101"]);
+    assert.deepEqual(r.calls, [VIEW, DELETE(100), VIEW]);
+  });
+
+  it("leaves a published release alone", () => {
+    const r = runExisting(["published"]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=true"]);
+    assert.deepEqual(r.calls, [VIEW]);
+  });
+
+  it("creates a release that is not there", () => {
+    const r = runExisting([]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=false"]);
+    assert.deepEqual(r.calls, [VIEW]);
+  });
+
+  it("stops, deciding nothing, when GitHub cannot be read or the drafts do not go", () => {
+    const unread = runExisting([], "HTTP 502: Bad Gateway");
+    assert.equal(unread.status, 1, unread.out);
+    assert.deepEqual(unread.outputs, []);
+    assert.match(unread.out, /::error::could not tell whether v1\.2\.3 is published/);
+    const stuck = runExisting(["draft", "draft", "draft", "draft"]);
+    assert.equal(stuck.status, 1, stuck.out);
+    assert.deepEqual(stuck.outputs, []);
+    assert.match(stuck.out, /::error::v1\.2\.3 still has a draft release after deleting three/);
+    // Three deleted, and the fourth draft is seen before the step gives up.
+    assert.deepEqual(stuck.calls, [VIEW, DELETE(100), VIEW, DELETE(101), VIEW, DELETE(102), VIEW]);
+    assert.deepEqual(stuck.left, ["draft 103"]);
+  });
+
+  it("looks again after deleting a third draft, rather than reporting one left", () => {
+    const r = runExisting(["draft", "draft", "draft"]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=false"]);
+    assert.deepEqual(r.calls, [VIEW, DELETE(100), VIEW, DELETE(101), VIEW, DELETE(102), VIEW]);
+    assert.deepEqual(r.left, []);
+  });
+
+  it("gates the choice, the create and the check's source on that answer", () => {
+    const steps = jobs["artifacts"].steps ?? [];
+    assert.equal(steps.find((st) => st.name === "Choose the release's assets")?.if, "steps.existing.outputs.exists == 'false'");
+    assert.equal(steps.find((st) => st.run?.includes("gh release create"))?.if, "steps.existing.outputs.exists == 'false'");
+    assert.equal(steps.find((st) => st.name === "Check the release is complete")?.env?.["PUBLISHED"], "${{ steps.existing.outputs.exists }}");
+  });
+});
+
+// The releases list, as GitHub pages it, and the decision step's own shell with only `gh`
+// stood in for: its --jq filter runs in real jq, page by page as gh applies it, and the
+// decision in the real scripts/release-latest.ts.
+describe("a stable release is Latest only when it is the newest", () => {
+  const steps = jobs["artifacts"].steps ?? [];
+  const step = steps.find((st) => st.id === "latest");
+  const release = (tag: string, { draft = false, prerelease = false } = {}) => ({ tag_name: tag, draft, prerelease });
+  // The newest stable is on the second page, and older than the first page's entries by date.
+  const PAGES = [
+    [release("v1.32.0", { draft: true }), release("v1.33.0-beta.2", { prerelease: true }), release("v1.31.0"), release("v1.9.9")],
+    [release("v1.31.2"), release("v1.30.0")],
+  ];
+
+  function runLatest(version: string, { fail = false } = {}) {
+    assert.ok(step?.run, "no step decides whether the release is Latest");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-latest-"));
+    try {
+      const output = path.join(dir, "output");
+      const log = path.join(dir, "gh.log");
+      fs.writeFileSync(output, "");
+      PAGES.forEach((page, i) => fs.writeFileSync(path.join(dir, `page${i}.json`), JSON.stringify(page)));
+      fs.writeFileSync(
+        path.join(dir, "gh"),
+        [
+          "#!/bin/bash",
+          'echo "$*" >> "$GH_LOG"',
+          '[ -z "${FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }',
+          '[ "$1" = api ] || { echo "unexpected: $*" >&2; exit 2; }',
+          "paginate=false; jq=''",
+          'while [ $# -gt 0 ]; do case "$1" in --paginate) paginate=true ;; --jq) jq=$2; shift ;; esac; shift; done',
+          'for page in "$PAGES"/page*.json; do jq -r "$jq" "$page"; [ "$paginate" = true ] || break; done',
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const r = spawnSync("bash", ["-c", step.run], {
+        cwd: path.join(HERE, ".."),
+        encoding: "utf8",
+        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, GH_LOG: log, PAGES: dir, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: version, ...(fail ? { FAIL: "1" } : {}) },
+      });
+      return { status: r.status, out: r.stdout + r.stderr, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean) };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("runs for a stable release about to be created, and never for a prerelease", () => {
+    assert.equal(step?.if, "steps.existing.outputs.exists == 'false' && needs.release.outputs.prerelease != 'true'");
+    assert.equal(step?.env?.["V"], "${{ needs.release.outputs.version }}");
+    const create = steps.find((st) => st.run?.includes("gh release create"));
+    assert.ok(steps.indexOf(step!) >= 0 && steps.indexOf(step!) < steps.indexOf(create!), "the decision does not come before the create");
+  });
+
+  it("is Latest when newer than every published stable release, by version", () => {
+    const r = runLatest("1.32.0");
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["latest=true"]);
+    assert.match(r.out, /\[release\] v1\.32\.0 is newer than every published stable release \(the newest is v1\.31\.2\); marking it Latest/);
+  });
+
+  it("is not Latest when an older version is re-run after a newer one shipped, and says so", () => {
+    const r = runLatest("1.31.1");
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["latest=false"]);
+    assert.match(r.out, /\[release\] v1\.31\.1 is not newer than v1\.31\.2, already published; publishing v1\.31\.1 without marking it Latest/);
+  });
+
+  it("stops, deciding nothing, when the releases cannot be listed", () => {
+    const r = runLatest("1.32.0", { fail: true });
+    assert.equal(r.status, 1, r.out);
+    assert.deepEqual(r.outputs, []);
+    assert.match(r.out, /::error title=Latest release::could not list the published releases/);
   });
 });
 
@@ -351,12 +823,13 @@ describe("the helper jobs hold only the permissions they use", () => {
     // The workflow's default is contents: read; these say so themselves.
     assert.deepEqual(jobs["helper-gate"].permissions, { contents: "read" });
     assert.deepEqual(jobs["helper"].permissions, { contents: "read" });
+    assert.deepEqual(jobs["helper-fallback"].permissions, { contents: "read" });
   });
 });
 
 describe("the helper's signature is verified the way its build script verifies it", () => {
   it("uses codesign --verify --strict, never --deep, on both the build and the unpacked zip", () => {
-    const build = jobs["helper"].steps?.find((st) => st.run?.includes("build-app.sh"));
+    const build = actionBuild;
     assert.ok(build?.run);
     // Comments explain why; only the commands count.
     const code = build.run.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
@@ -476,6 +949,7 @@ describe("a release run releases its own ref", () => {
     assert.deepEqual(refs.sort(), [
       `archives: ${TAG}`,
       `artifacts: ${TAG}`,
+      `helper-fallback: ${TAG}`,
       `helper-gate: ${TAG}`,
       `helper: ${TAG}`,
       "release: (default)",
@@ -496,10 +970,8 @@ describe("the failure status", () => {
 });
 
 describe("the release secrets live in the release environment", () => {
-  const SECRETS = /secrets\.(RELEASE_SIGNING_KEY|STAGE_TAP_TOKEN|RELEASE_APP_PRIVATE_KEY)\b/;
-
   it("every job that reads one names the environment, and no other job does", () => {
-    const readers = Object.entries(jobs).filter(([, j]) => SECRETS.test(JSON.stringify(j))).map(([name]) => name).sort();
+    const readers = Object.entries(jobs).filter(([, j]) => secretsIn(j).length > 0).map(([name]) => name).sort();
     const named = Object.entries(jobs).filter(([, j]) => j.environment === "release").map(([name]) => name).sort();
     assert.deepEqual(readers, ["artifacts", "release", "sign"]);
     assert.deepEqual(named, readers);
@@ -512,5 +984,94 @@ describe("the release secrets live in the release environment", () => {
       assert.ok(needsOf(jobs[name]).includes("release"), `${name} does not wait for release`);
       assert.ok((jobs[name].if ?? "").includes("needs.release.outputs.published == 'true'"), `${name} can run without a published tag`);
     }
+  });
+});
+
+describe("a re-run of failed jobs finds what the first attempt made", () => {
+  // "Re-run failed jobs" re-runs the failed jobs and the jobs that need them; the rest
+  // keep their outputs and their artifacts, which the re-run reads. The archives job
+  // is never re-run for a missing helper build, so its artifact must outlive the wait
+  // for someone to press the button: every artifact is kept a week.
+  it("keeps every artifact the release uploads for 7 days", () => {
+    const uploads = [
+      ...Object.entries(jobs).flatMap(([name, j]) => (j.steps ?? []).filter((st) => st.uses?.startsWith("actions/upload-artifact@")).map((st) => `${name}: ${String(st.with?.["name"])}: ${String(st.with?.["retention-days"])}`)),
+      ...actionSteps.filter((st) => st.uses?.startsWith("actions/upload-artifact@")).map((st) => `helper-arch: ${String(st.with?.["name"])}: ${String(st.with?.["retention-days"])}`),
+    ].sort();
+    assert.deepEqual(uploads, [
+      "archives: archives: 7",
+      "helper-arch: output-helper-${{ inputs.arch }}: 7",
+      "sign: release-signatures: 7",
+    ]);
+  });
+
+  // Structural, not a search for `git tag` or `git push`: what a job can write is what
+  // its credentials allow. The release app's token is the one identity a ruleset admits
+  // to beta and main, and GITHUB_TOKEN writes only where a job's permissions say so.
+  //
+  // What a secret can reach is set where it is issued, not here, so this cannot prove
+  // a re-run pushes nothing. It pins what each job may hold instead: every secret by
+  // name, the release app to the release job, and GITHUB_TOKEN's writes. A re-run does
+  // reach two write credentials on purpose, both in artifacts: GITHUB_TOKEN's
+  // contents: write, which creates the release (the rulesets on beta, main and tags
+  // decide what else it may write), and STAGE_TAP_TOKEN, which pushes the Homebrew
+  // formula to the tap, a separate repository, and pushes nothing when the formula is
+  // already at that version.
+  it("pins every credential each job holds, and keeps the release app's token out of every job a re-run of the helper reaches", () => {
+    // The jobs that need the helper, directly or through another job, are the ones a re-run
+    // of failed jobs runs again.
+    const downstream = new Set<string>(["helper"]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const [name, j] of Object.entries(jobs)) {
+        if (downstream.has(name) || !needsOf(j).some((n) => downstream.has(n))) continue;
+        downstream.add(name);
+        grew = true;
+      }
+    }
+    assert.deepEqual([...downstream].sort(), ["artifacts", "helper", "helper-fallback", "sign"]);
+    assert.ok(!needsOf(jobs["release"]).some((n) => downstream.has(n)), "the release job waits on the helper, so a re-run reaches it");
+    // The release app's token, minted or its key read, anywhere: a job, the workflow's own
+    // env or defaults, or a composite action any job uses, at any depth.
+    const APP = /create-github-app-token|RELEASE_APP_/;
+    const actionsDir = path.join(HERE, "..", ".github", "actions");
+    const actionFiles = (fs.readdirSync(actionsDir, { recursive: true }) as string[]).filter((f) => /(^|\/)action\.ya?ml$/.test(f)).sort();
+    assert.ok(actionFiles.length > 0, "no composite actions found to check");
+    assert.deepEqual(actionFiles.filter((f) => APP.test(fs.readFileSync(path.join(actionsDir, f), "utf8"))), [], "a composite action can mint the release app's token in whichever job uses it");
+    assert.deepEqual(Object.keys(jobs).filter((name) => APP.test(JSON.stringify(jobs[name]))).sort(), ["release"]);
+    const { release: _release, ...others } = jobs;
+    assert.doesNotMatch(JSON.stringify({ ...doc, jobs: others }), APP, "outside the release job, the workflow names the release app");
+    // Every secret every job names, as an exact list, and none outside a job.
+    assert.deepEqual(secretsIn({ ...doc, jobs: undefined }), [], "the workflow's own env or defaults name a secret, which every job then holds");
+    const held = Object.entries(jobs).flatMap(([name, j]) => [...new Set(secretsIn(j))].map((s) => `${name}: ${s}`)).sort();
+    assert.deepEqual(held, [
+      "artifacts: STAGE_TAP_TOKEN",
+      "release: RELEASE_APP_PRIVATE_KEY",
+      "release: RELEASE_SIGNING_KEY",
+      "sign: RELEASE_SIGNING_KEY",
+    ]);
+    // GITHUB_TOKEN's writes, every job's, as an exact list. Only artifacts may write
+    // contents (the release itself), and it is the one job here whose `contents: write`
+    // a re-run reaches. The list reads each job's permissions as a mapping, so a scalar
+    // (`write-all`, `read-all`) would list nothing and pass: every job's is a mapping or
+    // absent. The workflow's own is pinned whole, which a scalar already fails.
+    assert.deepEqual((doc as { permissions?: unknown }).permissions, { contents: "read" });
+    assert.deepEqual(Object.entries(jobs).filter(([, j]) => j.permissions !== undefined && !isRecord(j.permissions)).map(([name, j]) => `${name}: ${JSON.stringify(j.permissions)}`), [], "a job's permissions are a scalar, which grants every scope at once");
+    const writes = Object.entries(jobs).flatMap(([name, j]) => Object.entries(j.permissions ?? {}).filter(([, v]) => v === "write").map(([k]) => `${name}: ${k}`)).sort();
+    assert.deepEqual(writes, [
+      "artifacts: contents",
+      "release: statuses",
+      "verify-failed: statuses",
+    ]);
+    // And no checkout leaves a token in git config for a later `git push` to find.
+    const kept = Object.entries(jobs).flatMap(([name, j]) => (j.steps ?? []).filter((st) => st.uses?.startsWith("actions/checkout@") && st.with?.["persist-credentials"] !== false).map(() => name));
+    assert.deepEqual(kept, []);
+  });
+
+  it("signs both zips again on a re-run: the sign job is downstream of both builds and fetches every architecture", () => {
+    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["helper", "helper-fallback", "release"]);
+    const fetch = jobs["sign"].steps?.find((st) => st.name === "Fetch the Mac output helper");
+    // By pattern with no if: the zip a job uploaded in the first attempt and the one rebuilt in the re-run both arrive.
+    assert.equal(fetch?.with?.["pattern"], "output-helper-*");
+    assert.equal(fetch?.if, undefined);
   });
 });

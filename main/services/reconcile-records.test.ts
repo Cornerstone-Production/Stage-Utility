@@ -24,7 +24,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
-import { makeLive } from "./fixtures/live-dto.js";
+import { makeLive, readForState } from "./fixtures/live-dto.js";
 
 import type {
   ServiceAttendance,
@@ -277,8 +277,8 @@ describe("a service still live after the boot-time close", () => {
       serviceEnded: false,
       beforeServiceStart: false,
     });
-    await splRecorder.onLiveTick(live);
-    await serviceTimelineRecorder.onLiveTick(live);
+    await splRecorder.onLiveTick(live, readForState(stageController.getState()));
+    await serviceTimelineRecorder.onLiveTick(live, readForState(stageController.getState()));
 
     const tl = serviceTimelineRecorder.getCurrent();
     const message = tl?.items.filter((it) => it.itemId === "message") ?? [];

@@ -163,4 +163,7 @@ It is not in `homebrew-core`, which requires a level of general notability this
 project does not have.
 
 Edit `packaging/homebrew/stage-utility.rb` in this repository, never the copy in
-the tap — the tap is overwritten on every release.
+the tap: every release renders the formula from it into the tap, with that release's
+version and checksums, overwriting what is there. The one exception is a tap whose
+stable formula is already at a higher stable version, which is left alone, so a
+stopped stable release re-run after a newer one shipped never moves installs back.
