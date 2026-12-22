@@ -83,7 +83,7 @@ describe("the notice of an update", () => {
   });
   beforeEach(async () => {
     await updateNoticesStore.save(UPDATE_NOTICES_DEFAULT);
-    for (const f of ["update-result.json", "update-progress.json", "update-restart-pending", "update-script.json"]) fs.rmSync(path.join(TMP, f), { force: true });
+    for (const f of ["update-track", "update-result.json", "update-progress.json", "update-restart-pending", "update-script.json"]) fs.rmSync(path.join(TMP, f), { force: true });
   });
 
   async function apply(t: TestContext, body: string) {
@@ -105,6 +105,33 @@ describe("the notice of an update", () => {
     const u = await apply(t, result(false));
     await until(() => u.getStatus().phase === "idle", "the failure to be read", 15_000);
     await until(async () => (await notice()) === null, "the notice of a failed update to be taken back", 5_000);
+  });
+
+  it("is not recorded for an apply that never started its script", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => RELEASES,
+      version: () => "1.10.0-beta.30",
+      spawn: (() => {
+        throw new Error("spawn EACCES");
+      }) as never,
+    });
+    await u.checkForUpdate();
+    await assert.rejects(u.applyUpdate(), /EACCES/);
+    assert.equal(await notice(), null, "nothing was installed, so nothing is announced");
+  });
+
+  it("an earlier update's notice, not yet dismissed, outlives a track switch that fails", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const earlier = { version: "v1.10.0-beta.30", fromVersion: "1.10.0-beta.29", notes: [], lines: [], intro: null, at: "2026-08-12T00:00:00.000Z" };
+    await updateNoticesStore.save({ ...UPDATE_NOTICES_DEFAULT, justUpdated: earlier });
+    const u = updaterRunning(result(false));
+    await u.checkForUpdate();
+    await u.switchTrack("main");
+    await until(() => u.getStatus().phase === "idle" && u.getStatus().lastResult?.ok === false, "the failed switch to be read", 15_000);
+    await new Promise((r) => setTimeout(r, 200)); // a take-back is queued behind the verdict
+    assert.deepEqual(await notice(), earlier);
   });
 
   it("is taken back when the run stalls, and put back when it finishes after all", async (t: TestContext) => {

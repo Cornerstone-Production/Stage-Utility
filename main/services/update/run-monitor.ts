@@ -150,6 +150,10 @@ export class RunMonitor {
    *  the run carries on after all (heldNotice is filled in the store's queue). */
   private holdingNotice = false;
   private heldNotice: JustUpdated | null = null;
+  /** A notice recorded before this, epoch ms, is an earlier update's (one a track
+   *  switch, which records none, must not take back). 0 for an adopted script,
+   *  whose notice an earlier run of the server recorded. */
+  private noticeSince = 0;
 
   private resultFile(): string {
     return path.join(getUserDataPath(), "update-result.json");
@@ -210,6 +214,7 @@ export class RunMonitor {
     this.stopSent = false;
     this.holdingNotice = false;
     this.heldNotice = null;
+    this.noticeSince = this.applyStartedAt;
     try {
       fs.writeFileSync(this.progressFile(), JSON.stringify({ step: "pull", at: new Date().toISOString() }));
     } catch {
@@ -383,7 +388,8 @@ export class RunMonitor {
   /**
    * Take back the "Updated to" notice the updater recorded as this run started: a run
    * that failed, stalled or was stopped did not install what it names, and the next
-   * page load would say it had. `keep` holds it for restoreNotice, since a stalled or
+   * page load would say it had. One recorded before the run is an earlier update's,
+   * and stays. `keep` holds it for restoreNotice, since a stalled or
    * stopped script can still finish. Nothing is left to tell, so a failure is logged.
    */
   private withdrawNotice(what: string, keep: boolean): void {
@@ -391,7 +397,7 @@ export class RunMonitor {
     updateNoticesStore
       .update((cur) => {
         if (!keep) this.heldNotice = null;
-        if (!cur.justUpdated) return cur;
+        if (!cur.justUpdated || Date.parse(cur.justUpdated.at) < this.noticeSince) return cur;
         if (keep) this.heldNotice = cur.justUpdated;
         return { ...cur, justUpdated: null };
       })
@@ -480,6 +486,7 @@ export class RunMonitor {
   private watchAdopted(): void {
     const now = Date.now();
     this.applyStartedAt = now;
+    this.noticeSince = 0;
     this.stallMark = null;
     this.stopSent = false;
     this.lastStep = this.readProgressStep();
