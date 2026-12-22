@@ -395,6 +395,9 @@ const REQUEST_FACING = [
   // Its change line names a metric typed into POST /api/history/trends-prefs;
   // scrubbed, and the value must also match a fixed shape.
   "trends-prefs.ts",
+  // Its failure line carries what GitHub or the network said back about the
+  // release notes; the same reason is the reply of GET /api/update/release-notes. Scrubbed.
+  "update/running-notes.ts",
   // The ffmpeg path is typed into PATCH /api/video/ffmpeg and reaches its
   // "not found at" and "found at" log lines.
   "video/ffmpeg-system.ts",
@@ -615,6 +618,8 @@ function requestFacingFiles(): string[] {
     // Its lines name a wireless connection or a feed out of a bundle that
     // POST /api/config/import takes from anyone on the LAN.
     path.join(HERE, "restore-credentials.ts"),
+    // The reason a release-notes read failed, quoted from GitHub or the network.
+    path.join(HERE, "update/running-notes.ts"),
     // Its one line names a target or rule whose removal or switch-off was not
     // saved; the name arrives in the body of the request that made it.
     path.join(HERE, "saved-list.ts"),
