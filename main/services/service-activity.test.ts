@@ -361,20 +361,58 @@ describe("a plan switch while Planning Center's reads fail, a record of the plan
   }
 
   it("a good read of the plan switched to lets what was kept go", async (t) => {
-    await switchedAndFailing(t);
+    // The plan left was in an item: kept, that alone would name a service live.
+    await switchedAndFailing(t, IN_AN_ITEM);
+    for (const r of recorders) r.current = OPEN_RECORD;
     liveSvc.getLive = async () => ({ ...AFTER_THE_ITEM, serviceTimeStartsAt: at(DAY) });
     await stageController.fetchLive();
     assert.equal(kept(), null);
+    // The new plan's reading is current: its open records count until a tick closes them, and nothing of the plan left does.
+    assert.deepEqual(serviceActivity(), { active: true, reasons: ["SPL is recording", "Attendance is recording", "Service history is recording"] });
+    for (const r of recorders) r.current = null;
+    assert.deepEqual(serviceActivity(), { active: false, reasons: [] });
+  });
+
+  // Today's behaviour, the same as main's for a stale reading with no time: with no
+  // start to bound it by, the kept value fails open (isServiceNearNow), and holds
+  // until something clears it.
+  describe("a plan left with no start time (today's behaviour, as main's stale reading with no time)", () => {
+    const NO_TIME = { ...AFTER_THE_ITEM, serviceTimeStartsAt: null, liveStartAt: null };
+    for (const [what, clear] of [
+      ["a good read of the plan switched to", () => (liveSvc.getLive = async () => ({ ...AFTER_THE_ITEM, serviceTimeStartsAt: at(DAY) }))],
+      ["Planning Center switched off", () => setPcoAccount(pcoHttp, null, null)],
+      ["no plan followed", () => (ctl.state = { ...ctl.state, planId: null })],
+    ] as const) {
+      it(`holds days later, until ${what} and a poll`, async (t) => {
+        await switchedAndFailing(t, NO_TIME);
+        assert.deepEqual(kept(), { leftPlan: true, running: false, anchorMs: null });
+        for (const r of recorders) r.current = OPEN_RECORD;
+        t.mock.timers.setTime(NOW.getTime() + 3 * DAY);
+        assert.equal(serviceActivity().active, true, "a kept value with no start time stopped holding");
+        for (const r of recorders) r.current = null;
+        clear();
+        await stageController.fetchLive();
+        assert.equal(kept(), null);
+        for (const r of recorders) r.current = OPEN_RECORD;
+        assert.equal(serviceActivity().reasons.includes("A PCO service is live"), false);
+        if (what !== "a good read of the plan switched to") assert.deepEqual(serviceActivity(), { active: false, reasons: [] });
+      });
+    }
   });
 
   // What is kept is for the update guard only. Every call of the accessor in the
   // server's source, parsed rather than grepped (a comment naming it is no call),
   // one entry per line. Tests are not walked.
+  // Any reference to the member, not only a call: `x.getLeftPlanService` (a call, or
+  // `.bind` taking it), `x["getLeftPlanService"]`, and `{ getLeftPlanService } = x`.
+  const NAME = "getLeftPlanService";
+  const references = (n: ts.Node): boolean =>
+    (ts.isPropertyAccessExpression(n) && n.name.text === NAME) ||
+    (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && n.argumentExpression.text === NAME) ||
+    (ts.isBindingElement(n) && (n.propertyName ?? n.name).getText() === NAME);
   it("is read by service-activity.ts alone", () => {
     const callers = sourceFiles("main")
-      .flatMap((f) =>
-        scanSource(f, (n) => ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "getLeftPlanService").map((c) => c.at),
-      )
+      .flatMap((f) => scanSource(f, references).map((c) => c.at))
       .sort();
     assert.deepEqual(callers, [
       "main/services/service-activity.ts:serviceActivity",
