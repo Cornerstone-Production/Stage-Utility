@@ -11,6 +11,7 @@ import { DataStore } from "./data-store.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { parseJson } from "./parse-json.js";
 import { checked, targetEntries } from "./restore-check.js";
+import { OSC_CONFIG_RULES } from "./target-list.js";
 import { scrub } from "./scrub.js";
 
 const FILE = "osc-targets.json";
@@ -77,7 +78,7 @@ export async function readSwitchedOnTargets(): Promise<{ switchedOn: OscTargetCo
  * own API grew, and it hid update() and reload() from callers for no reason.
  */
 export const oscStore = new DataStore<OscTargetConfig[]>(FILE, [], "config", {
-  restoreCheck: checked((raw) => targetEntries(raw, "the OSC targets")),
+  restoreCheck: checked((raw) => targetEntries(raw, "the OSC targets", "osc", OSC_CONFIG_RULES)),
   normalize: (raw) => {
     // An entry that is not a target (a hand edit) is left out, and said once:
     // reading `host` off a null one made every boot exit.

@@ -15,6 +15,8 @@ import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
+import { canonicalInstant } from "./field-rules.js";
+import { Refused } from "./refused.js";
 import { replyMessage } from "./reply-error.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { serviceTimelineStore } from "./service-timeline-store.js";
@@ -257,19 +259,23 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   serviceKey: string,
   opts: { startedAt?: string; endedAt?: string; trim?: boolean },
 ): Promise<WindowTrim> {
-  for (const [name, iso] of [["start", opts.startedAt], ["end", opts.endedAt]] as const) {
-    if (iso != null && !Number.isFinite(Date.parse(iso))) {
-      throw new InvalidWindowError(`The ${name} time is not a time, so the window was not changed.`);
-    }
-  }
+  // Stored as toISOString spells it, so the records compare and sort as instants.
+  const stamp = (name: string, iso: string | undefined): string | undefined => {
+    if (iso === undefined) return undefined;
+    const at = canonicalInstant(iso);
+    if (at === null) throw new InvalidWindowError(`The ${name} time is not a time, so the window was not changed.`);
+    return at;
+  };
+  const startedAt = stamp("start", opts.startedAt);
+  const endedAt = stamp("end", opts.endedAt);
   await assertEditable("re-windowed", serviceKey);
 
-  const endMs = opts.endedAt ? Date.parse(opts.endedAt) : null;
+  const endMs = endedAt ? Date.parse(endedAt) : null;
   const trim: WindowTrim = { items: 0, itemTimeEdits: 0, samples: 0, splItems: 0 };
   const rewindow = <T extends { startedAt: string; endedAt?: string | null }>(next: T | null): T | null => {
     if (!next) return null;
-    if (opts.startedAt) next.startedAt = opts.startedAt;
-    if (opts.endedAt) next.endedAt = opts.endedAt;
+    if (startedAt) next.startedAt = startedAt;
+    if (endedAt) next.endedAt = endedAt;
     const s = Date.parse(next.startedAt);
     const e = next.endedAt ? Date.parse(next.endedAt) : Number.NaN;
     if (Number.isFinite(s) && Number.isFinite(e) && e <= s) {
@@ -324,6 +330,8 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
 
   // After every refusal, before the first write (see forgetAll).
   forgetAll(serviceKey);
+  // After forgetAll's check too: a record a recorder holds unsaved is not in the stores yet.
+  if (!tl && !att && !spl) throw noRecord(serviceKey);
 
   if (tl) {
     logOrphanedItemTimeEdits(tl.serviceKey, "the new service window", orphaned);
@@ -342,14 +350,19 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   return trim;
 });
 
+/** An edit of a service nothing was recorded for: 404, rather than a 200 that changed nothing. */
+function noRecord(serviceKey: string, what = ""): Refused {
+  return new Refused(`No ${what}recording found for "${scrub(serviceKey)}".`, 404);
+}
+
 /** Overrides whether every run of this plan item counts toward the service timers. */
 export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<void> {
   await assertEditable("edited", serviceKey);
   forgetAll(serviceKey); // see editServiceWindow
   const tl = await serviceTimelineStore.get(serviceKey);
-  if (!tl) return;
+  if (!tl) throw noRecord(serviceKey);
   const hits = tl.items.filter((x) => x.itemId === itemId);
-  if (hits.length === 0) return;
+  if (hits.length === 0) throw new Refused(`No item "${scrub(itemId)}" in the recording of "${scrub(serviceKey)}".`, 404);
   // A rebuild uses countedByOperator to distinguish the override from recorder-set counted: false.
   for (const it of hits) {
     it.counted = counted;
@@ -380,6 +393,20 @@ function span(startedAt: string, endedAt: string | null): string {
   const s = Date.parse(startedAt);
   const e = endedAt ? Date.parse(endedAt) : NaN;
   return `${Number.isFinite(s) ? clockOf(s) : "?"}–${Number.isFinite(e) ? clockOf(e) : "(open)"}`;
+}
+
+/**
+ * An override kept from an earlier edit, canonicalised as this edit writes it
+ * back. Older builds stored any spelling Date.parse took, and every reader of a
+ * stored stamp reads it with Date.parse, so that is the instant it keeps: the
+ * app time zone is for a stamp the operator sends now (canonicalInstant), never
+ * a reason to move one already stored. One nothing reads is kept as it was: it
+ * is not this edit's to refuse.
+ */
+function storedInstant(v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  const at = Date.parse(v);
+  return Number.isFinite(at) ? new Date(at).toISOString() : v;
 }
 
 /**
@@ -414,13 +441,13 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   // The last entry for this run wins, as in overlaidTimeline.
   const forRun = (tl.itemTimeEdits ?? []).filter((e) => e.itemId === itemId && e.sequence === sequence);
   const prior = forRun[forRun.length - 1];
-  const startedAt = "startedAt" in times ? (times.startedAt ?? undefined) : prior?.startedAt;
-  const endedAt = "endedAt" in times ? (times.endedAt ?? undefined) : prior?.endedAt;
-  for (const [label, v] of [["start", startedAt], ["end", endedAt]] as const) {
-    if (v != null && !Number.isFinite(Date.parse(v))) {
-      refuseItemTimes(serviceKey, run, `That ${label} time is not a time I can read.`);
-    }
-  }
+  // Stored as toISOString spells it: an override restating the recorded time is no edit (overlaidTimeline).
+  const sent = (label: string, v: string | null | undefined): string | undefined => {
+    if (v == null) return undefined;
+    return canonicalInstant(v) ?? refuseItemTimes(serviceKey, run, `That ${label} time is not a time I can read.`);
+  };
+  const startedAt = "startedAt" in times ? sent("start", times.startedAt) : storedInstant(prior?.startedAt);
+  const endedAt = "endedAt" in times ? sent("end", times.endedAt) : storedInstant(prior?.endedAt);
 
   const effStart = startedAt ?? item.startedAt;
   const effEnd = endedAt ?? item.endedAt;
@@ -493,7 +520,7 @@ export const recalcAttendance = oneEditAtATime(async function recalcAttendance(s
   await assertEditable("recalculated", serviceKey);
   forgetAll(serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
-  if (!att) return;
+  if (!att) throw noRecord(serviceKey, "attendance ");
   const skipped = recomputeAttendance(att);
   await attendanceStore.upsert(att);
   broadcast("attendance:history", att);

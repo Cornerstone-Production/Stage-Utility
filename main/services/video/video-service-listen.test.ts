@@ -719,3 +719,36 @@ test("an exit of the old address's converter around an address edit is not remem
   await videoService.reconcileRelay();
   assert.match(listenCommandOf(reconciled, id), /'-c:a' 'libopus'/);
 });
+
+test("a refused relay users patch fails only the new push feed and the new Listen path; every other feed plays", async (t) => {
+  const { RelayReconcileError } = await import("./relay.js");
+  captureConsole(t, "warn");
+  useFfmpeg(FFMPEG_OK);
+  const pulled = await addFeed({ name: "Pulled" });
+  const converted = await addFeed({ name: "Converted" });
+  const pushed = await addFeed({ name: "Pushed", source: { kind: "push", protocol: "srt" } });
+  const listen = `${converted}-listen`;
+  videoPollDeps.inDemand = () => false;
+  // What MediaMtxRelay throws on a refused users patch: the paths no user the relay holds grants.
+  videoService.attachRelay(
+    fakeRelay({
+      status: async () => [ready(pulled, null), ready(converted, MPEG4)],
+      reconcile: async () => {
+        throw new RelayReconcileError("could not update relay users (MediaMTX answered 400)", [pushed, listen]);
+      },
+    }),
+    new FakeSupervisor() as never,
+    DEFAULT_VIDEO_PORTS,
+    { on: true },
+  );
+  await pollsIdle();
+  assert.equal(await videoService.reconcileRelay(), false, "a refused users patch is still a failed reconcile, so the readiness poll retries");
+  await poll();
+  await pollsIdle();
+
+  const plays = (id: string, kind: "whep" | "hls") => "host" in videoService.relayTarget(id, kind);
+  assert.ok(plays(pulled, "hls"), "a pull feed with no user of its own must play");
+  assert.ok(plays(converted, "hls"), "a feed whose Listen path failed keeps its picture");
+  assert.equal(plays(pushed, "hls"), false, "the new push feed reads offline");
+  assert.deepEqual(videoService.relayTarget(listen, "whep"), { refuse: 503, error: "The video relay has not been given this feed yet" }, "the failed Listen path reads offline");
+});

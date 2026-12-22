@@ -95,3 +95,13 @@ describe("an OSC number field stepped once", () => {
     assert.deepEqual(writes.map((w) => w.body), [{ patch: { config: { subscribeIntervalSec: 10 } } }], "the interval saved was not the stepped one");
   });
 });
+
+// maxLength is the browser's to enforce, which jsdom does not do for typed text;
+// what is checked is that each field carries the bound the server refuses past.
+describe("an OSC target's text fields", () => {
+  test("stop at the length the server takes, so a long one is prevented rather than refused", async () => {
+    await mount();
+    const max = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).maxLength;
+    assert.deepEqual([max("Target name"), max("Host"), max("Subscribe address")], [80, 253, 253]);
+  });
+});
