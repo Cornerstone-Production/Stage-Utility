@@ -24,14 +24,16 @@ export const MAX_TIMER_MS = 2_147_483_647; // 2 ** 31 - 1
  *   never early. The handle is an interval, so a test mocking only `setTimeout`
  *   must also mock `setInterval` to drive one.
  * - Negative (a deadline already past): runs on the next turn.
- * - Infinity or NaN: never calls `fn`, and logs a `[timers]` error naming the
+ * - Infinity or NaN: never calls `fn` (the handle is inert and does not keep the
+ *   process alive), and logs a `[timers]` error naming the
  *   caller's file and line. Not thrown: these are armed from timer callbacks and
  *   a Ticker's re-arm, where a throw restarts the server or stops the poller.
  */
 export function armTimeout(fn: () => void, ms: number): NodeJS.Timeout {
   if (Number.isNaN(ms) || ms === Infinity) {
     console.error(`[timers] a timeout was asked to wait ${scrub(String(ms))} ms; it will never fire (${scrub(callerLine())})`);
-    return setInterval(() => {}, MAX_TIMER_MS);
+    // Inert, and unref'd: a handle that holds the event loop open would keep the process alive for a timer that never fires.
+    return setInterval(() => {}, MAX_TIMER_MS).unref();
   }
   const wait = Math.max(0, ms);
   if (wait <= MAX_TIMER_MS) return setTimeout(fn, wait);

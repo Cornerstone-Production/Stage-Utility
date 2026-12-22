@@ -127,16 +127,33 @@ describe("armTimeout and armInterval", () => {
     armTimeout(() => (past += 1), -5_000);
     const forever = armTimeout(() => (never += 1), Infinity);
     const broken = armTimeout(() => (never += 1), NaN);
-    mock.timers.tick(0);
-    assert.equal(past, 1, "a deadline already past did not run");
-    mock.timers.tick(100 * MAX_TIMER_MS);
-    assert.equal(never, 0, "an Infinity or NaN wait fired");
-    cleared(forever);
-    cleared(broken);
+    try {
+      mock.timers.tick(0);
+      assert.equal(past, 1, "a deadline already past did not run");
+      mock.timers.tick(100 * MAX_TIMER_MS);
+      assert.equal(never, 0, "an Infinity or NaN wait fired");
+    } finally {
+      // Cleared whatever the assertions found, so a failure here fails with its message instead of hanging the run.
+      cleared(forever);
+      cleared(broken);
+    }
     // File and line only, so a long install path cannot push them past scrub()'s cap.
     assert.equal(errors.length, 2);
     assert.match(errors[0], /^\[timers\] a timeout was asked to wait Infinity ms; it will never fire \(timers\.test\.ts:\d+\)$/);
     assert.match(errors[1], /^\[timers\] a timeout was asked to wait NaN ms; it will never fire \(timers\.test\.ts:\d+\)$/);
+  });
+
+  test("the handle of an Infinity or NaN wait does not keep the process alive", (t) => {
+    captureConsole(t, "error");
+    // Real timers: a mocked handle's unref() changes nothing a test can read.
+    mock.timers.reset();
+    const handles = [Infinity, NaN].map((ms) => armTimeout(() => {}, ms));
+    try {
+      handles.forEach((h, i) => assert.equal(h.hasRef(), false, `the ${i === 0 ? "Infinity" : "NaN"} handle keeps the process from ever exiting`));
+    } finally {
+      // Cleared whatever the assertion found, so a failure reads as a failure and not as a hung run.
+      handles.forEach(clearedInterval);
+    }
   });
 
   test("a delay Node can hold is a plain timeout", () => {

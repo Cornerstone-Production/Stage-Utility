@@ -92,7 +92,9 @@ export type TapFetch = (url: string, init: { redirect: "error"; signal: AbortSig
 export async function fetchTapVersion(formula: string, doFetch: TapFetch = fetch): Promise<TapRead> {
   try {
     const res = await doFetch(tapFormulaUrl(formula), { redirect: "error", signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) return { version: null, failure: `the tap answered ${res.status}` };
+    // The status as a whole number of our own, never text from the response: this
+    // line goes into update.log, which keeps nothing the network chose.
+    if (!res.ok) return { version: null, failure: `the tap answered ${res.status | 0}` };
     const body = await readCapped(res, TAP_FORMULA_MAX_BYTES);
     if (!body) return { version: null, failure: `the formula is over ${TAP_FORMULA_MAX_BYTES / 1024} KB` };
     const version = /^\s*version\s+"([^"]+)"/m.exec(body.toString("utf8"))?.[1];

@@ -288,12 +288,17 @@ fields themselves or `{patch: {…}}`. The same is true of `/api/osc/targets/:id
 
 The three target lists (wireless connections, OSC targets and RossTalk targets)
 take an edit the same way. A field that is absent is left alone; `name` must be a
-string with text in it, `enabled` a boolean and `config` an object, or the edit is
-refused with `400` and nothing is stored. An OSC or RossTalk `config` also holds
-only its own fields (`host` text, `port` an integer 1 to 65535, RossTalk's
-`family` `carbonite` or `ultrix`, OSC's `subscribeAddress` text and
+string with text in it, one line of at most 80 characters (a blank name on an add
+takes the next numbered one), `enabled` a boolean and `config` an object, or the
+edit is refused with `400` and nothing is stored. A name or config text a target
+already holds saves back with the rest of an edit even where it is past a limit
+(a target saved before the limit). An OSC or RossTalk `config` also holds
+only its own fields (`host` one line of text of at most 253 characters, `port` an
+integer 1 to 65535, RossTalk's `family` `carbonite` or `ultrix`, OSC's
+`subscribeAddress` text of the same kind and
 `subscribeIntervalSec` a number from 1 to 60); a wireless connection's `config` is
-whatever its provider declares. An id the list does not hold answers `404` on an
+whatever its provider declares, its `host` held to the same one line of at most 253
+characters. An id the list does not hold answers `404` on an
 update or a remove, and on a wireless or RossTalk test (an OSC test answers `{ok: false}`).
 
 A wireless connection in the list (and in `wireless:connections-changed`) is

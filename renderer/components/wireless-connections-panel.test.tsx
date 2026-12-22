@@ -297,3 +297,23 @@ describe("a wireless number field stepped once", () => {
     await eventually(() => assert.equal(wirelessManager.listConnections().find((c) => c.id === id)!.config.port, 444, "the port saved was not the stepped one"));
   });
 });
+
+// maxLength is the browser's to enforce, which jsdom does not do for typed text;
+// what is checked is that each field carries the bound the server refuses past.
+describe("a wireless connection's text fields", () => {
+  test("stop at the length the server takes, and a provider's own field is not held to the host's", async () => {
+    const list = await wirelessManager.addConnection({ name: "Bounded", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await mount();
+    const row = (await eventually(() => screen.getByDisplayValue("Bounded"))) as HTMLInputElement;
+    assert.equal(row.maxLength, 80, "the connection name has no bound");
+    // A connection with no address yet opens expanded; one that does not is opened.
+    const expand = row.parentElement?.querySelector<HTMLButtonElement>('button[aria-label="Expand"]');
+    if (expand) fireEvent.click(expand);
+    const host = (await eventually(() => screen.getByPlaceholderText("192.168.1.130"))) as HTMLInputElement;
+    const password = document.querySelector<HTMLInputElement>('input[type="password"]');
+    assert.equal(host.maxLength, 253, "the host has no bound");
+    assert.equal(password?.maxLength, -1, "the password was held to the host's bound");
+    await wirelessManager.removeConnection({ id });
+  });
+});
