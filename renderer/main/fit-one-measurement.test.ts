@@ -78,7 +78,7 @@ const rel = (file: string) => path.relative(RENDERER, file).split(path.sep).join
  * Every place that observes a box (through observeResize, or a raw ResizeObserver) AND reads a content size back, as `file:name`.
  *
  * Per DECLARATION, not per file: a second fit added as one more function inside a
- * file that already measures (layout-renderer.tsx has three observers) is a new
+ * file that already measures (layout-renderer.tsx has several) is a new
  * entry, where a per-file list would not notice. For each `new ResizeObserver`, the
  * declaration around it counts when anything inside it (the measure callbacks live
  * in closures) reads a size property. A second observer in one declaration is
@@ -146,22 +146,21 @@ describe("one fit-to-box measurement", () => {
     ]);
   });
 
-  test("a ResizeObserver is constructed only in these files", () => {
-    // observeResize is the guarded one: a browser without a ResizeObserver
-    // throws from `new ResizeObserver` at mount and the widget blanks. The
-    // second file is layout-renderer.tsx, whose two observers another change
-    // owns; it leaves this list when they move.
-    const found = sources(RENDERER)
-      .filter((f) => {
-        let made = false;
-        walk(parse(f), (n) => {
-          if (isResizeObserver(n)) made = true;
-        });
-        return made;
-      })
-      .map(rel)
-      .sort();
-    assert.deepEqual(found, ["lib/use-element-size.ts", "main/layout-renderer.tsx"]);
+  test("a ResizeObserver is constructed only inside observeResize", () => {
+    // observeResize is the guarded one: a browser without a ResizeObserver (a
+    // panel's fallback engine) throws from `new ResizeObserver` at mount, and the
+    // widget, or the whole layout, blanks. Per declaration, not per file, so a
+    // second raw observer beside it in use-element-size.ts is a new entry too.
+    // no-resize-observer.test.tsx mounts a layout with the global deleted.
+    const found: string[] = [];
+    for (const f of sources(RENDERER)) {
+      walk(parse(f), (n) => {
+        if (isResizeObserver(n)) found.push(`${rel(f)}:${declaredName(n)}`);
+      });
+    }
+    assert.deepEqual(found.sort(), [
+      "lib/use-element-size.ts:observeResize",
+    ]);
   });
 
   test("the bisection is declared once, in fit-to-box.ts", () => {
