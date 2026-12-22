@@ -1,9 +1,10 @@
 
 import type { ConnectionState } from "../../types/integrations.js";
 import type { CertificateEvent, DeviceStatus, Failure } from "../../types/devices.js";
-import { channelHasSubscribers } from "../../services/broadcaster.js";
+import { addSubscriptionListener, channelHasSubscribers } from "../../services/broadcaster.js";
 import { serviceWindow } from "../../services/service-window.js";
 import { armInterval, armTimeout, cleared } from "../../services/timers.js";
+import { scrub } from "../../services/scrub.js";
 import { OutageLog } from "../../services/repeat-log.js";
 import { METER_RATE_MS } from "../../services/settings-rules.js";
 
@@ -77,6 +78,20 @@ export function unreachable(what: string): Failure {
   return { cause: "Can't reach it", detail: `Can't reach the ${what} · check its address and network` };
 }
 
+/** Drivers with a retry queued, so a panel opening can pull theirs forward. See rearmReconnects. */
+const queuedReconnects = new Set<DeviceProviderBase>();
+
+/**
+ * A retry is queued at the delay the schedule allowed when it was queued, and a
+ * dormant one can wait an hour. An operator opening the wireless panel is the
+ * moment they want the active cadence, so every queued retry is re-measured
+ * against it. Only ever shortened: a subscriber leaving never pushes one out.
+ */
+function rearmReconnects(): void {
+  for (const provider of queuedReconnects) provider.rearmReconnect();
+}
+addSubscriptionListener(rearmReconnects);
+
 export abstract class DeviceProviderBase {
   private statusCb: ((s: DeviceStatus) => void) | null = null;
   private connCb: ((state: ConnectionState, failure: Failure | null) => void) | null = null;
@@ -86,8 +101,8 @@ export abstract class DeviceProviderBase {
   private connFailure: Failure | null = null;
   private failureShown: Failure | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
-  /** What the queued retry runs, so a test can run it early. */
-  private reconnectFn: (() => void) | null = null;
+  /** The queued retry's raw delay, when it was queued, and what to run: what rearmReconnect needs to measure it again. */
+  private reconnectQueued: { rawMs: number; at: number; dueAt: number; fn: () => void } | null = null;
   private readonly intervals = new Map<string, NodeJS.Timeout>();
   private watchdog: NodeJS.Timeout | null = null;
   private readonly outages = new OutageLog();
@@ -156,22 +171,45 @@ export abstract class DeviceProviderBase {
   /** Queue `fn` after `rawMs`, clamped; a pending retry wins. Named apart from each driver's scheduleReconnect so an override cannot shadow it. */
   protected queueReconnect(rawMs: number, fn: () => void): void {
     if (this.reconnectTimer) return;
-    this.reconnectFn = fn;
-    this.reconnectTimer = armTimeout(() => {
+    const at = Date.now();
+    const delayMs = this.reconnectDelayMs(rawMs);
+    this.reconnectQueued = { rawMs, at, dueAt: at + delayMs, fn };
+    queuedReconnects.add(this);
+    this.reconnectTimer = this.armReconnect(delayMs);
+  }
+
+  private armReconnect(delayMs: number): NodeJS.Timeout {
+    return armTimeout(() => {
+      const queued = this.reconnectQueued;
       this.reconnectTimer = null;
-      this.reconnectFn = null;
-      fn();
-    }, this.reconnectDelayMs(rawMs));
+      this.reconnectQueued = null;
+      queuedReconnects.delete(this);
+      queued?.fn();
+    }, delayMs);
+  }
+
+  /** The delay the retry would get if queued now, applied from when it was queued; a retry already due sooner stays. */
+  rearmReconnect(): void {
+    const queued = this.reconnectQueued;
+    if (!this.reconnectTimer || !queued) return;
+    const dueAt = queued.at + this.reconnectDelayMs(queued.rawMs);
+    if (dueAt >= queued.dueAt) return;
+    queued.dueAt = dueAt;
+    cleared(this.reconnectTimer);
+    const waitMs = Math.max(0, dueAt - Date.now());
+    this.reconnectTimer = this.armReconnect(waitMs);
+    console.log(scrub(`${this.logTag()} a retry queued for later is now due in ${Math.round(waitMs / 1000)}s: the wireless panel is open`));
   }
 
   protected clearReconnect(): void {
     this.reconnectTimer = cleared(this.reconnectTimer);
-    this.reconnectFn = null;
+    this.reconnectQueued = null;
+    queuedReconnects.delete(this);
   }
 
   /** Run the queued retry now instead of when its back-off ends. False when none is queued. */
   retryNow(): boolean {
-    const fn = this.reconnectFn;
+    const fn = this.reconnectQueued?.fn;
     if (!fn) return false;
     this.clearReconnect();
     fn();

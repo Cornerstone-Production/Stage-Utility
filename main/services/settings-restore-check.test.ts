@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, test, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { MAX_LOGO_DATA_URL_CHARS } from "../types/limits.js";
 
 tempDataDir("stage-settings-restore-check-", { home: true });
 
@@ -36,7 +37,8 @@ const CASES: Record<string, Case> = {
   appLogo: { bad: "javascript:alert(1)", says: "image" },
   appLogoCrop: { in: { scale: 1, x: 2, y: 3, extra: true }, out: { scale: 1, x: 2, y: 3 } },
   appLogoMonochrome: { bad: "yes", says: "true or false" },
-  appLogoOriginal: { bad: "data:image/png;base64," + "A".repeat(2_000_001), says: "too large" },
+  // One past the real cap, from the cap itself: a hard-coded length went stale when the cap moved.
+  appLogoOriginal: { bad: "data:image/png;base64," + "A".repeat(MAX_LOGO_DATA_URL_CHARS), says: "too large" },
   appName: { in: "   ", out: "Stage Utility" },
   autoUpdate: { in: { mode: "auto-full", hour: 25, dayOfWeek: null, extra: 1 }, out: { mode: "auto-full", hour: 23, dayOfWeek: null } },
   autoUpdateMachines: { bad: 1, says: "true or false" },
@@ -59,11 +61,11 @@ const CASES: Record<string, Case> = {
   emptySlotLogoOriginal: { bad: [], says: "image" },
   followProdcomColors: { bad: "no", says: "true or false" },
   hourCycle: { bad: "13h", says: "one of" },
-  iconColors: { bad: { "tools/clock": "orange" }, says: "color" },
-  iconGlyphs: { bad: { "../x": "Clock" }, says: "not an id or a tool path" },
+  iconColors: { in: { "tools/clock": "#ff0000", "tools/bad": "orange" }, out: { "tools/clock": "#ff0000" } },
+  iconGlyphs: { in: { "../x": "Clock", "tools/clock": "Clock" }, out: { "tools/clock": "Clock" } },
   idFloors: { bad: 4, says: "must be an object" },
   integrationConfigs: { in: { obs: { host: "192.0.2.4", password: "planted", "bad key": 1 } }, out: { obs: { host: "192.0.2.4" } } },
-  integrationEnabled: { bad: { obs: "yes" }, says: "true or false" },
+  integrationEnabled: { in: { obs: "yes", atem: true }, out: { atem: true } },
   kioskDiscovery: { bad: "on", says: "true or false" },
   kioskDiscoveryPort: { bad: 70000, says: "port" },
   layoutDefaultsCleaned: { bad: 1, says: "true or false" },
@@ -99,7 +101,6 @@ const CASES: Record<string, Case> = {
 const MORE_BAD: { settings: Record<string, unknown>; says: string }[] = [
   { settings: { autoUpdate: { mode: "whenever", hour: 3, dayOfWeek: null } }, says: "update mode" },
   { settings: { taperWindow: { preMin: "an hour" } }, says: "a number" },
-  { settings: { captionChannelColors: { Pastor: "red" } }, says: "hex color" },
   { settings: { backupSchedule: { lastRunAt: "yesterday" } }, says: "lastRunAt" },
   // parseAppIcon takes all five images or none.
   { settings: { appIcon: "/branding-images/0123456789abcdef.png", appIcon192: null }, says: "not all of" },
@@ -148,6 +149,27 @@ describe("settings.json restore check", () => {
     test(`refuses ${JSON.stringify(settings).slice(0, 60)}`, async () => {
       const result = await settingsRestoreCheck(settings);
       assert.ok(!result.ok && result.reason.includes(says), !result.ok ? result.reason : "accepted");
+    });
+  }
+
+  // One bad entry in a map never refuses the backup: it is dropped, with one line naming the field and the stored value.
+  const BAD_ENTRY: { field: string; stored: Record<string, unknown>; bad: string; value: string }[] = [
+    { field: "captionChannelColors", stored: { Pastor: "red", Band: "#00ff00" }, bad: "captionChannelColors.Pastor", value: '"red"' },
+    { field: "iconColors", stored: { "tools/clock": "orange", "tools/ok": "#00ff00" }, bad: "iconColors.tools/clock", value: '"orange"' },
+    { field: "iconGlyphs", stored: { "../x": "Clock", "tools/ok": "Clock" }, bad: "iconGlyphs.../x", value: '"Clock"' },
+    { field: "integrationEnabled", stored: { obs: "yes", atem: true }, bad: "integrationEnabled.obs", value: '"yes"' },
+    { field: "integrationConfigs", stored: { obs: 5, atem: { host: "192.0.2.4" } }, bad: "integrationConfigs.obs", value: "5" },
+  ];
+  for (const { field, stored, bad, value } of BAD_ENTRY) {
+    test(`${field}: one bad entry is dropped with one line, not a refusal`, async (t) => {
+      const warnings = captureConsole(t as TestContext, "warn");
+      const result = await settingsRestoreCheck({ [field]: stored });
+      assert.ok(result.ok, !result.ok ? result.reason : "");
+      const kept = (result.value as Record<string, Record<string, unknown>>)[field];
+      assert.equal(Object.keys(kept).length, 1, JSON.stringify(kept));
+      const lines = warnings.filter((w) => w.startsWith("[config-snapshot]") && w.includes(bad));
+      assert.equal(lines.length, 1, warnings.join("\n"));
+      assert.ok(lines[0].includes(value), lines[0]);
     });
   }
 

@@ -39,8 +39,10 @@ const isRunning = (formula: string): string =>
 /** The same, in a subshell so it can sit inside an `&&` chain. */
 const kickstart = (formula: string): string => `(${kickstartLabel(serviceLabel(formula), { kill: true })})`;
 
-/** Result keys match the updater's readResult(): ok, finishedAt, log. */
-const writeResult = (ok: boolean, error: string): string =>
+/** Result keys match the updater's readResult(): ok, finishedAt, log. `error` is
+ *  placed inside double quotes, so a shell variable in it (`$reason`) expands;
+ *  whatever it holds must already be JSON-escaped. Shared by the shell strategies. */
+export const writeResult = (ok: boolean, error: string): string =>
   `if [ -n "$STAGE_UPDATE_RESULT" ]; then ` +
   `printf '{"ok":%s,"finishedAt":"%s","log":"%s"}' ${ok} "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${error}" > "$STAGE_UPDATE_RESULT"; fi`;
 

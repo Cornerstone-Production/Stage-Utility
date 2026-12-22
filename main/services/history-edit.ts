@@ -10,7 +10,7 @@ import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTim
 import { serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
-import { mergeItemRuns } from "./archive/merge-records.js";
+import { carryPrimaryReading, mergeRunsInTimeOrder } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { sampleArchive } from "./archive/sample-archive.js";
@@ -1185,14 +1185,6 @@ function adoptIdentity<T extends OccurrenceIdentity>(record: T, identity: Occurr
   return { ...record, ...identity };
 }
 
-/** Unions runs (see mergeItemRuns) and renumbers by start time. The original objects let the timeline re-key edits. */
-function mergeRunsInTimeOrder<T extends { itemId: string; startedAt: string; sequence: number }>(target: T[], source: T[]): T[] {
-  const runs = mergeItemRuns(target, source);
-  runs.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
-  runs.forEach((it, i) => { it.sequence = i; });
-  return runs;
-}
-
 /** A merge with nothing to do: the same recording twice (400), or a target or
  *  source that names no recording (404). Nothing was changed. */
 export class MergeRefusedError extends Error {
@@ -1393,7 +1385,20 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
       splHistoryStore.get(targetKey),
     ]);
     if (srcSpl && tgtSpl) {
+      const fromSource = new Set(srcSpl.items);
       tgtSpl.items = mergeRunsInTimeOrder(tgtSpl.items, srcSpl.items);
+      // The target's primary metric, which the source may not have recorded under.
+      const unread = carryPrimaryReading(
+        tgtSpl.items.filter((i) => fromSource.has(i)),
+        srcSpl.metricKey,
+        tgtSpl.metricKey,
+      );
+      if (unread > 0) {
+        console.warn(
+          `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: ${scrub(unread)} item(s) from the source ` +
+            `never read ${scrub(tgtSpl.metricKey)}, the target's primary metric; their own readings are kept by name.`,
+        );
+      }
       tgtSpl.endedAt = laterEnd(tgtSpl.endedAt, srcSpl.endedAt);
       await splHistoryStore.upsert(tgtSpl);
       await deleteAnnounced(splHistoryStore, null, sourceKey);

@@ -384,7 +384,9 @@ it is a 3072-bit RSA key. A key already there is kept, and held to the same chec
 that fails it leaves the updater uninstalled, with a warning naming
 `STAGE_REPLACE_SIGNING_KEY`. The scheduled task `StageUtilityKiosk`
 runs it at every sign-in and every minute, as the account that ran the installer;
-it finds the server and opens the browser on the device's `/enroll` address. The
+it finds the server and opens the browser on the device's `/enroll` address, by way
+of a start page in its own folder, so the token is on no command line (see
+[Discovery](#discovery) for what it takes as a server). The
 discovery port is in the `port` file beside it (`STAGE_KIOSK_PORT` at install, 8789
 by default). A launcher with no `device-id` or `token` opens nothing: it logs why
 and exits 1, so Task Scheduler shows the task failed.
@@ -398,9 +400,10 @@ count for the task, so it is named). No other account can read the token or add 
 file. Program Files, where the updater, its key and `update-from` live, is
 writable by administrators only, as Windows sets it.
 
-A state folder that is already locked that way is kept where it is. Any other (an
-older installer's, which let any user add files and links, one another account
-made first, one whose ACL was changed) is moved aside whole, to
+A state folder that is already locked that way, with nothing in it that is a link or
+that another account owns, is kept where it is. Any other (an older installer's,
+which let any user add files and links, one another account made first, one whose
+ACL was changed, one holding a file another account wrote) is moved aside whole, to
 `%PROGRAMDATA%\StageUtility.old-<id>`, and a new, locked one is made in its place;
 the installer says where it moved it. Before the move it stops the kiosk browser
 running from that folder and disables the logon task; however the installer ends,
@@ -423,7 +426,11 @@ explicit ones included, so what is in it loses what it inherited. The new state
 folder is locked the same way. A folder already there is relocked in one step, so it
 never passes through a moment of inheriting from `%PROGRAMDATA%`, which lets every
 user read and create files. A new folder inherits for the moment between its creation
-and its lock, while it is still empty and holds no token. The `token` in it is
+and its lock, while it is still empty and holds no token; anything that appears in
+it meanwhile stops the install. A folder that appears at that path in the moment
+after the old one is moved aside was made by something else, and is refused, `was
+made by something else while this ran`, with nothing written into it. The installer
+sets Administrators as the owner of each file it writes there. The `token` in it is
 deleted once it is carried over. A folder moved aside that turns out to be a link
 is refused, `(a link)`. One another account made is left as it is: that account
 could read everything in it all along, and as its owner could undo any lock, so
@@ -445,14 +452,19 @@ appears under *Not set up yet*: the server pins the token the PC showed since th
 release. Until the release, the old token still opens the screen.
 
 The launcher writes only to its account's own `%LOCALAPPDATA%\StageUtility`: the
-server binding (`bound-to`), the browser profile (`browser`) and its log,
+server binding (`bound-to`), the browser profile (`browser`), the start page the
+browser opens (`start.html`, which holds the `/enroll` address with the token, so
+that the browser's command line does not) and its log,
 `kiosk.log`, one `[kiosk]` line for each failure or decision, never one a minute
 for a launch that worked, kept under 256 KB with one older file beside it. A
 launcher put in place by an older install's updater, before the installer has
 been run again, reads `bound-to` from the state folder while its own folder has
 none.
 
-**Where it downloads from.** The address in `STAGE_DOWNLOAD_FROM` if set, else
+**Where it downloads from.** Every download, by the installer and by the updater,
+is from that server itself, and follows no redirect: the server never answers one
+with a redirect, so one is refused rather than followed elsewhere, or from `https`
+down to `http`. The address in `STAGE_DOWNLOAD_FROM` if set, else
 `STAGE_SERVER` (which also pins the PC to that server, as on a Mac), else the one the
 server stamped into the installer when it served it, else the `server` file of an
 earlier install. An installer saved and run by hand has no stamped address:
@@ -472,7 +484,8 @@ key the installer left beside the updater, checks that it parses, and moves it o
 `kiosk.ps1`. Nothing restarts: the new launcher
 runs at the next sign-in, or the next time the browser exits. Before it downloads
 anything it checks that only SYSTEM and Administrators own or can write the state
-folder and `kiosk.ps1`, and after the move it gives `kiosk.ps1` the folder's ACL
+folder and `kiosk.ps1`, and that nothing in the folder is a link or owned by
+another account (the same the installer refuses to keep), and after the move it gives `kiosk.ps1` the folder's ACL
 rather than the one it was staged under. The installer stages its own downloads in
 the same folder, never in `%PROGRAMDATA%`, where an older install let any user
 create files. Any failure leaves `kiosk.ps1` as it was. The switch *Update Mac output
@@ -485,7 +498,7 @@ How a failure is held depends on whether it would happen again:
 | Failure | Reported as | Then |
 |---|---|---|
 | The download of the launcher or its signature fails or times out, or the server has no signature to give (`signature missing`) | `retrying`, with the reason | Not downloaded again for 30 minutes, then 1, 2, 4 and at most 6 hours between tries while it keeps failing; the wait starts over on success or a new launcher. The PC still checks in every five minutes, so it stays listed |
-| The SHA-256 does not match, the signature does not verify (`signature invalid`), no readable key is installed (`signature not checked`), the download does not parse, the server named no SHA-256, `kiosk.ps1` is a link, or the state folder or `kiosk.ps1` is owned or writable by an account other than SYSTEM and Administrators (`not replaced: … run the installer again to lock it`; a folder whose ACL was changed after install) | `failed` | The server does not offer that launcher again until someone presses **Try again** in Screen settings > Device |
+| The SHA-256 does not match, the signature does not verify (`signature invalid`), no readable key is installed (`signature not checked`), the download does not parse, the server named no SHA-256, `kiosk.ps1` is a link, the state folder or `kiosk.ps1` is owned or writable by an account other than SYSTEM and Administrators, or a file in the folder is a link or owned by another account (`not replaced: … run the installer again to lock it`; a folder whose ACL was changed after install) | `failed` | The server does not offer that launcher again until someone presses **Try again** in Screen settings > Device |
 
 A launcher updated more than a day ago is reported as `idle` again, so Screens stops
 saying it takes effect at the next sign-in.
@@ -664,7 +677,9 @@ A device learns all of this from the server's answer to its probe, which says
 whether the device is set up on the server answering. It remembers a server only
 once one says yes: a server that merely answered it, with a Screens page open, has
 claimed nothing. When more than one server answers the same probe, the answer from
-the server it remembers wins, then one from a server it is set up on.
+the server it remembers wins, then one from a server it is set up on, then the
+first to arrive, on every kiosk agent. An answer the agent ignores for its shape
+(see [Discovery](#discovery)) is dropped first, so it is never the first.
 
 A Mac output helper output keeps probing every 30 s, so it hears a release within
 half a minute. A Pi, Linux, macOS or Windows kiosk probes only when it starts, and
@@ -791,11 +806,18 @@ followed by hex digits. The port is 1 to 65535 and not one the browser blocks (t
 [Fetch standard's bad ports](https://fetch.spec.whatwg.org/#port-blocking), such as
 22 or 6000). A server id is only letters, digits, `.`, `_` and `-`. The kiosk
 ignores a `server` file, or a discovery reply, that is not in that shape, and says so in `journalctl -u stage-utility-kiosk`; the installer
-refuses such a `STAGE_SERVER`. A Mac's `--browser` kiosk holds a discovery reply to
+refuses such a `STAGE_SERVER`. A Windows kiosk holds a `server` file and every
+reply to the same rules, and says so in its `kiosk.log`; it also ignores a `server`
+file that SYSTEM or Administrators do not own, or that is a link (an
+administrator writes it, so one anybody else wrote could point the screen, and its
+token, at a server of theirs), and finds the server by discovery instead.
+A Mac's `--browser` kiosk holds a discovery reply to
 the same rules, and skips a reply that fails them on one network without missing a
 server answering on the next. It says so in the system log, which
-`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'` reads. It does not
-check its `server` file or a `STAGE_SERVER`. This is a check on form only. It does not
+`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'` reads. It holds its
+`server` file to the same rules: one that is not such an address is ignored, with a
+`[kiosk]` line in the system log, and the Mac finds its server by discovery instead. The
+installer refuses such a `STAGE_SERVER` as the Linux one does. This is a check on form only. It does not
 tell a Stage Utility server's reply from one sent by any other host on the network,
 which a well-formed reply can still come from.
 
