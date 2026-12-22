@@ -19,7 +19,8 @@
 export const MASK = "••••";
 
 /**
- * What a password INPUT is seeded with when a secret is stored.
+ * What a form holds for a stored secret, and its password input shows as the
+ * placeholder of an empty field (renderer/lib/mask-field.ts), never as its value.
  *
  * Longer than {@link MASK} and always has been: a four-bullet password field
  * reads as a four-character password. It lives beside MASK rather than in the
