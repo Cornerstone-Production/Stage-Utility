@@ -446,6 +446,7 @@ for (const [script, available] of SCRIPT_LIST) {
         const r = runUpdate(script, { changes: ["README.md"], restart: { url: g.url, serverPid: stranger.pid } });
         assert.equal(r.head, r.second, "the build is installed");
         assert.equal(alive(stranger.pid), true, "the process holding the old server's pid must not be signalled");
+        assert.equal(r.restartPending, true, "the restart is left pending, so a server still running does not wait on it forever");
         assert.match(
           script === "update.sh" ? r.liveLog : r.updateLog,
           new RegExp(`not signalling pid ${stranger.pid}, which is no longer the server this update started beside`),
@@ -672,11 +673,14 @@ describe("the scripts signal only the server they started beside", () => {
         ]);
         assert.equal(a, "signalled|");
         assert.equal(exited(same.pid), true, "the server it started beside is signalled");
-        assert.equal(b, `kept|not signalling pid ${becomes.pid}, which is no longer the server this update started beside: that process has exited, and the number may now be another process's`);
+        assert.equal(
+          b,
+          `kept|not signalling pid ${becomes.pid}, which is no longer the server this update started beside: that process has exited, and the number may now be another process's; the new build is installed and waits for a restart from Settings`,
+        );
         assert.equal(alive(becomes.pid), true, "the process that holds the pid now is not");
         assert.match(c, new RegExp(`^kept\\|restart held: the server's process \\(pid ${unknown.pid}\\) could not be identified when this update started`));
         assert.equal(alive(unknown.pid), true, "a server it could not identify is not signalled");
-        assert.deepEqual(["a", "b", "c"].map((n) => fs.existsSync(marker(n))), [false, false, true], "and its restart is left pending for the operator");
+        assert.deepEqual(["a", "b", "c"].map((n) => fs.existsSync(marker(n))), [false, true, true], "what is not signalled leaves the restart pending, for the operator");
       } finally {
         for (const p of [same, becomes, unknown]) p.end();
       }
@@ -838,6 +842,7 @@ exit $LASTEXITCODE
         const r = runInstall(script, g.url, stranger.pid);
         assert.equal(r.swapped, true);
         assert.equal(alive(stranger.pid), true, "the process holding the old server's pid must not be signalled");
+        assert.equal(r.restartPending, true, "the restart is left pending, so a server still running does not wait on it forever");
         assert.match(r.log, new RegExp(`^\\[update\\] not signalling pid ${stranger.pid}, which is no longer the server`, "m"), "and /log says why");
       } finally {
         g.close();

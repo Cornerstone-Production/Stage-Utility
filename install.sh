@@ -152,32 +152,46 @@ may_restart() {
 # The server's start time and command line. A pid alone does not name it for long:
 # an update can run for an hour, and a server that exits meanwhile frees its number
 # for any other process. Read as the script starts, while the server that spawned it
-# runs, and again just before it is signalled. Empty when no such process runs.
+# runs, and again just before it is signalled. Empty when no such process runs. On
+# Linux the start time is /proc's count of clock ticks since boot (field 22 of stat,
+# counted after the command name, which may hold spaces), which no change of the
+# clock moves; elsewhere it is ps's, which macOS reads from the kernel.
 server_identity() {
-  [ -n "${STAGE_UPDATE_SERVER_PID:-}" ] || return 0
-  ps -o lstart=,command= -p "$STAGE_UPDATE_SERVER_PID" 2>/dev/null || true
+  local pid="${STAGE_UPDATE_SERVER_PID:-}" stat rest
+  local -a fields
+  [ -n "$pid" ] || return 0
+  if [ -r "/proc/$pid/stat" ]; then
+    stat="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 0
+    rest="${stat##*) }"
+    read -r -a fields <<<"$rest"
+    printf '%s %s\n' "${fields[19]:-}" "$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline")"
+  else
+    ps -o lstart=,command= -p "$pid" 2>/dev/null || true
+  fi
 }
 
 # Signal the server to exit for its restart, only while its pid still names the
 # process this update started beside ($SERVER_ID, read by server_identity when the
-# script started). One that could not be read then is not signalled either: the
-# restart is left pending, for the operator, as a held one is. The same two
-# functions are in scripts/update.sh and install.sh, and their PowerShell twins in
-# update.ps1 and install.ps1; scripts/update-scripts.test.ts holds each pair to the
-# same text and runs all four. Returns 0 when it signalled; otherwise prints why not.
+# script started). One that could not be read then is not signalled either. Whatever
+# is not signalled leaves the restart pending, as a held one does, so a server still
+# running offers it in Settings rather than waiting on a restart that is not coming.
+# The same two functions are in scripts/update.sh and install.sh, and their
+# PowerShell twins in update.ps1 and install.ps1; scripts/update-scripts.test.ts holds
+# each pair to the same text and runs all four. Returns 0 when it signalled;
+# otherwise prints why not.
 stop_server() {
-  local pid="${STAGE_UPDATE_SERVER_PID:-}"
+  local pid="${STAGE_UPDATE_SERVER_PID:-}" why
   if [ -z "$SERVER_ID" ]; then
-    [ -z "${STAGE_UPDATE_RESTART_PENDING:-}" ] || date -u +%Y-%m-%dT%H:%M:%SZ >"$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
-    echo "restart held: the server's process (pid $pid) could not be identified when this update started, so it is not signalled; the new build is installed and waits for a restart from Settings"
-    return 1
+    why="restart held: the server's process (pid $pid) could not be identified when this update started, so it is not signalled"
+  elif [ "$(server_identity)" != "$SERVER_ID" ]; then
+    why="not signalling pid $pid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
+  elif kill "$pid" 2>/dev/null; then
+    return 0
+  else
+    why="could not signal the server (pid $pid)"
   fi
-  if [ "$(server_identity)" != "$SERVER_ID" ]; then
-    echo "not signalling pid $pid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
-    return 1
-  fi
-  kill "$pid" 2>/dev/null && return 0
-  echo "could not signal the server (pid $pid); it may have already exited"
+  [ -z "${STAGE_UPDATE_RESTART_PENDING:-}" ] || date -u +%Y-%m-%dT%H:%M:%SZ >"$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
+  echo "$why; the new build is installed and waits for a restart from Settings"
   return 1
 }
 SERVER_ID="$(server_identity)"

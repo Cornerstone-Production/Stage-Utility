@@ -58,9 +58,10 @@ process: each script reads the server's start time and command line (on Windows 
 start time and name) as it starts, and signals the pid only while it still names
 that process (`[update] not signalling pid N, which is no longer the server this
 update started beside …` otherwise, which also lands in `update.log`). One whose
-identity could not be read at the start is not signalled, and its restart is left
-pending for the operator (`[update] restart held: the server's process (pid N)
-could not be identified …`). On failure it writes the result and leaves the
+identity could not be read at the start is not signalled either (`[update] restart
+held: the server's process (pid N) could not be identified …`). Either way the
+restart is left pending, for the operator to take from Settings. On failure it
+writes the result and leaves the
 server running on the old build. A result stamped in the second the update started
 counts as this update's.
 
