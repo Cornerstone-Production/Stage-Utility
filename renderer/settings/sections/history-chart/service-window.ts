@@ -1,10 +1,12 @@
-// When the service proper began and ended: ONE answer shared by both charts, so a
-// band on one and not the other never reads as a difference in the data (SPL
-// recording starts at the first plan item, usually "Doors", so its own start put
-// the window at the chart's edge and the hatch never drew).
+// When the service proper began and ended: ONE answer shared by both charts. They had two:
+// attendance used its own `serviceStartedAt` and sound passed the SPL recording's start, but SPL
+// recording starts at the first plan item, usually "Doors", so the window began where the chart
+// began and the hatch never drew. The two charts sit one above the other on one x scale; a band
+// on one and not the other reads as a difference in the data.
 //
-// The timeline is the authority; the attendance record is the fallback, because
-// a service whose timeline has not opened yet still has an attendance curve.
+// The timeline is the authority: the service proper starts at the first item that is not
+// pre-service, which is what the operator marked. The attendance record's `serviceStartedAt` is
+// the fallback, because a service whose timeline has not opened yet still has an attendance curve.
 
 /** Both records, narrowed so a caller with only one need not invent the other. */
 export interface ServiceWindowSources {
@@ -23,9 +25,12 @@ export function serviceWindowOf({ timeline, attendance }: ServiceWindowSources):
   const firstInService = items.find((it) => !it.preService && it.startedAt);
   const startedAt = firstInService?.startedAt ?? attendance?.serviceStartedAt ?? null;
 
-  // No end while an in-service item runs on an open timeline (the recorders close
-  // and reopen records as live mode drops, so the running item is the answer). A
-  // closed record is not live, whatever item it left open.
+  // No end while an in-service item runs on an open timeline, whatever the attendance record
+  // says: the recorders close their records the moment live mode drops and reopen them on the
+  // next item, and a page can hold one record's close frame after another's reopen, so the running
+  // item is the answer. (Taking the last ENDED item hatched the live item, the message
+  // mid-service, as "after the service".) A closed record is not live, whatever item it left
+  // open: its last ended item still marks the taper.
   const running = !timeline?.endedAt && items.some((it) => !it.preService && it.startedAt && !it.endedAt);
   if (running) return { startedAt, endedAt: null };
 
@@ -38,8 +43,9 @@ export function serviceWindowOf({ timeline, attendance }: ServiceWindowSources):
   );
   const endedAt = attendance?.endedAt ?? lastEnded ?? null;
 
-  // A backwards window (a mis-stamped record, a bad merge) would paint the whole
-  // plot as "after the service": drop the end.
+  // A window that runs backwards is not a window. It happens when a timeline's only in-service
+  // item starts after the attendance record has closed (a mis-stamped record, or a merge that
+  // went wrong); drawing it paints the whole plot as "after the service". Drop the end.
   if (startedAt && endedAt && Date.parse(endedAt) <= Date.parse(startedAt)) {
     return { startedAt, endedAt: null };
   }

@@ -2,11 +2,13 @@
 // plot (one line per series, hatched outside the service window), and the item
 // lane on the same x scale. Theme tokens only, no colour literal.
 //
-// NOT UNIT-TESTED: jsdom lays nothing out (every box is 0, no stylesheet), so a
-// test cannot see a hatch on the wrong rect or a label overflowing its block;
-// those were checked in a headless browser. Tests cover the arithmetic
-// (geometry.ts, lane.ts) and the structure (which elements exist, that the path
-// element survives a live append).
+// Type is IBM Plex Sans for prose and Plex Mono for every number and axis label.
+//
+// NOT UNIT-TESTED: jsdom lays nothing out (every element reports offsetWidth 0,
+// getBoundingClientRect() is all zeros, no stylesheet is loaded), so a test cannot see a hatch on
+// the wrong rect, a label that overflows its block, or a 20px value that came out 13px; those were
+// checked in a headless browser against a real record. Tests cover the arithmetic (geometry.ts,
+// lane.ts) and the structure (which elements exist, that the path element survives a live append).
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -42,15 +44,17 @@ import { maxOf, minOf } from "../../../lib/extent";
 /** Sampling gap past which the line breaks rather than spanning the silence. */
 const GAP_MS = 3 * 60_000;
 
-/** The width below which the lane keeps only its in-service row and labels drop to
- *  rundown numbers: the chart's own floor (how much room a BLOCK has), not Tailwind's `sm`. */
+/** The width below which the lane keeps only its in-service row and labels drop to rundown numbers.
+ *  Tailwind's `sm` is 640; this is the chart's own floor, named in the spec, and it is about how much
+ *  room a BLOCK has, not the page. */
 const NARROW_PX = 600;
 
 const LANE_FONT = "500 11px \"IBM Plex Mono\", ui-monospace, monospace";
 
-/** A dated mark under the x axis: a triangle, a dashed guide up the plot, and a label
- *  when there is room. ONLY the Trends chart passes these: on a single service's plot
- *  "we moved to two services" would read as something that happened during it. */
+/** A dated mark under the x axis: a triangle, a dashed guide up the plot, and a label when there is
+ *  room. ONLY the Trends chart passes these. A single service's chart never carries one: "we moved to
+ *  two services" is a statement about the history, not about the 9 o'clock on the 13th, and drawn
+ *  across one morning's plot it would read as something that happened during that service. */
 export interface ChartMilestone {
   id: string;
   /** Epoch ms. */
@@ -58,9 +62,11 @@ export interface ChartMilestone {
   label: string;
   /** The operator's own entry, or one derived from a series title changing; the hover label says which. */
   kind: "operator" | "series";
-  /** The `ChartSeries.id` this mark belongs to, or absent for every series. A scoped
-   *  mark is drawn ONLY while its series is (else it reads as a statement about
-   *  whatever is still on screen) and takes its colour; an unscoped one stays neutral. */
+  /** The `ChartSeries.id` this mark belongs to, or absent for every series. A scoped mark is drawn
+   *  ONLY while its series is, and takes that series' colour: "Moved to two services" against the Weekend
+   *  line is a statement about the weekend, and left drawn after the Weekend series is switched off it
+   *  reads as a statement about whatever is still on screen. An unscoped mark stays neutral, because a
+   *  colour would claim a series it does not have. */
   seriesId?: string | null;
 }
 
@@ -94,7 +100,8 @@ export interface HistoryChartProps {
   /** A right-click or long press on a legend entry or the plot. `id` is the entry's series,
    *  or null for the plot (a 2px line is not reliably hit), where the menu lists every series. */
   onSeriesMenu?: (id: string | null, at: { x: number; y: number }) => void;
-  /** Whether an item's `peakLabel` draws its tick on the lane. Default true. */
+  /** Whether an item's `peakLabel` draws its tick on the lane. Default true. A chart whose items carry
+   *  no `peakLabel` never draws one whatever this says, so only the sound chart has anything to turn off. */
   peakMarks?: boolean;
   /** Take the hovered instant and draw it YOURSELF; passing it removes the strip (a chart
    *  cannot both hand the hover over and print it). For a chart with no at-rest figures,
@@ -154,8 +161,9 @@ export function HistoryChart({
   const [hoverPeak, setHoverPeak] = useState<string | null>(null);
   const [focusPeak, setFocusPeak] = useState<string | null>(null);
 
-  // 1 unit = 1 px: the viewBox tracks the measured width so a label's CSS-px width compares
-  // directly with a segment's width; a fixed viewBox would drift the label rule with the window.
+  // 1 unit = 1 px: the SVG's viewBox tracks the measured container width rather than a fixed 600, so a
+  // measured label width in CSS px compares directly against a segment's width in plot units. With a
+  // fixed viewBox the two differ by the scale factor and the label rule silently drifts with the window.
   // jsdom reports 0 for every box; keep the default rather than collapsing the chart.
   const width = chartWidth(useElementSize(hostRef).w);
 
@@ -167,7 +175,8 @@ export function HistoryChart({
   const plotX1 = W - PAD_R;
   /** What is actually drawn; `series` is the whole offering (ChartSeries.on). */
   const shown = useMemo(() => series.filter((s) => s.on !== false), [series]);
-  // The peak row is reserved only when a peak triangle will be drawn. Everything below derives from `plotY0`.
+  // The peak row is reserved only when a peak triangle will be drawn, so every other chart keeps exactly
+  // the height it had. Everything below derives from `plotY0`, which is what keeps the hover rows honest.
   const peakPoints = useMemo(() => {
     if (!peakMarks) return [];
     const primary = shown.find((s) => s.role === "primary");
@@ -185,7 +194,8 @@ export function HistoryChart({
   const plotY0 = PAD_T + peakRowH;
   const plotY1 = plotY0 + PLOT_H;
   const marks = milestones ?? [];
-  // The milestone band sits between the axis and the item lane; no milestones, no band.
+  // The milestone band sits between the axis and the item lane, so a chart with both keeps them apart; a
+  // chart with no milestones loses the band rather than carrying 24px of empty height.
   const markY0 = plotY1 + AXIS_H;
   const markBandH = marks.length ? MARK_BAND_H : 0;
   const laneY0 = markY0 + markBandH;
@@ -196,7 +206,8 @@ export function HistoryChart({
   const firstT = all.length ? minOf(all.map((p) => p.t)) : NaN;
   const lastT = all.length ? maxOf(all.map((p) => p.t)) : NaN;
   const now = useWallClock(live, nowMs);
-  // A live record's right edge is the clock, not the newest sample: a quiet counter shows empty axis, not stopped time.
+  // A live record's right edge is the clock, not the newest sample: a service whose counter has been quiet
+  // for two minutes should show two minutes of empty axis, not stop time.
   const rightT = live ? Math.max(lastT, now) : lastT;
   const targetEnd = Number.isFinite(firstT) ? (live ? tenMinuteDomainEnd(firstT, rightT) : rightT) : NaN;
   const domainEnd = useEasedValue(targetEnd, live && !reduced ? EASE_MS : 0);
@@ -207,8 +218,9 @@ export function HistoryChart({
   const yOf = (v: number) => plotY1 - ((v - axis.lo) / (axis.hi - axis.lo || 1)) * PLOT_H;
   const project = (p: ChartPoint) => ({ x: xOf(p.t), y: yOf(p.v) });
 
-  /** Marks actually drawn: inside the domain and, if scoped, only while its series is on,
-   *  so "room before the next mark" measures against the next DRAWN mark. */
+  /** Marks actually drawn: inside the domain and, if scoped, only while its series is on. Hoisted out of
+   *  the render so the "room before the next mark" rule measures against the next DRAWN mark rather than
+   *  the next one in the list, which may not be on screen. */
   const drawnMarks = marks.filter((m) => {
     const x = xOf(m.t);
     if (!Number.isFinite(x) || x < plotX0 || x > plotX1) return false;
@@ -226,12 +238,14 @@ export function HistoryChart({
     () => (xAxis === "date" ? dateTicks(domainStart, domainEnd) : timeTicks(domainStart, domainEnd)),
     [domainStart, domainEnd, xAxis],
   );
-  // A tick's words, all in the APP's zone (the one the ticks are placed in; the browser's
-  // would name the wrong day). THE YEAR APPEARS once the domain crosses one, or two
-  // "Sep 20" labels a year apart are indistinguishable.
+  // A tick's words: dates on a trend, times of day on a service. All in the APP's zone, the one the ticks
+  // are placed in: a label read in the browser's zone names the wrong day (or year) whenever the two
+  // disagree. THE YEAR APPEARS once the domain crosses one, which the All range routinely does: "Sep 20"
+  // beside "Sep 20" a year apart is two identical labels on one axis.
   const spansYears = Number.isFinite(domainStart) && Number.isFinite(domainEnd)
     && zonedParts(domainStart, displayTimeZone()).year !== zonedParts(domainEnd, displayTimeZone()).year;
-  // A clock axis stepped in whole days names the day: "00:00" under every tick says nothing.
+  // A clock axis stepped in whole days (a record that ran on for days) names the day: "00:00" under every
+  // tick says nothing.
   const axisText = (t: number) =>
     xAxis === "date"
       ? formatDate(t, spansYears ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" })
@@ -257,9 +271,10 @@ export function HistoryChart({
     [items, domainStart, domainEnd, live, now, plotX0, plotX1],
   );
 
-  // Where each row starts once overlapping items are stacked. The PRE row's extra lanes
-  // push the service row down, or a pre item in lane 1 and an in-service item in lane 0
-  // draw on top of each other: the invisibility the stacking exists to fix.
+  // Where each row starts once overlapping items are stacked. The PRE row's extra lanes push the service row
+  // down: without that a pre item in lane 1 and an in-service item in lane 0 both land on line 1 and draw on
+  // top of each other, the exact invisibility the stacking was added to fix, moved one row over (seen on the
+  // 17 Sep record, "10 min Warning" sat underneath "VIDEO: Pre-roll").
   const lastLaneIn = (row: "pre" | "service") =>
     segments.reduce((m, seg) => (seg.row === row ? Math.max(m, seg.lane) : m), -1);
   const preLines = narrow ? 0 : lastLaneIn("pre") + 1;
@@ -281,13 +296,15 @@ export function HistoryChart({
   const pointerT = hoverX != null && Number.isFinite(domainStart)
     ? domainStart + ((hoverX - plotX0) / (plotX1 - plotX0)) * span
     : null;
-  // A peak under the pointer wins; focus answers only while the pointer is off the plot
-  // (a click leaves the triangle focused, and it must not hold the readout).
+  // A peak under the pointer wins; focus answers only while the pointer is off the plot. A click on a
+  // triangle leaves it focused, and it must not hold the readout once the pointer is somewhere else.
   const activePeakKey = hoverX != null ? hoverPeak : focusPeak;
   const activePeak = peakPoints.find((p) => peakKey(p.item) === activePeakKey) ?? null;
-  /** The instant the pointer's readout is ABOUT. Snapped to the nearest drawn node on a DATE
-   *  axis (a date on screen must be a day something happened); left alone on a CLOCK axis,
-   *  where samples are 30s apart and snapping would make the crosshair stutter. */
+  /** The instant the pointer's readout is ABOUT. On a DATE axis it is snapped to the nearest drawn node,
+   *  because the label there is a calendar day and hovering sixteen weeks of Sundays answered "Feb 3", a
+   *  Tuesday nothing was recorded on, beside Feb 1's figure: a date on screen must be a day something
+   *  happened. Left alone on a CLOCK axis, where one service's samples are thirty seconds apart so the
+   *  pointer is already on one, and snapping a crosshair that follows the cursor would make it stutter. */
   const snappedT = pointerT != null && xAxis === "date" ? nearestNodeT(shown, pointerT) ?? pointerT : pointerT;
   /** The instant the readout is about: a peak's own, or the pointer's. */
   const hoverT = activePeak ? activePeak.t : snappedT;
@@ -321,7 +338,9 @@ export function HistoryChart({
   const hoverStrip: StripHover | null = hoverT == null
     ? null
     : {
-      // `axisText`: the axis's own words (a time on a service's chart, a date on a trend's).
+      // `axisText`: what the AXIS under the pointer is labelled in (a time of day on a service's chart, a date
+      // on a trend's). It was `formatClock` whatever the axis, so hovering sixteen weeks of Sundays answered
+      // "2:32 pm", a reading of a scale this chart does not have.
       time: axisText(hoverT),
       values: hoverValues,
       item: litItem ? stripItem(litItem) : null,
@@ -336,10 +355,12 @@ export function HistoryChart({
     }
     : null;
 
-  // Hand the hovered instant to a caller that draws it ITSELF (the Trends card's subtitle
-  // line, since an overlay hid the line where it is highest). From an EFFECT keyed on the
-  // readout's CONTENT: a parent's setState during render is a React warning, and
-  // `hoverStrip` is a fresh object every render. Nothing is serialised when nobody asked.
+  // Hand the hovered instant to a caller that draws it ITSELF: the Trends card puts it on its own subtitle
+  // line, where it replaces a sentence rather than covering the plot (an overlay hid the line exactly where a
+  // line is highest, however narrow or transparent). From an EFFECT keyed on the readout's CONTENT: calling a
+  // parent's setState during this render is a React warning, and `hoverStrip` is a fresh object every render,
+  // so depending on it directly would fire every time. Nothing is reported or serialised when nobody asked, so
+  // the two service-page charts (a strip, no `onHover`) never pay for it.
   const reportedHover = onHover && all.length ? hoverStrip : null;
   const hoverKey = reportedHover ? JSON.stringify(reportedHover) : "";
   const onHoverRef = useLatestRef(onHover);
@@ -348,7 +369,8 @@ export function HistoryChart({
     // `reportedHover` is rebuilt every render; `hoverKey` is what is IN it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hoverKey]);
-  // A chart that goes away leaves no readout behind it.
+  // A chart that goes away leaves no readout behind it: the card would keep whatever was last under the
+  // pointer, as a sentence that has lost the thing it was describing.
   useEffect(() => () => onHoverRef.current?.(null), [onHoverRef]);
 
   function onMove(e: React.PointerEvent<SVGSVGElement>) {
@@ -377,13 +399,16 @@ export function HistoryChart({
     );
   }
 
-  // The legend renders in BOTH branches: it is the only way a series comes back, so
-  // dropping it from the empty branch left no control to undo switching every series off.
+  // The legend renders in BOTH branches: it is the only way a series comes back. The empty branch used to drop
+  // it, so switching every series off left a note saying there was nothing to draw and no control on the page
+  // that could undo it.
   const legend = (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption2 text-fg-muted">
       {series.map((s) => {
         const on = s.on !== false;
-        // The swatch IS the line: a 2px rule in the series colour, dashed when the line is.
+        // The swatch IS the line: a 2px rule in the series colour, dashed when the line is. A filled dot for solid
+        // and a rule for dashed were two kinds of mark, and on the trend chart (every series a solid line of one
+        // weight) a row of identical dots said nothing about which line was which.
         const swatch = (
           <span
             className={cn("inline-block w-3.5 border-t-2", s.dashed && "border-dashed")}
@@ -408,7 +433,8 @@ export function HistoryChart({
           </LegendToggle>
         );
       })}
-      {/* The peak triangle, NAMED; the swatch is the mark itself, in the primary series' colour. */}
+      {/* The peak triangle, NAMED (the first thing anybody asked about the sound chart was what its mark was); the
+          swatch is the mark itself, in the primary series' colour. */}
       {peakPoints.length > 0 && (
         <span data-legend-peak-mark className="inline-flex items-center gap-1.5">
           <svg width="12" height="9" viewBox="0 0 12 9" aria-hidden="true">
@@ -426,8 +452,9 @@ export function HistoryChart({
           Before / after service
         </span>
       )}
-      {/* Names the triangles under the axis (each is 8px of glyph carrying the only copy of a
-          sentence); at the right end, away from the series entries, because it names a mark. */}
+      {/* What the triangles under the axis are: each is 8px of glyph carrying the only copy of a sentence, and
+          without this the chart had a row of unexplained marks. At the right end, away from the series entries,
+          because it names a mark rather than a line. */}
       {marks.length > 0 && (
         <span data-legend-milestones className="ml-auto text-fg-subtle">
           ▲ milestone · hover for the label
@@ -438,9 +465,11 @@ export function HistoryChart({
 
   if (!all.length) {
     return (
-      // THE REF GOES ON BOTH BRANCHES. The width observer (useElementSize) attaches once, on
-      // mount, and returns early without the host; a chart whose data arrives AFTER the first
-      // paint (sound) would mount empty and stay at its 640px default for the page's life.
+      // THE REF GOES ON BOTH BRANCHES. The width measurement (useElementSize) runs once, on mount, and returns
+      // early when the host is not there. This branch used to render without the ref, so a section whose data
+      // arrives AFTER the first paint (the sound chart, which fetches its series) mounted empty, the observer
+      // was never attached, and the chart stayed at its 640px default: a half-width plot letterboxed in the
+      // middle of a 1,256px card, for the rest of the page's life.
       <div className="flex flex-col gap-3" ref={hostRef}>
         {!onHover && <StatStrip figures={figures} hover={null} live={null} right={customize} />}
         <div
@@ -456,7 +485,7 @@ export function HistoryChart({
 
   return (
     <div className="flex flex-col gap-3" ref={hostRef}>
-      {/* No strip when the caller draws the readout itself (`onHover`). */}
+      {/* No strip when the caller draws the readout itself (`onHover`): an empty one in flow is a void the height of a figure. */}
       {!onHover && <StatStrip figures={figures} hover={hoverStrip} live={liveStrip} right={customize} />}
       <svg
         ref={svgRef}
@@ -481,7 +510,8 @@ export function HistoryChart({
         }}
       >
         <defs>
-          {/* 45° hatch for the time outside the service window: a pattern, not a tint ("dimmed data" vs "not the service"). */}
+          {/* 45° hatch for the time outside the service window. A pattern, not a flat tint: a tint reads as "dimmed
+              data", a hatch reads as "not the service". */}
           <pattern id={`${uid}-hatch`} width={6} height={6} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <line x1={0} y1={0} x2={0} y2={6} stroke="var(--color-line)" strokeWidth={1} />
           </pattern>
@@ -493,7 +523,8 @@ export function HistoryChart({
           ))}
         </defs>
 
-        {/* Grid at the y ticks. No plot-area fill: two stacked charts read as one surface. */}
+        {/* Grid at the y ticks. No plot-area fill: the plot's background is the card's, so two charts stacked read as
+            one surface. */}
         {axis.ticks.map((t) => (
           <g key={t}>
             <line
@@ -542,8 +573,9 @@ export function HistoryChart({
         {/* Series. Paths are keyed by series id and run index, NEVER sample count, so an append
             updates `d` on the existing element (history-chart-live.test.tsx). */}
         {shown.map((s) => {
-          // A PROVISIONAL last point comes off the solid line (drawn dashed below). `s.points`
-          // stays whole: hover must still answer about the day in progress.
+          // A PROVISIONAL last point comes off the solid line and is drawn as its own dashed segment below, so every
+          // earlier stretch stays solid. `s.points` is left whole: hover still reads the nearest sample from it, and
+          // the readout must be able to answer about the day in progress.
           const drawn = s.provisional && s.points.length > 1 ? s.points.slice(0, -1) : s.points;
           const runs = s.runs ?? splitRuns(drawn, s.gapMs ?? GAP_MS);
           return (
@@ -575,16 +607,19 @@ export function HistoryChart({
           );
         })}
 
-        {/* The segment into an unfinished day, and its node: a child component per series because it holds a hook. */}
+        {/* The segment into a day that has not finished, and its node. One CHILD COMPONENT per series because it holds
+            a hook: the value eases toward each new reading instead of stepping to it. */}
         {shown.map((s) =>
           s.provisional && s.points.length >= 2
             ? <ProvisionalTail key={`${s.id}-prov`} series={s} xOf={xOf} yOf={yOf} reduced={reduced} />
             : null,
         )}
 
-        {/* The stretch that just arrived, drawn in over 200ms. A SEPARATE element on purpose:
-            restarting a CSS animation on the series path would need a keyed remount, which
-            the live guard forbids. Keyed by the newest timestamp, it replays per append. */}
+        {/* The stretch that just arrived, drawn in over 200ms on top of the line it is already part of. A SEPARATE
+            element on purpose: animating the series path itself would mean restarting a CSS animation on an element
+            React is deliberately keeping, and a keyed remount to force the restart is exactly what the live guard
+            exists to prevent. This one is keyed by the newest sample's timestamp, so it remounts (and replays) per
+            append and takes the persistent path with it nowhere. */}
         {live && !reduced && shown.map((s) => {
           const n = s.points.length;
           if (n < 2) return null;
@@ -622,7 +657,9 @@ export function HistoryChart({
           );
         })()}
 
-        {/* Time axis. A label that would hang off either edge is dropped; its tick stays. */}
+        {/* Time axis. Ticks on the clock's own half-hours (ten minutes on a short domain), not just the two ends: two
+            labels two hours apart say nothing about where a bump happened. A label that would hang off either edge
+            is dropped; its tick stays. */}
         {axisTicks.map((t) => {
           const x = xOf(t);
           const label = axisText(t);
@@ -702,14 +739,16 @@ export function HistoryChart({
           );
         })}
 
-        {/* Milestones: a label only when it fits the gap to the next mark, never clipped or
-            overprinted. The <title> carries the full one for the marks that got none. */}
+        {/* Milestones: a dashed guide up the plot, a triangle under the axis, and a label only when one fits in the gap to
+            the next mark; never clipped, never overprinting its neighbour. The <title> carries the full one, so hovering
+            answers for the marks that could not be labelled as well as the ones that could. */}
         {drawnMarks.map((m) => {
           const x = xOf(m.t);
           // Whole label or none — see keepMilestoneLabels.
           const label = labelledMarks.has(m.id) ? m.label : "";
           const active = hoverMark === m.id;
-          // A scoped mark takes its series' colour; an unscoped one stays neutral (a colour would claim a series).
+          // A scoped mark takes its series' colour, so which line it is about is readable without hovering it. An
+          // unscoped one stays neutral: a colour would claim a series it does not have.
           const own = m.seriesId ? shown.find((s) => s.id === m.seriesId)?.color : undefined;
           const resting = own ?? "var(--color-fg-muted)";
           const restingGuide = own ?? "var(--color-line-strong)";
@@ -719,7 +758,8 @@ export function HistoryChart({
               data-milestone={m.id}
               data-milestone-kind={m.kind}
               data-milestone-series={m.seriesId ?? undefined}
-              // Focusable, the full label as its name: 8px of glyph carrying the only copy of a sentence.
+              // Focusable, with the full label as its name: the triangle is 8px of glyph carrying the only copy of a
+              // sentence, and reachable by pointer alone it was unreadable to a keyboard and a screen reader.
               role="button"
               tabIndex={0}
               aria-label={m.label}
@@ -745,7 +785,8 @@ export function HistoryChart({
                 d={`M${x - 4},${markY0 + 6}L${x + 4},${markY0 + 6}L${x},${markY0}Z`}
                 fill={active ? "var(--color-accent)" : resting}
               />
-              {/* A generous hit area: 8px of glyph is hard to land on. */}
+              {/* A generous hit area over the triangle: 8px of glyph is not something a finger, or a hurried pointer,
+                  reliably lands on. */}
               <rect x={x - 9} y={markY0} width={18} height={MARK_BAND_H} fill="transparent" />
               {(active || label) && (
                 <text
@@ -755,8 +796,9 @@ export function HistoryChart({
                   className="fill-fg-muted text-[11px]"
                   pointerEvents="none"
                 >
-                  {/* A hovered mark shows its label whether or not it won one at rest, fitted to the
-                      plot's right edge (the viewBox would clip it, which the label rule forbids). */}
+                  {/* A hovered mark shows its label whether or not it won one at rest (that is what hovering it is for),
+                      fitted to the plot's right edge: a long label on the last mark ran off the SVG and was clipped by
+                      the viewBox, the one thing the lane's own label rule forbids. */}
                   {active
                     ? fitLabel(m.label, Math.max(0, plotX1 - x - MARK_LABEL_OFFSET), measure)
                     : label}
@@ -766,8 +808,10 @@ export function HistoryChart({
           );
         })}
 
-        {/* Item peaks: a triangle above the plot at the item's loudest instant. Its line and
-            point draw only while the item is lit (hovered, focused), so no extra ink at rest. */}
+        {/* Item peaks: a downward triangle in the row above the plot, at the instant the item was loudest. Its line down
+            to the peak point and the point itself draw only while the item is lit (hovered here, on the line, on its
+            lane block, or focused), so the plot carries no extra ink at rest. The hit column covers the triangle and
+            the whole line. */}
         {peakPoints.length > 0 && (
           <line
             data-peak-row=""
@@ -837,8 +881,9 @@ export function HistoryChart({
           );
         })}
 
-        {/* Crosshair, at the instant the READOUT is about (a date axis's nearest recorded day,
-            not the raw pointer); on a clock axis it lands back where the cursor is. */}
+        {/* Crosshair, at the instant the READOUT is about, which on a date axis is the nearest recorded day, not the raw
+            pointer: a line standing between two Sundays beside a figure from one of them is the same lie the date used to
+            tell. On a clock axis `xOf(hoverT)` inverts the map the pointer came through, so it lands back at the cursor. */}
         {crosshairX != null && (
           <line
             data-crosshair=""
@@ -859,22 +904,23 @@ export function HistoryChart({
   );
 }
 
-/** How much air two axis labels need; two that abut read as one word. */
+/** How much air two axis labels need between them. Two that merely abut read as one word. */
 export const AXIS_LABEL_GAP = 6;
 
-/** How far a milestone's label sits right of its triangle, and the air two need between them. */
+/** How far a milestone's label sits right of its triangle, and how much air two of them need between them. */
 export const MARK_LABEL_OFFSET = 6;
 export const MARK_LABEL_GAP = 8;
 
 /**
- * Which milestones get a label (the triangle always draws). ALL OR NOTHING, and the
- * LATER mark wins: an ellipsised stub ("Wor…" against "Worth the Risk") reads as one
- * broken label and names neither. A mark is labelled only when its label fits WHOLE in
- * the room before the next LABELLED mark; the walk runs right to left so the later of two
- * colliding marks keeps its words (the right edge is the recent end), and a dropped label
- * frees the room before it. The full label stays on `<title>` and the accessible name.
- * Pure and exported to be testable: a closure in the component only renders with every
- * string measured as zero.
+ * Which milestones get a label (the triangle always draws). ALL OR NOTHING, and the LATER mark wins: two marks
+ * a week apart on a sixteen-week axis used to give the earlier an ellipsised stub ("Wor…" against "Worth the
+ * Risk"), which reads as one broken label and names neither mark. A mark is labelled only when its label fits
+ * WHOLE in the room before the next LABELLED mark; the walk runs right to left so the later of two colliding
+ * marks keeps its words (later, because the right edge is the recent end and on a season of history the most
+ * recent thing is the one being read). Dropping a label frees the room before it, so a run of three close marks
+ * can still label its last. The full label is on the `<title>` and the accessible name either way, so a dropped
+ * label is one hover or one tab away. Pure and exported: as a closure inside the component it could only be
+ * checked through a render that measures every string as zero, which is not at all.
  */
 export function keepMilestoneLabels(
   marks: readonly { id: string; label: string }[],
@@ -892,10 +938,12 @@ export function keepMilestoneLabels(
 }
 
 /**
- * Which ticks get a LABEL (the tick itself always draws). One that would hang off either
- * end of the plot is dropped, and so is one that would touch the previous kept label
- * (ten "Aug 24"-sized labels across 540px ran together). Greedy from the left, so
- * survivors spread evenly. Pure and exported to be testable against a fixed-width measurer.
+ * Which ticks get a LABEL (the tick itself always draws). A label that would hang off either end of the plot is
+ * dropped, and so is one that would touch the previous one it kept: the rule a 600px-wide trend chart needs, where
+ * ten "Aug 24"-sized labels across 540px of plot ran together into "Jul 13 Jul 20 Jul" with no gap (found in
+ * Chrome at 600; jsdom measures every box as 0 and could not have). Greedy from the left, so the survivors are
+ * evenly spread rather than clustered at whichever end was walked first. Pure and exported so the rule is testable
+ * against a fixed-width measurer; as a closure it could only be checked through a render measuring everything as zero.
  */
 export function keepAxisLabels(
   ticks: readonly number[],
@@ -920,15 +968,17 @@ export function keepAxisLabels(
   return kept;
 }
 
-/** The most of `text` that fits in `room` px, or "" when even an ellipsis does not.
- *  Nothing is clipped (the lane's rule); the full label is always in the <title>. */
+/** The most of `text` that fits in `room` px, or "" when even an ellipsis does not. Nothing is ever clipped, the
+ *  rule the item lane's labels follow: a label cut off by the next milestone's guide reads as a different word.
+ *  The full label is always in the <title> and on hover, so returning "" loses nothing an operator cannot reach. */
 export function fitLabel(text: string, room: number, measure: (t: string) => number): string {
   const trimmed = text.trim();
   if (!trimmed || room <= 0) return "";
   if (measure(trimmed) <= room) return trimmed;
   const at = (n: number) => `${trimmed.slice(0, n).trimEnd()}\u2026`;
-  // BINARY SEARCH, not a walk down: `measure` is a canvas call and the chart redraws every
-  // resize frame. Exact, as a longer prefix is never narrower in any real font.
+  // BINARY SEARCH, not a walk down from the full length: `measure` is a canvas measureText per call and a chart
+  // redraws on every resize frame (a 60-char label that fits in four measured 57 strings and threw away 56 of the
+  // answers). Exact, not an approximation: a longer prefix is never narrower in any real font.
   let lo = 3;
   let hi = trimmed.length - 1;
   let best = "";
@@ -950,10 +1000,12 @@ function fmt(s: ChartSeries, v: number): string {
 }
 
 /**
- * Why an empty plot is empty when the lines WITH READINGS are switched off: not "nothing
- * recorded yet", and it outranks a caller's own empty note. It points at the legend (and
- * Customize). Asked of the readings, not of how many lines are on: the Trends card keeps a
- * type with no reading as a line that is on and empty.
+ * Why an empty plot is empty, when the reason is that the lines WITH READINGS are switched off. That is not "nothing
+ * recorded yet" (the figures above read the same readings) and it outranks a caller's own empty note, which describes
+ * a different emptiness (no recordings in range). It points at the control that undoes it: the legend, and Customize
+ * when the section has one. Asked of the readings, not of how many lines are on: the Trends card keeps a service type
+ * with no reading for its metric as a line that is on and empty, so hiding the one type that had readings left a line
+ * "shown" and the plot saying there was no reading in the range.
  */
 function hiddenLinesNote(
   series: readonly ChartSeries[],
@@ -963,14 +1015,16 @@ function hiddenLinesNote(
   if (shown.some((s) => s.points.length > 0)) return undefined;
   const hidden = series.filter((s) => s.on === false && s.points.length > 0);
   if (!hidden.length) return undefined;
-  // Some still on and empty: name what is hidden ("every line is hidden" would be untrue).
+  // Every line off: "the line" / "every line". Some still on and empty: name what is hidden, because "every line is
+  // hidden" would not be true.
   const [subject, count] = shown.length
     ? [hidden.length === 1 ? `${hidden[0]!.label} is` : "Every line with readings is", hidden.length]
     : [series.length === 1 ? "The line is" : "Every line is", series.length];
   return `${subject} hidden. Turn ${count === 1 ? "it" : "one"} on in the legend${hasCustomize ? " or in Customize" : ""}.`;
 }
 
-/** A series' drawn stroke width (ChartSeries.role): ONE definition for the line, its draw-in stretch and its provisional tail. */
+/** A series' drawn stroke width (ChartSeries.role). ONE definition, read by the line itself, its live draw-in stretch
+ *  and its provisional tail, so the three cannot draw at different weights. */
 function seriesLineWidth(s: ChartSeries): number {
   return s.width ?? (s.role === "primary" ? 1.8 : 1.2);
 }
@@ -980,7 +1034,8 @@ function peakKey(it: LaneItem): string {
   return `${it.itemId}:${it.sequence}`;
 }
 
-/** The primary series' colour, or the accent token: what a mark belonging to no particular series draws in. */
+/** The primary series' colour, or the accent token when there is none: what a mark that belongs to no particular series
+ *  (the item peak triangle, its legend swatch) draws in. */
 function primarySeriesColor(shown: readonly ChartSeries[]): string {
   return shown.find((s) => s.role === "primary")?.color ?? "var(--color-accent)";
 }
@@ -989,17 +1044,22 @@ function axisLabel(v: number, scale: YScale): string {
   return scale.kind === "db" ? String(Math.round(v)) : v.toLocaleString();
 }
 
-/** The narrow lane never prints a title but still measures the number (two characters in a six-pixel block is no better). */
+/** The narrow lane never prints a title (there is no width at which one fits and still leaves the block readable) but it
+ *  still measures the number, because a two-character label in a six-pixel block is no better. */
 function numberOnly(seg: LaneSegment, width: number, measure: (t: string) => number) {
   return laneLabel({ ...seg.item, title: "" }, width, measure);
 }
 
 /**
- * The clock, while a record is open: re-renders the chart without new data every 15s (half
- * the attendance sampling interval, a quarter of a pixel on an hour-wide plot) so the right
- * edge and the live item's block keep moving. The SERVER's clock, since everything compared
- * against is a server-recorded instant (renderer/lib/server-clock.ts). It READS that clock;
- * the context bar feeds it, so chromeless `/history` falls back to the host's clock.
+ * The clock, while a record is open. A live chart's right edge is the CLOCK, not the newest sample: a counter quiet for
+ * two minutes should show two minutes of empty axis rather than stopping time, and the live item's block should keep
+ * growing through it. So the component re-renders without new data, every 15s (half the attendance sampling interval,
+ * a quarter of a pixel on an hour-wide plot).
+ *
+ * The SERVER's clock, because everything it is compared against is a server-recorded instant: a console an hour fast
+ * would otherwise draw an hour of empty axis on a chart whose counter is current (renderer/lib/server-clock.ts). This
+ * READS that clock; it does not feed it. Inside the operator shell the context bar does. On `/history`, which is
+ * chromeless, nothing does and this falls back to the host's clock, which is no worse than what it replaced.
  */
 function useWallClock(enabled: boolean, override?: number): number {
   const now = useServerNow(15_000, enabled && override == null);
@@ -1007,15 +1067,21 @@ function useWallClock(enabled: boolean, override?: number): number {
 }
 
 /**
- * The dashed tail into a day that is still filling, and its node. ITS OWN COMPONENT because
- * it holds a hook: the node EASES to each new reading (a broadcast every few seconds against
- * a day building over an hour), and the dashed segment is drawn to the eased value so the
- * line grows with the node. Same machinery as the x domain (`useEasedValue`, `EASE_MS`);
- * under reduced motion `ms` is 0, which means no state. DASHED and MARKED regardless: the
- * dash is the information and survives reduced motion, the `su-history-pulse` beat does not.
+ * The dashed tail into a day that is still filling, and its node.
  *
- * ONE FRAME of the target shows before the ease begins (the tween is set from an effect, which
- * runs after paint): a pixel or two for 16ms, and a fix would touch machinery the service chart shares.
+ * ITS OWN COMPONENT so it can hold a hook. The node EASES to each new reading rather than snapping: a broadcast lands
+ * every few seconds and a service fills over an hour, so stepping reads as a twitch where the requirement is a day
+ * slowly building. The dashed segment is drawn to the eased value too, so the line grows with the node instead of
+ * arriving ahead of it. SAME MACHINERY as the x domain (`useEasedValue`, one easeOutCubic, one `EASE_MS`) rather than a
+ * second animator. Under `prefers-reduced-motion` `ms` is 0, which in that hook means no state at all: the value lands
+ * on the render it arrives in.
+ *
+ * DASHED and MARKED regardless. The beat is the same `su-history-pulse` the live edge uses and the same `reduced` gate;
+ * the dash is the information and survives reduced motion, the beat is decoration and does not.
+ *
+ * ONE FRAME of the target shows before the ease begins, because `useEasedValue` sets its tween from an effect and an
+ * effect runs after paint. At a reading's worth of movement that is a pixel or two for 16ms, and fixing it would mean a
+ * layout effect in machinery the service chart shares.
  */
 function ProvisionalTail({ series, xOf, yOf, reduced }: {
   series: ChartSeries;
@@ -1038,7 +1104,7 @@ function ProvisionalTail({ series, xOf, yOf, reduced }: {
         strokeLinecap="round"
         vectorEffect="non-scaling-stroke"
       />
-      {/* Hollow: a reading not yet taken, not one more node. */}
+      {/* Hollow, so it reads as a reading not yet taken rather than as one more node on the line. */}
       <circle
         data-provisional-node={series.id}
         cx={xOf(tail[1].t)}
@@ -1057,17 +1123,20 @@ function ProvisionalTail({ series, xOf, yOf, reduced }: {
 /** How long an eased value takes to arrive: one speed for the x domain and a day still filling. */
 const EASE_MS = 600;
 
-/** Ease toward `target` over `ms` (the x domain steps ten minutes at a time, so the curve would
- *  jump left by a sixth of the plot). `ms <= 0` (finished record, reduced motion) means no
- *  motion and NO state: the render uses `target` directly. */
+/** Ease toward `target` over `ms`; `ms <= 0` means no motion at all. Used for the x domain, which steps by ten minutes:
+ *  without this the whole curve jumps left by a sixth of the plot every ten minutes of a live service. `ms <= 0` covers a
+ *  finished record (nothing is moving) and `prefers-reduced-motion` alike, and then there is NO state here: the render
+ *  uses `target` directly, so nothing is ever left mid-tween. */
 function useEasedValue(target: number, ms: number): number {
   const [tween, setTween] = useState<number | null>(null);
   const fromRef = useRef(target);
 
-  // A LAYOUT effect that seeds the tween synchronously: otherwise the new value is PAINTED once
-  // and the first frame drops back to the old one, a flick backwards on every step.
+  // A LAYOUT effect, and it seeds the tween synchronously. The render in which a new value arrives would otherwise be
+  // PAINTED at that value, and the first animation frame 16ms later would drop back to the old one and ease forward from
+  // there: a flick backwards on every step.
   useLayoutEffect(() => {
-    // With no tween to run, drop one in flight: the cleanup already cancelled its frame, so a set `tween` would pin the value mid-ease.
+    // Whenever there is no tween to run, drop any one in flight: the cleanup below has already cancelled its frame, so
+    // leaving `tween` set would pin the value mid-ease instead of at `target`.
     if (!Number.isFinite(target)) {
       setTween(null);
       return;
@@ -1082,7 +1151,7 @@ function useEasedValue(target: number, ms: number): number {
     const start = Date.now();
     let raf = requestAnimationFrame(function tick() {
       const k = Math.min(1, (Date.now() - start) / ms);
-      // easeOutCubic
+      // easeOutCubic: quick off the step, settling into the new domain.
       const eased = 1 - Math.pow(1 - k, 3);
       setTween(k < 1 ? from + (target - from) * eased : null);
       if (k < 1) raf = requestAnimationFrame(tick);
@@ -1122,7 +1191,7 @@ function LegendToggle({
       className={cn(
         "touch-target inline-flex items-center gap-1.5 rounded px-1 py-0.5",
         "hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus",
-        // An off series stays legible (it is a control, not disabled) but reads as off.
+        // An off series stays legible (it is a control, not a disabled one) but reads as off at a glance.
         !on && "opacity-45 line-through decoration-1",
       )}
     >

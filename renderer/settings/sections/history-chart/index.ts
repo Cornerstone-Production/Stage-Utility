@@ -1,4 +1,6 @@
-// HistoryChart and its helpers. The Baptisms session chart reuses only lane and geometry.
+// HistoryChart and its helpers. Attendance, Sound, Service History and History's Trends card render HistoryChart. The
+// Baptisms session chart reuses only the lane and geometry helpers; the Baptisms tab's OWN Trends card
+// (baptisms/trends-card.tsx, easy to confuse with history-trends/trends-card.tsx) does not use this module at all.
 
 export {
   AXIS_LABEL_GAP,

@@ -17,8 +17,9 @@ export interface LaneItem {
   preService: boolean;
   plannedSec: number | null;
   actualSec: number | null;
-  /** Sound only: this item's loudest reading, already formatted. It is the number the
-   *  stat strip says on hover and what makes the item a peak-marker candidate. */
+  /** Sound only: this item's loudest reading, already formatted. Both the number the stat strip
+   *  says when the item or its peak marker is hovered, and what makes the item a candidate for a
+   *  marker at all: a mark with no number anywhere is a mark nobody can read. */
   peakLabel?: string | null;
   /** Sound only: epoch ms of the loudest point of the drawn line inside this item
    *  (`peakInstant`). Absent means no marker, never a guessed middle. */
@@ -47,9 +48,11 @@ export function peakInstant(
 export interface LaneSegment {
   item: LaneItem;
   row: "pre" | "service";
-  /** How far BELOW its row this block is stacked, 0 for the row itself. Items can
-   *  overlap (a reopened item, a missed occurrence split, a hand-edited window);
-   *  an overlapping block moves down a lane instead of hiding under the other. */
+  /** How far BELOW its row this block is stacked, 0 for the row itself. Items can overlap (a
+   *  recorder that reopened an item, a missed occurrence split, a hand-edited window) and two
+   *  blocks on one line draw one on top of the other, the underneath one invisible,
+   *  unlabelled and unreachable (hover took whichever came last); an overlapping block moves
+   *  down a lane instead. */
   lane: number;
   x0: number;
   x1: number;
@@ -57,7 +60,8 @@ export interface LaneSegment {
   visible: boolean;
 }
 
-/** How many extra lanes a row may grow; past this an item shares the deepest one. */
+/** How many extra lanes a row may grow. Past this an item shares the deepest one: three stacked
+ *  rows is already more lane than plot, and four simultaneous items is a recording problem. */
 export const MAX_EXTRA_LANES = 2;
 
 /** What a segment may print. Never a truncated title (a clipped string reads as
@@ -73,8 +77,10 @@ export type MeasureText = (text: string) => number;
 /** Padding a label needs inside its block before it reads as inside it. */
 export const LANE_LABEL_PADDING = 12;
 
-/** The label rule: the full title when it fits with 12px to spare, else the
- *  rundown number when THAT fits (measured, not assumed), else nothing. */
+/** The label rule: the full title when it fits with 12px to spare, else the rundown number
+ *  when THAT fits, else nothing. Never clipped or ellipsised; the number is measured, not
+ *  assumed to fit, because a two-character number in a 14px block is still a lie about which
+ *  item it is. */
 export function laneLabel(item: LaneItem, widthPx: number, measure: MeasureText): LaneLabel {
   const title = item.title?.trim() ?? "";
   if (title && measure(title) + LANE_LABEL_PADDING <= widthPx) return { kind: "title", text: title };

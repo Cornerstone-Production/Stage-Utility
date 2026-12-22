@@ -1,13 +1,16 @@
-// Which series and figures a section shows, remembered. Every one is a
-// per-BROWSER view preference, never a recording setting: it must not reach
-// another operator's screen.
+// Which series and figures a section shows, remembered. Every one is a per-BROWSER view
+// preference, never a recording setting: it must not reach another operator's screen (the SPL
+// metric list was once server-wide in settingsStore.splVisibleMetrics, so one person clicking a
+// legend entry changed what everybody saw; it is a localStorage entry now).
 
 import { useCallback, useEffect, useState } from "react";
 import { readStored, storeFailure, writeStored } from "../../../lib/safe-storage";
 import { useLatestRef } from "../../../lib/use-latest-ref";
 
-/** Who wants to know when a stored key list changes. localStorage fires `storage`
- *  only in OTHER tabs, so two readers of one entry in one tab need this map. */
+/** Who wants to know when a stored key list changes. localStorage fires `storage` only in OTHER
+ *  tabs, so two readers of one entry in ONE tab never hear of each other's writes: two strips
+ *  on a page disagreed until reopened, and the Sound card's plotted metric once relabelled the
+ *  card and left the service header quoting the old metric's level. */
 const listeners = new Map<string, Set<() => void>>();
 
 /** Tell everyone reading `storageKey` that it changed. */
@@ -44,14 +47,16 @@ function parseKeyList(raw: string | null): string[] | null {
   return parsed.filter((k): k is string => typeof k === "string");
 }
 
-/** Read a stored key list, dropping anything no longer offered. `fallback` when
- *  nothing is stored or it is unreadable, NOT when every stored key has since been
- *  removed: that is the empty list, the same state as an operator who unticked all. */
+/** Read a stored key list, dropping anything no longer offered. `fallback` when nothing is stored
+ *  or it is unreadable, NOT when every stored key has since been removed: that lands on the empty
+ *  list, the same state as an operator who unticked everything (nothing in the store tells them
+ *  apart, and falling back would spring every default back on). */
 export function readStoredKeys(
   storageKey: string,
-  /** The keys still on offer, or null for "anything stored". null is for a list
-   *  whose offering is PER RECORD (Smaart metrics): filtering against the record
-   *  on screen would drop the metrics it lacks on the next write. */
+  /** The keys still on offer, or null for "anything the operator stored". null is for a list whose
+   *  offering is PER RECORD (the Smaart metrics one service carries are not another's): filtering
+   *  against the record on screen would quietly drop every metric it lacks, the next time the
+   *  choice was written. */
   allowed: readonly string[] | null,
   fallback: string[],
 ): string[] {
@@ -61,14 +66,16 @@ export function readStoredKeys(
   return stored.filter((k) => allowed == null || allowed.includes(k));
 }
 
-/** Add a key to a stored selection ONCE. A new default reaches nobody with a stored
- *  selection (it cannot contain a key that did not exist when written). Once, so an
- *  untick is never undone on the next load; the marker is a separate entry, not a
- *  version on the list, so a hand-edited or cleared selection does not re-run it.
- *  Throws nothing: a browser that refuses to write just does not get the default. */
+/** Add a key to a stored selection ONCE. A new default reaches nobody with a stored selection
+ *  (the stored list wins and cannot contain a key that did not exist when written: `average`
+ *  landed exactly there). Once, because adding it on every load would undo the operator's untick,
+ *  worse than never offering it; the marker is a separate entry, not a version on the list, so a
+ *  hand-edited or cleared selection does not re-run it. Throws nothing: a browser that refuses
+ *  to write just does not get the default, which is the state it was already in. */
 export function addDefaultOnce(storageKey: string, key: string): void {
   const marker = `${storageKey}:added:${key}`;
-  // Private mode, a full quota: any failing step ends the run with the selection untouched.
+  // Private mode, a full quota, a hostile profile: any failing step ends the run; the operator
+  // keeps the selection they had and nothing is silently rewritten.
   if (readStored(marker, (raw) => Boolean(raw), true)) return;
   if (!writeStored(marker, "1")) return;
   const keys = readStored(storageKey, parseKeyList, null);
@@ -78,16 +85,18 @@ export function addDefaultOnce(storageKey: string, key: string): void {
   writeStored(storageKey, JSON.stringify([...keys, key]));
 }
 
-/** A ticked-key set backed by localStorage. Returns the write failure (private mode
- *  throws on setItem) so the popover can say it could not remember. */
+/** A ticked-key set backed by localStorage. Returns the write failure rather than swallowing it
+ *  (private mode throws on setItem): a popover that silently forgets every choice is worse than
+ *  one that says it could not remember. */
 export function useStoredKeys(
   storageKey: string,
   allowed: readonly string[] | null,
   fallback: string[],
 ): [string[], (key: string) => Error | null, (keys: string[]) => Error | null] {
   const [keys, setKeys] = useState<string[]>(() => readStoredKeys(storageKey, allowed, fallback));
-  /** Replace the whole selection at once. Not a loop of `toggle`: every call in one
-   *  tick closes over the SAME `keys`, so the last write wins. */
+  /** Replace the whole selection at once. Not a loop of `toggle`: every call in one tick closes
+   *  over the SAME `keys`, so the last write wins and the rest are lost (a "Show all" over three
+   *  hidden series brought one back). */
   const replace = useCallback(
     (next: string[]): Error | null => {
       setKeys(next);
@@ -101,7 +110,8 @@ export function useStoredKeys(
     [keys, replace],
   );
 
-  /** Both are fresh arrays every render, so neither can be a dependency of the subscription. */
+  /** Both are fresh arrays every render, so neither can be a dependency without rebuilding the
+   *  subscription every time. Mirrored after render, never assigned during it. */
   const latest = useLatestRef({ allowed, fallback });
   // Another component wrote this entry: re-read, so two strips cannot disagree.
   // For the writer itself this lands on an equal list.

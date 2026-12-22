@@ -1,4 +1,5 @@
-// One sliders button per section, in place of the chip rows.
+// One sliders button per section, in place of the chip rows (three rows of toggles above the thing
+// they configured, so the first ~90px of every section was configuration rather than the service).
 
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { SlidersHorizontalIcon } from "lucide-react";
@@ -20,9 +21,10 @@ export interface CustomizeGroup {
   id: string;
   label: string;
   options: CustomizeOption[];
-  /** Makes this a choose-exactly-one group (radios, arrow-key navigable) with its OWN
-   *  value; it does not read `selected` or call `onToggle`, because a choice's options
-   *  are often named like another group's (plot a metric vs show it as a column). */
+  /** Makes this a choose-exactly-one group (radios, arrow-key navigable) with its OWN value. It does not
+   *  read `selected` or call `onToggle`: a choice's options are often named like another group's (a
+   *  metric to plot and a metric to show as a column), and one flat list of ticked keys could not tell
+   *  them apart. */
   choose?: { value: string; onChange: (key: string) => void };
   /** Under the options: a note, or a control that belongs to the group. */
   footer?: ReactNode;
