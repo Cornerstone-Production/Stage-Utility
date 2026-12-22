@@ -320,7 +320,7 @@ describe("the check where the cells above do not reach", () => {
 
 const GIT_SPAWN = { command: "bash", args: ["<root>/scripts/update.sh"], cwd: "<root>" };
 /** The download-then-run script tarball-strategy.test.ts runs; here only that the updater spawns it. */
-const TARBALL_SCRIPT = new TarballStrategy("linux").plan({ track: "beta", checkout: false, deferRestart: false, version: null, env: {} }).args[1];
+const TARBALL_SCRIPT = new TarballStrategy("linux").plan({ track: "beta", checkout: false, deferRestart: false, version: null, stepDown: null, env: {} }).args[1];
 const TARBALL_SPAWN = { command: "bash", args: ["-c", TARBALL_SCRIPT], cwd: "/" };
 const gitEnv = (over: Record<string, string> = {}) => ({
   STAGE_UPDATE_ALLOW_UNSIGNED: "",
