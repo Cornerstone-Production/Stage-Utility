@@ -24,7 +24,7 @@ How it works is in [ServiceCue publishing protocol](../reference/servicecue-publ
   every column: audio and band notes, lighting and video cues, and whatever else is
   written in a plan's item notes. Do not publish a plan whose notes you would not put
   on a poster in the lobby.
-- A [published stage plots venue](../features/stageplots.md#publishing) is the exception to the open link: it is at `/stageplots/<secret>`, seen only by whoever was sent that link, and nothing lists the links.
+- A [published stage plots venue](../features/stageplots.md#publishing) is the exception to the open link: it is at `/stageplots/<secret>`, seen only by whoever was sent that link. Nothing lists the links unless you opt a venue in with **Show on the landing page**, which is off for every venue until you turn it on; a listed venue's link is then in front of anyone who opens the page's address (see [the landing page](#the-landing-page)).
 - The address is `servicecue.<your-subdomain>.workers.dev`, a name that can be
   guessed. The page tells search engines to leave it out (`noindex`), which asks them
   and hides nothing from a person or a script that finds or guesses the address.
@@ -133,7 +133,7 @@ the LAN.
 |---|---|
 | `/servicecue` | the ServiceCue index, as a stage tablet sees it, without the **Edit layouts** link |
 | `/servicecue/<service type>/<layout>` | a rundown. The same links as the app's: `weekend/audio`, a layout by id, `all-columns`, `?plan=`, `?text=` |
-| `/` | the [landing page](#the-landing-page) while a stage plots venue is listed on it; otherwise sends the visitor on to `/servicecue` |
+| `/` | the [landing page](#the-landing-page) while at least one stage plots venue has been opted in to it (off by default, per venue); otherwise sends the visitor on to `/servicecue` |
 | `/stageplots/<secret>` | a published [stage plots venue](../features/stageplots.md#publishing), for whoever was sent its link; nothing lists the secrets |
 | anything else | `404`. There is no `/servicecue/presets` and no settings of any kind |
 
