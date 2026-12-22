@@ -380,11 +380,11 @@ export class Updater {
     try {
       return latestOnTrack(await this.candidateTags(branch), branch)?.tag ?? null;
     } catch (err) {
-      // Null hands the script no release, which it refuses to follow
-      // (scripts/update-gate.ts), but the failure that produced it must not
-      // vanish behind that refusal.
+      // Null pins no release, which a git checkout's update script refuses to
+      // follow (scripts/update-gate.ts), but the failure that produced it must
+      // not vanish behind what the install does with it.
       logUpdateEvent(
-        `could not resolve the newest release on ${branch}; the update script is given none and refuses — ${errorMessage(err)}`,
+        `could not resolve the newest release on ${branch}, so none is pinned — ${errorMessage(err)}`,
       );
       return null;
     }

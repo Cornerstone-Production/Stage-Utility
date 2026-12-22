@@ -50,7 +50,7 @@ export const REFUSE = 1;
 export const GO_UNVERIFIED = 3;
 
 export interface GateInput {
-  /** The release tag the server pinned; empty when the track has never released. */
+  /** The release tag the server pinned; empty when it pinned none (then only a hand run with the override follows the tip). */
   tag: string;
   branch: string;
   /** package.json's version at HEAD, or null when it cannot be read. */

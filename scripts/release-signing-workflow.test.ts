@@ -529,7 +529,7 @@ globalThis.fetch = async (input) => {
       const r = cut("1.2.4", assets);
       assert.equal(r.status, 1, r.out);
       const said = REFUSED.exec(r.out)?.[1] ?? r.out;
-      assert.match(said, /^FIRST_SIGNED in main\/services\/release-tags\.ts is v1\.2\.3, which is already released without a signed manifest \((.+)\)\. Set it to v1\.2\.4, the release this run cuts$/);
+      assert.match(said, /^FIRST_SIGNED in main\/services\/release-tags\.ts is v1\.2\.3, whose signed manifest does not check out \((.+)\)\. If it was released without one, set FIRST_SIGNED to v1\.2\.4, the release this run cuts; if GitHub could not be reached, rerun$/);
       assert.match(said, why);
     });
   }

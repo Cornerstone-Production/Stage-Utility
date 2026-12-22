@@ -13,7 +13,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { TestSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import type { TestSigningKey } from "../main/services/fixtures/test-signing-key.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 

@@ -13,7 +13,10 @@
 // - a FIRST_SIGNED tag already exists and its release has no release-commit.txt signed
 //   by the release signing key in this tree, naming it at its commit: the constant names
 //   a release cut before signing (or one whose signing failed), and every box would
-//   treat that unsigned release as one it can verify and roll back to.
+//   treat that unsigned release as one it can verify and roll back to. A download that
+//   fails refuses too, and says so; a rerun settles it. After a rotation of the release
+//   signing key, FIRST_SIGNED's manifest no longer verifies against the tree's key, so
+//   the cut stops until FIRST_SIGNED names a release signed with the new key.
 //
 // Every release this lets through is FIRST_SIGNED or later, so the create step publishes
 // it signed or not at all.
@@ -45,7 +48,7 @@ export async function firstSignedRefusal(version: string, fetchImpl: typeof fetc
     await verifyRelease(FIRST_SIGNED, commit, fetchImpl);
     return null;
   } catch (err) {
-    return `FIRST_SIGNED in main/services/release-tags.ts is ${FIRST_SIGNED}, which is already released without a signed manifest (${errorMessage(err)}). Set it to ${cut.tag}, the release this run cuts`;
+    return `FIRST_SIGNED in main/services/release-tags.ts is ${FIRST_SIGNED}, whose signed manifest does not check out (${errorMessage(err)}). If it was released without one, set FIRST_SIGNED to ${cut.tag}, the release this run cuts; if GitHub could not be reached, rerun`;
   }
 }
 

@@ -449,7 +449,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
     assert.equal(got.env.STAGE_UPDATE_TAG, "", "a tagless apply must not hand the script a tag the server inherited");
     assert.equal(got.env.STAGE_UPDATE_BRANCH, "main");
     assert.equal(got.env.STAGE_UPDATE_CHECKOUT, "1");
-    assert.match(got.said[0], /^\[updater\] could not resolve the newest release on main; the update script is given none and refuses — .*malformed object name/);
+    assert.match(got.said[0], /^\[updater\] could not resolve the newest release on main, so none is pinned — .*malformed object name/);
   });
 
   it("a track switch on a tarball install pins the newest published release on that track", async (t: TestContext) => {

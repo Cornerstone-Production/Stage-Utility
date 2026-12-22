@@ -226,9 +226,13 @@ so before it tags, the release job checks it against the release being cut
 - **Already released without a signed manifest.** A `FIRST_SIGNED` tag that exists
   must have a `release-commit.txt` signed by the release signing key in the tree,
   naming it at its commit, the check a git checkout runs: `First signed release:
-  FIRST_SIGNED in main/services/release-tags.ts is v1.31.0, which is already released
-  without a signed manifest (could not download release-commit.txt for v1.31.0 (HTTP
-  404)). Set it to v1.31.1, the release this run cuts`.
+  FIRST_SIGNED in main/services/release-tags.ts is v1.31.0, whose signed manifest does
+  not check out (could not download release-commit.txt for v1.31.0 (HTTP 404)). If it
+  was released without one, set FIRST_SIGNED to v1.31.1, the release this run cuts; if
+  GitHub could not be reached, rerun`. After a rotation of the release signing key,
+  `FIRST_SIGNED`'s manifest no longer verifies against the key in the tree, so the
+  next cut stops this way until `FIRST_SIGNED` names a release signed with the new
+  key.
 
 Every release the check lets through is `FIRST_SIGNED` or later, which is why the
 artifacts job publishes it signed or not at all.
@@ -290,7 +294,9 @@ then they stay on the version they have.
 against the key in the tree it runs. The first release signed with the new key is the
 one that carries the new public key, and the checkout still holds the old one, so it
 refuses that release and every one after it (`[update] release-commit.txt.sig does not
-verify against the installed release signing key`). Updates in the app keep failing
+verify against the installed release signing key`). The release workflow stops too,
+until `FIRST_SIGNED` names a release signed with the new key ([The first signed
+release](#the-first-signed-release)). Updates in the app keep failing
 until the box is moved by hand. Do it once per git install, in the checkout, as the
 account the service runs as, with `<tag>` the first release signed with the new key
 and `<branch>` the track the box follows:
