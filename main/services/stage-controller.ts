@@ -266,6 +266,14 @@ export class SlotsNotFoundError extends Refused {
 }
 
 /** One board a save-all was refused for: saved elsewhere since the page read it. */
+/** The saved layout (slot preset) with this id, or a 404 naming the id: recall,
+ *  rename, overwrite, delete and a board made from one all refuse the same way. */
+function savedLayout(presets: readonly SlotPreset[], id: string): SlotPreset {
+  const preset = presets.find((p) => p.id === id);
+  if (!preset) throw new SlotsNotFoundError(`There is no saved layout ${id}.`);
+  return preset;
+}
+
 export interface StaleBoard {
   boardId: string;
   name: string;
@@ -3255,8 +3263,7 @@ export class StageController {
       return this.duplicateBoardRecord(from.boardId, name);
     }
     if (from && "presetId" in from) {
-      const preset = (await presetsStore.load()).find((p) => p.id === from.presetId);
-      if (!preset) throw new SlotsNotFoundError(`There is no saved layout ${from.presetId}.`);
+      const preset = savedLayout(await presetsStore.load(), from.presetId);
       const into = target ?? (this.state.serviceTypeId ? { kind: "default" as const, serviceTypeId: this.state.serviceTypeId } : null);
       if (!into) throw new SlotsNotFoundError("No service type is selected, so there is nowhere to put the saved layout.", 400);
       // The same check a slot save makes: an override under another type's plan
@@ -4246,9 +4253,7 @@ export class StageController {
     slotsTarget?: SlotsTarget,
   ): Promise<{ state: StageState; viewId: string }> {
     const viewId = this.viewIdForTarget(target);
-    const presets = await presetsStore.load();
-    const preset = presets.find((p) => p.id === id);
-    if (!preset) throw new Error(`Preset ${id} not found`);
+    const preset = savedLayout(await presetsStore.load(), id);
 
     // Refuse rather than write somewhere nothing reads. A custom view's slots live
     // per layout object, and a view that owns no slots at all (one embedding
@@ -4291,8 +4296,13 @@ export class StageController {
   }
 
   async deletePreset(id: string): Promise<SlotPreset[]> {
+    // Checked on the list the write is built on: a delete of one already gone is a 404.
+    const presets = await presetsStore.update((presets) => {
+      savedLayout(presets, id);
+      return presets.filter((p) => p.id !== id);
+    });
     console.log(`[stage-controller] deletePreset ${scrub(id)}`);
-    return presetsStore.update((presets) => presets.filter((p) => p.id !== id));
+    return presets;
   }
 
   /** Add a saved layout from data. `boardId` records the board it came from, so
@@ -4334,8 +4344,12 @@ export class StageController {
   async renamePreset(id: string, name: string): Promise<SlotPreset[]> {
     const trimmed = name.trim();
     if (!trimmed) return presetsStore.load();
+    const presets = await presetsStore.update((presets) => {
+      savedLayout(presets, id);
+      return presets.map((p) => (p.id === id ? { ...p, name: trimmed } : p));
+    });
     console.log(`[stage-controller] renamePreset ${scrub(id)} → "${scrub(trimmed)}"`);
-    return presetsStore.update((presets) => presets.map((p) => (p.id === id ? { ...p, name: trimmed } : p)));
+    return presets;
   }
 
   /** Replace a preset's slots with the target view's current slots (a "save over"
@@ -4364,7 +4378,7 @@ export class StageController {
     const slots = stripResolvedFields(rawSlots).map((s) => ({ ...s, id: randomUUID() }));
     // Checked on the list the write is built on: a delete landing first is a 404.
     return presetsStore.update((presets) => {
-      if (!presets.some((p) => p.id === id)) throw new SlotsNotFoundError(`Preset ${id} not found`, 404);
+      savedLayout(presets, id);
       return presets.map((p) => (p.id === id ? { ...p, slots, ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) } : p));
     });
   }

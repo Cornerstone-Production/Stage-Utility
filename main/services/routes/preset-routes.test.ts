@@ -121,6 +121,26 @@ describe("preset name bounds on PATCH /api/presets/:id", () => {
   }
 });
 
+// An id naming no saved layout: recall answered 500 (a plain Error), and rename
+// and delete answered 200 having changed nothing, so a stale page read success.
+describe("an id that names no saved layout is a 404 naming it, and writes nothing", () => {
+  const UNKNOWN: [what: string, method: string, path: string, body?: unknown][] = [
+    ["recall", "POST", "/api/presets/p-gone/apply", { viewId: "wall-1" }],
+    ["rename", "PATCH", "/api/presets/p-gone", { name: "Renamed" }],
+    ["overwrite", "PATCH", "/api/presets/p-gone", { slots: [slot("new")] }],
+    ["delete", "DELETE", "/api/presets/p-gone"],
+  ];
+  for (const [what, method, p, body] of UNKNOWN) {
+    it(`${what}`, async () => {
+      const before = await presetsStore.load();
+      const r = await call(p, method, body);
+      assert.equal(r.status, 404, JSON.stringify(r.json));
+      assert.match((r.json as { error: string }).error, /no saved layout p-gone/);
+      assert.deepEqual(await presetsStore.load(), before);
+    });
+  }
+});
+
 describe("restoring presets.json fits bad names instead of refusing", () => {
   it("fits an over-long or multi-line name on one [config-snapshot] line each and keeps an 80-character name", async (t) => {
     const lines = captureConsole(t, "warn");
