@@ -117,12 +117,14 @@ export function parseReleaseSections(body: string | null | undefined, cap = 40):
 
   for (const raw of body.split("\n")) {
     const line = raw.trim();
-    if (line.startsWith("```")) {
+    // A fence inside a blockquote is still a fence: its commands are not prose.
+    if (line.replace(/^>\s?/, "").trim().startsWith("```")) {
       inFence = !inFence;
       continue;
     }
     if (inFence) continue;
-    if (line.startsWith("#")) {
+    // Markdown's own heading syntax: 1-6 hashes then a space. "#42 was fixed" is prose.
+    if (/^#{1,6}\s/.test(line)) {
       current = sectionOf(line);
       continue;
     }
