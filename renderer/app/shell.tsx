@@ -9,8 +9,6 @@
 //
 // The responsive layout is SplitView's job, not this file's — inline sidebar on
 // desktop, icon rail when collapsed, and a hamburger-opened drawer on mobile.
-// A first pass rendered the rail directly and had no mobile drawer at all: the
-// sidebar sat expanded on a phone with no way to dismiss it.
 
 import { useMemo } from "react";
 import { useRouterState } from "@tanstack/react-router";
