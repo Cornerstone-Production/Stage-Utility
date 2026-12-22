@@ -232,8 +232,11 @@ function useKeepLiveRowCentred(
       if (SCROLL_KEYS.has(e.key) && (within(e.target) || e.target === doc.body)) byHandRef.current = true;
     };
     const listen: [string, (e: Event) => void][] = [["wheel", onDrag], ["touchmove", onDrag], ["mousedown", onPress], ["keydown", onKey as (e: Event) => void]];
-    for (const [type, fn] of listen) doc.addEventListener(type, fn, true);
-    return () => { for (const [type, fn] of listen) doc.removeEventListener(type, fn, true); };
+    // Passive: they only note that a person is scrolling, and never stop it. An
+    // engine that predates the options object reads it as `capture`, which it is.
+    const opts = { capture: true, passive: true };
+    for (const [type, fn] of listen) doc.addEventListener(type, fn, opts);
+    return () => { for (const [type, fn] of listen) doc.removeEventListener(type, fn, opts); };
   }, [wrapRef, enabled]);
 
   const { currentItemId, items, textScale } = resume;
