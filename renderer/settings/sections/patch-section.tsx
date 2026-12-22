@@ -208,9 +208,10 @@ export function PatchSection() {
   async function removeDevice(id: string): Promise<boolean> {
     const d = sheet.devices.find((x) => x.id === id);
     if (!d) return false;
-    const { endpoints, hops } = withoutDevice(sheet, id);
-    const goes = [endpoints && plural(endpoints, "endpoint"), hops && `${plural(hops, "hop")} through it`].filter(Boolean).join(" and ");
-    const message = `Remove "${d.name || "Unnamed device"}"?${goes ? ` Its ${goes} are removed with it.` : ""}`;
+    const { endpoints, hops, variants, plans } = withoutDevice(sheet, id);
+    const goes = [endpoints && `its ${plural(endpoints, "endpoint")}`, hops && `the ${plural(hops, "hop")} through it`].filter(Boolean).join(" and ");
+    const elsewhere = [variants && plural(variants, "variant"), plans && plural(plans, "plan")].filter(Boolean).join(" and ");
+    const message = `Remove "${d.name || "Unnamed device"}"?${goes ? ` This also removes ${goes}${elsewhere ? `, including in ${elsewhere}` : ""}.` : ""} Discard before saving to undo it.`;
     if (!(await confirm({ title: "Remove device?", message, confirmLabel: "Remove", destructive: true }))) return false;
     // On the sheet as it is when the confirm is answered, not as it was when Remove was pressed.
     patchSheet((s) => withoutDevice({ ...s, devices: s.devices.filter((x) => x.id !== id) }, id).sheet);

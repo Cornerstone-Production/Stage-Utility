@@ -64,8 +64,10 @@ Each device is one line — color, name, kind, and input/output counts. Click it
 open its editor under the line: name, kind, channel counts, color (ten swatches or
 none), the connector-label generator, and **Remove device**. **Add device** appends a
 rack, opens it and selects its name for typing. **Remove device** asks first, saying how many
-endpoints and hops go with it: a removed rack takes its endpoints from the default patch, every
-variant and every week's tweaks, and any device takes the hops through it from all three.
+endpoints and hops go with it, and in how many variants and plans when it is more than the default
+patch: a removed rack takes its endpoints from the default patch, every variant and every week's
+tweaks, and any device takes the hops through it from all three. The removal lands in the
+editor's unsaved changes, so **Discard** brings the device back until the sheet is saved.
 
 A [stage plot](../features/stageplots.md#patch-link) connection point can link to a
 device: it takes the device's name and color, and a tap on it lists the channels whose

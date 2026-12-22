@@ -130,6 +130,7 @@ describe("withoutDevice", () => {
     assert.deepEqual(hopsOf(out.sheet).filter((d) => d === "sn"), []);
     assert.equal(out.endpoints, 0);
     assert.equal(out.hops, 4);
+    assert.deepEqual([out.variants, out.plans], [1, 1], "the variant and the one plan whose tweaks held a hop through it");
     assert.equal(out.sheet.endpoints.length, 3);
     assert.deepEqual(hopsOf(out.sheet), ["pk", "pk", "pk"], "the hops through the other device stay");
   });
@@ -138,6 +139,7 @@ describe("withoutDevice", () => {
     const out = withoutDevice(sheet(), "r1");
     assert.deepEqual(out.sheet.endpoints.map(endpointKey), ["r2:in:1"]);
     assert.equal(out.endpoints, 2);
+    assert.deepEqual([out.variants, out.plans], [1, 2], "each changed variant and plan counted once, not each override");
     assert.deepEqual(Object.keys(out.sheet.variants[0]!.overrides), ["r2:in:1"]);
     assert.deepEqual(Object.keys(out.sheet.assignments.byPlan.p1!.tweaks!), ["r2:in:1"]);
     assert.equal(out.sheet.assignments.byPlan.p1!.variantId, "v", "a plan's variant stays");
@@ -147,6 +149,6 @@ describe("withoutDevice", () => {
   it("a device nothing refers to changes nothing", () => {
     const out = withoutDevice(sheet(), "nobody");
     assert.deepEqual(out.sheet, sheet());
-    assert.deepEqual([out.endpoints, out.hops], [0, 0]);
+    assert.deepEqual([out.endpoints, out.hops, out.variants, out.plans], [0, 0, 0, 0]);
   });
 });

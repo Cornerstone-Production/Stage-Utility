@@ -614,11 +614,57 @@ describe("devices", () => {
     try {
       await mount();
       const dialog = await askToRemove(/^Snake A/);
-      assert.equal(!!within(dialog).queryByText('Remove "Snake A"? Its 2 hops through it are removed with it.'), true);
+      assert.equal(!!within(dialog).queryByText('Remove "Snake A"? This also removes the 2 hops through it. Discard before saving to undo it.'), true);
       await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })); });
       await settle();
       assert.equal(!!devices().queryByRole("button", { name: /^Snake A/ }), true, "cancel keeps the device");
       assert.equal(hasText("Unsaved changes"), false, "cancel changes nothing");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("Remove device says when its endpoints are only in the default patch, and how to undo", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Main Rack/);
+      assert.equal(!!within(dialog).queryByText('Remove "Main Rack"? This also removes its 4 endpoints. Discard before saving to undo it.'), true);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })); });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("Remove device names the variants and plans that lose hops through it, counting each once", async () => {
+    const start = fixture();
+    const analog = start.sheets[0]!;
+    const via = { rackId: "rack", dir: "in" as const, index: 1, path: [{ deviceId: "snA", connector: "A-1" }, { deviceId: "snB", connector: "B-1" }] };
+    analog.variants = [{ id: "var1", name: "Acoustic", overrides: { "rack:in:1": via } }, { id: "var2", name: "Other", overrides: {} }];
+    analog.assignments = { byServiceType: {}, byPlan: { p1: { tweaks: { "rack:in:1": via } }, p2: { tweaks: { "rack:in:1": via } }, p3: { tweaks: {} } } };
+    const f = stubServer(start);
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Snake A/);
+      assert.equal(!!within(dialog).queryByText('Remove "Snake A"? This also removes the 5 hops through it, including in 1 variant and 2 plans. Discard before saving to undo it.'), true);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })); });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("Discard after removing a device brings the device and its hops back", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Snake A/);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Remove" })); });
+      await settle();
+      assert.equal(!!devices().queryByRole("button", { name: /^Snake A/ }), false);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Discard" })); });
+      await settle();
+      assert.equal(!!devices().queryByRole("button", { name: /^Snake A/ }), true, "the device is back");
+      assert.equal(f.saves.length, 0, "nothing was saved");
     } finally {
       f.restore();
     }
@@ -652,7 +698,7 @@ describe("devices", () => {
     try {
       await mount();
       const dialog = await askToRemove(/^Main Rack/);
-      assert.equal(!!within(dialog).queryByText('Remove "Main Rack"? Its 4 endpoints are removed with it.'), true);
+      assert.equal(!!within(dialog).queryByText('Remove "Main Rack"? This also removes its 4 endpoints, including in 1 variant and 1 plan. Discard before saving to undo it.'), true);
       await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Remove" })); });
       await settle();
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
