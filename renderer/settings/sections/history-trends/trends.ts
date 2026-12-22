@@ -626,7 +626,10 @@ export function typeTrends(
   for (const [key, all] of groupByType(recordings)) {
     // ONE derivation, shared by `everyDay` (the headline and its comparison
     // basis, below) and `days` (the sparkline and the chart's line), so the
-    // tile's headline and the last node on the line are the same number.
+    // tile's headline and the last node on the line are the same number. They
+    // were not: the headline was a mean over every recording and the line was
+    // too, and once the line became per-day the tile would have been quoting a
+    // different statistic under it.
     const sorted = all.slice().sort(byTime);
     const everyDay = dayServices(sorted, measure);
     const days = dailyValues(sorted, measure, clock);

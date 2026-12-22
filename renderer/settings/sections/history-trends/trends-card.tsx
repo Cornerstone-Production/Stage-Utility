@@ -643,7 +643,10 @@ export function TrendsCard({
     const endMs = maxOf(ranged.map((r) => r.t));
     // `seriesId` is the chart's name for the same thing `serviceTypeId` names
     // here, and it is what scopes the mark: a milestone against one type draws
-    // only while that type's line does, in that line's colour.
+    // only while that type's line does, in that line's colour. The field was
+    // stored and documented and then dropped on the way to the chart, so a
+    // milestone somebody had scoped to the Youth service drew across the
+    // Weekend line in the neutral grey of one that belonged to everything.
     return trendMilestones(stored, ranged, { startMs, endMs }).map((m) => ({
       ...m,
       seriesId: m.serviceTypeId ?? undefined,
