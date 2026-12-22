@@ -17,6 +17,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { APP_ROOT } from "./app-root.js";
 import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
+import { killIfStillOurs, ownProcess, type OwnedProcess } from "./fixtures/own-process.js";
 
 const TMP = tempDataDir("stage-stall-", { home: true });
 
@@ -93,7 +94,7 @@ describe("an apply that never reports", () => {
 // spawned with the Updater's own options, so dropping `detached` or signalling
 // only the leader leaves a pid alive and the test red.
 describe("a stalled apply's script", () => {
-  const started: number[] = [];
+  const started: OwnedProcess[] = [];
   let savedKind: string | undefined;
 
   /** Runs a stand-in script under the options launch() passes; `then` runs
@@ -136,7 +137,7 @@ describe("a stalled apply's script", () => {
     await until(() => fs.existsSync(parentFile) && fs.existsSync(childFile), "the stand-in script to start", 15_000);
     const parent = Number(fs.readFileSync(parentFile, "utf8"));
     const child = Number(fs.readFileSync(childFile, "utf8"));
-    started.push(parent, child);
+    started.push(ownProcess(parent), ownProcess(child));
     return { u, parent, child };
   }
 
@@ -146,13 +147,7 @@ describe("a stalled apply's script", () => {
   });
   after(() => {
     // Only the pids this test started, whatever state it failed in.
-    for (const pid of started) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        /* already gone */
-      }
-    }
+    for (const owned of started) killIfStillOurs(owned);
     if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
     else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
   });
@@ -202,7 +197,7 @@ describe("a stalled apply's script", () => {
     await until(() => !alive(parent) && !alive(child), "the script to be ended by hand", 10_000);
     await u.applyUpdate();
     const again = JSON.parse(fs.readFileSync(path.join(TMP, "update-script.json"), "utf8")).pid as number;
-    started.push(-again); // its group, for cleanup
+    started.push(ownProcess(again, { group: true })); // its group, for cleanup
     assert.equal(u.getStatus().phase, "updating", "updates start again");
     // End the second run too, and wait for this updater to stop watching, so
     // its lines cannot reach the next test.
@@ -354,19 +349,13 @@ describe("an update script from before a restart", () => {
   const record = path.join(TMP, "update-script.json");
   const BOOT = 1_800_000_000_000;
   let savedKind: string | undefined;
-  const mine: number[] = [];
+  const mine: OwnedProcess[] = [];
   before(() => {
     savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
     process.env.STAGE_UTILITY_INSTALL_KIND = "tarball";
   });
   after(() => {
-    for (const pid of mine) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        /* already gone */
-      }
-    }
+    for (const owned of mine) killIfStillOurs(owned);
     fs.rmSync(record, { force: true });
     if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
     else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
@@ -386,7 +375,7 @@ describe("an update script from before a restart", () => {
     const lines = captureConsole(t, "log", "warn");
     const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
     const pid = sleeper.pid!;
-    mine.push(pid);
+    mine.push(ownProcess(pid));
     const exited = new Promise((r) => sleeper.once("exit", r));
     fs.writeFileSync(record, JSON.stringify({ pid, bootAt: BOOT }));
 
@@ -411,7 +400,7 @@ describe("an update script from before a restart", () => {
     const lines = captureConsole(t, "log", "warn");
     const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
     const pid = sleeper.pid!;
-    mine.push(pid);
+    mine.push(ownProcess(pid));
     let gone = false;
     sleeper.once("exit", () => (gone = true));
     // A real update deletes the result file before it spawns, so the only result an
