@@ -657,7 +657,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     }
     if (verdict.why === "ended") {
       console.log(
-        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${scrub(stopped)} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${live.serviceTimeId} — the next service's, closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`,
+        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${scrub(stopped)} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${scrub(live.serviceTimeId)} — the next service's, closing ${scrub(this.current?.serviceKey ?? "the open record")} and opening a new record`,
       );
       return;
     }
@@ -667,11 +667,11 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       // call's argument and cannot follow a ternary.
       if (verdict.untilMs == null) {
         console.log(
-          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} has no start time — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${scrub(live.serviceTimeId)} has no start time — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
         );
       } else {
         console.log(
-          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${scrub(live.serviceTimeId)} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
         );
       }
       return;
@@ -687,13 +687,13 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     const transition = `${from}→${serviceTimeId}:${hold ? "hold" : "split"}`;
     if (this.loggedServiceTimeChange !== transition) {
       this.loggedServiceTimeChange = transition;
-      const closing = `closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`;
+      const closing = `closing ${scrub(this.current?.serviceKey ?? "the open record")} and opening a new record`;
       console.log(
         hold
-          ? `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId}, holding the open record (next occurrence starts in ${Math.round(untilMs / 60_000)} min)`
+          ? `[service-recorder] ${this.label}: service time ${scrub(from)} → ${scrub(serviceTimeId)}, holding the open record (next occurrence starts in ${Math.round(untilMs / 60_000)} min)`
           : untilMs > 0
-            ? `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId} starts in ${Math.max(1, Math.round(untilMs / 60_000))} min, ${closing}`
-            : `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId} began at ${clockOf(startsAtMs)}, ${closing}`,
+            ? `[service-recorder] ${this.label}: service time ${scrub(from)} → ${scrub(serviceTimeId)} starts in ${Math.max(1, Math.round(untilMs / 60_000))} min, ${closing}`
+            : `[service-recorder] ${this.label}: service time ${scrub(from)} → ${scrub(serviceTimeId)} began at ${clockOf(startsAtMs)}, ${closing}`,
       );
     }
   }
