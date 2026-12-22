@@ -20,11 +20,13 @@ const { stageController } = await import("./stage-controller.js");
 const { pcoHttp } = await import("./pco-http.js");
 const { pcoLive } = await import("./pco-live.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
-const { broadcast } = await import("./broadcaster.js");
+const { addBroadcastListener, broadcast } = await import("./broadcaster.js");
 const { appSource } = await import("./servicecue-publisher-instance.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { HIDDEN, LIVE, TYPES } = await import("./fixtures/publish-source.js");
 const { framesOf, harness, installPublisherHooks, publishAll } = await import("./fixtures/publisher-harness.js");
+const { livePoller } = await import("./live-poller.js");
+const { splRecorder } = await import("./spl-recorder.js");
 
 installPublisherHooks();
 setPcoAccount(pcoHttp, "app", "secret");
@@ -207,5 +209,116 @@ describe("the reading the controller keeps", () => {
     assert.equal(ctl.state.planId, null);
     assert.equal(stageController.getLastLive(), null, "clearPlan kept the reading of the plan it left");
     assert.equal(appSource.live(), null);
+  });
+});
+
+describe("a switch between the live read and the recorders", () => {
+  /** The poller starts the recorders and does not wait for them: wait until the SPL recorder has filed the tick. */
+  async function recorded(): Promise<void> {
+    const spl = splRecorder as unknown as { busy: boolean };
+    await new Promise((r) => setImmediate(r));
+    for (let i = 0; spl.busy && i < 200; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(spl.busy, false, "the SPL recorder never finished the tick");
+  }
+
+  it("never files the left plan's live item under the plan followed now, so spl:history never carries it", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    // Running now: the recorders file only a service near the clock.
+    const now = Date.now();
+    const running = { liveStartAt: new Date(now - 60_000).toISOString(), serverNow: new Date(now).toISOString(), serviceTimeStartsAt: new Date(now - 300_000).toISOString() };
+    liveByPlan.set(`${UNOFFERED.typeId}:${UNOFFERED.planId}`, async () => ({ ...SECRET, ...running }));
+    liveByPlan.set("100:1001", async () => ({ ...OFFERED, ...running }));
+    await follow(UNOFFERED.typeId, UNOFFERED.planId);
+    const h = await publisherOnTheApp();
+    h.source.spl = appSource.spl;
+    await publishAll(h);
+
+    // The read of the unoffered plan passes the controller's own plan check; the operator's switch lands after it,
+    // before the poller hands the reading to the recorders. A few microtask hops in production; held open here.
+    const read = stageController.fetchLiveReading.bind(stageController);
+    t.mock.method(stageController, "fetchLiveReading", async () => {
+      const reading = await read();
+      await follow("100", "1001");
+      return reading;
+    });
+    const poller = livePoller as unknown as { tick(): Promise<unknown> };
+    await poller.tick();
+    await recorded();
+    await h.pub.flush();
+    const splFrames = () => framesOf(h, "spl:history").map((f) => JSON.stringify(f.data));
+    assert.deepEqual(splFrames().filter((f) => f.includes("canary-secret")), [], "the left plan's live item went out on spl:history under the offered plan");
+    assert.deepEqual(leaked(h), [], "the left plan's live reading reached the public page");
+
+    // Not silence: the offered plan's own reading is recorded and published.
+    t.mock.restoreAll();
+    await poller.tick();
+    await recorded();
+    await h.pub.flush();
+    assert.ok(splFrames().some((f) => f.includes("item-1001")), JSON.stringify(splFrames()));
+    assert.deepEqual(splRecorder.getCurrent()?.items.map((i) => i.itemId), ["item-1001"]);
+  });
+
+  /** What the poller broadcast on pco:live, for the displays and automation. */
+  const shown: unknown[] = [];
+  addBroadcastListener((channel, payload) => {
+    if (channel === "pco:live") shown.push(payload);
+  });
+
+  it("neither shows the left plan's reading as the followed plan's nor makes the rollover decision on it", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    liveByPlan.set(`${UNOFFERED.typeId}:${UNOFFERED.planId}`, async () => SECRET);
+    liveByPlan.set("100:1001", async () => OFFERED);
+    await follow(UNOFFERED.typeId, UNOFFERED.planId);
+    const advance = t.mock.method(stageController, "maybeAutoAdvance", async () => {});
+    const read = stageController.fetchLiveReading.bind(stageController);
+    const switching = t.mock.method(stageController, "fetchLiveReading", async () => {
+      const reading = await read();
+      await follow("100", "1001");
+      return reading;
+    });
+    shown.length = 0;
+    const poller = livePoller as unknown as { tick(): Promise<unknown> };
+    await poller.tick();
+    assert.deepEqual(shown, [], "the left plan's reading was broadcast as the followed plan's");
+    assert.equal(advance.mock.callCount(), 0, "auto rollover was decided on the left plan's reading");
+    assert.ok(lines.some((l) => l.includes("[live-poller]") && l.includes("landed after the followed plan changed")), JSON.stringify(lines));
+
+    switching.mock.restore();
+    await poller.tick();
+    assert.equal((shown.at(-1) as { label?: string } | undefined)?.label, "Welcome to 1001");
+    assert.equal(advance.mock.callCount(), 1);
+  });
+
+  it("makes no rollover decision on a tick whose read and re-read were both dropped: unknown, not \"nothing live\"", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    const held = new Map<string, (v: unknown) => void>();
+    const hold = (key: string) => liveByPlan.set(key, () => new Promise((resolve) => held.set(key, resolve)));
+    hold(`${UNOFFERED.typeId}:${UNOFFERED.planId}`);
+    hold("100:1001");
+    await follow(UNOFFERED.typeId, UNOFFERED.planId);
+    const advance = t.mock.method(stageController, "maybeAutoAdvance", async () => {});
+    shown.length = 0;
+
+    const poller = livePoller as unknown as { tick(): Promise<unknown> };
+    const ticking = poller.tick();
+    await follow("100", "1001");
+    held.get(`${UNOFFERED.typeId}:${UNOFFERED.planId}`)!(SECRET);
+    // The re-read of 1001 is out; the operator moves again before it answers.
+    for (let i = 0; !held.has("100:1001") && i < 100; i++) await new Promise((r) => setImmediate(r));
+    await follow("100", "1002");
+    held.get("100:1001")!(OFFERED);
+    const outcome = await ticking;
+
+    assert.equal(advance.mock.callCount(), 0, "auto rollover was decided with no reading of the followed plan");
+    assert.equal(outcome, "item", "a tick with no reading of the followed plan slowed the poller");
+    assert.deepEqual(shown, []);
+    const dropped = lines.filter((l) => l.includes("[pco] dropped a live reading"));
+    assert.deepEqual(
+      dropped.map((l) => l.replace(/^.*?\[pco\]/, "[pco]")),
+      [
+        `[pco] dropped a live reading for plan ${UNOFFERED.planId}: the followed plan changed while it was read; reading the followed plan now`,
+        "[pco] dropped a live reading for plan 1001: the followed plan changed while it was read; the live state is unknown until the next read",
+      ],
+    );
   });
 });

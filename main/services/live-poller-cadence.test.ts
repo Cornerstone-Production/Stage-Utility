@@ -8,7 +8,7 @@
 //   - a failed read waits the plain idle delay: the 4x is for steady polling,
 //     not for a retry, which already backs off through the window.
 //
-// Only stageController.fetchLive and maybeAutoAdvance, pcoHttp.rateLimitTight
+// Only stageController.fetchLiveReading and maybeAutoAdvance, pcoHttp.rateLimitTight
 // and serviceWindow.pollDelayMs are replaced. Every case counts fetches across
 // fake time.
 
@@ -21,6 +21,7 @@ tempDataDir("stage-poller-cadence-", { home: true });
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
+const { readForState } = await import("./fixtures/live-dto.js");
 const { pcoHttp } = await import("./pco-http.js");
 const { serviceWindow } = await import("./service-window.js");
 
@@ -29,9 +30,10 @@ const DORMANT_MS = 5 * 60_000;
 let fetches = 0;
 /** Every read answers `reply` (or throws it, if it is an Error). */
 function fetchAnswers(t: TestContext, reply: unknown): void {
-  t.mock.method(stageController, "fetchLive", () => {
+  t.mock.method(stageController, "fetchLiveReading", () => {
     fetches++;
-    return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
+    if (reply instanceof Error) return Promise.reject(reply);
+    return Promise.resolve(reply === null ? null : { ...readForState(stageController.getState()), live: reply });
   });
   t.mock.method(stageController, "maybeAutoAdvance", () => Promise.resolve());
 }

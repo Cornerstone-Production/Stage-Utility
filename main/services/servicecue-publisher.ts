@@ -70,6 +70,7 @@ import type { DeployHook } from "./servicecue-deployer.js";
 import { resolvePublishTarget } from "./publish-target.js";
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
 import type { ServiceCuePublishSettings } from "./servicecue-publish-store.js";
+import { isReadFor } from "../types/live.js";
 import type {
   PlanLive,
   ServiceCueConfig,
@@ -1181,7 +1182,7 @@ export class ServiceCuePublisher {
         // not enough: a reading kept across a switch, or a read of the old plan landing after it, would go out under the new.
         const reading = source.live();
         const followed = source.state();
-        const current = reading && reading.serviceTypeId === followed.serviceTypeId && reading.planId === followed.planId;
+        const current = reading && isReadFor(reading, followed);
         return current && this.publishes(run, reading.serviceTypeId, reading.planId) ? publicLive(reading.live) : null;
       }
       case "spl:history": {

@@ -93,7 +93,8 @@ import type {
 } from "../types/calendar.js";
 
 import type { PlanSwitcherMode, UpcomingPlan, UpcomingPlansDTO } from "../types/pco.js";
-import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutObject, Output, PcoAttachmentDTO, PcoLiveDTO, PlanDTO, PlanLive, PlanItemDTO, PlanItemsDTO, ReconnectSchedule, ResolvedOutput, ServiceCueConfig, ServiceCueLayout, ServiceCueRundownDTO, ServiceTypeDTO, Slot, SlotBoardDTO, SlotDevice, SlotBoardMeta, SlotBoardShownOn, BoardCheckDTO, SlotPreset, SlotsLayout, SlotsPreviewDTO, SlotsPreviewTarget, SlotsScope, SlotTargetsDTO, ViewSlotsLayout, StageState, RolloverHeld, BaptismAutoStart, TaperWindow, TeamMemberDTO, TeamPositionDTO, TypedTeamPositionDTO, AllTeamPositionsDTO, View, ViewKind } from "../types/stage.js";
+import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutObject, Output, PcoAttachmentDTO, LiveReadFor, PcoLiveDTO, PlanDTO, PlanLive, PlanItemDTO, PlanItemsDTO, ReconnectSchedule, ResolvedOutput, ServiceCueConfig, ServiceCueLayout, ServiceCueRundownDTO, ServiceTypeDTO, Slot, SlotBoardDTO, SlotDevice, SlotBoardMeta, SlotBoardShownOn, BoardCheckDTO, SlotPreset, SlotsLayout, SlotsPreviewDTO, SlotsPreviewTarget, SlotsScope, SlotTargetsDTO, ViewSlotsLayout, StageState, RolloverHeld, BaptismAutoStart, TaperWindow, TeamMemberDTO, TeamPositionDTO, TypedTeamPositionDTO, AllTeamPositionsDTO, View, ViewKind } from "../types/stage.js";
+import { isReadFor } from "../types/live.js";
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
 import { type PcoAccount, pcoHttp } from "./pco-http.js";
@@ -671,7 +672,7 @@ export class StageController {
   /** The plan lastLive was read for. Written with it, by setLastLive only: a
    *  reading is only ever the live state of the plan it was read for, and the
    *  public page is sent it only while that plan is the one followed. */
-  private lastLiveFor: { serviceTypeId: string; planId: string } | null = null;
+  private lastLiveFor: LiveReadFor | null = null;
   /** A live read has failed since the last one that succeeded. lastLive is
    *  kept for the displays, but no longer says whether a service is live now:
    *  serviceTimesKnown() answers false until a read succeeds. */
@@ -1685,15 +1686,28 @@ export class StageController {
 
   /**
    * Fetch the PCO Services Live countdown for the active plan. Returns null when
-   * PCO isn't configured or no plan/service-type is selected (nothing to poll).
-   * Used by the live poller; never throws for the not-configured case.
+   * PCO isn't configured or no plan/service-type is selected (nothing to poll),
+   * and when the followed plan moved under both reads fetchLiveReading makes.
+   * Never throws for the not-configured case.
    */
-  fetchLive(): Promise<PcoLiveDTO | null> {
+  async fetchLive(): Promise<PcoLiveDTO | null> {
+    const reading = await this.fetchLiveReading();
+    return reading === "unknown" ? null : (reading?.live ?? null);
+  }
+
+  /**
+   * fetchLive for the live poller: the reading with the plan it was read for, the
+   * stamp each recorder checks before it files the reading under the plan it
+   * follows. "unknown" when the followed plan moved under the read and again under
+   * the read made in its place: no reading of the followed plan, which is not a
+   * reading that says nothing is live.
+   */
+  fetchLiveReading(): Promise<PlanLive | null | "unknown"> {
     return this.readLive(true);
   }
 
-  /** fetchLive, reading once more (`again`) when the followed plan moved while the first read was out. */
-  private async readLive(again: boolean): Promise<PcoLiveDTO | null> {
+  /** fetchLiveReading, reading once more (`again`) when the followed plan moved while the first read was out. */
+  private async readLive(again: boolean): Promise<PlanLive | null | "unknown"> {
     if (!pcoHttp.configured) {
       this.setLastLive(null);
       this.liveStale = false;
@@ -1717,13 +1731,14 @@ export class StageController {
       this.liveStale = true;
       throw err;
     }
+    const reading: PlanLive = { serviceTypeId, planId, live };
     // The followed plan moved while Planning Center answered: this is the live
     // state of a plan no longer followed, and kept it would stand for the new
     // one's, on the displays, in the recorders and on the public page. Rare (a
     // switch with a read out), so said each time.
-    if (serviceTypeId !== this.state.serviceTypeId || planId !== this.state.planId) {
-      console.log(`[pco] dropped a live reading for plan ${scrub(planId)}: the followed plan changed while it was read${again ? "; reading the followed plan now" : ""}`);
-      return again ? this.readLive(false) : null;
+    if (!isReadFor(reading, this.state)) {
+      console.log(`[pco] dropped a live reading for plan ${scrub(planId)}: the followed plan changed while it was read${again ? "; reading the followed plan now" : "; the live state is unknown until the next read"}`);
+      return again ? this.readLive(false) : "unknown";
     }
     if (this.liveStale) {
       console.log("[pco] live state known again");
@@ -1733,9 +1748,9 @@ export class StageController {
     }
     this.liveStale = false;
     // Remembered for the auto-update guard (don't update mid-service).
-    this.setLastLive({ serviceTypeId, planId, live });
+    this.setLastLive(reading);
     this.noteIfKnown();
-    return live;
+    return reading;
   }
 
   private setLastLive(reading: PlanLive | null): void {
@@ -1747,8 +1762,7 @@ export class StageController {
    *  is no reading of this one, so it goes. Applying the plan already followed
    *  (auto mode re-choosing it, a refresh) keeps it, mid-service included. */
   private dropLiveOfLeftPlan(): void {
-    const f = this.lastLiveFor;
-    if (f && f.serviceTypeId === this.state.serviceTypeId && f.planId === this.state.planId) return;
+    if (this.lastLiveFor && isReadFor(this.lastLiveFor, this.state)) return;
     this.setLastLive(null);
   }
 

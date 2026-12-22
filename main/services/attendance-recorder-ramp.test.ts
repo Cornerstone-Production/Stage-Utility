@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, it, mock, type TestContext } from "nod
 
 import type { PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { readForState } from "./fixtures/live-dto.js";
 
 tempDataDir("stage-attendance-ramp-", { home: true });
 
@@ -60,7 +61,7 @@ function live(atMs: number, itemId: string | null): PcoLiveDTO {
 
 async function tick(atMs: number, itemId: string | null) {
   mock.timers.setTime(atMs);
-  await attendanceRecorder.onLiveTick(live(atMs, itemId));
+  await attendanceRecorder.onLiveTick(live(atMs, itemId), readForState(stageController.getState()));
 }
 
 beforeEach((t) => {

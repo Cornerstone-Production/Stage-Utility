@@ -19,7 +19,9 @@
 // hard-code one. So the cadence backs off from what PCO actually reports on its
 // response headers — see pcoHttp.rateLimitTight() and pco-rate-limit.ts.
 
-import type { PcoLiveDTO } from "../types/stage.js";
+import type { PcoLiveDTO, PlanLive } from "../types/stage.js";
+import { isReadFor } from "../types/live.js";
+import { scrub } from "./scrub.js";
 import { inLiveItem } from "./live-service-gate.js";
 import { errorMessage } from "./errors.js";
 import { baptismTimerService } from "./baptism-timer-service.js";
@@ -256,9 +258,9 @@ class LivePoller {
   /** One poll. Returns what it did; the Ticker arms the next one from that. */
   private async tick(): Promise<LiveTick> {
     const generation = this.generation;
-    let live: PcoLiveDTO | null;
+    let reading: PlanLive | null | "unknown";
     try {
-      live = await stageController.fetchLive();
+      reading = await stageController.fetchLiveReading();
     } catch (err) {
       if (generation !== this.generation) return this.superseded();
       // Bad credentials are usually a CONFIGURATION fault: every retry fails the
@@ -303,7 +305,7 @@ class LivePoller {
     // Logged rather than rethrown: the Ticker is this tick's only caller, and
     // all it could do with a rejection is the per-tick line this replaces.
     try {
-      this.act(live);
+      this.act(reading);
       const healed = this.actErrors.ok(Date.now());
       if (healed.line) console.log(healed.line);
     } catch (err) {
@@ -312,20 +314,38 @@ class LivePoller {
     }
 
     // On an item, running or not: parked past SERVICE END the operator may step
-    // back, and a step should show as quickly as it does mid-service.
-    return live && inLiveItem(live) ? "item" : "idle";
+    // back, and a step should show as quickly as it does mid-service. With no
+    // reading of the followed plan (it moved under the read), read it again at the
+    // live cadence: a service may be running on it, and nothing may slow one down.
+    if (reading === "unknown") return "item";
+    return reading && inLiveItem(reading.live) ? "item" : "idle";
   }
 
   /** Everything one successful read feeds: the broadcast, the recorders and
    *  auto-advance. Synchronous; the side effects run fire-and-forget. */
-  private act(live: PcoLiveDTO | null): void {
-    if (live) {
+  private act(reading: PlanLive | null | "unknown"): void {
+    // No reading of the followed plan: it moved under the read and under the read
+    // made in its place. Unknown, not "nothing live": auto-advance would read a
+    // service running on it as over and could roll a plan Planning Center still
+    // reports live. Decided on the next tick's reading.
+    if (reading === "unknown") return;
+    // The followed plan moved after the read passed the controller's check and
+    // before this tick reached here (the hops between fetchLiveReading and act).
+    // The reading is the left plan's: not broadcast as the followed plan's, and no
+    // auto-advance on it. The recorders are still handed it with its stamp: each
+    // refuses, itself, to file a reading under a plan it was not read for.
+    const left = reading !== null && !isReadFor(reading, stageController.getState());
+    if (left) {
+      console.log(`[live-poller] a live reading for plan ${scrub(reading.planId)} landed after the followed plan changed: not shown, recorded or used for auto rollover`);
+    }
+    if (reading) {
+      const live = reading.live;
       // Poll fast (to detect item switches promptly) but only PUSH when something
       // the client renders actually changed — or every LIVE_KEEPALIVE_MS for clock
       // re-sync. Cuts pco:live from 1 push/sec/client to ~1 per item change.
       const sig = liveSignature(live);
       const now = Date.now();
-      if (sig !== this.lastSig || now - this.lastBroadcastAt >= LIVE_KEEPALIVE_MS) {
+      if (!left && (sig !== this.lastSig || now - this.lastBroadcastAt >= LIVE_KEEPALIVE_MS)) {
         broadcast("pco:live", live);
         this.lastSig = sig;
         this.lastBroadcastAt = now;
@@ -335,16 +355,17 @@ class LivePoller {
       // rejection is unhandled, and Node's default is to take the whole server —
       // and every stage display with it — down mid-service.
       // Fold the current SPL reading into the live item's running max/avg.
-      this.fireAndLog("spl-recorder", splRecorder.onLiveTick(live));
+      this.fireAndLog("spl-recorder", splRecorder.onLiveTick(live, reading));
       // Sample the live attendance/occupancy into the service's trend.
-      this.fireAndLog("attendance-recorder", attendanceRecorder.onLiveTick(live));
+      this.fireAndLog("attendance-recorder", attendanceRecorder.onLiveTick(live, reading));
       // Record the actual rundown timing (item starts/durations vs planned).
-      this.fireAndLog("service-timeline-recorder", serviceTimelineRecorder.onLiveTick(live));
+      this.fireAndLog("service-timeline-recorder", serviceTimelineRecorder.onLiveTick(live, reading));
       // Start the baptism timer from the plan, when it has been told how.
-      this.fireAndLog("baptism-timer", baptismTimerService.onLiveTick(live));
+      this.fireAndLog("baptism-timer", baptismTimerService.onLiveTick(live, reading));
     }
 
     // Auto mode: roll to the next event once the current one ended (+1h grace).
+    if (left) return;
     this.fireAndLog("auto-advance", stageController.maybeAutoAdvance());
   }
 }
