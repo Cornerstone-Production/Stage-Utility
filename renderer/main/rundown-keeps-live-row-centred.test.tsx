@@ -413,6 +413,25 @@ describe("a person who scrolled by hand is not pulled back", () => {
     assertCentredAfter(n, "height change after scrolling keys typed in another field");
   });
 
+  test("a wheel anywhere on the page does not walk the ancestors' styles again once the scroller is known", async () => {
+    // Every wheel and touchmove in the document reaches these listeners, most of
+    // them nowhere near the rundown; resolving the scroller reads layout and
+    // computed style on each ancestor, so it is resolved once and kept.
+    await mount();
+    const orig = g.getComputedStyle as (el: Element) => unknown;
+    let reads = 0;
+    g.getComputedStyle = (el: Element) => { reads++; return orig(el); };
+    try {
+      const other = document.createElement("div");
+      document.body.appendChild(other);
+      for (let i = 0; i < 20; i++) other.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
+      other.remove();
+    } finally {
+      g.getComputedStyle = orig;
+    }
+    assert.ok(reads <= 1, `20 wheels outside the rundown read computed style ${reads} times`);
+  });
+
   test("a click that scrolled nothing is not a hand scroll", async () => {
     await mount();
     document.querySelector(".bg-live-9\\/10")!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));

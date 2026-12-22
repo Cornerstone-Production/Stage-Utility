@@ -221,14 +221,24 @@ function useKeepLiveRowCentred(
     const wrap = wrapRef.current;
     if (!enabled || !wrap) return;
     const doc = wrap.ownerDocument;
-    const scroller = () => nearestScroller(wrap);
+    // Every wheel and touchmove in the document lands here, nearly all of them
+    // nowhere near the rundown, and finding the scroller reads layout and computed
+    // style up the ancestors. Found once, kept while it still holds the rundown;
+    // one that is not scrolling yet (a short plan) is looked for again.
+    let found: HTMLElement | null = null;
+    const scroller = () => {
+      if (!found || !found.isConnected || !found.contains(wrap)) found = nearestScroller(wrap);
+      return found;
+    };
     const within = (t: EventTarget | null) => {
       const s = scroller();
       return !!s && !!t && s.contains(t as Node);
     };
-    const onDrag = (e: Event) => { if (within(e.target)) byHandRef.current = true; };
-    const onPress = (e: Event) => { if (e.target != null && e.target === scroller()) byHandRef.current = true; };
+    // Nothing to learn once a hand scroll is noted: the next `resume` clears it.
+    const onDrag = (e: Event) => { if (!byHandRef.current && within(e.target)) byHandRef.current = true; };
+    const onPress = (e: Event) => { if (!byHandRef.current && e.target != null && e.target === scroller()) byHandRef.current = true; };
     const onKey = (e: KeyboardEvent) => {
+      if (byHandRef.current) return;
       if (SCROLL_KEYS.has(e.key) && (within(e.target) || e.target === doc.body)) byHandRef.current = true;
     };
     const listen: [string, (e: Event) => void][] = [["wheel", onDrag], ["touchmove", onDrag], ["mousedown", onPress], ["keydown", onKey as (e: Event) => void]];
