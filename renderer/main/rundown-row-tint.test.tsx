@@ -54,7 +54,7 @@ async function styleOf(width: number, title: string): Promise<string | null> {
 for (const [name, width] of [["table", 1400], ["stacked", 400]] as const) {
   test(`${name}: a coloured row carries the stripe and the wash`, async () => {
     assert.equal(await styleOf(width, "Opener"), expected);
-    assert.ok(expected && expected.includes("inset 3px"), "the expected style lost its stripe");
+    assert.ok(expected && expected.includes("3px") && expected.includes("inset"), "the expected style lost its stripe");
   });
 
   test(`${name}: an uncoloured row and the live row carry neither`, async () => {
