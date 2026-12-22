@@ -418,6 +418,36 @@ describe("a time an edit stores", () => {
   });
 });
 
+// Beta took any spelling Date.parse read, so an override stored then can be in
+// one canonicalInstant does not take. An edit of the other field keeps it, and
+// writes it back as the instant.
+describe("an override stored in an older spelling", () => {
+  beforeEach(async () => {
+    idle();
+    await serviceTimelineStore.delete(KEY);
+    await seed();
+  });
+
+  for (const [spelling, start] of [
+    ["a space for the T", "2026-09-17 20:16:00Z"],
+    ["a date as toUTCString writes it", "Thu, 17 Sep 2026 20:16:00 GMT"],
+  ] as const) {
+    it(`does not block an end-only edit: ${spelling}`, async () => {
+      const tl = (await serviceTimelineStore.get(KEY))!;
+      tl.itemTimeEdits = [{ itemId: "vid-1", sequence: 0, startedAt: start, editedAt: WINDOW_START }];
+      await serviceTimelineStore.upsert(tl);
+      const out = await post({ serviceKey: KEY, itemId: "vid-1", sequence: 0, endedAt: FIXED_END });
+      assert.equal(out.status, 200, out.body);
+      const stored = (await serviceTimelineStore.get(KEY))!;
+      assert.deepEqual(
+        stored.itemTimeEdits?.map((e) => [e.startedAt, e.endedAt]),
+        [["2026-09-17T20:16:00.000Z", FIXED_END]],
+        "the older start was not kept as the instant it names",
+      );
+    });
+  }
+});
+
 // An edit of a service nothing was recorded for answered 200 having changed
 // nothing, so the history page said "Attendance recalculated" over no record.
 describe("an edit of a service with no recording", () => {

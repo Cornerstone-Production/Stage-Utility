@@ -396,6 +396,18 @@ function span(startedAt: string, endedAt: string | null): string {
 }
 
 /**
+ * An override kept from an earlier edit, canonicalised as this edit writes it
+ * back. Older builds stored any spelling Date.parse took, so one canonicalInstant
+ * does not read is the instant every reader of it takes (Date.parse), and one
+ * nothing reads is kept as it was: it is not this edit's to refuse.
+ */
+function storedInstant(v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  const at = Date.parse(v);
+  return canonicalInstant(v) ?? (Number.isFinite(at) ? new Date(at).toISOString() : v);
+}
+
+/**
  * Correct ONE run of ONE item's recorded start and/or end.
  *
  * `null` for a field clears that override; clearing both removes the correction
@@ -428,12 +440,12 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   const forRun = (tl.itemTimeEdits ?? []).filter((e) => e.itemId === itemId && e.sequence === sequence);
   const prior = forRun[forRun.length - 1];
   // Stored as toISOString spells it: an override restating the recorded time is no edit (overlaidTimeline).
-  const stamp = (label: string, v: string | undefined): string | undefined => {
-    if (v === undefined) return undefined;
+  const sent = (label: string, v: string | null | undefined): string | undefined => {
+    if (v == null) return undefined;
     return canonicalInstant(v) ?? refuseItemTimes(serviceKey, run, `That ${label} time is not a time I can read.`);
   };
-  const startedAt = stamp("start", "startedAt" in times ? (times.startedAt ?? undefined) : prior?.startedAt);
-  const endedAt = stamp("end", "endedAt" in times ? (times.endedAt ?? undefined) : prior?.endedAt);
+  const startedAt = "startedAt" in times ? sent("start", times.startedAt) : storedInstant(prior?.startedAt);
+  const endedAt = "endedAt" in times ? sent("end", times.endedAt) : storedInstant(prior?.endedAt);
 
   const effStart = startedAt ?? item.startedAt;
   const effEnd = endedAt ?? item.endedAt;
