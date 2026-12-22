@@ -66,6 +66,11 @@ export class ShurePsm extends ShureBaseProvider {
         return true;
       }
 
+      case "RF_TX_LEVEL":
+        // Transmit power (10/50/100 mW), asked for on connect: informational only.
+        console.debug(`[shure:${this.id}] ch${channel} RF_TX_LEVEL: ${value} mW`);
+        return true;
+
       default:
         return false;
     }
