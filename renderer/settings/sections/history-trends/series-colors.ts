@@ -2,7 +2,8 @@
 //
 // Assigned by service type id, first come, and persisted. The tile order
 // re-sorts with the measure and the week, so a colour taken from it would change
-// what it means between two glances.
+// what it means between two glances (one type was blue on Attendance and green
+// on Sound); a colour that moves is worse than none.
 
 import { isRecord } from "@main/types/is-record";
 import { readStored, storeFailure } from "../../../lib/safe-storage";
@@ -10,7 +11,7 @@ import { readStored, storeFailure } from "../../../lib/safe-storage";
 /** The palette, in the order it is handed out. Theme tokens only: a literal would
  *  not follow a theme override. */
 export const TREND_COLORS = [
-  // Green leads because the weekend service leads and green is what attendance
+  // The mockup's order. Green leads because the weekend service leads and green is what attendance
   // is drawn in everywhere else in this tab.
   "var(--color-green-9)",
   "var(--color-accent)",

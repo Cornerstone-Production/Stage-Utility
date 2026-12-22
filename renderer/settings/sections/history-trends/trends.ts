@@ -63,8 +63,8 @@ function measureOf(measure: TrendMeasure): (r: TrendRecording) => number | null 
  * prints and a node on the line sits at. One table, read by the tiles and the
  * chart's line, so they cannot differ for a day.
  *
- * ATTENDANCE ADDS UP: the question is "how many came" that Sunday, not how full
- * the fullest service was.
+ * ATTENDANCE ADDS UP: the question is "how many came" that Sunday, not "how full
+ * was the fullest service", which the service page already answers per service.
  *
  * SOUND MUST NOT. Decibels are logarithmic: adding peak levels is meaningless
  * (three services at 100 dB would print 300 dB). A day's level is the loudest
@@ -140,7 +140,7 @@ export const MIN_PRIOR_DAYS = 3;
  * MORE are still to come. The figure is what has finished; the basis is prior
  * days' FIRST N, counting only days that ran N or more. A full-day basis would
  * show a deficit that cannot close, because the services that would close it have
- * not run.
+ * not run: every Sunday would read as the church halving until the evening ended.
  *
  * `last-service-live` — the LAST service of the day is running. The figure counts
  * it live, climbing as the room fills, against prior completed days' FULL totals:
@@ -277,7 +277,8 @@ export interface TypeTrend {
   /**
    * How many services `latest` counts, zero when there is nothing to show. Includes
    * the one still recording while `state` is `last-service-live`. From the data,
-   * never a literal.
+   * never a literal: a church running five works unchanged, and one adding a fourth
+   * gets it counted the first Sunday it finishes.
    *
    * The tile prints it while `state` is `earlier-services`: "+40" against a Sunday
    * with more services to come means something different from "+40" against a
@@ -553,8 +554,10 @@ export function typeTrends(
       priorServiceCount: comparable ? basisDays.reduce((sum, d) => sum + basisSlice(d), 0) : 0,
     });
   }
-  // BY THE NUMBER ON THE TILE, so the order is the order of the figures read. It
-  // also seeds the COLOUR assignment once, on a browser that has never drawn this
+  // BY THE NUMBER ON THE TILE, so the order is the order of the figures read: any
+  // other sort (a window average) puts a tile showing 380 above one showing 3,541
+  // with no account of why, and a once-a-year type would take the left tile
+  // because its name sorts early. It also seeds the COLOUR assignment once, on a browser that has never drawn this
   // card (see assignColorIndexes); after that colours are frozen. A type with
   // nothing to show under this measure sorts last.
   return out.sort((a, b) => (b.latest ?? -Infinity) - (a.latest ?? -Infinity));
@@ -578,7 +581,8 @@ export interface TrendMilestone {
  *
  * The app's zone, because a milestone is a calendar day where the church is: UTC
  * midnight is the previous evening in Chicago, and the BROWSER's midnight is
- * wherever the laptop is. `isCalendarDate` is the SERVER'S rule imported, not a
+ * wherever the laptop is (a UTC kiosk drew marks five or six hours off the
+ * services they sit under). `isCalendarDate` is the SERVER'S rule imported, not a
  * bare parse: "2026-02-31" parses and lands on 2 March.
  */
 export function dayStartMs(date: string, tz: TimeZone = displayTimeZone()): number {
@@ -683,7 +687,7 @@ function plottedOf(recordings: TrendRecording[], measure: TrendMeasure): TrendRe
  * tile (testing a day by its first service) dropped the whole day, so 22 services
  * were compared where 21 and a partial were drawn. Every recording of a day is in
  * or out together, by its `serviceDate` (the app-zone local date), and the edge
- * day is whole.
+ * day is whole: 8 weeks from a Sunday reaches the whole Sunday 8 weeks back.
  *
  * ONE edge for the chart (`withinRange`) and the tiles' comparison (`typeTrends`).
  *

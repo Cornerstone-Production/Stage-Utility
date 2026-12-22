@@ -205,6 +205,8 @@ function TrendTile({
       onOpenMenu={onOpenMenu}
       className="flex items-center gap-3 rounded-lg border border-line bg-fill/40 px-3 py-2.5"
     >
+      {/* Sparkline LEFT, figures RIGHT: stacked, the tile was three rows of equal
+          weight and the figure did not lead. */}
       <Sparkline
         values={t.recent.map((d) => d.v)}
         color={color}
@@ -224,7 +226,8 @@ function TrendTile({
           )}
         </span>
         {/* WHAT the figure is, on its own line so neither the date nor the
-            name pushes it off the tile. Under Sound it names the metric. */}
+            name pushes it off the tile. One day's recordings cannot be added
+            under Sound, so it says "peak" there and "total" for attendance. */}
         <span data-trend-what className="truncate text-caption2 text-fg-subtle">
           {sound ? `latest day ${soundMetric ? `peak ${soundMetric}` : "peak"}` : "latest day total"}
         </span>
@@ -378,8 +381,9 @@ export function TrendsCard({
    * a type is FIRST seen in decides its colour, and that order is the tiles' (by
    * the figure shown, highest first), so the weekend service leads in the lead
    * colour; sorting by id gave a church its midweek service in green. After the
-   * first sighting the assignment is frozen and persisted. Types with no tile
-   * under the current measure are appended, so a sound-only type still gets one.
+   * first sighting the assignment is frozen and persisted, so a measure switch, a
+   * quiet type's loud week or a type missing a range leave it alone. Types with no
+   * tile under the current measure are appended, so a sound-only type still gets one.
    */
   const typeIds = useMemo(() => {
     const ordered = tiles.map((t) => t.serviceTypeId ?? "");

@@ -17,8 +17,9 @@ export const DEFAULT_SOUND_METRICS = ["LAeq 2", "LAeq 1"] as const;
  * Held to METRIC_KEY, the rule POST /api/history/trends-prefs applies, so the
  * select never offers a choice the server answers with a 400.
  *
- * Numeric collation under a FIXED locale: "LAeq 2" before "LAeq 10", and the same
- * order in every browser whatever its system locale.
+ * Numeric collation under a FIXED locale: "LAeq 2" before "LAeq 10" (a plain
+ * `.sort()` puts "LAeq 10" first), and the same order in every browser whatever
+ * its system locale.
  */
 export function soundMetricOptions(keyLists: Iterable<readonly string[]>): string[] {
   const all = new Set<string>();
