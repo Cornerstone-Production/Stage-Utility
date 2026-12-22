@@ -244,13 +244,13 @@ find **Keep the page up to date**:
 
 1. Paste the account ID into **Cloudflare account ID**.
 2. Paste the token into **API token**, and leave the field. Both are saved together, and
-   the status line below them says where the page stands. The field shows dots from then
-   on, and the token is never shown again.
+   the status line below them says where the page stands. From then on the field is
+   empty with grey dots as its placeholder, and the token is never shown again.
 
-There is no switch: pasting a token turns updating on. Emptying the token field, or the
-account ID field, turns it off, after the card asks to be sure (the token is deleted from the
+There is no switch: pasting a token turns updating on. Emptying the token field (Backspace or
+Delete over the dots, then leave it), or the account ID field, turns it off, after the card asks to be sure (the token is deleted from the
 server, and turning updating on again needs a new token from Cloudflare). A token pasted with
-no account ID (or the reverse) is not saved until the other is filled in. To replace a token, paste the new one over the dots. The same two writes are
+no account ID (or the reverse) is not saved until the other is filled in. To replace a token, paste the new one into the field. The same two writes are
 `POST /api/servicecue/publish/deploy-credentials` ([API](../reference/api.md)), which needs
 only the address saved and not publishing on, for a script or `curl`.
 

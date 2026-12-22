@@ -77,9 +77,8 @@ button for it. It is recorded on `/log` as
 `[integration-manager] cleared N stored credential(s) on <id>`, naming the fields
 and never the values.
 
-A save whose credential holds the bullets with other text (`••••••••abc`, what a
-field that held the bullets as its value once sent) is refused with `400` and
-changes nothing; the dialog says to clear the field and type the whole value, and
+A save whose credential holds bullets with other text (`••••••••abc`) is refused
+with `400` and changes nothing; the dialog says to clear the field and type the whole value, and
 `/log` records `[integration-manager] refused a save on <id>: <field> held the
 hidden placeholder with text added`.
 
