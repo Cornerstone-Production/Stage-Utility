@@ -4,9 +4,6 @@
 // wants on screen and which figures they want in the strip. None of them is a
 // recording setting, and none of them should reach another operator's screen.
 //
-// The SPL metric list used to be the exception — it lived in
-// settingsStore.splVisibleMetrics, server-wide — so one person clicking a legend
-// entry changed what everybody saw. It is a localStorage entry now.
 
 import { useCallback, useEffect, useState } from "react";
 import { readStored, storeFailure, writeStored } from "../../../lib/safe-storage";
@@ -68,9 +65,7 @@ function parseKeyList(raw: string | null): string[] | null {
  * `fallback` when nothing is stored or the value is unreadable. NOT when every
  * stored key has since been removed — that lands on the empty list, exactly as
  * an operator who unticked everything does, because the two are the same state
- * and there is nothing in the store that tells them apart. (An earlier version
- * of this comment claimed the all-removed case fell back; it never did, and
- * saying so invited a change that would spring every default back on.)
+ * and there is nothing in the store that tells them apart.
  */
 export function readStoredKeys(
   storageKey: string,

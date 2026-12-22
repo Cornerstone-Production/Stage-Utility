@@ -10,9 +10,6 @@
 // above) does not use this module at all: it reuses Sparkline and pctChange
 // from history-trends directly.
 //
-// Most consumers import everything they need from this barrel; session-chart.tsx
-// and history-trends/trends-card.tsx also import a submodule export directly
-// alongside it — pre-existing, and left as it is.
 
 export {
   HistoryChart,

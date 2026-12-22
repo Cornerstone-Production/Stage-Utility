@@ -6,8 +6,6 @@
 // of one type; those are not editable here because they are not an opinion —
 // they are a fact about the recordings, re-derived on every read.
 //
-// In Advanced rather than on History itself: it is a short list somebody edits
-// twice a year, and the History tab is a reading surface.
 //
 // The store REFUSES a date it cannot draw (see history-milestones-store.ts), so
 // a bad one comes back as a failure toast rather than as a row that silently
@@ -94,8 +92,7 @@ export function HistoryMilestonesPanel() {
   const [typeId, setTypeId] = useState(EVERY_TYPE);
   const [saving, setSaving] = useState(false);
   const { types, unread: typesUnread } = useServiceTypes();
-  // A failed read is not "No milestones yet". It used to toast once and then
-  // say exactly that for as long as the panel was open. A save or a delete
+  // A failed read is not "No milestones yet". A save or a delete
   // answers with the whole list, which settles it either way.
   const { failed, fail, clear } = useFailedReads<"list">("history");
 

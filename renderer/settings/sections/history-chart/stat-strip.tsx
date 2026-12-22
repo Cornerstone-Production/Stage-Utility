@@ -1,8 +1,6 @@
 // stat-strip.tsx — the row above the plot, and the section's header.
 //
-// It replaces three things at once: the floating tooltip that followed the
-// cursor, the grid of summary tiles above the chart, and the "what is happening
-// right now" line a live service had nowhere to put. One row, three states.
+// One row, three states.
 
 import { cn } from "../../../lib/cn";
 

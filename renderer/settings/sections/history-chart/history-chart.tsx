@@ -14,8 +14,7 @@
 // WHAT IS NOT UNIT-TESTED HERE, AND WHY. jsdom lays nothing out: every element
 // reports offsetWidth 0, getBoundingClientRect() is all zeros, and no stylesheet
 // is loaded, so a test cannot see a hatch on the wrong rect, a label that
-// overflows its block, or a 20px value that came out 13px. Those were checked in
-// a headless browser against a real record (see the PR). The tests below cover
+// overflows its block, or a 20px value that came out 13px. The tests below cover
 // what is arithmetic (geometry.ts, lane.ts) and what is structural (which
 // elements exist, that the path element survives a live append).
 
@@ -363,8 +362,7 @@ export function HistoryChart({
    * The PRE row's extra lanes push the service row down. Without that they
    * collide: a pre item in lane 1 and an in-service item in lane 0 both land on
    * line 1 and draw on top of each other — which is the exact invisibility the
-   * stacking was added to fix, moved one row over. Seen on the 17 Sep record,
-   * where "10 min Warning" (pre, lane 1) sat underneath "VIDEO: Pre-roll".
+   * stacking was added to fix, moved one row over.
    */
   const lastLaneIn = (row: "pre" | "service") =>
     segments.reduce((m, seg) => (seg.row === row ? Math.max(m, seg.lane) : m), -1);
@@ -445,9 +443,7 @@ export function HistoryChart({
     ? null
     : {
       // `axisText`, which is what the AXIS under the pointer is labelled in —
-      // a time of day on a service's chart, a date on a trend's. It was
-      // `formatClock` whatever the axis, so hovering sixteen weeks of Sundays
-      // answered "2:32 pm", a reading of a scale this chart does not have.
+      // a time of day on a service's chart, a date on a trend's.
       time: axisText(hoverT),
       values: hoverValues,
       item: litItem ? stripItem(litItem) : null,
@@ -559,8 +555,7 @@ export function HistoryChart({
           </LegendToggle>
         );
       })}
-      {/* The peak triangle, NAMED: the first thing anybody asked about the sound
-          chart was what its mark was. The swatch is the mark itself, in the
+      {/* The swatch is the mark itself, in the
           primary series' colour. */}
       {peakPoints.length > 0 && (
         <span data-legend-peak-mark className="inline-flex items-center gap-1.5">
@@ -1096,7 +1091,7 @@ export function keepMilestoneLabels(
 /**
  * Which ticks get a LABEL. The tick itself always draws.
  *
- * Two rules, and the second one was missing. A label that would hang off either
+ * A label that would hang off either
  * end of the plot is dropped — that one was here from the start. A label that
  * would touch the previous one it kept is dropped too, which is the rule a
  * 600px-wide trend chart needs: ten "Aug 24"-sized labels across 540px of plot
