@@ -42,8 +42,8 @@ export function publicState(state: StageState, effectiveTimeZone: string): Publi
  * countdown (renderer/main/pco-timer.ts computePcoTimer), the Live pill and the live row
  * (servicecue-body.tsx serviceCueLive: `mode`, `currentItemId`, and `serviceEnded`, whether
  * Live is parked past the plan's SERVICE END header, which ends the service) and the clock
- * (useServerClock: `serverNow`) read exactly these. `itemSchedule`, `planTimes`, the item
- * titles and the service time are the rundown's and the automation engine's, and stay in
+ * (useServerClock: `serverNow`) read exactly these. `itemSchedule`, `planTimes`,
+ * `currentItemTitle`, `nextItemTitle` and the service time are the rundown's and the automation engine's, and stay in
  * the building.
  */
 export const PUBLIC_LIVE_FIELDS = [
