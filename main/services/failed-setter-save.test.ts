@@ -283,15 +283,17 @@ describe("rosstalk setSimulate", () => {
 describe("integration setEnabled re-reads the row after the save", () => {
   it("keeps a change another writer made to the row while the save was out", async (t) => {
     const pending = holdSaves(t, settingsStore, "patchIntegrationEnabled");
-    states.set("scores", { ...states.get("scores")!, enabled: true, message: "before" } as never);
+    // The config, because switching scores re-applies it and that rewrites the
+    // connection and message: the config is the part no applier touches.
+    states.set("scores", { ...states.get("scores")!, enabled: true, config: { mark: "before" } } as never);
     const call = integrationManager.setEnabled("scores", false);
-    // The row moves while the save is in flight, as a connection state change does.
-    states.set("scores", { ...states.get("scores")!, message: "moved" } as never);
+    // The row moves while the save is in flight, as a config save does.
+    states.set("scores", { ...states.get("scores")!, config: { mark: "moved" } } as never);
     pending[0].resolve();
     await call;
-    const row = states.get("scores") as unknown as { enabled: boolean; message: string };
+    const row = states.get("scores") as unknown as { enabled: boolean; config: { mark?: string } };
     assert.equal(row.enabled, false);
-    assert.equal(row.message, "moved", "the save wrote back the row as it was before it started");
-    states.set("scores", { ...row, enabled: true, message: null } as never);
+    assert.equal(row.config.mark, "moved", "the save wrote back the row as it was before it started");
+    states.set("scores", { ...row, enabled: true, config: {} } as never);
   });
 });

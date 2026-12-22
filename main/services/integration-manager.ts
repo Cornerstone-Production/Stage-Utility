@@ -956,7 +956,7 @@ class IntegrationManager {
       const why = descriptor.inbound
         ? "the other end connects to this server, so there is nothing here to switch"
         : "each of its connections or targets has its own switch, and the row is on while any one is";
-      console.warn(`[integration-manager] refused to switch ${scrub(id)} ${enabled ? "on" : "off"}: ${why}`);
+      console.warn(`[integration-manager] refused to switch ${scrub(id)} ${scrub(enabled ? "on" : "off")}: ${scrub(why)}`);
       throw new Refused(`${descriptor.label} has no switch of its own: ${why}.`, 409);
     }
 
