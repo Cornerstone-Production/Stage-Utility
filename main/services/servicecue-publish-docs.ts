@@ -15,6 +15,13 @@ import type { PcoLiveDTO, ServiceCueConfig, ServiceCueLayout, ServiceSplHistory,
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import { ASSET_PATH_PREFIX, PUBLIC_STATE_FIELDS, isAssetName, isPublishId, type PublicState } from "../types/servicecue-publish.js";
 
+/** `from`'s `fields` and no others, each copied as it is, undefined included: publicState reads an own undefined logo as null. */
+function pick<T, K extends keyof T>(from: T, fields: readonly K[]): Pick<T, K> {
+  const out = {} as Pick<T, K>;
+  for (const field of fields) out[field] = from[field];
+  return out;
+}
+
 /**
  * The StageState a page may see: the allowlisted fields and no others, with the zone the
  * app's clocks actually run in.
@@ -24,8 +31,7 @@ import { ASSET_PATH_PREFIX, PUBLIC_STATE_FIELDS, isAssetName, isPublishId, type 
  * null would draw every clock in the VISITOR'S zone, the "Not updating" bar included.
  */
 export function publicState(state: StageState, effectiveTimeZone: string): PublicState {
-  const out: Record<string, unknown> = {};
-  for (const field of PUBLIC_STATE_FIELDS) out[field] = state[field];
+  const out: Record<string, unknown> = pick(state, PUBLIC_STATE_FIELDS);
   out.timezone = effectiveTimeZone;
   // An image is sent only as the address of a stored file, which the page can hold. Anything
   // else (a data URL from an install that has not migrated yet) the Worker refuses, and with it
@@ -59,9 +65,7 @@ export const PUBLIC_LIVE_FIELDS = [
 export type PublicLive = Pick<PcoLiveDTO, (typeof PUBLIC_LIVE_FIELDS)[number]>;
 
 export function publicLive(live: PcoLiveDTO): PublicLive {
-  const out: Record<string, unknown> = {};
-  for (const field of PUBLIC_LIVE_FIELDS) out[field] = live[field];
-  return out as unknown as PublicLive;
+  return pick(live, PUBLIC_LIVE_FIELDS);
 }
 
 /** The text a live position is compared by: everything the page reads but the clock, which moves on every push. */
@@ -82,11 +86,7 @@ export interface PublicSpl {
 
 export function publicSpl(spl: ServiceSplHistory): PublicSpl {
   return {
-    items: spl.items.map((item) => {
-      const out: Record<string, unknown> = {};
-      for (const field of PUBLIC_SPL_ITEM_FIELDS) out[field] = item[field];
-      return out as unknown as PublicSpl["items"][number];
-    }),
+    items: spl.items.map((item) => pick(item, PUBLIC_SPL_ITEM_FIELDS)),
   };
 }
 
