@@ -43,6 +43,10 @@ const env = {
   cols: 1,
   /** The scale an ancestor transform applies to every rect (a layout's canvas). */
   k: 1,
+  /** The scroller's unscaled offsetHeight. Differs from SC_H only to make a bad scale. */
+  offsetH: 500,
+  /** An engine with no Element.scrollTo. */
+  noScrollTo: false,
 };
 const SC_TOP = 100;
 const SC_H = 500;
@@ -74,7 +78,7 @@ function stub(name: string, desc: PropertyDescriptor) {
 stub("clientWidth", { get(this: HTMLElement) { return isScroller(this) || isWrap(this) ? env.width : 0; } });
 stub("scrollWidth", { get(this: HTMLElement) { return isWrap(this) ? Math.round(env.width * env.overflow) : 0; } });
 stub("clientHeight", { get(this: HTMLElement) { return isScroller(this) ? SC_H : isWrap(this) ? liveOffset() + 400 : 0; } });
-stub("offsetHeight", { get(this: HTMLElement) { return isScroller(this) ? SC_H : 0; } });
+stub("offsetHeight", { get(this: HTMLElement) { return isScroller(this) ? env.offsetH : 0; } });
 stub("scrollHeight", { get(this: HTMLElement) { return isScroller(this) ? 5000 : 0; } });
 stub("scrollTop", {
   get(this: HTMLElement) { return isScroller(this) ? scrollTop : 0; },
@@ -85,12 +89,14 @@ stub("scrollTop", {
   },
 });
 stub("scrollTo", {
-  value(this: HTMLElement, o: { top: number; behavior?: string }) {
-    if (!isScroller(this)) return;
-    calls.push({ top: o.top, behavior: o.behavior ?? "auto" });
-    scrollTop = o.top;
+  get(this: HTMLElement) {
+    if (env.noScrollTo) return undefined;
+    return (o: { top: number; behavior?: string }) => {
+      if (!isScroller(this)) return;
+      calls.push({ top: o.top, behavior: o.behavior ?? "auto" });
+      scrollTop = o.top;
+    };
   },
-  writable: true,
 });
 stub("getBoundingClientRect", {
   value(this: HTMLElement) {
@@ -135,7 +141,7 @@ after(() => {
   return unmountAndTeardown(cleanup, teardown);
 });
 beforeEach(() => {
-  Object.assign(env, { width: 1280, overflow: 1, extra: 0, cols: 1, k: 1 });
+  Object.assign(env, { width: 1280, overflow: 1, extra: 0, cols: 1, k: 1, offsetH: SC_H, noScrollTo: false });
   calls = [];
   scrollTop = 0;
   observers.clear();
@@ -272,6 +278,31 @@ describe("the live row stays centred while the layout settles", () => {
     assert.ok(calls.length > n);
     assert.equal(last()!.behavior, "smooth");
     assert.equal(last()!.top, expectedTop());
+  });
+
+  test("an engine with no Element.scrollTo still follows an item change, by writing scrollTop", async () => {
+    env.noScrollTo = true;
+    await mount();
+    await rerender({ currentItemId: "i14" });
+    assert.equal(last()!.behavior, "instant", `a smooth scroll was asked of an engine without scrollTo: ${JSON.stringify(calls)}`);
+    assert.equal(last()!.top, expectedTop());
+  });
+
+  test("a scale that cannot be a scale (infinite, zero, not a number) falls back to 1", async () => {
+    // Infinity: a rect with height over an offsetHeight of 0.
+    env.offsetH = 0;
+    await mount();
+    assertCentredAfter(0, "infinite scale");
+    // Zero, then NaN: every rect collapsed to 0 (k = 0), the second over an offsetHeight of 0 too.
+    for (const [what, offsetH] of [["zero", SC_H], ["not a number", 0]] as const) {
+      cleanup();
+      calls = [];
+      env.k = 0;
+      env.offsetH = offsetH;
+      await mount();
+      assert.ok(calls.length > 0, `${what} scale: nothing scrolled`);
+      for (const c of calls) assert.ok(Number.isFinite(c.top), `${what} scale scrolled to ${c.top}`);
+    }
   });
 
   test("a column array rebuilt with the same columns (an SPL push as the item ends) does not cut the smooth scroll short", async () => {
