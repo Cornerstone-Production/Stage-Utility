@@ -357,10 +357,9 @@ export function UpdatesPanel({
   // the reasons or null, rather than a flag plus a list, so a control cannot
   // render "locked" with nothing to name.
   const guard = lock?.active ? lock.reasons : null;
-  // Restart is the one action here the server does not refuse on its own during
-  // a service — an update and a track switch answer 409 — so a lock that could
-  // not be read guards Restart as though it were active, and says why. The other
-  // two keep the server's own answer.
+  // The server refuses all three with 409 during a service. A lock that could not
+  // be read still guards Restart as though it were active, and says why; the
+  // other two keep the server's own answer.
   const lockUnread = lockReads.has("lock");
   const restartGuard = guard ?? (lockUnread ? ["the service state could not be checked"] : null);
 
