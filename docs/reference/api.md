@@ -659,7 +659,7 @@ directory: full, or not writable), with the cause on an `[archive]` line.
 `/api/config/snapshots/:id/recall` answer `409`** —
 `{error: "locked", locked: true, reasons}` — while a service is under way, as
 `GET /api/update/lock` reports it. Pass `{override: true}` to go anyway. A refusal
-and an override that goes ahead are each logged on `[updater]`, with the reasons. A config import reads `override`
+and an override are each logged on `[updater]`, once, with the reasons (an override's line also names the recorders with a record open). A config import reads `override`
 only from the `{bundle}` wrapper, as it does `replacesOriginal`.
 
 **Kiosk devices** — see [Kiosk devices](../kiosk-devices.md).

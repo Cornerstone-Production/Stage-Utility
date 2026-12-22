@@ -13,17 +13,18 @@ import { backupScheduler } from "../backup-scheduler.js";
 import { configSnapshot, MAX_SNAPSHOTS, type RestoreOptions } from "../config-snapshot.js";
 import type { ClearedCredential } from "../restore-credentials.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
-import { restartLock, sayRecordOpen } from "../service-activity.js";
+import { openRecorders, restartLock, sayRecordOpen } from "../service-activity.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { isUpdateMode } from "../../types/state.js";
 import { isBackupDestination, MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rules.js";
 
 /** The update lock: 409 `locked` while a service is under way (or its state is not
- *  known) unless `override: true`. A refusal and an override are both logged. True when it may go ahead. */
+ *  known) unless `override: true`. A refusal and an override are each logged, once. True when the lock lets
+ *  it through: the route may still refuse its own input after, so what is logged says "let through". */
 function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string): boolean {
   const lock = restartLock();
   if (!lock.active) {
-    sayRecordOpen(action, false);
+    sayRecordOpen(action);
     return true;
   }
   if (body.override !== true) {
@@ -31,8 +32,9 @@ function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string):
     json(c.res, { error: "locked", locked: true, reasons: lock.reasons }, 409);
     return false;
   }
-  console.warn(`[updater] ${scrub(action)} went ahead while a service is under way (${scrub(lock.reasons.join(", "))}): the update lock was overridden, as asked`);
-  sayRecordOpen(action, true);
+  const records = openRecorders();
+  const open = records.length > 0 ? `; record open: ${records.join(", ")}` : "";
+  console.warn(`[updater] ${scrub(action)} let through while a service is under way (${scrub(lock.reasons.join(", "))}): the update lock was overridden, as asked${scrub(open)}`);
   return true;
 }
 
@@ -102,7 +104,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
         console.warn(
           `[updater] an update script asked to restart the server while a service is under way (${scrub(lock.reasons.join(", "))}); held: the new build is installed and waits for a restart`,
         );
-      } else sayRecordOpen("An update script's restart", false);
+      } else sayRecordOpen("An update script's restart");
       json(res, { mayRestart: !lock.active, reasons: lock.reasons });
       return;
     }

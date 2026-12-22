@@ -604,14 +604,14 @@ describe("a record open after a restart, before any tick", () => {
   });
 });
 
-// When an update or restart goes ahead while a recorder still holds a record open,
-// whether the lock let it (nothing reads or ticks the record) or it was overridden,
-// [updater] says so once for that action, naming the recorders and nothing in the record.
-describe("an update or restart that goes ahead with a record still open says so on [updater]", () => {
+// When the update lock lets an update or restart through while a recorder still
+// holds a record open (nothing reads or ticks the record), [updater] says so once
+// for that action, naming the recorders and nothing in the record. An override is
+// one line, naming both: that the lock was overridden and which records were open.
+describe("an update or restart the lock let through with a record still open says so on [updater]", () => {
   const LINE = (action: string, recorders: string, why: RegExp) =>
-    new RegExp(`^\\[updater\\] ${action} goes ahead with a record still open \\(${recorders}\\): ${why.source}$`);
+    new RegExp(`^\\[updater\\] ${action} let through with a record still open \\(${recorders}\\): ${why.source}$`);
   const NOT_HELD = /the update lock does not hold it: no live reading it trusts, and no recorder ticked in the last 10 minutes/;
-  const OVERRIDDEN = /the update lock was overridden/;
   const u = updater as unknown as Record<string, unknown>;
   /** Every way to go ahead, stubbed short of restarting: what each said, in order. */
   async function goAhead(t: TestContext, override: boolean): Promise<void> {
@@ -633,7 +633,7 @@ describe("an update or restart that goes ahead with a record still open says so 
     ctl.lastLive = null;
     for (const r of recorders) r.current = OPEN_RECORD;
     await goAhead(t, false);
-    const said = lines.filter((l) => / goes ahead with a record still open /.test(l));
+    const said = lines.filter((l) => / let through with a record still open /.test(l));
     assert.equal(said.length, 3, lines.join("\n"));
     const all = "SPL, attendance, service history";
     assert.match(said[0], LINE("Restart", all, NOT_HELD));
@@ -641,14 +641,13 @@ describe("an update or restart that goes ahead with a record still open says so 
     assert.match(said[2], LINE("The scheduled auto-update", all, NOT_HELD));
   });
 
-  it("an override says so once, naming only the recorders with a record open", async (t) => {
+  it("an override is one line: the lock was overridden, and the recorders with a record open", async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
     ctl.lastLive = IN_AN_ITEM;
     recorders[0].current = OPEN_RECORD;
     await goAhead(t, true);
-    const said = lines.filter((l) => / goes ahead with a record still open /.test(l));
-    assert.deepEqual(said.length, 1, lines.join("\n"));
-    assert.match(said[0], LINE("Restart", "SPL", OVERRIDDEN));
+    const said = lines.filter((l) => /^\[updater\] Restart /.test(l));
+    assert.deepEqual(said, ["[updater] Restart let through while a service is under way (A PCO service is live, SPL is recording): the update lock was overridden, as asked; record open: SPL"]);
   });
 
   it("nothing is said with no record open", async (t) => {

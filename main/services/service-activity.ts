@@ -91,18 +91,23 @@ export function serviceActivity(): ServiceActivity {
   });
 }
 
-/**
- * Say, once for this action, that an update or restart goes ahead while a recorder
- * still holds a record open: the lock did not hold it (no reading to close it by
- * and no recent tick, or past the 12 hours), or it was overridden. Names the
- * recorders, never what the record holds. Nothing when no record is open.
- */
-export function sayRecordOpen(action: string, overridden: boolean): void {
+/** The recorders with a record open, by the name a log line gives them. Never what a record holds. */
+export function openRecorders(): string[] {
   const current = { spl: splRecorder.getCurrent(), attendance: attendanceRecorder.getCurrent(), timeline: serviceTimelineRecorder.getCurrent() };
-  const names = RECORDERS.filter(([k]) => open(current[k])).map(([, name]) => name);
+  return RECORDERS.filter(([k]) => open(current[k])).map(([, name]) => name);
+}
+
+/**
+ * Say, once for this action, that the update lock let an update or restart through
+ * while a recorder still holds a record open: it had no reading to close the record
+ * by and no recent tick, or was past the 12 hours. "Let through" is all it claims:
+ * the route may still refuse the request's own input afterwards. An override is not
+ * said here but in the one line lockAllows logs for it. Nothing when no record is open.
+ */
+export function sayRecordOpen(action: string): void {
+  const names = openRecorders();
   if (names.length === 0) return;
-  const why = overridden ? "the update lock was overridden" : `the update lock does not hold it: no live reading it trusts, and no recorder ticked in the last ${SERVICE_GAP_MS / 60_000} minutes`;
-  console.warn(`[updater] ${scrub(action)} goes ahead with a record still open (${scrub(names.join(", "))}): ${scrub(why)}`);
+  console.warn(`[updater] ${scrub(action)} let through with a record still open (${scrub(names.join(", "))}): the update lock does not hold it: no live reading it trusts, and no recorder ticked in the last ${SERVICE_GAP_MS / 60_000} minutes`);
 }
 
 /** The hold end the lapse line was last said for: one line per stretch of not knowing. */
