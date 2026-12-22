@@ -1,0 +1,271 @@
+// The tree edits the layout editor makes, driven through the real LayoutEditor and read
+// back from what Save sends: a starter replacing the layout, Move out of container,
+// Duplicate and Delete, the z order (the inspector's arrows and a drag in the Layers
+// panel), a drop onto a container, and Snap to grid on a nested object.
+//
+// These pin the behaviour before the code behind them was folded into shared helpers
+// (replaceLayout, inScope, absRectOf, dropTargets). NOT tested here: a pointer drag on
+// the canvas itself, which editor-touch-lifecycle.test.tsx drives.
+
+import { strict as assert } from "node:assert";
+import { after, afterEach, describe, test } from "node:test";
+
+import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { NoStream } from "../test-fixtures/no-stream.js";
+
+const teardown = installRenderDom();
+(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+
+const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
+const React = await import("react");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { TooltipProvider } = await import("../components/ui/index.js");
+const { LayoutEditor } = await import("./layout-editor.js");
+const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
+const { snapRectToGrid } = await import("../settings/sections/layout-geometry.js");
+
+after(() => unmountAndTeardown(cleanup, teardown));
+afterEach(async () => {
+  cleanup();
+  await resetClientCaches();
+});
+
+interface Obj { id: string; x: number; y: number; w: number; h: number; z: number; config: { type: string }; children?: Obj[] }
+interface Saved { canvas: { width: number; height: number }; objects: Obj[] }
+
+const box = (id: string, x: number, y: number, w: number, h: number, z: number, children?: Obj[]): Obj =>
+  ({ id, x, y, w, h, z, config: { type: "container" }, style: {}, ...(children ? { children } : {}) }) as Obj;
+
+const viewWith = (objects: Obj[]) => ({
+  id: "wall", name: "Test", kind: "custom", createdAt: new Date().toISOString(), layoutRev: 1,
+  layout: { version: 1, canvas: { width: 1920, height: 1080, background: null }, objects },
+});
+
+/** Mounts the editor on `objects`; every Save lands in `saved`. */
+async function mount(objects: Obj[]) {
+  const saved: Saved[] = [];
+  const f = stubFetchWithLog((url) =>
+    url.includes("/api/cues/manifest") ? ok({ version: 1, switches: [], buttons: [] })
+      : url.includes("/api/layout-groups") || url.endsWith("/api/boards") ? ok([]) : ok({}),
+  );
+  const router = createRouter({ routeTree: createRootRoute({}), history: createMemoryHistory({ initialEntries: ["/"] }) });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  render(
+    React.createElement(RouterContextProvider as never, { router },
+      React.createElement(QueryClientProvider, { client },
+        React.createElement(TooltipProvider, null,
+          React.createElement(LayoutEditor as never, {
+            view: viewWith(objects), templates: [], startEditing: true,
+            onSave: async (l: Saved) => { saved.push(l); },
+            onSaveTemplate: async () => {}, onUpdateTemplate: async () => {}, onDeleteTemplate: async () => {},
+          })))),
+  );
+  await settle();
+  await settle();
+  return { f, saved };
+}
+
+async function click(el: HTMLElement) {
+  fireEvent.click(el);
+  await settle();
+}
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+async function saveAndRead(saved: Saved[]): Promise<Saved> {
+  await click(button("Save"));
+  return saved.at(-1)!;
+}
+const layerRow = (label: RegExp) => within(screen.getByText("Layers").parentElement!).getAllByRole("button").filter((b) => label.test(b.textContent ?? ""));
+async function replaceWith(item: RegExp) {
+  fireEvent.pointerDown(button(/Replace/), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  await settle();
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+  await settle();
+}
+const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+
+describe("a starter replacing the layout", () => {
+  test("Blank canvas empties the layout, reads as unsaved, and Undo brings every object back", async () => {
+    const { f, saved } = await mount([box("a", 0.1, 0.1, 0.2, 0.2, 1), box("b", 0.5, 0.5, 0.2, 0.2, 2)]);
+    try {
+      await replaceWith(/Blank canvas/);
+      assert.ok(screen.queryByRole("button", { name: "Discard" }), "a replaced layout did not read as unsaved");
+      assert.equal(screen.queryByText("No objects yet — add one above.") !== null, true);
+      await click(button(/Undo/));
+      assert.deepEqual((await saveAndRead(saved)).objects.map((o) => o.id), ["a", "b"]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("an Ultritouch starter sets its own canvas and fresh objects", async () => {
+    const { f, saved } = await mount([box("a", 0.1, 0.1, 0.2, 0.2, 1)]);
+    try {
+      await replaceWith(/Ultritouch-4 strip/);
+      const l = await saveAndRead(saved);
+      assert.notDeepEqual([l.canvas.width, l.canvas.height], [1920, 1080]);
+      assert.ok(l.objects.length > 0 && !l.objects.some((o) => o.id === "a"));
+    } finally {
+      f.restore();
+    }
+  });
+});
+
+describe("Move out of container", () => {
+  test("keeps the child where it is on screen, on top of the top level", async () => {
+    const child = box("k", 0.1, 0.2, 0.5, 0.4, 1);
+    const { f, saved } = await mount([box("p", 0.2, 0.2, 0.5, 0.5, 1, [child])]);
+    try {
+      await click(screen.getByLabelText("Move out of container", { selector: "[role=button]" }));
+      const l = await saveAndRead(saved);
+      assert.deepEqual(l.objects.map((o) => o.id), ["p", "k"]);
+      const k = l.objects[1]!;
+      close(k.x, 0.25); close(k.y, 0.3); close(k.w, 0.25); close(k.h, 0.2);
+      assert.equal(k.z, 2);
+      assert.deepEqual(l.objects[0]!.children ?? [], []);
+    } finally {
+      f.restore();
+    }
+  });
+});
+
+describe("Duplicate and Delete", () => {
+  test("a copy is offset by 0.03, clamped inside the canvas, on top, and is what is selected", async () => {
+    const { f, saved } = await mount([box("a", 0.9, 0.1, 0.2, 0.2, 1), box("b", 0.1, 0.5, 0.2, 0.2, 2)]);
+    try {
+      await click(button("Duplicate"));
+      const l = await saveAndRead(saved);
+      assert.equal(l.objects.length, 3);
+      const copy = l.objects[2]!;
+      assert.notEqual(copy.id, "a");
+      close(copy.x, 0.8); close(copy.y, 0.13); close(copy.w, 0.2);
+      assert.equal(copy.z, 3);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("Delete removes the selected object and clears the selection", async () => {
+    const { f, saved } = await mount([box("a", 0.1, 0.1, 0.2, 0.2, 1), box("b", 0.5, 0.5, 0.2, 0.2, 2)]);
+    try {
+      await click(button("Delete"));
+      const l = await saveAndRead(saved);
+      assert.deepEqual(l.objects.map((o) => o.id), ["b"]);
+      assert.equal(screen.queryByRole("button", { name: "Delete" }), null, "the inspector stayed on a deleted object");
+    } finally {
+      f.restore();
+    }
+  });
+});
+
+describe("z order", () => {
+  const three = () => [box("a", 0.05, 0.05, 0.1, 0.1, 1), box("b", 0.3, 0.05, 0.1, 0.1, 2), box("c", 0.6, 0.05, 0.1, 0.1, 3)];
+  const zs = (l: Saved) => Object.fromEntries(l.objects.map((o) => [o.id, o.z]));
+
+  test("Bring to front puts the selected object on top and packs the rest down", async () => {
+    const { f, saved } = await mount(three());
+    try {
+      await click(button("Bring to front"));
+      assert.deepEqual(zs(await saveAndRead(saved)), { a: 3, b: 1, c: 2 });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("inside a container only the container's own children are renumbered", async () => {
+    const kids = [box("k1", 0.1, 0.1, 0.2, 0.2, 1), box("k2", 0.5, 0.5, 0.2, 0.2, 2)];
+    const { f, saved } = await mount([box("p", 0.2, 0.2, 0.5, 0.5, 5, kids)]);
+    try {
+      await click(layerRow(/Container/)[1]!);
+      await click(button("Send to back"));
+      const l = await saveAndRead(saved);
+      assert.equal(l.objects[0]!.z, 5);
+      const children = l.objects[0]!.children!;
+      assert.deepEqual(Object.fromEntries(children.map((o) => [o.id, o.z])), { k1: 2, k2: 1 });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("dragging a Layers row below another moves it within its scope", async () => {
+    const { f, saved } = await mount(three());
+    try {
+      const rows = layerRow(/Container/);
+      // Display order is topmost first: c, b, a. Drag a (the last row) below c (the first).
+      const dataTransfer = { data: {} as Record<string, string>, setData(k: string, v: string) { this.data[k] = v; }, getData(k: string) { return this.data[k] ?? ""; }, effectAllowed: "", dropEffect: "" };
+      fireEvent.dragStart(rows[2]!, { dataTransfer });
+      fireEvent.dragOver(rows[0]!, { dataTransfer, clientY: 1 });
+      fireEvent.drop(rows[0]!, { dataTransfer });
+      await settle();
+      assert.deepEqual(zs(await saveAndRead(saved)), { a: 2, b: 1, c: 3 });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a drop across scopes does nothing", async () => {
+    const { f } = await mount([box("a", 0.05, 0.05, 0.1, 0.1, 1), box("p", 0.3, 0.3, 0.5, 0.5, 2, [box("k", 0.1, 0.1, 0.2, 0.2, 1)])]);
+    try {
+      const rows = layerRow(/Container/);
+      const dataTransfer = { data: {} as Record<string, string>, setData(k: string, v: string) { this.data[k] = v; }, getData(k: string) { return this.data[k] ?? ""; }, effectAllowed: "", dropEffect: "" };
+      // Rows run p, its child k, then a: a (top level) dropped on k (inside p).
+      fireEvent.dragStart(rows[2]!, { dataTransfer });
+      fireEvent.drop(rows[1]!, { dataTransfer });
+      await settle();
+      assert.equal(screen.queryByRole("button", { name: /Undo/ })!.hasAttribute("disabled"), true, "a refused drop still pushed an undo step");
+    } finally {
+      f.restore();
+    }
+  });
+});
+
+describe("Snap to grid", () => {
+  test("a nested object snaps in its parent's space", async () => {
+    const parent = box("p", 0.2, 0.2, 0.5, 0.5, 1, [box("k", 0.113, 0.207, 0.31, 0.171, 1)]);
+    const { f, saved } = await mount([parent]);
+    try {
+      await click(layerRow(/Container/)[1]!);
+      await click(button("Snap to grid"));
+      const l = await saveAndRead(saved);
+      const k = l.objects[0]!.children![0]!;
+      const want = snapRectToGrid({ x: 0.113, y: 0.207, w: 0.31, h: 0.171 }, { x: 0.2, y: 0.2, w: 0.5, h: 0.5 }, 1920, 1080, true);
+      for (const key of ["x", "y", "w", "h"] as const) close(k[key], want[key]);
+      assert.notEqual(k.x, 0.113, "the object did not move at all");
+    } finally {
+      f.restore();
+    }
+  });
+});
+
+describe("dragging an object on the canvas", () => {
+  test("a move lands in the layout and leaves the others where they were", async () => {
+    // jsdom lays nothing out; give every element the pane a browser would, as
+    // editor-touch-lifecycle.test.tsx does, so a pixel delta means a fraction.
+    const realRect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () {
+      return { width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    };
+    Element.prototype.setPointerCapture = function () {};
+    Element.prototype.hasPointerCapture = function () { return false; };
+    Element.prototype.releasePointerCapture = function () {};
+    const { f, saved } = await mount([box("a", 0.1, 0.1, 0.2, 0.2, 1), box("b", 0.5, 0.5, 0.2, 0.2, 2)]);
+    try {
+      const { act } = await import("@testing-library/react");
+      const node = document.querySelector('[data-obj-id="a"]') as HTMLElement;
+      const ptr = (type: string, x: number, y: number) =>
+        new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y });
+      act(() => { node.dispatchEvent(ptr("pointerdown", 100, 100)); });
+      act(() => { node.dispatchEvent(ptr("pointermove", 200, 100)); });
+      act(() => { node.dispatchEvent(ptr("pointerup", 200, 100)); });
+      await settle();
+      const l = await saveAndRead(saved);
+      const a = l.objects.find((o) => o.id === "a")!;
+      assert.ok(a.x > 0.1 + 0.05, `the object did not follow the pointer (x ${a.x})`);
+      assert.equal(l.objects.find((o) => o.id === "b")!.x, 0.5);
+    } finally {
+      Element.prototype.getBoundingClientRect = realRect;
+      f.restore();
+    }
+  });
+});
+
