@@ -84,8 +84,10 @@ describe("process exit paths", () => {
 // which update-lock-route.test.ts drives for each. A call not in this list fails
 // here until it is listed with how the lock holds it, or why it need not.
 //
-// Proven red: deleting `lockAllows(...)` from the restart route fails the second
-// test; a new `updater.restart()` anywhere fails the first.
+// Proven red: deleting `lockAllows(...)` from the restart route, or keeping the call
+// and dropping its answer, fails the second test; a new `updater.restart()`
+// anywhere, or a config restore's exitForRestart swapped for a bare timed exit,
+// fails the first.
 const RESTART_CALLS = [
   // Restoring a recall goes through apply; reached only from the recall route below.
   "main/services/config-snapshot.ts:recall ConfigSnapshotService.apply",
@@ -134,7 +136,7 @@ describe("calls that restart the server", () => {
     );
   });
 
-  it("each one in a route comes after lockAllows in the same route", () => {
+  it("each one in a route comes after `if (!lockAllows(...)) return` in the same route", () => {
     const lockAllows = program.topLevel("main/services/routes/system-routes.ts", "lockAllows");
     const inRoutes = found.filter((r) => r.at.startsWith("main/services/routes/"));
     assert.ok(inRoutes.length > 0);
@@ -143,13 +145,19 @@ describe("calls that restart the server", () => {
       let block: ts.Node | undefined = r.node;
       while (block && !(ts.isIfStatement(block.parent) && block.parent.thenStatement === block)) block = block.parent;
       assert.ok(block, `${r.at} ${r.name} is not inside a route's if block`);
+      // Asked AND obeyed: a lockAllows whose answer is dropped gates nothing.
+      const refuses = (call: ts.CallExpression): boolean => {
+        const not = call.parent;
+        const branch = not.parent;
+        return ts.isPrefixUnaryExpression(not) && not.operator === ts.SyntaxKind.ExclamationToken && ts.isIfStatement(branch) && branch.expression === not && ts.isReturnStatement(branch.thenStatement);
+      };
       let gated = false;
       const visit = (n: ts.Node): void => {
-        if (ts.isCallExpression(n) && n.end <= r.node.pos && program.checker.getSymbolAtLocation(n.expression) === lockAllows) gated = true;
+        if (ts.isCallExpression(n) && n.end <= r.node.pos && program.checker.getSymbolAtLocation(n.expression) === lockAllows && refuses(n)) gated = true;
         ts.forEachChild(n, visit);
       };
       visit(block);
-      assert.ok(gated, `${r.at} ${r.name} (line ${r.node.getSourceFile().getLineAndCharacterOfPosition(r.node.pos).line + 1}) runs without asking lockAllows first`);
+      assert.ok(gated, `${r.at} ${r.name} (line ${r.node.getSourceFile().getLineAndCharacterOfPosition(r.node.pos).line + 1}) runs without "if (!lockAllows(...)) return" before it`);
     }
   });
 });
