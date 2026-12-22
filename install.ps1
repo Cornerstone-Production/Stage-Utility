@@ -168,7 +168,8 @@ function Get-ServerIdentity {
 # since boot, so two reads of one process can differ by a fraction. The same two
 # functions are in scripts/update.ps1 and install.ps1, and their bash twins in
 # update.sh and install.sh; scripts/update-scripts.test.ts holds each pair to the
-# same text and runs all four. Returns @(stopped?, why not).
+# same text and runs all four. Returns @(stopped?, why not), saying so when the
+# marker could not be written.
 function Stop-Server {
   $serverPid = $env:STAGE_UPDATE_SERVER_PID
   $was = $script:ServerId
@@ -181,10 +182,13 @@ function Stop-Server {
     Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue
     return @($true, "")
   }
+  $pending = "the new build is installed and waits for a restart from Settings"
   if ($env:STAGE_UPDATE_RESTART_PENDING) {
-    try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content -Path $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -ErrorAction Stop } catch {}
+    try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content -Path $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -ErrorAction Stop } catch {
+      $pending = "the new build is installed, but the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING) could not be written, so the app will not show that a restart is waiting"
+    }
   }
-  return @($false, "$why; the new build is installed and waits for a restart from Settings")
+  return @($false, "$why; $pending")
 }
 $script:ServerId = Get-ServerIdentity
 
@@ -335,7 +339,10 @@ try {
     if ($env:STAGE_UPDATE_DEFER_RESTART -or $restartHeld) {
       Say "Swap complete. Restart deferred."
       if ($env:STAGE_UPDATE_RESTART_PENDING) {
-        try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content $env:STAGE_UPDATE_RESTART_PENDING } catch {}
+        # The marker is how the app learns a restart is pending; log a failure, carry on.
+        try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content $env:STAGE_UPDATE_RESTART_PENDING -ErrorAction Stop } catch {
+          Log-Update "could not write the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING); the app will not show that a restart is waiting"
+        }
       }
       Write-UpdateResult $true ""
       Log "update staged; restart deferred"

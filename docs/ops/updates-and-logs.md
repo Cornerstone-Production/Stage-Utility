@@ -60,7 +60,11 @@ that process (`[update] not signalling pid N, which is no longer the server this
 update started beside …` otherwise, which also lands in `update.log`). One whose
 identity could not be read at the start is not signalled either (`[update] restart
 held: the server's process (pid N) could not be identified …`). Either way the
-restart is left pending, for the operator to take from Settings. On failure it
+restart is left pending, for the operator to take from Settings. A restart-pending
+marker that cannot be written leaves nothing in the app saying a restart waits, so
+the line says so (`… the restart-pending marker at <path> could not be written, so
+the app will not show that a restart is waiting`, or `[update] could not write the
+restart-pending marker at <path> …` for a restart held or deferred). On failure it
 writes the result and leaves the
 server running on the old build. A result stamped in the second the update started
 counts as this update's.

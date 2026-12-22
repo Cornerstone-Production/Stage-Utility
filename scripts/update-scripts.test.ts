@@ -307,6 +307,8 @@ interface Case {
   restart?: { url: string; serverPid?: number } | { start: (repo: string) => { url: string; serverPid: number } };
   /** The version the update commit sets in package.json. */
   bump?: string;
+  /** The restart-pending marker's path is in a directory that does not exist, so no write to it can succeed. */
+  markerUnwritable?: boolean;
 }
 
 /** One update, whole: what npm was asked to do, and the run's log as the result file carries it. */
@@ -368,7 +370,7 @@ function runUpdate(
     STAGE_UPDATE_LOG: path.join(dir, "update.log"),
     STAGE_UPDATE_CHECKOUT: c.trackSwitch ? "1" : "",
     STAGE_UPDATE_DEFER_RESTART: c.restart ? "" : "1",
-    STAGE_UPDATE_RESTART_PENDING: path.join(dir, "restart-pending"),
+    STAGE_UPDATE_RESTART_PENDING: path.join(dir, c.markerUnwritable ? "missing/restart-pending" : "restart-pending"),
     ...(server ? { STAGE_UPDATE_SERVER_URL: server.url, STAGE_UPDATE_SERVER_PID: String(server.serverPid) } : {}),
     STAGE_UPDATE_TAG: c.tag?.name ?? "",
     // What the server read from GitHub for the tag: the commit origin tagged, or another one.
@@ -529,6 +531,22 @@ for (const [script, available] of SCRIPT_LIST) {
         assert.equal(alive(r.serverPid), true, "the server must not be restarted during a service");
         assert.equal(r.restartPending, true, "the restart waits for the operator");
         assert.match(r.log, /\[update\] restart held: the server says a service is under way/);
+      } finally {
+        g.close();
+      }
+    });
+
+    // The marker is how the app learns a restart waits; one that cannot be written leaves
+    // the update applied with nothing saying so, unless the log does.
+    test("a held restart whose marker cannot be written says so", async () => {
+      const g = await gate({ mayRestart: false, reasons: ["A PCO service is live"] });
+      try {
+        const r = runUpdate(script, { changes: ["README.md"], restart: { url: g.url }, markerUnwritable: true });
+        assert.equal(alive(r.serverPid), true);
+        assert.match(
+          script === "update.sh" ? r.liveLog : r.updateLog,
+          /\[update(\.ps1)?\] could not write the restart-pending marker at .*missing.restart-pending; the app will not show that a restart is waiting/,
+        );
       } finally {
         g.close();
       }
@@ -850,6 +868,17 @@ describe("the scripts signal only the server they started beside", () => {
 
     // Every other stand-in here is an idle sleep, whose every stat holds still; a
     // server is busy for the second between the two reads.
+    test(`${name} says when the restart it leaves pending cannot be marked`, { skip: available === true ? false : String(available) }, async () => {
+      const dir = fs.mkdtempSync(path.join(SCRATCH, "nomark-"));
+      const pid = standInServer();
+      const marker = path.join(dir, "missing", "pending");
+      assert.equal(
+        await run(pid, "it was not identified", path.join(dir, "never"), marker),
+        `kept|restart held: the server's process (pid ${pid}) could not be identified when this update started, so it is not signalled; the new build is installed, but the restart-pending marker at ${marker} could not be written, so the app will not show that a restart is waiting`,
+      );
+      assert.equal(alive(pid), true);
+    });
+
     test(`${name} signals a busy server it started beside`, { skip: available === true ? false : String(available) }, async () => {
       const dir = fs.mkdtempSync(path.join(SCRATCH, "busy-"));
       const pid = busyServer(dir);
@@ -888,7 +917,7 @@ describe("the installers' swap path asks before it restarts", () => {
     return { archive, digest };
   }
 
-  function runInstall(script: "install.sh" | "install.ps1", url: string, server?: number) {
+  function runInstall(script: "install.sh" | "install.ps1", url: string, server?: number, opts: { markerUnwritable?: boolean } = {}) {
     const dir = fs.mkdtempSync(path.join(SCRATCH, "swap-"));
     const { archive, digest } = fixture(dir);
     const prefix = path.join(dir, "prefix");
@@ -904,7 +933,7 @@ describe("the installers' swap path asks before it restarts", () => {
       STAGE_UPDATE_RESULT: path.join(dir, "result.json"),
       STAGE_UPDATE_PROGRESS: path.join(dir, "progress.json"),
       STAGE_UPDATE_LIVE_LOG: path.join(dir, "live.log"),
-      STAGE_UPDATE_RESTART_PENDING: path.join(dir, "restart-pending"),
+      STAGE_UPDATE_RESTART_PENDING: path.join(dir, opts.markerUnwritable ? "missing/restart-pending" : "restart-pending"),
       STAGE_UPDATE_DEFER_RESTART: "",
       STAGE_UPDATE_SERVER_URL: url,
       STAGE_UPDATE_SERVER_PID: String(serverPid),
@@ -989,6 +1018,17 @@ exit $LASTEXITCODE
         assert.equal(alive(r.serverPid), true, "the server must not be restarted during a service");
         assert.equal(r.restartPending, true, "the restart waits for the operator");
         assert.match(r.log, /^\[update\] restart held: the server says a service is under way/m, "and /log says why");
+      } finally {
+        g.close();
+      }
+    });
+
+    test(`${script}: a held restart whose marker cannot be written says so`, { skip }, async () => {
+      const g = await gate({ mayRestart: false, reasons: ["A PCO service is live"] });
+      try {
+        const r = runInstall(script, g.url, undefined, { markerUnwritable: true });
+        assert.equal(r.swapped, true);
+        assert.match(r.log, /^\[update\] could not write the restart-pending marker at .*missing.restart-pending; the app will not show that a restart is waiting$/m);
       } finally {
         g.close();
       }

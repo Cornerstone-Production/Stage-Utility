@@ -180,7 +180,7 @@ server_identity() {
 # The same two functions are in scripts/update.sh and install.sh, and their
 # PowerShell twins in update.ps1 and install.ps1; scripts/update-scripts.test.ts holds
 # each pair to the same text and runs all four. Returns 0 when it signalled;
-# otherwise prints why not.
+# otherwise prints why not, and says so when the marker could not be written.
 stop_server() {
   local pid="${STAGE_UPDATE_SERVER_PID:-}" why
   if [ -z "$SERVER_ID" ]; then
@@ -192,8 +192,11 @@ stop_server() {
   else
     why="could not signal the server (pid $pid)"
   fi
-  [ -z "${STAGE_UPDATE_RESTART_PENDING:-}" ] || date -u +%Y-%m-%dT%H:%M:%SZ >"$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
-  echo "$why; the new build is installed and waits for a restart from Settings"
+  local pending="the new build is installed and waits for a restart from Settings"
+  if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ] && ! date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null >"$STAGE_UPDATE_RESTART_PENDING"; then
+    pending="the new build is installed, but the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING could not be written, so the app will not show that a restart is waiting"
+  fi
+  echo "$why; $pending"
   return 1
 }
 SERVER_ID="$(server_identity)"

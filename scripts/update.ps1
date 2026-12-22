@@ -108,7 +108,8 @@ function Get-ServerIdentity {
 # since boot, so two reads of one process can differ by a fraction. The same two
 # functions are in scripts/update.ps1 and install.ps1, and their bash twins in
 # update.sh and install.sh; scripts/update-scripts.test.ts holds each pair to the
-# same text and runs all four. Returns @(stopped?, why not).
+# same text and runs all four. Returns @(stopped?, why not), saying so when the
+# marker could not be written.
 function Stop-Server {
   $serverPid = $env:STAGE_UPDATE_SERVER_PID
   $was = $script:ServerId
@@ -121,10 +122,13 @@ function Stop-Server {
     Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue
     return @($true, "")
   }
+  $pending = "the new build is installed and waits for a restart from Settings"
   if ($env:STAGE_UPDATE_RESTART_PENDING) {
-    try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content -Path $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -ErrorAction Stop } catch {}
+    try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content -Path $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -ErrorAction Stop } catch {
+      $pending = "the new build is installed, but the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING) could not be written, so the app will not show that a restart is waiting"
+    }
   }
-  return @($false, "$why; the new build is installed and waits for a restart from Settings")
+  return @($false, "$why; $pending")
 }
 $script:ServerId = Get-ServerIdentity
 
@@ -322,8 +326,17 @@ if (-not $env:STAGE_UPDATE_DEFER_RESTART) {
 if ($env:STAGE_UPDATE_DEFER_RESTART -or $restartHeld) {
   Write-Result $true
   if ($env:STAGE_UPDATE_RESTART_PENDING) {
-    (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") |
-      Out-File -FilePath $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -Force
+    # The marker is how the app learns a restart is pending; without it the update
+    # is applied but nothing says so. The result is already written, so the failure
+    # goes to update.log. Log it, and carry on: the build is done.
+    try {
+      (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") |
+        Out-File -FilePath $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -Force -ErrorAction Stop
+    } catch {
+      $why = "could not write the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING); the app will not show that a restart is waiting"
+      "[update] $why" | Out-File -Append $log
+      if ($ulog) { try { "$((Get-Date).ToUniversalTime().ToString("o")) [update.ps1] $why" | Out-File -Append -Encoding utf8 $ulog } catch {} }
+    }
   }
   if (-not $restartHeld) { "[update] build applied; restart deferred (auto-install mode)" | Out-File -Append $log }
   exit 0
