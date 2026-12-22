@@ -156,6 +156,37 @@ describe("a track switch to a track with no signed release", () => {
   });
 });
 
+describe("a packaged install's track switch to a track with no signed release", () => {
+  // A packaged install is not git: it installs from release archives checked by their
+  // own SHA256 and never runs the git gate, so the signed-manifest refusal is not its.
+  it("is not refused for want of a signed release, and runs", async (t: TestContext) => {
+    const logs = captureConsole(t, "log", "warn");
+    process.env.STAGE_UTILITY_INSTALL_KIND = "tarball";
+    const spawned: Env[] = [];
+    const u = new Updater({
+      git: async (args: string[]) => {
+        if (args[0] === "rev-parse" && args[1] === "--show-toplevel") throw new Error("fatal: not a git repository");
+        throw new Error(`unexpected git call on a packaged install: git ${args.join(" ")}`);
+      },
+      fetchReleases: async () => releases(UNSIGNED_STABLE),
+      version: () => INSTALLED,
+      pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
+      stallMs: 60_000,
+      spawn: ((_command: string, _args: string[], o: { env: Env }) => {
+        spawned.push(o.env);
+        return spawn("sh", ["-c", `printf '{"ok":false,"finishedAt":"%s","log":"refused"}' "$(date -u +%Y-%m-%dT%H:%M:%S.999Z)" > "$STAGE_UPDATE_RESULT"`], { env: o.env as NodeJS.ProcessEnv, stdio: "ignore" });
+      }) as never,
+    });
+    await u.checkForUpdate();
+    await u.switchTrack("main");
+    assert.equal(spawned.length, 1, "the switch ran its installer");
+    assert.equal(spawned[0].STAGE_TRACK, "main");
+    assert.equal(spawned[0].STAGE_VERSION, UNSIGNED_STABLE, "to the newest release on main, signed manifest or not");
+    assert.ok(!logs.some((l) => /no signed release on this track yet/.test(l)), "no refusal is logged");
+    await ended(u);
+  });
+});
+
 describe("the track-switch permission", () => {
   it("is carried by the track switch alone, and lets that run step down to the newest release on the chosen track", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
