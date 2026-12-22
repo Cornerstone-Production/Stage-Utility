@@ -9,8 +9,10 @@ department cares about, section headers, lengths, a clock and a live countdown.
 The current item highlights while a service is running, and the rundown scrolls to
 keep it centred, through the rundown loading and its columns arriving. Someone who
 scrolls it by hand (a wheel, a touch drag, the scrollbar or a scrolling key) is left
-where they are until the live item moves on or the rundown is read again: about once
-a minute in the building, and on the public page when the plan changes. That address
+where they are until the live item moves on, the text size changes, or a read of the
+rundown succeeds: about once a minute in the building, and on the public page when the
+plan changes, after the page reconnects, and on its slow periodic read while it has no
+connection. While reads fail the rundown stays as the person left it. That address
 and the rundowns under it render without the app's sidebar and header, for a stage
 tablet; the same launcher with the chrome is **ServiceCue** in the sidebar, at
 `/servicecue/manage`.

@@ -199,9 +199,9 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
  * their own, the width fit shrinking the type a step per render, a web font
  * loading (the measured height). Measured once, the row was scrolled to where a
  * layout about to change had put it, and on a wall it was often off screen when
- * the layout landed. These re-centre at once, and never over a hand scroll. Both in one commit (a refetch that
- * brings columns with the item that went live) is a `resume`: its animation is
- * not overwritten by the instant one.
+ * the layout landed. These re-centre at once, and never over a hand scroll. Both
+ * in one commit (a refetch that brings columns with the item that went live) is
+ * a `resume`: its animation is not overwritten by the instant one.
  *
  * A hand scroll is told by its input, not by watching scrollTop: this hook's own
  * smooth scroll moves scrollTop too, and the browser's scroll anchoring moves it
