@@ -91,6 +91,20 @@ export function serviceActivity(): ServiceActivity {
   });
 }
 
+/**
+ * Say, once for this action, that an update or restart goes ahead while a recorder
+ * still holds a record open: the lock did not hold it (no reading to close it by
+ * and no recent tick, or past the 12 hours), or it was overridden. Names the
+ * recorders, never what the record holds. Nothing when no record is open.
+ */
+export function sayRecordOpen(action: string, overridden: boolean): void {
+  const current = { spl: splRecorder.getCurrent(), attendance: attendanceRecorder.getCurrent(), timeline: serviceTimelineRecorder.getCurrent() };
+  const names = RECORDERS.filter(([k]) => open(current[k])).map(([, name]) => name);
+  if (names.length === 0) return;
+  const why = overridden ? "the update lock was overridden" : `the update lock does not hold it: no live reading it trusts, and no recorder ticked in the last ${SERVICE_GAP_MS / 60_000} minutes`;
+  console.warn(`[updater] ${scrub(action)} goes ahead with a record still open (${scrub(names.join(", "))}): ${scrub(why)}`);
+}
+
 /** The hold end the lapse line was last said for: one line per stretch of not knowing. */
 let lapseSaidFor: number | null = null;
 
@@ -130,4 +144,4 @@ export function restartLock(): ServiceActivity {
 // The stage controller's own auto-update asks the same question. It is handed the
 // answer rather than importing this module: every recorder imports the controller
 // (through service-recorder.ts), so an import the other way would be a cycle.
-stageController.setServiceActivitySource(restartLock);
+stageController.setServiceActivitySource(restartLock, sayRecordOpen);

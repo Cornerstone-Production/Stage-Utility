@@ -583,3 +583,58 @@ describe("an open record nothing reads any more holds while its recorder ticked 
   });
 });
 
+// When an update or restart goes ahead while a recorder still holds a record open,
+// whether the lock let it (nothing reads or ticks the record) or it was overridden,
+// [updater] says so once for that action, naming the recorders and nothing in the record.
+describe("an update or restart that goes ahead with a record still open says so on [updater]", () => {
+  const LINE = (action: string, recorders: string, why: RegExp) =>
+    new RegExp(`^\\[updater\\] ${action} goes ahead with a record still open \\(${recorders}\\): ${why.source}$`);
+  const NOT_HELD = /the update lock does not hold it: no live reading it trusts, and no recorder ticked in the last 10 minutes/;
+  const OVERRIDDEN = /the update lock was overridden/;
+  const u = updater as unknown as Record<string, unknown>;
+  /** Every way to go ahead, stubbed short of restarting: what each said, in order. */
+  async function goAhead(t: TestContext, override: boolean): Promise<void> {
+    const real = { restart: u.restart, checkForUpdate: u.checkForUpdate, applyUpdate: u.applyUpdate };
+    t.after(() => Object.assign(u, real));
+    u.restart = () => ({ phase: "idle" });
+    u.checkForUpdate = async () => ({ behind: 1 });
+    u.applyUpdate = async () => ({ phase: "idle" });
+    const restart = await callRoute(systemRoutes, "/api/update/restart", { method: "POST", body: override ? { override: true } : {}, headers: { host: "127.0.0.1:8788" } });
+    assert.equal(restart.status, 200, restart.body);
+    if (override) return;
+    assert.equal(((await callRoute(systemRoutes, "/api/update/may-restart")).json as { mayRestart: boolean }).mayRestart, true);
+    await (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick(NOW);
+  }
+
+  it("the lock let it: Restart, an update script's restart and the auto-update each say so once", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    // Planning Center off with a record open and no recent tick: nothing holds it.
+    ctl.lastLive = null;
+    for (const r of recorders) r.current = OPEN_RECORD;
+    await goAhead(t, false);
+    const said = lines.filter((l) => / goes ahead with a record still open /.test(l));
+    assert.equal(said.length, 3, lines.join("\n"));
+    const all = "SPL, attendance, service history";
+    assert.match(said[0], LINE("Restart", all, NOT_HELD));
+    assert.match(said[1], LINE("An update script's restart", all, NOT_HELD));
+    assert.match(said[2], LINE("The scheduled auto-update", all, NOT_HELD));
+  });
+
+  it("an override says so once, naming only the recorders with a record open", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    ctl.lastLive = IN_AN_ITEM;
+    recorders[0].current = OPEN_RECORD;
+    await goAhead(t, true);
+    const said = lines.filter((l) => / goes ahead with a record still open /.test(l));
+    assert.deepEqual(said.length, 1, lines.join("\n"));
+    assert.match(said[0], LINE("Restart", "SPL", OVERRIDDEN));
+  });
+
+  it("nothing is said with no record open", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    ctl.lastLive = null;
+    for (const r of recorders) r.current = CLOSED_RECORD;
+    await goAhead(t, false);
+    assert.deepEqual(lines.filter((l) => /record still open/.test(l)), []);
+  });
+});

@@ -13,7 +13,7 @@ import { backupScheduler } from "../backup-scheduler.js";
 import { configSnapshot, MAX_SNAPSHOTS, type RestoreOptions } from "../config-snapshot.js";
 import type { ClearedCredential } from "../restore-credentials.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
-import { restartLock } from "../service-activity.js";
+import { restartLock, sayRecordOpen } from "../service-activity.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { isUpdateMode } from "../../types/state.js";
 import { isBackupDestination, MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rules.js";
@@ -22,13 +22,17 @@ import { isBackupDestination, MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } f
  *  known) unless `override: true`. A refusal and an override are both logged. True when it may go ahead. */
 function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string): boolean {
   const lock = restartLock();
-  if (!lock.active) return true;
+  if (!lock.active) {
+    sayRecordOpen(action, false);
+    return true;
+  }
   if (body.override !== true) {
     console.warn(`[updater] ${scrub(action)} refused while a service is under way (${scrub(lock.reasons.join(", "))}): the update lock holds it; answered 409 with the reasons`);
     json(c.res, { error: "locked", locked: true, reasons: lock.reasons }, 409);
     return false;
   }
   console.warn(`[updater] ${scrub(action)} went ahead while a service is under way (${scrub(lock.reasons.join(", "))}): the update lock was overridden, as asked`);
+  sayRecordOpen(action, true);
   return true;
 }
 
@@ -98,7 +102,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
         console.warn(
           `[updater] an update script asked to restart the server while a service is under way (${scrub(lock.reasons.join(", "))}); held: the new build is installed and waits for a restart`,
         );
-      }
+      } else sayRecordOpen("An update script's restart", false);
       json(res, { mayRestart: !lock.active, reasons: lock.reasons });
       return;
     }
