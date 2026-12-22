@@ -36,7 +36,7 @@ function Row({ onSave, showEditor = true }: { onSave: (name: string) => void; sh
             if (e.key === "Enter") {
               onSave(name);
               setEditing(false);
-            }
+            } else if (e.key === "Escape") setEditing(false);
           }}
         />
       ) : (
@@ -91,6 +91,19 @@ describe("useMenuEditorFocus", () => {
       fireEvent.keyDown(typedInto, { key: "Enter" });
     });
     assert.deepEqual(saved, ["Welcome"]);
+    await settle();
+    assert.ok(document.activeElement === screen.getByRole("button", { name: "Actions" }), "with the editor gone, focus is back on the menu's trigger, not on the page");
+  });
+
+  test("Escape closes the editor and focus goes back to the trigger", async (t) => {
+    t.after(() => cleanup());
+    render(<Row onSave={() => {}} />);
+    await openAndChoose("Rename");
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    });
+    await settle();
+    assert.ok(document.activeElement === screen.getByRole("button", { name: "Actions" }), "focus is back on the menu's trigger");
   });
 
   test("an item that shows no editor still returns focus to the trigger", async (t) => {

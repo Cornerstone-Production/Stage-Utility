@@ -14,7 +14,10 @@
 //
 // Only an item wrapped in `opens` is affected: every other item still returns focus
 // to the trigger. When the editor is not on screen by the time the menu has closed
-// (a rename refused, say) focus goes to the trigger as it would have.
+// (a rename refused, say) focus goes to the trigger as it would have. When Enter or
+// Escape closes the editor, focus goes back to the trigger too, if it is still on the
+// page and nothing else has taken focus; a trigger that was unmounted meanwhile leaves
+// focus where the browser puts it.
 
 import { useCallback, useRef } from "react";
 
@@ -29,6 +32,20 @@ export interface MenuEditorFocus {
   pending: () => boolean;
   /** The caret in the editor, its text selected; false when it is not on screen. */
   focus: () => boolean;
+}
+
+/** Enter or Escape closes the editor, and focus would fall to the page: put it back on the menu's trigger (Radix names it in the Content's aria-labelledby) when nothing else has taken it. */
+function returnFocusAfterKeys(editor: HTMLElement, triggerId: string | null | undefined): void {
+  if (!triggerId) return;
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    editor.removeEventListener("keydown", onKey);
+    // After the keypress has unmounted the editor.
+    setTimeout(() => {
+      if (!document.activeElement || document.activeElement === document.body) document.getElementById(triggerId)?.focus();
+    });
+  };
+  editor.addEventListener("keydown", onKey);
 }
 
 export function useMenuEditorFocus(): MenuEditorFocus {
@@ -58,6 +75,7 @@ export function useMenuEditorFocus(): MenuEditorFocus {
       // Focus it HERE, after the menu is gone: focused any earlier, the open menu's focus trap takes it straight back.
       e.preventDefault();
       focus();
+      returnFocusAfterKeys(editor.current, (e.target as HTMLElement | null)?.getAttribute("aria-labelledby"));
     },
     [focus],
   );
