@@ -19,13 +19,10 @@ import { plural } from "@main/services/plural";
 import { groupColumns, isSpacerColumn } from "../../components/slots-columns";
 import { BoardPreview, EmptyBoardDrop, chargerBanks } from "./board-preview";
 import { slotCount } from "./board-model";
-import { showLabel } from "./board-dialogs";
+import { DEFAULT_DISPLAY_WIDTH_IN, showLabel } from "./board-dialogs";
 import { useBoardPreview } from "./use-board-preview";
 import { displayWidthOf, type MicSlots, type ShowTarget } from "./use-mic-slots";
 import { QUIET_LINK } from "../../lib/link-classes";
-
-/** What a screen is assumed to be when none of the ones showing a board says. */
-export const FALLBACK_DISPLAY_WIDTH_IN = 32.25;
 
 export interface BoardDialogs {
   copyFrom: (board: SlotBoardDTO) => void;
@@ -40,7 +37,7 @@ export function displayWidthFor(board: SlotBoardDTO, views: readonly View[]): nu
     const w = displayWidthOf({ ...s, boardId: board.id }, views);
     if (w !== null) return w;
   }
-  return FALLBACK_DISPLAY_WIDTH_IN;
+  return DEFAULT_DISPLAY_WIDTH_IN;
 }
 
 /** How wide the columns add up to, in inches, against the display's. */

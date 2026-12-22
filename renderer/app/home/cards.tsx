@@ -10,7 +10,6 @@
 // card can be rendered anywhere without dragging Home's rules along with it.
 
 import { useRef } from "react";
-import { Link } from "@tanstack/react-router";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -210,13 +209,11 @@ export function Stat({
   label,
   value,
   sub,
-  to,
   tone,
 }: {
   label: string;
   value: string;
   sub?: string;
-  to?: string;
   /** Only the colours a stat actually earns. Everything else — offline,
    *  standby, off air — is the page's own foreground: on Home the caption and
    *  the sub-line carry the grey, and a card that greyed its value too read as
@@ -245,14 +242,7 @@ export function Stat({
       mono
     />
   );
-  const className = STAT_CARD;
-  return to ? (
-    <Link to={to as never} className={cn(className, "transition-colors hover:border-line-strong")}>
-      {body}
-    </Link>
-  ) : (
-    <div className={className}>{body}</div>
-  );
+  return <div className={STAT_CARD}>{body}</div>;
 }
 
 /** "the a", "the a and the b", "the a, the b and the c" — the join-with-and
@@ -307,7 +297,9 @@ export function ReadinessCard({ checks }: { checks: readonly ReadinessCheck[] })
   // Measure the box rather than guess at it: this card is placed at four
   // different tile sizes on Home and at any size at all on a canvas, so "how
   // many rows fit" is not something the caller can be trusted to pass in.
-  const { wrapRef, rows } = useRowBudget(ROW_HEIGHT_PX, HEADER_PX);
+  const wrapRef = useRef<HTMLElement | null>(null);
+  // Measured before the first paint, so the unmeasured 0 is never drawn.
+  const { h } = useElementSize(wrapRef);
 
   // Short box: what still needs doing, and nothing else. A widget does not
   // scroll and must not clip, so it shows LESS — the passing checks are the
@@ -317,7 +309,7 @@ export function ReadinessCard({ checks }: { checks: readonly ReadinessCheck[] })
   // The plan's rows queue behind the app's own, because a screen that is not
   // routed stops the service in a way that an unticked job does not.
   const total = checks.length + planRows.length;
-  const budget = Math.max(1, rows);
+  const budget = Math.max(1, Math.floor((h - HEADER_PX) / ROW_HEIGHT_PX));
   const shownChecks = total <= budget ? checks : todo.slice(0, budget);
   const shownPlan =
     total <= budget ? planRows : planTodo.slice(0, Math.max(0, budget - shownChecks.length));
@@ -393,19 +385,6 @@ function PlanCheckRow({
 /** One check row, measured once so the budget above is not a guess. */
 const ROW_HEIGHT_PX = 52;
 const HEADER_PX = 45;
-
-/**
- * How many rows fit in this card, watched as it resizes.
- *
- * A widget is a fixed box: it cannot scroll and must not clip, so it has to know
- * how much room it has and show that much.
- */
-function useRowBudget(rowPx: number, headerPx: number) {
-  const wrapRef = useRef<HTMLElement | null>(null);
-  // Measured before the first paint, so the unmeasured 0 is never drawn.
-  const { h } = useElementSize(wrapRef);
-  return { wrapRef, rows: Math.max(1, Math.floor((h - headerPx) / rowPx)) };
-}
 
 /**
  * Recent services — headlines only, and every one of them a way INTO History.
@@ -515,32 +494,6 @@ export function RecentServicesCard({
   );
 }
 
-/** Whether every recorder this card speaks for has answered: "any" reads both. */
-function recordersKnown(recorder: string, obsKnown: boolean, reaperKnown: boolean): boolean {
-  switch (recorder) {
-    case "OBS":
-      return obsKnown;
-    case "REAPER":
-      return reaperKnown;
-    default:
-      return obsKnown && reaperKnown;
-  }
-}
-
-/** Whether every platform this card speaks for has answered: "any" folds in all three. */
-function streamersKnown(platform: string, resiKnown: boolean, youtubeKnown: boolean, obsKnown: boolean): boolean {
-  switch (platform) {
-    case "Resi":
-      return resiKnown;
-    case "YouTube":
-      return youtubeKnown;
-    case "OBS":
-      return obsKnown;
-    default:
-      return resiKnown && youtubeKnown && obsKnown;
-  }
-}
-
 /**
  * Are we getting this?
  *
@@ -574,7 +527,9 @@ export function RecordingCard({
   // "any" reads both sources at once, so it must wait for both — answering from
   // whichever landed first would say "no recorder connected" on the strength of
   // OBS alone while REAPER's own read is still in flight.
-  if (!recordersKnown(recorder, obsKnown, reaperKnown)) return <Stat label={recorder === "any" ? "Recording" : recorder} value="—" />;
+  const label = recorder === "any" ? "Recording" : recorder;
+  const known = recorder === "OBS" ? obsKnown : recorder === "REAPER" ? reaperKnown : obsKnown && reaperKnown;
+  if (!known) return <Stat label={label} value="—" />;
   const list = recorders(obs, reaper, now);
   const chosen = recorder === "any" ? list : list.filter((r) => r.name === recorder);
   const ind = recordIndicator(chosen);
@@ -583,7 +538,7 @@ export function RecordingCard({
   // grey, and the value is the thing you read.
   const stat = (
     <Stat
-      label={recorder === "any" ? "Recording" : recorder}
+      label={label}
       value={ind.value}
       sub={showElapsed ? (ind.sub ?? undefined) : undefined}
       tone={ind.state === "live" ? "live" : undefined}
@@ -618,7 +573,10 @@ export function StreamingCard({
   // "any" folds all three sources into one reading, so it must wait for all
   // three — see RecordingCard's own note above for why "whichever landed first"
   // is wrong.
-  if (!streamersKnown(platform, resiKnown, youtubeKnown, obsKnown)) return <Stat label={platform === "any" ? "Streaming" : platform} value="—" />;
+  const label = platform === "any" ? "Streaming" : platform;
+  const known =
+    platform === "Resi" ? resiKnown : platform === "YouTube" ? youtubeKnown : platform === "OBS" ? obsKnown : resiKnown && youtubeKnown && obsKnown;
+  if (!known) return <Stat label={label} value="—" />;
   const list = streamers(resi, youtube, obs);
   // The clock comes DOWN, from the one tick the page already runs. A card that
   // started its own interval would be a second clock per streaming widget, all
@@ -627,7 +585,7 @@ export function StreamingCard({
   const ind = streamIndicator(chosen, now, { name: platform === "any" ? null : platform, showElapsed });
   return (
     <Stat
-      label={platform === "any" ? "Streaming" : platform}
+      label={label}
       value={ind.value}
       sub={ind.sub ?? undefined}
       // Late is off air past a scheduled start, and the one off-air moment worth

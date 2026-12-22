@@ -32,6 +32,6 @@ export const integrationDown: AttentionSource = {
         fix: { label: "Open integration", route: "/settings/integrations", flash: integrationFlashId(i.id) },
       });
     }
-    return out.sort((a, b) => a.title.localeCompare(b.title));
+    return out;
   },
 };

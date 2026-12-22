@@ -4,7 +4,7 @@
 // (bar-editor.tsx), and the editor's off-screen 320 px probe, so none of them
 // can draw an item differently from the others.
 
-import { useServerClock } from "@renderer/lib/server-clock";
+import { useServerClock } from "../lib/server-clock";
 import { useDashboardState } from "../main/use-dashboard-state";
 import { computePcoTimer, fmtDuration } from "../main/pco-timer";
 import { serviceRunning } from "@main/services/live-service-gate";
@@ -439,11 +439,11 @@ export function renderBarItem(id: BarItemId, ctx: BarItemContext): ReactNode {
       // fine), and neither is true merely because the read has not landed —
       // `states` is `[]` either way.
       if (!integrations.known) return <Idle glyph={PlugZapIcon}>{"—"}</Idle>;
-      const { setUp, down } = integrationHealth(integrations?.states);
+      const { setUp, down } = integrationHealth(integrations.states);
       // A count on its own is the least useful place to stop: it says something
       // is wrong mid-service and leaves you to open Integrations and read every
       // card to find out what. Clicking it names them and takes you there.
-      if (down.length > 0) return <DisconnectedPopover down={down} labels={integrations?.labels ?? {}} />;
+      if (down.length > 0) return <DisconnectedPopover down={down} labels={integrations.labels} />;
       // Healthy reads grey, not green: the reassurance is that the item is
       // there and NOT red, which is legible at a glance without adding a
       // second colour to a strip whose colours all mean "look here".
