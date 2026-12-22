@@ -143,7 +143,7 @@ export function partitionMilestones(raw: unknown): {
       // the same reason a bad date is, and an operator looking for a mark that
       // never appeared needs a line about it just as much — it was kept in the
       // file and mentioned nowhere.
-      skipped.push(typeof row === "string" ? row : String(row));
+      skipped.push(typeof row === "string" ? row : "");
       skippedRows.push(row);
       continue;
     }
@@ -183,7 +183,9 @@ function idFor(row: Partial<HistoryMilestone>, seen: Map<string, number>): strin
  *  input and `/log` is one record per line — a newline in it would forge one. */
 function reportSkipped(skipped: string[]): void {
   for (const label of skipped) {
-    console.log(`[history] milestone "${scrub(label)}" has no valid date, skipped`);
+    // A row with no label (a null, a number, or an entry without one) has none to quote.
+    const name = label ? `milestone "${scrub(label)}"` : "a milestone entry with no label";
+    console.log(`[history] ${name} has no valid date, skipped`);
   }
 }
 
