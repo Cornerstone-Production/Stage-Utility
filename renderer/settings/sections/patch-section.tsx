@@ -22,6 +22,18 @@ import { logFailure } from "../../lib/report-failure";
 /** The Editing select's value for this week's one-off tweaks. */
 const WEEK = "__week";
 
+/** Assignments with every reference to a variant taken out: the service types and the plans that used it fall back
+ *  to the default. A plan's one-off tweaks stay; an entry left with nothing is dropped. */
+function withoutVariant(a: PatchAssignments, id: string): PatchAssignments {
+  const byPlan: PatchAssignments["byPlan"] = {};
+  for (const [planId, entry] of Object.entries(a.byPlan)) {
+    const { variantId, ...rest } = entry;
+    const kept = variantId === id ? rest : entry;
+    if (Object.keys(kept).length) byPlan[planId] = kept;
+  }
+  return { byServiceType: Object.fromEntries(Object.entries(a.byServiceType).filter(([, vid]) => vid !== id)), byPlan };
+}
+
 const emptyAssignments = (): PatchAssignments => ({ byServiceType: {}, byPlan: {} });
 
 /** The file as it is saved: each sheet's endpoints without ones whose every field is empty (a cell typed and
@@ -220,9 +232,9 @@ export function PatchSection() {
   async function deleteSheet() {
     if (draft!.sheets.length <= 1) return;
     if (!(await confirm({ title: "Delete sheet?", message: `Delete the "${sheet.name}" sheet, including its devices and patch?`, confirmLabel: "Delete", destructive: true }))) return;
-    const remaining = draft!.sheets.filter((s) => s.id !== sheet.id);
-    setDraft((d) => (d ? { ...d, sheets: remaining } : d));
-    switchSheet(remaining[0].id);
+    // Filtered from the draft as it is when the confirm is answered: an edit made to another sheet meanwhile stays.
+    setDraft((d) => (d ? { ...d, sheets: d.sheets.filter((s) => s.id !== sheet.id) } : d));
+    switchSheet(draft!.sheets.find((s) => s.id !== sheet.id)!.id);
   }
 
   const racks = sheet.devices.filter((d) => d.kind === "rack");
@@ -277,8 +289,12 @@ export function PatchSection() {
   async function deleteVariant(id: string) {
     const v = sheet.variants.find((x) => x.id === id);
     if (!(await confirm({ title: "Delete variant?", message: `Delete "${v?.name ?? "variant"}"? Weeks using it fall back to the default.`, confirmLabel: "Delete", destructive: true }))) return;
-    const byServiceType = Object.fromEntries(Object.entries(sheet.assignments.byServiceType).filter(([, vid]) => vid !== id));
-    patchSheet((s) => ({ ...s, variants: s.variants.filter((x) => x.id !== id), assignments: { ...s.assignments, byServiceType } }));
+    // Run on the sheet as it is when the confirm is answered, not as it was when Delete was pressed.
+    patchSheet((s) => ({
+      ...s,
+      variants: s.variants.filter((x) => x.id !== id),
+      assignments: withoutVariant(s.assignments, id),
+    }));
     setEditingVariantId(null);
   }
 
