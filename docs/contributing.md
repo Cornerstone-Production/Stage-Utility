@@ -767,7 +767,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/serial-queue.ts` | Running async work one piece at a time, in the order it was queued, on the server or in the browser (writes whose answers must land in order) | `WriteQueue` |
 | `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity`; `unknownHolds`, whether not knowing the service state holds an update now (30 minutes at most; every update asks it: the server's, a Mac helper's, the page deploy); `restartLock` for the server's own restart |
 | `main/services/service-key.ts` | Which service occurrence is this? | `currentServiceKey` |
-| `main/services/service-recorder.ts` | Opening and closing a service record | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems` |
+| `main/services/service-recorder.ts` | Opening and closing a service record; did a recorder's last running tick fall within the gap between services? | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems`, `tickedWithinGap` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |

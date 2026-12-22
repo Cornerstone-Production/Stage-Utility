@@ -178,8 +178,15 @@ reading. While Planning Center cannot be reached, its last reading, and any reco
 left open, count only until 12 hours after that service's start: a failing read is
 not evidence the service stopped, nor that one is still going hours later. A record
 left open with no reading at all, because the plan was unfollowed or Planning
-Center's credentials were cleared mid-service, does not count: nothing would ever
-close it. A switch to another plan is not that: until the plan switched to is read,
+Center's credentials were cleared mid-service, does not count on that reading's
+account: nothing would ever close it. Any open record whose reading no longer counts
+(more than 12 hours past the start, never read since the server started, or no
+reading at all) still holds the lock while its recorder ticked within the last 10
+minutes, the gap that separates one service from the next, with the reason "A
+recording was active within the last 10 minutes"; one nothing has ticked for 10
+minutes holds nothing, so an orphaned record never holds updates for good. Ticks are
+counted from the server's start: a record resumed at boot holds this way only once a
+running service has ticked it since. A switch to another plan is not that: until the plan switched to is read,
 the update lock keeps whether the plan left was running (in an item, and not past
 its **SERVICE END** header) and its anchor time (the service's start, or the live
 item's start when the plan has none), and nothing else of that reading. Within the

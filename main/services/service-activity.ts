@@ -5,7 +5,11 @@
 // do not qualify as running.
 //
 // Apply SERVICE_START_WINDOW_MS to stale readings and their open records when a
-// service start is known. Without any live reading, an open record cannot hold an update.
+// service start is known. Without any live reading, an open record cannot hold an
+// update on that reading's account. It still holds while its recorder ticked within
+// SERVICE_GAP_MS (the gap isRecording uses): a recording that was running minutes
+// ago, though nothing now reads it, as after Planning Center is turned off. One
+// nothing ticks stops holding at the gap, so an orphaned record never holds for good.
 // After a plan switch the reading of the plan left is that reading until the plan
 // switched to is read (stageController.getLeftPlanService, narrowed to whether it
 // was running and when it started): its records are still open.
@@ -16,6 +20,7 @@ import type { PcoLiveDTO } from "../types/live.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
 import { isServiceNearNow, serviceRunning, type LeftPlanService } from "./live-service-gate.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
+import { SERVICE_GAP_MS, tickedWithinGap } from "./service-recorder.js";
 import { splRecorder } from "./spl-recorder.js";
 import { scrub } from "./scrub.js";
 import { STATE_UNKNOWN, stageController, UNKNOWN_HOLD_MS } from "./stage-controller.js";
@@ -38,7 +43,19 @@ export interface ActivityReadings {
   spl: Recording;
   attendance: Recording;
   timeline: Recording;
+  /** Each recorder's last running tick (epoch ms), 0 before the first since this server started (ServiceRecorder.lastLiveTickAt). */
+  ticks: { spl: number; attendance: number; timeline: number };
 }
+
+/** The reason an open record holds by its recorder's recent tick alone. */
+export const RECENTLY_RECORDING = `A recording was active within the last ${SERVICE_GAP_MS / 60_000} minutes`;
+
+/** The recorders, by the name a log line gives them, in the reasons' order. */
+const RECORDERS = [
+  ["spl", "SPL"],
+  ["attendance", "attendance"],
+  ["timeline", "service history"],
+] as const;
 
 const open = (r: Recording): boolean => r !== null && !r.endedAt;
 
@@ -56,6 +73,8 @@ export function serviceActivityOf(r: ActivityReadings): ServiceActivity {
   if (recordsCount && open(r.spl)) reasons.push("SPL is recording");
   if (recordsCount && open(r.attendance)) reasons.push("Attendance is recording");
   if (recordsCount && open(r.timeline)) reasons.push("Service history is recording");
+  // No reading to close it by: it counts while its recorder ticked within the gap, never for good.
+  if (!recordsCount && RECORDERS.some(([k]) => open(r[k]) && tickedWithinGap(r.ticks[k], r.nowMs))) reasons.push(RECENTLY_RECORDING);
   return { active: reasons.length > 0, reasons };
 }
 
@@ -68,6 +87,7 @@ export function serviceActivity(): ServiceActivity {
     spl: splRecorder.getCurrent(),
     attendance: attendanceRecorder.getCurrent(),
     timeline: serviceTimelineRecorder.getCurrent(),
+    ticks: { spl: splRecorder.lastLiveTickAt(), attendance: attendanceRecorder.lastLiveTickAt(), timeline: serviceTimelineRecorder.lastLiveTickAt() },
   });
 }
 
