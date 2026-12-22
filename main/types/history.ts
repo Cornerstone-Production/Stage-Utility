@@ -52,8 +52,9 @@ export interface SplServiceSummary {
   metrics: Record<string, { leq: number | null; max: number | null; count: number }>;
 }
 
-/** SPL recording for one service occurrence, keyed by serviceKey. */
-export interface ServiceSplHistory {
+/** Which service occurrence a record describes. The SPL, attendance and
+ *  timeline records all carry it, keyed alike so the three line up. */
+export interface ServiceOccurrence {
   /** `${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}`. */
   serviceKey: string;
   serviceTypeId: string | null;
@@ -67,17 +68,34 @@ export interface ServiceSplHistory {
   serviceDate: string;
   /** PCO "service" plan_time id for this occurrence (null when unknown). */
   serviceTimeId: string | null;
-  /** ISO start of this service occurrence (for the title, e.g. "9:00 AM"). */
+  /** Scheduled start of this occurrence (PCO service time; titles it, e.g. "9:00 AM"). */
   serviceTimeStartsAt: string | null;
-  /** The item this record opened with — see ServiceRecord.openingItemId in
-   *  service-recorder.ts, which sets it for all three recorders alike. */
+  /**
+   * The item this record OPENED with — the first live item id any of the three
+   * recorders saw for this occurrence. Set once, by ServiceRecorder's
+   * captureOpeningItem, and never overwritten. It travels on the record because
+   * SPL and attendance keep no ordered item list to derive it from (the
+   * timeline also has it as `items[0].itemId`). Persisted, so a restart
+   * mid-hold still knows it. Null while an attendance record holds only
+   * pre-service samples (the arrival ramp can open a record before Doors
+   * does). Absent on a record made before this existed, read as null:
+   * shouldHoldThroughServiceTimeChange then falls back to the gap rule alone.
+   */
   openingItemId?: string | null;
+  /** When recording began. Attendance may begin BEFORE the service (the
+   *  pre-service arrival ramp); the timeline begins at the first live item. */
+  startedAt: string;
+  /** When the record closed; null while recording. For attendance this is the
+   *  taper boundary: post-service samples continue past it during the cooldown. */
+  endedAt: string | null;
+}
+
+/** SPL recording for one service occurrence, keyed by serviceKey. */
+export interface ServiceSplHistory extends ServiceOccurrence {
   /** Which Smaart meter the levels were recorded from. */
   meterId: string | null;
   /** Legacy "primary" metric key (first preferred) — for back-compat display. */
   metricKey: string | null;
-  startedAt: string;
-  endedAt: string | null;
   items: SplItemHistory[];
 }
 
@@ -95,33 +113,10 @@ export interface AttendanceSample {
 
 /** Recorded attendance/occupancy trend for one service occurrence, keyed by
  *  serviceKey (same scheme as ServiceSplHistory). */
-export interface ServiceAttendance {
-  /** `${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}`. */
-  serviceKey: string;
-  serviceTypeId: string | null;
-  /** PCO service-type name (e.g. "Weekend", "The Gathering") — labels the
-   *  History service-type filter. Absent on records made before this was added. */
-  serviceTypeName?: string | null;
-  planId: string | null;
-  planTitle: string | null;
-  seriesTitle: string | null;
-  /** Local date the recording started (YYYY-MM-DD). */
-  serviceDate: string;
-  serviceTimeId: string | null;
-  serviceTimeStartsAt: string | null;
-  /** The item this record opened with — see ServiceRecord.openingItemId in
-   *  service-recorder.ts, which sets it for all three recorders alike. Null
-   *  while the record has only ever held pre-service samples with no item
-   *  live yet (the arrival ramp can open a record before Doors does). */
-  openingItemId?: string | null;
-  /** When recording began — may be BEFORE the service (pre-service arrival ramp). */
-  startedAt: string;
+export interface ServiceAttendance extends ServiceOccurrence {
   /** First in-service sample (the service proper began). Null while only pre-service
    *  samples exist; may differ from `startedAt`. Absent on pre-taper legacy records. */
   serviceStartedAt?: string | null;
-  /** When the service ended (the taper boundary). Post-service samples continue past
-   *  this during the cooldown window. */
-  endedAt: string | null;
   /** Down-sampled samples across the service (oldest→newest). `attendance` is
    *  PER-SERVICE (baselined — see attendanceBaseline), so a second service in the
    *  same plan starts its curve at 0 instead of inheriting the first service's count. */
@@ -229,30 +224,7 @@ export interface ServiceItemTimeEdit {
  *  Live independent of Smaart/SPL. Keyed like the SPL + attendance records, so the
  *  three line up per service occurrence. Late-start and per-item overrun are
  *  derived from these fields (not stored). */
-export interface ServiceTimeline {
-  /** `${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}`. */
-  serviceKey: string;
-  serviceTypeId: string | null;
-  /** PCO service-type name (e.g. "Weekend", "The Gathering") — labels the
-   *  History service-type filter. Absent on records made before this was added. */
-  serviceTypeName?: string | null;
-  planId: string | null;
-  planTitle: string | null;
-  seriesTitle: string | null;
-  /** Local date the recording started (YYYY-MM-DD). */
-  serviceDate: string;
-  serviceTimeId: string | null;
-  /** Scheduled service start (PCO service-time occurrence). */
-  serviceTimeStartsAt: string | null;
-  /** The item this record opened with — see ServiceRecord.openingItemId in
-   *  service-recorder.ts, which sets it for all three recorders alike. Kept
-   *  here alongside `items[0].itemId`, which the same tick sets, because SPL
-   *  and attendance don't have an ordered items list to read it back from. */
-  openingItemId?: string | null;
-  /** ISO when recording began (first live item seen). */
-  startedAt: string;
-  /** ISO when recording ended / service finalized. */
-  endedAt: string | null;
+export interface ServiceTimeline extends ServiceOccurrence {
   /** An operator reset of the pacing readout: items that started before this
    *  instant do not count toward pacing, and the live item's baseline moves
    *  forward to it. Never set by the recorder — only POST

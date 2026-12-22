@@ -1,7 +1,7 @@
 // Shared lifecycle for SPL, attendance and timeline: choose the occurrence, open and close records, and debounce saves.
 // Each recorder owns its record shape, resume and sampling.
 
-import type { PcoLiveDTO, ServiceTimelineItem } from "../types/stage.js";
+import type { PcoLiveDTO, ServiceOccurrence, ServiceTimelineItem } from "../types/stage.js";
 import { clockOf } from "./app-timezone.js";
 import { runLengthSec } from "./history-item-times.js";
 import { inLiveItem, serviceDateKey, serviceRunning, shouldRecordLive } from "./live-service-gate.js";
@@ -195,29 +195,7 @@ export function laterEnd(a: string | null, b: string | null): string | null {
 }
 
 /** The identity every service record carries. */
-export interface ServiceRecord {
-  serviceKey: string;
-  serviceTypeId: string | null;
-  planId: string | null;
-  serviceDate: string;
-  serviceTimeId: string | null;
-  startedAt: string;
-  endedAt: string | null;
-  /**
-   * The item this record OPENED with — the first live item id any of the three
-   * recorders saw for this occurrence. Set once, by ensureRecord's
-   * captureOpeningItem, and never overwritten.
-   *
-   * SPL and attendance keep no item list of their own to derive this from
-   * later (attendance keeps none at all; SPL's is per-metric, not ordered by
-   * arrival), so it travels on the record itself — one field, set in one
-   * place, read by all three. Persisted, so a restart mid-hold still knows it.
-   * Absent (undefined) on a record made before this existed, which is treated
-   * the same as null: unknown, so shouldHoldThroughServiceTimeChange falls
-   * back to the ten-minute/gap rule alone.
-   */
-  openingItemId?: string | null;
-}
+export type ServiceRecord = ServiceOccurrence;
 
 /** The slice of a keyed store the lifecycle needs. */
 export interface RecorderStore<T> {
