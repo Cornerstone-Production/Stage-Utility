@@ -295,6 +295,11 @@
     "reason": "Corrects code first written after v1.30.0, in 023ecb0: fix(hygiene): the public-hygiene check fails on what it was missing."
   },
   {
+    "commit": "bd87be0d8",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.30.0, in e663b0e: fix(encryption): a key that does not decrypt secrets.bin leaves it untouched. At v1.30.0 an unreadable secrets.bin was set aside and replaced on the next save, so no credential stayed recoverable to be bound to a moved address."
+  },
+  {
     "commit": "bf423b395",
     "betaOnly": true,
     "reason": "Corrects code first written after v1.30.0, in 7a65e81: fix(pco): Planning Center requests time out and a stall reads as an outage."
