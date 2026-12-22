@@ -38,6 +38,7 @@ import {
   niceAxis,
   splitRuns,
   tenMinuteDomainEnd,
+  ticksByDay,
   timeTicks,
   type ChartPoint,
   type ChartSeries,
@@ -309,10 +310,12 @@ export function HistoryChart({
   // browser's zone names the wrong day (or year) whenever the two disagree.
   const spansYears = Number.isFinite(domainStart) && Number.isFinite(domainEnd)
     && zonedParts(domainStart, displayTimeZone()).year !== zonedParts(domainEnd, displayTimeZone()).year;
+  // A clock axis stepped in whole days (a record that ran on for days) names
+  // the day: "00:00" under every tick says nothing.
   const axisText = (t: number) =>
     xAxis === "date"
       ? formatDate(t, spansYears ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" })
-      : formatClock(t);
+      : ticksByDay(domainEnd - domainStart) ? formatDate(t, { month: "short", day: "numeric" }) : formatClock(t);
 
   const labelledTicks = useMemo(
     () => keepAxisLabels(axisTicks, { xOf, text: axisText, measure, plotX0, plotX1 }),

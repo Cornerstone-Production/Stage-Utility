@@ -45,4 +45,33 @@ describe("trimFileToLastBytes", () => {
     assert.ok(!out.includes("a".repeat(30)), "stale bytes survived the truncate");
     assert.equal(fs.statSync(p).size, out.length);
   });
+
+  it("trims to three quarters of the cap, so the next appends do not rewrite it again", () => {
+    const p = tmp("hysteresis.log");
+    const row = "0123456789abcdef\n"; // 17 bytes
+    fs.writeFileSync(p, row.repeat(7)); // 119 bytes, over a cap of 100
+    assert.equal(trimFileToLastBytes(p, 100), true);
+    const size = fs.statSync(p).size;
+    assert.ok(size <= 75, `expected <=75 bytes (three quarters of the cap), got ${size}`);
+
+    // Appended up to the cap again, it must not trim at every append in between.
+    let rewrites = 0;
+    while (fs.statSync(p).size + row.length <= 100) {
+      fs.appendFileSync(p, row);
+      if (trimFileToLastBytes(p, 100)) rewrites++;
+    }
+    assert.equal(rewrites, 0, "a trim ran while the file was still under the cap");
+  });
+
+  it("cuts one over-cap line rather than emptying the file", () => {
+    for (const [name, text] of [["ends-in-newline", "x".repeat(500) + "\n"], ["no-newline", "y".repeat(500)]] as const) {
+      const p = tmp(`${name}.log`);
+      fs.writeFileSync(p, text);
+      assert.equal(trimFileToLastBytes(p, 100), true, name);
+      const out = fs.readFileSync(p, "utf8");
+      assert.ok(out.length > 0, `${name}: the file was emptied`);
+      assert.ok(out.length <= 75, `${name}: kept ${out.length} bytes`);
+      assert.ok(text.endsWith(out), `${name}: what is kept is the tail of the line`);
+    }
+  });
 });

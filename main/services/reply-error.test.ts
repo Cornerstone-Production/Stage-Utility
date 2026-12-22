@@ -13,6 +13,10 @@ import { describe, it } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { StoreReadError } from "./data-store.js";
 import { replyMessage, replyStatus, replyText } from "./reply-error.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// A real data directory is never resolved by a test: see app-paths.ts.
+tempDataDir("reply-error-");
 
 const { error } = await import("./routes/context.js");
 

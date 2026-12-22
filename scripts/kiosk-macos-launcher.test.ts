@@ -1,0 +1,314 @@
+// The launcher install-macos.sh --browser writes, run for real.
+//
+// It is rendered from the installer's here-document the way the installer renders
+// it, then run whole under /bin/bash (3.2 on a Mac, which is what runs it there)
+// with the network and the browser stubbed: `nc` answers each probe from a file
+// and records what was sent, `ifconfig` names the broadcast addresses, `open` and
+// the Chrome binary record their argv instead of opening a window, and `logger`
+// records what would reach the system log. So what these tests see is what a Mac
+// would hand its browser for a given set of discovery replies.
+//
+// A discovery reply is unauthenticated: any host on the LAN can send one. The
+// replies below are the ones such a host could send.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const MAC = path.join(ROOT, "scripts/kiosk/install-macos.sh");
+const LINUX = path.join(ROOT, "scripts/kiosk/install-linux.sh");
+const FIXTURE = JSON.parse(fs.readFileSync(path.join(ROOT, "helper/macos/Fixtures/release-handover.json"), "utf8")) as {
+  servers: Record<"a", { url: string }>;
+  replies: Record<"aClaimed", string>;
+};
+const A = FIXTURE.servers.a.url;
+const A_CLAIMED = FIXTURE.replies.aClaimed;
+const reply = (fields: Record<string, unknown>): string =>
+  JSON.stringify({ stageUtility: "server", v: 1, serverId: "srv-x", name: "X", url: A, claimed: true, ...fields });
+const TOKEN = "device-secret-1";
+const ENROLL = `${A}/enroll?device=dev-1&token=${TOKEN}`;
+const IGNORED = "[kiosk] ignored a discovery reply whose url or serverId is not a Stage Utility server's";
+// The bash a Mac runs the launcher with. Elsewhere, whatever bash there is.
+const BASH = fs.existsSync("/bin/bash") ? "/bin/bash" : "bash";
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "kiosk-macos-"));
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+const has = (cmd: string): boolean => spawnSync("sh", ["-c", `command -v ${cmd}`]).status === 0;
+
+/** An installer's own list of ports a browser will not connect to. */
+function badPorts(script: string): string {
+  const found = [...fs.readFileSync(script, "utf8").matchAll(/^BAD_PORTS="([0-9 ]+)"$/gm)];
+  assert.equal(found.length, 1, `${path.basename(script)} sets BAD_PORTS ${found.length} times`);
+  return found[0][1];
+}
+
+/** The launcher an installer writes, with the installer's variables as given. */
+function render(script: string, open: RegExp, vars: Record<string, string>): string {
+  const body = open.exec(fs.readFileSync(script, "utf8"))?.[1];
+  assert.ok(body, `${path.basename(script)} has no launcher`);
+  const r = spawnSync(BASH, ["-c", `cat <<LAUNCHER\n${body}\nLAUNCHER`], {
+    encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...vars },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+const MAC_LAUNCHER = /cat >"\$BIN" <<LAUNCHER\n([\s\S]*?)\nLAUNCHER\n/;
+const LINUX_LAUNCHER = /<<LAUNCHER\n([\s\S]*?)\nLAUNCHER\n/;
+
+/** A state folder as the installer leaves it, and the folder the launcher looks for Chrome in. */
+function stateDir(): { dir: string; apps: string } {
+  const dir = fs.mkdtempSync(path.join(TMP, "state-"));
+  fs.writeFileSync(path.join(dir, "device-id"), "dev-1");
+  fs.writeFileSync(path.join(dir, "token"), TOKEN);
+  return { dir, apps: path.join(dir, "Applications") };
+}
+
+interface Boot {
+  /** Every probe sent, as sent, one per nc call. */
+  probes: string[];
+  /** The browser it opened, as argv: `open -a Safari <page>`, or Chrome's. */
+  argv: string[];
+  /** The launcher's stderr. */
+  log: string;
+  /** What reached the system log. */
+  syslog: string[];
+  /** What bound-to holds after, or null. */
+  bound: string | null;
+}
+
+/**
+ * One boot of the launcher. nc call n (from 1) hears `answers[n - 1]`, the replies
+ * back to back as they arrive on the socket, or nothing. `broadcasts` are the
+ * addresses ifconfig names; each probe goes to each of them, then 255.255.255.255.
+ */
+function boot(s: { dir: string; apps: string }, answers: string[][], opts: { broadcasts?: string[]; chrome?: boolean } = {}): Boot {
+  const { dir, apps } = s;
+  const bin = fs.mkdtempSync(path.join(TMP, "bin-"));
+  const shim = (file: string, body: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  };
+  const probes = path.join(dir, "probes");
+  fs.rmSync(probes, { force: true });
+  answers.forEach((r, n) => fs.writeFileSync(path.join(dir, `reply.${n + 1}`), r.join("")));
+  shim(path.join(bin, "nc"), [
+    `cat >> "${probes}"; echo >> "${probes}"`,
+    `n="$(wc -l < "${probes}" | tr -d ' ')"`,
+    `[ -f "${dir}/reply.$n" ] && cat "${dir}/reply.$n"`,
+    // Out of answers: stop the loop rather than probe for ever.
+    `[ "$n" -gt ${answers.length + 4} ] && kill "$(cat "${dir}/pid")"`,
+    "exit 0",
+  ].join("\n"));
+  const bcast = (opts.broadcasts ?? []).map((b) => `printf '\\tinet 10.0.0.2 netmask 0xffffff00 broadcast %s\\n' '${b}'`).join("\n");
+  shim(path.join(bin, "ifconfig"), bcast || "exit 0");
+  shim(path.join(bin, "open"), `for a in "$@"; do printf '%s\\n' "$a"; done > "${dir}/argv"`);
+  shim(path.join(bin, "logger"), `printf '%s\\n' "$*" >> "${dir}/syslog"`);
+  shim(path.join(bin, "sleep"), "exit 0");
+  shim(path.join(bin, "hostname"), "printf 'mac-1\\n'");
+  if (opts.chrome) shim(path.join(apps, "Google Chrome.app/Contents/MacOS/Google Chrome"), `for a in "$@"; do printf '%s\\n' "$a"; done > "${dir}/argv"`);
+  const launcher = path.join(dir, "launcher");
+  fs.writeFileSync(launcher, render(MAC, MAC_LAUNCHER, { STATE_DIR: dir, PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: apps }), { mode: 0o755 });
+  // The launcher's pid is the shell's, as it execs, so the nc stub can end it.
+  const r = spawnSync(BASH, ["-c", `echo $$ > "$1/pid"; exec ${BASH} "$1/launcher"`, "bash", dir], {
+    encoding: "utf8", timeout: 30_000, env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+  });
+  const read = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf8") : null);
+  return {
+    probes: (read("probes") ?? "").split("\n").filter(Boolean),
+    argv: (read("argv") ?? "").split("\n").filter(Boolean),
+    log: r.stderr.trim(),
+    syslog: (read("syslog") ?? "").split("\n").filter(Boolean),
+    bound: read("bound-to"),
+  };
+}
+
+/** The page Safari was opened on. */
+function safari(b: Boot): string {
+  assert.deepEqual(b.argv.slice(0, 2), ["-a", "Safari"], JSON.stringify(b.argv));
+  assert.equal(b.argv.length, 3, JSON.stringify(b.argv));
+  return b.argv[2];
+}
+
+describe("the install-macos.sh --browser launcher, against replies from anything on the LAN", () => {
+  it("opens the server a well-formed reply names, and remembers it", () => {
+    const b = boot(stateDir(), [[A_CLAIMED]]);
+    assert.equal(safari(b), ENROLL);
+    assert.equal(b.bound, "srv-a");
+    assert.equal(b.log, "");
+  });
+
+  const crafted: [string, string][] = [
+    ["a serverId with a quote", reply({ serverId: 'x\\"' })],
+    ["a serverId over 128 characters", reply({ serverId: "s".repeat(129) })],
+    ["a javascript: url", reply({ url: "javascript:alert(1)" })],
+    ["a url on a port browsers block", reply({ url: "http://192.0.2.10:6000" })],
+    ["a url with a path", reply({ url: `${A}/x` })],
+    ["a url whose host is no IPv4 address", reply({ url: "http://192.168.1.500" })],
+    ["a url on port 0", reply({ url: "http://192.0.2.10:0" })],
+  ];
+  for (const [label, evil] of crafted) {
+    it(`ignores a reply with ${label}, says so, remembers nothing from it, and opens the real server`, () => {
+      const b = boot(stateDir(), [[evil], [A_CLAIMED]]);
+      assert.equal(safari(b), ENROLL);
+      assert.equal(b.log, IGNORED);
+      assert.deepEqual(b.syslog, [`-t stage-utility-kiosk ${IGNORED}`]);
+      assert.equal(b.probes.length, 2);
+      assert.equal(b.bound, "srv-a");
+      for (const p of b.probes) assert.doesNotThrow(() => JSON.parse(p), p);
+    });
+  }
+
+  it("picks the well-formed reply when a crafted one arrives first in the same answer", () => {
+    const b = boot(stateDir(), [[reply({ serverId: "srv-evil", url: "javascript:alert(1)" }), A_CLAIMED]]);
+    assert.equal(safari(b), ENROLL);
+    assert.equal(b.bound, "srv-a");
+    assert.equal(b.probes.length, 1);
+  });
+
+  it("still hears a server on the next network when a crafted reply answers on the first", () => {
+    const b = boot(stateDir(), [[reply({ url: "javascript:alert(1)" })], [A_CLAIMED]], { broadcasts: ["10.0.0.255"] });
+    assert.equal(safari(b), ENROLL);
+    assert.equal(b.probes.length, 2, "one probe, sent to each of two addresses");
+    assert.equal(b.log, IGNORED);
+  });
+
+  it("does not send a bound-to that is not a server id, so a Mac poisoned before this fix recovers", () => {
+    const s = stateDir();
+    fs.writeFileSync(path.join(s.dir, "bound-to"), 'x\\"');
+    const b = boot(s, [[A_CLAIMED]]);
+    const probe = JSON.parse(b.probes[0]) as { boundTo?: string };
+    assert.equal(probe.boundTo, undefined);
+    assert.equal(b.bound, "srv-a");
+  });
+
+  // A server file skips discovery, and is held to the rules a reply is, as the Linux
+  // launcher holds its own: one that is not an address is ignored and said, and the
+  // server is found by discovery.
+  describe("a server file", () => {
+    const FILE_IGNORED = (dir: string) => `[kiosk] ${dir}/server is not an http:// or https:// address with only a host and port; finding the server by discovery instead`;
+    const bad: [string, string][] = [
+      ["a scheme that is not http", "ftp://192.0.2.10:8788"],
+      ["a javascript: url", "javascript:alert(1)"],
+      ["a blocked port", "http://192.0.2.10:6000"],
+      ["port 0", "http://192.0.2.10:0"],
+      ["a port over 65535", "http://192.0.2.10:99999"],
+      ["a host that is no IPv4 address", "http://192.168.1.500"],
+      ["a junk host", "http://a b"],
+      ["a path", `${A}/x`],
+      ["a quote", `${A}"`],
+      ["a newline inside it", `${A}\nhttp://192.0.2.99:8788`],
+      ["a browser flag", "--gpu-launcher=sh"],
+    ];
+    for (const [label, content] of bad) {
+      it(`ignores one with ${label}, says so, and finds the server by discovery`, () => {
+        const s = stateDir();
+        fs.writeFileSync(path.join(s.dir, "server"), `${content}\n`);
+        const b = boot(s, [[A_CLAIMED]]);
+        assert.equal(safari(b), ENROLL);
+        assert.equal(b.log, FILE_IGNORED(s.dir));
+        assert.deepEqual(b.syslog, [`-t stage-utility-kiosk ${FILE_IGNORED(s.dir)}`]);
+        assert.equal(b.probes.length, 1, "discovery ran");
+      });
+    }
+
+    it("is used when it is an address, with no probe sent", () => {
+      const s = stateDir();
+      fs.writeFileSync(path.join(s.dir, "server"), "http://192.0.2.10:8788\n");
+      const b = boot(s, [[A_CLAIMED]]);
+      assert.equal(safari(b), "http://192.0.2.10:8788/enroll?device=dev-1&token=device-secret-1");
+      assert.equal(b.probes.length, 0);
+      assert.equal(b.log, "");
+    });
+
+    it("is used with its scheme added and a trailing slash dropped", () => {
+      const s = stateDir();
+      fs.writeFileSync(path.join(s.dir, "server"), "192.0.2.10:8788/\n");
+      const b = boot(s, [[A_CLAIMED]]);
+      assert.equal(safari(b), "http://192.0.2.10:8788/enroll?device=dev-1&token=device-secret-1");
+      assert.equal(b.probes.length, 0);
+    });
+  });
+
+  it("opens Chrome in kiosk mode when it is installed", () => {
+    const b = boot(stateDir(), [[reply({ url: `${A}/` })]], { chrome: true });
+    assert.equal(b.argv[0], "--kiosk");
+    assert.equal(b.argv.at(-1), ENROLL);
+  });
+
+  it("is clean under ShellCheck as written", { skip: !has("shellcheck") && "shellcheck is not installed" }, () => {
+    const file = path.join(TMP, "launcher-check");
+    fs.writeFileSync(file, render(MAC, MAC_LAUNCHER, {
+      STATE_DIR: "/Library/Application Support/StageUtility", PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: "/Applications",
+    }));
+    const r = spawnSync("shellcheck", ["-s", "bash", file], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout);
+  });
+});
+
+// The two launchers are two copies of one rule, as a shell script served on its
+// own cannot import another. They are run over the same addresses and ids here,
+// so a change to one that is not made to the other fails.
+describe("the macOS and Linux launchers hold a discovery reply to the same rules", () => {
+  it("block the same ports", () => {
+    assert.equal(badPorts(MAC), badPorts(LINUX));
+  });
+
+  /** One launcher's verdict on each sample: what server_url prints (or "-"), and server_id's exit. */
+  function verdicts(script: string, open: RegExp, samples: string[]): string[] {
+    const text = render(script, open, { STATE_DIR: "/x", PORT: "8789", BAD_PORTS: badPorts(script), APPS_DIR: "/Applications" });
+    const fns = /\nserver_url\(\) \{\n[\s\S]*?\nserver_id\(\) \{\n[\s\S]*?\n\}\n/.exec(text)?.[0];
+    assert.ok(fns, `${path.basename(script)}'s launcher has no server_url and server_id`);
+    const code = `BAD_PORTS="${badPorts(script)}"\n${fns}\nfor s in "$@"; do u="$(server_url "$s")"; server_id "$s"; printf '%s %s\\n' "\${u:--}" "$?"; done`;
+    const r = spawnSync(BASH, ["-c", code, "bash", ...samples], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.split("\n").filter(Boolean);
+  }
+
+  // The installer's STAGE_SERVER check is a third copy of the address rule (POSIX sh,
+  // as it is piped to `sh`), so it is put the same addresses as the launcher's
+  // server file and must agree about each.
+  it("hold a server file and the installer's STAGE_SERVER to the same addresses", () => {
+    const samples = [
+      "192.0.2.10:8788", "http://192.0.2.10:8788/", "https://stage.example", "--gpu-launcher=sh", "http://h/x",
+      "ftp://h", "http://h:1:2", "http://", "http://:80", "http://h:", "http://h:123456", "http://h:8a", "http://h\"",
+      "http://192.168.1.500", "http://192.168.1.50:99999", "http://h:0", "http://999.1.1.1", "http://192.168.1.50:65535",
+      "http://010.1.1.1", "http://1.2.3", "http://a.5", "http://stage-2.example:1", "http://a b",
+      "http://192.168.1.500.", "http://999.1.1.1.", "http://1.2.3.4.5.", "http://a.0x10", "http://a.0xg",
+      "http://h:22", "http://h:6000", "http://h:010080", "http://h:6001", "http://h:8788",
+    ];
+    for (const v of samples) {
+      const s = stateDir();
+      fs.writeFileSync(path.join(s.dir, "server"), `${v}\n`);
+      const launcherTakes = boot(s, [[A_CLAIMED]]).probes.length === 0;
+      const root = fs.mkdtempSync(path.join(TMP, "root-"));
+      const r = spawnSync("sh", [MAC, "--dry-run"], {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH ?? "", STAGE_INSTALL_TEST_ROOT: root, STAGE_INSTALL_TEST_UNAME_S: "Darwin", STAGE_INSTALL_TEST_OS_VERSION: "14.5",
+          STAGE_INSTALL_TEST_UNAME_M: "arm64", STAGE_INSTALL_TEST_HW_ARM64: "", STAGE_INSTALL_TEST_CONSOLE_USER: os.userInfo().username, STAGE_SERVER: v,
+        },
+      });
+      assert.equal(r.status === 0, launcherTakes, `${v}: installer exit ${r.status}, launcher ${launcherTakes ? "takes" : "refuses"} it`);
+    }
+  });
+
+  it("take and refuse the same urls and server ids", () => {
+    const samples = [
+      A, `${A}/`, "192.0.2.10:8788", "https://stage.example", "http://h/x", "http://h?a=b", `${A}"`,
+      "file:///etc/passwd", "javascript:alert(1)", "--gpu-launcher=sh", "http://192.168.1.500", "http://192.168.1.50:99999",
+      "http://h:0", "http://999.1.1.1", "http://192.168.1.50:65535", "http://010.1.1.1", "http://1.2.3", "http://a.5",
+      "http://192.168.1.500.", "http://1.2.3.4.5.", "http://a.0x10", "http://a.0xg", "http://h:22", "http://h:6000",
+      "http://h:010080", "http://h:6001", "http://h:8788",
+      "srv-a", "6f1c3a52-0d1e-4f6b-9a77-1d2c3b4a5e6f", 'x\\"', "s".repeat(128), "s".repeat(129), "", "a b", "a/b",
+    ];
+    const mac = verdicts(MAC, MAC_LAUNCHER, samples);
+    assert.equal(mac.length, samples.length);
+    assert.deepEqual(mac, verdicts(LINUX, LINUX_LAUNCHER, samples));
+  });
+});

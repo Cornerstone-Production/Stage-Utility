@@ -31,6 +31,7 @@ const {
   stepIssues,
   stepsFor,
   suggestedName,
+  withKind,
 } = await import("./new-cue-flow.js");
 type CueDraft = import("./new-cue-flow.js").CueDraft;
 
@@ -153,6 +154,23 @@ describe("what a step needs before Next", () => {
     assert.equal(reachable(1, d, registry), true, "What it does is next after Kind");
     assert.equal(reachable(2, d, registry), false, "Name comes after an action that is not chosen");
     assert.equal(reachable(2, manual(), registry), true);
+  });
+});
+
+describe("choosing a kind", () => {
+  test("a different kind drops the cooldown, Once per service and Enabled the old one set", () => {
+    const auto: CueDraft = { ...emptyDraft("auto"), cooldownSec: 600, oncePerService: true, enabled: true, name: "kept" };
+    const manual = withKind(auto, "manual");
+    assert.equal(manual.kind, "manual");
+    assert.equal(cooldownOf(manual), MANUAL_COOLDOWN_SEC);
+    assert.equal(manual.oncePerService, false);
+    assert.equal(enabledOf(manual), true);
+    assert.equal(manual.name, "kept", "what is not kind-specific stays");
+  });
+
+  test("the kind it already is changes nothing", () => {
+    const auto: CueDraft = { ...emptyDraft("auto"), cooldownSec: 600 };
+    assert.equal(withKind(auto, "auto"), auto);
   });
 });
 

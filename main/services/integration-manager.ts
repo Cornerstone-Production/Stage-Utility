@@ -35,7 +35,6 @@ import { settingsStore } from "./settings-store.js";
 import type { ConnectionManagedId, IntegrationId } from "./integration-ids.js";
 import { credentialTargetMoved, describeTarget } from "./credential-target.js";
 import {
-  configNumber,
   configPort,
   credentialTargetFor,
   credentialTargetIds,
@@ -92,13 +91,11 @@ function parsePropInstances(raw: unknown): PropInstanceConfig[] {
     if (!r || typeof r !== "object") continue;
     const o = r as Record<string, unknown>;
     if (typeof o.id !== "string" || !o.id) continue;
-    const pollNum = configNumber(o.pollMs);
     out.push({
       id: o.id,
       name: typeof o.name === "string" && o.name.trim() ? o.name : o.id,
       host: typeof o.host === "string" ? o.host.trim() : "",
       port: configPort(o.port) ?? 0,
-      pollMs: Number.isFinite(pollNum) ? pollNum : undefined,
       enabled: o.enabled !== false,
     });
   }
@@ -440,6 +437,8 @@ class IntegrationManager {
    * test can drive it.
    */
   private migrationNotes = new Map<string, string>();
+  /** The removed ProPresenter poll interval is reported once per run; see noteRemovedPollInterval. */
+  private pollRemovalNoted = false;
 
   // ── Init ──────────────────────────────────────────────────────────────
 
@@ -495,8 +494,13 @@ class IntegrationManager {
 
     // Start the ProPresenter poller if it's enabled + configured.
     this.applyPropresenter();
-    // Start the ProdCom transcript stream if enabled + configured.
-    void this.applyProdcom();
+    // Start the ProdCom transcript stream if enabled + configured. A failure is
+    // the ProdCom row's: init() rejecting would stop the server coming up.
+    await this.applyProdcom().catch((err: unknown) => {
+      const why = errorMessage(err);
+      console.error(`[integration-manager] ProdCom did not start: ${scrub(why)}`);
+      this.setConnectionState("prodcom", "error", why);
+    });
     // Start the Smaart SPL connection if enabled + configured.
     await this.applySmaart();
     // Start the OBS connection if enabled + configured.
@@ -1065,7 +1069,12 @@ class IntegrationManager {
           return { ok: false, message: "Host and Port are required" };
         }
         const secrets = await secretsStore.getSecrets("obs");
-        return this.reportTest("obs", await obsService.test(host, port, secrets.password ?? null));
+        const result = this.reportTest("obs", await obsService.test(host, port, secrets.password ?? null));
+        // A stand-down tells the operator to save or test to try again: a Test
+        // that passes starts the connection, or the row would read connected
+        // over a link nobody is holding.
+        if (result.ok && state.enabled) obsService.resume();
+        return result;
       }
 
       if (id === "reaper") {
@@ -1181,12 +1190,21 @@ class IntegrationManager {
     return min * 60 * 1000;
   }
 
-  private getPropresenterTarget(): { host: string | null; port: number | null; pollMs: number | null } {
-    const cfg = this.states.get("propresenter")?.config ?? {};
-    return { ...hostPortOf(cfg, null), pollMs: positiveConfigNumber(cfg.pollMs) };
+  private getPropresenterTarget(): { host: string | null; port: number | null } {
+    return hostPortOf(this.states.get("propresenter")?.config ?? {}, null);
   }
 
-  /** Start/stop the ProPresenter poller to match enabled + configured state. */
+  /** A poll interval saved before polling was removed stays in the config, unread. Says so once per run. */
+  private noteRemovedPollInterval(cfg: Record<string, unknown>): void {
+    if (this.pollRemovalNoted) return;
+    const rows = Array.isArray(cfg.instances) ? cfg.instances : [];
+    const saved = [cfg, ...rows].some((c) => c && typeof c === "object" && (c as Record<string, unknown>).pollMs != null && (c as Record<string, unknown>).pollMs !== "");
+    if (!saved) return;
+    this.pollRemovalNoted = true;
+    console.log("[propresenter] a saved poll interval is ignored: the polling fallback was removed");
+  }
+
+  /** Start/stop the ProPresenter status stream to match enabled + configured state. */
   private applyPropresenter(): void {
     // Reflect live reachability on the Integrations card badge. Idempotent —
     // setting the same listener again just overwrites it.
@@ -1196,13 +1214,13 @@ class IntegrationManager {
     });
 
     const enabled = this.states.get("propresenter")?.enabled ?? false;
-    const { host, port, pollMs } = this.getPropresenterTarget();
+    const { host, port } = this.getPropresenterTarget();
     // WHERE, on every pass, from whatever the settings now say — before the
     // enablement branch and outside it. Both disable paths below skip straight
     // to stop(), and while stop() also set the target the old address survived a
     // save that changed it: the rule editor then read macros off the machine the
     // operator had just stopped using. See ProPresenterService.setTarget.
-    propresenterService.setTarget(host, port, pollMs ?? undefined);
+    propresenterService.setTarget(host, port);
     if (enabled && host && port) {
       // start() opens the status stream; the listener flips this to
       // connected/error once it is up, or once the fallback poll answers.
@@ -1225,6 +1243,7 @@ class IntegrationManager {
 
     // Extra ProPresenter instances (additional auditoriums) — only while enabled.
     const cfg = this.states.get("propresenter")?.config ?? {};
+    this.noteRemovedPollInterval(cfg);
     const defaultName = typeof cfg.name === "string" ? cfg.name : null;
     propresenterManager.apply(defaultName, enabled ? parsePropInstances(cfg.instances) : []);
   }
@@ -1548,11 +1567,12 @@ class IntegrationManager {
    * through `setConfig`'s ordinary secret path — it is in SECRET_KEYS for
    * "youtube" — so it lands in secrets.bin exactly like a pasted one; the
    * channel title is plain config beside it. `test()` then runs so the card
-   * turns green without waiting for the next poll.
+   * shows the answer without waiting for the next poll, and its result is
+   * returned: a token Google issued can still fail the first check.
    */
-  async saveYouTubeConnection(refreshToken: string, channelTitle: string): Promise<void> {
+  async saveYouTubeConnection(refreshToken: string, channelTitle: string): Promise<{ ok: boolean; message?: string }> {
     await this.setConfig("youtube", { refreshToken, channelTitle });
-    await this.test("youtube");
+    return await this.test("youtube");
   }
 
   /** Resolve the SenSource config from non-secret state + the secrets store. */

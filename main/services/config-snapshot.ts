@@ -2,12 +2,11 @@
 //
 // A snapshot bundles every persisted config store (views, custom layouts, slots,
 // presets, layout templates, integration configs incl. hosts/ports/names, wireless
-// + OSC targets, branding, display options). Credentials are DELIBERATELY excluded —
-// `secrets.bin`/`encryption.key` never leave the box, and on recall the operator
-// re-enters API keys/passwords. One secret is carried on purpose: stageplots.json,
-// including each published venue's secret link, so a restore keeps the links that
-// are live. Anyone holding an export can open those published stage plots, so an
-// export is not safe to share (docs/ops/reliability.md).
+// + OSC targets, branding, display options). Secrets are DELIBERATELY excluded —
+// `secrets.bin`/`encryption.key` never leave the box, so a downloaded/saved
+// snapshot carries no passwords or keys; on recall the operator re-enters API keys/passwords.
+// It does carry each published stage plot's secret link (stageplots.json), so the file is
+// as private as those links.
 // Recorded history (SPL/attendance/timeline, the automation log, baptism sessions) is
 // runtime data rather than config, so it is excluded — see runtimeFiles().
 //
@@ -43,7 +42,8 @@ import { isStagePlotsSecret } from "../types/servicecue-publish.js";
 import type { StagePlotsDoc } from "../types/stageplots.js";
 import { isRecord } from "../types/is-record.js";
 import { atomicWrite, stageWrite, type StagedWrite } from "./write-queue.js";
-import { checkingStoredFile } from "./restore-check.js";
+import { checkingStoredFile, heldText } from "./restore-check.js";
+import { restoreViews } from "./views-store.js";
 import type { CredentialClear } from "./restore-credentials.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
@@ -336,6 +336,8 @@ interface CheckedBundle {
   files: Map<string, NonNullable<unknown>>;
   images: RestoredImage[];
   originals: RestoredImage[];
+  /** What the stores' checks left out whole: RestoreResult's `leftOut`. */
+  leftOut: string[];
 }
 
 /** The most images a restore takes. Deliberately a cap no real install meets:
@@ -594,11 +596,29 @@ function linksOnly(json: unknown, httpOrigin: (v: unknown) => string | null): St
   return { venues, backgrounds: [], plots: [], overrides: [], pendingRemovals };
 }
 
+/**
+ * Say, on one [config-snapshot] line per backup, each stored view a restore of
+ * it would clean or leave out, and why: restoreViews, the verdict the restore
+ * itself writes by. The backup carries views.json as it is either way. Nothing
+ * when every view is clean, or when views.json is not a list (checkOnDisk says
+ * that at boot, and the restore refuses it with the reason).
+ */
+function sayViewsARestoreChanges(views: unknown): void {
+  if (!Array.isArray(views)) return;
+  const notes: string[] = [];
+  restoreViews(views, (what, value, outcome) => notes.push(`${what} ${heldText(value)}; ${outcome}`), () => {});
+  if (notes.length === 0) return;
+  console.warn(`[config-snapshot] backup carries views.json as it is; a restore of it would clean or leave out: ${scrub(notes.join(" | "), 2000)}`);
+}
+
 /** What the operator chose about the server the config was saved on. */
 export interface RestoreOptions {
   /** This box replaces that server: take its server id, and with it its screens
    *  and Mac outputs. Anything other than an explicit yes keeps this server's own. */
   replacesOriginal: boolean;
+  /** Filled, once the restore lands, with a sentence naming the entries it left
+   *  out whole (views of a kind this build does not have), for the reply to show. */
+  leftOut?: string[];
 }
 
 /** The default for every caller that does not ask: a second box that also runs
@@ -935,6 +955,7 @@ class ConfigSnapshotService {
       }
       if (v !== undefined) files[f] = redactForExport(f, v);
     }
+    sayViewsARestoreChanges(files["views.json"]);
     const images = await this.readFiles(IMAGE_SOURCES);
     const originals = await this.readFiles(ORIGINAL_SOURCES);
     const snapshot: ConfigSnapshot = {
@@ -1039,6 +1060,7 @@ class ConfigSnapshotService {
       await Promise.allSettled([...this.building]);
       const applied = await this.writeSnapshot(bundle, checked, opts);
       console.log(`[config-snapshot] restore accepted: ${scrub(applied.join(", "), 600)}`);
+      opts.leftOut?.push(...checked.leftOut);
       return applied;
     } catch (err) {
       // Only on the failure path. A successful restore does not resume anything
@@ -1094,15 +1116,19 @@ class ConfigSnapshotService {
     }
     const failures: string[] = [];
     const files = new Map<string, NonNullable<unknown>>();
+    const leftOut: string[] = [];
     for (const [name, contents] of toCheck) {
       const result = await this.runCheck(name, contents);
       if (!result.ok) failures.push(`${name}: ${result.reason}`);
-      else files.set(name, result.value);
+      else {
+        files.set(name, result.value);
+        leftOut.push(...(result.leftOut ?? []));
+      }
     }
     const images = this.checkFiles(bundle.images, IMAGES, failures);
     const originals = this.checkFiles(bundle.originals, ORIGINALS, failures);
     if (failures.length > 0) return this.refuse(failures);
-    return { files, images, originals };
+    return { files, images, originals, leftOut };
   }
 
   /**
@@ -1110,13 +1136,13 @@ class ConfigSnapshotService {
    * (the type checker does not let one be built), or a check that answers with
    * nothing to write, is a refusal rather than a file written unchecked.
    */
-  private async runCheck(name: string, contents: unknown): Promise<{ ok: true; value: NonNullable<unknown> } | { ok: false; reason: string }> {
+  private async runCheck(name: string, contents: unknown): Promise<{ ok: true; value: NonNullable<unknown>; leftOut?: string[] } | { ok: false; reason: string }> {
     const check = restoreCheckFor(name);
     if (!check) return { ok: false, reason: "this build has no check for it" };
     const result = await check(contents);
     if (!result.ok) return result;
     if (result.value === undefined || result.value === null) return { ok: false, reason: "its check returned nothing to write" };
-    return { ok: true, value: result.value };
+    return { ok: true, value: result.value, leftOut: result.leftOut };
   }
 
   /**

@@ -6054,7 +6054,11 @@ export class StageController {
    */
   async reloadViews(): Promise<StageState> {
     return this.viewWrites.enqueue(async () => {
-      this.state = { ...this.state, views: await viewsStore.load() };
+      // The notes too: an import writes an imported view's notes and
+      // checklists through notesStore, and a console shows what this state
+      // holds, so without them the imported objects read empty until the next
+      // edit, and typing into one replaced what the file carried.
+      this.state = { ...this.state, views: await viewsStore.load(), notesByObject: notesStore.all() };
       // An import adds boards as well as views, and the rows of every board an
       // imported screen or widget shows are on disk but not yet in memory.
       // recomputeResolved reads rawSlotsByBoard, so without this an imported

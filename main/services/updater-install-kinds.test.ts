@@ -32,6 +32,7 @@ const { Updater } = await import("./updater.js");
 const { parseReleases } = await import("./update/release-check.js");
 const { platformAsset } = await import("./update/package-availability.js");
 const { BREW_PATHS } = await import("./update/homebrew-strategy.js");
+const { TarballStrategy } = await import("./update/tarball-strategy.js");
 
 const asset = (tag: string) => {
   const a = platformAsset(tag.replace(/^v/, ""), process.platform, process.arch);
@@ -317,9 +318,10 @@ describe("the check where the cells above do not reach", () => {
 
 // ---- the apply -----------------------------------------------------------
 
-const INSTALLER = "https://raw.githubusercontent.com/Cornerstone-Production/Stage-Utility/beta/install.sh";
 const GIT_SPAWN = { command: "bash", args: ["<root>/scripts/update.sh"], cwd: "<root>" };
-const TARBALL_SPAWN = { command: "bash", args: ["-c", `curl -fsSL ${INSTALLER} | bash`], cwd: "/" };
+/** The download-then-run script tarball-strategy.test.ts runs; here only that the updater spawns it. */
+const TARBALL_SCRIPT = new TarballStrategy("linux").plan({ track: "beta", checkout: false, deferRestart: false, version: null, env: {} }).args[1];
+const TARBALL_SPAWN = { command: "bash", args: ["-c", TARBALL_SCRIPT], cwd: "/" };
 const gitEnv = (over: Record<string, string> = {}) => ({
   STAGE_UPDATE_ALLOW_UNSIGNED: "",
   STAGE_UPDATE_BRANCH: "beta",
@@ -342,7 +344,7 @@ const said = (kind: string, spawn: string, what = "applying update on beta", to 
   `[updater] spawning ${spawn}`,
 ];
 const GIT_SAID = said("git", "(cwd=<root>): bash <root>/scripts/update.sh");
-const TARBALL_SAID = said("tarball", `(cwd=/): bash -c curl -fsSL ${INSTALLER} | bash`);
+const TARBALL_SAID = said("tarball", `(cwd=/): bash -c ${TARBALL_SCRIPT}`);
 const NO_TRACK =
   "Cannot tell which release track this install follows, so there is nothing safe to update to. Pick a track in Settings → Advanced, or re-run the installer with STAGE_TRACK set.";
 const NO_BREW = { refused: `Could not find brew. Looked in: ${BREW_PATHS.join(", ")}.`, said: [] };

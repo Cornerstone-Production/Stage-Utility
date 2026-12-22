@@ -122,6 +122,17 @@ describe("the four states", () => {
     });
   });
 
+  test("connected over a failing integration: the card's error, and still Reconnect / Disconnect", async () => {
+    installFetch(() => ({ status: "connected", channelTitle: "Grace Church" }));
+    const { container } = await mount({ problem: "Token has been expired or revoked." });
+    await eventually(() => {
+      const text = container.textContent ?? "";
+      assert.match(text, /Token has been expired or revoked\./);
+      assert.match(text, /Reconnect/);
+      assert.match(text, /Disconnect/);
+    });
+  });
+
   test("error: the server's sentence and Try again", async () => {
     installFetch(() => ({ status: "error", message: "You declined the request in Google" }));
     const { container } = await mount();

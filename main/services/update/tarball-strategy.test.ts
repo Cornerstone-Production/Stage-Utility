@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 
+import { isThisRunsResult } from "./run-monitor.js";
 import { installerUrl, TarballStrategy } from "./tarball-strategy.js";
 
 const base = { track: "main", checkout: false, deferRestart: false, version: null, stepDown: null, env: {} };
@@ -87,5 +92,132 @@ describe("TarballStrategy — the installer follows the track", () => {
     // performs it must be the incoming track's.
     const p = new TarballStrategy("darwin").plan({ ...base, track: "beta", checkout: true });
     assert.match(p.args.join(" "), /Stage-Utility\/beta\/install\.sh/);
+  });
+});
+
+// `curl … | bash` exits with bash's status, so a download that failed ran an empty
+// script, exited 0 and wrote no result: the updater waited out its ten-minute
+// stall and said nothing about why. The plan is RUN here, through the real bash
+// and PowerShell, with the download stubbed.
+describe("TarballStrategy — a download that fails says why, at once", () => {
+  /** A scratch dir with the protocol files, and a stub curl first on PATH. */
+  function rig(curlBody: string) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-tarball-"));
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    // The stub records every call: if it is never called, the real curl could
+    // have fetched and run the real installer on this machine.
+    fs.writeFileSync(
+      path.join(bin, "curl"),
+      `#!/bin/bash\necho called >> "${dir}/curl-calls"\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done\n${curlBody}\n`,
+      { mode: 0o755 },
+    );
+    const files = {
+      result: path.join(dir, "result.json"),
+      live: path.join(dir, "live.log"),
+      ran: path.join(dir, "installer-ran"),
+      calls: path.join(dir, "curl-calls"),
+      tmp: path.join(dir, "tmp"),
+    };
+    fs.mkdirSync(files.tmp);
+    return { dir, bin, files };
+  }
+
+  function runBash(curlBody: string) {
+    const { bin, files } = rig(curlBody);
+    const plan = new TarballStrategy("linux").plan({ ...base, env: { STAGE_UPDATE_RESULT: files.result, STAGE_UPDATE_LIVE_LOG: files.live } });
+    const startedAt = Date.now();
+    const r = spawnSync(plan.command, plan.args, {
+      env: {
+        ...plan.env,
+        PATH: `${bin}:/usr/bin:/bin`,
+        TMPDIR: files.tmp,
+        RAN: files.ran,
+        // Belt and braces: were the stub missed, nothing reaches the network.
+        https_proxy: "http://127.0.0.1:9",
+        HTTPS_PROXY: "http://127.0.0.1:9",
+        ALL_PROXY: "http://127.0.0.1:9",
+      },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.ok(fs.existsSync(files.calls), "the stub curl was never called");
+    return { r, files, startedAt };
+  }
+
+  it("a failed download exits non-zero and writes the result with curl's error, in time for the poller", () => {
+    const { r, files, startedAt } = runBash(`echo 'curl: (6) Could not resolve host: raw.githubusercontent.com' >&2; exit 6`);
+    assert.notEqual(r.status, 0, "a failed download exited 0");
+    assert.ok(fs.existsSync(files.result), "a failed download wrote no result: the updater waits out its stall");
+    const raw = fs.readFileSync(files.result, "utf8");
+    const res = JSON.parse(raw) as { ok: boolean; finishedAt: string; log: string };
+    assert.equal(res.ok, false);
+    assert.match(res.log, /^could not download the installer from https:\/\/\S+\/install\.sh: curl: \(6\) Could not resolve host/);
+    // The poller's own test, against the moment the run started: no second of slack.
+    assert.ok(isThisRunsResult(res.finishedAt, startedAt), `the poller would discard ${raw}`);
+    assert.match(fs.readFileSync(files.live, "utf8"), /^\[update\] could not download the installer .*Could not resolve host/m);
+    assert.ok(!fs.existsSync(files.ran));
+  });
+
+  it("an empty download is refused, not run", () => {
+    const { r, files } = runBash(`: > "$out"; exit 0`);
+    assert.notEqual(r.status, 0);
+    assert.match((JSON.parse(fs.readFileSync(files.result, "utf8")) as { log: string }).log, /is empty$/);
+  });
+
+  it("an error carrying quotes, backslashes and newlines still makes a result JSON can read", () => {
+    const { files } = runBash(`printf 'curl: (22) "bad" \\\\path\\nsecond line\\n' >&2; exit 22`);
+    const res = JSON.parse(fs.readFileSync(files.result, "utf8")) as { log: string };
+    assert.match(res.log, /curl: \(22\) "bad" \\path second line/);
+  });
+
+  it("a good download runs the installer with the protocol env, and leaves no temp file", () => {
+    const { r, files } = runBash(`printf '%s\\n' 'echo "$STAGE_UPDATE_MODE" > "$RAN"' > "$out"; exit 0`);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(files.ran, "utf8").trim(), "swap", "the installer did not run, or ran without the env");
+    assert.ok(!fs.existsSync(files.result), "a successful download wrote a result of its own");
+    assert.deepEqual(fs.readdirSync(files.tmp), [], "the downloaded installer was left behind");
+  });
+
+  it("the installer's own exit status is the run's", () => {
+    const { r } = runBash(`printf 'exit 3\\n' > "$out"; exit 0`);
+    assert.equal(r.status, 3);
+  });
+
+  // PowerShell is not on the CI runners; where it is, the Windows command runs too.
+  const pwsh = ["/opt/homebrew/bin/pwsh", "/usr/local/bin/pwsh", "/usr/bin/pwsh"].find((p) => fs.existsSync(p));
+  it("on Windows, a failed download writes the result and the line too", { skip: pwsh ? false : "pwsh is not installed" }, () => {
+    const { files } = rig("exit 1");
+    const plan = new TarballStrategy("win32").plan({ ...base, env: { STAGE_UPDATE_RESULT: files.result, STAGE_UPDATE_LIVE_LOG: files.live } });
+    const command = plan.args[plan.args.length - 1];
+    const startedAt = Date.now();
+    // A function named for the cmdlet takes precedence over it: the stub download.
+    const stub = `function Invoke-RestMethod { throw 'No such host is known. (raw.githubusercontent.com:443)' }\n`;
+    const r = spawnSync(pwsh!, ["-NoProfile", "-Command", stub + command], { env: { ...process.env, ...plan.env }, encoding: "utf8", timeout: 60_000 });
+    assert.notEqual(r.status, 0);
+    const raw = fs.readFileSync(files.result, "utf8");
+    const res = JSON.parse(raw) as { ok: boolean; finishedAt: string; log: string };
+    assert.equal(res.ok, false);
+    assert.match(res.log, /^could not download the installer from https:\/\/\S+\/install\.ps1: No such host is known/);
+    assert.ok(isThisRunsResult(res.finishedAt, startedAt), `the poller would discard ${raw}`);
+    assert.match(fs.readFileSync(files.live, "utf8"), /^\[update\] could not download the installer/m);
+  });
+
+  it("on Windows, the command carries no double quote, which powershell.exe 5.1 reads back unreliably from Node's quoting", () => {
+    const command = new TarballStrategy("win32").plan(base).args.at(-1)!;
+    assert.ok(!command.includes('"'), command);
+  });
+
+  it("on Windows, a good download runs the installer", { skip: pwsh ? false : "pwsh is not installed" }, () => {
+    const { files } = rig("exit 1");
+    const plan = new TarballStrategy("win32").plan({ ...base, env: { STAGE_UPDATE_RESULT: files.result } });
+    const stub = `function Invoke-RestMethod { 'Set-Content -LiteralPath $env:RAN -Value $env:STAGE_UPDATE_MODE' }\n`;
+    const r = spawnSync(pwsh!, ["-NoProfile", "-Command", stub + plan.args[plan.args.length - 1]], {
+      env: { ...process.env, ...plan.env, RAN: files.ran },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(files.ran, "utf8").trim(), "swap");
   });
 });

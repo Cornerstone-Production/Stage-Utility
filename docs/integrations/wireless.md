@@ -43,6 +43,12 @@ setting reconnects it with the new settings, so its readings drop for a moment;
 `/log` records `[device-manager] reconnecting changed connection: <id>`. A rename
 does not reconnect, and neither does a blank field saved where none was set.
 
+A driver whose connect fails is stopped at once, so nothing it opened keeps
+running, and the connection reads *Connection failed* with the reason. Once a
+driver is replaced or stopped, anything it still reports is ignored; the first
+such report logs `[device-manager] <id>: ignoring updates from a driver that was
+replaced or stopped`.
+
 State broadcasts on the `wireless:connections-changed` SSE channel (connection
 list + runtime status). Charger bays are pushed on `wireless:chargers` whenever a
 bay's reading changes (see [Network traffic](../ops/network-traffic.md)), and are
@@ -70,11 +76,26 @@ control / telemetry (Shure networked gear uses TCP 2202).
 **In Stage:** Settings → Integrations → **Wireless Gear** → enable the master
 toggle → **Add connection** → pick the provider, name it, and enter Device IP,
 TCP Port, and Number of Channels (Number of Bays for an SBC charger: two per
-SBC220, up to four linked behind one IP) → enable it → **Test connection**. The global
+SBC220, up to four linked behind one IP) → enable it → **Test connection**.
+
+**Test connection** asks the running connection, never opening a second one to
+the device. A connection in error retries at once rather than when its back-off
+ends, so a fault just fixed reads as fixed. The test waits up to 12 s for a
+connect in progress, then fails with the card's reason if it is still in error. A connected Shure is sent a
+read-only `GET` on its open socket and passes only if the device answers; the
+Sennheiser drivers pass on their connected state, which their own silence checks
+keep current (8 s for an EW-DX or EW G4, about 20 s for a Spectera). A connection that is off is not dialled:
+the test says to turn it on. A failed test logs `[wireless] test of <connection>
+failed: <reason>`.
+
+The global
 meter rate is set once and applies to all wireless gear; it defaults to 1000 ms, runs
 from 100 ms to 60 000 ms (one minute), and changing it reconnects every connection. A
 rate saved past a minute before that ceiling existed is left in the settings and run at
 one minute, with a `[wireless]` line on `/log` at start-up, until it is set again.
+A Sennheiser EW-DX receiver is the exception to what the rate means: its telemetry is
+a 15-second subscription renewed on a timer, so it renews every 10 s at any meter rate
+of 10 s or more, and at the meter rate below that.
 
 **On a layout:** add object → wireless:
 - **Wireless summary** — online count (`online/total`), the lowest battery %, and
@@ -228,7 +249,10 @@ A receiver that drops is retried with a growing back-off, clamped to the service
 window — so gear nobody is looking at is not polled hard all week. Opening the
 Wireless Gear panel overrides that: while you are watching, retries stay brisk
 regardless of the window, so a pack you are waiting on comes back promptly rather
-than on the dormant schedule.
+than on the dormant schedule. A retry already queued on the dormant schedule is
+pulled forward the same way when the panel opens, to what it would have waited had
+it been queued then, and `/log` says so (`[<driver>] a retry queued for later is now
+due in 0s: the wireless panel is open`). Closing the panel never pushes one out.
 
 A device that goes away without closing its connection is noticed rather than
 left reading its last figures. Shure links send a heartbeat every minute on top
@@ -262,8 +286,8 @@ says so once: `[<driver>] no address is set; not connecting until one is`.
 The card's badge says the same failure in a few words (*No API password*, *API
 password refused*, *Stream refused*, *Stream didn't open*, *Subscription refused*,
 *Subscription failed*, *Can't reach it*, *Can't open socket*, *Stopped answering*,
-*No address set*, *Certificate changed*, *Certificate unreadable*), and drops them
-when the link recovers.
+*No address set*, *Certificate changed*, *Certificate unreadable*), keeps them
+between retries, and drops them when the link recovers.
 Hovering the badge shows the whole sentence, with where to fix it (*No API
 password is set · add it under Wireless Gear*), and a screen reader reads that
 sentence. Both are fixed copy, never the raw error text; that is on the `/log`

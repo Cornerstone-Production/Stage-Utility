@@ -538,3 +538,53 @@ test("an export fails rather than leaving out a raw archive it cannot list", { s
     await fs.chmod(root, 0o755);
   }
 });
+
+// ── A raw CSV whose columns are not this box's ──
+//
+// mergeCsv cannot interleave rows across two column sets, and the import used
+// to keep this box's file and drop the archive's rows without a word. Now the
+// archive is refused, before anything is written.
+
+/** Every file under the data folder and its bytes. */
+async function snapshot(root: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const e of await fs.readdir(root, { withFileTypes: true, recursive: true })) {
+    if (e.isFile()) {
+      const full = path.join(e.parentPath, e.name);
+      out.set(path.relative(root, full), (await fs.readFile(full)).toString("base64"));
+    }
+  }
+  return out;
+}
+
+test("a merge whose raw CSV has other columns than this box's is refused, with nothing written", async () => {
+  const key = "st1:pCols:t1";
+  await splHistoryStore.upsert(record(key, "2026-10-06"));
+  const dir = await writeRaw("2026-10-06_st1-pCols-t1", "at,LAeq\n2026-10-06T09:00:00.000Z,80\n");
+  const zip = await buildArchive();
+  // This box's copy has since moved on, with a meter reporting another metric.
+  await splHistoryStore.upsert({ ...(record(key, "2026-10-06") as object), meterId: "m2" } as never);
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,Peak\n2026-10-06T09:05:00.000Z,101\n");
+  const before = await snapshot(dataDir);
+
+  const warned = await captureConsoleDuringAsync(["warn"], () =>
+    assert.rejects(importArchive(zip, { mode: "merge" }), /spl\.csv for st1:pCols:t1: its columns are not the ones this machine recorded.*Nothing was written/),
+  );
+  assert.deepEqual(await snapshot(dataDir), before, "a file changed");
+  assert.ok(warned.some((l) => l.includes("[archive] refused an archive") && l.includes("spl.csv")), warned.join("\n"));
+});
+
+test("a merge whose raw CSV has this box's columns still merges", async () => {
+  const key = "st1:pColsSame:t1";
+  await splHistoryStore.upsert(record(key, "2026-10-07"));
+  const dir = await writeRaw("2026-10-07_st1-pColsSame-t1", "at,db\n2026-10-07T09:00:00.000Z,80\n");
+  const zip = await buildArchive();
+  await splHistoryStore.upsert({ ...(record(key, "2026-10-07") as object), meterId: "m2" } as never);
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n2026-10-07T09:05:00.000Z,91\n");
+  const res = await importArchive(zip, { mode: "merge" });
+  assert.ok(res.merged.includes(key));
+  assert.equal(
+    await fs.readFile(path.join(dir, "spl.csv"), "utf8"),
+    "at,db\n2026-10-07T09:00:00.000Z,80\n2026-10-07T09:05:00.000Z,91\n",
+  );
+});

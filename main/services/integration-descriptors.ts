@@ -136,16 +136,6 @@ const PROPRESENTER_DESCRIPTOR: IntegrationDescriptor = {
     },
     hostField("ProPresenter Host", "192.168.1.100"),
     portField("API Port", "1025"),
-    {
-      key: "pollMs",
-      label: "Poll interval (ms)",
-      type: "number",
-      // Blank falls back to the service's 1000 ms interval.
-      placeholder: "1000 when blank; 200 is the floor",
-      // The service enforces a 200 ms floor and intentionally has no ceiling.
-      min: 200,
-      unsetHint: "1000",
-    },
   ],
 };
 

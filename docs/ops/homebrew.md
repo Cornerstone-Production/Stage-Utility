@@ -81,9 +81,16 @@ and polls until the server answers as the version brew just installed rather tha
 trusting brew:
 
 ```bash
-scripts/stage-upgrade                 # beta track
-scripts/stage-upgrade stage-utility   # stable track
+scripts/stage-upgrade                      # the formula installed here (stable if neither)
+scripts/stage-upgrade stage-utility        # stable track
+scripts/stage-upgrade stage-utility-beta   # beta track
 ```
+
+Only those two formula names are accepted; anything else exits with an error
+before brew runs. With no argument it follows the install: the beta formula only
+if that is the one installed, otherwise stable. It restarts the service only when
+the upgrade changed the installed version (a formula revision counts), and says
+which happened; when nothing changed it leaves a running server alone.
 
 Copy it somewhere on your `PATH` to use it by name. It exits non-zero and names
 what to check if the server never comes back, or comes back reporting another

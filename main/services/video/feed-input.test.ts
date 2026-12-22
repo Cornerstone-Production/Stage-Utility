@@ -160,3 +160,12 @@ test("an embed or external feed ignores audio fields the old kind left behind, e
   assert.equal(parseFeedInput({ name: "E", source: { kind: "embed", player: "youtube-video", ref: "dQw4w9WgXcQ" }, ...stale }, ALL).ok, true);
   assert.equal(parseFeedInput({ name: "P", source: { kind: "pull", url: "rtsp://10.0.0.1/s", username: "" }, ...stale }, ALL).ok, false, "a pull still checks them");
 });
+
+test("a pull or external address and a pull username are stored without surrounding spaces", () => {
+  const ext = parseFeedInput({ name: "X", source: { kind: "external", url: "  https://cdn/x/index.m3u8 " } }, ALL);
+  assert.ok(ext.ok && ext.source.kind === "external");
+  assert.equal(ext.ok && ext.source.kind === "external" ? ext.source.url : null, "https://cdn/x/index.m3u8");
+  const pull = parseFeedInput({ name: "P", source: { kind: "pull", url: " rtsp://10.0.0.1:8554/s\t", username: " admin " } }, ALL);
+  assert.ok(pull.ok && pull.source.kind === "pull");
+  assert.deepEqual(pull.ok ? pull.source : null, { kind: "pull", url: "rtsp://10.0.0.1:8554/s", username: "admin" });
+});

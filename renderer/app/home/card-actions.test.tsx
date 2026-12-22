@@ -279,12 +279,15 @@ describe("Prev and Next", () => {
     assert.ok(screen.getByRole("button", { name: /Next/ }));
   });
 
-  test("a failed Next says so on the tile", async () => {
+  test("a failed Next says so on the tile, and on /log", async () => {
     answer = () => { throw new TypeError("fetch failed"); };
     render(React.createElement(StepAction, { showPrev: true }));
     fireEvent.click(screen.getByRole("button", { name: /Next/ }));
     await settle();
     assert.match(screen.getByRole("alert").textContent ?? "", /PCO next failed/);
+    // The note is gone in a few seconds; /log is what an operator reads afterwards.
+    const lines = requests.filter((r) => r.url.endsWith("/api/log/client")).map((r) => r.body);
+    assert.deepEqual(lines, [{ tag: "live", message: "could not step PCO Live to the next item: fetch failed" }]);
   });
 });
 

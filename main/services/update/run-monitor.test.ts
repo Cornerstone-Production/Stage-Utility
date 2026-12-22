@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 
-import { ApplyWatchdog, STALL_TIMEOUT_MS } from "./run-monitor.js";
+import { ApplyWatchdog, isThisRunsResult, RunMonitor, STALL_TIMEOUT_MS } from "./run-monitor.js";
 
 // The bug: an apply that dies without writing a result file leaves the UI on
 // "Downloading update… 20%" indefinitely. Watched happen on a real box — the
@@ -60,5 +63,65 @@ describe("ApplyWatchdog", () => {
     w.touch(T0);
     assert.equal(w.silentFor(T0 + 1 * MIN), "1 minute");
     assert.equal(w.silentFor(T0 + 12 * MIN), "12 minutes");
+  });
+});
+
+// Windows PowerShell 5.1's `Set-Content -Encoding utf8` writes a UTF-8 byte-order
+// mark (PowerShell 7 does not), and JSON.parse throws on the leading U+FEFF. The
+// server then never read the result of an update that had finished, and waited
+// out the ten-minute stall timeout. Only a unit test reproduces it: pwsh 7, which
+// CI and dev machines run, never writes the mark.
+describe("RunMonitor reading files PowerShell wrote", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "run-monitor-bom-"));
+  process.env.STAGE_UTILITY_DATA = dir;
+  const monitor = new RunMonitor({
+    run: () => ({ phase: "idle", step: null }),
+    set: () => {},
+    broadcast: () => {},
+    restartPending: () => false,
+  });
+  const BOM = "\uFEFF";
+
+  it("reads a result file that starts with a byte-order mark", () => {
+    const body = JSON.stringify({ ok: true, finishedAt: "2026-01-01T00:00:00.0000000Z", log: "done" });
+    fs.writeFileSync(path.join(dir, "update-result.json"), BOM + body, "utf8");
+    assert.deepEqual(monitor.readResult(), {
+      ok: true,
+      finishedAt: "2026-01-01T00:00:00.0000000Z",
+      log: "done",
+    });
+  });
+
+  it("reads a progress file that starts with a byte-order mark", () => {
+    fs.writeFileSync(
+      path.join(dir, "update-progress.json"),
+      BOM + JSON.stringify({ step: "build", at: "2026-01-01T00:00:00Z" }),
+      "utf8",
+    );
+    const m = monitor as unknown as { readProgressStep(): string | null };
+    assert.equal(m.readProgressStep(), "build");
+  });
+});
+
+describe("isThisRunsResult", () => {
+  // The shell writers stamp whole seconds. A download refused at once fails
+  // inside the second the run started in, so its stamp is before the start to
+  // the millisecond; read that way, the verdict was discarded and the operator
+  // waited out the ten-minute stall for a run that had already said why.
+  const started = Date.parse("2026-12-21T15:00:07.640Z");
+
+  it("takes a result stamped in the second the run started", () => {
+    assert.equal(isThisRunsResult("2026-12-21T15:00:07Z", started), true);
+  });
+
+  it("takes a later one", () => {
+    assert.equal(isThisRunsResult("2026-12-21T15:00:08Z", started), true);
+    assert.equal(isThisRunsResult("2026-12-21T15:00:07.900Z", started), true);
+  });
+
+  it("refuses one from an earlier second, and one with no stamp", () => {
+    assert.equal(isThisRunsResult("2026-12-21T15:00:06Z", started), false);
+    assert.equal(isThisRunsResult("", started), false);
+    assert.equal(isThisRunsResult("not a date", started), false);
   });
 });

@@ -24,6 +24,22 @@ export const STALL_TIMEOUT_MS = 10 * 60 * 1000;
  *  past any quiet-but-healthy step (npm ci prints nothing until it is done). */
 export const HARD_STALL_MS = 60 * 60 * 1000;
 
+/**
+ * Is a result stamped `finishedAt` this run's, for a run started at `startedAt`?
+ *
+ * The shell writers stamp whole seconds (`date -u +%Y-%m-%dT%H:%M:%SZ`), so a
+ * script that fails inside the second it was spawned in (a download refused at
+ * once) stamps a time before `startedAt` to the millisecond, and its verdict was
+ * thrown away for the ten-minute stall. Compared to the second, it counts. For a
+ * spawned run, a result from an earlier one cannot land in that second: prepare()
+ * deletes the file first. For a script adopted at boot (watchAdopted), nothing is
+ * deleted, so a verdict it wrote in the second of adoption counts; it is that
+ * live script's own verdict, so acting on it is right.
+ */
+export function isThisRunsResult(finishedAt: string, startedAt: number): boolean {
+  return Date.parse(finishedAt || "") >= Math.floor(startedAt / 1000) * 1000;
+}
+
 export class ApplyWatchdog {
   private lastActivityAt = 0;
 
@@ -69,6 +85,12 @@ const SAME_BOOT_MS = 2 * 60 * 1000;
 
 /** The machine's boot time, epoch ms. */
 const osBootAt = (): number => Date.now() - os.uptime() * 1000;
+
+/** A file the update scripts wrote. Windows PowerShell 5.1's `Set-Content
+ *  -Encoding utf8` starts it with a byte-order mark, which JSON.parse rejects. */
+function readPowerShellText(file: string): string {
+  return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+}
 
 /** What the monitor needs from the updater that owns the run. */
 export interface RunHost {
@@ -133,7 +155,7 @@ export class RunMonitor {
   /** Read the detached updater's current step (written by scripts/update.*). */
   private readProgressStep(): UpdateStatus["step"] {
     try {
-      const r = JSON.parse(fs.readFileSync(this.progressFile(), "utf8")) as { step?: string };
+      const r = JSON.parse(readPowerShellText(this.progressFile())) as { step?: string };
       const s = r.step;
       if (s === "pull" || s === "install" || s === "build" || s === "restarting") return s;
       return null;
@@ -145,7 +167,7 @@ export class RunMonitor {
   /** The last run's result file (written by scripts/update.*, install.*, the brew script). */
   readResult(): UpdateStatus["lastResult"] {
     try {
-      const raw = fs.readFileSync(this.resultFile(), "utf8");
+      const raw = readPowerShellText(this.resultFile());
       const r = JSON.parse(raw) as { ok?: boolean; finishedAt?: string; log?: string; unchanged?: unknown };
       if (typeof r.ok !== "boolean") return null;
       return { ok: r.ok, finishedAt: r.finishedAt ?? "", log: r.log ?? null, ...(r.ok && r.unchanged === true ? { unchanged: true } : {}) };
@@ -246,7 +268,7 @@ export class RunMonitor {
         return;
       }
       const result = this.readResult();
-      if (result && Date.parse(result.finishedAt || "") >= this.applyStartedAt && result.finishedAt !== this.stallMark) {
+      if (result && isThisRunsResult(result.finishedAt, this.applyStartedAt) && result.finishedAt !== this.stallMark) {
         this.drainLiveLog();
         if (markedStalled) logUpdateEvent(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
         if (result.ok && result.unchanged) {

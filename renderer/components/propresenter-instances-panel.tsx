@@ -21,16 +21,11 @@ import { firstFreeNumbered } from "@main/services/first-free";
 
 // ---- ProPresenter extra instances -------------------------------------------
 
-/** The poll interval the field shows, and therefore the one a row carries.
- *  Optional in storage, so it is filled in at load — see withDefaults. */
-const DEFAULT_POLL_MS = 500;
-
 interface PropInstanceRow {
   id: string;
   name: string;
   host: string;
   port: number;
-  pollMs?: number;
 }
 
 // Per-instance connection status. Driven by the live `propresenter:instances`
@@ -54,7 +49,7 @@ function InstanceStatusBadge({ conn, saved }: { conn: PropInstanceConn | undefin
 // read. The primary is the host/port fields above (instance id "default").
 //
 // Each instance renders with the same field layout as the main ProPresenter card
-// (Name / Host / API Port / Poll interval as horizontal Fields) plus a live
+// (Name / Host / API Port as horizontal Fields) plus a live
 // connection badge, so the two read identically.
 export function ProPresenterInstancesPanel({
   state,
@@ -68,11 +63,6 @@ export function ProPresenterInstancesPanel({
     configKey: "instances",
     state,
     onStateChange,
-    // Defaulted on the way in, not just on the way out to the field: the poll
-    // interval is optional in storage and always shown, so a stepper nudged up and
-    // back down wrote a key the saved row never had and left the dialog claiming
-    // unsaved work over an unchanged instance.
-    defaults: { pollMs: DEFAULT_POLL_MS },
     unsavedId: "propresenter-instances",
     savedToast: "ProPresenter instances saved.",
     logTag: "propresenter",
@@ -89,14 +79,10 @@ export function ProPresenterInstancesPanel({
       name: firstFreeNumbered("Auditorium", (candidate) => prev.some((r) => r.name === candidate), prev.length + 2),
       host: "",
       port: 1025,
-      // pollMs included, not left to the field's fallback: the row is saved as
-      // it is built, and a buffer a key short of what comes back reads as
-      // unsaved work the moment the save lands.
-      pollMs: DEFAULT_POLL_MS,
     }));
 
   return (
-    // Each instance is a four-field form ~520px wide that cannot wrap, so this
+    // Each instance is a three-field form ~520px wide that cannot wrap, so this
     // panel's dialog takes the wide variant. The marker is what
     // integration-dialog-size.test.tsx reads off the rendered page, so the width
     // and the panel cannot drift apart.
@@ -173,23 +159,6 @@ export function ProPresenterInstancesPanel({
                     onChange={(v) => update(i, { port: Math.round(v) })}
                     className="w-44"
                     aria-label="Instance API port"
-                  />
-                </Field>
-                <Field orientation="horizontal">
-                  <FieldContent>
-                    <FieldLabel className="flex items-center gap-1.5">
-                      Poll interval (ms)
-                    </FieldLabel>
-                    <FieldDescription>500 (lower = snappier, more requests)</FieldDescription>
-                  </FieldContent>
-                  <NumberInput
-                    value={r.pollMs ?? DEFAULT_POLL_MS}
-                    step={100}
-                    min={200}
-                    max={10000}
-                    onChange={(v) => update(i, { pollMs: Math.round(v) })}
-                    className="w-44"
-                    aria-label="Instance poll interval"
                   />
                 </Field>
               </FieldGroup>

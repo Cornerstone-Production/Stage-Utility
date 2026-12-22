@@ -97,15 +97,16 @@ function Write-Result($ok, [switch]$unchanged) {
   if ($logText -and $logText.Length -gt 4000) { $logText = $logText.Substring($logText.Length - 4000) }
   $r = @{ ok = [bool]$ok; finishedAt = (Get-Date).ToUniversalTime().ToString("o"); log = $logText }
   if ($unchanged) { $r.unchanged = $true }
-  $r | ConvertTo-Json -Compress | Set-Content -Encoding utf8 $result
+  # No byte-order mark: Windows PowerShell 5.1's -Encoding utf8 writes one, and the server's JSON.parse rejects it.
+  [IO.File]::WriteAllText($result, ($r | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding $false))
   Persist-Run $(if (-not $ok) { "FAILED" } elseif ($unchanged) { "nothing to do" } else { "success" })
 }
 
 # Publish the current step so the (still-running) server can broadcast progress.
 function Write-Progress-Step($step) {
   try {
-    @{ step = $step; at = (Get-Date).ToUniversalTime().ToString("o") } |
-      ConvertTo-Json -Compress | Set-Content -Encoding utf8 $progress
+    $json = @{ step = $step; at = (Get-Date).ToUniversalTime().ToString("o") } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($progress, $json, (New-Object System.Text.UTF8Encoding $false))
   } catch {}
 }
 

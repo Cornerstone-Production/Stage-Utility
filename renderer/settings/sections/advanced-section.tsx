@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, RefreshCwIcon, DownloadIcon, CheckCircle2Icon, AlertTriangleIcon, XIcon, RotateCwIcon, LockIcon, FileTextIcon } from "lucide-react";
 import { fetchDownload, invoke, lockedReasons, onNotification } from "../../lib/api";
 import { downloadBlob } from "../../lib/download";
-import { reportFailure } from "../../lib/report-failure";
+import { logFailure, reportFailure } from "../../lib/report-failure";
 import { useServerNow } from "../../lib/server-clock";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import {
@@ -150,7 +150,8 @@ export type ShowRow = (id: AdvancedSettingId) => boolean;
 const SHOW_ALL: ShowRow = () => true;
 
 /** What a call that restarts the server answers: why it could not arrange its own relaunch, if it could not. */
-type RestartAnswer = { relaunchFailure?: string };
+/** `leftOut`: a restore's sentence naming the views it left out whole (restartResponse). */
+type RestartAnswer = { relaunchFailure?: string; leftOut?: string[] };
 
 const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ANY_DAY = "any";
@@ -429,9 +430,10 @@ export function UpdatesPanel({
     if (!ok) return;
     // Overridden already when the page read the lock; one it had not read is asked about once.
     const send = (override: boolean) => invoke("update:setTrack", { branch, override: locked || override });
-    await (locked ? send(true) : sendUnderLock(send, SWITCH_INTERRUPTS, "switch")).catch((e: unknown) =>
-      window.alert(`Track switch failed: ${errorMessage(e)}`),
-    );
+    await (locked ? send(true) : sendUnderLock(send, SWITCH_INTERRUPTS, "switch")).catch((e: unknown) => {
+      logFailure("updater", "switch the update track", e);
+      window.alert(`Track switch failed: ${errorMessage(e)}`);
+    });
   }
 
   // No usable updater → say so. Gated on canUpdate, NOT on isGitRepo: a Homebrew
@@ -806,6 +808,7 @@ function AutoBackupPanel() {
         queryClient.setQueryData(["backup:schedule"], next);
       } catch (e) {
         toast.error(`Couldn't save: ${errorMessage(e)}`);
+        logFailure("backup", "save the backup schedule", e);
       }
     });
     return saves.current;
@@ -820,6 +823,7 @@ function AutoBackupPanel() {
       else toast.success("Backup written.");
     } catch (e) {
       toast.error(`Backup failed: ${errorMessage(e)}`);
+      logFailure("backup", "run a backup", e);
     } finally {
       setBusy(false);
     }
@@ -958,11 +962,14 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["config:listSnapshots"] });
 
-  /** Say a restore was accepted: as an error when the server could not arrange its own relaunch. */
+  /** Say a restore was accepted: as an error when the server could not arrange its own
+   *  relaunch. What it left out, if anything, on one error toast of its own that stays
+   *  until dismissed: the server restarts under it, and it must not be missed. */
   function toastRestored(answer: RestartAnswer | undefined) {
     const message = restartOutcome(selfRecovers, "Restored.", answer?.relaunchFailure);
     if (answer?.relaunchFailure) toast.error(message);
     else toast.success(message);
+    if (answer?.leftOut?.length) toast.error(answer.leftOut.join(" "), { sticky: true });
   }
 
   async function download() {
@@ -990,6 +997,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
       toast.success("Snapshot saved.");
     } catch (e) {
       toast.error(`Save failed: ${errorMessage(e)}`);
+      logFailure("config-snapshot", "save a snapshot", e);
     } finally {
       setBusy(false);
     }
@@ -1018,6 +1026,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
       if (restored) toastRestored(restored);
     } catch (e) {
       toast.error(`Recall failed: ${errorMessage(e)}`);
+      logFailure("config-snapshot", "recall a snapshot", e, id);
     }
   }
 
@@ -1028,6 +1037,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
       await refresh();
     } catch (e) {
       toast.error(`Delete failed: ${errorMessage(e)}`);
+      logFailure("config-snapshot", "delete a snapshot", e, id);
     }
   }
 
@@ -1057,6 +1067,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
       }
     } catch (err) {
       toast.error(`Import failed: ${errorMessage(err)}`);
+      logFailure("config-snapshot", "import a snapshot", err);
     } finally {
       if (fileRef.current) fileRef.current.value = "";
     }
@@ -1495,7 +1506,7 @@ export function AdvancedSection({
                 checked={stageState.autoUpdateMachines ?? true}
                 onCheckedChange={(on: boolean) =>
                   void invoke("stage:setAutoUpdateMachines", { enabled: on })
-                    .catch((e: unknown) => toast.error(`Could not change this setting: ${errorMessage(e)}`))
+                    .catch((e: unknown) => reportFailure("stage", "change this setting", e, "autoUpdateMachines"))
                 }
                 aria-label="Update Mac output helpers and Windows kiosks with this server"
               />
@@ -1631,7 +1642,7 @@ export function AdvancedSection({
               checked={stageState.kioskDiscovery ?? false}
               onCheckedChange={(on: boolean) =>
                 void invoke("stage:setKioskDiscovery", { enabled: on })
-                  .catch((e: unknown) => toast.error(`Could not change this setting: ${errorMessage(e)}`))
+                  .catch((e: unknown) => reportFailure("stage", "change this setting", e, "kioskDiscovery"))
               }
               aria-label="Answer kiosk devices looking for a server"
             />
