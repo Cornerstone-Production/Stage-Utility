@@ -1737,7 +1737,8 @@ export class StageController {
     // one's, on the displays, in the recorders and on the public page. Rare (a
     // switch with a read out), so said each time.
     if (!isReadFor(reading, this.state)) {
-      console.log(`[pco] dropped a live reading for plan ${scrub(planId)}: the followed plan changed while it was read${again ? "; reading the followed plan now" : "; the live state is unknown until the next read"}`);
+      const next = again ? "reading the followed plan now" : "the live state is unknown until the next read";
+      console.log(`[pco] ${scrub(`dropped a live reading for plan ${planId}: the followed plan changed while it was read; ${next}`)}`);
       return again ? this.readLive(false) : "unknown";
     }
     if (this.liveStale) {
