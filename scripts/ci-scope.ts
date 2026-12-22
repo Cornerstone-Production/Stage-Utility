@@ -45,6 +45,8 @@ import { isTestFile } from "./run-tests.ts";
 export const WORKER_TESTS = [
   // Compiles the Worker sources the publish fixtures run in process, as part of main's own program.
   "main/main-program.test.ts",
+  // Resolves channel names with the TypeScript checker over main's program, which takes in the Worker sources.
+  "main/services/automation-coverage.test.ts",
   "main/services/routes/servicecue-deploy-routes.test.ts",
   "main/services/routes/servicecue-layouts-shape.test.ts",
   "main/services/routes/servicecue-layouts-stored.test.ts",
