@@ -127,7 +127,8 @@ function readXml(bytes: Uint8Array, on: XmlHandlers): void {
     const close = on.close;
     parser.onclosetag = (name) => close(localName(name));
   }
-  if (on.text) parser.ontext = on.text;
+  // Text written as CDATA is text: some generator libraries write a cell's string that way.
+  if (on.text) parser.ontext = parser.oncdata = on.text;
   // A slice at a time, so the part is never one string as long as itself.
   for (let at = 0; at < bytes.length; at += XML_SLICE) parser.write(bytes.subarray(at, at + XML_SLICE));
   parser.close();

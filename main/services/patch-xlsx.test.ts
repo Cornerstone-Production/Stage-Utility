@@ -107,6 +107,14 @@ describe("parseXlsx reads a real sheet as read-excel-file did", () => {
     ]);
   });
 
+  it("reads a value written as CDATA, in an inline string, a shared string and a <v>", async () => {
+    const tail = `<row r="4"><c r="A4" t="inlineStr"><is><t><![CDATA[Hello <CDATA> & more]]></t></is></c><c r="B4" t="inlineStr"><is><t>a<![CDATA[b]]>c</t></is></c><c r="C4"><v><![CDATA[12345]]></v></c></row>`;
+    const book = editSheet(await withTail(tail), (x) => x.replace(/<si><t>Head 2<\/t><\/si>/, "<si><t><![CDATA[Head 2]]></t></si>"), "xl/sharedStrings.xml");
+    const { headers, rows } = await readsAsBefore(book);
+    assert.equal(headers[1], "Head 2");
+    assert.deepEqual(rows.at(-1), ["Hello <CDATA> & more", "abc", "12345"]);
+  });
+
   it("reads rich shared strings and a workbook dated from 1904", async () => {
     let book = editSheet(await workbook(3, 3), (x) => x.replace(/<si><t>Head 2<\/t><\/si>/, "<si><r><t>Head</t></r><r><t xml:space=\"preserve\"> 2b</t></r></si>"), "xl/sharedStrings.xml");
     book = editSheet(book, (x) => x.replace("<workbookPr/>", `<workbookPr date1904="1"/>`), "xl/workbook.xml");
@@ -311,7 +319,8 @@ const PROBES: Record<string, Probe> = {
   // What the verifier's reader-versus-scanner cases became: a second r, a CDATA value, Excel's last row.
   "duplicate-r": { build: () => withTail(`<row r="200000"><c r="A1" r="XFD200000"><v>1</v></c></row>`), status: 400 },
   "same-name-attribute-flood": { build: () => withTail(`<row r="4"><c r="A4"${fill(' a="1"')}><v>1</v></c></row>`), status: 400 },
-  "cdata-in-far-cell": { build: () => withTail(`<row r="200000"><c r="XFD200000" t="inlineStr"><is><t><![CDATA[x]]></t></is></c></row>`), status: 200 },
+  "cdata-in-far-cell": { build: () => withTail(`<row r="200000"><c r="XFD200000" t="inlineStr"><is><t><![CDATA[x]]></t></is></c></row>`), status: 400, says: REACH },
+  "cdata-flood": { build: () => withTail(`<row r="4"><c r="A4" t="inlineStr"><is><t>${fill("<![CDATA[x]]>")}</t></is></c></row>`), status: 200 },
   "excel-last-row": { build: () => withTail(`<row r="1048576"/>`), status: 200 },
   // Entities a DOCTYPE declares, nested to expand a billion-fold, in text and in an attribute.
   "entity-expansion": {
