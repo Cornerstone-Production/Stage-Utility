@@ -7,13 +7,14 @@
 // Apply SERVICE_START_WINDOW_MS to stale readings and their open records when a
 // service start is known. Without any live reading, an open record cannot hold an update.
 // After a plan switch the reading of the plan left is that reading until the plan
-// switched to is read (stageController.getLiveForActivity): its records are still open.
+// switched to is read (stageController.getLeftPlanService, narrowed to whether it
+// was running and when it started): its records are still open.
 //
 // The recorders decide whether to record independently in live-service-gate.ts.
 
 import type { PcoLiveDTO } from "../types/live.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
-import { isServiceNearNow, serviceRunning } from "./live-service-gate.js";
+import { isServiceNearNow, serviceRunning, type LeftPlanService } from "./live-service-gate.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 import { splRecorder } from "./spl-recorder.js";
 import { scrub } from "./scrub.js";
@@ -29,7 +30,8 @@ export interface ServiceActivity {
 type Recording = { endedAt?: string | null } | null;
 
 export interface ActivityReadings {
-  live: PcoLiveDTO | null;
+  /** The followed plan's reading, or after a plan switch with no read of the new plan yet, what is kept of the plan left (never current). */
+  live: PcoLiveDTO | LeftPlanService | null;
   /** `live` is the last good reading, kept while Planning Center's reads fail (or before the first). */
   stale: boolean;
   nowMs: number;
@@ -43,9 +45,14 @@ const open = (r: Recording): boolean => r !== null && !r.endedAt;
 /** The rule, over the readings. */
 export function serviceActivityOf(r: ActivityReadings): ServiceActivity {
   const reasons: string[] = [];
-  if (r.live && serviceRunning(r.live, { stale: r.stale, nowMs: r.nowMs })) reasons.push("A PCO service is live");
+  const left = r.live && "leftPlan" in r.live ? r.live : null;
+  const reading = r.live && !("leftPlan" in r.live) ? r.live : null;
+  // The plan left's service is never a current reading: it counts only while near now, as a kept one does.
+  const stale = r.stale || left !== null;
+  const running = left ? left.running && isServiceNearNow(left, r.nowMs) : reading !== null && serviceRunning(reading, { stale, nowMs: r.nowMs });
+  if (running) reasons.push("A PCO service is live");
   // An open record counts while there is a reading to close it by: a current one, or a kept one of a service near now.
-  const recordsCount = r.live !== null && (!r.stale || isServiceNearNow(r.live, r.nowMs));
+  const recordsCount = r.live !== null && (!stale || isServiceNearNow(r.live, r.nowMs));
   if (recordsCount && open(r.spl)) reasons.push("SPL is recording");
   if (recordsCount && open(r.attendance)) reasons.push("Attendance is recording");
   if (recordsCount && open(r.timeline)) reasons.push("Service history is recording");
@@ -55,7 +62,7 @@ export function serviceActivityOf(r: ActivityReadings): ServiceActivity {
 /** The rule, over what this server holds now. */
 export function serviceActivity(): ServiceActivity {
   return serviceActivityOf({
-    live: stageController.getLiveForActivity(),
+    live: stageController.getLastLive() ?? stageController.getLeftPlanService(),
     stale: !stageController.liveKnown(),
     nowMs: Date.now(),
     spl: splRecorder.getCurrent(),

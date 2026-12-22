@@ -16,6 +16,9 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
+import { scanSource, sourceFiles } from "./fixtures/ast-scan.js";
+import ts from "typescript";
+import type { PcoLiveDTO } from "../types/live.js";
 
 tempDataDir("stage-service-activity-", { home: true });
 
@@ -235,7 +238,7 @@ describe("a plan switch while Planning Center's reads fail, a record of the plan
   const AFTER_THE_ITEM = { ...IN_AN_ITEM, mode: "none", currentItemId: null, label: null, liveStartAt: null };
 
   /** Followed plan-a, read it, switch to plan-b, every read of it failing, the clock past the unknown hold. */
-  async function switchedAndFailing(t: TestContext): Promise<number> {
+  async function switchedAndFailing(t: TestContext, left: unknown = AFTER_THE_ITEM): Promise<number> {
     captureConsole(t, "log", "warn", "error");
     const real = { ...svc, getLive: liveSvc.getLive };
     // The good read below moves the hold's clock; the lapse line is said once per hold, so it goes back.
@@ -252,7 +255,7 @@ describe("a plan switch while Planning Center's reads fail, a record of the plan
     setPcoAccount(pcoHttp, "app", "secret");
     t.mock.timers.enable({ apis: ["Date"], now: NOW.getTime() });
     ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "plan-a", planMode: "manual" };
-    liveSvc.getLive = async () => AFTER_THE_ITEM;
+    liveSvc.getLive = async () => left;
     await stageController.fetchLive();
     await stageController.setPlan("plan-b");
     assert.equal(stageController.getLastLive(), null, "the switch kept the reading of the plan left, for the displays and the page");
@@ -303,6 +306,79 @@ describe("a plan switch while Planning Center's reads fail, a record of the plan
       "auto-update": false,
       "page deploy": false,
     });
+  });
+
+  /** What the controller keeps of the plan left, read off its private field. */
+  const kept = () => (ctl as unknown as { leftLive: Record<string, unknown> | null }).leftLive;
+
+  it("keeps only whether the plan left's service was running and when it started: no title, label, item or plan", async (t) => {
+    await switchedAndFailing(t, IN_AN_ITEM);
+    assert.deepEqual(Object.keys(kept() ?? {}).sort(), ["anchorMs", "leftPlan", "running"]);
+    assert.doesNotMatch(JSON.stringify(kept()), /Welcome|item-1|plan-a|st-1/);
+    // @ts-expect-error what is kept of the plan left is not a live reading: nothing that shows, records or publishes one takes it
+    const asReading: PcoLiveDTO = stageController.getLeftPlanService()!;
+    assert.ok(asReading);
+  });
+
+  it("within 12 hours of its start, the plan left still in an item says a service is live", async (t) => {
+    await switchedAndFailing(t, IN_AN_ITEM);
+    assert.deepEqual(serviceActivity(), { active: true, reasons: ["A PCO service is live"] });
+  });
+
+  it("switching back to the plan left, reads still failing, still holds", async (t) => {
+    await switchedAndFailing(t);
+    for (const r of recorders) r.current = OPEN_RECORD;
+    await stageController.setPlan("plan-a");
+    assert.equal(stageController.getLastLive(), null);
+    assert.equal(serviceActivity().active, true, "switching back let go of the open records");
+  });
+
+  // IN_AN_ITEM's service started ten minutes before NOW.
+  for (const [what, afterStartMin, holds] of [
+    ["11h59 after the service started, holds", 11 * 60 + 59, true],
+    ["13 hours after the service started, does not", 13 * 60, false],
+  ] as const) {
+    it(`${what}: the 12-hour bound of any kept reading`, async (t) => {
+      await switchedAndFailing(t);
+      for (const r of recorders) r.current = OPEN_RECORD;
+      t.mock.timers.setTime(NOW.getTime() - 10 * MIN + afterStartMin * MIN);
+      assert.equal(serviceActivity().active, holds);
+    });
+  }
+
+  for (const [what, then] of [
+    ["Planning Center's credentials cleared", () => setPcoAccount(pcoHttp, null, null)],
+    ["the plan unfollowed", () => (ctl.state = { ...ctl.state, planId: null })],
+  ] as const) {
+    it(`${what} after the switch, then a poll: what was kept goes, and the open record holds nothing`, async (t) => {
+      await switchedAndFailing(t);
+      for (const r of recorders) r.current = OPEN_RECORD;
+      then();
+      await stageController.fetchLive();
+      assert.equal(kept(), null, "kept with nothing left to close the record");
+      assert.deepEqual(serviceActivity(), { active: false, reasons: [] });
+    });
+  }
+
+  it("a good read of the plan switched to lets what was kept go", async (t) => {
+    await switchedAndFailing(t);
+    liveSvc.getLive = async () => ({ ...AFTER_THE_ITEM, serviceTimeStartsAt: at(DAY) });
+    await stageController.fetchLive();
+    assert.equal(kept(), null);
+  });
+
+  // What is kept is for the update guard only. Every call of the accessor in the
+  // server's source, parsed rather than grepped (a comment naming it is no call),
+  // one entry per line. Tests are not walked.
+  it("is read by service-activity.ts alone", () => {
+    const callers = sourceFiles("main")
+      .flatMap((f) =>
+        scanSource(f, (n) => ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "getLeftPlanService").map((c) => c.at),
+      )
+      .sort();
+    assert.deepEqual(callers, [
+      "main/services/service-activity.ts:serviceActivity",
+    ]);
   });
 });
 

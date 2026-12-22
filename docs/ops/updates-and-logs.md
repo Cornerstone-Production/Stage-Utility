@@ -179,9 +179,10 @@ left open, count only until 12 hours after that service's start: a failing read 
 not evidence the service stopped, nor that one is still going hours later. A record
 left open with no reading at all, because the plan was unfollowed or Planning
 Center's credentials were cleared mid-service, does not count: nothing would ever
-close it. A switch to another plan is not that: the plan left's last reading still
-counts for its open records, under the same 12 hours, until the plan switched to is
-read. With Planning Center set up, the lock is also `active` while the service
+close it. A switch to another plan is not that: until the plan switched to is read,
+the update lock keeps whether the plan left was in an item and when its service
+started (nothing else of that reading), and within the same 12 hours that still names
+"A PCO service is live" and still counts its open records. With Planning Center set up, the lock is also `active` while the service
 state is not known (just after the server starts, and while its reads fail), with
 the reason "A PCO service, if one is live (Planning Center's service times or live state have not been read since the server started, or a read of them is failing)": a restart then cannot tell whether
 it would interrupt a service. That lasts at most 30 minutes from the start or the

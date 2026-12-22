@@ -69,7 +69,7 @@ import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { appTimeZone, clockWithDayOf, hostTimeZone, isValidTimeZone, setAppTimeZone, startOfZonedDay, zonedDateKey, zonedParts } from "./app-timezone.js";
 import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
-import { serviceRunning, shouldRecordLive } from "./live-service-gate.js";
+import { leftPlanService, serviceRunning, shouldRecordLive, type LeftPlanService } from "./live-service-gate.js";
 import { isStringList } from "../types/is-record.js";
 import { PCO_FAILURE_HOLD_MS, PcoReadCache } from "./pco-read-cache.js";
 import {
@@ -677,7 +677,7 @@ export class StageController {
    *  next read of the plan followed now (setLastLive). Its recorders' open records
    *  close on that read; until it, an update or restart must still be held for
    *  them, as it was before the switch. Never shown, recorded or published. */
-  private leftLive: PcoLiveDTO | null = null;
+  private leftLive: LeftPlanService | null = null;
   /** A live read has failed since the last one that succeeded. lastLive is
    *  kept for the displays, but no longer says whether a service is live now:
    *  serviceTimesKnown() answers false until a read succeeds. */
@@ -1770,7 +1770,7 @@ export class StageController {
    *  (auto mode re-choosing it, a refresh) keeps it, mid-service included. */
   private dropLiveOfLeftPlan(): void {
     if (this.lastLiveFor && isReadFor(this.lastLiveFor, this.state)) return;
-    const left = this.lastLive ?? this.leftLive;
+    const left = this.lastLive ? leftPlanService(this.lastLive) : this.leftLive;
     this.setLastLive(null);
     this.leftLive = left;
   }
@@ -1815,11 +1815,11 @@ export class StageController {
     return this.lastLive;
   }
 
-  /** The update guard's reading (service-activity.ts): getLastLive, or after a
-   *  plan switch with no read of the new plan yet, the reading of the plan left,
-   *  which the open records still belong to. Not current: liveKnown() is false. */
-  getLiveForActivity(): PcoLiveDTO | null {
-    return this.lastLive ?? this.leftLive;
+  /** For the update guard alone (service-activity.ts; service-activity.test.ts
+   *  pins it to that one caller): after a plan switch with no read of the new
+   *  plan yet, what is kept of the plan left, whose records are still open. */
+  getLeftPlanService(): LeftPlanService | null {
+    return this.leftLive;
   }
 
   /** The latest PCO live snapshot with the plan it was read for, or null: for the
