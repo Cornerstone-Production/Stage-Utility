@@ -158,7 +158,8 @@ for a macOS runner has been seen cancelled after about 15 minutes, as v1.31.0's 
 was; GitHub does not document that limit.) Nothing those checks do runs the built app, so
 an arm64 build is checked on Intel as it is on Apple silicon. The archives are built
 beside the helper; publishing waits for the helper job and its fallback, each bounded at
-90 minutes.
+90 minutes of run time. The bound starts when a runner takes the job: time queued for a
+macOS runner is not counted, so the wait can be longer.
 
 ### A release is checked complete before it is published
 
@@ -261,6 +262,11 @@ The helper job builds only on the gate's answer, and a re-run of `helper` from i
 does not ask the gate again, so it would skip again; re-running the gate re-runs the
 helper after it.
 
+**When a re-run fails the same way again** (a build that keeps failing, a signing secret
+that is gone), stop re-running. The two ways out below, under *If the release job was
+re-run anyway*, apply as they stand: publish by hand what was built and signed, or leave
+the tag unpublished and release the next version.
+
 **If the release job was re-run anyway**, the run can no longer publish that tag: its
 newest attempt says nothing was tagged, so every job after the release job skips, in a
 re-run of any of them too. A new run cannot either: on `main` it measures from the
@@ -290,7 +296,22 @@ at `npm version`. Two ways out:
   scripts/kiosk/release-signing.pub.pem -signature sig-dist/<name>.sig <file>`, the
   launcher's file being `git show v<version>:scripts/kiosk/kiosk-windows.ps1`), and that
   the asset list is the one above, before you create it: a published release cannot be
-  corrected.
+  corrected. The check matters because `gh run download -n` takes the first artifact the
+  run lists under that name, and attempts of a re-run upload under the same names, so a
+  zip and its signature can come from different attempts.
+
+  Then update the Homebrew tap, which the workflow would have done after the create.
+  `dist/SHA256SUMS` came down with the archives:
+
+  ```bash
+  git clone https://github.com/Cornerstone-Production/homebrew-stage-utility.git tap
+  node --no-warnings scripts/update-homebrew-formula.ts <version> --sums dist/SHA256SUMS --into tap/Formula
+  git -C tap add -A && git -C tap commit -m "stage-utility <version>" && git -C tap push
+  ```
+
+  A tap whose formula is already at a higher version is left as it is, the script says
+  so, and there is nothing to commit. Skip this and Homebrew installs stay on the version
+  they have until the next release's run updates the tap.
 
 - **Release the next version.** When a missing file was never built or signed, it
   cannot be published by hand (the signing key is only in the `release` environment).
