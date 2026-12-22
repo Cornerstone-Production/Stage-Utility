@@ -2,8 +2,9 @@
 //
 // Each is small on the wire. `lyingLocalHeader` and `unlistedEntry` lie to a reader that trusts
 // the zip's central directory; `farCell` is an honest workbook whose one stray cell sits far
-// past its data. Used by the importer's tests, which run them in a child process under a heap
-// cap so a regression fails the test instead of taking the machine down.
+// past its data; `withTail` plants anything else in an ordinary sheet. Used by the importer's
+// tests, which run them in a child process under a heap cap and a time limit, so a regression
+// fails the test instead of taking the machine down.
 
 import * as zlib from "node:zlib";
 
@@ -100,7 +101,12 @@ export function editSheet(book: Buffer, edit: (xml: string) => string, part = "x
   return Buffer.from(zipSync(parts));
 }
 
-/** A small workbook with one more, empty but styled, cell at `ref` (row `row`). A few KB. */
-export async function farCell(ref: string, row: number): Promise<Buffer> {
-  return editSheet(await workbook(3, 3), (xml) => xml.replace("</sheetData>", `<row r="${row}"><c r="${ref}"><v>1</v></c></row></sheetData>`));
+/** A `rows` by `columns` workbook with `tail` added to its first sheet just before `</sheetData>`. */
+export async function withTail(tail: string, rows = 3, columns = 3): Promise<Buffer> {
+  return editSheet(await workbook(rows, columns), (xml) => xml.replace("</sheetData>", `${tail}</sheetData>`));
+}
+
+/** A small workbook with one more cell, holding 1, at `ref` (row `row`). A few KB. */
+export function farCell(ref: string, row: number): Promise<Buffer> {
+  return withTail(`<row r="${row}"><c r="${ref}"><v>1</v></c></row>`);
 }

@@ -1,18 +1,23 @@
-// patch-xlsx.ts — parse an uploaded .xlsx (base64) into { headers, rows } with
-// read-excel-file; the renderer maps columns to patch fields (patch-import).
+// patch-xlsx.ts — read an uploaded .xlsx (base64) into { headers, rows }; the renderer
+// maps columns to patch fields (patch-import).
 //
-// The upload is anyone's on the LAN, and read-excel-file trusts it twice over: it
-// inflates each part to the size its local header claims, and it builds a dense
-// array as wide and tall as the farthest cell. So the workbook is inflated here
-// first, under a count of what actually comes out (unzipToMemory), each sheet's
-// reach is read off its XML before anything is built, and read-excel-file is
-// handed only those verified parts, re-zipped without compression.
+// The upload is anyone's on the LAN, so nothing here builds what the file merely names.
+// The workbook is inflated under a count of what actually comes out (unzipToMemory). Its
+// first sheet, shared strings, styles and workbook index are then read by one streaming
+// XML parser (sax), and every count that holds memory is this module's, checked as the
+// events arrive: attributes per tag, nesting depth, shared strings, styles, text kept,
+// and how far the cells holding something reach. The sheet is kept sparse, so an empty
+// row or cell far past the data costs nothing, and nothing else in the file is read.
+//
+// What a cell reads as (shared and inline strings, numbers, booleans, dates by their
+// number format) follows read-excel-file, which this replaced, so an import reads the
+// same; patch-xlsx.test.ts checks the two agree.
 
-import { zipSync } from "fflate";
-import { readSheet } from "read-excel-file/node";
+import { SAXParser } from "sax";
 
 import { formatBytes } from "./bytes-format.js";
 import { Refused } from "./refused.js";
+import { type NumberFormat, isDateFormat } from "./xlsx-date-format.js";
 import { columnName } from "./xlsx-table.js";
 import { type UnzipLimits, ZipLimitError, unzipToMemory } from "./zip-bounded.js";
 
@@ -24,116 +29,461 @@ export const XLSX_MAX_BYTES = 5 * 1024 * 1024;
  * best (about 1032 to 1), so never refuses on its own: a sheet of repeated cells
  * honestly packs past 100 to 1, and the total already bounds the memory.
  */
-export const XLSX_UNZIP_LIMITS: UnzipLimits = { total: 32 * 1024 * 1024, entry: 32 * 1024 * 1024, ratio: 2000, entries: 1000 };
+export const XLSX_UNZIP_LIMITS: UnzipLimits = { total: 16 * 1024 * 1024, entry: 8 * 1024 * 1024, ratio: 2000, entries: 1000 };
 /** The farthest row and column a cell holding something may sit in, and their product. */
 export const XLSX_MAX_ROWS = 5_000;
 export const XLSX_MAX_COLUMNS = 100;
 export const XLSX_MAX_CELLS = 100_000;
-/** `<row>` and `<c>` elements in a sheet, empty ones included: read-excel-file holds an object for each. */
-export const XLSX_MAX_ELEMENTS = 200_000;
-/** Characters across every cell answered: one long shared string named by every cell is a small file and an enormous reply. */
+/** Characters of text kept while reading, and answered: one long shared string named by every cell is a small file and an enormous reply. */
 export const XLSX_MAX_TEXT = 4 * 1024 * 1024;
+/** Shared strings in the workbook: each is kept until the sheet is read. */
+export const XLSX_MAX_SHARED_STRINGS = 100_000;
+/** Number formats and cell styles in the workbook; 64,000 is the most Excel itself allows. */
+export const XLSX_MAX_STYLES = 64_000;
+/** Attributes on one tag, and tags inside each other. A spreadsheet app writes about a dozen of each at most. */
+export const XLSX_MAX_ATTRIBUTES = 64;
+export const XLSX_MAX_DEPTH = 64;
 
 const TRIM = "delete the empty rows and columns past your data and save it again";
 const SAVE_SMALLER = "Save the patch sheet as a workbook of its own, without images or other sheets, and try again";
+const SAVE_AGAIN = "Open it in your spreadsheet app and save it again as .xlsx";
 
 /** A ZipLimitError in the importer's words. */
 function zipRefusal(err: ZipLimitError): Refused {
   if (err.limit === "unlisted") {
-    return new Refused("That .xlsx holds parts its own index does not list, so it is not read. Open it in your spreadsheet app and save it again as .xlsx.");
+    return new Refused(`That .xlsx holds parts its own index does not list, so it is not read. ${SAVE_AGAIN}.`);
   }
   if (err.limit === "entries") {
     return new Refused(`That .xlsx holds more than ${XLSX_UNZIP_LIMITS.entries} parts, which no patch sheet needs. ${SAVE_SMALLER}.`);
   }
+  if (err.limit === "entry" || err.limit === "ratio") {
+    return new Refused(`One part of that .xlsx unpacks to more than ${formatBytes(XLSX_UNZIP_LIMITS.entry, { whole: true })}, which no patch sheet needs. ${SAVE_SMALLER}.`);
+  }
   return new Refused(`That .xlsx unpacks to more than ${formatBytes(XLSX_UNZIP_LIMITS.total, { whole: true })}, which no patch sheet needs. ${SAVE_SMALLER}.`);
 }
 
-/** One `<row …>`, `<c …>` (or `</c>`), `<v`, `<is` or `<f` tag, any namespace prefix, its attributes quote-aware. */
-const TAG = /<(\/?)(?:[\w.-]+:)?(row|c|v|is|f)(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
-const R_ATTR = /(?:^|\s)r\s*=\s*(?:"([^"]*)"|'([^']*)')/;
-const ROW_REF = /^[1-9]\d{0,6}$/;
-const CELL_REF = /^([A-Z]{1,3})([1-9]\d{0,6})$/;
+const tooMuchText = () => new Refused(`That sheet holds more than ${formatBytes(XLSX_MAX_TEXT, { whole: true })} of text, which no patch sheet does. ${SAVE_SMALLER}.`);
 
-function columnNumber(letters: string): number {
-  let n = 0;
-  for (const ch of letters) n = n * 26 + ch.charCodeAt(0) - 64;
-  return n;
+/** Text kept across the whole read, refused past XLSX_MAX_TEXT. */
+class TextBudget {
+  private used = 0;
+  take(n: number): void {
+    this.used += n;
+    if (this.used > XLSX_MAX_TEXT) throw tooMuchText();
+  }
+}
+
+/** `x:row` is `row`, `r:id` is `id`: the prefixes a workbook uses are its own choice. */
+function localName(name: string): string {
+  const at = name.indexOf(":");
+  return at < 0 ? name : name.slice(at + 1);
+}
+
+/** A tag's attributes by their names without prefixes, looked up only when asked. */
+interface Attributes {
+  get(name: string): string | undefined;
+}
+
+function attribute(raw: Record<string, string>, name: string): string | undefined {
+  if (Object.hasOwn(raw, name)) return raw[name];
+  for (const key in raw) if (!key.startsWith("xmlns") && localName(key) === name) return raw[key];
+  return undefined;
+}
+
+/** Bytes of XML handed to the parser at a time. */
+const XML_SLICE = 64 * 1024;
+
+interface XmlHandlers {
+  open(name: string, attributes: Attributes): void;
+  close?(name: string): void;
+  text?(text: string): void;
 }
 
 /**
- * Refuses a sheet whose XML would make read-excel-file build more than the
- * limits allow. It reads positions the way that reader does (a row or cell with
- * no `r` is the one after the last) and refuses an `r` it cannot read strictly,
- * rather than guess. The reach is that of cells holding something (a value, an
- * inline string or a formula): read-excel-file builds nothing for an empty one,
- * which only counts toward the element limit.
+ * One part through sax, names without their prefixes. Its own limits refuse a tag
+ * with more than XLSX_MAX_ATTRIBUTES attributes, as each arrives, and nesting past
+ * XLSX_MAX_DEPTH; sax refuses any single token (a comment, an attribute value, a
+ * name) over 64 KiB. Malformed XML throws, so a cut-off sheet never reads as a short one.
  */
-function checkReach(xml: string): void {
-  let row = 0;
-  let col = 0;
-  let elements = 0;
-  let maxRow = 0;
-  let maxCol = 0;
-  let cellRow = 0;
-  let cellCol = 0;
-  let inCell = false;
-  let filled = false;
-  const tooManyElements = () =>
-    new Refused(
-      `That sheet holds more than ${XLSX_MAX_ELEMENTS.toLocaleString("en-US")} rows and cells, counting empty formatted ones, and the import reads at most ${XLSX_MAX_ROWS.toLocaleString("en-US")} rows. If the sheet is formatted far past your data, ${TRIM}.`,
-    );
-  const unreadable = (ref: string) =>
-    new Refused(`That sheet has a cell reference the import cannot read ("${ref.slice(0, 20)}"). Open it in your spreadsheet app and save it again as .xlsx.`);
-  for (const m of xml.matchAll(TAG)) {
-    const [, closing, name, attrs = ""] = m;
-    const selfClosing = attrs.endsWith("/");
-    if (name === "row" && !closing) {
-      if (++elements > XLSX_MAX_ELEMENTS) throw tooManyElements();
-      const r = R_ATTR.exec(attrs);
-      const ref = r ? (r[1] ?? r[2] ?? "") : null;
-      if (ref !== null && !ROW_REF.test(ref)) throw unreadable(ref);
-      row = ref === null ? row + 1 : Number(ref);
-      col = 0;
-    } else if (name === "c" && !closing) {
-      if (++elements > XLSX_MAX_ELEMENTS) throw tooManyElements();
-      const r = R_ATTR.exec(attrs);
-      const ref = r ? (r[1] ?? r[2] ?? "") : null;
-      const at = ref === null ? null : CELL_REF.exec(ref);
-      if (ref !== null && !at) throw unreadable(ref);
-      col = at ? columnNumber(at[1]!) : col + 1;
-      cellRow = at ? Number(at[2]) : row;
-      cellCol = col;
-      inCell = !selfClosing;
-      filled = false;
-    } else if (name === "c" && closing) {
-      if (inCell && filled) {
-        maxRow = Math.max(maxRow, cellRow);
-        maxCol = Math.max(maxCol, cellCol);
-      }
-      inCell = false;
-    } else if (inCell && !closing) {
-      filled = true;
+function readXml(bytes: Uint8Array, on: XmlHandlers): void {
+  const parser = new SAXParser(true, { maxTagDepth: XLSX_MAX_DEPTH });
+  let attributes = 0;
+  parser.onerror = (err) => {
+    if (err.message.includes("Max tag depth")) throw new Refused(`That .xlsx nests its tags more than ${XLSX_MAX_DEPTH} deep, which a spreadsheet app never writes. ${SAVE_AGAIN}.`);
+    throw err;
+  };
+  parser.onopentagstart = () => {
+    attributes = 0;
+  };
+  parser.onattribute = () => {
+    if (++attributes > XLSX_MAX_ATTRIBUTES) {
+      throw new Refused(`That .xlsx has a tag with more than ${XLSX_MAX_ATTRIBUTES} attributes, which a spreadsheet app never writes. ${SAVE_AGAIN}.`);
+    }
+  };
+  parser.onopentag = (tag) => {
+    const raw = tag.attributes;
+    on.open(localName(tag.name), { get: (name) => attribute(raw, name) });
+  };
+  if (on.close) {
+    const close = on.close;
+    parser.onclosetag = (name) => close(localName(name));
+  }
+  if (on.text) parser.ontext = on.text;
+  // A slice at a time, so the part is never one string as long as itself.
+  for (let at = 0; at < bytes.length; at += XML_SLICE) parser.write(bytes.subarray(at, at + XML_SLICE));
+  parser.close();
+}
+
+/** `_x000D_` and the like: how a workbook writes a character XML cannot carry. */
+function unescapeXlsx(s: string): string {
+  return s.includes("_x") ? s.replace(/_x([0-9A-Fa-f]{4})_/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))) : s;
+}
+
+/** Text inside `<t>` elements, runs (`<r>`) joined and phonetic hints (`<rPh>`) skipped: a shared or inline string. */
+class StringReader {
+  value = "";
+  private inRun = false;
+  private inHint = false;
+  private piece: string | null = null;
+  constructor(private readonly budget: TextBudget) {}
+  open(name: string): void {
+    if (name === "r") this.inRun = true;
+    else if (name === "rPh") this.inHint = true;
+    else if (name === "t" && !this.inHint) this.piece = "";
+  }
+  close(name: string): void {
+    if (name === "r") this.inRun = false;
+    else if (name === "rPh") this.inHint = false;
+    else if (name === "t" && this.piece !== null) {
+      this.value = this.inRun ? this.value + this.piece : this.piece;
+      this.piece = null;
     }
   }
-  const reach = `the sheet reaches column ${columnName(maxCol)}, row ${maxRow}`;
-  if (maxRow > XLSX_MAX_ROWS || maxCol > XLSX_MAX_COLUMNS || maxRow * maxCol > XLSX_MAX_CELLS) {
-    throw new Refused(
-      `The import reads at most ${XLSX_MAX_ROWS.toLocaleString("en-US")} rows, ${XLSX_MAX_COLUMNS} columns and ${XLSX_MAX_CELLS.toLocaleString("en-US")} cells, and ${reach}. If that is a stray cell past your data, ${TRIM}.`,
-    );
+  text(t: string): void {
+    if (this.piece === null) return;
+    this.budget.take(t.length);
+    this.piece += t;
   }
 }
 
-/** Coerce a parsed cell to text. The reader hands back primitives, so the only
- *  case needing care is a date — rendered as YYYY-MM-DD rather than a locale
- *  string, since a patch sheet column is matched by text. */
-function cellText(v: unknown): string {
-  if (v == null) return "";
-  if (v instanceof Date) return v.toISOString().slice(0, 10);
-  return String(v);
+const RELS = ["http://schemas.openxmlformats.org/officeDocument/2006/relationships/", "http://purl.oclc.org/ooxml/officeDocument/relationships/"];
+
+/** A relationship's target as a part name: absolute from the package root, otherwise under `xl/`. */
+const partPath = (target: string) => (target.startsWith("/") ? target.slice(1) : `xl/${target}`);
+
+interface Workbook {
+  sheet: string;
+  sharedStrings: string;
+  styles: string;
+  epoch1904: boolean;
 }
 
-/** The parts read-excel-file reads; anything else (images, printer settings) is inflated and counted, never held. */
-const isXmlPart = (name: string) => name.endsWith(".xml") || name.endsWith(".xml.rels");
+/** Where the first sheet, the shared strings and the styles are, and which epoch dates count from. */
+function readWorkbook(parts: Map<string, Uint8Array>): Workbook {
+  const book = parts.get("xl/workbook.xml");
+  const rels = parts.get("xl/_rels/workbook.xml.rels");
+  if (!book || !rels) throw new Error("not a workbook: xl/workbook.xml or its relationships are missing");
+  let sheetId: string | undefined;
+  let epoch1904: boolean | undefined;
+  readXml(book, {
+    open(name, a) {
+      if (name === "workbookPr" && epoch1904 === undefined) epoch1904 = a.get("date1904") === "1" || a.get("date1904") === "true";
+      else if (name === "sheet" && sheetId === undefined && a.get("name")) sheetId = a.get("id") ?? "";
+    },
+  });
+  if (sheetId === undefined) throw new Error("the workbook lists no sheets");
+  const found: Partial<Workbook> = {};
+  readXml(rels, {
+    open(name, a) {
+      if (name !== "Relationship") return;
+      const type = a.get("Type") ?? "";
+      const target = a.get("Target") ?? "";
+      const cut = type.lastIndexOf("/") + 1;
+      const kind = RELS.includes(type.slice(0, cut)) ? type.slice(cut) : "";
+      if (kind === "worksheet" && a.get("Id") === sheetId) found.sheet = partPath(target);
+      else if (kind === "sharedStrings") found.sharedStrings = partPath(target);
+      else if (kind === "styles") found.styles = partPath(target);
+    },
+  });
+  if (!found.sheet) throw new Error("the workbook's first sheet has no part");
+  return { sheet: found.sheet, sharedStrings: found.sharedStrings ?? "xl/sharedStrings.xml", styles: found.styles ?? "xl/styles.xml", epoch1904: epoch1904 ?? false };
+}
+
+function readSharedStrings(bytes: Uint8Array | undefined, budget: TextBudget): string[] {
+  const strings: string[] = [];
+  if (!bytes) return strings;
+  let si: StringReader | null = null;
+  readXml(bytes, {
+    open(name) {
+      if (name === "si") {
+        if (strings.length >= XLSX_MAX_SHARED_STRINGS) {
+          throw new Refused(`That workbook holds more than ${XLSX_MAX_SHARED_STRINGS.toLocaleString("en-US")} different pieces of text, which no patch sheet needs. ${SAVE_SMALLER}.`);
+        }
+        si = new StringReader(budget);
+      } else si?.open(name);
+    },
+    close(name) {
+      if (name === "si" && si) {
+        strings.push(unescapeXlsx(si.value));
+        si = null;
+      } else si?.close(name);
+    },
+    text: (t) => si?.text(t),
+  });
+  return strings;
+}
+
+/** Each cell style's number format, by style index. */
+function readStyles(bytes: Uint8Array | undefined): (NumberFormat | undefined)[] {
+  if (!bytes) return [];
+  const formats = new Map<number, NumberFormat>();
+  const base: (NumberFormat | undefined)[] = [];
+  const styles: { format?: NumberFormat; xfId?: number }[] = [];
+  let section: "cellStyleXfs" | "cellXfs" | null = null;
+  let count = 0;
+  const counted = () => {
+    if (++count > XLSX_MAX_STYLES) throw new Refused(`That workbook defines more than ${XLSX_MAX_STYLES.toLocaleString("en-US")} cell styles, the most Excel allows. ${SAVE_SMALLER}.`);
+  };
+  readXml(bytes, {
+    open(name, a) {
+      if (name === "numFmt") {
+        counted();
+        const id = Number(a.get("numFmtId"));
+        formats.set(id, id >= 100 ? { id, template: unescapeXlsx(a.get("formatCode") ?? "") } : { id });
+      } else if (name === "cellStyleXfs" || name === "cellXfs") {
+        section = name;
+      } else if (name === "xf" && section) {
+        counted();
+        const raw = a.get("numFmtId");
+        const id = raw ? Number(raw) : undefined;
+        if (section === "cellStyleXfs") base.push(id === undefined ? undefined : { id });
+        else {
+          const xfId = a.get("xfId");
+          styles.push({ format: id === undefined ? undefined : (formats.get(id) ?? { id }), xfId: xfId ? Number(xfId) : undefined });
+        }
+      }
+    },
+    close(name) {
+      if (name === section) section = null;
+    },
+  });
+  // A cell style without a format of its own takes its base style's.
+  return styles.map((s) => s.format ?? (s.xfId ? base[s.xfId] : undefined));
+}
+
+/** `CV12` as [row 12, column 100]; null for anything else. */
+function cellAddress(ref: string): [number, number] | null {
+  let column = 0;
+  let i = 0;
+  for (; i < ref.length && i < 3; i++) {
+    const c = ref.charCodeAt(i);
+    if (c < 65 || c > 90) break;
+    column = column * 26 + c - 64;
+  }
+  if (i === 0 || i === ref.length || ref.length - i > 7 || ref[i] === "0") return null;
+  let row = 0;
+  for (; i < ref.length; i++) {
+    const c = ref.charCodeAt(i);
+    if (c < 48 || c > 57) return null;
+    row = row * 10 + c - 48;
+  }
+  return [row, column];
+}
+
+/** An Excel serial date as a JS timestamp (read-excel-file's parseExcelTimestamp). */
+function excelTimestamp(serial: number, epoch1904: boolean): number {
+  const DAY = 24 * 60 * 60 * 1000;
+  const days = serial + (epoch1904 ? 1 + 1 + 4 * 365 : 0);
+  return Math.round((days - 1 - (days >= 60 ? 1 : 0) - (70 * 365 + 17)) * DAY);
+}
+
+/** A `t="d"` cell's ISO text as a Date (read-excel-file's parseDateString). */
+function isoDate(text: string, epoch1904: boolean): Date {
+  const time = /^(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?$/.exec(text);
+  if (time) {
+    const [h, m, s, frac] = [Number(time[1]), Number(time[2]), time[3] ? Number(time[3]) : 0, time[4] ? Number(time[4]) : 0];
+    if (h > 23 || m > 59 || s > 59) return new Date(Infinity);
+    return new Date(excelTimestamp((h * 3600 + m * 60 + s + frac) / 86400, epoch1904));
+  }
+  return new Date(/^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(text) ? `${text}Z` : text);
+}
+
+type CellValue = string | number | boolean | Date;
+
+/** A `<c>` as read: its type (`n` when it names none), style, `<v>` text and inline string. */
+interface CellXml {
+  r?: string;
+  t: string;
+  s?: string;
+  v?: string;
+  inline?: string;
+}
+
+interface SheetContext {
+  strings: string[];
+  styles: (NumberFormat | undefined)[];
+  epoch1904: boolean;
+  dateCache: Map<number, boolean>;
+}
+
+/**
+ * A cell's value, or null for an empty one, as read-excel-file reads it; a value it
+ * cannot read throws, as that reader did.
+ */
+function cellValue({ t, s, v, inline }: CellXml, [row, col]: [number, number], ctx: SheetContext): CellValue | null {
+  const invalid = (why: string) => new Error(`<c/> at row ${row}, col ${col}: ${why}`);
+  const str = (x: string) => x.trim() || null;
+  switch (t) {
+    case "str":
+      return v ? str(unescapeXlsx(v)) : null;
+    case "inlineStr":
+      return inline === undefined ? null : str(inline);
+    case "s": {
+      if (!v) return null;
+      const shared = ctx.strings[Number(v)];
+      if (shared === undefined) throw invalid("VALUE_INVALID");
+      return str(shared);
+    }
+    case "b":
+      if (!v) return null;
+      if (v === "1" || v === "true") return true;
+      if (v === "0" || v === "false") return false;
+      throw invalid("VALUE_INVALID");
+    case "e":
+      return null;
+    case "d": {
+      if (!v) return null;
+      const date = isoDate(v, ctx.epoch1904);
+      if (isNaN(date.valueOf())) throw invalid("VALUE_INVALID");
+      return date;
+    }
+    case "n": {
+      if (!v) return null;
+      if (s) {
+        const index = Number(s);
+        if (!Number.isInteger(index) || index < 0 || index >= ctx.styles.length) throw invalid("FORMAT_INVALID");
+        if (isDateFormat(ctx.styles[index], ctx.dateCache)) {
+          const serial = Number(v);
+          if (isNaN(serial)) throw invalid("VALUE_INVALID");
+          return new Date(excelTimestamp(serial, ctx.epoch1904));
+        }
+      }
+      const n = Number(v);
+      if (isNaN(n)) throw invalid("VALUE_INVALID");
+      return n;
+    }
+    default:
+      throw invalid("TYPE_INVALID");
+  }
+}
+
+interface Sheet {
+  /** Rows holding something, in order, each its cells holding something as [column, value]. */
+  rows: [number, CellValue][][];
+  /** The farthest column holding something. */
+  width: number;
+}
+
+/**
+ * The sheet's cells holding something, sparse. Positions are read as read-excel-file
+ * read them: a row or cell with no `r` is the one after the last, a cell lands in the
+ * row element it sits in, and rows and cells out of order throw. Each cell holding
+ * something is checked against the reach limits as it closes, so what is kept never
+ * passes XLSX_MAX_CELLS.
+ */
+function readSheet(bytes: Uint8Array, ctx: SheetContext, budget: TextBudget): Sheet {
+  const rows: [number, CellValue][][] = [];
+  let inData = false;
+  let lastRow = 0;
+  let row: [number, CellValue][] | null = null;
+  let rowNumber = 0;
+  let prev: [number, number] = [0, 0];
+  let maxRow = 0;
+  let maxCol = 0;
+  let cell: CellXml | null = null;
+  let v: string | null = null;
+  let inline: StringReader | null = null;
+
+  const closeCell = () => {
+    if (!cell || !row) throw new Error("a cell outside a row");
+    let at: [number, number];
+    if (cell.r !== undefined) {
+      const parsed = cellAddress(cell.r);
+      if (!parsed) throw new Refused(`That sheet has a cell reference the import cannot read ("${cell.r.slice(0, 20)}"). ${SAVE_AGAIN}.`);
+      at = parsed;
+    } else {
+      if (!rowNumber) rowNumber = lastRow + 1;
+      at = [rowNumber, prev[0] === rowNumber ? prev[1] + 1 : 1];
+    }
+    if (at[0] < prev[0] || (at[0] === prev[0] && at[1] <= prev[1])) throw new Error(`out-of-place cell at row ${at[0]} col ${at[1]}`);
+    prev = at;
+    if (!rowNumber) rowNumber = at[0];
+    const value = cellValue(cell, at, ctx);
+    if (value !== null) {
+      maxRow = Math.max(maxRow, rowNumber);
+      maxCol = Math.max(maxCol, at[1]);
+      if (maxRow > XLSX_MAX_ROWS || maxCol > XLSX_MAX_COLUMNS || maxRow * maxCol > XLSX_MAX_CELLS) {
+        throw new Refused(
+          `The import reads at most ${XLSX_MAX_ROWS.toLocaleString("en-US")} rows, ${XLSX_MAX_COLUMNS} columns and ${XLSX_MAX_CELLS.toLocaleString("en-US")} cells, and the sheet reaches column ${columnName(maxCol)}, row ${maxRow}. If that is a stray cell past your data, ${TRIM}.`,
+        );
+      }
+      row.push([at[1], value]);
+    }
+    cell = null;
+  };
+
+  readXml(bytes, {
+    open(name, a) {
+      if (name === "sheetData") inData = true;
+      else if (!inData) return;
+      else if (name === "row") {
+        const r = a.get("r");
+        if (r !== undefined) {
+          const n = cellAddress(`A${r}`);
+          if (!n) throw new Refused(`That sheet has a row number the import cannot read ("${r.slice(0, 20)}"). ${SAVE_AGAIN}.`);
+          rowNumber = n[0];
+        } else rowNumber = 0;
+        row = [];
+      } else if (name === "c") {
+        cell = { r: a.get("r"), t: a.get("t") || "n", s: a.get("s") };
+      } else if (cell) {
+        if (name === "v") v = "";
+        else if (name === "is") inline = new StringReader(budget);
+        else inline?.open(name);
+      }
+    },
+    close(name) {
+      if (!inData) return;
+      if (name === "sheetData") inData = false;
+      else if (name === "row" && row) {
+        if (rowNumber && rowNumber <= lastRow) throw new Error(`out-of-place row ${rowNumber} after row ${lastRow}`);
+        lastRow = rowNumber || lastRow + 1;
+        if (row.length) rows.push(row);
+        row = null;
+        rowNumber = 0;
+      } else if (name === "c") closeCell();
+      else if (cell && name === "v" && v !== null) {
+        cell.v = v;
+        v = null;
+      } else if (cell && name === "is" && inline) {
+        cell.inline = unescapeXlsx(inline.value);
+        inline = null;
+      } else inline?.close(name);
+    },
+    text(t) {
+      if (v !== null) {
+        budget.take(t.length);
+        v += t;
+      } else inline?.text(t);
+    },
+  });
+  return { rows, width: maxCol };
+}
+
+/** A read cell as text. A date reads as YYYY-MM-DD rather than a locale string, since a patch sheet column is matched by text. */
+function cellText(v: CellValue): string {
+  return v instanceof Date ? v.toISOString().slice(0, 10) : String(v);
+}
 
 export async function parseXlsx(base64: string): Promise<{ headers: string[]; rows: string[][] }> {
   const file = Buffer.from(base64, "base64");
@@ -142,30 +492,31 @@ export async function parseXlsx(base64: string): Promise<{ headers: string[]; ro
   }
   let parts: Map<string, Uint8Array>;
   try {
-    parts = unzipToMemory(file, XLSX_UNZIP_LIMITS, isXmlPart);
+    // Only XML parts are kept; anything else (images, printer settings) is inflated and counted, never held.
+    parts = unzipToMemory(file, XLSX_UNZIP_LIMITS, (name) => name.endsWith(".xml") || name.endsWith(".xml.rels"));
   } catch (err) {
     throw err instanceof ZipLimitError ? zipRefusal(err) : err;
   }
-  const decoder = new TextDecoder();
-  // Any part holding sheet data, wherever the workbook's relationships put it.
-  for (const bytes of parts.values()) {
-    const xml = decoder.decode(bytes);
-    if (xml.includes("sheetData")) checkReach(xml);
-  }
-  const data = await readSheet(Buffer.from(zipSync(Object.fromEntries(parts), { level: 0 })));
+  const book = readWorkbook(parts);
+  const budget = new TextBudget();
+  const ctx: SheetContext = { strings: readSharedStrings(parts.get(book.sharedStrings), budget), styles: readStyles(parts.get(book.styles)), epoch1904: book.epoch1904, dateCache: new Map() };
+  const sheetPart = parts.get(book.sheet);
+  if (!sheetPart) throw new Error(`the workbook's first sheet (${book.sheet}) is missing`);
+  const sheet = readSheet(sheetPart, ctx, budget);
+
+  // Every kept row holds something, so none is blank. The reply is counted on its own:
+  // one shared string named by every cell is kept once and answered many times.
   let text = 0;
-  // Blank rows carry no columns to map, and a trailing one would import as an
-  // empty patch row.
-  const all = data
-    .map((row) =>
-      row.map((v) => {
-        const t = cellText(v);
-        text += t.length;
-        if (text > XLSX_MAX_TEXT) throw new Refused(`That sheet holds more than ${formatBytes(XLSX_MAX_TEXT, { whole: true })} of text, which no patch sheet does. ${SAVE_SMALLER}.`);
-        return t;
-      }),
-    )
-    .filter((vals) => vals.some((x) => x.trim() !== ""));
+  const all = sheet.rows.map((cells) => {
+    const out = Array.from({ length: sheet.width }, () => "");
+    for (const [col, value] of cells) {
+      const t = cellText(value);
+      text += t.length;
+      if (text > XLSX_MAX_TEXT) throw tooMuchText();
+      out[col - 1] = t;
+    }
+    return out;
+  });
   const headers = (all.shift() ?? []).map((h) => h.trim());
   return { headers, rows: all };
 }

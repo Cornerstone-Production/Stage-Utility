@@ -1,7 +1,7 @@
 // patch-export-xlsx.ts — the same rows as an .xlsx workbook.
 //
-// write-excel-file is the counterpart to the read-excel-file the patch importer
-// already uses, and the same writer the history export uses.
+// write-excel-file is the same writer the history export uses, and the patch
+// importer (patch-xlsx.ts) reads what it writes back exactly.
 //
 // Every cell is written as a STRING. A patch channel is a label, not a quantity:
 // "01" becoming the number 1, or connector "B-1" being coerced, would silently
