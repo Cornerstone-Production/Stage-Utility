@@ -288,7 +288,6 @@ export function Rail({
       )}
 
       <SidebarList
-        items={all}
         selectedItem={active ?? undefined}
         onSelectedItemChange={(d: Destination) => {
           // Re-selecting the item you are already on resets that route rather
