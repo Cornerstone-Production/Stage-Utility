@@ -359,3 +359,20 @@ test("a baptism rebuild reads rows still on their way to disk", async (t) => {
   const out = await rebuildServiceBaptisms(K);
   assert.equal(out.rows, 2, "the rebuild read the folder before the queued rows landed");
 });
+
+for (const [label, date] of [["an empty", ""], ["a null", null]] as const) {
+  test(`a merge whose source has ${label} service date merges the records and leaves both raw folders as they were`, async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    const { A, T, aDir, tDir } = await pair(`nd-${label.split(" ")[1]}`);
+    await attendanceStore.upsert({ ...(rec(A, 10) as object), serviceDate: date } as never);
+    const outcome = await mergeServiceRecords(A, T);
+    assert.deepEqual(outcome, { merged: ["attendance"], moved: [], archivesMoved: false });
+    assert.equal(await attendanceStore.get(A), null, "the source record was kept");
+    const merged = (await attendanceStore.get(T)) as unknown as { samples: unknown[] } | null;
+    assert.equal(merged?.samples.length, 4, "the target record does not hold both sides' samples");
+    await sampleArchive.flush();
+    assert.equal(await count(aDir, "attendance"), 2, "the source's raw rows were moved or lost");
+    assert.equal(await count(tDir, "attendance"), 2, "the target's raw rows changed");
+    assert.equal(lines.filter((l) => l.includes("no service date on one side")).length, 1, lines.join("\n"));
+  });
+}
