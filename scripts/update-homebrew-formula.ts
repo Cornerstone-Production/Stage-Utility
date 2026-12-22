@@ -16,7 +16,7 @@
 //
 // The formula is written into <dir> (the tap's Formula/ in release.yml), as
 // stage-utility.rb for a release or stage-utility-beta.rb for a prerelease; without
-// --into, into packaging/homebrew/. A stable formula already at a higher version is
+// --into, into packaging/homebrew/. A stable formula already at a higher stable version is
 // left as it is: a stopped stable release re-run after a newer one shipped must not
 // move every Homebrew install back.
 
@@ -143,13 +143,17 @@ try {
 const held = existing === null ? undefined : versionIn(existing);
 const heldTag = held ? parseTag(`v${held}`) : null;
 const newTag = parseTag(`v${version}`);
-if (!isPrerelease && heldTag && newTag && compareTags(heldTag, newTag) > 0) {
+// Only a stable version blocks: a prerelease version in the stable formula (the
+// template's own placeholder is one) is no release to protect, and is written over.
+const heldStable = heldTag !== null && heldTag.pre.length === 0;
+if (!isPrerelease && heldTag && heldStable && newTag && compareTags(heldTag, newTag) > 0) {
   console.log(`[homebrew] ${path.basename(target)} is at ${held}, newer than ${version}; leaving it there rather than moving every Homebrew install back`);
 } else if (existing === src) {
   console.log(`[homebrew] ${path.basename(target)} already at ${version}`);
 } else {
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(target, src);
+  if (!isPrerelease && heldTag && !heldStable) console.log(`[homebrew] ${path.basename(target)} held the prerelease version ${held}, which is not a stable release to keep; writing ${version} over it`);
   const what = isPrerelease ? "beta formula" : "formula";
   console.log(`[homebrew] ${what} updated to ${version} (${PLATFORMS.length} platforms)`);
 }

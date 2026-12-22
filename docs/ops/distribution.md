@@ -217,7 +217,7 @@ published without the mark, and the run says so:
 
 A list that cannot be read publishes nothing, with an error on the run page: re-run the
 `artifacts` job. A prerelease is never Latest and makes no such check. The Homebrew tap
-step holds the same line for the stable formula: one already at a higher version is
+step holds the same line for the stable formula: one already at a higher stable version is
 left as it is, with a `[homebrew]` line saying so, and the release does not fail for it.
 
 #### Recovering a stopped stable release
@@ -309,7 +309,7 @@ at `npm version`. Two ways out:
   git -C tap add -A && git -C tap commit -m "stage-utility <version>" && git -C tap push
   ```
 
-  A tap whose formula is already at a higher version is left as it is, the script says
+  A tap whose formula is already at a higher stable version is left as it is, the script says
   so, and there is nothing to commit. Skip this and Homebrew installs stay on the version
   they have until the next release's run updates the tap.
 

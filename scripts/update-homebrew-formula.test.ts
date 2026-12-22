@@ -75,6 +75,14 @@ describe("update-homebrew-formula.ts", () => {
     assert.equal(versionOf(runScript("1.10.0", { "stage-utility.rb": formulaAt("1.9.9") }).files["stage-utility.rb"]!), "1.10.0");
   });
 
+  it("writes a stable version over a prerelease version in the stable formula, which is no release to keep, saying so", () => {
+    const r = runScript("1.32.0", { "stage-utility.rb": formulaAt("1.33.0-beta.1") });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(versionOf(r.files["stage-utility.rb"]!), "1.32.0");
+    assert.match(r.out, /\[homebrew\] stage-utility\.rb held the prerelease version 1\.33\.0-beta\.1, which is not a stable release to keep; writing 1\.32\.0 over it/);
+    assert.match(r.out, /\[homebrew\] formula updated to 1\.32\.0/);
+  });
+
   it("writes a prerelease to the beta formula alone, as before", () => {
     const stable = formulaAt("1.31.2");
     const r = runScript("1.32.0-beta.1", { "stage-utility.rb": stable });

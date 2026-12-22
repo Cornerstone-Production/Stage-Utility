@@ -1204,7 +1204,7 @@ jobs:
           # the stable one unconditionally published its unedited template; that is
           # how v1.10.0-beta.1 downgraded the tap from 1.9.6-beta.3 to the
           # placeholder 1.9.2-beta.5, for everyone on the stable track.) It reads
-          # the tap's own stable formula, and leaves one already at a higher version
+          # the tap's own stable formula, and leaves one already at a higher stable version
           # as it is, saying so: a stopped stable release re-run after a newer one
           # shipped must not move every Homebrew install back.
           node --no-warnings scripts/update-homebrew-formula.ts "$V" --sums dist/SHA256SUMS --into tap/Formula
