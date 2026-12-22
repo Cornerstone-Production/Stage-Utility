@@ -783,12 +783,16 @@ describe("a re-run of failed jobs finds what the first attempt made", () => {
     }
     assert.deepEqual([...downstream].sort(), ["artifacts", "helper", "helper-fallback", "sign"]);
     assert.ok(!needsOf(jobs["release"]).some((n) => downstream.has(n)), "the release job waits on the helper, so a re-run reaches it");
-    // The release app's token, minted or its key read, anywhere: a job, or a composite action any job uses.
+    // The release app's token, minted or its key read, anywhere: a job, the workflow's own
+    // env or defaults, or a composite action any job uses, at any depth.
     const APP = /create-github-app-token|RELEASE_APP_/;
     const actionsDir = path.join(HERE, "..", ".github", "actions");
-    const actionHolders = fs.readdirSync(actionsDir).sort().filter((a) => APP.test(fs.readFileSync(path.join(actionsDir, a, "action.yml"), "utf8")));
-    assert.deepEqual(actionHolders, [], "a composite action can mint the release app's token in whichever job uses it");
+    const actionFiles = (fs.readdirSync(actionsDir, { recursive: true }) as string[]).filter((f) => /(^|\/)action\.ya?ml$/.test(f)).sort();
+    assert.ok(actionFiles.length > 0, "no composite actions found to check");
+    assert.deepEqual(actionFiles.filter((f) => APP.test(fs.readFileSync(path.join(actionsDir, f), "utf8"))), [], "a composite action can mint the release app's token in whichever job uses it");
     assert.deepEqual(Object.keys(jobs).filter((name) => APP.test(JSON.stringify(jobs[name]))).sort(), ["release"]);
+    const { release: _release, ...others } = jobs;
+    assert.doesNotMatch(JSON.stringify({ ...doc, jobs: others }), APP, "outside the release job, the workflow names the release app");
     // GITHUB_TOKEN's writes, every job's, as an exact list. Only artifacts may write
     // contents (the release itself), and it is the one job here whose `contents: write`
     // a re-run reaches.
