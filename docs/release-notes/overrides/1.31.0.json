@@ -105,14 +105,9 @@
     "reason": "Corrects code first written after v1.30.0, in de6866b: fix(backup): one restore lands at a time, and no backup reads one half-landed."
   },
   {
-    "commit": "44d27e262",
-    "betaOnly": true,
-    "reason": "Corrects code first written after v1.30.0, in b52347f: fix(patch): an .xlsx import reads its sheet with one streaming parser under its own counts."
-  },
-  {
     "commit": "44e8591ed",
     "betaOnly": true,
-    "reason": "Fixes a CodeQL finding (js/http-to-file-access) in the Homebrew tap read added this cycle; the finding never reached a release."
+    "reason": "Corrects the failure line 29eafe8 added this cycle (the tap read now refuses redirects and caps its body); the CodeQL finding on it never reached a release."
   },
   {
     "commit": "466b0a4d2",
@@ -170,11 +165,6 @@
     "reason": "Corrects code first written after v1.30.0, in d03b2ab: fix(settings): two quick ticks in the calendar and checklist pickers both land."
   },
   {
-    "commit": "81892e56e",
-    "betaOnly": true,
-    "reason": "Corrects code first written after v1.30.0, in 334035d: fix: uninstall.sh refuses a STAGE_PREFIX that is empty, / or shallow."
-  },
-  {
     "commit": "830fb447a",
     "betaOnly": true,
     "reason": "Corrects code first written after v1.30.0, in 66ee160: fix(history): a record no recorder is writing is not drawn live."
@@ -230,6 +220,11 @@
     "reason": "Corrects code first written after v1.30.0, in 7a65e81: fix(pco): Planning Center requests time out and a stall reads as an outage."
   },
   {
+    "commit": "97d9ef9c0",
+    "omit": true,
+    "reason": "046ec89ca reverts it before 1.31: an unknown SPL record answers 200 null, as it did in 1.30, so the change is not in the release."
+  },
+  {
     "commit": "981014164",
     "betaOnly": true,
     "reason": "Corrects code first written after v1.30.0, in 25ea83c: fix(patch): a stored endpoint value that is not text no longer fails every export."
@@ -253,11 +248,6 @@
     "commit": "a65a2d1a9",
     "betaOnly": true,
     "reason": "Corrects code first written after v1.30.0, in 2b0ee38: fix(shell): the fit observer follows the strip through Customize."
-  },
-  {
-    "commit": "a7a42e741",
-    "betaOnly": true,
-    "reason": "Corrects code first written after v1.30.0, in 50bf364: fix(rosstalk): a clip, type or levels with a line break is refused, not sent."
   },
   {
     "commit": "a8395ca15",
@@ -288,11 +278,6 @@
     "commit": "b45cbe329",
     "betaOnly": true,
     "reason": "Corrects code first written after v1.30.0, in 3811a35: fix(encryption): the key is written atomically, and a lost or damaged key is caught at boot."
-  },
-  {
-    "commit": "b52347f7b",
-    "betaOnly": true,
-    "reason": "Corrects code first written after v1.30.0, in faa8466: fix(patch): an .xlsx import counts what it really inflates and how far its sheet reaches."
   },
   {
     "commit": "b5288d601",
@@ -345,11 +330,6 @@
     "reason": "Corrects code first written after v1.30.0, in cf10d64: fix(kiosk): the Linux installer writes the state files as the kiosk user, and both address checks refuse a trailing dot and hex."
   },
   {
-    "commit": "ce899dd8c",
-    "betaOnly": true,
-    "reason": "Corrects code first written after v1.30.0, in e9c96f5: fix(archive): refuse an archive that unpacks too far or carries a dangerous key or a broken shape."
-  },
-  {
     "commit": "cef6a670a",
     "betaOnly": true,
     "reason": "Corrects code first written after v1.30.0, in 72d8f71: fix(pco): the controller's Planning Center keys carry the account."
@@ -383,11 +363,6 @@
     "commit": "e062b9497",
     "betaOnly": true,
     "reason": "Corrects code first written after v1.30.0, in c55caed: fix(updater): every update script reads the may-restart answer alike."
-  },
-  {
-    "commit": "e3dbf086c",
-    "betaOnly": true,
-    "reason": "Corrects code first written after v1.30.0, in aa587b9: fix(video): feed URLs in the log hide every password, token and key."
   },
   {
     "commit": "eab8f5951",
@@ -428,11 +403,6 @@
     "commit": "f9e71884e",
     "betaOnly": true,
     "reason": "Corrects code first written after v1.30.0, in 034ac9d: fix(stageplots): a restored background is fitted to the sizes an upload can make."
-  },
-  {
-    "commit": "faa84661b",
-    "betaOnly": true,
-    "reason": "Corrects code first written after v1.30.0, in e9c96f5: fix(archive): refuse an archive that unpacks too far or carries a dangerous key or a broken shape."
   },
   {
     "commit": "fedbf0d87",
