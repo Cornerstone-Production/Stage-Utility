@@ -304,8 +304,9 @@ class LivePoller {
     // second, because nothing may slow a live service down to the dormant delay.
     // Logged rather than rethrown: the Ticker is this tick's only caller, and
     // all it could do with a rejection is the per-tick line this replaces.
+    let followed = true;
     try {
-      this.act(reading);
+      followed = this.act(reading);
       const healed = this.actErrors.ok(Date.now());
       if (healed.line) console.log(healed.line);
     } catch (err) {
@@ -317,18 +318,19 @@ class LivePoller {
     // back, and a step should show as quickly as it does mid-service. With no
     // reading of the followed plan (it moved under the read), read it again at the
     // live cadence: a service may be running on it, and nothing may slow one down.
-    if (reading === "unknown") return "item";
+    if (!followed || reading === "unknown") return "item";
     return reading && inLiveItem(reading.live) ? "item" : "idle";
   }
 
   /** Everything one successful read feeds: the broadcast, the recorders and
-   *  auto-advance. Synchronous; the side effects run fire-and-forget. */
-  private act(reading: PlanLive | null | "unknown"): void {
+   *  auto-advance. Synchronous; the side effects run fire-and-forget. False when
+   *  the tick held no reading of the followed plan. */
+  private act(reading: PlanLive | null | "unknown"): boolean {
     // No reading of the followed plan: it moved under the read and under the read
     // made in its place. Unknown, not "nothing live": auto-advance would read a
     // service running on it as over and could roll a plan Planning Center still
     // reports live. Decided on the next tick's reading.
-    if (reading === "unknown") return;
+    if (reading === "unknown") return false;
     // The followed plan moved after the read passed the controller's check and
     // before this tick reached here (the hops between fetchLiveReading and act).
     // The reading is the left plan's: not broadcast as the followed plan's, and no
@@ -365,8 +367,9 @@ class LivePoller {
     }
 
     // Auto mode: roll to the next event once the current one ended (+1h grace).
-    if (left) return;
+    if (left) return false;
     this.fireAndLog("auto-advance", stageController.maybeAutoAdvance());
+    return true;
   }
 }
 

@@ -266,7 +266,8 @@ describe("a switch between the live read and the recorders", () => {
 
   it("neither shows the left plan's reading as the followed plan's nor makes the rollover decision on it", async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
-    liveByPlan.set(`${UNOFFERED.typeId}:${UNOFFERED.planId}`, async () => SECRET);
+    // Between items on the plan left: its own cadence would be the idle one, and the plan followed now may be live.
+    liveByPlan.set(`${UNOFFERED.typeId}:${UNOFFERED.planId}`, async () => ({ ...SECRET, mode: "preservice", currentItemId: null }));
     liveByPlan.set("100:1001", async () => OFFERED);
     await follow(UNOFFERED.typeId, UNOFFERED.planId);
     const advance = t.mock.method(stageController, "maybeAutoAdvance", async () => {});
@@ -278,9 +279,10 @@ describe("a switch between the live read and the recorders", () => {
     });
     shown.length = 0;
     const poller = livePoller as unknown as { tick(): Promise<unknown> };
-    await poller.tick();
+    const outcome = await poller.tick();
     assert.deepEqual(shown, [], "the left plan's reading was broadcast as the followed plan's");
     assert.equal(advance.mock.callCount(), 0, "auto rollover was decided on the left plan's reading");
+    assert.equal(outcome, "item", "the followed plan's next read waits on the left plan's cadence");
     assert.ok(lines.some((l) => l.includes("[live-poller]") && l.includes("landed after the followed plan changed")), JSON.stringify(lines));
 
     switching.mock.restore();
