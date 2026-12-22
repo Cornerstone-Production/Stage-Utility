@@ -215,7 +215,9 @@ published without the mark, and the run says so:
 ```
 
 A list that cannot be read publishes nothing, with an error on the run page: re-run the
-`artifacts` job. A prerelease is never Latest and makes no such check.
+`artifacts` job. A prerelease is never Latest and makes no such check. The Homebrew tap
+step holds the same line for the stable formula: one already at a higher version is
+left as it is, with a `[homebrew]` line saying so, and the release does not fail for it.
 
 #### Recovering a stopped stable release
 
@@ -299,8 +301,10 @@ at `npm version`. Two ways out:
   still publishes nothing, since its release job's newest attempt tagged nothing. A
   stopped run whose release job was never re-run can still publish while its artifacts
   last; re-run after a newer release shipped, it publishes the older version without
-  marking it Latest, saying so on the run page, so `releases/latest` and every install
-  stay on the newer release.
+  marking it Latest, saying so on the run page, and leaves the Homebrew tap's formula at
+  the newer version (`[homebrew] stage-utility.rb is at <newer>, newer than <older>;
+  leaving it there …`), so `releases/latest` and every install stay on the newer
+  release.
 
 The app is compiled fresh for every release, since the version is stamped into it and
 the helper's updater compares that. What is cached between release runs is the

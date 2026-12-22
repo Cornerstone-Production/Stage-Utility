@@ -9,22 +9,31 @@
 // Reads the checksums scripts/build-artifacts.sh wrote rather than re-hashing
 // anything, so the formula can only ever agree with what was actually built.
 //
-//   node scripts/update-homebrew-formula.ts <version> --sums path/to/SHA256SUMS
+//   node scripts/update-homebrew-formula.ts <version> --sums path/to/SHA256SUMS [--into <dir>]
 //
 // SHA256SUMS is local to the build (scripts/build-artifacts.sh writes it beside the
 // archives), not a release asset, and is always a path, never fetched here.
+//
+// The formula is written into <dir> (the tap's Formula/ in release.yml), as
+// stage-utility.rb for a release or stage-utility-beta.rb for a prerelease; without
+// --into, into packaging/homebrew/. A stable formula already at a higher version is
+// left as it is: a stopped stable release re-run after a newer one shipped must not
+// move every Homebrew install back.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { compareTags, parseTag } from "../main/services/release-tags.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FORMULA = path.join(ROOT, "packaging", "homebrew", "stage-utility.rb");
 
 const version = process.argv[2];
 const sumsArg = process.argv.indexOf("--sums");
-if (!version || sumsArg === -1 || !process.argv[sumsArg + 1]) {
-  console.error("usage: update-homebrew-formula.ts <version> --sums <SHA256SUMS>");
+const intoArg = process.argv.indexOf("--into");
+if (!version || sumsArg === -1 || !process.argv[sumsArg + 1] || (intoArg !== -1 && !process.argv[intoArg + 1])) {
+  console.error("usage: update-homebrew-formula.ts <version> --sums <SHA256SUMS> [--into <dir>]");
   console.error("  the file is written by scripts/build-artifacts.sh, beside the archives it built");
   process.exit(1);
 }
@@ -57,8 +66,8 @@ if (missing.length) {
 // when someone on the beta track tried to update. The only differences are the
 // class name and the conflict declaration.
 const isPrerelease = version.includes("-");
-const BETA_FORMULA = path.join(ROOT, "packaging", "homebrew", "stage-utility-beta.rb");
-const target = isPrerelease ? BETA_FORMULA : FORMULA;
+const outDir = intoArg === -1 ? path.dirname(FORMULA) : path.resolve(process.argv[intoArg + 1]!);
+const target = path.join(outDir, isPrerelease ? "stage-utility-beta.rb" : "stage-utility.rb");
 
 let src = fs.readFileSync(FORMULA, "utf8");
 if (isPrerelease) {
@@ -127,9 +136,15 @@ try {
   // No formula yet is the create case. Anything else is a real failure.
   if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
 }
-if (existing === src) {
+const held = existing === null ? null : /^\s*version\s+"([^"]+)"/m.exec(existing)?.[1];
+const heldTag = held ? parseTag(`v${held}`) : null;
+const newTag = parseTag(`v${version}`);
+if (!isPrerelease && heldTag && newTag && compareTags(heldTag, newTag) > 0) {
+  console.log(`[homebrew] ${path.basename(target)} is at ${held}, newer than ${version}; leaving it there rather than moving every Homebrew install back`);
+} else if (existing === src) {
   console.log(`[homebrew] ${path.basename(target)} already at ${version}`);
 } else {
+  fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(target, src);
   const what = isPrerelease ? "beta formula" : "formula";
   console.log(`[homebrew] ${what} updated to ${version} (${PLATFORMS.length} platforms)`);
