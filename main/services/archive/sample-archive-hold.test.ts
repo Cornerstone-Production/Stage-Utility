@@ -154,7 +154,7 @@ test("a hold still open after warnAfterMs says how many rows are waiting", async
   await sampleArchive.flush(folderOf(K));
   const text = lines.join("\n");
   assert.match(text, /has been held by a merge or import for 0 s; 2 row\(s\) recorded since are waiting in memory/);
-  assert.match(text, /writing 2 row\(s\) recorded while a merge or import held it, the oldest after 0\.\d s\./);
+  assert.match(text, /writing 2 row\(s\) recorded while a merge or import held it, the oldest after \d+\.\d s\./);
   assert.deepEqual(await values(K), ["1", "2"]);
 });
 

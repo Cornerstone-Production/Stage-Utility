@@ -100,44 +100,65 @@ describe("a recorder tick while a History merge is running", () => {
     mock.timers.reset();
   });
 
+  /** Two services recorded and saved, and a merge of the first into the
+   *  second held open after it has forgotten both and before anything moved. */
+  async function mergeHeldOpen(t: TestContext, rec: Recorder) {
+    const keyA = `75953:${planId}:occ-a`;
+    const keyB = `75953:${planId}:occ-b`;
+    await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
+    await tick("2026-10-18T16:05:00.000Z", "occ-b", "welcome"); // A closes and is saved
+    await tick("2026-10-18T18:10:00.000Z", "occ-c", "other"); // and B
+    for (let i = 0; i < 100 && !((await rec.store.get(keyA)) && (await rec.store.get(keyB))); i++) await settle();
+    assert.ok((await rec.store.get(keyA)) && (await rec.store.get(keyB)), "setup: the two services were never saved");
+    // Long enough after that occ-c is no longer live.
+    mock.timers.setTime(Date.parse("2026-10-18T22:00:00.000Z"));
+
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    let reached!: () => void;
+    const arrived = new Promise<void>((resolve) => (reached = resolve));
+    const realMergeInto = sampleArchive.mergeInto.bind(sampleArchive);
+    t.mock.method(sampleArchive, "mergeInto", async (...args: Parameters<typeof realMergeInto>) => {
+      reached();
+      await opened;
+      return realMergeInto(...args);
+    });
+    const merging = mergeServiceRecords(keyA, keyB);
+    // However the test ends, let the merge finish: the next test's waits behind it.
+    t.after(async () => {
+      open();
+      await merging.catch(() => undefined);
+    });
+    const first = await Promise.race([arrived.then(() => null), merging.then(() => "the merge never reached the archive", String)]);
+    assert.equal(first, null, "setup: the merge ended before it moved anything");
+    const finish = async () => {
+      open();
+      await merging;
+      for (let i = 0; i < 20; i++) await settle();
+    };
+    return { keyA, keyB, finish };
+  }
+
+  /** Ticks that change the open record on `occ` (an item change, a sample),
+   *  then the debounced save. */
+  async function changeAndSave(occ: string, key: string, rec: Recorder, done: (r: Rec | null) => boolean): Promise<Rec | null> {
+    await tick("2026-10-18T22:00:10.000Z", occ, "song");
+    await tick("2026-10-18T22:00:45.000Z", occ, "song");
+    mock.timers.tick(61_000);
+    // The write is real file I/O, so wait in real time for it to land.
+    const deadline = performance.now() + 5_000;
+    while (!done(await rec.store.get(key)) && performance.now() < deadline) await settle();
+    return rec.store.get(key);
+  }
+
   for (const { name, rec } of RECORDERS) {
     it(`${name}: does not resume the merged-away source mid-merge, and records the occurrence afresh after`, { timeout: 20_000 }, async (t) => {
-      const keyA = `75953:${planId}:occ-a`;
-      const keyB = `75953:${planId}:occ-b`;
-      await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
-      await tick("2026-10-18T16:05:00.000Z", "occ-b", "welcome"); // A closes and is saved
-      await tick("2026-10-18T18:10:00.000Z", "occ-c", "other"); // and B
-      for (let i = 0; i < 100 && !((await rec.store.get(keyA)) && (await rec.store.get(keyB))); i++) await settle();
-      assert.ok((await rec.store.get(keyA)) && (await rec.store.get(keyB)), "setup: the two services were never saved");
-      // Long enough after that occ-c is no longer live.
-      mock.timers.setTime(Date.parse("2026-10-18T22:00:00.000Z"));
-
-      // Hold the merge open after it has forgotten both keys and before any record moves.
-      let open!: () => void;
-      const opened = new Promise<void>((resolve) => (open = resolve));
-      let reached!: () => void;
-      const arrived = new Promise<void>((resolve) => (reached = resolve));
-      const realMergeInto = sampleArchive.mergeInto.bind(sampleArchive);
-      t.mock.method(sampleArchive, "mergeInto", async (...args: Parameters<typeof realMergeInto>) => {
-        reached();
-        await opened;
-        return realMergeInto(...args);
-      });
-      const merging = mergeServiceRecords(keyA, keyB);
-      // However this test ends, let the merge finish: the next test's waits behind it.
-      t.after(async () => {
-        open();
-        await merging.catch(() => undefined);
-      });
-      const first = await Promise.race([arrived.then(() => null), merging.then(() => "the merge never reached the archive", String)]);
-      assert.equal(first, null, "setup: the merge ended before it moved anything");
+      const { keyA, finish } = await mergeHeldOpen(t, rec);
 
       // The source's occurrence comes live again while the merge works.
       await tick("2026-10-18T22:00:00.000Z", "occ-a", "doors");
       assert.equal(rec.getCurrent(), null, `${name}: established the source while the merge held it`);
-      open();
-      await merging;
-      for (let i = 0; i < 20; i++) await settle();
+      await finish();
       assert.equal(await rec.store.get(keyA), null, `${name}: the merged-away source is still stored`);
       assert.ok(logs.some((l) => l.includes(keyA) && l.includes("read again on the next tick")), `${name}: the drop was not logged`);
 
@@ -145,10 +166,37 @@ describe("a recorder tick while a History merge is running", () => {
       await tick("2026-10-18T22:00:05.000Z", "occ-a", "doors");
       const cur = rec.getCurrent();
       assert.equal(cur?.serviceKey, keyA, `${name}: did not pick the service up after the merge`);
-      // Resumed, it is saved back on the recorder's next debounced persist. That
-      // save is not waited for here (it rides on samples and a 60 s timer); the
-      // record the recorder carries on writing into is the evidence.
       assert.equal(cur?.startedAt, "2026-10-18T22:00:05.000Z", `${name}: resumed the merged-away record`);
+      const saved = await changeAndSave("occ-a", keyA, rec, (r) => r !== null);
+      assert.equal(saved?.startedAt, "2026-10-18T22:00:05.000Z", `${name}: the merged-away source was saved again`);
+    });
+
+    it(`${name}: does not resume the target's pre-merge copy mid-merge and save it over the merge`, { timeout: 20_000 }, async (t) => {
+      const { keyB, finish } = await mergeHeldOpen(t, rec);
+
+      // The target's occurrence comes live again while the merge works.
+      await tick("2026-10-18T22:00:00.000Z", "occ-b", "welcome");
+      assert.equal(rec.getCurrent(), null, `${name}: established the target while the merge held it`);
+      await finish();
+      // Something only the target as the merge left it carries.
+      const merged = (await rec.store.get(keyB)) as (Rec & { planTitle: string }) | null;
+      assert.ok(merged, "setup: the merge left no target");
+      await (rec.store as unknown as { upsert(r: unknown): Promise<void> }).upsert({ ...merged, planTitle: "as merged" });
+
+      // After: the target as the merge left it, not the copy from before.
+      await tick("2026-10-18T22:00:05.000Z", "occ-b", "welcome");
+      const cur = rec.getCurrent() as (Rec & { planTitle: string }) | null;
+      assert.equal(cur?.serviceKey, keyB, `${name}: did not pick the service up after the merge`);
+      assert.equal(cur?.planTitle, "as merged", `${name}: resumed the target as it was before the merge`);
+      // Landed: the record now carries the item ticked since, or lost the marker.
+      const savedSince = (r: Rec | null) => {
+        const x = r as { planTitle?: string; items?: { itemId: string }[] } | null;
+        return x?.planTitle !== "as merged" || (x.items ?? []).some((i) => i.itemId === "song");
+      };
+      const saved = (await changeAndSave("occ-b", keyB, rec, savedSince)) as
+        | (Rec & { planTitle: string })
+        | null;
+      assert.equal(saved?.planTitle, "as merged", `${name}: saved the pre-merge target over the merge`);
     });
   }
 });
