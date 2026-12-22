@@ -428,6 +428,18 @@ jobs:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: scripts/sign-release-assets.sh --check
 
+      # FIRST_SIGNED (main/services/release-tags.ts) is the first release a git install
+      # can verify, and it is a constant in the tree. So it is checked against the
+      # release, before the tag: the cut stops when FIRST_SIGNED is newer than this
+      # version, or names a tag already released without a signed manifest
+      # (scripts/release-first-signed.ts). Every release past this is FIRST_SIGNED or
+      # later, which the create step publishes signed or not at all.
+      - name: Check FIRST_SIGNED against this release
+        if: steps.version.outputs.skip == 'false'
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: node --no-warnings scripts/release-first-signed.ts "$V"
+
       # Where beta and main have a ruleset, it admits the maintainer and the
       # release GitHub App, and GITHUB_TOKEN cannot be put on a ruleset's bypass
       # list. So the push takes a token minted here, which works with or without
@@ -719,8 +731,9 @@ jobs:
   # helper job's artifact, verifies each against the committed public key
   # (scripts/sign-release-assets.sh), and hands the .sig files on as an
   # artifact. Only its signing step is given RELEASE_SIGNING_KEY. A failure here
-  # does not stop the release: the artifacts job publishes without signatures,
-  # and says so, since a tag with no release is a deployment that cannot update.
+  # leaves the tag pushed with no release: every release is FIRST_SIGNED or later
+  # (the release job checked), so the artifacts job publishes it signed or not at
+  # all. Rerunning the failed jobs signs and publishes it.
   sign:
     needs: [release, helper]
     if: ${{ always() && needs.release.outputs.published == 'true' }}
@@ -989,10 +1002,13 @@ jobs:
           # pattern, so nothing else that lands in helper-dist is published.
           if [ -d helper-dist ]; then assets+=(helper-dist/StageUtilityOutput-*.zip); fi
           # The sign job's signatures: exactly one per payload a machine updates
-          # from, each verifying against the committed public key, or none at all.
-          # A set that is missing one or does not verify is not attached, and
-          # neither is no set: the release is still published, since the tag is
-          # out, and machines hold the update until a signed release.
+          # from, each verifying against the committed public key. A set that is
+          # missing one or does not verify, or no set, publishes nothing: every
+          # release is FIRST_SIGNED or later (the release job checked), and a git
+          # install verifies those, so one published unsigned would be a release
+          # no box can take and a FIRST_SIGNED that names an unsigned one. The tag
+          # stays pushed with no release, which no updater installs, until a rerun
+          # of the failed jobs signs it.
           want=("kiosk-windows.ps1" "release-commit.txt")
           if [ -d helper-dist ]; then
             for zip in helper-dist/StageUtilityOutput-*.zip; do want+=("$(basename "$zip")"); done
@@ -1028,11 +1044,6 @@ jobs:
               fi
             done
           fi
-          if [ "$signed" = true ]; then
-            assets+=("${sigs[@]}" "$RUNNER_TEMP/payloads/release-commit.txt")
-          else
-            echo "::error title=Release signing::v$V is published WITHOUT signatures: $why. Every Mac helper, Windows kiosk and git install refuses an unsigned update, so they stay on the version they have until a signed release."
-          fi
           # Releases here are immutable: whatever commit the tag is at when the
           # release is created, the release is locked to for good. So the tag is
           # read from GitHub, not this checkout, and must still be where the
@@ -1052,6 +1063,13 @@ jobs:
             echo "::error title=Release commit::v$V is at ${at:-no commit} on GitHub, but the release job tagged $COMMIT, so v$V is not published: the release would lock the moved tag for good. Put the tag back at $COMMIT and rerun this job."
             exit 1
           fi
+          # Signed or not at all, after the commit checks above so a refusal names the
+          # first thing wrong with what would be published.
+          if [ "$signed" != true ]; then
+            echo "::error title=Release signing::v$V is not published: $why. A release is published signed or not at all; rerun the failed jobs to sign it."
+            exit 1
+          fi
+          assets+=("${sigs[@]}" "$RUNNER_TEMP/payloads/release-commit.txt")
           if [ "$PRE" = true ]; then kind=--prerelease; else kind=--latest; fi
           gh release create "v$V" \
             --title "v$V" \

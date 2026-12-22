@@ -376,7 +376,7 @@ describe("release.yml", () => {
     }
   }
   const sigOf = (name: string, bytes: Buffer | string, key = KEY) => payload(`sig-dist/${name}.sig`, key.sign(bytes));
-  const UNSIGNED = /::error title=Release signing::v1\.2\.3 is published WITHOUT signatures: (.+)\. Every Mac helper, Windows kiosk and git install refuses an unsigned update/;
+  const UNSIGNED = /::error title=Release signing::v1\.2\.3 is not published: (.+)\. A release is published signed or not at all; rerun the failed jobs to sign it\./;
   /** The manifest the sign job signs for the tree runCreate tags. */
   const manifestOf = () => `v1.2.3 ${taggedCommit()}\n`;
 
@@ -388,7 +388,7 @@ describe("release.yml", () => {
       sigOf("release-commit.txt", manifestOf());
     });
     assert.equal(r.status, 0, r.err);
-    assert.doesNotMatch(r.err, /WITHOUT signatures/);
+    assert.doesNotMatch(r.err, /title=Release signing/);
     assert.deepEqual(r.attached, ["$RUNNER_TEMP/payloads/release-commit.txt", "dist/stage-utility-1.2.3-linux-x64.tar.gz", "helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig"]);
     assert.equal(fs.readFileSync(path.join(tmp, "payloads", "release-commit.txt"), "utf8"), manifestOf(), "the manifest attached is the line the sign job signed");
   });
@@ -414,13 +414,123 @@ describe("release.yml", () => {
       sigOf("release-commit.txt", `v1.2.3 ${"c".repeat(40)}\n`);
     }, /sig-dist\/release-commit\.txt\.sig is missing or does not verify/],
   ] as const) {
-    it(`still publishes the archives, with no signature attached and an error, for ${label}`, () => {
+    // Every release the release job lets through is FIRST_SIGNED or later
+    // (scripts/release-first-signed.ts), which a git install verifies: one published
+    // unsigned is a release no box can take, so it is not published at all.
+    it(`publishes nothing, and says why, for ${label}`, () => {
       const r = runCreate(populate);
-      assert.equal(r.status, 0, r.err);
+      assert.equal(r.status, 1, r.err);
       assert.match(r.err, UNSIGNED);
       assert.match(UNSIGNED.exec(r.err)?.[1] ?? "", why);
-      assert.ok(r.attached.includes("dist/stage-utility-1.2.3-linux-x64.tar.gz"), "the archives are published");
-      assert.deepEqual(r.attached.filter((a) => a.startsWith("sig-dist/") || a.startsWith("$RUNNER_TEMP/")), [], "no partial or mismatched set is attached, and no manifest without it");
+      assert.deepEqual(r.attached, [], "gh release create is not run");
+    });
+  }
+});
+
+// FIRST_SIGNED is a constant in the tree; the release job checks it against the release
+// before it tags. The step's own shell is run on a scratch checkout holding the scripts it
+// runs and a release-tags.ts whose FIRST_SIGNED is v1.2.3, with GitHub's release
+// downloads stood in for (the same two hops verify-release.ts makes for a git install).
+describe("release.yml checks FIRST_SIGNED before it tags", () => {
+  const release = jobs["release"].steps ?? [];
+  const step = release.find((s) => s.name === "Check FIRST_SIGNED against this release");
+  const DOWNLOAD = "https://github.com/";
+  const ASSET = "https://release-assets.githubusercontent.com/";
+
+  it("runs on every release, after the signing key is proved and before anything is pushed", () => {
+    assert.ok(step?.run, "no step checks FIRST_SIGNED");
+    assert.equal(step.if, "steps.version.outputs.skip == 'false'");
+    assert.equal(step.env?.["V"], "${{ steps.version.outputs.version }}");
+    const at = release.indexOf(step);
+    assert.ok(at > release.findIndex((s) => s.run?.trim() === "scripts/sign-release-assets.sh --check"), "after the key check");
+    assert.ok(at < release.findIndex((s) => s.id === "push"), "before the push");
+  });
+
+  /** The step's shell on a checkout with FIRST_SIGNED v1.2.3 and, when `published` is
+   *  given, a v1.2.3 tag whose release publishes what it returns for the tagged commit. */
+  function cut(version: string, published?: (commit: string) => Record<string, Buffer | string>) {
+    const g = (args: string[]) => {
+      const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd: tree, encoding: "utf8" });
+      assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    // A fresh checkout and release each time, so a test can cut more than once.
+    for (const d of [tree, path.join(tmp, "assets")]) fs.rmSync(d, { recursive: true, force: true });
+    fs.mkdirSync(tree);
+    for (const f of ["release-first-signed.ts", "verify-release.ts", "is-main.ts", "update-log-text.ts"]) payload(`scripts/${f}`, fs.readFileSync(path.join(HERE, f)));
+    for (const f of ["github-repo.ts", "errors.ts"]) payload(`main/services/${f}`, fs.readFileSync(path.join(REPO, "main", "services", f)));
+    const tags = fs.readFileSync(path.join(REPO, "main", "services", "release-tags.ts"), "utf8");
+    const pinned = tags.replace(/export const FIRST_SIGNED = "[^"]+";/, 'export const FIRST_SIGNED = "v1.2.3";');
+    assert.notEqual(pinned, tags, "release-tags.ts declares FIRST_SIGNED as a string constant");
+    payload("main/services/release-tags.ts", pinned);
+    payload("scripts/kiosk/release-signing.pub.pem", KEY.publicPem);
+    g(["init", "-q"]);
+    g(["add", "."]);
+    g(["commit", "-q", "-m", "v"]);
+    const assets = path.join(tmp, "assets");
+    if (published) {
+      g(["tag", "v1.2.3"]);
+      for (const [name, bytes] of Object.entries(published(g(["rev-parse", "HEAD"])))) {
+        fs.mkdirSync(path.join(assets, "v1.2.3"), { recursive: true });
+        fs.writeFileSync(path.join(assets, "v1.2.3", name), bytes);
+      }
+    }
+    const stub = path.join(tmp, "fetch-stub.mjs");
+    fs.writeFileSync(
+      stub,
+      `import fs from "node:fs";
+const assets = ${JSON.stringify(assets)};
+globalThis.fetch = async (input) => {
+  const url = String(input);
+  if (url.startsWith(${JSON.stringify(ASSET)})) {
+    const file = assets + "/" + url.slice(${ASSET.length});
+    return fs.existsSync(file) ? new Response(fs.readFileSync(file)) : new Response("", { status: 404 });
+  }
+  const m = /\\/releases\\/download\\/(.+)$/.exec(url);
+  if (url.startsWith(${JSON.stringify(DOWNLOAD)}) && m && fs.existsSync(assets + "/" + m[1])) {
+    return new Response(null, { status: 302, headers: { location: ${JSON.stringify(ASSET)} + m[1] } });
+  }
+  return new Response("", { status: 404 });
+};
+`,
+    );
+    const r = run(["-c", step!.run!], { V: version, NODE_OPTIONS: `--import=${stub}` });
+    return { status: r.status, out: r.stdout + r.stderr };
+  }
+  const REFUSED = /^::error title=First signed release::(.+)$/m;
+
+  it("lets the first signed release itself through, and any later one before it is tagged", () => {
+    for (const version of ["1.2.3", "1.2.4", "2.0.0-beta.1"]) {
+      const r = cut(version);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, new RegExp(`^\\[release\\] FIRST_SIGNED is v1\\.2\\.3; v${version.replaceAll(".", "\\.")} is signed$`, "m"));
+    }
+  });
+
+  it("refuses a cut older than FIRST_SIGNED, which would name a signed release as unsigned", () => {
+    for (const version of ["1.2.2", "1.2.3-beta.9"]) {
+      const r = cut(version);
+      assert.equal(r.status, 1, r.out);
+      assert.match(REFUSED.exec(r.out)?.[1] ?? r.out, new RegExp(`^FIRST_SIGNED in main/services/release-tags\\.ts is v1\\.2\\.3, newer than v${version.replaceAll(".", "\\.")}, the signed release this run cuts\\. Set it to v${version.replaceAll(".", "\\.")}$`));
+    }
+  });
+
+  it("lets a later release through once FIRST_SIGNED is released with its signed manifest", () => {
+    const r = cut("1.2.4", (c) => ({ "release-commit.txt": `v1.2.3 ${c}\n`, "release-commit.txt.sig": KEY.sign(`v1.2.3 ${c}\n`) }));
+    assert.equal(r.status, 0, r.out);
+  });
+
+  for (const [label, assets, why] of [
+    ["no manifest at all, as a release cut before signing", () => ({}), /could not download release-commit\.txt for v1\.2\.3 \(HTTP 404\)/],
+    ["a signed manifest naming another commit", () => ({ "release-commit.txt": `v1.2.3 ${"c".repeat(40)}\n`, "release-commit.txt.sig": KEY.sign(`v1.2.3 ${"c".repeat(40)}\n`) }), /the signed manifest names 'v1\.2\.3 c{40}', not v1\.2\.3 at [0-9a-f]{40}/],
+    ["a manifest signed by another key", (c: string) => ({ "release-commit.txt": `v1.2.3 ${c}\n`, "release-commit.txt.sig": OTHER_KEY.sign(`v1.2.3 ${c}\n`) }), /release-commit\.txt\.sig does not verify against the installed release signing key/],
+  ] as const) {
+    it(`refuses when FIRST_SIGNED is already released with ${label}`, () => {
+      const r = cut("1.2.4", assets);
+      assert.equal(r.status, 1, r.out);
+      const said = REFUSED.exec(r.out)?.[1] ?? r.out;
+      assert.match(said, /^FIRST_SIGNED in main\/services\/release-tags\.ts is v1\.2\.3, which is already released without a signed manifest \((.+)\)\. Set it to v1\.2\.4, the release this run cuts$/);
+      assert.match(said, why);
     });
   }
 });

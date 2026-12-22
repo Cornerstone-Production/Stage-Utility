@@ -203,11 +203,35 @@ out the tag, signs the launcher as the tagged blob (`git show v<version>:…`) a
 helper's zips from the helper job's artifact, and verifies each signature against the
 committed public key. The artifacts job checks the set again before it attaches it: one
 signature per payload, each verifying. No secret, or a secret that is not the committed
-key's private half, stops the run before it tags. A signing failure after the tag does
-not cost the release: it is published without signatures and the run carries an
-error annotation, and every Mac helper, Windows kiosk and git checkout refuses that
-release, staying on the version it has, until a signed one. A partial or mismatched set is never
-attached.
+key's private half, stops the run before it tags. A release is published signed or
+not at all: after a signing failure, or a partial or mismatched set, the artifacts job
+publishes nothing and says why on the run page (`Release signing: v1.32.0 is not
+published: <why>. A release is published signed or not at all; rerun the failed jobs to
+sign it.`). The tag stays pushed with no release, which no server updates to, until a
+rerun of the failed jobs signs and publishes it.
+
+### The first signed release
+
+`FIRST_SIGNED` in `main/services/release-tags.ts` names the first release that
+publishes a signed manifest. A git checkout verifies every release from it on, and
+treats anything older as code nothing can verify ([A release must be
+signed](updates-and-logs.md#a-release-must-be-signed)). It is a constant in the tree,
+so before it tags, the release job checks it against the release being cut
+(`scripts/release-first-signed.ts`) and stops the run when it is wrong:
+
+- **Newer than this release.** The release being cut is signed, so `FIRST_SIGNED`
+  must not name a later one: `First signed release: FIRST_SIGNED in
+  main/services/release-tags.ts is v1.32.0, newer than v1.31.0, the signed release
+  this run cuts. Set it to v1.31.0`.
+- **Already released without a signed manifest.** A `FIRST_SIGNED` tag that exists
+  must have a `release-commit.txt` signed by the release signing key in the tree,
+  naming it at its commit, the check a git checkout runs: `First signed release:
+  FIRST_SIGNED in main/services/release-tags.ts is v1.31.0, which is already released
+  without a signed manifest (could not download release-commit.txt for v1.31.0 (HTTP
+  404)). Set it to v1.31.1, the release this run cuts`.
+
+Every release the check lets through is `FIRST_SIGNED` or later, which is why the
+artifacts job publishes it signed or not at all.
 
 ### A tag that moved is not published
 
