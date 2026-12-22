@@ -185,6 +185,11 @@ attached.
   with no release, which no server updates to. How to recover depends on whether the
   release job, which tagged, succeeded, and the message says which.
 
+A failed `archives` job stops the artifacts job earlier, at **Fetch the archives**,
+before the check, on a beta and a stable release alike; the error names the
+`archives` artifact rather than each file. Recover it the same way: by the release
+job's result, below.
+
 Re-running the failed jobs of a beta published short builds what failed but cannot
 attach it: the artifacts job finds the release published, skips creating it, and the
 check names the gap again, from the release's own assets.
@@ -238,7 +243,8 @@ at `npm version`. Two ways out:
 
   ```bash
   gh run download <run-id> -n archives -D dist
-  gh run download <run-id> -p 'output-helper-*' -D helper-dist   # one folder per architecture
+  gh run download <run-id> -n output-helper-arm64 -D helper-dist/arm64
+  gh run download <run-id> -n output-helper-x86_64 -D helper-dist/x86_64
   gh run download <run-id> -n release-signatures -D sig-dist
   git checkout v<version>
   node --no-warnings scripts/release-notes.ts <version> v<previous stable> > notes.md
@@ -306,7 +312,9 @@ Release commit: v1.29.1-beta.5 is at <commit> on GitHub, but the release job tag
 ```
 
 Nothing is published then: the tag stays pushed with no release, and a server only
-updates to a published release. Put the tag back and re-run the failed jobs. This
+updates to a published release. Put the tag back and re-run the `artifacts` job from
+its own page on the run (not the failed jobs: when the release job failed too, that
+re-runs it, and it stands down). This
 catches a tag moved by mistake while the builds run. It is not a control against
 someone who can write to the repository, who can still move a tag in the seconds
 between the check and the create; tag rulesets are the control for that.

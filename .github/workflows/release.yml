@@ -31,10 +31,12 @@ on:
   # Release beta's head now, an urgent fix, without waiting for the hour (this is
   # also how beta-release-wait.yml starts each beta release):
   #   gh workflow run release.yml --ref beta
-  # Or re-run a release by hand, after fixing a credential, say, or a step that
-  # failed downstream of the tag. Safe to press: with nothing new since the last
-  # tag the run stands down rather than minting a version, and a tag that
-  # already exists is never rewritten.
+  # Or release by hand after a run that stopped before its tag, once a
+  # credential is fixed, say. Safe to press: with nothing new since the last tag
+  # the run stands down rather than minting a version, and a tag that already
+  # exists is never rewritten. For the same reason it cannot finish a run that
+  # stopped after its tag: that is a re-run of that run's own jobs after the
+  # release job (docs/ops/distribution.md).
   workflow_dispatch:
 
 # Two runs for one branch must not both try to tag, so a release is keyed by its
@@ -541,7 +543,7 @@ jobs:
             echo "status write failed (attempt $attempt of 3)"
             if [ "$attempt" -lt 3 ]; then sleep 10; fi
           done
-          echo "::error::v$V is tagged and pushed, but ${BUMP:0:7} carries no build status. Re-run this workflow, or: gh api repos/${GITHUB_REPOSITORY}/statuses/${BUMP} -f state=success -f context=build"
+          echo "::error::v$V is tagged and pushed, but ${BUMP:0:7} carries no build status. Do not re-run this job: it finds v$V tagged and stands down, writing nothing. Write it by hand: gh api repos/${GITHUB_REPOSITORY}/statuses/${BUMP} -f state=success -f context=build"
           exit 1
 
   # Does this tag carry the Mac output helper yet?
