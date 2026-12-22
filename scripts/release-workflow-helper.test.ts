@@ -766,9 +766,12 @@ describe("a re-run of failed jobs finds what the first attempt made", () => {
     ]);
   });
 
-  it("does not tag or bump in any job a re-run of the helper reaches", () => {
+  // Structural, not a search for `git tag` or `git push`: what a job can write is what
+  // its credentials allow. The release app's token is the one identity a ruleset admits
+  // to beta and main, and GITHUB_TOKEN writes only where a job's permissions say so.
+  it("holds the credentials that can push only where a re-run of the helper does not reach", () => {
     // The jobs that need the helper, directly or through another job, are the ones a re-run
-    // of failed jobs runs again. None of them may push, tag or bump.
+    // of failed jobs runs again.
     const downstream = new Set<string>(["helper"]);
     for (let grew = true; grew; ) {
       grew = false;
@@ -779,12 +782,26 @@ describe("a re-run of failed jobs finds what the first attempt made", () => {
       }
     }
     assert.deepEqual([...downstream].sort(), ["artifacts", "helper", "helper-fallback", "sign"]);
-    for (const name of downstream) {
-      const text = JSON.stringify(jobs[name].steps ?? []);
-      assert.doesNotMatch(text, /git tag |npm version|git push --atomic/, `${name} would tag or bump again on a re-run`);
-    }
-    // The tag is made and pushed only in the release job, which needs nothing the helper does.
-    assert.ok(!needsOf(jobs["release"]).some((n) => downstream.has(n)));
+    assert.ok(!needsOf(jobs["release"]).some((n) => downstream.has(n)), "the release job waits on the helper, so a re-run reaches it");
+    // The release app's token, minted or its key read, anywhere: a job, or a composite action any job uses.
+    const APP = /create-github-app-token|RELEASE_APP_/;
+    const actionsDir = path.join(HERE, "..", ".github", "actions");
+    const actionHolders = fs.readdirSync(actionsDir).sort().filter((a) => APP.test(fs.readFileSync(path.join(actionsDir, a, "action.yml"), "utf8")));
+    assert.deepEqual(actionHolders, [], "a composite action can mint the release app's token in whichever job uses it");
+    assert.deepEqual(Object.keys(jobs).filter((name) => APP.test(JSON.stringify(jobs[name]))).sort(), ["release"]);
+    // GITHUB_TOKEN's writes, every job's, as an exact list. Only artifacts may write
+    // contents (the release itself), and it is the one job here whose `contents: write`
+    // a re-run reaches.
+    assert.deepEqual((doc as { permissions?: unknown }).permissions, { contents: "read" });
+    const writes = Object.entries(jobs).flatMap(([name, j]) => Object.entries(j.permissions ?? {}).filter(([, v]) => v === "write").map(([k]) => `${name}: ${k}`)).sort();
+    assert.deepEqual(writes, [
+      "artifacts: contents",
+      "release: statuses",
+      "verify-failed: statuses",
+    ]);
+    // And no checkout leaves a token in git config for a later `git push` to find.
+    const kept = Object.entries(jobs).flatMap(([name, j]) => (j.steps ?? []).filter((st) => st.uses?.startsWith("actions/checkout@") && st.with?.["persist-credentials"] !== false).map(() => name));
+    assert.deepEqual(kept, []);
   });
 
   it("signs both zips again on a re-run: the sign job is downstream of both builds and fetches every architecture", () => {
