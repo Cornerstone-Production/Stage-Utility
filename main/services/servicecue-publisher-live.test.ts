@@ -104,6 +104,8 @@ describe("the live position", () => {
       const h = await harness();
       h.source.data.state = fixtureState({ serviceTypeId: typeId, planId });
       h.source.data.live = published ? LIVE : { ...LIVE, label: "Canary Funeral" };
+      // Read for the plan followed: what decides it here is whether the page is offered that plan.
+      if (typeId && planId) h.source.data.liveFor = { serviceTypeId: typeId, planId };
       await publishAll(h);
       assert.equal(framesOf(h, "pco:live").length, 1, what);
       const doc = JSON.parse(h.page.docs.get("pco-live")!);
@@ -129,6 +131,32 @@ describe("the live position", () => {
     await h.pub.flush();
     assert.equal((framesOf(h, "pco:live").at(-1)!.data as { label: string }).label, "Welcome");
     assert.deepEqual(canaries(h), []);
+  });
+
+  it("is the reading of the plan it was read for: one left over from a plan the page is not offered is not sent under the offered plan followed now", async () => {
+    const h = await harness();
+    h.source.data.state = fixtureState({ serviceTypeId: HIDDEN.typeId, planId: HIDDEN.planId });
+    h.source.data.live = { ...LIVE, currentItemId: "canary-hidden-item", label: "Canary Funeral: family viewing" };
+    h.source.data.liveFor = { serviceTypeId: HIDDEN.typeId, planId: HIDDEN.planId };
+    await publishAll(h);
+    assert.deepEqual(framesOf(h, "pco:live").map((f) => f.data), [null]);
+    // The machine moves to an offered plan; the reading it holds is still the hidden plan's until a read of the new one lands.
+    h.source.data.state = fixtureState();
+    h.emit("stage:state-changed");
+    await h.pub.flush();
+    assert.equal(framesOf(h, "pco:live").at(-1)!.data, null, "the hidden plan's live reading went out under the offered plan");
+    assert.deepEqual(canaries(h), [], "the hidden plan's live reading left the building");
+    // An offered plan's reading of ANOTHER offered plan is no better: the page would show 1002's item on 1001's rundown.
+    h.source.data.liveFor = { serviceTypeId: "100", planId: "1002" };
+    h.source.data.live = { ...LIVE, currentItemId: "item-of-1002", label: "Welcome to 1002" };
+    h.emit("pco:live");
+    await h.pub.flush();
+    assert.equal(framesOf(h, "pco:live").at(-1)!.data, null, "another plan's reading went out as the followed plan's");
+    h.source.data.liveFor = { serviceTypeId: "100", planId: "1001" };
+    h.source.data.live = LIVE;
+    h.emit("pco:live");
+    await h.pub.flush();
+    assert.equal((framesOf(h, "pco:live").at(-1)!.data as { label: string }).label, "Welcome");
   });
 
   it("is null while there is nothing live, and a frame says so rather than leaving the page on the last position", async () => {

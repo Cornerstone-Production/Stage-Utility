@@ -55,6 +55,15 @@ export interface PcoLiveDTO {
   planTimes?: PlanTimeDTO[];
 }
 
+/** A live reading and the plan it was read for. The plan is beside the reading,
+ *  not in it: it is for the server to check the reading against the plan it
+ *  follows now, and goes nowhere the reading goes. */
+export interface PlanLive {
+  serviceTypeId: string;
+  planId: string;
+  live: PcoLiveDTO;
+}
+
 /** One published Companion signal.
  *
  *  `error` sits ALONGSIDE the value rather than replacing it: a failed evaluation
