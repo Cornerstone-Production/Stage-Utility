@@ -195,7 +195,7 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
  * every later one animates.
  *
  * `layout` is the rundown settling under a row that has not changed: the box's
- * width and the shape it picks, the department columns arriving in a read of
+ * width (and so the shape it picks), the department columns arriving in a read of
  * their own, the width fit shrinking the type a step per render, a web font
  * loading (the measured height). Measured once, the row was scrolled to where a
  * layout about to change had put it, and on a wall it was often off screen when
@@ -212,7 +212,7 @@ function useKeepLiveRowCentred(
   wrapRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean,
   resume: { currentItemId: string | null | undefined; items: unknown; textScale: number },
-  layout: { width: number; height: number; shape: RundownShape; fitScale: number; columnKeys: string; textSizeClass: string },
+  layout: { width: number; height: number; fitScale: number; columnKeys: string; textSizeClass: string },
 ): void {
   const scrolledRef = useRef(false);
   const byHandRef = useRef(false);
@@ -249,14 +249,14 @@ function useKeepLiveRowCentred(
     scrolledRef.current = true;
   }, [rowRef, enabled, currentItemId, items, textScale]);
 
-  const { width, height, shape, fitScale, columnKeys, textSizeClass } = layout;
+  const { width, height, fitScale, columnKeys, textSizeClass } = layout;
   useLayoutEffect(() => {
     if (!enabled || byHandRef.current) return;
     const row = rowRef.current;
     if (!row) return;
     scrollRowIntoView(row, false);
     scrolledRef.current = true;
-  }, [rowRef, enabled, width, height, shape, fitScale, columnKeys, textSizeClass]);
+  }, [rowRef, enabled, width, height, fitScale, columnKeys, textSizeClass]);
 }
 
 export interface RundownColumn {
@@ -401,7 +401,7 @@ export function RundownTable({
     // column's values change (the SPL history lands as an item ends), and that is
     // no new column. Keyed on the array, that push cut the item change's smooth
     // scroll short with a jump. A value that does move the rows moves the height.
-    { width, height: box.height, shape, fitScale, columnKeys: columns.map((c) => c.key).join(" "), textSizeClass });
+    { width, height: box.height, fitScale, columnKeys: columns.map((c) => c.key).join(" "), textSizeClass });
 
   if (shape === "stacked") {
     return (
