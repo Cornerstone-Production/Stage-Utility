@@ -68,7 +68,9 @@ succeeded or failed; a merge writes those of the service it removed into the one
 it kept. An `[archive]` line says how many rows waited and for how long, and
 another says so when a hold is still open after 30 seconds. Once a merge's raw
 files are in place it holds nothing more: rows recorded while it writes the
-records go straight to disk.
+records go straight to disk. The Baptisms tab's timer lane does not wait on a
+hold: it waits at most 2 seconds for its own service's rows, draws what is on
+disk, and is drawn again when the presses held back are written.
 
 A recording outranks the edit. When 20,000 rows (hours of readings) are waiting
 for one service, the disk is not answering, and what happens depends on where

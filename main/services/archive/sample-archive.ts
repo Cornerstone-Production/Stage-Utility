@@ -144,6 +144,7 @@ class SampleArchive {
   /** Keyed by folder name (serviceDirName), not serviceKey: a folder is what a merge or an import rewrites. */
   private holds = new Map<string, Hold>();
   private seq = 0;
+  private heldRowsWritten = new Set<(ctx: ServiceCtx, base: string) => void>();
 
   /** The open service's writers, or null when nothing is recording. */
   private entry(ctx: ServiceCtx): ServiceEntry | null {
@@ -364,8 +365,7 @@ class SampleArchive {
     op.phase = "through";
     const mine = [...this.holds.values()].filter((h) => h.op === op);
     const drained = mine.flatMap((h) => h.parked.splice(0).map((p) => (h.movedTo ? { ...p, ctx: h.movedTo } : p)));
-    drained.sort((a, b) => a.seq - b.seq);
-    for (const p of drained) this.submit(p.ctx, p.base, p.headers, p.row, p.seq, p.at);
+    this.writeHeld(drained);
   }
 
   /** The merge or import this code runs inside, unless it was stopped. */
@@ -433,19 +433,48 @@ class SampleArchive {
       hold.parked = [];
       done.push(hold);
     }
-    drained.sort((a, b) => a.seq - b.seq);
-    for (const p of drained) this.submit(p.ctx, p.base, p.headers, p.row, p.seq, p.at);
+    this.writeHeld(drained);
     for (const hold of done) hold.release();
+  }
+
+  /** Hand rows a hold kept back to the writers, in the order they were recorded, and say whose they were. */
+  private writeHeld(rows: ParkedRow[]): void {
+    rows.sort((a, b) => a.seq - b.seq);
+    for (const p of rows) this.submit(p.ctx, p.base, p.headers, p.row, p.seq, p.at);
+    const said = new Set<string>();
+    for (const p of rows) {
+      const key = `${p.ctx.serviceKey}\n${p.base}`;
+      if (said.has(key)) continue;
+      said.add(key);
+      for (const fn of this.heldRowsWritten) fn(p.ctx, p.base);
+    }
+  }
+
+  /**
+   * Call `fn` each time rows a hold kept back are handed to the writers, once
+   * per service and source. A read that would not wait for the hold (see
+   * flushWithin) showed the folder without them; its owner pushes again here.
+   */
+  onHeldRowsWritten(fn: (ctx: ServiceCtx, base: string) => void): () => void {
+    this.heldRowsWritten.add(fn);
+    return () => this.heldRowsWritten.delete(fn);
   }
 
   /**
    * Settle every queued write, of one folder or of all of them, including rows
    * waiting on a hold. Readers await this first: appends are queued, not
    * awaited (GET /api/baptism/lane without it comes back a row short;
-   * baptism-lane-route.test.ts fails on it). Do not remove a reader's call.
-   * Never call it inside withHold on a folder it covers: it waits for the hold.
+   * baptism-lane-route.test.ts fails on it). Do not remove a reader's call. A
+   * page's read uses flushWithin, so a hold cannot hang it. Throws when called
+   * inside withHold on a folder that withHold holds: it would wait for itself.
    */
   async flush(folder?: string): Promise<void> {
+    // Inside withHold on a folder it holds, this would wait for itself.
+    const op = opInHand.getStore();
+    if (op && !op.done && !op.stopped) {
+      const mine = [...this.holds.values()].filter((h) => h.op === op && (folder === undefined || h.folder === folder));
+      if (mine.length > 0) throw new Error(`flush() inside withHold on ${mine.map((h) => h.folder).join(", ")}, which it holds, would never return`);
+    }
     for (;;) {
       const holds = folder === undefined ? [...this.holds.values()] : [this.holds.get(folder)].filter((h) => h !== undefined);
       if (holds.length === 0) break;
@@ -457,6 +486,28 @@ class SampleArchive {
       for (const a of e.appenders.values()) waits.push(a.settled());
     }
     await Promise.all(waits);
+  }
+
+  /**
+   * flush(folder), for a page's read: waits at most `ms`, then lets the reader
+   * read what is on disk. A merge or an import holding the folder, or a disk
+   * not answering, does not hang the page; rows held back are pushed to their
+   * readers when they are written (onHeldRowsWritten). Resolves whether
+   * everything settled.
+   */
+  async flushWithin(folder: string, ms: number): Promise<boolean> {
+    let timer: NodeJS.Timeout | null = null;
+    const late = new Promise<false>((resolve) => (timer = armTimeout(() => resolve(false), ms)));
+    const settled = await Promise.race([this.flush(folder).then(() => true as const), late]);
+    if (timer) clearTimeout(timer);
+    if (!settled) {
+      console.log(
+        `[archive] ${scrub(folder)}: a read waited ${scrub(ms)} ms for rows still being written` +
+          (this.holds.has(folder) ? " while a merge or import holds the folder" : "") +
+          ", and read what is on disk.",
+      );
+    }
+    return settled;
   }
 
   /** Record what this service produced, so an importer knows what to expect.

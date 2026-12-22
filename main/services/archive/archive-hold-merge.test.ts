@@ -7,8 +7,8 @@
 //
 // Every injection below runs the real recorder entry point and the real merge;
 // fs is wrapped only to pick the moment. A row is given up to SETTLE_MS to land
-// rather than awaited with flush(): flush waits for the hold, which waits for the
-// merge, which is waiting for this hook.
+// rather than awaited with flush(): inside the merge, flush() on a folder it holds
+// throws, since the hold it would wait for is waiting for this hook.
 
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
@@ -56,8 +56,8 @@ async function seed(key: string, file: string, lines: string[]) {
 const count = async (dir: string, base: string) => (await readArchiveRows(dir, base))?.length ?? 0;
 const exists = (p: string) => fsp.access(p).then(() => true, () => false);
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** Let a recorded row land if nothing holds it; never hang on a hold. */
-const settle = () => Promise.race([sampleArchive.flush(), wait(SETTLE_MS)]);
+/** Let a recorded row land if nothing holds it. */
+const settle = () => wait(SETTLE_MS);
 
 /** After the merge's first read of `file` returns, run `inject`, then go on. */
 function afterRead(file: string, inject: () => Promise<void>): () => void {
@@ -264,8 +264,11 @@ test("once the raw rows have moved, a source row is written to the target at onc
   t.mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => {
     if (onDisk < 0 && r.serviceKey === T) {
       sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 95, occupancy: 95, rawAttendance: 95 });
-      await settle();
-      onDisk = await count(tDir, "attendance");
+      const deadline = Date.now() + 2_000;
+      do {
+        await settle();
+        onDisk = await count(tDir, "attendance");
+      } while (onDisk < 5 && Date.now() < deadline);
     }
     return realUpsert(r as never);
   });

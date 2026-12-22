@@ -685,3 +685,11 @@ class BaptismTimerService {
 }
 
 export const baptismTimerService = new BaptismTimerService();
+
+// A lane read that would not wait for a merge or an import holding the folder
+// (GET /api/baptism/lane) showed it without the presses held back. When they
+// are written, the same push a press makes has the Baptisms tab read it again.
+sampleArchive.onHeldRowsWritten((ctx, base) => {
+  const state = baptismTimerService.getState();
+  if (base === "baptism" && state.serviceKey === ctx.serviceKey) broadcast("baptism:state", state);
+});

@@ -5,7 +5,7 @@
 //
 // The injection runs the real recorder entry point; fs is wrapped only to pick
 // the moment. The row is given up to SETTLE_MS rather than awaited with flush(),
-// which waits for the hold, which waits for this hook.
+// which throws inside the import on a folder it holds.
 
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
@@ -58,7 +58,7 @@ test("a row recorded between a merge-mode import's read of a file and its write 
     if (armed && !fired && String(p) === file) {
       fired = true;
       spl(84);
-      await Promise.race([sampleArchive.flush(), wait(SETTLE_MS)]);
+      await wait(SETTLE_MS);
     }
     return out;
   };
