@@ -229,32 +229,45 @@ function declaredSize(req: http.IncomingMessage, limit: number): number | null {
   return declared;
 }
 
+/** A declared body up to this size is reserved before its bytes arrive. */
+const RESERVED_UP_FRONT = 64 * 1024;
+
 /**
  * The request body as bytes, held once. `readBody` parses JSON and would mangle a
  * binary upload, so anything carrying a file uses this instead.
  *
- * A declared size is read straight into one buffer of that size, so the peak is
- * the body and the chunk in hand; the reservation is untouched memory until bytes
- * arrive. A chunked request keeps its chunks and joins them once at the end.
+ * A declared size is the sender's claim. Reserved as soon as the headers arrived,
+ * it let a connection that sent nothing more hold a buffer of the route's cap for
+ * as long as it stayed open, one per connection. So a small declared body is
+ * reserved up front, and a larger one once half of it has arrived: what is
+ * reserved stays within twice what was received, and each byte is still copied
+ * once into the one buffer returned. A chunked request, which declares no size,
+ * keeps its chunks and joins them once at the end.
  */
 export async function readRawBody(
   req: http.IncomingMessage,
   limit = MAX_UPLOAD_BODY_BYTES,
 ): Promise<Buffer> {
   const declared = declaredSize(req, limit);
-  const into = declared === null ? null : Buffer.allocUnsafe(declared);
-  const chunks: Buffer[] = [];
+  let into = declared !== null && declared <= RESERVED_UP_FRONT ? Buffer.allocUnsafe(declared) : null;
+  let chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const bytes = chunk as Buffer;
     // Checked as it arrives, not just against the header: content-length is the
     // sender's claim and a chunked request does not send one at all.
-    if (total + bytes.byteLength > (into ? into.byteLength : limit)) {
+    if (total + bytes.byteLength > (declared ?? limit)) {
       // Pause, do NOT destroy. Destroying the request tears down the socket, and
       // the 413 written afterwards is silently dropped — the caller saw
       // ECONNRESET on exactly the path this streaming check exists for.
       req.pause();
       throw new BodyTooLargeError(limit);
+    }
+    if (!into && declared !== null && (total + bytes.byteLength) * 2 >= declared) {
+      into = Buffer.allocUnsafe(declared);
+      let at = 0;
+      for (const held of chunks) at += held.copy(into, at);
+      chunks = [];
     }
     if (into) bytes.copy(into, total);
     else chunks.push(bytes);

@@ -188,53 +188,102 @@ test("an empty raw body is a zero-length array, not a throw", async () => {
 
 // A body is held once. Read as chunks, joined, copied into a Uint8Array and
 // copied again into a Buffer for its text, an upload at the 128 MB cap cost three
-// to four times that at its peak, on a Pi. jsdom and a heap reading cannot show a
-// peak that lives for one synchronous step, so the seam is the copies themselves:
-// every Buffer.concat or Buffer.from the size of the whole body.
-async function wholeBodyCopies(body: string, headers: Record<string, string>, read: (req: http.IncomingMessage) => Promise<unknown>): Promise<string[]> {
+// to four times that at its peak, on a Pi. A heap reading cannot show a peak that
+// lives for one synchronous step, so the seam is the calls themselves: every
+// buffer at least `size` bytes long that Buffer or a typed array allocates or
+// copies while the reader runs, by the call that made it. A call made inside
+// another (Buffer.concat allocating its result) is the outer call's.
+type Made = { readonly list: string[]; restore(): void };
+function recordBigBuffers(size: number): Made {
+  const list: string[] = [];
+  const typedArray = Object.getPrototypeOf(Uint8Array) as { from: (...a: unknown[]) => unknown; prototype: { slice: (...a: unknown[]) => unknown } };
+  const hooks: Array<[object, string, string]> = [
+    [Buffer, "alloc", "Buffer.alloc"],
+    [Buffer, "allocUnsafe", "Buffer.allocUnsafe"],
+    [Buffer, "allocUnsafeSlow", "Buffer.allocUnsafeSlow"],
+    [Buffer, "concat", "Buffer.concat"],
+    [Buffer, "from", "Buffer.from"],
+    [Buffer, "copyBytesFrom", "Buffer.copyBytesFrom"],
+    [typedArray, "from", "Uint8Array.from"],
+    [typedArray.prototype, "slice", "Uint8Array.prototype.slice"],
+    [Buffer.prototype, "slice", "Buffer.prototype.slice"],
+  ];
+  let depth = 0;
+  const mocks = hooks.map(([owner, key, name]) => {
+    const real = (owner as Record<string, (...a: unknown[]) => unknown>)[key];
+    return mock.method(owner as Record<string, (...a: unknown[]) => unknown>, key, function (this: unknown, ...args: unknown[]) {
+      depth++;
+      let out: unknown;
+      try {
+        out = real.apply(this, args);
+      } finally {
+        depth--;
+      }
+      // Buffer.from of a string is the text going in, not the body copied.
+      const copied = !(name === "Buffer.from" && typeof args[0] === "string");
+      // Buffer.prototype.slice is a view, so only its typed-array namesake copies.
+      const isCopy = name !== "Buffer.prototype.slice";
+      if (depth === 0 && copied && isCopy && out instanceof Uint8Array && out.byteLength >= size) list.push(`${name} ${out.byteLength}`);
+      return out;
+    });
+  });
+  return { list, restore: () => mocks.forEach((m) => m.mock.restore()) };
+}
+
+async function wholeBodyBuffers(body: string, headers: Record<string, string>, read: (req: http.IncomingMessage) => Promise<unknown>): Promise<string[]> {
   const bytes = Buffer.from(body);
   const chunks: Buffer[] = [];
   for (let at = 0; at < bytes.length; at += 64 * 1024) chunks.push(bytes.subarray(at, at + 64 * 1024));
   const req = Object.assign(Readable.from(chunks), { headers }) as unknown as http.IncomingMessage;
-  const copies: string[] = [];
-  const realConcat = Buffer.concat.bind(Buffer);
-  const realFrom = Buffer.from.bind(Buffer) as (...args: unknown[]) => Buffer;
-  const concat = mock.method(Buffer, "concat", (list: readonly Uint8Array[], total?: number) => {
-    const out = realConcat(list, total);
-    if (out.length >= bytes.length) copies.push(`Buffer.concat ${out.length}`);
-    return out;
-  });
-  const from = mock.method(Buffer, "from", (...args: unknown[]) => {
-    const out = realFrom(...args);
-    if (out.length >= bytes.length && typeof args[0] !== "string") copies.push(`Buffer.from ${out.length}`);
-    return out;
-  });
+  const made = recordBigBuffers(bytes.length);
   try {
     await read(req);
   } finally {
-    concat.mock.restore();
-    from.mock.restore();
+    made.restore();
   }
-  return copies;
+  return made.list;
 }
 
 test("a body that declares its size is read into one buffer, with no whole-body copy", async () => {
   const body = JSON.stringify({ a: "x".repeat(4 * 1024 * 1024) });
-  const headers = { "content-length": String(Buffer.byteLength(body)) };
-  assert.deepEqual(await wholeBodyCopies(body, headers, (req) => readRawBody(req)), []);
-  assert.deepEqual(await wholeBodyCopies(body, headers, (req) => readBody(req)), [], "readBody copied the bytes again on the way to its text");
+  const n = Buffer.byteLength(body);
+  const headers = { "content-length": String(n) };
+  assert.deepEqual(await wholeBodyBuffers(body, headers, (req) => readRawBody(req)), [`Buffer.allocUnsafe ${n}`]);
+  assert.deepEqual(await wholeBodyBuffers(body, headers, (req) => readBody(req)), [`Buffer.allocUnsafe ${n}`], "readBody copied the bytes again on the way to its text");
 });
 
 test("a chunked body, which declares no size, is joined once", async () => {
   const body = JSON.stringify({ a: "x".repeat(4 * 1024 * 1024) });
   const n = Buffer.byteLength(body);
-  assert.deepEqual(await wholeBodyCopies(body, {}, (req) => readRawBody(req)), [`Buffer.concat ${n}`]);
-  assert.deepEqual(await wholeBodyCopies(body, {}, (req) => readBody(req)), [`Buffer.concat ${n}`]);
+  assert.deepEqual(await wholeBodyBuffers(body, {}, (req) => readRawBody(req)), [`Buffer.concat ${n}`]);
+  assert.deepEqual(await wholeBodyBuffers(body, {}, (req) => readBody(req)), [`Buffer.concat ${n}`]);
 });
 
+// RSS cannot show this either: on macOS the untouched pages of an allocUnsafe are
+// never committed, so the reservation is visible only as the allocation itself.
+test("a declared size with no body behind it reserves nothing large", async () => {
+  // Eight connections each declare 16 MB and send one byte, then hold.
+  const reqs = Array.from({ length: 8 }, () => {
+    const stream = new Readable({ read() {} });
+    stream.push(Buffer.from("x"));
+    return Object.assign(stream, { headers: { "content-length": String(16 * 1024 * 1024) } });
+  });
+  const made = recordBigBuffers(1024 * 1024);
+  const reads = reqs.map((req) => readRawBody(req as unknown as http.IncomingMessage).catch(() => null));
+  try {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  } finally {
+    made.restore();
+    for (const req of reqs) req.destroy();
+    await Promise.all(reads);
+  }
+  assert.deepEqual(made.list, [], "a header alone reserved a buffer of the declared size");
+});
+
+// Held as chunks until half is here, moved into the one buffer, then read into it.
 test("a body that declares its size arrives byte for byte", async () => {
   const sent = Buffer.from(Array.from({ length: 300_000 }, (_, i) => i % 251));
-  const req = Object.assign(Readable.from([sent.subarray(0, 70_000), sent.subarray(70_000)]), {
+  const req = Object.assign(Readable.from([sent.subarray(0, 70_000), sent.subarray(70_000, 140_000), sent.subarray(140_000, 200_000), sent.subarray(200_000)]), {
     headers: { "content-length": String(sent.length) },
   }) as unknown as http.IncomingMessage;
   assert.ok(sent.equals(await readRawBody(req)));
