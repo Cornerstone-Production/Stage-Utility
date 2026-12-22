@@ -42,20 +42,38 @@ import Testing
   }
 
   /// A page that never hands over a picture leaves the card sending its black
-  /// pre-roll at a full frame rate: said once, after `noPictureSeconds` of sending,
-  /// and the output is silent until a picture comes. Seconds with nothing sent (the
-  /// port lost) do not count.
-  @Test func aPageThatNeverDrawsIsSaidOnce() {
+  /// pre-roll at a full frame rate, and its loader saw a page that loaded, so nothing
+  /// else reloads it. Reported after `noPictureSeconds` of sending, and again on the
+  /// stall's backoff while it stays undrawn; the output is silent until a picture
+  /// comes, which ends the run. Seconds with nothing sent (the port lost) do not count.
+  @Test func aPageThatNeverDrawsIsReloadedOnABackoffUntilItDraws() {
     var w = CardWatch()
     var events: [CardWatch.Event] = []
-    for n in 0..<(CardWatch.noPictureSeconds * 3) {
+    for n in 0..<101 {
       events += w.second(sent: n == 3 ? 0 : 60, repeated: n == 3 ? 0 : 60, dropped: 0)
     }
-    #expect(events == [.noPicture(seconds: CardWatch.noPictureSeconds)])
+    #expect(
+      events == [
+        .silent(.neverDrawn, seconds: 10, attempt: 1, retryIn: 5),
+        .silent(.neverDrawn, seconds: 15, attempt: 2, retryIn: 5),
+        .silent(.neverDrawn, seconds: 20, attempt: 3, retryIn: 8),
+        .silent(.neverDrawn, seconds: 28, attempt: 4, retryIn: 16),
+        .silent(.neverDrawn, seconds: 44, attempt: 5, retryIn: 30),
+        .silent(.neverDrawn, seconds: 74, attempt: 6, retryIn: 30),
+      ])
     #expect(w.silence == .neverDrawn)
     #expect(w.second(sent: 60, repeated: 59, dropped: 0) == [.drawingAgain])
     #expect(w.silence == nil)
     #expect(w.drawing)
+    // Drawing now: a later silence is a stall, on its own schedule from the start.
+    var after: [CardWatch.Event] = []
+    for _ in 0..<12 {
+      after += w.second(sent: 60, repeated: 60, dropped: 0).filter {
+        if case .silent = $0 { return true } else { return false }
+      }
+    }
+    #expect(
+      after == [.silent(.stopped, seconds: 5, attempt: 1, retryIn: 5), .silent(.stopped, seconds: 10, attempt: 2, retryIn: 5)])
   }
 
   /// A stalled page is silent too, until it draws again.
@@ -84,17 +102,17 @@ import Testing
     _ = w.second(sent: 60, repeated: 0, dropped: 0)
     var stalls: [CardWatch.Event] = []
     for _ in 0..<100 {
-      stalls += w.second(sent: 60, repeated: 60, dropped: 0).filter { if case .stalled = $0 { return true } else { return false } }
+      stalls += w.second(sent: 60, repeated: 60, dropped: 0).filter { if case .silent(.stopped, _, _, _) = $0 { return true } else { return false } }
     }
     #expect(
       stalls == [
-        .stalled(seconds: 5, attempt: 1, retryIn: 5),
-        .stalled(seconds: 10, attempt: 2, retryIn: 5),
-        .stalled(seconds: 15, attempt: 3, retryIn: 8),
-        .stalled(seconds: 23, attempt: 4, retryIn: 16),
-        .stalled(seconds: 39, attempt: 5, retryIn: 30),
-        .stalled(seconds: 69, attempt: 6, retryIn: 30),
-        .stalled(seconds: 99, attempt: 7, retryIn: 30),
+        .silent(.stopped, seconds: 5, attempt: 1, retryIn: 5),
+        .silent(.stopped, seconds: 10, attempt: 2, retryIn: 5),
+        .silent(.stopped, seconds: 15, attempt: 3, retryIn: 8),
+        .silent(.stopped, seconds: 23, attempt: 4, retryIn: 16),
+        .silent(.stopped, seconds: 39, attempt: 5, retryIn: 30),
+        .silent(.stopped, seconds: 69, attempt: 6, retryIn: 30),
+        .silent(.stopped, seconds: 99, attempt: 7, retryIn: 30),
       ])
     #expect(w.silence == .stopped)
   }
@@ -108,24 +126,30 @@ import Testing
       (0..<seconds).flatMap { n in
         let sent = n == nothingSentAt ? 0 : 60
         return w.second(sent: sent, repeated: sent, dropped: 0).filter {
-          if case .stalled = $0 { return true } else { return false }
+          if case .silent(.stopped, _, _, _) = $0 { return true } else { return false }
         }
       }
     }
-    #expect(stalls(12) == [.stalled(seconds: 5, attempt: 1, retryIn: 5), .stalled(seconds: 10, attempt: 2, retryIn: 5)])
+    #expect(stalls(12) == [.silent(.stopped, seconds: 5, attempt: 1, retryIn: 5), .silent(.stopped, seconds: 10, attempt: 2, retryIn: 5)])
     #expect(w.second(sent: 60, repeated: 59, dropped: 0).contains(.drawingAgain))
     #expect(w.silence == nil)
     #expect(
       stalls(24, nothingSentAt: 2) == [
-        .stalled(seconds: 5, attempt: 1, retryIn: 5), .stalled(seconds: 10, attempt: 2, retryIn: 5),
-        .stalled(seconds: 15, attempt: 3, retryIn: 8), .stalled(seconds: 23, attempt: 4, retryIn: 16),
+        .silent(.stopped, seconds: 5, attempt: 1, retryIn: 5), .silent(.stopped, seconds: 10, attempt: 2, retryIn: 5),
+        .silent(.stopped, seconds: 15, attempt: 3, retryIn: 8), .silent(.stopped, seconds: 23, attempt: 4, retryIn: 16),
       ])
   }
 
   @Test func eachReloadIsItsOwnLogLine() {
     #expect(
-      StatusText.stallLine(label: "SDI 1", seconds: 23, attempt: 4, retryIn: 16)
+      StatusText.silentLine(label: "SDI 1", .stopped, seconds: 23, attempt: 4, retryIn: 16, reloading: true)
         == "SDI 1: the page has drawn no new picture for 23 s; reloading it (attempt 4), again in 16 s if it stays silent, backing off to every 30 s")
+    #expect(
+      StatusText.silentLine(label: "SDI 1", .neverDrawn, seconds: 10, attempt: 1, retryIn: 5, reloading: true)
+        == "SDI 1: the page has drawn no picture in 10 s of sending; reloading it (attempt 1), again in 5 s if it stays silent, backing off to every 30 s")
+    #expect(
+      StatusText.silentLine(label: "SDI 1", .neverDrawn, seconds: 15, attempt: 2, retryIn: 5, reloading: false)
+        == "SDI 1: the page has drawn no picture in 15 s of sending; its load is still under way, so it is left to finish (attempt 2), again in 5 s if it stays silent, backing off to every 30 s")
   }
 
   /// One new picture ends the run, so a page that draws now and then is never
@@ -138,7 +162,7 @@ import Testing
       let fresh = n % (CardWatch.stallSeconds - 1) == 0 ? 1 : 0
       events += w.second(sent: 60, repeated: 60 - fresh, dropped: 0)
     }
-    #expect(!events.contains { if case .stalled = $0 { return true } else { return false } })
+    #expect(!events.contains { if case .silent(.stopped, _, _, _) = $0 { return true } else { return false } })
   }
 
   /// A second in which the clock sent nothing (a port closed or lost) says nothing

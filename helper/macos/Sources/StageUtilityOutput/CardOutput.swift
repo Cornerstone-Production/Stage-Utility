@@ -96,11 +96,18 @@ final class CardOutput: OutputSink {
     let port = DeckLinkOutputPort(
       label: label, hardware: hardware, source: source, leads: settings.leads, log: Log.decklink)
     if let onTimings = settings.onTimings { port.onTimings = { onTimings(label, $0) } }
-    port.onSourceStalled = { [weak page] seconds, attempt, retryIn in
+    port.onSourceSilent = { [weak page] why, seconds, attempt, retryIn in
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
-          Log.error(.output, StatusText.stallLine(label: label, seconds: seconds, attempt: attempt, retryIn: retryIn))
-          page?.reload()
+          guard let page else { return }
+          // A load under way finishes or fails by itself, and a failure is retried on
+          // the loader's own backoff; a reload would abort it, uncounted.
+          let reloading = !page.loading
+          Log.error(
+            .output,
+            StatusText.silentLine(
+              label: label, why, seconds: seconds, attempt: attempt, retryIn: retryIn, reloading: reloading))
+          if reloading { page.reload() }
         }
       }
     }

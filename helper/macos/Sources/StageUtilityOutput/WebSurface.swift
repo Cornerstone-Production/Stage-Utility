@@ -81,6 +81,10 @@ final class SurfaceLoader {
     requested = nil
   }
 
+  /// A load of the page is under way (`PageLoadTracker.loading`): it finishes or
+  /// fails by itself, and a failure has its own retry.
+  var loading: Bool { tracker.loading }
+
   // MARK: What the engine reports
 
   func responded(status: Int) { apply(tracker.responded(status: status)) }

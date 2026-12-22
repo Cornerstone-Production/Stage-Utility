@@ -13,6 +13,33 @@ import Testing
     #expect(t.finished() == .loaded(afterFailures: 0))
   }
 
+  /// A load is under way from its start until it finishes or fails, whichever way it
+  /// fails: a card output's silent page is not reloaded meanwhile (`CardOutput`), since
+  /// the reload would abort it and an abort counts as nothing.
+  @Test func aLoadIsUnderWayUntilItFinishesOrFails() {
+    var t = PageLoadTracker()
+    #expect(!t.loading)
+    t.loadStarted()
+    #expect(t.loading)
+    #expect(t.finished() == .loaded(afterFailures: 0))
+    #expect(!t.loading)
+    let failures: [(inout PageLoadTracker) -> Void] = [
+      { _ = $0.navigationFailed(NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)) },
+      { _ = $0.responded(status: 503) },
+      { _ = $0.processTerminated() },
+      { _ = $0.failed(PageLoadTracker.navigationError(code: -105, text: "ERR_NAME_NOT_RESOLVED", url: "http://x/")) },
+    ]
+    for fail in failures {
+      t.loadStarted()
+      fail(&t)
+      #expect(!t.loading)
+    }
+    // Our own reload aborting the one in flight: the new one is under way.
+    t.loadStarted()
+    _ = t.navigationFailed(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+    #expect(t.loading)
+  }
+
   /// 2, 4, 8, 16, then 30 for good: the delay comes from the run, not the clock.
   @Test func eachFailureInARunWaitsLonger() {
     var t = PageLoadTracker()
