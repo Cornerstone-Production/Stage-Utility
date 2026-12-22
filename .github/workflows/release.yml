@@ -1142,7 +1142,10 @@ jobs:
             exit 1
           fi
           if [ "$PRE" = true ]; then kind=--prerelease; else kind=--latest; fi
+          # --verify-tag: should the tag vanish after the check above, gh would
+          # otherwise make a new one at the default branch's head.
           gh release create "v$V" \
+            --verify-tag \
             --title "v$V" \
             --notes-file /tmp/notes.md \
             "$kind" \
