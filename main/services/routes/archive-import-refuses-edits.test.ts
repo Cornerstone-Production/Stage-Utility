@@ -106,3 +106,25 @@ test("a History edit, or a second import, sent while an import runs is refused a
   const after = await callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: A, targetKey: T } });
   assert.equal(after.status, 200, after.body);
 });
+
+// The flag is cleared in a `finally`. Cleared after the import's return
+// instead, every import that ends normally still clears it, and one that throws
+// (a refused or corrupt archive) left every History edit and import refused
+// until the server restarted.
+test("an import that is refused leaves History edits and imports accepted", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const refused = await callRoute(archiveRoutes, "/api/archive/import", {
+    method: "POST",
+    raw: new TextEncoder().encode("this is not a zip"),
+    headers: { "x-archive-mode": "merge" },
+  });
+  assert.ok(refused.status >= 400, `a corrupt archive was not refused: ${refused.status} ${refused.body}`);
+
+  const A = "st1:pR:a", T = "st1:pR:b";
+  await attendanceStore.upsert(att(T, 0));
+  await attendanceStore.upsert(att(A, 10));
+  const merge = await callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: A, targetKey: T } });
+  assert.equal(merge.status, 200, merge.body);
+  const again = await callRoute(archiveRoutes, "/api/archive/import", { method: "POST", raw: await buildArchive(), headers: { "x-archive-mode": "merge" } });
+  assert.equal(again.status, 200, again.body);
+});
