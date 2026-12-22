@@ -126,3 +126,42 @@ test("the done message says nothing about History when no service is sound-level
   assert.match(text, /Import done/);
   assert.doesNotMatch(text, /sound-level|History/);
 });
+
+/** Import with this answer's raw-file list, as Merge does. */
+async function mergeWith(rawFilesFailed: { file: string; reason: string; stopped?: true }[]) {
+  fetchStub.restore();
+  fetchStub = stubFetchWithLog((url) => {
+    if (url === "/api/archive/inspect") return ok(PLAN);
+    if (url === "/api/archive/import") {
+      return ok({ added: [], merged: PLAN.differingServices, replaced: [], gapsRepaired: [], gapRepairFailed: null, splOnlyServices: [], rawFilesFailed });
+    }
+    return ok({});
+  });
+  await mergeAll();
+  return document.body.textContent ?? "";
+}
+
+// The server marks a file the import left out when it stopped (`stopped`), so
+// the panel tells that from a failed write by the field, not by the reason's text.
+const STOPPED_REASON = "Not imported: the disk was too slow to answer, so the import stopped before this file.";
+
+test("files left out by a stopped import read as that, without the disk-space advice for a failed write", async () => {
+  const text = await mergeWith([
+    { file: "2026-01-04_a/spl.csv", reason: STOPPED_REASON, stopped: true },
+    { file: "2026-01-04_a/events.csv", reason: STOPPED_REASON, stopped: true },
+  ]);
+  assert.match(
+    text,
+    /Import done: merged 2, but 2 raw sample files were not imported: the disk was too slow to answer, so the import stopped\. Nothing recorded was lost; import the archive again to bring them in\./,
+  );
+  assert.doesNotMatch(text, /could not be written|Check disk space|their samples are not/);
+});
+
+test("a failed write and a stopped import together each say their own", async () => {
+  const text = await mergeWith([
+    { file: "2026-01-04_a/spl.csv", reason: "no space left on the disk" },
+    { file: "2026-01-11_b/spl.csv", reason: STOPPED_REASON, stopped: true },
+  ]);
+  assert.match(text, /Import finished, but 1 raw sample file could not be written \(no space left on the disk\)\. The services are here; their samples are not\. Check disk space/);
+  assert.match(text, /1 other raw sample file was not imported: the disk was too slow to answer, so the import stopped\. Nothing recorded was lost; import the archive again to bring it in\./);
+});

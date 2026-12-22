@@ -330,7 +330,10 @@ test("an import past a service's deadline stops between its files, says which it
   assert.ok(Array.isArray(result?.rawFilesFailed), `the import failed: ${String(result)}`);
   const notImported = result.rawFilesFailed.map((f) => path.basename(f.file)).sort();
   assert.ok(notImported.length > 0 && !notImported.includes(first), `the files left out were not said: ${notImported.join(", ")}`);
-  for (const f of result.rawFilesFailed) assert.equal(f.reason, IMPORT_STOPPED);
+  for (const f of result.rawFilesFailed) {
+    assert.equal(f.reason, IMPORT_STOPPED);
+    assert.equal(f.stopped, true, "a file left out by the stop is not marked as one");
+  }
   assert.ok((await fsp.readdir(dir)).includes(first), "the file written before the stop is not there");
 
   // A stopped import has ended: History edits go through.

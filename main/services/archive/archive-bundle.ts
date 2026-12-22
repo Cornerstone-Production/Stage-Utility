@@ -114,8 +114,10 @@ export interface ImportResult {
   baptismSessionsAdded: number;
   /** Raw archive files this import could not write, with the reason: a failure
    *  here must not abort an import whose summary records are applied, nor be
-   *  invisible. Empty on a clean import. */
-  rawFilesFailed: { file: string; reason: string }[];
+   *  invisible. `stopped` marks a file left out because the import stopped at
+   *  its deadline (IMPORT_STOPPED), not because its write failed. Empty on a
+   *  clean import. */
+  rawFilesFailed: { file: string; reason: string; stopped?: true }[];
   /**
    * Records and baptism sessions written as they came although their fields
    * are not what the store keeps (archive-check.ts), each with its first such
@@ -720,7 +722,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
 
   // Raw files. A null dir means the service predates the archive and has none.
   // Merging unions whole rows, counting copies; replacing overwrites the file outright.
-  const rawFilesFailed: { file: string; reason: string }[] = [];
+  const rawFilesFailed: ImportResult["rawFilesFailed"] = [];
   // Each service's folder is held while its files are written: a row the
   // recorder appended between the read of a file below and its write was
   // written over. One at a time, so a folder is held for its own files only.
@@ -779,7 +781,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       for (const name of files.names()) {
         if (!name.startsWith(prefix) || attempted.has(name)) continue;
         const dest = rawDestination(name, serviceDirName(s.serviceKey, s.serviceDate));
-        if (dest) rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason: stopped.message });
+        if (dest) rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason: stopped.message, stopped: true });
       }
     }
   }
