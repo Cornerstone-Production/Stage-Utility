@@ -45,10 +45,10 @@ import { plural } from "./plural.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { Ticker } from "./ticker.js";
+import { hash16 } from "./image-files.js";
 import {
   brandingAssetName,
   countUpcoming,
-  docHash,
   landingTypeIds,
   landingTypes,
   liveFingerprint,
@@ -783,7 +783,7 @@ export class ServiceCuePublisher {
 
   /** Put a document, unless its text is what the page already has. */
   private async put(run: Run, key: string, text: string): Promise<boolean> {
-    const hash = docHash(text);
+    const hash = hash16(text);
     const already = () => run.sent.get(key) === hash || run.refused.get(key) === hash;
     const r = await this.send(run, `doc:${key}`, (c) => c.putDoc(key, text), already);
     if (r === UNCHANGED) return true;
@@ -1208,7 +1208,7 @@ export class ServiceCuePublisher {
     if (channel !== "stage:state-changed" && !this.ready(run)) return;
     if (channel === "stage:state-changed") await this.syncAssets(run);
     const data = this.frameData(run, channel);
-    const hash = docHash(channel === "pco:live" && data ? liveFingerprint(data as PublicLive) : JSON.stringify(data));
+    const hash = hash16(channel === "pco:live" && data ? liveFingerprint(data as PublicLive) : JSON.stringify(data));
     const already = () => run.sent.get(doc) === hash || run.refused.get(doc) === hash;
     const r = await this.send(run, `frame:${channel}`, (c) => c.postFrame(channel, data), already);
     if (r === UNCHANGED) return;

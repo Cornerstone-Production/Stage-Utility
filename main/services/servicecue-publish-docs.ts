@@ -10,7 +10,6 @@
 // and due time. A field that is not named here cannot leave by being forgotten.
 
 
-import { hash16 } from "./image-files.js";
 import { startOfZonedDay, zonedDateKey } from "./app-timezone.js";
 import { sortUpcoming } from "./upcoming-plans.js";
 import type { PcoLiveDTO, ServiceCueConfig, ServiceCueLayout, ServiceSplHistory, ServiceTypeDTO, StageState, UpcomingPlan, UpcomingPlansDTO } from "../types/stage.js";
@@ -242,9 +241,4 @@ export function brandingAssetName(appLogo: unknown): string | null {
   if (typeof appLogo !== "string" || !appLogo.startsWith(ASSET_PATH_PREFIX)) return null;
   const name = appLogo.slice(ASSET_PATH_PREFIX.length);
   return isAssetName(name) ? name : null;
-}
-
-/** A short stable fingerprint of a document's text. */
-export function docHash(text: string): string {
-  return hash16(text);
 }

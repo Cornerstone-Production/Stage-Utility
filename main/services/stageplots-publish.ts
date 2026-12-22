@@ -65,7 +65,7 @@ import { replyText } from "./reply-error.js";
 import { scrub } from "./scrub.js";
 import { createPushClient, mayHaveLanded, type PushClient, type PushFailure, type PushResult } from "./servicecue-publish-client.js";
 import { armTimeout, backoffMs, cleared } from "./timers.js";
-import { docHash } from "./servicecue-publish-docs.js";
+import { hash16 } from "./image-files.js";
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
 import { resolvePlot } from "./stageplots-doc.js";
 import { publishedItems, type PatchContext, type PatchRead, type UnresolvedLink } from "./stageplots-patch-link.js";
@@ -1505,7 +1505,7 @@ export class StagePlotsPublisher {
       ...publishedItems(plot.items, patch, patchContext(plan)),
     }));
     const index = publishedVenue(doc, venue, plan, this.deps.timeZone());
-    const print = docHash(JSON.stringify([index, plots.map(({ plot, bg, items }) => [publishedPlot(plot, bg, true, items), bg?.converted ?? null])]));
+    const print = hash16(JSON.stringify([index, plots.map(({ plot, bg, items }) => [publishedPlot(plot, bg, true, items), bg?.converted ?? null])]));
     return { plots, index: JSON.stringify(index), print };
   }
 
@@ -1579,7 +1579,7 @@ export class StagePlotsPublisher {
     }
 
     const put = async (key: string, text: string): Promise<PushResult | null> => {
-      const h = docHash(text);
+      const h = hash16(text);
       if (sent.get(key) === h) return null;
       const r = await client.putStagePlot(secret, key, text, "application/json");
       count++;
