@@ -19,11 +19,12 @@ import { isUpdateMode } from "../../types/state.js";
 import { isBackupDestination, MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rules.js";
 
 /** The update lock: 409 `locked` while a service is under way (or its state is not
- *  known) unless `override: true`; an override is logged. True when it may go ahead. */
+ *  known) unless `override: true`. A refusal and an override are both logged. True when it may go ahead. */
 function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string): boolean {
   const lock = restartLock();
   if (!lock.active) return true;
   if (body.override !== true) {
+    console.warn(`[updater] ${scrub(action)} refused while a service is under way (${scrub(lock.reasons.join(", "))}): the update lock holds it; answered 409 with the reasons`);
     json(c.res, { error: "locked", locked: true, reasons: lock.reasons }, 409);
     return false;
   }

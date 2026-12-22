@@ -2,7 +2,7 @@
 // POST /api/update/apply, /api/update/track, /api/update/restart, /api/config/import
 // and /api/config/snapshots/:id/recall. While a
 // service is under way each answers 409 `locked` with the reasons, unless the
-// body says `override: true`; an override goes ahead and is logged.
+// body says `override: true`; a refusal and an override are each logged.
 //
 // Restart was guarded only by the dialog: anything else on the network, or a
 // lock that began after the page read it, restarted the server mid-service.
@@ -72,13 +72,14 @@ const wentAhead = (action: string) => (action === "import" || action === "recall
 
 describe("a request that restarts the server, while a service is under way", () => {
   for (const [route, action, body] of ROUTES) {
-    it(`${route} is refused 409 with the reasons, and reaches nothing`, async (t: TestContext) => {
-      captureConsole(t, "log", "warn");
+    it(`${route} is refused 409 with the reasons, reaches nothing, and says so on [updater]`, async (t: TestContext) => {
+      const lines = captureConsole(t, "log", "warn");
       underWay();
       const r = await post(route, body);
       assert.equal(r.status, 409, `${route} went ahead during a service`);
       assert.deepEqual(r.json, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
       assert.deepEqual(called, []);
+      assert.equal(lines.filter((l) => /^\[updater\] .* refused while a service is under way \(A PCO service is live\): the update lock holds it; answered 409 with the reasons$/.test(l)).length, 1, lines.join("\n"));
     });
 
     it(`${route} goes ahead with override: true, and says so on [updater]`, async (t: TestContext) => {
@@ -95,7 +96,7 @@ describe("a request that restarts the server, while a service is under way", () 
     const lines = captureConsole(t, "log", "warn");
     for (const [route, action, body] of ROUTES) assert.equal((await post(route, body)).status, wentAhead(action), route);
     assert.deepEqual(called, ["apply", "restart", "track", "import", "recall"]);
-    assert.equal(lines.some((l) => /overridden/.test(l)), false);
+    assert.equal(lines.some((l) => /overridden|refused while/.test(l)), false);
   });
 });
 
