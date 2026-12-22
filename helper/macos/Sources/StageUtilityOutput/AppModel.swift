@@ -362,10 +362,19 @@ final class AppModel: ObservableObject {
       return
     }
     rt.sink = sink
-    if !sink.surfaceProblems.isEmpty {
+    // Said as the surface is made, and again whenever it changes: a display's
+    // browser is made on its first load, so its problems come later.
+    let surfaceProblems = { [weak self, weak sink] in
+      guard let self, let sink else { return }
       for problem in sink.surfaceProblems { Log.error(.output, "\(d.port): \(problem)") }
-      setNote("surface", Array(Set(sink.surfaceProblems)).sorted().joined(separator: " "))
+      if sink.surfaceProblems.isEmpty {
+        self.clearNote("surface-\(key)")
+      } else {
+        self.setNote("surface-\(key)", sink.surfaceProblems.joined(separator: " "))
+      }
     }
+    surfaceProblems()
+    sink.surface.onProblemsChange = surfaceProblems
     sink.surface.onProcessGone = { [weak self, weak rt] _ in
       guard let self, let rt else { return }
       rt.crashes += 1
@@ -436,6 +445,7 @@ final class AppModel: ObservableObject {
     endDiscovery(key, rt)
     rt.sink?.stop()
     rt.sink = nil
+    clearNote("surface-\(key)")
     rt.loaded = false
     rt.unreachable = false
     rt.answeredAt = nil

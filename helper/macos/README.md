@@ -692,6 +692,7 @@ it can).
 | `Sources/StageUtilityCEFHostAPI/` | The browser host's C API, and the few lines that open the host at run time. |
 | `CEFHost/` | The browser host, over CEF, built with CMake. |
 | `Tests/StageUtilityOutputCoreTests/` | swift-testing tests of the core. Nothing that needs Chromium running is unit-tested; that is driven end to end. |
+| `Tests/StageUtilityOutputTests/` | The app's own types over a fake browser host (the C table, filled with Swift closures): what a surface reports when Chromium cannot make its browser. Still no Chromium. |
 | `Vendor/DeckLink/`, `Sources/DeckLinkShim/`, `Sources/DeckLinkKit/`, `Sources/DeckLinkProbe/` | The DeckLink layer: the vendored SDK headers, the C++ shim and its scheduler, the Swift ports and Metal conversion, and a bench tool. See [DECKLINK.md](DECKLINK.md). |
 | `Tests/DeckLinkKitTests/` | The scheduler on a software clock, the driver with none installed, and the Metal conversion on this Mac's GPU. |
 
