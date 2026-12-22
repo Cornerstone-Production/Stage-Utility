@@ -37,8 +37,7 @@ export interface PaletteDragHandlers {
    * code the drop handler runs, so a finger and a mouse land a widget in the
    * same place with the same size and the same container nesting.
    *
-   * Absent → the palette is tap-only (the picker over a drawn box, which has no
-   * canvas to drop onto).
+   * Absent → the palette is tap-only.
    */
   onDropAt?: (t: LayoutObjectType, clientX: number, clientY: number) => void;
 }
@@ -54,9 +53,8 @@ export function usePaletteDrag({ onDragStart, onDragEnd, onDropAt }: PaletteDrag
   // again at the default spot.
   const dragged = useRef(false);
   // The drag in flight, so it can be unbound if the palette closes under it —
-  // which it does: dropping a widget can collapse a narrow layout's palette, and
-  // a popover picker is dismissed while the finger is still down. Left bound, the
-  // next move would setGhost into an unmounted component.
+  // which it does: dropping a widget can collapse a narrow layout's palette.
+  // Left bound, the next move would setGhost into an unmounted component.
   const paletteGesture = useRef<GestureHandle | null>(null);
   useEffect(() => () => {
     paletteGesture.current?.cancel();
