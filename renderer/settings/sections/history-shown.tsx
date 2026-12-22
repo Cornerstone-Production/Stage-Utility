@@ -1,14 +1,21 @@
-// What History last showed, kept while the app stays open, so going back to History draws at once instead of
-// waiting on its reads again. The page still reads everything on every visit and replaces what it drew from
-// here when the answers land: this saves the wait, not the reads. Memory only, for the tab's lifetime; a reload
-// starts empty, so an update (which reloads) never hands the page lists in a shape it no longer reads.
-// A context rather than a module variable, so it lives exactly as long as the app that provides it. A page
-// rendered without the provider, as every test that renders History alone does, keeps nothing and has nothing
-// to leak into the next case.
+// What History last showed, kept while the app stays open, so going back to
+// History draws at once instead of waiting on its reads again.
+//
+// The page still reads everything on every visit and replaces what it drew
+// from here when the answers land: this saves the wait, not the reads. Memory
+// only, for the tab's lifetime. A reload starts empty, so an update (which
+// reloads) never hands the page lists in a shape it no longer reads.
+//
+// A context rather than a module variable, so it lives exactly as long as the
+// app that provides it. A page rendered without the provider, as every test
+// that renders History alone does, keeps nothing and has nothing to leak into
+// the next case.
 
 import { createContext, useContext, useState, type ReactNode } from "react";
 
-/** One row's sound record: the record, `null` for no sound recorded, `"error"` when the read failed. */
+/** One row's sound record: the record, `null` for a service that recorded no
+ *  sound, or `"error"` when the read failed. See `splByKey` in
+ *  service-history-section.tsx. */
 export type RowSpl = ServiceSplHistory | null | "error";
 
 export interface HistoryShown {

@@ -1,9 +1,17 @@
-// The operator's list of dates worth marking ("Moved to two services", "new building"), drawn as marks under
-// the Trends chart on History → All services. The chart also derives its own marks, where a plan's series title
-// changes between consecutive recordings of one type; those are not editable here because they are not an
-// opinion but a fact about the recordings, re-derived on every read.
-// The store REFUSES a date it cannot draw (history-milestones-store.ts), so a bad one comes back as a failure
-// toast rather than as a row that silently never appears.
+// history-milestones-panel.tsx — the operator's list of dates worth marking.
+//
+// "Moved to two services", "new building", "Kickoff 2026". They draw as marks
+// under the Trends chart on History → All services. The chart also derives its
+// own marks, where a plan's series title changes between consecutive recordings
+// of one type; those are not editable here because they are not an opinion —
+// they are a fact about the recordings, re-derived on every read.
+//
+// In Advanced rather than on History itself: it is a short list somebody edits
+// twice a year, and the History tab is a reading surface.
+//
+// The store REFUSES a date it cannot draw (see history-milestones-store.ts), so
+// a bad one comes back as a failure toast rather than as a row that silently
+// never appears.
 
 import { useEffect, useRef, useState } from "react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
@@ -66,8 +74,11 @@ const milestoneList = (l: StoredMilestone[]) => l ?? [];
 function useServiceTypes(): { types: { id: string; name: string }[]; unread: boolean } {
   const [types, setTypes] = useState<{ id: string; name: string }[]>([]);
   const { failed, fail } = useFailedReads<"types">("history");
-  // "Every service type" stays pickable; a milestone scoped to one type shows
-  // that type's id until the names can be read, and the note says why.
+  // The picker still offers "Every service type": a milestone that applies
+  // to everything is the common case, and still reachable. What is lost is
+  // every other name, so the panel says so — a milestone scoped to one type
+  // shows that type's id until the names can be read, and the note is what
+  // says why.
   useMountRead("serviceTimeline:list", typeNames, setTypes, fail, "types", "the service types for the milestones");
   return { types, unread: failed.has("types") };
 }
@@ -83,8 +94,9 @@ export function HistoryMilestonesPanel() {
   const [typeId, setTypeId] = useState(EVERY_TYPE);
   const [saving, setSaving] = useState(false);
   const { types, unread: typesUnread } = useServiceTypes();
-  // A failed read is not "No milestones yet" (it used to toast once and then say exactly that for as long as the
-  // panel was open). A save or a delete answers with the whole list, which settles it either way.
+  // A failed read is not "No milestones yet". It used to toast once and then
+  // say exactly that for as long as the panel was open. A save or a delete
+  // answers with the whole list, which settles it either way.
   const { failed, fail, clear } = useFailedReads<"list">("history");
 
   useMountRead("history:listMilestones", milestoneList, setList, fail, "list", "the milestones");
