@@ -66,6 +66,14 @@ if (missing.length) {
 // when someone on the beta track tried to update. The only differences are the
 // class name and the conflict declaration.
 const isPrerelease = version.includes("-");
+
+/**
+ * The formula's top-level `version "…"` line: what precedes the quoted version, the
+ * version, and the line's end. The one reader of that line, for writing it, anchoring
+ * beside it and reading what a formula already holds.
+ */
+const VERSION_LINE = /^(\s*version\s+)"([^"]+)"(\n)/m;
+const versionIn = (formula: string): string | undefined => VERSION_LINE.exec(formula)?.[2];
 const outDir = intoArg === -1 ? path.dirname(FORMULA) : path.resolve(process.argv[intoArg + 1]!);
 const target = path.join(outDir, isPrerelease ? "stage-utility-beta.rb" : "stage-utility.rb");
 
@@ -81,18 +89,14 @@ if (isPrerelease) {
     // Anchored on the top-level `version` line, NOT on the first `url` - the
     // first url sits inside a per-platform block, and conflicts_with is only
     // valid at formula scope.
-    const anchor = /^(\s*version\s+"[^"]+"\n)/m;
-    if (!anchor.test(src)) {
+    if (versionIn(src) === undefined) {
       console.error("[homebrew] could not find the version line to anchor conflicts_with");
       process.exit(1);
     }
-    src = src.replace(
-      anchor,
-      '$1  conflicts_with "stage-utility", because: "both install a stage-utility binary"\n',
-    );
+    src = src.replace(VERSION_LINE, (line) => `${line}  conflicts_with "stage-utility", because: "both install a stage-utility binary"\n`);
   }
 }
-src = src.replace(/^(\s*version\s+)"[^"]+"/m, `$1"${version}"`);
+src = src.replace(VERSION_LINE, (_line, lead: string, _held: string, end: string) => `${lead}"${version}"${end}`);
 
 // Each sha256 sits directly under the url naming its platform, so anchor on that
 // rather than on ordering — a reordered formula must not silently mis-assign a
@@ -136,7 +140,7 @@ try {
   // No formula yet is the create case. Anything else is a real failure.
   if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
 }
-const held = existing === null ? null : /^\s*version\s+"([^"]+)"/m.exec(existing)?.[1];
+const held = existing === null ? undefined : versionIn(existing);
 const heldTag = held ? parseTag(`v${held}`) : null;
 const newTag = parseTag(`v${version}`);
 if (!isPrerelease && heldTag && newTag && compareTags(heldTag, newTag) > 0) {
