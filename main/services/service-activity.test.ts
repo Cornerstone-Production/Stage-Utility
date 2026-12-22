@@ -487,8 +487,7 @@ describe("an unknown service state holds every update for 30 minutes, then none"
 });
 
 // An open record whose reading no longer counts (more than 12 hours past its start;
-// resumed and never read since this server started; Planning Center off, its
-// credentials cleared or the plan unfollowed) still holds every update and restart
+// Planning Center off, its credentials cleared or the plan unfollowed) still holds every update and restart
 // while its recorder ticked within SERVICE_GAP_MS, the gap that separates one
 // occurrence from the next (isRecording reads the same). Past the gap it stops, so a
 // record nothing ticks (3411959f6: "is not, for a record left open when the plan was
@@ -533,11 +532,6 @@ describe("an open record nothing reads any more holds while its recorder ticked 
       ctl.lastLive = { ...IN_AN_ITEM, serviceTimeStartsAt: iso(now, -14 * 60 * MIN), liveStartAt: iso(now, -14 * 60 * MIN) };
       ctl.liveStale = true;
     }],
-    ["a record resumed and never read since this server started, past the unknown hold", () => {
-      setPcoAccount(pcoHttp, "app", "secret");
-      ctl.lastLive = null;
-      serviceWindow.markUnknown();
-    }],
     ["Planning Center turned off, its credentials cleared or the plan unfollowed", () => {
       setPcoAccount(pcoHttp, null, null);
       ctl.lastLive = null;
@@ -580,6 +574,33 @@ describe("an open record nothing reads any more holds while its recorder ticked 
 
   it(`says it was recording within the last ${GAP_MIN} minutes`, () => {
     assert.equal(RECENTLY_RECORDING, "A recording was active within the last 10 minutes");
+  });
+});
+
+// Ticks count from the server's start: every recorder's last tick is 0 after a boot,
+// so a record resumed at boot, and not yet read since, is never held by the 10-minute
+// rule (no tick to be recent). The 30-minute unknown hold covers it from the start,
+// and the first reading brings the ordinary rule: an open record counts while there
+// is a reading to close it by.
+describe("a record open after a restart, before any tick", () => {
+  const MIN = 60_000;
+  it("is not held by the 10-minute rule: the unknown hold covers it, then the reading rule", (t) => {
+    captureConsole(t, "log", "warn", "error");
+    setPcoAccount(pcoHttp, "app", "secret");
+    ctl.lastLive = null;
+    serviceWindow.markUnknown();
+    t.after(() => serviceWindow.setWindows([]));
+    for (const r of recorders) {
+      r.current = OPEN_RECORD;
+      assert.equal(r.lastLiveAt, 0, "a recorder starts a server with no tick");
+    }
+    assert.deepEqual(serviceActivity(), { active: false, reasons: [] }, "not held by the recorders' ticks");
+    assert.deepEqual(restartLock(), { active: true, reasons: [STATE_UNKNOWN] }, "held by not knowing");
+    t.mock.timers.enable({ apis: ["Date"], now: stageController.unknownHoldEndsAt() + MIN });
+    assert.deepEqual(restartLock(), { active: false, reasons: [] }, "past the 30 minutes, nothing holds it");
+    // The first reading: the record counts while there is a reading to close it by.
+    const reading = serviceActivityOf({ live: IN_AN_ITEM as never, stale: false, nowMs: Date.now(), spl: OPEN_RECORD, attendance: null, timeline: null, ticks: { spl: 0, attendance: 0, timeline: 0 } });
+    assert.deepEqual(reading.reasons, ["A PCO service is live", "SPL is recording"]);
   });
 });
 

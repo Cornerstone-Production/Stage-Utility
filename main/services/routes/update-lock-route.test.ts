@@ -92,6 +92,14 @@ describe("a request that restarts the server, while a service is under way", () 
     });
   }
 
+  it("GET /api/update/lock logs nothing, held or not: the page polls it", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: false, reasons: [] });
+    underWay();
+    assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: true, reasons: ["A PCO service is live"] });
+    assert.deepEqual(lines, []);
+  });
+
   it("with nothing under way, each goes ahead without override and logs no override", async (t: TestContext) => {
     const lines = captureConsole(t, "log", "warn");
     for (const [route, action, body] of ROUTES) assert.equal((await post(route, body)).status, wentAhead(action), route);
