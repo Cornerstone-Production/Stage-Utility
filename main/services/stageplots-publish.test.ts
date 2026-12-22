@@ -869,24 +869,42 @@ describe("republishing on a change", () => {
   const plotPuts = (h: Harness, from: number) =>
     spRequests({ ...h.page, requests: h.page.requests.slice(from) } as Receiver).filter((q) => q.method === "PUT" && q.key === "plot/p-0");
 
-  test("two quick changes give one republish, and a change during a republish is not lost", async () => {
+  // The wait is on a mocked clock, and the send is held by hand: a real 30 ms wait once fired
+  // between the two saves on a loaded runner and published each, failing a correct debounce.
+  test("two quick changes give one republish, and a change during a republish is not lost", async (t) => {
     const h = await harness();
     assert.ok((await h.publisher.publish("v-1")).ok);
     await h.publisher.settle();
     const mark = h.page.requests.length;
-    await h.edit((d) => ({ ...d, plots: d.plots.map((p) => (p.id === "p-0" ? { ...p, name: "First", version: p.version + 1 } : p)) }));
-    await h.edit((d) => ({ ...d, plots: d.plots.map((p) => (p.id === "p-0" ? { ...p, name: "Second", version: p.version + 1 } : p)) }));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      await h.edit((d) => ({ ...d, plots: d.plots.map((p) => (p.id === "p-0" ? { ...p, name: "First", version: p.version + 1 } : p)) }));
+      await h.edit((d) => ({ ...d, plots: d.plots.map((p) => (p.id === "p-0" ? { ...p, name: "Second", version: p.version + 1 } : p)) }));
+      t.mock.timers.tick(30);
+    } finally {
+      t.mock.timers.reset();
+    }
     await h.publisher.settle();
     assert.equal(plotPuts(h, mark).length, 1, "two changes inside the wait were published twice");
     const secret = (await h.venue()).publish!.secret;
     assert.equal((JSON.parse((await visit(h.page, secret, "plot/p-0")).body) as PublishedPlot).name, "Second");
 
-    // A third change while that plot is on its way.
-    const mark2 = h.page.requests.length;
-    h.page.respond = (req) => h.page.worker(req, { delayMs: 120 });
+    // A third change, and a fourth saved while the third's plot is held on its way.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let arrived!: () => void;
+    const onItsWay = new Promise<void>((r) => (arrived = r));
+    h.page.respond = async (req) => {
+      if (req.method === "PUT" && SP.exec(req.path)?.[2] === "plot/p-0") {
+        arrived();
+        await held;
+      }
+      return h.page.worker(req);
+    };
     await h.edit((d) => ({ ...d, plots: d.plots.map((p) => (p.id === "p-0" ? { ...p, name: "Third", version: p.version + 1 } : p)) }));
-    await waitFor(() => plotPuts(h, mark2).length >= 1, "the republish to start");
+    await onItsWay;
     await h.edit((d) => ({ ...d, plots: d.plots.map((p) => (p.id === "p-0" ? { ...p, name: "Fourth", version: p.version + 1 } : p)) }));
+    release();
     await h.publisher.settle();
     assert.equal((JSON.parse((await visit(h.page, secret, "plot/p-0")).body) as PublishedPlot).name, "Fourth", "the change made during a republish was lost");
   });
