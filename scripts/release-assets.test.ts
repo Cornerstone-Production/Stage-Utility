@@ -39,11 +39,15 @@ describe("expectedAssets", () => {
 
   it("is told the architectures the helper job builds", () => {
     const wf = parse(fs.readFileSync(path.join(HERE, "..", ".github", "workflows", "release.yml"), "utf8")) as {
-      jobs: Record<string, { env?: Record<string, string>; strategy?: { matrix?: { arch?: string[] } }; steps?: { env?: Record<string, string> }[] }>;
+      jobs: Record<string, { env?: Record<string, string>; steps?: { uses?: string; with?: Record<string, string>; env?: Record<string, string> }[] }>;
     };
-    // Once, for the whole job: the helper check and this step read the same list.
-    assert.deepEqual(wf.jobs["artifacts"]?.steps?.map((s) => s.env?.["ARCHES"]).filter(Boolean), []);
-    assert.equal(wf.jobs["artifacts"]?.env?.["ARCHES"], wf.jobs["helper"]?.strategy?.matrix?.arch?.join(" "));
+    const built = wf.jobs["helper"]?.steps?.filter((s) => s.uses?.startsWith("./.github/actions/helper-arch")).map((s) => s.with?.["arch"]).join(" ");
+    assert.equal(built, "arm64 x86_64");
+    // Once per job: the helper check and this step read the same list, and the fallback looks for it.
+    for (const job of ["artifacts", "helper-fallback"]) {
+      assert.deepEqual(wf.jobs[job]?.steps?.map((s) => s.env?.["ARCHES"]).filter(Boolean), [], `${job} sets ARCHES on a step`);
+      assert.equal(wf.jobs[job]?.env?.["ARCHES"], built, `${job}'s ARCHES is not what the helper job builds`);
+    }
   });
 });
 

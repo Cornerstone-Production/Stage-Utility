@@ -1,0 +1,117 @@
+# Builds the Mac output helper for one architecture, checks it, and uploads its zip
+# as the workflow artifact output-helper-<arch>.
+#
+# Used by release.yml's helper job, which builds both architectures on one macOS
+# runner, and by its Intel fallback job, which builds whichever of them that job did
+# not upload. Each caller has checked out the tagged tree, selected Xcode
+# (select-xcode) and read its version, and set up Node.
+#
+# The zip goes into helper-dist/<arch>/ and only that directory is uploaded, so one
+# architecture's artifact never carries the other's file, built or half-built. The
+# upload is the last step: an artifact exists only for a build that passed every
+# check above it.
+#
+# Tested by scripts/release-workflow-helper.test.ts, which runs the build step's own
+# shell.
+
+name: Build the Mac output helper for one architecture
+description: Builds, checks, zips and uploads StageUtilityOutput.app for one architecture.
+
+inputs:
+  arch:
+    description: arm64 or x86_64.
+    required: true
+  version:
+    description: The release version, which the app must report.
+    required: true
+  xcode:
+    description: The selected Xcode's version, for the cache key.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The compiled CEF wrapper and the cmake/ninja venv, which are two of the
+    # three minutes a build takes and change only with the CEF pin, the build
+    # tools or our CEF host. CEF itself is not cached: it is downloaded and its
+    # checksums checked on every run (fetch-cef.sh), so what this restores is
+    # only ever objects compiled by an earlier release run on beta or main; no
+    # pull request run writes a cache these runs can read. The Swift app is
+    # always built fresh, since the release version is stamped into it and the
+    # helper's updater compares that, so a reused app would update forever.
+    #
+    # Keyed on the runner's own architecture too: the Intel fallback must not
+    # restore a venv or a CMake cache made on an Apple silicon runner.
+    - name: Restore the CEF wrapper build
+      id: cef-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          helper/macos/.cef-build/${{ inputs.arch }}
+          helper/macos/.tools
+        key: helper-cef-${{ inputs.arch }}-${{ runner.arch }}-${{ inputs.xcode }}-${{ hashFiles('helper/macos/cef.json', 'helper/macos/build-tools.txt') }}-${{ hashFiles('helper/macos/CEFHost/**') }}
+        # A change to our CEF host alone still reuses the wrapper: ninja rebuilds
+        # only what changed.
+        restore-keys: |
+          helper-cef-${{ inputs.arch }}-${{ runner.arch }}-${{ inputs.xcode }}-${{ hashFiles('helper/macos/cef.json', 'helper/macos/build-tools.txt') }}-
+
+    - name: Build and package the architecture
+      shell: bash
+      env:
+        V: ${{ inputs.version }}
+        ARCH: ${{ inputs.arch }}
+      run: |
+        set -euo pipefail
+        arch="$ARCH"
+        dist="helper-dist/$arch"
+        mkdir -p "$dist"
+        out="$RUNNER_TEMP/helper-$arch"
+        OUT="$out" helper/macos/build-app.sh --arch "$arch"
+        app="$out/StageUtilityOutput.app"
+
+        # What was built is checked before it ships: the right architecture,
+        # this release's version, and a signature that holds. Nothing here runs
+        # the built app, so an Intel runner checks an arm64 build the same way.
+        test "$(lipo -archs "$app/Contents/MacOS/StageUtilityOutput")" = "$arch" \
+          || { echo "::error::$arch build is not $arch"; exit 1; }
+        got=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+        test "$got" = "$V" || { echo "::error::$arch helper reports version $got, not $V"; exit 1; }
+        # Not --deep: it reports the versioned Chromium framework as missing,
+        # although a plain --strict verifies every nested item including it.
+        # This is the same check helper/macos/build-app.sh ends with.
+        codesign --verify --strict "$app"
+
+        # ditto keeps the framework's symlinks and the bundle layout, with the
+        # app at the top of the zip, which is where the installer looks.
+        zip="$dist/StageUtilityOutput-$arch.zip"
+        ditto -c -k --keepParent "$app" "$zip"
+
+        # And the zip is checked the way a Mac will meet it: unpacked, signed.
+        check="$RUNNER_TEMP/check-$arch"
+        mkdir -p "$check"
+        ditto -x -k "$zip" "$check"
+        codesign --verify --strict "$check/StageUtilityOutput.app"
+        ls -l "$dist"
+        # For people reading the log. Not uploaded: GitHub serves each release
+        # asset's SHA-256 as its `digest`, and that is what the server and the
+        # installer verify the zips against. Their signatures are made in the
+        # sign job, which holds the signing key; this one does not.
+        ( cd "$dist" && shasum -a 256 StageUtilityOutput-*.zip )
+
+    - name: Save the CEF wrapper build
+      if: ${{ steps.cef-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          helper/macos/.cef-build/${{ inputs.arch }}
+          helper/macos/.tools
+        key: ${{ steps.cef-cache.outputs.cache-primary-key }}
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        # One per architecture; the sign and artifacts jobs fetch both by pattern.
+        name: output-helper-${{ inputs.arch }}
+        path: helper-dist/${{ inputs.arch }}/
+        if-no-files-found: error
+        # A week: a re-run of failed jobs reads what an earlier attempt uploaded.
+        retention-days: 7

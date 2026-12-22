@@ -202,7 +202,7 @@ describe("release.yml", () => {
 
   it("signs in a job of its own that installs and runs nothing it does not list", () => {
     assert.ok(jobs["sign"], "no sign job");
-    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["helper", "release"]);
+    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["helper", "helper-fallback", "release"]);
     assert.ok((jobs["sign"].if ?? "").includes("always()") && (jobs["sign"].if ?? "").includes("needs.release.outputs.published == 'true'"));
     // Exactly these steps, and the signing step runs exactly these commands.
     assert.deepEqual(sign.map(stepId), [

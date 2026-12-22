@@ -579,28 +579,23 @@ jobs:
             echo "::notice title=Mac output helper::helper/macos/build-app.sh is not in this tree, so no helper is built for v${V}."
           fi
 
-  # The Mac output helper, one zip per architecture, built on macOS.
+  # The Mac output helper, one zip per architecture, both built on one macOS runner,
+  # one after the other: x86_64 is cross-compiled on Apple silicon, so a second
+  # Mac would only be a second wait for GitHub's short macOS pool.
   #
   # Built BEFORE the release is created and handed to the artifacts job as a
   # workflow artifact, because a published release cannot be added to (see the
-  # note on the release step below). A failure here, or a hand on the cancel
-  # button, costs the release its helper zips and nothing else: the artifacts job
-  # runs whatever this one does, and attaches the zips only if they exist.
+  # note on the release step below). Each architecture is a step of its own
+  # (.github/actions/helper-arch) that may fail without stopping the other, which
+  # still builds and uploads; the job ends failed when either did not build, and
+  # says which. What it did not upload, the fallback job below builds.
   helper:
     needs: [release, helper-gate]
     if: ${{ always() && needs.release.outputs.published == 'true' && needs.helper-gate.outputs.present == 'true' }}
     runs-on: macos-15
-    # One runner per architecture, side by side: CEF ships a framework per
-    # architecture, so the two builds share nothing and need not wait for each
-    # other. Either failing fails the job, so `needs.helper.result` is still
-    # "success" only when both zips exist.
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, x86_64]
-    # Chromium's framework is most of the app and the build is long; a hung build
+    # Chromium's framework is most of the app and the builds are long; a hung build
     # must not hold the release for ever, since the artifacts job waits on this.
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -616,7 +611,7 @@ jobs:
       # `$/` self-repository syntax and fails the workflow on it, so `./` it is.
       - uses: ./.github/actions/select-xcode # zizmor: ignore[self-repository]
 
-      # The Xcode that was just selected, for the cache key below: ninja reruns a
+      # The Xcode that was just selected, for the cache key: ninja reruns a
       # command when its text changes, not when the compiler behind it does.
       - name: Read the Xcode version
         id: toolchain
@@ -628,83 +623,126 @@ jobs:
         with:
           node-version: 24
 
-      # The compiled CEF wrapper and the cmake/ninja venv, which are two of the
-      # three minutes a build takes and change only with the CEF pin, the build
-      # tools or our CEF host. CEF itself is not cached: it is downloaded and its
-      # checksums checked on every run (fetch-cef.sh), so what this restores is
-      # only ever objects compiled by an earlier release run on beta or main; no
-      # pull request run writes a cache these runs can read. The Swift app is
-      # always built fresh, since the release version is stamped into it and the
-      # helper's updater compares that, so a reused app would update forever.
-      - name: Restore the CEF wrapper build
-        id: cef-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Build arm64
+        id: arm64
+        continue-on-error: true
+        uses: ./.github/actions/helper-arch # zizmor: ignore[self-repository]
         with:
-          path: |
-            helper/macos/.cef-build/${{ matrix.arch }}
-            helper/macos/.tools
-          key: helper-cef-${{ matrix.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('helper/macos/cef.json', 'helper/macos/build-tools.txt') }}-${{ hashFiles('helper/macos/CEFHost/**') }}
-          # A change to our CEF host alone still reuses the wrapper: ninja rebuilds
-          # only what changed.
-          restore-keys: |
-            helper-cef-${{ matrix.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('helper/macos/cef.json', 'helper/macos/build-tools.txt') }}-
+          arch: arm64
+          version: ${{ needs.release.outputs.version }}
+          xcode: ${{ steps.toolchain.outputs.xcode }}
 
-      - name: Build and package the architecture
+      - name: Build x86_64
+        id: x86_64
+        continue-on-error: true
+        uses: ./.github/actions/helper-arch # zizmor: ignore[self-repository]
+        with:
+          arch: x86_64
+          version: ${{ needs.release.outputs.version }}
+          xcode: ${{ steps.toolchain.outputs.xcode }}
+
+      # continue-on-error leaves a failed architecture's step green, so the job's
+      # colour is decided here, and the fallback job reads it.
+      - name: Fail when an architecture did not build
         env:
-          V: ${{ needs.release.outputs.version }}
-          ARCH: ${{ matrix.arch }}
+          OUTCOMES: arm64=${{ steps.arm64.outcome }} x86_64=${{ steps.x86_64.outcome }}
+        run: &helper-outcomes |
+          set -euo pipefail
+          failed=()
+          for pair in $OUTCOMES; do
+            case "${pair#*=}" in
+              success | skipped) ;;
+              *) failed+=("${pair%%=*}") ;;
+            esac
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error title=Mac output helper::the ${failed[*]} build did not succeed on this runner"
+            exit 1
+          fi
+
+  # The architectures the helper job did not upload, on GitHub's Intel Mac runner,
+  # which is a pool of its own: the helper job's Apple silicon pool is the one
+  # that has left releases waiting (v1.31.0's arm64 job was cancelled with no
+  # runner after 15 minutes). Runs when the helper job did not succeed, whether it
+  # failed, was cancelled with no runner, or timed out, and decides what to build
+  # by the artifacts there are, not by that job's outputs, which a job that never
+  # ran does not have. Nothing it checks runs the built app, so an arm64 build is
+  # checked here as it is on Apple silicon.
+  helper-fallback:
+    name: helper fallback (Intel)
+    needs: [release, helper-gate, helper]
+    if: ${{ !cancelled() && needs.release.outputs.published == 'true' && needs.helper-gate.outputs.present == 'true' && needs.helper.result != 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # The helper's architectures, as the artifacts job lists them.
+      ARCHES: arm64 x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: v${{ needs.release.outputs.version }} # the tagged tree, not the branch
+
+      - name: Fetch what the helper job uploaded
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: output-helper-*
+          merge-multiple: true
+          path: helper-built
+
+      - name: Which architectures are missing
+        id: missing
         run: |
           set -euo pipefail
-          mkdir -p helper-dist
-          arch="$ARCH"
-          out="$RUNNER_TEMP/helper-$arch"
-          OUT="$out" helper/macos/build-app.sh --arch "$arch"
-          app="$out/StageUtilityOutput.app"
+          for arch in $ARCHES; do
+            if [ -f "helper-built/StageUtilityOutput-$arch.zip" ]; then
+              echo "$arch=false" >> "$GITHUB_OUTPUT"
+              echo "$arch was built by the helper job"
+            else
+              echo "$arch=true" >> "$GITHUB_OUTPUT"
+              echo "[release] building $arch on the Intel fallback: the helper job did not upload it"
+            fi
+          done
+          rm -rf helper-built
 
-          # What was built is checked before it ships: the right architecture,
-          # this release's version, and a signature that holds.
-          test "$(lipo -archs "$app/Contents/MacOS/StageUtilityOutput")" = "$arch" \
-            || { echo "::error::$arch build is not $arch"; exit 1; }
-          got=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
-          test "$got" = "$V" || { echo "::error::$arch helper reports version $got, not $V"; exit 1; }
-          # Not --deep: it reports the versioned Chromium framework as missing,
-          # although a plain --strict verifies every nested item including it.
-          # This is the same check helper/macos/build-app.sh ends with.
-          codesign --verify --strict "$app"
+      - uses: ./.github/actions/select-xcode # zizmor: ignore[self-repository]
 
-          # ditto keeps the framework's symlinks and the bundle layout, with the
-          # app at the top of the zip, which is where the installer looks.
-          zip="helper-dist/StageUtilityOutput-$arch.zip"
-          ditto -c -k --keepParent "$app" "$zip"
+      - name: Read the Xcode version
+        id: toolchain
+        run: |
+          set -euo pipefail
+          echo "xcode=$(xcodebuild -version | tr -c 'A-Za-z0-9.\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
-          # And the zip is checked the way a Mac will meet it: unpacked, signed.
-          check="$RUNNER_TEMP/check-$arch"
-          mkdir -p "$check"
-          ditto -x -k "$zip" "$check"
-          codesign --verify --strict "$check/StageUtilityOutput.app"
-          ls -l helper-dist
-          # For people reading the log. Not uploaded: GitHub serves each release
-          # asset's SHA-256 as its `digest`, and that is what the server and the
-          # installer verify the zips against. Their signatures are made in the
-          # sign job, which holds the signing key; this job does not.
-          ( cd helper-dist && shasum -a 256 StageUtilityOutput-*.zip )
-
-      - name: Save the CEF wrapper build
-        if: ${{ steps.cef-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          path: |
-            helper/macos/.cef-build/${{ matrix.arch }}
-            helper/macos/.tools
-          key: ${{ steps.cef-cache.outputs.cache-primary-key }}
+          node-version: 24
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Build arm64
+        id: arm64
+        if: steps.missing.outputs.arm64 == 'true'
+        continue-on-error: true
+        uses: ./.github/actions/helper-arch # zizmor: ignore[self-repository]
         with:
-          # One per architecture; the sign and artifacts jobs fetch both by pattern.
-          name: output-helper-${{ matrix.arch }}
-          path: helper-dist/
-          if-no-files-found: error
-          retention-days: 1
+          arch: arm64
+          version: ${{ needs.release.outputs.version }}
+          xcode: ${{ steps.toolchain.outputs.xcode }}
+
+      - name: Build x86_64
+        id: x86_64
+        if: steps.missing.outputs.x86_64 == 'true'
+        continue-on-error: true
+        uses: ./.github/actions/helper-arch # zizmor: ignore[self-repository]
+        with:
+          arch: x86_64
+          version: ${{ needs.release.outputs.version }}
+          xcode: ${{ steps.toolchain.outputs.xcode }}
+
+      - name: Fail when an architecture did not build
+        env:
+          OUTCOMES: arm64=${{ steps.arm64.outcome }} x86_64=${{ steps.x86_64.outcome }}
+        run: *helper-outcomes
 
   # The release's signature of every payload a machine updates itself from.
   #
@@ -717,7 +755,7 @@ jobs:
   # does not stop the release: the artifacts job publishes without signatures,
   # and says so, since a tag with no release is a deployment that cannot update.
   sign:
-    needs: [release, helper]
+    needs: [release, helper, helper-fallback]
     if: ${{ always() && needs.release.outputs.published == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -765,7 +803,8 @@ jobs:
           name: release-signatures
           path: sig-dist/
           if-no-files-found: error
-          retention-days: 1
+          # As every artifact here: a week, for a re-run of failed jobs.
+          retention-days: 7
 
   # The web build and the per-platform archives, beside the helper rather than
   # after it: they need nothing from it, and building them used to start only
@@ -843,6 +882,7 @@ jobs:
           if-no-files-found: error
           # A week, not a day: "Re-run failed jobs" after a stable release stopped for
           # a missing helper does not re-run this job, and publishes this artifact.
+          # Every artifact a re-run may read is kept as long.
           retention-days: 7
 
   # Downloadable installs, attached to the release the job above just published.
@@ -852,13 +892,14 @@ jobs:
   # which prebuilt sharp goes into the archive's node_modules/, both downloaded and
   # checked against their published hashes. Five archives take about half a minute.
   artifacts:
-    # `helper` is a need so its zips can go into the release in the one create
-    # call. The `always()` below runs this job whether the helper was skipped,
-    # failed, cancelled or passed, and the archives wait for the helper job to
-    # finish, up to its 60 minute timeout plus any wait for a macOS runner. A
+    # `helper` and `helper-fallback` are needs so their zips can go into the
+    # release in the one create call. The `always()` below runs this job whether the helper was skipped,
+    # failed, cancelled or passed, and the archives wait for the helper job and
+    # its fallback to finish, up to their 90 minute timeouts plus any wait for a
+    # macOS runner. A
     # missing helper build stops a stable release before it is published, and is
     # announced on a beta: the "Check the Mac output helper" step below.
-    needs: [release, archives, helper-gate, helper, sign]
+    needs: [release, archives, helper-gate, helper, helper-fallback, sign]
     # `always()`, not the default success(): once the tag is pushed the
     # archives must follow whatever happens to the release job afterwards — a
     # failed status write, or a hand on the cancel button — because a tag with
@@ -898,8 +939,8 @@ jobs:
           path: dist
 
       - name: Fetch the Mac output helper
-        # Every architecture that built and verified, whether or not the other
-        # did. `needs.helper.result` is the whole matrix's, so gating on it once
+        # Every architecture that built and verified, by the helper job or its
+        # fallback, whether or not the other did. Gating on a job's result once
         # dropped arm64's good zip because x86_64 never got a runner (v1.29.1-beta.5).
         # A missing architecture stops a stable release and leaves a beta without
         # it (the next step), and the installer does NOT recover from a release

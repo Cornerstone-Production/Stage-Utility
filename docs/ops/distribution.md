@@ -132,8 +132,8 @@ after verifying that list's signature (`gpg`) against the release keys pinned in
 `github.com/nodejs/release-keys` when the Node team rotates a signer.
 
 When the release's tree has the [Mac output helper](../kiosk-devices.md#installing-the-mac-output-helper)
-(`helper/macos/build-app.sh`), it is built too, on two macOS runners side by side, one
-per architecture, and the same release carries two more assets:
+(`helper/macos/build-app.sh`), it is built too, one zip per architecture, and the same
+release carries two more assets:
 
 ```
 StageUtilityOutput-arm64.zip
@@ -146,12 +146,20 @@ never reads them. Like the archives, they are verified against the SHA-256 `dige
 the releases API lists for the asset; no checksum file is published beside them. A
 release made before GitHub began serving asset digests (2025) has none, and its zips
 cannot be verified, so a server running one refuses them. A tree without the
-build script skips the job and releases as before. The two architectures build
-independently, and the archives are built beside them, but publishing waits for both,
-up to their 60-minute timeout.
+build script skips the helper jobs and releases as before.
 
-An architecture that fails, is cancelled or never gets a runner is handled by the kind of
-release:
+Both architectures build on one Apple silicon runner (`macos-15`), one after the other,
+x86_64 cross-compiled, through `.github/actions/helper-arch`. One that fails does not stop
+the other from building and uploading; the job then ends failed, naming it. When that job
+does not succeed, whether a build failed or GitHub never gave it a runner (it cancels a
+job that waits about 15 minutes for one), a fallback job builds whichever zips are
+missing on GitHub's Intel Mac runner (`macos-15-intel`), a separate pool, from the same
+tagged tree and with the same checks. Nothing those checks do runs the built app, so an
+arm64 build is checked on Intel as it is on Apple silicon. The archives are built beside
+the helper; publishing waits for the helper job and its fallback, each bounded at 90
+minutes.
+
+An architecture that neither job built is handled by the kind of release:
 
 - **A beta** is published without that zip and its signature, with an error annotation
   naming the architecture. The next beta carries it.
@@ -164,14 +172,13 @@ release:
 
   The tag stays pushed with no release, which no server updates to. Press **Re-run failed
   jobs** on that run (`gh run rerun <run-id> --failed`) within a week. GitHub re-runs the
-  failed jobs and the jobs that need them, so the helper builds again, the `sign` job signs
-  both zips, and the artifacts job publishes every asset. The jobs that succeeded are not
-  re-run and keep their outputs, so the release job does not bump or tag again, and the
-  archives are taken from the first attempt's artifact, which is kept for 7 days. If the
-  helper job shows as cancelled and the re-run leaves it out, re-run that job from its own
-  page instead; that also re-runs the jobs after it. Do not press **Re-run all jobs**: the
-  release job runs again, finds the version already tagged, and stands down, publishing
-  nothing.
+  failed and cancelled jobs and the jobs that need them, so the helper builds again (on the
+  fallback if Apple silicon is still short), the `sign` job signs both zips, and the
+  artifacts job publishes every asset. The jobs that succeeded are not re-run and keep
+  their outputs, so the release job does not bump or tag again, and the archives are
+  taken from the first attempt's artifact; every release artifact is kept for 7 days. Do
+  not press **Re-run all jobs**: the release job runs again, finds the version already
+  tagged, and stands down, publishing nothing.
 
 The assets are made before the release is created, because releases in this
 repository are immutable: a published release cannot be added to, so a missing asset
@@ -190,7 +197,8 @@ re-run.
 
 The app is compiled fresh for every release, since the version is stamped into it and
 the helper's updater compares that. What is cached between release runs is the
-compiled CEF wrapper and the cmake and ninja tools, per architecture, keyed on
+compiled CEF wrapper and the cmake and ninja tools, per architecture and per runner
+architecture, keyed on the selected Xcode,
 `helper/macos/cef.json`, `build-tools.txt` and `CEFHost/`; CEF itself is downloaded and
 its checksums checked every time. Only release runs on `beta` and `main` write that
 cache.

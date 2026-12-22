@@ -22,6 +22,7 @@ import { pushedTag } from "./release-tag-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW = path.join(HERE, "..", ".github", "workflows", "release.yml");
+const HELPER_ARCH = "./.github/actions/helper-arch";
 
 interface Step {
   name?: string;
@@ -29,6 +30,8 @@ interface Step {
   if?: string;
   uses?: string;
   run?: string;
+  shell?: string;
+  "continue-on-error"?: boolean;
   with?: Record<string, unknown>;
   env?: Record<string, string>;
 }
@@ -47,21 +50,29 @@ interface Job {
 }
 const doc = parse(fs.readFileSync(WORKFLOW, "utf8")) as { on?: { push?: { branches?: string[] } }; jobs: Record<string, Job> };
 const jobs = doc.jobs;
+// The one architecture's build, shared by the helper job and its Intel fallback.
+const action = parse(fs.readFileSync(path.join(HERE, "..", HELPER_ARCH, "action.yml"), "utf8")) as { runs: { using?: string; steps: Step[] } };
+const actionSteps = action.runs.steps;
+const actionBuild = actionSteps.find((st) => st.run?.includes("build-app.sh"));
+/** A job's per-architecture build steps, as `arch` per step. */
+const archBuilds = (j: Job): { step: Step; arch: string }[] =>
+  (j.steps ?? []).filter((st) => st.uses?.startsWith(HELPER_ARCH)).map((step) => ({ step, arch: String(step.with?.["arch"]) }));
 const needsOf = (j: Job): string[] => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
 
-type Ctx = { published: string; present: string; helperResult?: string };
+type Ctx = { published: string; present: string; helperResult?: string; cancelled?: boolean };
 
 /** Evaluate the subset of the expression language these `if`s use: always(),
- *  needs.<job>.outputs.<name> == '<literal>', needs.helper.result == '<literal>',
+ *  !cancelled(), needs.<job>.outputs.<name> == '<literal>', needs.helper.result == or != '<literal>',
  *  &&, and ||. Anything else throws, so a new shape is noticed rather than read as true. */
 function evaluate(expr: string, ctx: Ctx): boolean {
   const body = expr.replace(/^\$\{\{\s*/, "").replace(/\s*\}\}$/, "");
   const clauseHolds = (clause: string): boolean => {
     if (clause === "always()") return true;
-    const result = /^needs\.helper\.result == '([^']*)'$/.exec(clause);
+    if (clause === "!cancelled()") return ctx.cancelled !== true;
+    const result = /^needs\.helper\.result (==|!=) '([^']*)'$/.exec(clause);
     if (result) {
       if (ctx.helperResult === undefined) throw new Error("this evaluation has no helper result");
-      return ctx.helperResult === result[1];
+      return (ctx.helperResult === result[2]) === (result[1] === "==");
     }
     const m = /^needs\.([\w-]+)\.outputs\.(\w+) == '([^']*)'$/.exec(clause);
     if (!m) throw new Error(`cannot evaluate: ${clause}`);
@@ -128,48 +139,167 @@ describe("the helper job is gated on the build script being in the tree", () => 
     }
   });
 
-  it("builds both architectures, one runner each, through build-app.sh --arch and zips each", () => {
-    assert.deepEqual(helper.strategy?.matrix?.["arch"], ["arm64", "x86_64"]);
-    const build = helper.steps?.find((s) => s.run?.includes("build-app.sh"));
-    assert.ok(build?.run);
-    assert.equal(build.env?.["ARCH"], "${{ matrix.arch }}");
-    assert.match(build.run, /arch="\$ARCH"/);
-    assert.match(build.run, /helper\/macos\/build-app\.sh --arch "\$arch"/);
-    assert.match(build.run, /StageUtilityOutput-\$arch\.zip"/);
+  it("builds both architectures on the one runner, each through the shared action, neither stopping the other", () => {
+    assert.equal(helper.strategy, undefined, "a matrix asks GitHub for a Mac per architecture");
+    const builds = archBuilds(helper);
+    assert.deepEqual(builds.map((b) => b.arch), ["arm64", "x86_64"]);
+    for (const { step, arch } of builds) {
+      assert.equal(step.id, arch);
+      assert.equal(step["continue-on-error"], true, `a failed ${arch} build would skip the other`);
+      assert.equal(step.if, undefined, `${arch} is not always built`);
+      assert.equal(step.with?.["version"], "${{ needs.release.outputs.version }}");
+      assert.equal(step.with?.["xcode"], "${{ steps.toolchain.outputs.xcode }}");
+    }
   });
 
-  it("caches only the compiled CEF wrapper and the build tools, per architecture, keyed on what builds them", () => {
-    const cache = helper.steps?.find((s) => s.uses?.startsWith("actions/cache/restore@"));
+  it("is a composite action that builds through build-app.sh --arch and uploads only its own architecture's directory", () => {
+    assert.equal(action.runs.using, "composite");
+    assert.ok(actionBuild?.run, "the action has no build step");
+    assert.equal(actionBuild.shell, "bash");
+    assert.equal(actionBuild.env?.["ARCH"], "${{ inputs.arch }}");
+    assert.equal(actionBuild.env?.["V"], "${{ inputs.version }}");
+    const upload = actionSteps.find((st) => st.uses?.startsWith("actions/upload-artifact@"));
+    assert.ok(upload, "the action uploads nothing");
+    assert.equal(actionSteps.at(-1), upload, "the upload is not the last step, so a failed check can still ship");
+    assert.equal(upload.with?.["name"], "output-helper-${{ inputs.arch }}");
+    // The build step's own shell, for both architectures one after the other in one tree,
+    // as the helper job runs them, with the tools a Mac has stood in for.
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-arch-"));
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-arch-bin-"));
+    try {
+      fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
+      fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), '#!/bin/bash\nset -e\nmkdir -p "$OUT/StageUtilityOutput.app/Contents/MacOS"\necho "$2" > "$OUT/StageUtilityOutput.app/Contents/MacOS/StageUtilityOutput"\n', { mode: 0o755 });
+      const stub = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+      stub("lipo", 'cat "$2"');
+      stub("PlistBuddy", 'echo "$V"');
+      stub("codesign", "exit 0");
+      stub("shasum", "exit 0");
+      // ditto -c -k --keepParent <app> <zip>, or ditto -x -k <zip> <dir>
+      stub("ditto", 'if [ "$1" = -c ]; then echo zip > "$5"; else mkdir -p "$4"; fi');
+      // The one absolute path in the step, stood in for like the rest.
+      const script = actionBuild.run.replaceAll("/usr/libexec/PlistBuddy", "PlistBuddy");
+      for (const arch of ["arm64", "x86_64"]) {
+        const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH ?? ""}`, RUNNER_TEMP: path.join(tree, "tmp"), ARCH: arch, V: "1.2.3" } });
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        const uploaded = path.join(tree, String(upload.with?.["path"]).replace("${{ inputs.arch }}", arch));
+        assert.deepEqual(fs.readdirSync(uploaded), [`StageUtilityOutput-${arch}.zip`], `the ${arch} artifact would carry another architecture's file`);
+      }
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it("caches only the compiled CEF wrapper and the build tools, per architecture and runner, keyed on what builds them", () => {
+    const cache = actionSteps.find((s) => s.uses?.startsWith("actions/cache/restore@"));
     assert.ok(cache, "no cache restore step");
     assert.match(cache.uses!, /^actions\/cache\/restore@[0-9a-f]{40}$/, "pinned to a commit");
     const paths = String(cache.with?.["path"]).trim().split("\n").map((l) => l.trim()).sort();
     // Not helper/macos/.cef: CEF itself is downloaded and checksum-checked every run.
-    assert.deepEqual(paths, ["helper/macos/.cef-build/${{ matrix.arch }}", "helper/macos/.tools"]);
+    assert.deepEqual(paths, ["helper/macos/.cef-build/${{ inputs.arch }}", "helper/macos/.tools"]);
     const key = String(cache.with?.["key"]);
-    for (const part of ["${{ matrix.arch }}", "helper/macos/cef.json", "helper/macos/build-tools.txt", "helper/macos/CEFHost/**"]) assert.ok(key.includes(part), `the key does not depend on ${part}`);
-    const steps = helper.steps ?? [];
-    // ninja does not notice a new compiler, so objects built by another Xcode must not be restored.
-    const toolchain = steps.find((s) => s.id === "toolchain");
-    assert.match(toolchain?.run ?? "", /xcodebuild -version/, "the toolchain step does not read the Xcode version");
-    const selectXcode = steps.findIndex((s) => s.uses?.endsWith("/.github/actions/select-xcode"));
-    assert.ok(selectXcode >= 0, "the helper job does not select Xcode");
-    assert.ok(selectXcode < steps.indexOf(toolchain!), "the version is read before Xcode is selected");
-    assert.ok(steps.indexOf(toolchain!) < steps.indexOf(cache), "the version is read before the cache is restored");
-    const xcode = "${{ steps.toolchain.outputs.xcode }}";
-    assert.ok(key.includes(xcode), "the key does not depend on the Xcode version");
-    assert.ok(String(cache.with?.["restore-keys"]).includes(xcode), "restore-keys can restore objects built by another Xcode");
-    assert.ok(steps.indexOf(cache) < steps.findIndex((s) => s.run?.includes("build-app.sh")), "restored before the build");
+    const restoreKeys = String(cache.with?.["restore-keys"]);
+    // runner.arch: the Intel fallback must not restore a venv or CMake cache made on Apple silicon.
+    // inputs.xcode: ninja does not notice a new compiler, so objects built by another Xcode must not be restored.
+    for (const part of ["${{ inputs.arch }}", "${{ runner.arch }}", "${{ inputs.xcode }}", "helper/macos/cef.json", "helper/macos/build-tools.txt", "helper/macos/CEFHost/**"]) assert.ok(key.includes(part), `the key does not depend on ${part}`);
+    for (const part of ["${{ inputs.arch }}", "${{ runner.arch }}", "${{ inputs.xcode }}"]) assert.ok(restoreKeys.includes(part), `restore-keys can restore a cache made without regard to ${part}`);
+    assert.ok(actionSteps.indexOf(cache) < actionSteps.indexOf(actionBuild!), "restored before the build");
+    // Each job selects Xcode and reads its version before it builds.
+    for (const job of [helper, jobs["helper-fallback"]]) {
+      const steps = job.steps ?? [];
+      const toolchain = steps.find((s) => s.id === "toolchain");
+      assert.match(toolchain?.run ?? "", /xcodebuild -version/, "the toolchain step does not read the Xcode version");
+      const selectXcode = steps.findIndex((s) => s.uses?.endsWith("/.github/actions/select-xcode"));
+      assert.ok(selectXcode >= 0 && selectXcode < steps.indexOf(toolchain!), "the version is read before Xcode is selected");
+      for (const { step } of archBuilds(job)) assert.ok(steps.indexOf(toolchain!) < steps.indexOf(step), "built before the version is read");
+    }
   });
 
   it("saves the CEF wrapper under the key it restored, after the build", () => {
-    const steps = helper.steps ?? [];
-    const restore = steps.find((s) => s.uses?.startsWith("actions/cache/restore@"));
-    const save = steps.find((s) => s.uses?.startsWith("actions/cache/save@"));
+    const restore = actionSteps.find((s) => s.uses?.startsWith("actions/cache/restore@"));
+    const save = actionSteps.find((s) => s.uses?.startsWith("actions/cache/save@"));
     assert.ok(restore && save, "the cache is not split into a restore and a save");
     assert.match(save.uses!, /^actions\/cache\/save@[0-9a-f]{40}$/, "pinned to a commit");
     assert.equal(String(save.with?.["key"]), `\${{ steps.${restore.id}.outputs.cache-primary-key }}`, "the save does not use the restore's key");
     assert.deepEqual(String(save.with?.["path"]).trim(), String(restore.with?.["path"]).trim(), "the save and the restore name different paths");
-    assert.ok(steps.indexOf(save) > steps.findIndex((s) => s.run?.includes("build-app.sh")), "saved before the build");
+    assert.ok(actionSteps.indexOf(save) > actionSteps.indexOf(actionBuild!), "saved before the build");
+  });
+
+  it("ends failed, naming it, when either architecture did not build, though each step stays green", () => {
+    for (const job of [helper, jobs["helper-fallback"]]) {
+      const steps = job.steps ?? [];
+      const last = steps.at(-1);
+      assert.equal(last?.name, "Fail when an architecture did not build");
+      assert.equal(last.if, undefined);
+      // Every build step's outcome reaches it.
+      assert.deepEqual(last.env?.["OUTCOMES"], archBuilds(job).map(({ arch }) => `${arch}=\${{ steps.${arch}.outcome }}`).join(" "));
+      const run = (OUTCOMES: string) => spawnSync("bash", ["-c", last.run!], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", OUTCOMES } });
+      const failed = run("arm64=success x86_64=failure");
+      assert.equal(failed.status, 1, "a failed x86_64 build left the job green");
+      assert.match(failed.stdout, /::error title=Mac output helper::the x86_64 build did not succeed/);
+      assert.equal(run("arm64=cancelled x86_64=success").status, 1);
+      assert.equal(run("arm64=success x86_64=success").status, 0);
+      // The fallback skips what the helper job built.
+      assert.equal(run("arm64=success x86_64=skipped").status, 0);
+    }
+  });
+});
+
+describe("the Intel fallback builds what the helper job did not", () => {
+  const fallback = jobs["helper-fallback"];
+
+  it("runs on GitHub's Intel Mac runner, a pool of its own, bounded", () => {
+    assert.ok(fallback, "no helper-fallback job");
+    assert.equal(fallback["runs-on"], "macos-15-intel");
+    assert.ok(typeof fallback["timeout-minutes"] === "number" && fallback["timeout-minutes"] <= 90);
+  });
+
+  it("runs when the helper job did not succeed, for a published tag with the helper, and not on a cancelled run", () => {
+    assert.deepEqual(needsOf(fallback).sort(), ["helper", "helper-gate", "release"]);
+    const run = (helperResult: string, published = "true", present = "true", cancelled = false) => evaluate(fallback.if as string, { published, present, helperResult, cancelled });
+    assert.equal(run("success"), false, "built again what the helper job built");
+    for (const r of ["failure", "cancelled", "skipped"]) assert.equal(run(r), true, `the helper job ${r} and nothing builds`);
+    assert.equal(run("failure", "false"), false, "a stand-down builds nothing");
+    assert.equal(run("failure", "true", "false"), false, "a tree without the helper builds nothing");
+    assert.equal(run("failure", "true", "true", true), false, "a cancelled run starts a Mac build");
+  });
+
+  it("builds each architecture with no zip from the helper job, and only those", () => {
+    const steps = fallback.steps ?? [];
+    const fetch = steps.find((st) => st.uses?.startsWith("actions/download-artifact@"));
+    const probe = steps.find((st) => st.id === "missing");
+    assert.ok(fetch && probe?.run, "the fallback does not look at what was uploaded");
+    assert.ok(steps.indexOf(fetch) < steps.indexOf(probe));
+    // Every name the action uploads matches the pattern.
+    const glob = new RegExp(`^${String(fetch.with?.["pattern"]).replace(/\*/g, ".*")}$`);
+    for (const arch of ["arm64", "x86_64"]) assert.match(`output-helper-${arch}`, glob);
+    assert.equal(fetch.with?.["merge-multiple"], true);
+    const builds = archBuilds(fallback);
+    assert.deepEqual(builds.map((b) => b.arch), archBuilds(jobs["helper"]).map((b) => b.arch));
+    for (const { step, arch } of builds) {
+      assert.equal(step.if, `steps.missing.outputs.${arch} == 'true'`);
+      assert.equal(step["continue-on-error"], true);
+    }
+    // The probe's own shell, with only x86_64 downloaded.
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-fallback-"));
+    try {
+      const dir = path.join(tree, String(fetch.with?.["path"]));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "StageUtilityOutput-x86_64.zip"), "x");
+      const out = path.join(tree, "out");
+      fs.writeFileSync(out, "");
+      const r = spawnSync("bash", ["-c", probe.run], { cwd: tree, encoding: "utf8", env: { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: out, ARCHES: String(fallback.env?.["ARCHES"]) } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(fs.readFileSync(out, "utf8").trim().split("\n").sort(), ["arm64=true", "x86_64=false"]);
+      assert.match(r.stdout, /\[release\] building arm64 on the Intel fallback/);
+      assert.equal(fs.existsSync(dir), false, "the downloaded zips are left where a build could pick them up");
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+    }
+  });
+
+  it("is waited for by the jobs that sign and publish the zips", () => {
+    for (const name of ["sign", "artifacts"]) assert.ok(needsOf(jobs[name]).includes("helper-fallback"), `${name} can run before the fallback's zip exists`);
   });
 });
 
@@ -248,9 +378,9 @@ describe("the release itself is unchanged by the helper", () => {
   });
 
   it("downloads every architecture that built, even when the other did not, by a pattern that matches each name", () => {
-    const upload = jobs["helper"].steps?.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
+    const upload = actionSteps.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
     assert.ok(upload, "upload step missing");
-    const names = (jobs["helper"].strategy?.matrix?.["arch"] as string[]).map((a) => String(upload.with?.["name"]).replace("${{ matrix.arch }}", a));
+    const names = archBuilds(jobs["helper"]).map(({ arch }) => String(upload.with?.["name"]).replace("${{ inputs.arch }}", arch));
     assert.deepEqual(names, ["output-helper-arm64", "output-helper-x86_64"]);
     for (const job of ["sign", "artifacts"]) {
       const download = jobs[job].steps?.find((s) => s.name === "Fetch the Mac output helper");
@@ -258,8 +388,8 @@ describe("the release itself is unchanged by the helper", () => {
       const glob = new RegExp(`^${String(download.with?.["pattern"]).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
       for (const n of names) assert.match(n, glob, `${job}'s pattern misses ${n}`);
       assert.equal(download.with?.["merge-multiple"], true, `${job} would put each zip in a folder of its own`);
-      // needs.helper.result is the whole matrix's: gating on it dropped arm64's good zip
-      // from v1.29.1-beta.5 because x86_64 never got a runner.
+      // Gating on a job's result dropped arm64's good zip from v1.29.1-beta.5 because
+      // x86_64 never got a runner; and a zip can come from either the helper job or its fallback.
       assert.equal(download.if, undefined, `${job} fetches the helper only when every architecture built`);
     }
   });
@@ -404,12 +534,13 @@ describe("the helper jobs hold only the permissions they use", () => {
     // The workflow's default is contents: read; these say so themselves.
     assert.deepEqual(jobs["helper-gate"].permissions, { contents: "read" });
     assert.deepEqual(jobs["helper"].permissions, { contents: "read" });
+    assert.deepEqual(jobs["helper-fallback"].permissions, { contents: "read" });
   });
 });
 
 describe("the helper's signature is verified the way its build script verifies it", () => {
   it("uses codesign --verify --strict, never --deep, on both the build and the unpacked zip", () => {
-    const build = jobs["helper"].steps?.find((st) => st.run?.includes("build-app.sh"));
+    const build = actionBuild;
     assert.ok(build?.run);
     // Comments explain why; only the commands count.
     const code = build.run.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
@@ -529,6 +660,7 @@ describe("a release run releases its own ref", () => {
     assert.deepEqual(refs.sort(), [
       `archives: ${TAG}`,
       `artifacts: ${TAG}`,
+      `helper-fallback: ${TAG}`,
       `helper-gate: ${TAG}`,
       `helper: ${TAG}`,
       "release: (default)",
@@ -565,5 +697,52 @@ describe("the release secrets live in the release environment", () => {
       assert.ok(needsOf(jobs[name]).includes("release"), `${name} does not wait for release`);
       assert.ok((jobs[name].if ?? "").includes("needs.release.outputs.published == 'true'"), `${name} can run without a published tag`);
     }
+  });
+});
+
+describe("a re-run of failed jobs finds what the first attempt made", () => {
+  // "Re-run failed jobs" re-runs the failed jobs and the jobs that need them; the rest
+  // keep their outputs and their artifacts, which the re-run reads. The archives job
+  // is never re-run for a missing helper build, so its artifact must outlive the wait
+  // for someone to press the button: every artifact is kept a week.
+  it("keeps every artifact the release uploads for 7 days", () => {
+    const uploads = [
+      ...Object.entries(jobs).flatMap(([name, j]) => (j.steps ?? []).filter((st) => st.uses?.startsWith("actions/upload-artifact@")).map((st) => `${name}: ${String(st.with?.["name"])}: ${String(st.with?.["retention-days"])}`)),
+      ...actionSteps.filter((st) => st.uses?.startsWith("actions/upload-artifact@")).map((st) => `helper-arch: ${String(st.with?.["name"])}: ${String(st.with?.["retention-days"])}`),
+    ].sort();
+    assert.deepEqual(uploads, [
+      "archives: archives: 7",
+      "helper-arch: output-helper-${{ inputs.arch }}: 7",
+      "sign: release-signatures: 7",
+    ]);
+  });
+
+  it("does not tag or bump in any job a re-run of the helper reaches", () => {
+    // The jobs that need the helper, directly or through another job, are the ones a re-run
+    // of failed jobs runs again. None of them may push, tag or bump.
+    const downstream = new Set<string>(["helper"]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const [name, j] of Object.entries(jobs)) {
+        if (downstream.has(name) || !needsOf(j).some((n) => downstream.has(n))) continue;
+        downstream.add(name);
+        grew = true;
+      }
+    }
+    assert.deepEqual([...downstream].sort(), ["artifacts", "helper", "helper-fallback", "sign"]);
+    for (const name of downstream) {
+      const text = JSON.stringify(jobs[name].steps ?? []);
+      assert.doesNotMatch(text, /git tag |npm version|git push --atomic/, `${name} would tag or bump again on a re-run`);
+    }
+    // The tag is made and pushed only in the release job, which needs nothing the helper does.
+    assert.ok(!needsOf(jobs["release"]).some((n) => downstream.has(n)));
+  });
+
+  it("signs both zips again on a re-run: the sign job is downstream of both builds and fetches every architecture", () => {
+    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["helper", "helper-fallback", "release"]);
+    const fetch = jobs["sign"].steps?.find((st) => st.name === "Fetch the Mac output helper");
+    // By pattern with no if: the zip a job uploaded in the first attempt and the one rebuilt in the re-run both arrive.
+    assert.equal(fetch?.with?.["pattern"], "output-helper-*");
+    assert.equal(fetch?.if, undefined);
   });
 });
