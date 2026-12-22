@@ -33,7 +33,7 @@ const TMP = tempDataDir("stage-step-down-", { home: true });
 
 const { Updater } = await import("./updater.js");
 const { parseReleases } = await import("./update/release-check.js");
-const { FIRST_SIGNED } = await import("../../scripts/update-gate.ts");
+const { FIRST_SIGNED } = await import("./release-tags.js");
 
 // Either side of FIRST_SIGNED, so moving it moves nothing here.
 const MAJOR = Number(/^v(\d+)\./.exec(FIRST_SIGNED)?.[1]) + 1;
