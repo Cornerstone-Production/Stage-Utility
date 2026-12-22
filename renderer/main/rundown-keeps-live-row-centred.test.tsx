@@ -305,6 +305,17 @@ describe("the live row stays centred while the layout settles", () => {
     }
   });
 
+  test("an item change that lands with a layout change in one commit keeps its smooth scroll", async () => {
+    // A refetch that changes the department columns can arrive with the item
+    // that went live: both effects fire in one commit, and the instant layout
+    // scroll must not overwrite the item change's animation.
+    await mount({ cols: 1 });
+    env.cols = 5;
+    await rerender({ currentItemId: "i14", cols: 5 });
+    assert.equal(last()!.behavior, "smooth", `the item change ended in a jump: ${JSON.stringify(calls)}`);
+    assert.equal(last()!.top, expectedTop());
+  });
+
   test("a column array rebuilt with the same columns (an SPL push as the item ends) does not cut the smooth scroll short", async () => {
     await mount();
     await rerender({ currentItemId: "i14", freshColumns: true });

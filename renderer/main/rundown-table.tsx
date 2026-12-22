@@ -199,7 +199,9 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
  * their own, the width fit shrinking the type a step per render, a web font
  * loading (the measured height). Measured once, the row was scrolled to where a
  * layout about to change had put it, and on a wall it was often off screen when
- * the layout landed. These re-centre at once, and never over a hand scroll.
+ * the layout landed. These re-centre at once, and never over a hand scroll. Both in one commit (a refetch that
+ * brings columns with the item that went live) is a `resume`: its animation is
+ * not overwritten by the instant one.
  *
  * A hand scroll is told by its input, not by watching scrollTop: this hook's own
  * smooth scroll moves scrollTop too, and the browser's scroll anchoring moves it
@@ -250,23 +252,23 @@ function useKeepLiveRowCentred(
   }, [wrapRef, enabled]);
 
   const { currentItemId, items, textScale } = resume;
-  useLayoutEffect(() => {
-    if (!enabled) return;
-    byHandRef.current = false;
-    const row = rowRef.current;
-    if (!row) return;
-    scrollRowIntoView(row, scrolledRef.current);
-    scrolledRef.current = true;
-  }, [rowRef, enabled, currentItemId, items, textScale]);
-
   const { width, height, fitScale, columnKeys, textSizeClass } = layout;
+  // What the last scroll followed, to tell a `resume` change from a `layout` one
+  // when both land in one commit: the resume wins, its smooth scroll is not
+  // overwritten by an instant one. null while disabled, so enabling is a resume.
+  const followedRef = useRef<typeof resume | null>(null);
   useLayoutEffect(() => {
-    if (!enabled || byHandRef.current) return;
+    if (!enabled) { followedRef.current = null; return; }
+    const prev = followedRef.current;
+    followedRef.current = { currentItemId, items, textScale };
+    const resumed = !prev || prev.currentItemId !== currentItemId || prev.items !== items || prev.textScale !== textScale;
+    if (resumed) byHandRef.current = false;
+    else if (byHandRef.current) return;
     const row = rowRef.current;
     if (!row) return;
-    scrollRowIntoView(row, false);
+    scrollRowIntoView(row, resumed && scrolledRef.current);
     scrolledRef.current = true;
-  }, [rowRef, enabled, width, height, fitScale, columnKeys, textSizeClass]);
+  }, [rowRef, enabled, currentItemId, items, textScale, width, height, fitScale, columnKeys, textSizeClass]);
 }
 
 export interface RundownColumn {
