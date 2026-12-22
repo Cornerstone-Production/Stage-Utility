@@ -76,15 +76,56 @@ import Testing
     #expect(w.second(sent: 60, repeated: 0, dropped: 0) == [.caughtUp(afterSeconds: LagWatch.recoverySeconds + 1)])
   }
 
-  /// A stalled page is reloaded once per stall, not every second after it.
-  @Test func aStallIsReportedOnTheOneSecondThatReachesIt() {
+  /// A stalled page is reloaded on the second that reaches the stall, and again
+  /// while it stays silent, backing off (`Backoff.reloadDelay`, never under
+  /// `stallSeconds`) to every `reloadCap`: not every second, and not only once.
+  @Test func aStallIsRetriedWithABackoffWhileItStaysSilent() {
     var w = CardWatch()
     _ = w.second(sent: 60, repeated: 0, dropped: 0)
     var stalls: [CardWatch.Event] = []
-    for _ in 0..<(CardWatch.stallSeconds * 3) {
+    for _ in 0..<100 {
       stalls += w.second(sent: 60, repeated: 60, dropped: 0).filter { if case .stalled = $0 { return true } else { return false } }
     }
-    #expect(stalls == [.stalled(seconds: CardWatch.stallSeconds)])
+    #expect(
+      stalls == [
+        .stalled(seconds: 5, attempt: 1, retryIn: 5),
+        .stalled(seconds: 10, attempt: 2, retryIn: 5),
+        .stalled(seconds: 15, attempt: 3, retryIn: 8),
+        .stalled(seconds: 23, attempt: 4, retryIn: 16),
+        .stalled(seconds: 39, attempt: 5, retryIn: 30),
+        .stalled(seconds: 69, attempt: 6, retryIn: 30),
+        .stalled(seconds: 99, attempt: 7, retryIn: 30),
+      ])
+    #expect(w.silence == .stopped)
+  }
+
+  /// A page that draws again ends the retries, and its next stall starts the
+  /// schedule over at the first attempt. Seconds with nothing sent do not count.
+  @Test func drawingAgainEndsTheRetries() {
+    var w = CardWatch()
+    _ = w.second(sent: 60, repeated: 0, dropped: 0)
+    func stalls(_ seconds: Int, nothingSentAt: Int = -1) -> [CardWatch.Event] {
+      (0..<seconds).flatMap { n in
+        let sent = n == nothingSentAt ? 0 : 60
+        return w.second(sent: sent, repeated: sent, dropped: 0).filter {
+          if case .stalled = $0 { return true } else { return false }
+        }
+      }
+    }
+    #expect(stalls(12) == [.stalled(seconds: 5, attempt: 1, retryIn: 5), .stalled(seconds: 10, attempt: 2, retryIn: 5)])
+    #expect(w.second(sent: 60, repeated: 59, dropped: 0).contains(.drawingAgain))
+    #expect(w.silence == nil)
+    #expect(
+      stalls(24, nothingSentAt: 2) == [
+        .stalled(seconds: 5, attempt: 1, retryIn: 5), .stalled(seconds: 10, attempt: 2, retryIn: 5),
+        .stalled(seconds: 15, attempt: 3, retryIn: 8), .stalled(seconds: 23, attempt: 4, retryIn: 16),
+      ])
+  }
+
+  @Test func eachReloadIsItsOwnLogLine() {
+    #expect(
+      StatusText.stallLine(label: "SDI 1", seconds: 23, attempt: 4, retryIn: 16)
+        == "SDI 1: the page has drawn no new picture for 23 s; reloading it (attempt 4), again in 16 s if it stays silent, backing off to every 30 s")
   }
 
   /// One new picture ends the run, so a page that draws now and then is never
@@ -97,7 +138,7 @@ import Testing
       let fresh = n % (CardWatch.stallSeconds - 1) == 0 ? 1 : 0
       events += w.second(sent: 60, repeated: 60 - fresh, dropped: 0)
     }
-    #expect(!events.contains(.stalled(seconds: CardWatch.stallSeconds)))
+    #expect(!events.contains { if case .stalled = $0 { return true } else { return false } })
   }
 
   /// A second in which the clock sent nothing (a port closed or lost) says nothing

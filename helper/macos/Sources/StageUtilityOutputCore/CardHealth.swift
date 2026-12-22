@@ -83,7 +83,12 @@ public struct LagWatch: Equatable {
 /// Every request for a frame paints, even when nothing on the page changed (see
 /// `begin_frame` in stage_cef_host.h), so a second with no new picture at all means
 /// the page has stopped, not that it is idle. After `stallSeconds` of those in a
-/// row it is reported stalled, once, and the owner reloads the page. A page that has
+/// row it is reported stalled, and the owner reloads the page. A page still silent
+/// after that is reported again, and reloaded again, on `Backoff.reloadDelay`'s
+/// schedule with `stallSeconds` as the shortest wait, so a reload always has as long
+/// to draw as the stall took to notice: at 5, 10, 15, 23 and 39 s of silence, then
+/// every `Backoff.reloadCap` (30 s). One new picture ends the run and the schedule
+/// starts over at the next stall. A page that has
 /// never handed over a picture `noPictureSeconds` after the output started sending
 /// is reported too: the card is sending its black pre-roll, and the frame rate
 /// alone would read as healthy. Either way `silence` says so until a picture comes.
@@ -91,8 +96,10 @@ public struct CardWatch: Equatable {
   public enum Event: Equatable {
     case fellBehind(repeated: Int, dropped: Int)
     case caughtUp(afterSeconds: Int)
-    /// No new picture for this many seconds, after the page had drawn.
-    case stalled(seconds: Int)
+    /// No new picture for `seconds`, after the page had drawn: reload number
+    /// `attempt` of this stall, and the next comes in `retryIn` seconds if it stays
+    /// silent.
+    case stalled(seconds: Int, attempt: Int, retryIn: Int)
     /// Sending for this many seconds, and the page has never drawn.
     case noPicture(seconds: Int)
     /// A new picture, after one of the two above.
@@ -114,11 +121,21 @@ public struct CardWatch: Equatable {
   /// a second or two; a card output's begin frames paint even a blank page.
   public static let noPictureSeconds = 10
 
+  /// Seconds from reload `attempt` of a stall to the next, if the page stays silent:
+  /// the page-load backoff, but never shorter than `stallSeconds`.
+  public static func retryDelay(afterAttempt attempt: Int) -> Int {
+    max(stallSeconds, Int(Backoff.reloadDelay(failures: attempt)))
+  }
+
   public private(set) var drawing = false
   /// Why the output is not sending the page, while it is not; nil while it is.
   public private(set) var silence: Silence?
   private var lag = LagWatch()
   private var silentRun = 0
+  /// Reloads asked for in this run of silent seconds, and the silent second the
+  /// next is due at.
+  private var stallAttempts = 0
+  private var nextStallAt = CardWatch.stallSeconds
   private var undrawnRun = 0
 
   public init() {}
@@ -152,11 +169,16 @@ public struct CardWatch: Equatable {
     }
     if fresh > 0 {
       silentRun = 0
+      stallAttempts = 0
+      nextStallAt = CardWatch.stallSeconds
     } else if sent > 0 {
       silentRun += 1
-      if silentRun == CardWatch.stallSeconds {
+      if silentRun == nextStallAt {
         silence = .stopped
-        events.append(.stalled(seconds: silentRun))
+        stallAttempts += 1
+        let wait = CardWatch.retryDelay(afterAttempt: stallAttempts)
+        nextStallAt += wait
+        events.append(.stalled(seconds: silentRun, attempt: stallAttempts, retryIn: wait))
       }
     }
     return events

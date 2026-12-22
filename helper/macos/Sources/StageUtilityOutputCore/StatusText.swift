@@ -58,6 +58,12 @@ public enum StatusText {
     }
   }
 
+  /// The log line for each reload of a card output's stalled page (`CardWatch`):
+  /// every attempt says how long it has been silent and when the next comes.
+  public static func stallLine(label: String, seconds: Int, attempt: Int, retryIn: Int) -> String {
+    "\(label): the page has drawn no new picture for \(seconds) s; reloading it (attempt \(attempt)), again in \(retryIn) s if it stays silent, backing off to every \(Int(Backoff.reloadCap)) s"
+  }
+
   public static func outputLine(_ i: Input) -> String {
     if !i.enabled {
       return i.isMain ? "The Mac's desktop. Off, so the menu bar stays here." : "Turned off here"

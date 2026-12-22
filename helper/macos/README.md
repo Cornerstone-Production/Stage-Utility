@@ -466,7 +466,9 @@ locked.
   picture, 10 s after it started, reads "No picture from the page. Sending black" in
   place of its frame rate, and the log says so; health reports every frame repeated.
   A page that drew and then stopped for 5 s reads "No new picture from the page.
-  Reloading it" while it is reloaded. Both clear, with a log line, at the next picture.
+  Reloading it", and is reloaded, with a log line for each attempt, until it draws:
+  at 5, 10, 15, 23 and 39 s of silence, then every 30 s. Both clear, with a log
+  line, at the next picture.
 - **Health** is the scheduler's own count, as for every card output (see
   [Health](#health)); falling behind is logged at the server's line.
 
@@ -549,7 +551,8 @@ How those times were chosen, and where the 20 ms goes, is in
 The scheduler is the one count of what went out (`CardCounters`: scheduled, repeated,
 dropped, resyncs, skipped). Health is taken from it, and once a second it decides
 whether the output is falling behind (`CardWatch` and `LagWatch`, core, tested). A page
-that has drawn no new picture for 5 s is reloaded.
+that has drawn no new picture for 5 s is reloaded, and reloaded again on a backoff
+to every 30 s while it stays silent.
 
 **`--virtual-sdi <n>`** adds n card outputs named "SDI n (virtual)", keyed
 `virtual-sdi-n` (so each keeps its device id and binding between runs), kind `decklink`,

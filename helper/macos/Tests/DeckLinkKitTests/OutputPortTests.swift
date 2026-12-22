@@ -515,23 +515,33 @@ let softwareMode = DeckLinkOutputPort.State.running(mode: "16x4 at 59.94 on a so
     #expect(!log.lines.contains { $0.contains("falling behind") }, "\(log.lines)")
   }
 
-  /// A source with no new picture for five polls in a row is reported once, so its
-  /// owner reloads the page once, not every second after.
-  @Test func aSourceThatStopsDrawingIsReportedOnce() {
+  /// A source with no new picture for five polls in a row is reported, so its owner
+  /// reloads the page, and reported again on `CardWatch`'s backoff while it stays
+  /// silent: not every second, and not only once. A new picture ends it.
+  @Test func aSourceThatStopsDrawingIsReportedUntilItDrawsAgain() {
     let source = NumberedSource()
     let port = softwarePort(source)
     defer { port.close() }
-    let stalls = Locked(0)
-    port.onSourceStalled = { stalls.value += 1 }
+    let stalls = Locked<[[Int]]>([])
+    port.onSourceStalled = { seconds, attempt, retryIn in stalls.value.append([seconds, attempt, retryIn]) }
     port.open(videoMode: nil)
     port.fakeTick(10)
     port.pollForTest()
     source.missingNow = true
-    for _ in 0..<(CardWatch.stallSeconds * 3) {
+    for _ in 0..<40 {
       port.fakeTick(10)
       port.pollForTest()
     }
-    #expect(stalls.value == 1)
+    #expect(stalls.value == [[5, 1, 5], [10, 2, 5], [15, 3, 8], [23, 4, 16], [39, 5, 30]])
+    source.missingNow = false
+    port.fakeTick(10)
+    port.pollForTest()
+    #expect(port.status.silence == nil)
+    for _ in 0..<40 {
+      port.fakeTick(10)
+      port.pollForTest()
+    }
+    #expect(stalls.value.count == 5)
   }
 
   /// A running port whose page has never drawn sends its black pre-roll at the full
