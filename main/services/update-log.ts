@@ -15,11 +15,17 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { getUserDataPath } from "./app-paths.js";
+import { errorMessage } from "./errors.js";
 import { addLogLine } from "./log-buffer.js";
+import { RepeatLog } from "./repeat-log.js";
+import { scrubCause } from "./scrub.js";
 import { trimFileToLastBytes } from "./trim-file.js";
 
 const MAX_BYTES = 128 * 1024; // hard cap on the on-disk update log (~128 KB)
 const REPLAY_LINES = 150; // how much of the tail to surface in /log at startup
+
+/** A write that fails keeps failing (a full or read-only disk): said once per outage. */
+const writeErrors = new RepeatLog("[update-log] could not write update.log:");
 
 export function updateLogPath(): string {
   return path.join(getUserDataPath(), "update.log");
@@ -33,15 +39,21 @@ export function logUpdateEvent(msg: string): void {
 }
 
 /** Append `line`, one timestamped file line for each line of it, then trim the file
- *  back under the cap. Never throws. */
+ *  back under the cap. Never throws: a failed write is reported on the console (the
+ *  line itself is already there, from logUpdateEvent) once per outage, and the line
+ *  is not kept. */
 function appendUpdateLog(line: string): void {
   try {
     const at = new Date().toISOString();
     fs.appendFileSync(updateLogPath(), `${line.split(/\r?\n/).map((part) => `${at} ${part}`).join("\n")}\n`);
-    trimUpdateLog();
-  } catch {
-    /* logging must never break the app */
+  } catch (err) {
+    const failed = writeErrors.fail(`${scrubCause(errorMessage(err))} — the update will not be readable after the restart`, Date.now());
+    if (failed.line) console.error(failed.line);
+    return;
   }
+  const healed = writeErrors.ok(Date.now());
+  if (healed.line) console.log(healed.line);
+  trimUpdateLog();
 }
 
 /** Keep only the last MAX_BYTES of the file, cut at a line boundary. */

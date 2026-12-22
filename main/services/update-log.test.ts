@@ -3,7 +3,8 @@
 // An update's output reaches update.log two ways: logUpdateEvent, one timestamped
 // line per call, and scripts/update.sh, which appends the tail of its own output
 // as it is, with no timestamp. A message of several lines, or a tail, must replay
-// as the lines it was, at the time it happened.
+// as the lines it was, at the time it happened. A write that fails is said once per
+// outage, not once per line.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -15,7 +16,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-utility-update-log-");
 
 const { getLogLines } = await import("./log-buffer.js");
-const { initUpdateLog, logUpdateEvent, updateLogPath } = await import("./update-log.js");
+const { initUpdateLog, logUpdateEvent, readUpdateLogTail, updateLogPath } = await import("./update-log.js");
 
 beforeEach(() => fs.rmSync(updateLogPath(), { force: true }));
 
@@ -52,4 +53,31 @@ describe("replaying update.log into /log", () => {
     ]);
     assert.deepEqual(got.map((l) => l.t), Array(3).fill("2026-01-02T03:04:05.000Z"));
   });
+});
+
+test("an update line that cannot be written is reported once per outage, then recovered", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 8, 20, 15) });
+  const lines = captureConsole(t, "error", "log");
+  // A directory where the file should be: the append fails with EISDIR.
+  fs.rmSync(updateLogPath(), { force: true });
+  fs.mkdirSync(updateLogPath());
+  try {
+    logUpdateEvent("one");
+    logUpdateEvent("two");
+    logUpdateEvent("three");
+  } finally {
+    fs.rmdirSync(updateLogPath());
+  }
+  const said = lines.filter((l) => l.includes("[update-log] could not write update.log:"));
+  assert.equal(said.length, 1, `once per outage: ${lines.join(" | ")}`);
+  assert.match(said[0]!, /EISDIR/, "the cause is named");
+
+  t.mock.timers.tick(3 * 60_000);
+  logUpdateEvent("four");
+  assert.match(readUpdateLogTail().join("\n"), /four/, "writes resume");
+  assert.equal(
+    lines.filter((l) => l.includes("[update-log] could not write update.log: recovered")).length,
+    1,
+    `no recovery line: ${lines.join(" | ")}`,
+  );
 });
