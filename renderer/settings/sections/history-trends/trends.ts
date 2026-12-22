@@ -156,11 +156,6 @@ export const MIN_PRIOR_DAYS = 3;
  */
 export type TrendState = "earlier-services" | "last-service-live" | "finished";
 
-/** Which comparison the state implies: whole days, or each day's first N. */
-export function basisOf(state: TrendState): "whole-day" | "first-n" {
-  return state === "earlier-services" ? "first-n" : "whole-day";
-}
-
 /**
  * What the card knows about NOW, the only input not derived from the recordings.
  * Passed in because "what day is it" belongs to the APP's time zone, a server
@@ -348,6 +343,18 @@ function byTime(a: TrendRecording, b: TrendRecording): number {
   return a.t - b.t;
 }
 
+/** Recordings by service type id (`""` for none), types in first-seen order. */
+export function groupByType(recordings: TrendRecording[]): Map<string, TrendRecording[]> {
+  const byType = new Map<string, TrendRecording[]>();
+  for (const r of recordings) {
+    const key = r.serviceTypeId ?? "";
+    const group = byType.get(key);
+    if (group) group.push(r);
+    else byType.set(key, [r]);
+  }
+  return byType;
+}
+
 /**
  * One entry per DAY a type recorded, carrying what that day is worth under this
  * measure (see DAY_FIGURE). The trend LINE runs through these, not every
@@ -466,24 +473,15 @@ function combineFirst(values: number[], n: number, measure: TrendMeasure): numbe
  */
 export function typeTrends(
   recordings: TrendRecording[],
-  opts: { window?: number; measure?: TrendMeasure; weeks?: number; clock?: TrendClock } = {},
+  opts: { measure?: TrendMeasure; weeks?: number; clock?: TrendClock } = {},
 ): TypeTrend[] {
-  const window = opts.window ?? TREND_WINDOW;
   const measure = opts.measure ?? "attendance";
   const clock = opts.clock ?? null;
   /** The first day of the comparison: `rangeEdge`, the chart's own. Omitted (the
    *  arithmetic tests) means no bound; the card always passes the operator's choice. */
   const edge = rangeEdge(recordings, opts.weeks ?? Infinity, measure);
-  const byType = new Map<string, TrendRecording[]>();
-  const names = new Map<string, string>();
-  for (const r of recordings) {
-    const key = r.serviceTypeId ?? "";
-    if (!byType.has(key)) byType.set(key, []);
-    byType.get(key)!.push(r);
-    if (!names.has(key) && r.serviceTypeName) names.set(key, r.serviceTypeName);
-  }
   const out: TypeTrend[] = [];
-  for (const [key, all] of byType) {
+  for (const [key, all] of groupByType(recordings)) {
     // ONE derivation, shared by `everyDay` (headline and basis) and `days`
     // (sparkline and chart line), so the headline and the last node are one number.
     const sorted = all.slice().sort(byTime);
@@ -491,7 +489,7 @@ export function typeTrends(
     const days = dailyValues(sorted, measure, clock);
     // A type with NO reading under this measure keeps its tile with a null
     // headline: dropping it on a measure switch reads as the type having vanished.
-    const recent = days.slice(-window);
+    const recent = days.slice(-TREND_WINDOW);
 
     // The newest day that has SOMETHING to show: services finished, or a last
     // service running. A Sunday on its first of three with nothing finished has
@@ -517,16 +515,17 @@ export function typeTrends(
     // toward a first-N basis only if it ran N or more. Against WHOLE days that bar
     // is deliberately absent: a two-service summer Sunday belongs in the average
     // as it is. N is the data's, never a literal.
+    const wholeDay = state !== "earlier-services";
     const before = latestDay == null ? [] : everyDay.slice(0, everyDay.indexOf(latestDay));
     const inRange = before.filter((d) => inRangeFrom(edge, d.date) && d.values.length > 0);
-    const basisDays = basisOf(state) === "whole-day"
+    const basisDays = wholeDay
       ? inRange
       : inRange.filter((d) => d.values.length >= serviceCount);
     /** How many of ONE basis day's services feed the comparison: all of them for a
      *  whole-day basis, else the first `serviceCount`, capped at what the day ran
      *  (exactly the slice `combineFirst` takes). */
     const basisSlice = (d: DayServices): number =>
-      basisOf(state) === "whole-day" ? d.values.length : Math.min(d.values.length, serviceCount);
+      wholeDay ? d.values.length : Math.min(d.values.length, serviceCount);
     const priorMean = basisDays.length >= MIN_PRIOR_DAYS
       ? mean(basisDays.map((d) => combineFirst(d.values, basisSlice(d), measure)))
       : null;
@@ -538,7 +537,7 @@ export function typeTrends(
     const comparable = rounded != null && priorRounded != null && priorRounded > COMPARABLE_ABOVE[measure];
     out.push({
       serviceTypeId: key || null,
-      name: names.get(key) ?? "Services",
+      name: all.find((r) => r.serviceTypeName)?.serviceTypeName ?? "Services",
       recent,
       latest: rounded,
       latestDate: latestDay?.date ?? null,
@@ -594,14 +593,8 @@ export function dayStartMs(date: string, tz: TimeZone = displayTimeZone()): numb
  * without a series would produce two marks.
  */
 export function seriesChangeMilestones(recordings: TrendRecording[]): TrendMilestone[] {
-  const byType = new Map<string, TrendRecording[]>();
-  for (const r of recordings) {
-    const key = r.serviceTypeId ?? "";
-    if (!byType.has(key)) byType.set(key, []);
-    byType.get(key)!.push(r);
-  }
   const out: TrendMilestone[] = [];
-  for (const [key, all] of byType) {
+  for (const [key, all] of groupByType(recordings)) {
     let previous: string | null = null;
     for (const r of all.slice().sort(byTime)) {
       const title = r.seriesTitle?.trim() || null;
