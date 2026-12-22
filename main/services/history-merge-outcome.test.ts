@@ -184,3 +184,29 @@ describe("a merge that fails part-way says what already merged", () => {
     );
   });
 });
+
+describe("two recordings with different primary readings", () => {
+  // An item's maxSpl is its record's metricKey reading, and History reads it as
+  // that metric where `metrics` lacks it. A source recorded under Peak merged
+  // into a target under LAeq showed the source's Peak as LAeq.
+  it("puts the source's runs in the target's reading, and keeps the source's own by name", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    const spl = (key: string, metricKey: string, items: unknown[]) => ({ ...identity(key), meterId: "m", metricKey, items });
+    await splHistoryStore.upsert(spl("m-tgt", "LAeq", [
+      { itemId: "a", title: "a", sequence: 0, metrics: { LAeq: { max: 85, avg: null, leq: 80, count: 6 } }, maxSpl: 85, leqSpl: 80, sampleCount: 6, startedAt: iso(0), endedAt: iso(300_000) },
+    ]) as never);
+    await splHistoryStore.upsert(spl("m-src", "Peak", [
+      { itemId: "b", title: "b", sequence: 0, metrics: { Peak: { max: 110, avg: null, leq: 99, count: 3 }, LAeq: { max: 88, avg: null, leq: 82, count: 3 } }, maxSpl: 110, leqSpl: 99, sampleCount: 3, startedAt: iso(600_000), endedAt: iso(900_000) },
+      { itemId: "c", title: "c", sequence: 1, metrics: {}, maxSpl: 112, leqSpl: 100, sampleCount: 2, startedAt: iso(900_000), endedAt: iso(1_200_000) },
+    ]) as never);
+    await mergeServiceRecords("m-src", "m-tgt");
+    const items = (await splHistoryStore.get("m-tgt"))!.items;
+    assert.deepEqual(items.map((i) => [i.itemId, i.sequence, i.maxSpl, i.leqSpl, i.sampleCount]), [
+      ["a", 0, 85, 80, 6],
+      ["b", 1, 88, 82, 3],
+      ["c", 2, null, null, 0],
+    ]);
+    assert.equal(items[2]!.metrics.Peak!.max, 112);
+    assert.ok(lines.some((l) => /\[history-edit\] merge m-src -> m-tgt: 1 item\(s\) from the source never read LAeq/.test(l)), lines.join("\n"));
+  });
+});

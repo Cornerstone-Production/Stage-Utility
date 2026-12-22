@@ -259,3 +259,53 @@ test("running out of file handles passes no file over, on a read or an append", 
     ["t5", "94"],
   ]);
 });
+
+// An interrupted write leaves a line with no terminator. parseRows reads past
+// it, but the appender used to append straight after it: a torn first write
+// `at,d` took the header to make `at,dat,db`, so the file's header matched no
+// column set and every row after it misread; a torn row took the next row's
+// cells. The partial line is cut off before the file is appended to.
+
+test("a file holding only a torn first write gets its header, not the torn bytes glued to it", async (t) => {
+  const lines = captureConsole(t, "warn");
+  const dir = await tmp();
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,d");
+  const a = new CsvAppender(dir, "spl");
+  await a.append(["at", "db"], ["t1", 90]);
+  assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\nt1,90\n");
+  assert.deepEqual(lines, [
+    `[archive] ${path.basename(dir)}/spl.csv: dropped 4 byte(s) of a line an interrupted write left incomplete, before appending to it.`,
+  ]);
+});
+
+test("a torn last row is cut off before the next row lands, and the rows before it kept", async (t) => {
+  const lines = captureConsole(t, "warn");
+  const dir = await tmp();
+  await fs.writeFile(path.join(dir, "spl.csv"), 'at,db\nt1,90\nt2,"9');
+  const a = new CsvAppender(dir, "spl");
+  await a.append(["at", "db"], ["t3", 92]);
+  assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\nt1,90\nt3,92\n");
+  assert.equal(lines.length, 1, lines.join("\n"));
+  assert.match(lines[0], /spl\.csv: dropped 5 byte\(s\)/);
+});
+
+test("a torn file with a different column set is passed over untouched", async (t) => {
+  const lines = captureConsole(t, "warn");
+  const dir = await tmp();
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,lceq\nt1,9");
+  const a = new CsvAppender(dir, "spl");
+  await a.append(["at", "db"], ["t2", 91]);
+  assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,lceq\nt1,9");
+  assert.equal(await fs.readFile(path.join(dir, "spl.2.csv"), "utf8"), "at,db\nt2,91\n");
+  assert.deepEqual(lines, []);
+});
+
+test("an empty file gets its header and says nothing", async (t) => {
+  const lines = captureConsole(t, "warn");
+  const dir = await tmp();
+  await fs.writeFile(path.join(dir, "spl.csv"), "");
+  const a = new CsvAppender(dir, "spl");
+  await a.append(["at", "db"], ["t1", 90]);
+  assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\nt1,90\n");
+  assert.deepEqual(lines, []);
+});

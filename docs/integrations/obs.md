@@ -10,11 +10,22 @@ The integration talks to OBS's built-in **obs-websocket v5** server over a
 WebSocket (JSON message protocol, default port `4455`, optional password):
 
 - On connect it does the obs-websocket handshake, then seeds state with
-  `GetRecordStatus`, `GetStreamStatus` and `GetVirtualCamStatus` (each
-  best-effort — older/denied requests fall back to defaults).
+  `GetRecordStatus`, `GetStreamStatus` and `GetVirtualCamStatus`. A read OBS
+  refuses is logged on an `[obs] <state> (connect) failed` line and asked again
+  on every keepalive until it is answered; until then that state reads as off.
 - It then stays live on the `Outputs` event group: `RecordStateChanged`,
   `StreamStateChanged` and `VirtualcamStateChanged` fold into the status
-  snapshot. `recording` stays true while a recording is paused.
+  snapshot. `recording` stays true while a recording is paused. An event that
+  arrives while the seed is still being read is folded in socket order with the
+  reads, so the newer of the two wins.
+- Every 30 seconds a keepalive reads `GetRecordStatus`, recording or not. OBS
+  sends nothing on an idle link, so this read is what tells a live OBS from one
+  that went away without closing (a power cut, a pulled cable). Two reads in a
+  row that OBS does not answer within five seconds, with no event in between,
+  drop the link, log `[obs] OBS did not answer two reads in a row (…) — the link
+  is dead; reconnecting`, and redial. A single unanswered read is a busy OBS and
+  is logged like any other failed read; a read OBS answers with a refusal leaves
+  the link up. The handshake itself times out after six seconds.
 The service broadcasts the snapshot on the `obs:status` channel on change. It
 uses a configure/connect/reconnect loop with exponential backoff, and logs an
 outage on the rule in [Connection outages](../ops/updates-and-logs.md#connection-outages). The password is stored as an encrypted secret.
@@ -34,9 +45,10 @@ The anchor is re-read with `GetRecordStatus`:
   it falls behind wall-clock when frames drop or the disk stalls, and a wall
   counting seconds that were never written is worth correcting.
 
-A paused recording holds at its anchor rather than creeping forward, and is not
-re-read: OBS stops advancing `outputDuration` while paused, so there is nothing
-to correct. An idle OBS is asked nothing at all.
+A paused recording holds at its anchor rather than creeping forward: OBS stops
+advancing `outputDuration` while paused, so the keepalive's read changes nothing
+and publishes nothing. An idle OBS is asked only the keepalive's one read, and
+publishes nothing unless the answer differs.
 
 A keepalive that cannot reach OBS logs one `[obs] record anchor` warning per
 **outage**, reminds every fifteen minutes while it is still going, and writes one
@@ -62,7 +74,11 @@ a retry, because retrying cannot change the answer:
 
 Each is logged on a `[obs]` line and shown on the Integrations page. Everything
 else — a network drop, OBS restarting, OBS not running yet — reconnects as
-before. Saving or testing the OBS integration starts it again.
+before. Saving the OBS integration starts it again, and so does a **Test
+connection** that passes while the integration is switched on and not connected,
+whether it stood down or is waiting out a reconnect back-off. Test and the
+connection read the settings the same way, so a password saved with stray
+spaces either side is sent trimmed by both.
 
 Every recording, stream and virtual-camera start and stop leaves one `[obs]`
 line on `/log`, whichever button, command or hand in OBS caused it, so "did the

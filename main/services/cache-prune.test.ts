@@ -51,7 +51,7 @@ describe("pruneCacheDir failures", () => {
     const dir = await oldFiles(1);
     try {
       const missing = await pruneCacheDir(path.join(dir, "nope"), opts);
-      assert.deepEqual(missing, { removed: 0, freedBytes: 0, failed: 0 });
+      assert.deepEqual(missing, { removed: 0, freedBytes: 0, failed: 0, keptFiles: 0, keptBytes: 0 });
       assert.deepEqual(lines, []);
       // A file where the directory should be: readdir fails with ENOTDIR.
       const notDir = await pruneCacheDir(path.join(dir, "f0"), opts);
@@ -67,7 +67,7 @@ describe("pruneCacheDir failures", () => {
     const lines = captureConsole(t, "log", "warn", "error");
     const dir = await oldFiles(2);
     try {
-      assert.deepEqual(await pruneCacheDir(dir, opts), { removed: 2, freedBytes: 2, failed: 0 });
+      assert.deepEqual(await pruneCacheDir(dir, opts), { removed: 2, freedBytes: 2, failed: 0, keptFiles: 0, keptBytes: 0 });
       assert.deepEqual(lines, []);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -90,6 +90,25 @@ describe("pruneCacheDir failures", () => {
     } finally {
       t.mock.restoreAll();
       syncBuiltinESMExports();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("pruneCacheDir caps", () => {
+  it("keeps at most maxFiles, deleting the oldest, and says what is left", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "su-prune-"));
+    try {
+      const now = Date.now() / 1000;
+      for (let i = 0; i < 5; i++) {
+        const f = path.join(dir, `f${i}`);
+        await fs.writeFile(f, "xy");
+        await fs.utimes(f, now - 100 + i, now - 100 + i); // f0 oldest, f4 newest
+      }
+      const r = await pruneCacheDir(dir, { ...opts, maxFiles: 2 });
+      assert.deepEqual((await fs.readdir(dir)).sort(), ["f3", "f4"]);
+      assert.deepEqual(r, { removed: 3, freedBytes: 6, failed: 0, keptFiles: 2, keptBytes: 4 });
+    } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

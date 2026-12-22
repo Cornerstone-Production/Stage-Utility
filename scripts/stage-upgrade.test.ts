@@ -21,34 +21,46 @@ afterEach(() => {
 });
 
 interface World {
-  /** The keg brew links to, as its Cellar directory name. */
+  /** The keg brew links to once `brew upgrade` has run, as its Cellar directory name. */
   keg?: string;
+  /** The keg linked before the upgrade; the same as `keg` means nothing to upgrade. */
+  from?: string;
+  /** Which formulas are installed (an opt symlink each). */
+  installed?: string[];
+  /** Arguments to the script. */
+  args?: string[];
   /** What `brew services list` does. */
   services?: "listed" | "absent" | "fails";
   /** What /api/version answers; nothing means nothing listens. */
   answers?: string;
 }
 
-function run({ keg = "1.2.3", services = "listed", answers }: World) {
+function run({ keg = "1.2.3", from = "1.2.2", installed = ["stage-utility"], args = [], services = "listed", answers }: World) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir);
   const bin = path.join(dir, "bin");
   const prefix = path.join(dir, "prefix");
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(prefix, "opt"), { recursive: true });
-  fs.symlinkSync(`../Cellar/stage-utility-beta/${keg}`, path.join(prefix, "opt", "stage-utility-beta"));
+  for (const f of installed) fs.symlinkSync(`../Cellar/${f}/${from}`, path.join(prefix, "opt", f));
+  const formula = args[0] ?? (installed.includes("stage-utility-beta") && !installed.includes("stage-utility") ? "stage-utility-beta" : "stage-utility");
   const list = {
-    listed: 'echo "Name Status User File"; echo "stage-utility-beta started op ~/Library/LaunchAgents/homebrew.mxcl.stage-utility-beta.plist"',
+    listed: `echo "Name Status User File"; echo "${formula} started op ~/Library/LaunchAgents/homebrew.mxcl.${formula}.plist"`,
     absent: 'echo "Name Status User File"',
     fails: 'echo "Error: another brew process is running" >&2; exit 1',
   }[services];
+  const calls = path.join(dir, "brew-calls");
+  // `brew upgrade` relinks the formula to the keg the world says it lands on.
   fs.writeFileSync(
     path.join(bin, "brew"),
-    `#!/bin/bash\ncase "$1 $2" in\n  "services list") ${list} ;;\n  --prefix*) echo "${prefix}" ;;\n  *) exit 0 ;;\nesac\n`,
+    `#!/bin/bash\necho "$*" >> "${calls}"\ncase "$1 $2" in\n  "services list") ${list} ;;\n  "upgrade "*) ln -sfn "../Cellar/$2/${keg}" "${prefix}/opt/$2" ;;\n  --prefix*) echo "${prefix}" ;;\n  *) exit 0 ;;\nesac\n`,
     { mode: 0o755 },
   );
   fs.writeFileSync(path.join(bin, "curl"), answers === undefined ? "#!/bin/sh\nexit 7\n" : `#!/bin/sh\nprintf '%s' '${answers}'\n`, { mode: 0o755 });
   for (const stub of ["launchctl", "sleep"]) fs.writeFileSync(path.join(bin, stub), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const r = spawnSync("bash", [SCRIPT], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir } });
-  return { status: r.status, out: r.stdout, err: r.stderr };
+  const r = spawnSync("bash", [SCRIPT, ...args], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir } });
+  const brewCalls = fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").split("\n").filter(Boolean) : [];
+  return { status: r.status, out: r.stdout, err: r.stderr, brewCalls };
 }
 
 describe("stage-upgrade", () => {
@@ -92,5 +104,49 @@ describe("stage-upgrade", () => {
     const r = run({});
     assert.equal(r.status, 1, r.out);
     assert.match(r.err, /did not come back on http:\/\/127\.0\.0\.1:8788\/api\/version/);
+  });
+
+  it("upgrades the stable formula by default", () => {
+    const r = run({ answers: '{"version":"1.2.3"}' });
+    assert.ok(r.brewCalls.includes("upgrade stage-utility"), r.brewCalls.join("\n"));
+    assert.ok(!r.brewCalls.some((c) => c.includes("stage-utility-beta")), r.brewCalls.join("\n"));
+  });
+
+  it("follows an install that is only the beta formula", () => {
+    const r = run({ installed: ["stage-utility-beta"], answers: '{"version":"1.2.3"}' });
+    assert.ok(r.brewCalls.includes("upgrade stage-utility-beta"), r.brewCalls.join("\n"));
+  });
+
+  it("upgrades the beta formula when asked for it", () => {
+    const r = run({ args: ["stage-utility-beta"], installed: ["stage-utility", "stage-utility-beta"], answers: '{"version":"1.2.3"}' });
+    assert.ok(r.brewCalls.includes("upgrade stage-utility-beta"), r.brewCalls.join("\n"));
+    assert.ok(!r.brewCalls.includes("upgrade stage-utility"), r.brewCalls.join("\n"));
+  });
+
+  it("refuses a formula it does not know, before brew runs at all", () => {
+    for (const bad of ["evil", "stage-utility-beta;id", "--HEAD", "other/tap/stage-utility"]) {
+      const r = run({ args: [bad] });
+      assert.notEqual(r.status, 0, bad);
+      assert.match(r.err, /unknown formula/, bad);
+      assert.deepEqual(r.brewCalls, [], bad);
+    }
+  });
+
+  it("does not restart when the upgrade changed nothing", () => {
+    const r = run({ from: "1.2.3", keg: "1.2.3", answers: '{"version":"1.2.3"}' });
+    assert.equal(r.status, 0, r.err);
+    assert.match(r.out, /already at 1\.2\.3; nothing changed, not restarting/);
+    assert.ok(!r.brewCalls.some((c) => c.startsWith("services restart")), r.brewCalls.join("\n"));
+  });
+
+  it("restarts when the installed version changed", () => {
+    const r = run({ answers: '{"version":"1.2.3"}' });
+    assert.match(r.out, /Upgraded stage-utility: 1\.2\.2 -> 1\.2\.3; restarting/);
+    assert.ok(r.brewCalls.includes("services restart stage-utility"), r.brewCalls.join("\n"));
+  });
+
+  it("restarts for a formula revision bump", () => {
+    const r = run({ from: "1.2.3", keg: "1.2.3_1", answers: '{"version":"1.2.3"}' });
+    assert.ok(r.brewCalls.includes("services restart stage-utility"), r.brewCalls.join("\n"));
   });
 });
