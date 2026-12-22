@@ -68,6 +68,19 @@ const MALFORMED: [string, Record<string, unknown>][] = [
   ["an override a list", { variants: [{ id: "v1", name: "Week", overrides: { "r1:in:1": ["x", "y"] } }] }],
   ["a tweak a list", { assignments: { byServiceType: {}, byPlan: { p1: { tweaks: { "r1:in:2": ["x"] } } } } }],
   ["devices null", { devices: null }],
+  // A stored endpoint field the readers take as text, holding something that is not: each was
+  // trimmed, searched or sorted, and threw in the export and on /patch alike. A number is read as
+  // its digits instead (below).
+  ["an endpoint's console channel true", { endpoints: [{ ...endpoint(1, "Kick"), consoleChannel: true }] }],
+  ["an endpoint's label an object", { endpoints: [{ ...endpoint(1, "Kick"), label: {} }] }],
+  ["an endpoint's mic a list", { endpoints: [{ ...endpoint(1, "Kick"), mic: ["SM58"] }] }],
+  ["an endpoint's feed type an object", { endpoints: [{ rackId: "r1", dir: "out", index: 1, label: "Wedge", feedType: { t: 5 } }] }],
+  ["an endpoint's notes true", { endpoints: [{ ...endpoint(1, "Kick"), notes: true }] }],
+  ["an endpoint's owner a list", { endpoints: [{ ...endpoint(1, "Kick"), owner: ["FOH"] }] }],
+  ["an endpoint's rack id a list", { endpoints: [{ ...endpoint(1, "Kick"), rackId: ["r1"] }, { ...endpoint(2, "Snare"), rackId: {} }] }],
+  ["an override's owner an object", { variants: [{ id: "v1", name: "Week", overrides: { "r1:in:1": { owner: {} } } }] }],
+  ["an override's rack id a list", { variants: [{ id: "v1", name: "Week", overrides: { "r1:in:1": { rackId: ["r2"] }, "r1:in:2": { rackId: {} } } }] }],
+  ["a tweak's label true", { assignments: { byServiceType: {}, byPlan: { p1: { variantId: "v1", tweaks: { "r1:in:2": { label: true } } } } } }],
 ];
 
 describe("patch.json on disk", () => {
@@ -102,9 +115,35 @@ describe("the one reader", () => {
       // Every consumer, on what the reader leaves: none throws.
       resolvePatch(read, { serviceTypeId: "st1", planId: "p1" });
       exportRows(read, "v1", { plan: { serviceTypeId: "st1", planId: "p1" } });
+      exportRows(read, "v1");
       assert.equal(normalizePatch(file(read as unknown as Record<string, unknown>)).dropped.length, 0, "what the reader leaves is not clean");
     });
   }
+
+  test("a text field left out takes only that field: the rest of the endpoint stays, and null is still unset", () => {
+    const read = normalizePatch(file(sheet({ endpoints: [{ ...endpoint(1, "Kick"), owner: ["FOH"], mic: "SM58", notes: null }] }))).file.sheets[0]!;
+    assert.deepEqual(read.endpoints, [{ ...endpoint(1, "Kick"), mic: "SM58", notes: null }]);
+    assert.deepEqual(normalizePatch(file(sheet({ endpoints: [{ ...endpoint(1, "Kick"), notes: null }] }))).dropped, []);
+  });
+
+  test("a number where text belongs reads as its digits, unsaid, and every reader takes it", () => {
+    // Two rack ids that are numbers, so the rack sort compares one with the other rather than with text it coerces.
+    const odd = sheet({
+      endpoints: [
+        { rackId: 9, dir: "in", index: 1, consoleChannel: 3, label: 7, owner: 1 },
+        { rackId: 7, dir: "in", index: 2, label: "Snare" },
+      ],
+      variants: [{ id: "v1", name: "Week", overrides: { "9:in:1": { owner: 2, rackId: 8 } } }],
+    });
+    const { file: read, dropped } = normalizePatch(file(odd));
+    assert.deepEqual(dropped, []);
+    const s = read.sheets[0]!;
+    assert.deepEqual(s.endpoints[0], { rackId: "9", dir: "in", index: 1, consoleChannel: "3", label: "7", owner: "1" });
+    assert.deepEqual(s.variants[0]!.overrides, { "9:in:1": { owner: "2", rackId: "8" } });
+    assert.deepEqual(exportRows(s).map((r) => [r.console, r.label, r.owner]), [["", "Snare", ""], ["3", "7", "1"]]);
+    exportRows(s, "v1");
+    resolvePatch(s, { serviceTypeId: "st1", planId: "p1" });
+  });
 
   test("two sheets with one name are still read whole, and are not a shape problem", () => {
     const twice = file(sheet(), sheet({ id: "s2", name: " Analog" }));

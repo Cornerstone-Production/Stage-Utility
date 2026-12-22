@@ -95,9 +95,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       const serviceTypeId = url.searchParams.get("serviceTypeId") || null;
       const plan = planId ? { planId, serviceTypeId } : undefined;
 
-      const notText: string[] = [];
-      const rows = exportRows(sheet, variantId, { includeUnused, plan, onNotText: (field) => notText.push(field) });
-      if (notText.length) console.warn(`[patch] export of a sheet read a stored value that is not text as blank in: ${scrub(notText.join(", "))}`);
+      const rows = exportRows(sheet, variantId, { includeUnused, plan });
       // Name the export for the week because it includes that plan’s tweaks.
       const label = plan ? "this-week" : (variant?.name ?? null);
       const filename = exportFilename(sheet.name, label, format);

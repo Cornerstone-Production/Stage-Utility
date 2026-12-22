@@ -72,16 +72,9 @@ function renderPath(devices: PatchDevice[], hops: PatchHop[] | undefined): strin
   return list.map((h) => `${deviceName(devices, h.deviceId)}:${h.connector}`).join(" -> ");
 }
 
-/**
- * An endpoint's text field, trimmed. A stored value that is not text (a number or a list from a hand edit or a
- * restore; the importer and editor never write one) reads as blank, so one bad value cannot fail every export. A
- * value that is present and not text is told to `bad`, by field name.
- */
-function text(e: PatchEndpoint, field: keyof PatchEndpoint, bad: (field: string) => void): string {
-  const v: unknown = e[field];
-  if (typeof v === "string") return v.trim();
-  if (v !== undefined && v !== null) bad(field);
-  return "";
+/** What is plugged in: the mic for an input, the feed type for an output. */
+function sourceOf(e: PatchEndpoint): string {
+  return ((e.dir === "in" ? e.mic : e.feedType) ?? "").trim();
 }
 
 /**
@@ -93,7 +86,7 @@ function inRackOrder(devices: PatchDevice[]) {
   const rank = new Map(devices.map((d, i) => [d.id, i] as const));
   return (a: PatchEndpoint, b: PatchEndpoint): number =>
     (rank.get(a.rackId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.rackId) ?? Number.MAX_SAFE_INTEGER) ||
-    String(a.rackId).localeCompare(String(b.rackId)) ||
+    a.rackId.localeCompare(b.rackId) ||
     (a.dir === b.dir ? 0 : a.dir === "in" ? -1 : 1) ||
     a.index - b.index;
 }
@@ -104,8 +97,6 @@ export interface ExportOptions {
   includeUnused?: boolean;
   /** Export what a plan actually runs, via resolvePatch. Wins over `variantId`, which cannot express one week. */
   plan?: { planId: string | null; serviceTypeId: string | null };
-  /** Told each endpoint field that was present and not text and so read as blank, once per field name. */
-  onNotText?: (field: string) => void;
 }
 
 /**
@@ -125,30 +116,23 @@ export function exportRows(
       ? mergeOverrides(sheet.endpoints, variant.overrides)
       : sheet.endpoints;
   const devices = sheet.devices ?? [];
-  const told = new Set<string>();
-  const bad = (field: string): void => {
-    if (!told.has(field)) {
-      told.add(field);
-      options.onNotText?.(field);
-    }
-  };
 
   return [...endpoints]
     .filter((e) => (options.includeUnused ? true : e.unused !== true))
     .sort(inRackOrder(devices))
     .map((e) => ({
       rackCh: rackConnector(devices, e),
-      console: text(e, "consoleChannel", bad),
+      console: (e.consoleChannel ?? "").trim(),
       dir: e.dir === "in" ? "in" : "out",
-      label: text(e, "label", bad),
-      source: text(e, e.dir === "in" ? "mic" : "feedType", bad),
+      label: (e.label ?? "").trim(),
+      source: sourceOf(e),
       // A value the importer's truthy() accepts, so phantom survives a round trip
       // as a boolean rather than as prose folded into the mic cell.
       phantom: e.phantom ? "48V" : "",
       rack: deviceName(devices, e.rackId),
       path: renderPath(devices, e.path),
-      owner: text(e, "owner", bad),
-      notes: text(e, "notes", bad),
+      owner: (e.owner ?? "").trim(),
+      notes: (e.notes ?? "").trim(),
     }));
 }
 
