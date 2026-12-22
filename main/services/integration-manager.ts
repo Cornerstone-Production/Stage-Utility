@@ -489,8 +489,6 @@ class IntegrationManager {
     // Initialize wireless connections manager (loads persisted connections,
     // connects enabled real-driver ones).
     await wirelessManager.init();
-    // Reflect initial summary state in the master wireless IntegrationState.
-    this.refreshWirelessSummary();
 
     // Start the ProPresenter poller if it's enabled + configured.
     this.applyPropresenter();
@@ -520,25 +518,11 @@ class IntegrationManager {
     this.applyVideo();
     // Start the OSC manager (UDP send + feedback listener; per-target enable).
     await oscManager.init();
-    this.refreshOscSummary();
-
     await rosstalkManager.init();
-    this.refreshRossTalkSummary();
     // Start the SenSource Vea poller if it's enabled + has credentials.
     await this.applySensource();
-    // Forward live people counts to the Ross TSL sender (it ignores them when
-    // disconnected), then start it if enabled + configured.
-    addBroadcastListener((channel, payload) => {
-      if (channel === "people:count") tslService.onPeopleCount(payload as PeopleCountDTO);
-      // Keep each master row in step with the list that IS its setup. Both halves
-      // matter: the summary is the badge ("2 of 3 target(s)"), which only init
-      // and the master toggle used to refresh, and the broadcast is what carries
-      // `configured` — which now follows the list length, so adding the first
-      // receiver or target has to reach the page that is showing "Not set up".
-      // Unconditional rather than change-gated: adding a target that is switched
-      // off moves `configured` without moving the badge at all.
-      this.onSetupListChanged(channel);
-    });
+    this.followBroadcasts();
+    // Then the Ross TSL sender, which the people counts above now reach.
     await this.applyRossTsl();
 
     // Last, so the engine's seeding sees a settled system. Its own seeding guard
@@ -1388,6 +1372,37 @@ class IntegrationManager {
    * integration's ENABLED flag, and configuring the service straight from a route
    * would start polling for an operator who had switched scores off.
    */
+  /**
+   * Subscribe to the broadcasts this manager follows, then read the wireless, OSC
+   * and RossTalk rows from where their lists stand now.
+   *
+   * Both, in that order. Those lists connect in the background and broadcast only
+   * on change, and boot starts a dozen other integrations between starting them
+   * and getting here. A receiver that connected in that gap announced itself to
+   * nobody, so its row (and every display's status object reading it) said
+   * Disconnected while the log said connected, until something next changed. The
+   * read takes whatever happened before the subscription; the subscription takes
+   * everything after, so nothing falls between them whatever the order of boot.
+   */
+  private followBroadcasts(): void {
+    addBroadcastListener((channel, payload) => {
+      // Live people counts reach the Ross TSL sender, which ignores them while
+      // it is disconnected.
+      if (channel === "people:count") tslService.onPeopleCount(payload as PeopleCountDTO);
+      // Keep each master row in step with the list that IS its setup. Both halves
+      // matter: the summary is the badge ("2 of 3 target(s)"), and the broadcast
+      // is what carries `configured`, which follows the list length, so adding
+      // the first receiver or target has to reach the page showing "Not set up".
+      // Unconditional rather than change-gated: adding a target that is switched
+      // off moves `configured` without moving the badge at all.
+      this.onSetupListChanged(channel);
+    });
+    this.refreshWirelessSummary();
+    this.refreshOscSummary();
+    this.refreshRossTalkSummary();
+    this.broadcastStates();
+  }
+
   private readonly setupListRefreshers: Record<string, () => void | Promise<void>> = {
     "wireless:connections-changed": () => this.refreshWirelessSummary(),
     "osc:targets-changed": () => this.refreshOscSummary(),
