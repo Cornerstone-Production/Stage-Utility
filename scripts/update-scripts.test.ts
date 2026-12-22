@@ -785,6 +785,10 @@ for (const [script, available] of SCRIPT_LIST) {
 
     test("only a release check's explicit pass installs a pinned release: every other exit refuses, said or silent, 3 included", () => {
       const said = "[update] something the release check printed";
+      // The unverified go-ahead is kept for the two runs that have one (a track that has
+      // never released, and a hand run with the override), and silent it refuses there too.
+      refused({ changes: ["renderer/app/x.tsx"], brokenGate: 3 }, /\[update\] the release check \(scripts\/update-gate\.ts\) exited 3 without deciding - refusing; nothing was changed/);
+      refused({ ...next, brokenGate: 3, allowUnsigned: true }, /\[update\] the release check \(scripts\/update-gate\.ts\) exited 3 without deciding - refusing; nothing was changed/);
       for (const status of [1, 2, 3, 7, 42]) {
         for (const says of [undefined, said]) {
           const why =
