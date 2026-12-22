@@ -11,7 +11,6 @@ import { cn } from "../../lib/cn";
 import { viewIsConsole, viewSurface, type ViewSurface } from "@main/types/views";
 import { NEW_CONTROL, NEW_WALL, NONE, SURFACE_COPY } from "../screen-role-confirm";
 
-/** The views a picker offers, split the way the picker groups them. */
 export function viewGroups(views: readonly View[]): { label: string; views: View[] }[] {
   return [
     { label: "Wall views", views: views.filter((v) => viewSurface(v) === "display") },
@@ -55,7 +54,6 @@ export function SettingRow({ label, help, htmlFor, children }: { label: string; 
   );
 }
 
-/** A setting that is a switch. */
 export function SwitchRow({ label, help, checked, onChange, disabled }: {
   label: string;
   help: string;
@@ -192,7 +190,6 @@ export function OptionGrid<T extends string>({ label, options, value, onChange }
   );
 }
 
-/** A small rounded label: "panel", "Control surface", "wall". */
 export function Pill({ tone, children }: { tone: "accent" | "muted"; children: ReactNode }) {
   return (
     <span
@@ -305,7 +302,6 @@ export function ViewPicker({
   );
 }
 
-/** The strip under a panel body: what to expect, and the buttons that act. */
 export function PanelFooter({ hint, children }: { hint: string; children?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-[18px] py-3">

@@ -94,7 +94,7 @@ export function struggleSentences(struggle: Omit<ScreenStruggle, "feedId" | "fee
  * The mockup's Home/Screens `.struggle` box, in the app's own warn callout
  * classes — the exact ones the feed editor's own delay warning uses
  * (feed-editor.tsx), so the two surfaces read as one design rather than two
- * shades of amber. Every warning under a card's preview is drawn with it.
+ * shades of amber.
  */
 function WarnBox({ children }: { children: ReactNode }) {
   return (
@@ -104,7 +104,6 @@ function WarnBox({ children }: { children: ReactNode }) {
   );
 }
 
-/** A feed this screen is struggling to play. Its sentences are struggleSentences()'s. */
 function ScreenStruggleBox({ struggle }: { struggle: ScreenStruggle }) {
   return (
     <WarnBox>
@@ -237,7 +236,6 @@ export function resolveIconEntry(
   return { key, legacyKey, value: iconEntryAt(entries, key, legacyKey) };
 }
 
-/** A checkbox row in a view card's overflow menu: the checkmark column, then the label. */
 function MenuCheckboxItem({
   checked,
   onCheckedChange,
