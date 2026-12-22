@@ -2,8 +2,7 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { replyMessage } from "../reply-error.js";
-import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, requiredField } from "./context.js";
+import { type RouteCtx, json, readBodyOrEmpty, readJsonObject, replyFailure, requiredField } from "./context.js";
 import { ROSSTALK_COMMANDS, commandsForFamily } from "../rosstalk-commands.js";
 import { rosstalkManager } from "../rosstalk-manager.js";
 import { ROSSTALK_CONFIG_RULES, createdTargetName, parseTargetPatch } from "../target-list.js";
@@ -74,8 +73,9 @@ export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
         }),
       );
     } catch (err) {
-      // A rejected command is operator error, not a server fault.
-      error(res, replyMessage(err), 400);
+      // A rejected command is operator error (400); an unknown target is a 404,
+      // as it is for PATCH, DELETE and test of the same id.
+      replyFailure(res, err);
     }
     return;
   }
