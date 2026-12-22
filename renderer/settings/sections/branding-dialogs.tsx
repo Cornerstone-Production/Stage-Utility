@@ -277,10 +277,6 @@ interface ImageActions {
   editor: EditorSlot;
 }
 
-// ── Logo ──────────────────────────────────────────────────────────────────────
-
-// ── Empty slot image and default avatar ───────────────────────────────────────
-
 const IMAGE_DIALOGS = {
   app: {
     title: "Logo",

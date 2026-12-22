@@ -66,7 +66,7 @@ function parseHops(raw: string, devices: PatchDevice[]): { hops: PatchHop[]; lef
 /**
  * CSV import with column mapping (Phase B). Parses a CSV client-side, lets the
  * operator map columns → patch fields, and upserts endpoints into the draft by
- * rack + dir + channel #. xlsx import is a planned follow-on (server-side parse).
+ * rack + dir + channel #.
  */
 export function PatchImport({
   devices,

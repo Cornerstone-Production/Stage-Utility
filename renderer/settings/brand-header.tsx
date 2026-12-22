@@ -22,7 +22,6 @@ export function BrandHeader({
   const textRef = useRef<HTMLSpanElement>(null);
   const [fontSize, setFontSize] = useState(MAX_FONT);
 
-  // Shrink the font until the (wrapped) name fits within the logo's height.
   useLayoutEffect(() => {
     const box = boxRef.current;
     const el = textRef.current;
@@ -31,7 +30,6 @@ export function BrandHeader({
     const fit = () => {
       let size = MAX_FONT;
       el.style.fontSize = `${size}px`;
-      // Single line: shrink by WIDTH only until it fits, then truncate at the floor.
       while (size > MIN_FONT && el.scrollWidth > box.clientWidth) {
         size -= 1;
         el.style.fontSize = `${size}px`;

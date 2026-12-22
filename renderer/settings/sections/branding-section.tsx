@@ -138,7 +138,7 @@ export function BrandingSection({
       }
       if (editSeq.current !== seq) return;
       setDialog(target);
-      setEdit({ target, status: "ready", src: dataUrl, initial: null }); // fresh upload
+      setEdit({ target, status: "ready", src: dataUrl, initial: null });
     };
     reader.onerror = () => toast.error("Could not read that image.");
     reader.readAsDataURL(file);
