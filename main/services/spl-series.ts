@@ -11,7 +11,7 @@
 // energy average across it, which is the pair that answers the two questions a
 // sound chart is asked: how loud did it get, and how loud was it.
 
-import { addLeqSample } from "./spl-leq.js";
+import { foldReading } from "./spl-leq.js";
 import type { ArchiveRow } from "./archive/archive-rows.js";
 
 /** One bucket. `t` is epoch ms at the bucket's START. */
@@ -111,13 +111,8 @@ export function bucketSeries(rows: readonly ArchiveRow[], metric: string, bucket
     const v = Number(row[metric]);
     const index = Math.floor((Date.parse(row.at as string) - anchor) / width);
     const b = open.get(index);
-    if (!b) {
-      open.set(index, { max: v, leq: v, count: 1 });
-      continue;
-    }
-    b.max = Math.max(b.max, v);
-    b.leq = addLeqSample(b.leq, b.count, v);
-    b.count += 1;
+    if (b) foldReading(b, v);
+    else open.set(index, { max: v, leq: v, count: 1 });
   }
 
   const out: SplBucket[] = [];

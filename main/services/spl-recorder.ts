@@ -11,7 +11,7 @@
 import type { ServiceSplHistory, SplItemHistory, SplMetricsDTO } from "../types/stage.js";
 import { rebuildSplRecord } from "./archive/rebuild.js";
 import { sampleArchive } from "./archive/sample-archive.js";
-import { addLeqSample } from "./spl-leq.js";
+import { addLeqSample, foldReading } from "./spl-leq.js";
 import { broadcast } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { isSafeFieldName } from "./safe-key.js";
@@ -215,9 +215,7 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
           st = { max: null, avg: null, leq: null, count: 0 };
           item.metrics[key] = st;
         }
-        st.max = st.max == null ? v : Math.max(st.max, v);
-        st.leq = addLeqSample(st.leq ?? null, st.count, v);
-        st.count += 1;
+        foldReading(st, v);
       }
       // Keep the raw readings too. The fold above is lossy by design — max/leq/count
       // cannot be un-averaged — which is why the corrected Leq could not be applied
