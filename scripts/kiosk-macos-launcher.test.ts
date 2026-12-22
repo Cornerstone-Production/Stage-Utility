@@ -187,6 +187,54 @@ describe("the install-macos.sh --browser launcher, against replies from anything
     assert.equal(b.bound, "srv-a");
   });
 
+  // A server file skips discovery, and is held to the rules a reply is, as the Linux
+  // launcher holds its own: one that is not an address is ignored and said, and the
+  // server is found by discovery.
+  describe("a server file", () => {
+    const FILE_IGNORED = (dir: string) => `[kiosk] ${dir}/server is not an http:// or https:// address with only a host and port; finding the server by discovery instead`;
+    const bad: [string, string][] = [
+      ["a scheme that is not http", "ftp://192.0.2.10:8788"],
+      ["a javascript: url", "javascript:alert(1)"],
+      ["a blocked port", "http://192.0.2.10:6000"],
+      ["port 0", "http://192.0.2.10:0"],
+      ["a port over 65535", "http://192.0.2.10:99999"],
+      ["a host that is no IPv4 address", "http://192.168.1.500"],
+      ["a junk host", "http://a b"],
+      ["a path", `${A}/x`],
+      ["a quote", `${A}"`],
+      ["a newline inside it", `${A}\nhttp://192.0.2.99:8788`],
+      ["a browser flag", "--gpu-launcher=sh"],
+    ];
+    for (const [label, content] of bad) {
+      it(`ignores one with ${label}, says so, and finds the server by discovery`, () => {
+        const s = stateDir();
+        fs.writeFileSync(path.join(s.dir, "server"), `${content}\n`);
+        const b = boot(s, [[A_CLAIMED]]);
+        assert.equal(safari(b), ENROLL);
+        assert.equal(b.log, FILE_IGNORED(s.dir));
+        assert.deepEqual(b.syslog, [`-t stage-utility-kiosk ${FILE_IGNORED(s.dir)}`]);
+        assert.equal(b.probes.length, 1, "discovery ran");
+      });
+    }
+
+    it("is used when it is an address, with no probe sent", () => {
+      const s = stateDir();
+      fs.writeFileSync(path.join(s.dir, "server"), "http://192.0.2.10:8788\n");
+      const b = boot(s, [[A_CLAIMED]]);
+      assert.equal(safari(b), "http://192.0.2.10:8788/enroll?device=dev-1&token=device-secret-1");
+      assert.equal(b.probes.length, 0);
+      assert.equal(b.log, "");
+    });
+
+    it("is used with its scheme added and a trailing slash dropped", () => {
+      const s = stateDir();
+      fs.writeFileSync(path.join(s.dir, "server"), "192.0.2.10:8788/\n");
+      const b = boot(s, [[A_CLAIMED]]);
+      assert.equal(safari(b), "http://192.0.2.10:8788/enroll?device=dev-1&token=device-secret-1");
+      assert.equal(b.probes.length, 0);
+    });
+  });
+
   it("opens Chrome in kiosk mode when it is installed", () => {
     const b = boot(stateDir(), [[reply({ url: `${A}/` })]], { chrome: true });
     assert.equal(b.argv[0], "--kiosk");
@@ -221,6 +269,34 @@ describe("the macOS and Linux launchers hold a discovery reply to the same rules
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.split("\n").filter(Boolean);
   }
+
+  // The installer's STAGE_SERVER check is a third copy of the address rule (POSIX sh,
+  // as it is piped to `sh`), so it is put the same addresses as the launcher's
+  // server file and must agree about each.
+  it("hold a server file and the installer's STAGE_SERVER to the same addresses", () => {
+    const samples = [
+      "192.0.2.10:8788", "http://192.0.2.10:8788/", "https://stage.example", "--gpu-launcher=sh", "http://h/x",
+      "ftp://h", "http://h:1:2", "http://", "http://:80", "http://h:", "http://h:123456", "http://h:8a", "http://h\"",
+      "http://192.168.1.500", "http://192.168.1.50:99999", "http://h:0", "http://999.1.1.1", "http://192.168.1.50:65535",
+      "http://010.1.1.1", "http://1.2.3", "http://a.5", "http://stage-2.example:1", "http://a b",
+      "http://192.168.1.500.", "http://999.1.1.1.", "http://1.2.3.4.5.", "http://a.0x10", "http://a.0xg",
+      "http://h:22", "http://h:6000", "http://h:010080", "http://h:6001", "http://h:8788",
+    ];
+    for (const v of samples) {
+      const s = stateDir();
+      fs.writeFileSync(path.join(s.dir, "server"), `${v}\n`);
+      const launcherTakes = boot(s, [[A_CLAIMED]]).probes.length === 0;
+      const root = fs.mkdtempSync(path.join(TMP, "root-"));
+      const r = spawnSync("sh", [MAC, "--dry-run"], {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH ?? "", STAGE_INSTALL_TEST_ROOT: root, STAGE_INSTALL_TEST_UNAME_S: "Darwin", STAGE_INSTALL_TEST_OS_VERSION: "14.5",
+          STAGE_INSTALL_TEST_UNAME_M: "arm64", STAGE_INSTALL_TEST_HW_ARM64: "", STAGE_INSTALL_TEST_CONSOLE_USER: os.userInfo().username, STAGE_SERVER: v,
+        },
+      });
+      assert.equal(r.status === 0, launcherTakes, `${v}: installer exit ${r.status}, launcher ${launcherTakes ? "takes" : "refuses"} it`);
+    }
+  });
 
   it("take and refuse the same urls and server ids", () => {
     const samples = [

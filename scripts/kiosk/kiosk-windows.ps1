@@ -10,9 +10,17 @@
 #
 # What it writes is in this account's %LOCALAPPDATA%\StageUtility (it reads an older
 # launcher's bound-to in the state folder when there is none there): bound-to, the
-# browser profile, and kiosk.log, one [kiosk] line for each failure or decision
-# (never one a minute for a launch that worked), kept under 256 KB with one older
-# file beside it.
+# browser profile, start.html (the page the browser opens, which carries the token
+# so that no command line does), and kiosk.log, one [kiosk] line for each failure
+# or decision (never one a minute for a launch that worked), kept under 256 KB with
+# one older file beside it.
+#
+# A discovery reply is unauthenticated: anything on the LAN can send one. Its url
+# goes to the browser and its serverId into every later probe, so both are held to
+# the shapes a server sends, the same rules as install-linux.sh's launcher
+# (Get-ServerUrl and Test-ServerId below), or the reply is not used. The `server`
+# file is held to the same address rule, and is used only when SYSTEM or
+# Administrators own it: anything else falls back to discovery and says why.
 #
 # Plain ASCII with no byte-order mark, and it is served byte for byte: the digest
 # the server publishes for it, and the release's signature of it, are over exactly
@@ -63,6 +71,84 @@ function Read-StateFile([string]$Name) {
   return $text.Trim()
 }
 
+# Only these characters reach the probe's JSON and the start page's script, so
+# nothing read off this machine can end a string in either.
+function Get-CleanText([string]$Text) { return $Text -creplace '[^A-Za-z0-9._:-]', '' }
+
+$OnWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+
+# The ports a browser will not connect to: the Fetch standard's bad ports
+# (fetch.spec.whatwg.org/#port-blocking), which Chromium blocks. A server on one
+# would look down for ever. The same list as install-linux.sh's BAD_PORTS, which
+# scripts/kiosk-windows-update.test.ts holds this to.
+$BadPorts = @(1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080)
+
+# $Text as a server's address, http://<host>[:<port>] with nothing after it (no
+# scheme means http://, trailing slashes are dropped), or '' when it is not one. A
+# port is 1-65535 and not a bad port, a host does not end in ".", and a host whose
+# last label is a number (decimal, or 0x hex) is an IPv4 address of four 0-255
+# octets, because a browser refuses anything else. The rules of install-linux.sh's
+# server_url, case-sensitive as bash's [[ =~ ]] is.
+function Get-ServerUrl([string]$Text) {
+  $u = $Text
+  if (-not $u.Contains('://')) { $u = 'http://' + $u }
+  $u = $u.TrimEnd('/')
+  if ($u -cnotmatch '\Ahttps?://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?\z') { return '' }
+  $hostPart = $matches[1]
+  $portPart = $matches[3]
+  if ($portPart) {
+    $n = [int]$portPart
+    if ($n -lt 1 -or $n -gt 65535 -or $BadPorts -contains $n) { return '' }
+  }
+  if ($hostPart.EndsWith('.')) { return '' }
+  $o = '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  $last = $hostPart.Substring($hostPart.LastIndexOf('.') + 1)
+  if ($last -cmatch '\A(0[xX][0-9A-Fa-f]*|[0-9]+)\z' -and $hostPart -cnotmatch "\A$o\.$o\.$o\.$o\z") { return '' }
+  return $u
+}
+
+# Whether $Text is a server's id as a server sends it, bounded.
+function Test-ServerId([string]$Text) { return $Text -cmatch '\A[A-Za-z0-9._-]{1,128}\z' }
+
+# A string field of a reply, or ''.
+function Get-ReplyField([string]$Reply, [string]$Name) {
+  if ($Reply -cmatch ('"' + $Name + '":"([^"]*)"')) { return $matches[1] }
+  return ''
+}
+
+# The server this screen remembers, from $File, or '' when it holds anything else.
+function Read-Binding([string]$File) {
+  if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { return '' }
+  $text = ([string](Get-Content -LiteralPath $File -Raw)).Trim()
+  if (Test-ServerId $text) { return $text }
+  return ''
+}
+
+# The SID that owns $Path; '' off Windows, where the tests run this and files have
+# no Windows owner.
+function Get-FileOwnerSid([string]$Path) {
+  if (-not $OnWindows) { return '' }
+  return (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+}
+
+# Why the `server` file is not one to trust, or '' when it is. An administrator
+# writes it (the installer, from STAGE_SERVER), so one SYSTEM or Administrators do
+# not own was written by somebody else, who could point this screen, and its token,
+# at a server of their own: it is ignored, and the server found by discovery. A link
+# is never followed, as the installer follows none.
+function Get-ServerFileProblem {
+  try {
+    $item = Get-Item -LiteralPath $serverFile -Force
+    if ($item.PSIsContainer) { return 'it is a folder' }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 'it is a link' }
+    $owner = Get-FileOwnerSid $serverFile
+  } catch {
+    return "its owner could not be read ($($_.Exception.Message))"
+  }
+  if ($owner -and $owner -notin @('S-1-5-18', 'S-1-5-32-544')) { return "it is owned by $owner, not SYSTEM or Administrators" }
+  return ''
+}
+
 # The UDP port the server answers discovery on: the `port` file the installer
 # wrote, or 8789 when there is none or it is not a port.
 $Port = 8789
@@ -71,8 +157,8 @@ if ([int]::TryParse((Read-StateFile 'port'), [ref]$parsed) -and $parsed -gt 0 -a
 
 # The device's id and secret, or nothing to open: an /enroll with no token can
 # never be claimed, so the launcher stops and says so rather than showing it.
-$id    = Read-StateFile 'device-id'
-$token = Read-StateFile 'token'
+$id    = Get-CleanText (Read-StateFile 'device-id')
+$token = Get-CleanText (Read-StateFile 'token')
 if (-not $id -or -not $token) {
   Write-KioskLog "no device id or token in $StateDir, so there is no screen to open; run the installer again"
   exit 1
@@ -83,7 +169,6 @@ $boundFile = Join-Path $RunDir 'bound-to'
 # there is none in $RunDir, and forgotten with it.
 $legacyBoundFile = Join-Path $StateDir 'bound-to'
 $serverFile = Join-Path $StateDir 'server'
-
 # Every adapter's MAC, for the server to tell this PC by. None is a probe without
 # them, not a launcher that stops.
 function Get-MacAddress {
@@ -97,8 +182,15 @@ function Get-MacAddress {
 
 # More than one server can answer in the two seconds. The answer kept is the one
 # from the server this screen remembers, else one from a server that says it is
-# set up there, else the first.
+# set up there, else the first. A reply whose url or serverId is not a server's
+# shape is dropped first, and said, so it can be neither picked nor remembered, nor
+# be "the first".
 function Select-Reply($replies, $bound) {
+  $replies = @($replies | Where-Object {
+    $ok = (Get-ServerUrl (Get-ReplyField $_ 'url')) -and (Test-ServerId (Get-ReplyField $_ 'serverId'))
+    if (-not $ok) { Write-KioskLog "ignored a discovery reply whose url or serverId is not a Stage Utility server's" }
+    $ok
+  })
   if ($bound) {
     $mine = $replies | Where-Object { $_ -match ('"serverId":"' + [regex]::Escape($bound) + '"') } | Select-Object -First 1
     if ($mine) { return $mine }
@@ -119,7 +211,7 @@ function Select-Reply($replies, $bound) {
 # file as it was: the screen still opens on the server that answered.
 function Save-Binding {
   param($reply, $bound)
-  $srv = if ($reply -match '"serverId":"([^"]+)"') { $matches[1] } else { '' }
+  $srv = Get-ReplyField $reply 'serverId'
   $claimed = if ($reply -match '"claimed":(true|false)') { $matches[1] } else { '' }
   if (-not $srv) { return $false }
   try {
@@ -172,10 +264,10 @@ function Send-Probe {
 # rather than the next. If none does, the address the old server gave stands.
 function Find-Server {
   param([bool]$Unreachable = $false)
-  $bound = if (Test-Path $boundFile) { Get-Content $boundFile } elseif (Test-Path $legacyBoundFile) { Get-Content $legacyBoundFile } else { '' }
+  $bound = if (Test-Path -LiteralPath $boundFile) { Read-Binding $boundFile } else { Read-Binding $legacyBoundFile }
   $macs = (Get-MacAddress) -join ','
   $probe = '{"stageUtility":"discover","v":1,"id":"' + $id + '","macs":[' + $macs +
-           '],"hostname":"' + $env:COMPUTERNAME + '","os":"Windows"'
+           '],"hostname":"' + (Get-CleanText $env:COMPUTERNAME) + '","os":"Windows"'
   if ($bound) { $probe += ',"boundTo":"' + $bound + '"' }
   if ($Unreachable) { $probe += ',"unreachable":true' }
   $probe += '}'
@@ -183,7 +275,8 @@ function Find-Server {
   $replies = @(Send-Probe $probe)
   if (-not $replies) { return '' }
   $reply = Select-Reply $replies $bound
-  $url = if ($reply -match '"url":"([^"]+)"') { $matches[1] } else { '' }
+  if (-not $reply) { return '' }
+  $url = Get-ServerUrl (Get-ReplyField $reply 'url')
   if (Save-Binding $reply $bound) {
     $again = Find-Server $Unreachable
     if ($again) { $url = $again }
@@ -191,10 +284,19 @@ function Find-Server {
   return $url
 }
 
-if (Test-Path $serverFile) {
-  $url = Read-StateFile 'server'
-} else {
-  $url = ''; $fails = 0
+# A server file skips discovery, for networks where broadcast does not cross.
+$url = ''
+if (Test-Path -LiteralPath $serverFile) {
+  $problem = Get-ServerFileProblem
+  if ($problem) {
+    Write-KioskLog "ignored $serverFile, as $problem; finding the server by discovery instead"
+  } else {
+    $url = Get-ServerUrl (Read-StateFile 'server')
+    if (-not $url) { Write-KioskLog "$serverFile is not an http:// or https:// address with only a host and port; finding the server by discovery instead" }
+  }
+}
+if (-not $url) {
+  $fails = 0
   while (-not $url) {
     # Say we cannot reach our server only after a real effort, as the Linux and
     # Mac agents do, so another server offers a screen whose own server is gone.
@@ -210,6 +312,38 @@ if (Test-Path $serverFile) {
 
 $target = "$url/enroll?device=$id&token=$token"
 
+# That address carries this screen's secret, so the browser is not given it: a
+# command line is not the place for a secret, and the browser's error page prints
+# the address it failed to load. It opens a page in this account's own folder,
+# which waits for the server to answer and then goes there. Every value in it is a
+# checked address or cleaned text, so none can end a string. The same page as the
+# Linux launcher's.
+New-Item -ItemType Directory -Force -Path $RunDir | Out-Null
+$start = Join-Path $RunDir 'start.html'
+$hostPort = $url.Substring($url.IndexOf('://') + 3)
+[IO.File]::WriteAllText($start, @"
+<!doctype html>
+<meta charset="utf-8">
+<title>Stage Utility</title>
+<style>html,body{height:100%;margin:0;background:#000;color:#777;font:2vw sans-serif;display:flex;align-items:center;justify-content:center}</style>
+<p id="m"></p>
+<script>
+var server = "$url", host = "$hostPort", target = "$target";
+function go() {
+  var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 5000);
+  fetch(server + "/api/version", { mode: "no-cors", cache: "no-store", signal: ctl.signal })
+    .then(function () { location.replace(target); })
+    .catch(function () {
+      clearTimeout(t);
+      document.getElementById("m").textContent = "Waiting for Stage Utility at " + host;
+      setTimeout(go, 3000);
+    });
+}
+go();
+</script>
+"@)
+$page = (New-Object System.Uri $start).AbsoluteUri
+
 $chrome = @(
   "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
   "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
@@ -218,9 +352,10 @@ $chrome = @(
 
 # --no-first-run and the crash flags together stop the "Restore pages?" bar after
 # a power cut, which otherwise sits over the display until somebody walks to it.
+# -- ends the switches, so nothing after it is read as one.
 if ($chrome) {
   & $chrome --kiosk --noerrdialogs --disable-infobars --no-first-run `
-    --disable-session-crashed-bubble --user-data-dir="$RunDir\browser" $target
+    --disable-session-crashed-bubble --user-data-dir="$RunDir\browser" -- $page
 } else {
-  Start-Process $target
+  Start-Process $page
 }

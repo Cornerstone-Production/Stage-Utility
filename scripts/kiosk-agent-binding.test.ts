@@ -138,7 +138,7 @@ function pwshAgent(boundTo = "local/StageUtility/bound-to"): Agent {
     "  if (Test-Path $f) { Get-Content $f }",
     "}",
   ].join("\n");
-  const loop = cut(launcher, "if (Test-Path $serverFile)", "$target =", stub);
+  const loop = cut(launcher, "# A server file skips discovery", "$target =", stub);
   return boot((dir) => {
     // Write-Host goes to the information stream; 6>&1 is not wanted, so it is
     // mirrored to stderr for the log check.
@@ -191,6 +191,13 @@ for (const { name, make, skip } of LAUNCHERS) {
       assert.deepEqual(agent(null, [[R.bUnclaimed, R.aClaimed, R.bUnclaimed]]), {
         url: A, probes: ["-"], bound: "srv-a", log: "",
       });
+    });
+
+    // Neither remembered nor set up there, so neither reply is preferred: the first
+    // to arrive is the one, in every launcher (the Linux and Mac ones took the last).
+    it("takes the first of two answers when neither server has this screen", () => {
+      assert.deepEqual(agent(null, [[R.aReleased, R.bUnclaimed]]), { url: A, probes: ["-"], bound: null, log: "" });
+      assert.deepEqual(agent(null, [[R.bUnclaimed, R.aReleased]]), { url: B, probes: ["-"], bound: null, log: "" });
     });
 
     it("remembers a server that sends no claimed, the same in all three launchers", () => {

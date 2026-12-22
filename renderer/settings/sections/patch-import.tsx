@@ -7,7 +7,7 @@ import { invoke } from "../../lib/api";
 // writer and the patch exporter, which this file has to agree with byte for
 // byte. Its local copies quoted `/[",\n]/` and missed \r, so a value with a
 // bare carriage return came back as two rows.
-import { encodeRows, parseTable } from "@main/services/csv";
+import { encodeForSpreadsheet, parseTable } from "@main/services/csv";
 import { plural } from "@main/services/plural";
 import { downloadBlob } from "../../lib/download";
 
@@ -117,7 +117,7 @@ export function PatchImport({
       dir === "in"
         ? [["1", "Kick In", "e901", "X", "1", `${sn} 1`], ["2", "Kick Out", "Beta 52", "", "2", `${sn} 2`], ["41", "Wireless 1", "", "", "41", ""]]
         : [["1", "Mains L", "1", `${sn} 1`], ["2", "IEM Vox 1", "2", ""]];
-    const csv = encodeRows([header, ...rows]);
+    const csv = encodeForSpreadsheet([header, ...rows]);
     downloadBlob(`patch-${dir === "in" ? "inputs" : "outputs"}-template.csv`, new Blob([csv], { type: "text/csv" }));
   }
 

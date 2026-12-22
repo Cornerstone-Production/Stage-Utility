@@ -55,7 +55,7 @@ test("SPL merge adds items this box never recorded and leaves its own alone", ()
     ],
     meterId: "m1",
   };
-  const out = mergeSplRecord(mine, theirs);
+  const out = mergeSplRecord(mine, theirs).record;
   assert.equal(out.items!.length, 2);
   assert.equal((out.items![0] as unknown as { maxSpl: number }).maxSpl, 90, "local item untouched");
   assert.equal((out.items![1] as { itemId: string }).itemId, "i2", "missing item taken");
@@ -76,7 +76,7 @@ test("SPL merge keeps BOTH runs of an item the source recorded twice", () => {
     ],
     meterId: "m1",
   };
-  const out = mergeSplRecord(mine, theirs);
+  const out = mergeSplRecord(mine, theirs).record;
   const doors = out.items!.filter((i) => i.itemId === "doors") as unknown as { maxSpl: number }[];
   assert.equal(doors.length, 2, "the source's second run of Doors was dropped");
   assert.equal(doors[0]!.maxSpl, 104, "the local run must not be overwritten");
@@ -199,12 +199,12 @@ test("attendance merge recomputes the peak over the filled gap", () => {
   assert.equal(out.peakOccupancy, 480);
 });
 
-test("timeline merge adds missing items in sequence order", () => {
-  const mine = { items: [{ itemId: "b", sequence: 1 }] };
+test("timeline merge adds missing items in time order", () => {
+  const mine = { items: [{ itemId: "b", sequence: 1, startedAt: "2026-07-26T09:10:00.000Z" }] };
   const theirs = {
     items: [
-      { itemId: "a", sequence: 0 },
-      { itemId: "b", sequence: 1 },
+      { itemId: "a", sequence: 0, startedAt: "2026-07-26T09:00:00.000Z" },
+      { itemId: "b", sequence: 1, startedAt: "2026-07-26T09:10:00.000Z" },
     ],
   };
   const out = mergeTimelineRecord(mine, theirs).record;
@@ -241,8 +241,8 @@ test("CSV merge of an empty side returns the other unchanged", () => {
 test("merging is idempotent — running it twice changes nothing", () => {
   const mine = { items: [{ itemId: "i1", sequence: 0 }] };
   const theirs = { items: [{ itemId: "i2", sequence: 1 }] };
-  const once = mergeSplRecord(mine, theirs);
-  const twice = mergeSplRecord(once, theirs);
+  const once = mergeSplRecord(mine, theirs).record;
+  const twice = mergeSplRecord(once, theirs).record;
   assert.deepEqual(twice, once);
 });
 
@@ -757,4 +757,84 @@ test("an import whose baseline is not a number joins as stored, marked, and impo
   assert.equal(once.record.attendanceBaseline, mine.attendanceBaseline, "this box's baseline was not kept");
   const twice = mergeAttendanceRecord(structuredClone(once.record), structuredClone(theirs));
   assert.deepEqual(twice.record, once.record);
+});
+
+// ── Order and numbering across two machines ──
+//
+// Each machine numbers its own items, so an import sorting the union by
+// `sequence` sorted two schemes against each other and kept both: items came
+// out of order, and two runs of one item could both be numbered 2. History's
+// own merge already renumbered by start time; both now use mergeRunsInTimeOrder.
+
+const at = (m: number) => `2026-07-26T09:${String(m).padStart(2, "0")}:00.000Z`;
+
+test("an import merge puts the runs in time order and numbers them once", () => {
+  // This box missed the opening; theirs caught everything and numbers from 0.
+  const mine = {
+    items: [
+      { itemId: "A", sequence: 0, startedAt: at(10) },
+      { itemId: "B", sequence: 1, startedAt: at(20) },
+      { itemId: "A", sequence: 2, startedAt: at(30) },
+    ],
+  };
+  const theirs = {
+    items: [
+      { itemId: "pre", sequence: 0, startedAt: at(0) },
+      { itemId: "A", sequence: 1, startedAt: at(10) },
+      { itemId: "B", sequence: 2, startedAt: at(20) },
+      { itemId: "A", sequence: 3, startedAt: at(30) },
+      { itemId: "A", sequence: 4, startedAt: at(40) },
+    ],
+  };
+  for (const out of [mergeSplRecord(mine, theirs).record, mergeTimelineRecord(mine, theirs).record]) {
+    assert.deepEqual(
+      out.items!.map((i) => `${i.itemId}#${String(i.sequence)}`),
+      ["pre#0", "A#1", "B#2", "A#3", "A#4"],
+    );
+  }
+});
+
+test("a run whose start cannot be read sorts after the rest, and the inputs are left as they were", () => {
+  const mine = { items: [{ itemId: "x", sequence: 0, startedAt: "garbage" }, { itemId: "B", sequence: 1, startedAt: at(20) }] };
+  const theirs = { items: [{ itemId: "A", sequence: 0, startedAt: at(10) }] };
+  const before = structuredClone({ mine, theirs });
+  const out = mergeTimelineRecord(mine, theirs).record;
+  assert.deepEqual(out.items!.map((i) => `${i.itemId}#${String(i.sequence)}`), ["A#0", "B#1", "x#2"]);
+  assert.deepEqual({ mine, theirs }, before, "the archive's records are compared again after a merge");
+});
+
+test("a correction follows its run through the renumbering", () => {
+  const mine = { items: [{ itemId: "B", sequence: 0, startedAt: at(20) }] };
+  const theirs = {
+    items: [{ itemId: "A", sequence: 7, startedAt: at(10) }],
+    itemTimeEdits: [{ itemId: "A", sequence: 7, endedAt: at(15), editedAt: "y" }],
+  };
+  const { record } = mergeTimelineRecord(mine, theirs);
+  assert.deepEqual(record.itemTimeEdits?.map((e) => `${e.itemId}#${String(e.sequence)}`), ["A#0"]);
+});
+
+// ── Two primary readings ──
+//
+// An item's maxSpl, leqSpl and sampleCount are its record's metricKey reading,
+// and History reads them as that metric when `metrics` lacks it. Merged from a
+// machine set to Peak into one set to LAeq, a taken run showed its Peak as LAeq.
+
+test("a run taken from a machine with another primary reading is read in this record's", () => {
+  const mine = { metricKey: "LAeq", items: [{ itemId: "A", sequence: 0, startedAt: at(10), maxSpl: 85, leqSpl: 80, sampleCount: 60, metrics: { LAeq: { max: 85, avg: null, leq: 80, count: 60 } } }] };
+  const theirs = {
+    metricKey: "Peak",
+    items: [
+      { itemId: "B", sequence: 0, startedAt: at(20), maxSpl: 110, leqSpl: 99, sampleCount: 30, metrics: { Peak: { max: 110, avg: null, leq: 99, count: 30 }, LAeq: { max: 88, avg: null, leq: 82, count: 30 } } },
+      // Older than per-metric stats: the Peak reading is only in the single fields.
+      { itemId: "C", sequence: 1, startedAt: at(30), maxSpl: 112, leqSpl: 100, sampleCount: 20, metrics: {} as Record<string, never> },
+    ],
+  };
+  const { record, withoutPrimaryReading } = mergeSplRecord(mine, theirs);
+  assert.equal(record.metricKey, "LAeq");
+  const [a, b, c] = record.items as unknown as { maxSpl: number | null; leqSpl: number | null; sampleCount: number; metrics: Record<string, { max: number | null }> }[];
+  assert.deepEqual([a!.maxSpl, a!.leqSpl, a!.sampleCount], [85, 80, 60], "this box's run untouched");
+  assert.deepEqual([b!.maxSpl, b!.leqSpl, b!.sampleCount], [88, 82, 30], "B read as LAeq, not its Peak");
+  assert.deepEqual([c!.maxSpl, c!.leqSpl, c!.sampleCount], [null, null, 0], "C never read LAeq");
+  assert.equal(c!.metrics.Peak!.max, 112, "C's Peak is kept, under its own name");
+  assert.equal(withoutPrimaryReading, 1);
 });
