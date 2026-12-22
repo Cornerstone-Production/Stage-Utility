@@ -725,8 +725,7 @@ export class StagePlotsPublisher {
 
   unpublish(venueId: string): Promise<PublishOutcome> {
     return this.action(venueId, async () => {
-      const doc = await this.deps.store.get();
-      const venue = doc.venues.find((v) => v.id === venueId);
+      const venue = await this.venueNow(venueId);
       if (!venue?.publish) return this.refused("Unpublish", venueId, venue ?? null, venue ? 409 : 404, venue ? `${venue.name} is not published` : "no such venue");
       const pub = venue.publish;
       const target = await this.readTarget();
@@ -768,8 +767,7 @@ export class StagePlotsPublisher {
    */
   retireForDelete(venueId: string): Promise<{ ok: true; notice?: string } | Restoring> {
     return this.action(venueId, async (): Promise<{ ok: true; notice?: string } | Restoring> => {
-      const doc = await this.deps.store.get();
-      const venue = doc.venues.find((v) => v.id === venueId);
+      const venue = await this.venueNow(venueId);
       const pub = venue?.publish;
       if (!venue || !pub) return { ok: true };
       const target = await this.readTarget();
