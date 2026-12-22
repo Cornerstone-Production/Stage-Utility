@@ -232,32 +232,49 @@ describe("a stored password in the panel", () => {
     return { id, field };
   }
 
-  test("is selected whole when focused, so typing replaces the mask rather than adding to it", async () => {
-    const { field } = await storedPassword("Masked focus");
-    assert.equal(field.value, FORM_MASK);
+  const storedNow = async (id: string) => (await secretsStore.getSecrets(wirelessSecretSlot(id))).password;
+  const patches = (from: number) => bridge.writes.slice(from).filter((w) => w.method === "PATCH");
+
+  test("starts empty with the mask as its placeholder, and left alone sends nothing", async () => {
+    const { id, field } = await storedPassword("Masked untouched");
+    assert.equal(field.value, "", "the stored mask is the field's value, so typing appends to it");
+    assert.equal(field.placeholder, FORM_MASK);
+    const before = bridge.writes.length;
     fireEvent.focus(field);
-    assert.deepEqual(
-      { start: field.selectionStart, end: field.selectionEnd },
-      { start: 0, end: FORM_MASK.length },
-      "focusing the mask left the caret in it: typing appends to the bullets",
-    );
+    fireEvent.blur(field);
+    await settle({ turns: 3 });
+    assert.deepEqual(patches(before), [], "an untouched password field sent something");
+    assert.equal(await storedNow(id), "working-secret");
   });
 
-  test("is not overwritten by text typed into the mask", async () => {
-    // After the mask, and over part of it: a click that deselects, a few backspaces, then typing.
-    for (const typed of [`${FORM_MASK}typed`, "•••typed"]) {
-      const { id, field } = await storedPassword(`Masked ${typed}`);
-      const before = bridge.writes.length;
-      fireEvent.focus(field);
-      fireEvent.change(field, { target: { value: typed } });
-      fireEvent.blur(field);
-      await settle({ turns: 3 });
-      const sent = bridge.writes.slice(before).filter((w) => w.method === "PATCH");
-      assert.equal(sent.length, 0, `"${typed}" was sent as the password`);
-      assert.equal((await secretsStore.getSecrets(wirelessSecretSlot(id))).password, "working-secret");
-      assert.equal(field.value, FORM_MASK, "the refused draft stayed in the field");
-      cleanup();
-    }
+  test("typed into, replaces the stored password with exactly what was typed", async () => {
+    const { id, field } = await storedPassword("Masked typed");
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "new-secret" } });
+    fireEvent.blur(field);
+    await eventually(async () => assert.equal(await storedNow(id), "new-secret"));
+  });
+
+  test("Backspace over the mask, then leaving, clears the stored password", async () => {
+    const { id, field } = await storedPassword("Masked cleared");
+    fireEvent.focus(field);
+    fireEvent.keyDown(field, { key: "Backspace" });
+    fireEvent.blur(field);
+    await eventually(async () => assert.equal(await storedNow(id), undefined, "the stored password could not be cleared"));
+  });
+
+  test("a value holding the mask's bullets is refused by the server, and the stored one kept", async () => {
+    // Pasted from somewhere that copied the bullets: the server's refusal is what stops it now.
+    const { id, field } = await storedPassword("Masked pasted");
+    const before = bridge.writes.length;
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: `${FORM_MASK}typed` } });
+    fireEvent.blur(field);
+    await settle({ turns: 3 });
+    assert.equal(patches(before).length, 1);
+    assert.equal(await storedNow(id), "working-secret", "the mask with text replaced the stored password");
+    await eventually(() => assert.equal(field.value, "", "the refused draft stayed in the field"));
+    assert.equal(field.placeholder, FORM_MASK);
   });
 });
 

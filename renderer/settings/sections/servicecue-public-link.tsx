@@ -38,7 +38,8 @@ import { useFailedReads } from "../../lib/use-failed-reads";
 import { useNow } from "../../lib/use-now";
 import { ConnectionField } from "./connection-field";
 import { PUBLISH_QUERY_KEY, usePublishQuery } from "./servicecue-publish-query";
-import { selectMask, tokenReason, typedTokenOf } from "./servicecue-token";
+import { secretInputProps } from "@renderer/lib/mask-field";
+import { tokenReason, typedTokenOf } from "./servicecue-token";
 import { KeepPageUpToDate, Note, RAISED_BUTTON } from "./servicecue-deploy-section";
 import { GenerateToken, MakeTokenHere, useGenerateToken, type SetupCredentials } from "./servicecue-generate-token";
 import { useResyncOn } from "../../lib/use-resync-on";
@@ -849,11 +850,10 @@ function ConnectionFields({
             id={setup ? "pl-tok" : "pl-tok2"}
             className="font-mono"
             type="password"
-            placeholder="Paste the token"
-            value={tok}
+            // A stored token is the mask: shown as the placeholder of an empty field.
+            {...secretInputProps(tok, "Paste the token", onTok)}
             disabled={disabled}
             autoComplete="new-password"
-            onFocus={(e) => selectMask(e, tok)}
             onChange={(e) => onTok(e.target.value)}
             onBlur={(e) => {
               if (tok.trim() === "") onTokBlank();
