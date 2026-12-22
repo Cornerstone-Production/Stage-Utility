@@ -155,20 +155,20 @@ export function Rail({
     Component: () => null, // routing is by path; the route table owns the component
   }));
 
-  const active = [...ALL_DESTINATIONS, ...consoles].find((d) => d.path === activePath) ?? null;
+  const all = [...ALL_DESTINATIONS, ...consoles];
+  const active = all.find((d) => d.path === activePath) ?? null;
 
   // Every row the sidebar can draw, by its id: a page's route, a console's path.
   // A Map, because the ids come from a saved arrangement.
-  const byId = destinationsById([...ALL_DESTINATIONS, ...consoles]);
+  const byId = destinationsById(all);
   const customize = useCustomize();
   const resolved = useResolvedSidebar();
 
   /** A row's status mark and its spoken form. */
   function marksFor(d: Destination): { badge?: ReactNode; ariaLabel?: string } {
     if (d.path === SCREENS_PATH) {
-      const waiting = notSetUpCount;
-      return waiting > 0
-        ? { badge: <CountBadge count={waiting} compact={railed} />, ariaLabel: `${d.label}, ${waiting} not set up` }
+      return notSetUpCount > 0
+        ? { badge: <CountBadge count={notSetUpCount} compact={railed} />, ariaLabel: `${d.label}, ${notSetUpCount} not set up` }
         : {};
     }
     if (d.path !== ADVANCED_PATH) return {};
@@ -288,7 +288,7 @@ export function Rail({
       )}
 
       <SidebarList
-        items={[...ALL_DESTINATIONS, ...consoles]}
+        items={all}
         selectedItem={active ?? undefined}
         onSelectedItemChange={(d: Destination) => {
           // Re-selecting the item you are already on resets that route rather
