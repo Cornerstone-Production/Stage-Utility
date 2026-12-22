@@ -36,7 +36,7 @@ final class DisplaySink: OutputSink {
   init(descriptor: OutputDescriptor, screen: NSScreen) {
     self.descriptor = descriptor
     surface = WebSurfaces.windowed(label: descriptor.port, size: screen.frame.size)
-    destination = WindowDestination(placement: .fullScreen(of: screen))
+    destination = WindowDestination(screen: screen)
     destination.attach(surface.hostView)
   }
 
@@ -46,7 +46,7 @@ final class DisplaySink: OutputSink {
   }
 
   /// A hot-plug or a resolution change moved the display: follow it.
-  func follow(_ screen: NSScreen) { destination.move(to: .fullScreen(of: screen)) }
+  func follow(_ screen: NSScreen) { destination.move(to: screen) }
 
   func takeHealthSample() -> HealthSample { destination.takeHealthSample() }
 

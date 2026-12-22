@@ -245,7 +245,7 @@ final class AppModel: ObservableObject {
     // Quitting: nothing new is made in the moments before the app goes, whatever
     // asks (a display change, a device arriving, a scan finishing).
     guard !stopping else { return }
-    let outputs = DisplayEnumerator.current().map(PresentOutput.init(display:))
+    let outputs = DisplayEnumerator.current()
       + deckLink.seen.map { PresentOutput(descriptor: $0.descriptor, card: .port($0)) }
       + VirtualCards.outputs(count: options.virtualSDI).map { PresentOutput(descriptor: $0, card: .virtual) }
     let present = Set(outputs.map { $0.descriptor.key })
