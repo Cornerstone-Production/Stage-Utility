@@ -243,6 +243,26 @@ export interface NewRecordContext {
   startedAt: string;
 }
 
+/** Keys a History merge is working on, for as long as it runs. In memory only. */
+const merging = new Set<string>();
+
+/**
+ * Run a History merge with its keys marked. The merge forgets both in every
+ * recorder first, but an establish clears what was forgotten when it begins:
+ * one beginning mid-merge found the source still stored, resumed it and saved
+ * it back after the merge removed it. An establish of a marked key is
+ * dropped and read again on the next tick (see clearForgotten). Merges run one
+ * at a time (history-edit's queue), so a set is enough.
+ */
+export async function whileMerging<R>(keys: string[], fn: () => Promise<R>): Promise<R> {
+  for (const k of keys) merging.add(k);
+  try {
+    return await fn();
+  } finally {
+    for (const k of keys) merging.delete(k);
+  }
+}
+
 export abstract class ServiceRecorder<T extends ServiceRecord> {
   /** The record being written, or the last one written. Not nulled on close —
    *  the attendance taper and every resume path read it after the service ends. */
@@ -304,7 +324,8 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    *  a delete landing while a held copy or a stored record is being resumed is
    *  caught here, and so is not mistaken for a retry that saved a held copy
    *  (both take it out of `unsaved`). Cleared on every establish, so it holds
-   *  only what was forgotten since the last one. */
+   *  only what was forgotten since the last one, and the keys a merge is
+   *  working on (clearForgotten). */
   private forgotten = new Set<string>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** When persistNow last said the open record's save failed; 0 once one lands. */
@@ -346,6 +367,14 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    */
   protected async resumeRecord(existing: T): Promise<T> {
     return existing;
+  }
+
+  /** Begin an establish with nothing forgotten but what a merge in progress
+   *  is working on: those keys stay forgotten, so this establish drops one
+   *  rather than resuming the record the merge is about to remove. */
+  private clearForgotten(): void {
+    this.forgotten.clear();
+    for (const k of merging) this.forgotten.add(k);
   }
 
   /** Called once a record has just been established or resumed. */
@@ -867,7 +896,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     ) {
       // Cleared here rather than below, so a History delete of that record
       // during the lookup is still seen after the resume (see forgotten).
-      this.forgotten.clear();
+      this.clearForgotten();
       lookedBack = true;
       const there = this.unsaved.has(back.key) || (await this.store.get(back.key)) != null;
       if (gen !== this.generation) return; // forgotten while we waited
@@ -894,7 +923,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
 
     // Only one establish runs at a time (each recorder's busy latch), so what
     // was forgotten before this one began cannot matter to it.
-    if (!lookedBack) this.forgotten.clear();
+    if (!lookedBack) this.clearForgotten();
 
     // Key changed → finalize + persist the outgoing record, then publish it on
     // this recorder's own channel — see publishClosed's doc above. Closed where

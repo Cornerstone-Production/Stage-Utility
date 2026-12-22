@@ -40,7 +40,7 @@ import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
 import { WriteQueue } from "./write-queue.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
-import { clampItemsToWindow, closeTimelineItem, laterEnd } from "./service-recorder.js";
+import { clampItemsToWindow, closeTimelineItem, laterEnd, whileMerging } from "./service-recorder.js";
 import { splRecorder } from "./spl-recorder.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 
@@ -1329,7 +1329,9 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
     const date = key ? await serviceDateOf(key) : null;
     if (date) folders.push(serviceDirName(key, date));
   }
-  return sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey));
+  // And no recorder resumes either while it runs: one that did saved the
+  // source back after the merge removed it (see whileMerging).
+  return whileMerging([sourceKey, targetKey], () => sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey)));
 });
 
 async function mergeHeld(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
