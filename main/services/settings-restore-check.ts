@@ -175,19 +175,20 @@ const iconMap =
     return Object.fromEntries(kept);
   };
 
-/** setCaptionChannelColor: a channel name and CAPTION_COLOR, stored with its `#`.
- *  A channel whose colour is not one is dropped with one line. */
+/**
+ * setCaptionChannelColor: a channel name and CAPTION_COLOR, stored with its `#`. A pick
+ * that is neither (a key that reaches the prototype chain, a value that is not a hex color)
+ * is dropped and said, as the reader would leave it out, never refusing the backup.
+ */
 const captionColors: KeyCheck = (v, k) => {
   const map = asObject(v, k);
-  safeKeys(map, k);
-  const kept: [string, string][] = [];
-  for (const [channel, c] of Object.entries(map)) {
-    if (typeof c !== "string" || !CAPTION_COLOR.test(c.trim())) {
-      restoredAround("settings", `${k}.${channel}`, c, "not a hex color; dropped");
-      continue;
+  const kept = Object.entries(map).flatMap(([channel, c]): [string, string][] => {
+    if (!isSafeKey(channel) || typeof c !== "string" || !CAPTION_COLOR.test(c.trim())) {
+      restoredAround("settings", `${k}.${channel}`, c, "not a hex color for a channel name this app keeps; dropped, so the channel is automatic");
+      return [];
     }
-    kept.push([channel, normalizeCaptionColor(c)]);
-  }
+    return [[channel, normalizeCaptionColor(c)]];
+  });
   return Object.fromEntries(kept);
 };
 

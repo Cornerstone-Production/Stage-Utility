@@ -175,7 +175,8 @@ test("the public URL setter refuses an address with a user name or password in i
 
 test("the caption colour setter writes no key a restore would refuse", async () => {
   for (const channel of ["__proto__", "constructor", "prototype"]) {
-    await stageController.setCaptionChannelColor(channel, "#ffcc00");
+    // Refused, not answered ok having saved nothing.
+    await assert.rejects(() => stageController.setCaptionChannelColor(channel, "#ffcc00"), /a caption channel needs a name/, channel);
   }
   const colors = stageController.getState().captionChannelColors;
   assert.ok(

@@ -31,6 +31,7 @@
 // server it was installed from, as its installer did (docs/kiosk-devices.md,
 // "What it trusts").
 
+import { fitOneLine, UNSAFE_TEXT } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
 import { clockWithDayOf } from "./app-timezone.js";
 
@@ -141,6 +142,13 @@ export function parseCheck(q: URLSearchParams): CheckInput | { error: string } {
     if (v === null || v === "") return undefined;
     return v.length <= max ? v : undefined;
   };
+  // Shown on Screens as the sender gave it, from an unauthenticated LAN request:
+  // a line break or a direction override would make a machine's name read as
+  // something it is not.
+  for (const name of ["host", "target"]) {
+    const v = q.get(name);
+    if (v !== null && UNSAFE_TEXT.test(v)) return { error: `${name} must be one line of text` };
+  }
   const machine = text("machine", 128);
   if (!machine || !/^[A-Za-z0-9._-]+$/.test(machine)) return { error: "machine (the device id) is required" };
   const platform = q.get("platform");
@@ -156,8 +164,8 @@ export function parseCheck(q: URLSearchParams): CheckInput | { error: string } {
     have,
     state,
     target: text("target", MAX_VERSION),
-    // A machine's own words, cut rather than refused: a long reason is still a reason.
-    detail: q.get("detail")?.slice(0, MAX_TEXT) || undefined,
+    // A machine's own words, cut and put on one line rather than refused: a long reason is still a reason.
+    detail: fitOneLine(q.get("detail") ?? "", MAX_TEXT) || undefined,
     at: /^\d{1,12}$/.test(q.get("at") ?? "") ? Number(q.get("at")) : undefined,
   };
 }
