@@ -734,6 +734,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     return () => { offTl(); offAtt(); };
   }, [setSelectedKey]);
 
+  // While a service is still recording — the open detail OR any row in the day
+  // list — tick every second so the live "Actual"/"running" durations count up
+  // between attendance/timeline broadcasts.
   // One row per service occurrence — the union of timeline records and any
   // attendance record with no timeline record of the same serviceKey (the
   // arrival ramp, recorded before the first PCO item goes live). See
@@ -1020,7 +1023,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   }, [reloadKey, selectedKey, noteFailure, noteLoaded]);
 
   // The calendar and the day list are GLOBAL — every service type, so you can
-  // navigate to any of them.
+  // navigate to any of them. Nothing on this page scopes to one type any more:
+  // the Overview card did, and the Trends card answers the per-type question
+  // better, with a line each instead of a picker.
   const days = useMemo(() => {
     const set = new Set<string>();
     for (const s of rows) set.add(s.serviceDate);
@@ -1978,14 +1983,19 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         </div>
 
         {/* A CARD, like Trends above it and the calendar beside it — same
-            border, radius and padding. */}
+            border, radius and padding. It was flat on the page, so the one
+            column an operator reads down was the only thing on the tab that did
+            not sit on a surface. */}
         {/* `gap-3`, one card gap, between the header and the day groups and
             between one day group and the next. It is the clearance the selected
             day's ring stands in — see the ring's own note below — and 8px was
             less than the ring's own 12px inset, so the ring had nowhere to be. */}
         <section data-services-card className="@container su-card min-w-0 flex flex-col gap-3 px-4 py-3.5">
           {/* The card's own header: what the list is, what it is showing, and
-              the Export control. */}
+              the Export control. Export used to be a full-width disclosure of
+              its own above the calendar — a builder for a thing you do twice a
+              year, given the width of the page. It is the same builder, behind
+              a button, beside the list it exports. */}
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <h3 className="text-body font-semibold text-fg">Recorded services</h3>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -2109,7 +2119,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
             const bapCount = baptismStats(linkBaptisms(baptisms ?? [], s)).people;
             const under = [s.seriesTitle, itemCount].filter(Boolean).join(" \u00b7 ");
             // FIXED columns, so the header above the group lines up with every
-            // row under it.
+            // row under it. The figures are picked by key rather than taken in
+            // order: a live recording has no `vs plan`, and closing the gap
+            // slid Peak dB under the "VS PLAN" heading. A column with nothing
+            // in it prints a dash.
             const byKey = new Map(shownFigures.map((f) => [f.key, f]));
             return (
               <div key={s.serviceKey} className={ROW_SURFACE}>
@@ -2120,7 +2133,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                 >
                   {/* WHEN: the time, big, with the service type under it. Mono,
                       so a column of rows lines up on the colon, and in the
-                      operator's own 12- or 24-hour format. */}
+                      operator's own 12- or 24-hour format.
+                      The "8:00 early" chip that used to sit beside it is gone:
+                      it is not in the mockup, and it is one of the six KPIs on
+                      the service page's own header, where it has the room to
+                      say what it is measured against. */}
                   <span data-row-when className="flex min-w-0 flex-col">
                     {/* The live DOT rides with the start time, and the pill in
                         the SERVICE column says the word.
@@ -2225,7 +2242,10 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
  * The Export builder, behind a button in the Recorded services header.
  *
  * Unchanged in what it does — a date range, a set of sheets, and a download of
- * the same `/api/history/export`.
+ * the same `/api/history/export`. It was a full-width disclosure of its
+ * own above the calendar, which gave a thing done twice a year the width of
+ * the page and put it between the trends and the services. Beside the list it
+ * exports is where it belongs.
  *
  * Read-only safe, so it is offered on the public /history page too — exporting
  * reads; it does not touch a record.

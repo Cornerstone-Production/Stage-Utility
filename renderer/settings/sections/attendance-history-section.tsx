@@ -41,7 +41,8 @@ const STAT_METRICS = [
 const ALL_METRIC_KEYS = [...CHART_METRICS.map((m) => m.key), ...STAT_METRICS.map((m) => m.key)];
 const METRICS_STORAGE_KEY = "attendance:visibleMetrics";
 /** The real attendance (in-room) + avg + the item lane, and the four figures the
- *  spec names: peak, lowest in service, average, samples. */
+ *  spec names: peak, lowest in service, average, samples. "Total entries"
+ *  (cumulative) stays off unless picked. */
 const DEFAULT_METRICS = ["occupancy", "avg", "markers", "peak", "lowest", "average", "samples"];
 
 // `average` is new, and a new default reaches nobody who already has a stored
