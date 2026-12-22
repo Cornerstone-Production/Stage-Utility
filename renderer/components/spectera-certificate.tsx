@@ -35,29 +35,24 @@ const MONO = "font-mono tabular-nums";
  */
 export function CertificateValue({ certificate, change }: { certificate: Remembered | null; change: CertificateChange | null }) {
   const [showFull, setShowFull] = useState(false);
+  const presented = change && (
+    <span className="text-caption2 text-fg-subtle">
+      Presented now: <span className={cn(MONO, "text-fg-muted")}>{shortFingerprint(change.presentedSha256)}</span>
+    </span>
+  );
   if (!certificate) {
     // A change with nothing remembered: the remembered one could not be read.
     return (
       <div className="flex min-w-0 flex-col items-end gap-0.5 text-right">
         <span className="text-caption1 text-fg-muted">{change ? "Remembered certificate unreadable" : "Not remembered yet"}</span>
-        {change ? (
-          <span className="text-caption2 text-fg-subtle">
-            Presented now: <span className={cn(MONO, "text-fg-muted")}>{shortFingerprint(change.presentedSha256)}</span>
-          </span>
-        ) : (
-          <span className="text-caption2 text-fg-subtle">Remembered on the next connection</span>
-        )}
+        {presented ?? <span className="text-caption2 text-fg-subtle">Remembered on the next connection</span>}
       </div>
     );
   }
   return (
     <div className="flex min-w-0 flex-col items-end gap-0.5 text-right">
       <span className={cn(MONO, "text-caption1 text-fg")}>SHA-256 {shortFingerprint(certificate.sha256)}</span>
-      {change ? (
-        <span className="text-caption2 text-fg-subtle">
-          Presented now: <span className={cn(MONO, "text-fg-muted")}>{shortFingerprint(change.presentedSha256)}</span>
-        </span>
-      ) : (
+      {presented ?? (
         <span className="text-caption2 text-fg-subtle">
           Trusted since <span className={cn(MONO, "text-fg-muted")}>{day(certificate.trustedAt)}</span>
         </span>
