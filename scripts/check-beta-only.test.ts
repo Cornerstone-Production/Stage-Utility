@@ -4,8 +4,8 @@
 // tmp dir and drives the script's exported logic against them directly.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -189,5 +189,43 @@ describe("exit code", () => {
     // execFileSync throws on non-zero exit, so reaching here already proves
     // exit 0. Assert the flagged line is present too, so a script that
     // silently found nothing does not pass this test by accident.
+  });
+});
+
+describe("a usage error", () => {
+  it("exits non-zero, so a workflow that lost its base ref cannot pass having checked nothing", () => {
+    const r = spawnSync("node", [join(process.cwd(), "scripts/check-beta-only.ts")], { encoding: "utf8" });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /Usage: node scripts\/check-beta-only\.ts <base-ref>/);
+  });
+});
+
+describe("git reads", () => {
+  /** How many times the script runs git over `n` fixes that each share a file with a feat. */
+  function gitCalls(n: number): number {
+    const dir = makeRepo();
+    commit(dir, "old.txt", "old", "chore: seed");
+    run(dir, ["tag", "v1.0.0"]);
+    commit(dir, "thing.txt", "new", "feat(thing): add the thing");
+    for (let i = 0; i < n; i++) commit(dir, "thing.txt", `fix ${i}`, `fix(thing): a bug in the new thing ${i}`);
+    // A `git` first on PATH that counts each run, then runs the real one.
+    const shim = mkdtempSync(join(tmpdir(), "beta-only-shim-"));
+    repos.push(shim);
+    const counter = join(shim, "calls");
+    writeFileSync(counter, "");
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(shim, "git"), `#!/bin/sh\necho x >> "${counter}"\nexec "${real}" "$@"\n`);
+    chmodSync(join(shim, "git"), 0o755);
+    const out = execFileSync("node", [join(process.cwd(), "scripts/check-beta-only.ts"), "v1.0.0"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${shim}:${process.env.PATH}` },
+    });
+    assert.equal((out.match(/^\S{7} fix\(thing\)/gm) ?? []).length, n, "every fix is still flagged");
+    return readFileSync(counter, "utf8").split("\n").filter(Boolean).length;
+  }
+
+  it("take the same number of git runs for 2 commits as for 8, not one per commit", () => {
+    assert.equal(gitCalls(8), gitCalls(2));
   });
 });
