@@ -36,7 +36,7 @@ const { render, screen, cleanup, fireEvent, act } = await import("@testing-libra
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider, Toaster } = await import("./ui/index.js");
-const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
+const { WirelessConnectionsPanel, draftOr, settleDraft } = await import("./wireless-connections-panel.js");
 
 after(async () => {
   await unmountAndTeardown(cleanup, teardown);
@@ -315,5 +315,19 @@ describe("a wireless connection's text fields", () => {
     assert.equal(host.maxLength, 253, "the host has no bound");
     assert.equal(password?.maxLength, -1, "the password was held to the host's bound");
     await wirelessManager.removeConnection({ id });
+  });
+});
+
+describe("a field's draft is looked up by its own key", () => {
+  test("a key that is on every object's prototype has no draft", () => {
+    for (const key of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      assert.equal(draftOr({}, key, "saved"), "saved", `"${key}" was read as a draft of the field`);
+      const drafts = {};
+      assert.equal(settleDraft(drafts, key, "x"), drafts, `"${key}" was settled though nothing was typed`);
+    }
+    assert.equal(draftOr({ host: "typed" }, "host", "saved"), "typed");
+    assert.deepEqual(settleDraft({ host: "typed", port: 1 }, "host", "typed"), { port: 1 });
+    const typedAgain = { host: "typed again" };
+    assert.equal(settleDraft(typedAgain, "host", "typed"), typedAgain, "a draft typed since the save was dropped");
   });
 });

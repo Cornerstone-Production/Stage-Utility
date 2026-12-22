@@ -279,7 +279,7 @@ export function useMicSlots() {
   function putEdits(changed: Record<string, Slot[]>): void {
     const ids = Object.keys(changed);
     if (ids.length === 0) return;
-    for (const id of ids) if (!(id in editsRef.current)) bases.current.set(id, savedRev(id));
+    for (const id of ids) if (!Object.hasOwn(editsRef.current, id)) bases.current.set(id, savedRev(id));
     bufferAt.current ??= { serviceTypeId, planId, side: effectiveSide, label: effectiveSide === "plan" ? label : `${namedType(typeName)} default`, wire: wireTarget() };
     editsRef.current = { ...editsRef.current, ...changed };
     setEdits(editsRef.current);
@@ -462,7 +462,7 @@ export function useMicSlots() {
    * cannot take the others down with it.
    */
   async function submitSave(ids: string[], retried: boolean): Promise<string[]> {
-    const live = ids.filter((id) => id in editsRef.current);
+    const live = ids.filter((id) => Object.hasOwn(editsRef.current, id));
     if (live.length === 0) return [];
     return whileWriting(live, () => submitSaveNow(live, retried));
   }
@@ -495,7 +495,7 @@ export function useMicSlots() {
       removeEdits(ids, sent);
       // A board edited again while saving keeps those edits, made on top of what
       // just saved: its revision is the new one.
-      for (const id of ids) if (id in editsRef.current) bases.current.set(id, savedRev(id));
+      for (const id of ids) if (Object.hasOwn(editsRef.current, id)) bases.current.set(id, savedRev(id));
       pageTarget.announceSaved(plural(ids.length, "board"));
       return ids;
     } catch (err) {
@@ -548,7 +548,7 @@ export function useMicSlots() {
       return [];
     }
     // Over what is saved NOW, for every board in the save still edited: the read above has it.
-    for (const id of ids) if (id in editsRef.current) bases.current.set(id, savedRev(id));
+    for (const id of ids) if (Object.hasOwn(editsRef.current, id)) bases.current.set(id, savedRev(id));
     return submitSave(ids, true);
   }
 
@@ -674,7 +674,7 @@ export function useMicSlots() {
       refuseUnread(boardId);
       return false;
     }
-    if (!(boardId in editsRef.current)) return true;
+    if (!Object.hasOwn(editsRef.current, boardId)) return true;
     const name = boards.find((b) => b.id === boardId)?.name ?? "This board";
     const ok = await confirm({
       title: `Replace the unsaved changes to ${name}?`,
@@ -724,7 +724,7 @@ export function useMicSlots() {
 
   async function duplicateBoard(boardId: string): Promise<string | null> {
     // The copy is made on the server, from what is SAVED: unsaved edits are not in it.
-    if (boardId in editsRef.current) {
+    if (Object.hasOwn(editsRef.current, boardId)) {
       const name = nameOf(boardId);
       const ok = await confirm({
         title: `Duplicate ${name} without its unsaved changes?`,
@@ -827,7 +827,7 @@ export function useMicSlots() {
         copies.push(b);
         const here = targetsById.get(b.id);
         const saved = effectiveSide === "plan" ? (here?.overrideSlots ?? here?.defaultSlots ?? []) : (here?.defaultSlots ?? []);
-        if (b.id in edits) replaces.push(`${b.name} (unsaved changes)`);
+        if (Object.hasOwn(edits, b.id)) replaces.push(`${b.name} (unsaved changes)`);
         else if (saved.length > 0) replaces.push(`${b.name} (its saved layout)`);
       }
     } catch (err) {
@@ -925,7 +925,7 @@ export function useMicSlots() {
     // and a revert would throw them away with a plan layout they are not part of.
     if (!planId || effectiveSide !== "plan" || ids.length === 0) return false;
     if (refuseWhileWriting()) return false;
-    const unsaved = ids.filter((id) => id in edits);
+    const unsaved = ids.filter((id) => Object.hasOwn(edits, id));
     const ok = await confirm({
       title: `Revert ${what} to the default?`,
       message:
@@ -968,7 +968,7 @@ export function useMicSlots() {
     // on the next Save all over the promotion they predate.
     if (!planId || effectiveSide !== "plan") return false;
     if (refuseWhileWriting()) return false;
-    const unsaved = ids.filter((id) => id in edits);
+    const unsaved = ids.filter((id) => Object.hasOwn(edits, id));
     const targets = [...new Set([...ids.filter((id) => overridden.some((b) => b.id === id)), ...unsaved])];
     if (targets.length === 0) return false;
     const ok = await confirm({
