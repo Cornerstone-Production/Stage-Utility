@@ -7,11 +7,9 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { readdirSync } from "node:fs";
-import * as path from "node:path";
 
 import { AUTOMATION_CONDITIONS } from "./automation-conditions.js";
-import { REPO, stringArgs } from "./fixtures/ast-scan.js";
+import { SourceProgram, sourceFiles } from "./fixtures/ast-scan.js";
 import { AUTOMATION_TRIGGERS, CALL_CHANNEL, INTEGRATIONS } from "./automation-triggers.js";
 import { INTEGRATION_IDS } from "./integration-ids.js";
 
@@ -21,57 +19,35 @@ import { INTEGRATION_IDS } from "./integration-ids.js";
  * This was a hand-maintained literal set, and the test below that asks whether
  * anything publishes the call channel was green with a real
  * `broadcast("cue:call", …)` added to stage-controller — the set simply did not
- * know. It is now scanned: every `broadcast("<channel>"` and
- * `sseWrite(res, "<channel>"` under main/services, walked recursively, tests
+ * know. It is now scanned: every call to broadcaster.ts's `broadcast` and
+ * event-stream's `sseWrite` under main/services, walked recursively, tests
  * excluded.
  *
- * Parsed, not grepped (ast-scan.ts), so a comment or a string naming a call
- * cannot satisfy it. A constant is read through to its string, in the file or
- * imported (`broadcast(CUES_CHANNEL, …)`), and a call whose channel is neither
- * is listed in UNRESOLVED below, exactly: a call the scan skipped is a channel
- * it cannot see, which is how `broadcast(CALL_CHANNEL, {})` once passed "nothing
- * broadcasts the call channel". The channels found are an exact list too.
+ * Resolved by the type checker, not by name (ast-scan.ts SourceProgram): a call
+ * through an `as` import is a call to broadcast, `this.broadcast()` is not, a
+ * channel is whatever single string its type is (a constant in the file or
+ * imported, never a parameter that happens to share a constant's name), and a
+ * comment or a string naming a call cannot satisfy it. Every call whose channel
+ * is not one string, and every other reference (`const fire = broadcast`,
+ * `broadcast.call(…)`), is listed in UNRESOLVED below, exactly: a call the scan
+ * skipped is a channel it cannot see, which is how `broadcast(CALL_CHANNEL, {})`
+ * once passed "nothing broadcasts the call channel". The channels found are an
+ * exact list too.
  *
- * The integration channels (`obs:status`, `reaper:status`, `resi:status`,
- * `youtube:status`, `spl:metrics`, `people:count`) are passed to the
- * IntegrationBase constructor and published from there, so no literal reaches
- * either call. They are added explicitly, and are the only hand-written entries
- * left.
+ * The status integrations (`obs:status`, `spl:metrics` and the rest) hand their
+ * channel to the StatusIntegration constructor, which publishes it; those are
+ * read off each subclass's `super(…)` the same way.
  */
-const INTEGRATION_BASE_CHANNELS = [
-  "obs:status",
-  "people:count",
-  "reaper:status",
-  "resi:status",
-  "spl:metrics",
-  "youtube:status",
-];
-
-/** Every .ts under a directory except tests, recursively. */
-function sourceFiles(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      out.push(...sourceFiles(full));
-    } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
-      out.push(full);
-    }
-  }
-  return out;
-}
-
-function scanBroadcastChannels(): { channels: Set<string>; unresolved: string[] } {
-  const channels = new Set<string>(INTEGRATION_BASE_CHANNELS);
-  const unresolved: string[] = [];
-  for (const file of sourceFiles(path.join(import.meta.dirname, "..", "services"))) {
-    const rel = path.relative(REPO, file);
-    for (const scan of [stringArgs(rel, "broadcast", 0), stringArgs(rel, "sseWrite", 1)]) {
-      for (const channel of scan.values) channels.add(channel);
-      unresolved.push(...scan.unresolved);
-    }
-  }
-  return { channels, unresolved };
+function scanBroadcastChannels(program = new SourceProgram(sourceFiles("main/services"))): { channels: Set<string>; unresolved: string[] } {
+  const scans = [
+    program.callArgs(program.exported("main/services/broadcaster.ts", "broadcast"), 0),
+    program.callArgs(program.topLevel("main/services/event-stream.ts", "sseWrite"), 1),
+    program.constructorArgs(program.exported("main/services/integration-base.ts", "StatusIntegration"), "channel"),
+  ];
+  return {
+    channels: new Set(scans.flatMap((s) => s.values)),
+    unresolved: scans.flatMap((s) => s.unresolved),
+  };
 }
 
 const { channels: BROADCAST_CHANNELS, unresolved: UNRESOLVED_CALLS } = scanBroadcastChannels();
@@ -137,16 +113,80 @@ const EXPECTED_CHANNELS = [
 /**
  * The calls whose channel the scan cannot read, sorted, one per line. Each
  * passes a channel it was handed: the integration bases publish the one their
- * constructor took (INTEGRATION_BASE_CHANNELS), and history-removed the one its
- * caller names. A new entry here is a channel no test checks.
+ * constructor took (read off each subclass's `super(…)`), history-removed the
+ * one its caller names, and ProPresenter names a second instance's channel by
+ * its id. A new entry here is a channel no test checks.
  */
 const EXPECTED_UNRESOLVED = [
   "main/services/history-removed.ts:announceRemoved: channel",
   "main/services/integration-base.ts:emit: this.channel",
+  'main/services/propresenter-service.ts:constructor: id === "default" ? "propresenter:status" : `propresenter:status:${id}`',
   "main/services/propresenter-service.ts:emit: this.channel",
   "main/services/sensource-service.ts:emit: this.channel",
   "main/services/smaart-service.ts:publish: this.channel",
 ];
+
+// The ways a call reached broadcast past a scan that matched the name `broadcast`,
+// each in a file of its own beside the real ones. Every one must now show up as
+// the call channel broadcast, or as a call the scan cannot read.
+const PROBE = "main/services/zz-broadcast-probe.ts";
+const probe = (text: string) => scanBroadcastChannels(new SourceProgram([], new Map([[PROBE, text]]), ["main/services/broadcaster.ts", "main/services/event-stream.ts", "main/services/integration-base.ts"]));
+const SLIPPED_THROUGH: Array<[string, string, { channels: string[]; unresolved: string[] }]> = [
+  [
+    "an import under another name",
+    `import { broadcast as send } from "./broadcaster.js";\nsend("cue:call", {});`,
+    { channels: ["cue:call"], unresolved: [] },
+  ],
+  [
+    "a namespace import",
+    `import * as hub from "./broadcaster.js";\nhub.broadcast("cue:call", {});`,
+    { channels: ["cue:call"], unresolved: [] },
+  ],
+  [
+    "a const holding it",
+    `import { broadcast } from "./broadcaster.js";\nconst fire = broadcast;\nfire("cue:call", {});`,
+    { channels: [], unresolved: [`${PROBE}:<module>: fire = broadcast`] },
+  ],
+  [
+    "Function.prototype.call",
+    `import { broadcast } from "./broadcaster.js";\nbroadcast.call(null, "cue:call", {});`,
+    { channels: [], unresolved: [`${PROBE}:<module>: broadcast.call`] },
+  ],
+  [
+    "a parameter named like a constant",
+    `import { broadcast } from "./broadcaster.js";\nimport { CALL_CHANNEL } from "./automation-triggers.js";\nvoid CALL_CHANNEL;\nexport function relay(CALL_CHANNEL: string) {\n  broadcast(CALL_CHANNEL, {});\n}`,
+    { channels: [], unresolved: [`${PROBE}:relay: CALL_CHANNEL`] },
+  ],
+  [
+    "a dynamic import, destructured",
+    `export async function zz() {\n  const { broadcast } = await import("./broadcaster.js");\n  broadcast("cue:call", {});\n}`,
+    { channels: [], unresolved: [`${PROBE}:zz: import("./broadcaster.js")`] },
+  ],
+  [
+    "a namespace import, destructured",
+    `import * as hub from "./broadcaster.js";\nconst { broadcast } = hub;\nbroadcast("cue:call", {});`,
+    { channels: [], unresolved: [`${PROBE}:<module>: { broadcast } = hub`] },
+  ],
+  [
+    "a new status integration",
+    `import { StatusIntegration } from "./integration-base.js";\nexport class Zz extends StatusIntegration<{ connected: boolean }> {\n  constructor() {\n    super("[zz]", "cue:call", { connected: false });\n  }\n}`,
+    { channels: ["cue:call"], unresolved: [] },
+  ],
+];
+
+describe("the broadcast scan reads what a name is bound to", () => {
+  for (const [what, text, expected] of SLIPPED_THROUGH) {
+    test(what, () => {
+      const { channels, unresolved } = probe(text);
+      assert.deepEqual({ channels: [...channels].sort(), unresolved: unresolved.sort() }, expected);
+    });
+  }
+
+  test("a method of the same name is not broadcast", () => {
+    const { channels, unresolved } = probe(`export class Zz {\n  broadcast(_c: string) {}\n  go() {\n    this.broadcast("cue:call");\n  }\n}`);
+    assert.deepEqual({ channels: [...channels], unresolved }, { channels: [], unresolved: [] });
+  });
+});
 
 describe("automation coverage", () => {
   test("every integration appears in at least one trigger or condition", () => {
