@@ -1240,7 +1240,7 @@ export function AutomationSection({
         idPrefix="automation-tab"
         panelId="automation-tab-panel"
         markFor={(id) =>
-          id in counts
+          Object.hasOwn(counts, id)
             ? {
                 said: String(counts[id]),
                 mark: (
