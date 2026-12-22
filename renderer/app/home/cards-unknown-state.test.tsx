@@ -93,23 +93,27 @@ function allAnswerExcept(pendingRoute: string) {
   });
 }
 
-// A card named for one source waits for that source only; "any" waits for them all, and the
-// caption is the source's name, or "Recording" / "Streaming" for "any".
-const WAITS: { card: "RecordingCard" | "StreamingCard"; prop: "recorder" | "platform"; named: string; other: string; anyCaption: string; allRoutes: string[] }[] = [
-  { card: "RecordingCard", prop: "recorder", named: "OBS", other: "/api/reaper/status", anyCaption: "Recording", allRoutes: ["/api/obs/status", "/api/reaper/status"] },
-  { card: "RecordingCard", prop: "recorder", named: "REAPER", other: "/api/obs/status", anyCaption: "Recording", allRoutes: ["/api/obs/status", "/api/reaper/status"] },
-  { card: "StreamingCard", prop: "platform", named: "Resi", other: "/api/youtube/status", anyCaption: "Streaming", allRoutes: ["/api/resi/status", "/api/youtube/status", "/api/obs/status"] },
-  { card: "StreamingCard", prop: "platform", named: "YouTube", other: "/api/obs/status", anyCaption: "Streaming", allRoutes: ["/api/resi/status", "/api/youtube/status", "/api/obs/status"] },
-  { card: "StreamingCard", prop: "platform", named: "OBS", other: "/api/resi/status", anyCaption: "Streaming", allRoutes: ["/api/resi/status", "/api/youtube/status", "/api/obs/status"] },
+// A card named for one source waits for that source only, captioned with its name.
+const WAITS: { card: "RecordingCard" | "StreamingCard"; prop: "recorder" | "platform"; named: string; other: string }[] = [
+  { card: "RecordingCard", prop: "recorder", named: "OBS", other: "/api/reaper/status" },
+  { card: "RecordingCard", prop: "recorder", named: "REAPER", other: "/api/obs/status" },
+  { card: "StreamingCard", prop: "platform", named: "Resi", other: "/api/youtube/status" },
+  { card: "StreamingCard", prop: "platform", named: "YouTube", other: "/api/obs/status" },
+  { card: "StreamingCard", prop: "platform", named: "OBS", other: "/api/resi/status" },
+];
+// "any" waits for every source, and is captioned "Recording" / "Streaming".
+const ANY: { card: "RecordingCard" | "StreamingCard"; caption: string; routes: string[] }[] = [
+  { card: "RecordingCard", caption: "Recording", routes: ["/api/obs/status", "/api/reaper/status"] },
+  { card: "StreamingCard", caption: "Streaming", routes: ["/api/resi/status", "/api/youtube/status", "/api/obs/status"] },
 ];
 const ROUTE_OF: Record<string, string> = { OBS: "/api/obs/status", REAPER: "/api/reaper/status", Resi: "/api/resi/status", YouTube: "/api/youtube/status" };
+const cardOf = (name: string) => (name === "RecordingCard" ? RecordingCard : StreamingCard);
 
 for (const w of WAITS) {
-  const Card = (c: string) => (c === "RecordingCard" ? RecordingCard : StreamingCard);
   test(`${w.card} for ${w.named}: answers once ${w.named} has, whatever the other sources are doing`, async () => {
     const f = allAnswerExcept(w.other);
     try {
-      const { container } = await mount(React.createElement(Card(w.card) as never, { [w.prop]: w.named, now: Date.now() }));
+      const { container } = await mount(React.createElement(cardOf(w.card) as never, { [w.prop]: w.named, now: Date.now() }));
       await eventually(() => {
         const text = container.textContent ?? "";
         assert.match(text, /Offline/);
@@ -123,7 +127,7 @@ for (const w of WAITS) {
   test(`${w.card} for ${w.named}: shows the placeholder, captioned ${w.named}, while ${w.named} has not answered`, async () => {
     const f = allAnswerExcept(ROUTE_OF[w.named]);
     try {
-      const { container } = await mount(React.createElement(Card(w.card) as never, { [w.prop]: w.named, now: Date.now() }));
+      const { container } = await mount(React.createElement(cardOf(w.card) as never, { [w.prop]: w.named, now: Date.now() }));
       await settle({ turns: 3 });
       const text = container.textContent ?? "";
       assert.match(text, /—/);
@@ -133,16 +137,18 @@ for (const w of WAITS) {
       f.restore();
     }
   });
+}
 
-  test(`${w.card} for any: waits for every source, captioned ${w.anyCaption}, while one has not answered`, async () => {
-    for (const route of w.allRoutes) {
+for (const a of ANY) {
+  test(`${a.card} for any: waits for every source, captioned ${a.caption}, while one has not answered`, async () => {
+    for (const route of a.routes) {
       const f = allAnswerExcept(route);
       try {
-        const { container } = await mount(React.createElement(Card(w.card) as never, { now: Date.now() }));
+        const { container } = await mount(React.createElement(cardOf(a.card) as never, { now: Date.now() }));
         await settle({ turns: 3 });
         const text = container.textContent ?? "";
         assert.match(text, /—/, `${route} pending: ${JSON.stringify(text)}`);
-        assert.ok(text.includes(w.anyCaption), `caption should read ${w.anyCaption}: ${JSON.stringify(text)}`);
+        assert.ok(text.includes(a.caption), `caption should read ${a.caption}: ${JSON.stringify(text)}`);
         assert.ok(!/Offline/.test(text), `${route} pending, must not claim Offline: ${JSON.stringify(text)}`);
       } finally {
         cleanup();
