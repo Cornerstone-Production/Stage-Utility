@@ -24,6 +24,7 @@ import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js"
 import { MAX_VIEW_NAME } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
+import { fitTargetEntry, type ConfigFieldRule } from "./target-list.js";
 
 /** Set while config-snapshot runs the files already on disk through their
  *  checks at boot, where nothing is restored: see restoredAround. A plain flag,
@@ -229,12 +230,14 @@ export function libraryEntries(raw: unknown, what: string, noun: string, body: (
   });
 }
 
-/** Targets as the OSC and wireless routes keep them: a text name, a boolean
- *  `enabled`, an object `config`. */
-export function targetEntries(raw: unknown, what: string): Record<string, unknown>[] {
+/** Targets as the OSC, RossTalk and wireless routes keep them: a text name, a boolean
+ *  `enabled`, an object `config`. A name or config text past what a route takes
+ *  (fitTargetEntry, with the list's `configRules`) is fitted or dropped and said
+ *  on `area`'s line, never refused. */
+export function targetEntries(raw: unknown, what: string, area: string, configRules: Record<string, ConfigFieldRule> = {}): Record<string, unknown>[] {
   return namedEntries(raw, what).map((t, i) => {
     optional(t.enabled, "boolean", `${what} entry ${i + 1}'s enabled`);
     asObject(t.config ?? {}, `${what} entry ${i + 1}'s config`);
-    return t;
+    return fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, `${field} in ${what}`, value, outcome));
   });
 }

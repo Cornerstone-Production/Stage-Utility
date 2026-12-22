@@ -85,6 +85,60 @@ describe("a restored NDI source the route would refuse", () => {
   });
 });
 
+describe("a restored messaging.json", () => {
+  it("keeps the backup, and says each text read as one that passes and each entry the reader leaves out", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const file = {
+      version: 2,
+      groups: [{ id: "g-0a0a0a0a", name: "Green\nroom" }],
+      quickMessages: ["Walk\nnow", 42],
+      quickReplies: ["Copy\u202e", "OK"],
+    };
+    await configSnapshot.apply(bundle({ "messaging.json": file }));
+    assert.deepEqual(await onDisk("messaging.json"), file);
+    assert.equal(said(lines).length, 3, said(lines).join("\n"));
+  });
+});
+
+describe("a restored history-milestones.json", () => {
+  it("fits a two-line label and an id this app does not mint, and keeps a row nothing can draw, each on one line", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({
+      "history-milestones.json": [
+        { id: "m-1", date: "2026-01-04", label: "Kick\noff", serviceTypeId: null },
+        { id: "x".repeat(100), date: "2026-02-01", label: "Camp", serviceTypeId: null },
+        { id: "m-3", date: "soon", label: "Someday", serviceTypeId: null },
+      ],
+    }));
+    const rows = await onDisk("history-milestones.json");
+    assert.equal(rows.length, 3, "a row was dropped");
+    assert.equal(rows[0].label, "Kick off");
+    assert.equal("id" in rows[1], false);
+    assert.equal(rows[2].date, "soon");
+    assert.equal(said(lines).length, 3, said(lines).join("\n"));
+  });
+});
+
+describe("a restored automation-rules.json name", () => {
+  it("past one line of 120 characters is read as one, and the rule restores", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const rule = { id: "r-1", name: `Hall\n${"x".repeat(200)}`, enabled: false, trigger: { id: "call.by-name", params: { name: "hall_lights" } }, conditions: [], action: { id: "rosstalk.command", params: {} } };
+    await configSnapshot.apply(bundle({ "automation-rules.json": [rule] }));
+    const [stored] = await onDisk("automation-rules.json");
+    assert.ok(stored.name.length <= 120 && !stored.name.includes("\n"), `kept ${stored.name.length} characters`);
+    assert.equal(said(lines).length, 1, said(lines).join("\n"));
+  });
+});
+
+describe("a restored settings.json caption color", () => {
+  it("that is not a hex color, or sits under a key that reaches the prototype chain, is dropped on one line each, and the rest restores", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({ "settings.json": { captionChannelColors: { Pastor: "#ffcc00", Band: "red; nonsense", constructor: "#fff" } } }));
+    assert.deepEqual((await onDisk("settings.json")).captionChannelColors, { Pastor: "#ffcc00" });
+    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+  });
+});
+
 describe("a restored settings list of text", () => {
   it("drops an entry that is not text, and an id past the route's 64 characters, on one line, and the backup restores", async (t) => {
     const lines = captureConsole(t, "warn");

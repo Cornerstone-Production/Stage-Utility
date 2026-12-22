@@ -88,6 +88,23 @@ describe("parseCheck", () => {
   });
 });
 
+describe("parseCheck on what Screens shows", () => {
+  const q = (o: Record<string, string>) => new URLSearchParams({ machine: "m", platform: "macos", have: "1", ...o });
+
+  it("refuses a host or target that is not one line: a line break or a direction override makes a name read as something else", () => {
+    for (const bad of ["a\nb", "\u202etsoh-lanretni", "a\u0000b"]) {
+      assert.deepEqual(parseCheck(q({ host: bad })), { error: "host must be one line of text" }, `host ${JSON.stringify(bad)}`);
+      assert.deepEqual(parseCheck(q({ target: bad })), { error: "target must be one line of text" }, `target ${JSON.stringify(bad)}`);
+    }
+  });
+
+  it("puts a detail on one line rather than refusing it", () => {
+    const r = parseCheck(q({ detail: "Chromium\ndid not\u202e start" }));
+    assert.ok(!("error" in r));
+    assert.equal(r.detail, "Chromium did not start");
+  });
+});
+
 describe("MachineUpdates", () => {
   let lines: string[];
   let changes: number;

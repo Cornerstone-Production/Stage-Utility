@@ -502,7 +502,8 @@ Two backups exist in the app, and they cover different things:
 
 - **Settings → Advanced → Data → Backups → Config snapshot** — a config snapshot, saved
   in-app or downloaded as a file, for moving a configuration between machines.
-  Credentials are deliberately excluded, so the file is safe to store.
+  Passwords and keys are deliberately excluded, but each published stage plot's secret link
+  is included: anyone with the file can open those plots, so keep it as private as the links.
 - **Settings → Advanced → Data → Data archive** — recorded services and their
   raw samples. See [data archive](../data-archive.md).
 

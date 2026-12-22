@@ -9,7 +9,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { getUserDataPath } from "./app-paths.js";
-import { errorMessage } from "./errors.js";
+import { errnoCode, errorMessage } from "./errors.js";
 import { fileExists } from "./file-exists.js";
 import { renamedStores, type RenamedFrom } from "./store-registry.js";
 
@@ -42,16 +42,37 @@ async function adopt(dir: string, current: string, legacy: RenamedFrom): Promise
   const from = path.join(dir, legacy.filename);
   const to = path.join(dir, current);
   if (!(await fileExists(from))) return "none";
-  if (await fileExists(to)) {
-    console.warn(
-      `[${legacy.logTag}] ${legacy.filename} and ${current} both exist: using ${current} and leaving ` +
-        `${legacy.filename} untouched. Nothing was deleted; remove ${legacy.filename} yourself once you are sure ${current} is the one to keep.`,
-    );
-    return "kept-current";
+  if (!(await fileExists(to)) && (await moveUnlessThere(from, to))) {
+    console.log(`[${legacy.logTag}] moved ${legacy.filename} to ${current} (renamed in this version; contents unchanged)`);
+    return "moved";
   }
-  await fs.rename(from, to);
-  console.log(`[${legacy.logTag}] moved ${legacy.filename} to ${current} (renamed in this version; contents unchanged)`);
-  return "moved";
+  console.warn(
+    `[${legacy.logTag}] ${legacy.filename} and ${current} both exist: using ${current} and leaving ` +
+      `${legacy.filename} untouched. Nothing was deleted; remove ${legacy.filename} yourself once you are sure ${current} is the one to keep.`,
+  );
+  return "kept-current";
+}
+
+/**
+ * Move `from` to `to` unless something is at `to` by the time it lands: false then, with `from`
+ * untouched. A rename replaces what is there, and a writer outside this process (a restore, a
+ * hand copy) can put the current file down between the caller's look and the move.
+ * A hard link fails when `to` exists, so link and then unlink does not; a filesystem with
+ * no hard links (FAT, some network shares) falls back to a rename after a second look.
+ */
+async function moveUnlessThere(from: string, to: string): Promise<boolean> {
+  try {
+    await fs.link(from, to);
+  } catch (err) {
+    const code = errnoCode(err);
+    if (code === "EEXIST") return false;
+    if (code === undefined || !["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"].includes(code)) throw err;
+    if (await fileExists(to)) return false;
+    await fs.rename(from, to);
+    return true;
+  }
+  await fs.unlink(from);
+  return true;
 }
 
 /** Bring one store's old file forward, once per process. Throws if the move fails. */

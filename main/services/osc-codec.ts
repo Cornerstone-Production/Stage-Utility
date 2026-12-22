@@ -8,6 +8,7 @@
 // recursively. Pure functions — no sockets — so they're trivially unit-testable.
 
 import type { OscArg } from "../types/osc.js";
+import { isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
 
 /** A decoded OSC message: address + primitive argument values. */
@@ -56,11 +57,29 @@ function numberArg(arg: OscArg, index: number, { integer }: { integer: boolean }
   return n;
 }
 
+/** The most arguments one message is built with, and the longest address: far past
+ *  what a console takes, so a request cannot make a datagram of its own size. */
+export const MAX_OSC_ARGS = 32;
+export const MAX_OSC_ADDRESS = 256;
+/** The largest UDP payload over IPv4. */
+const MAX_DATAGRAM = 65_507;
+
+/** Throws when an address is past what encodeMessage builds. The one copy of the rule:
+ *  oscManager.checkSend calls it too, so a simulated send is refused where the live one is. */
+export function checkAddressLength(address: string): void {
+  if (address.length > MAX_OSC_ADDRESS) throw new Error(`OSC address is at most ${MAX_OSC_ADDRESS} characters`);
+}
+
 /** Encode one OSC message to a Buffer ready to send over UDP. Throws on an argument that cannot be sent as given. */
 export function encodeMessage(address: string, args: OscArg[] = []): Buffer {
+  checkAddressLength(address);
+  if (args.length > MAX_OSC_ARGS) throw new Error(`an OSC message takes at most ${MAX_OSC_ARGS} arguments (this has ${args.length})`);
   let tags = ",";
   const argBufs: Buffer[] = [];
   for (const [index, arg] of args.entries()) {
+    // Off the wire: not an OSC argument at all, or a type the codec has no encoding for, which
+    // would otherwise be left out and the message sent without it, answered as sent.
+    if (!isRecord(arg)) throw new Error(`OSC argument ${index + 1} must be an object { type, value? }`);
     switch (arg.type) {
       case "i": {
         tags += "i";
@@ -87,9 +106,13 @@ export function encodeMessage(address: string, args: OscArg[] = []): Buffer {
       case "F":
         tags += "F";
         break;
+      default:
+        throw new Error(`OSC argument ${index + 1} has type ${scrub(arg.type, 20)}; it must be i, f, s, T or F`);
     }
   }
-  return Buffer.concat([encodeString(address), encodeString(tags), ...argBufs]);
+  const out = Buffer.concat([encodeString(address), encodeString(tags), ...argBufs]);
+  if (out.length > MAX_DATAGRAM) throw new Error(`the OSC message is ${out.length} bytes, past the ${MAX_DATAGRAM} one datagram holds`);
+  return out;
 }
 
 /** Read an OSC-string starting at `off`; returns the value + next offset. */
