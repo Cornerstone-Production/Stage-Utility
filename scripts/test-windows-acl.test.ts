@@ -82,6 +82,7 @@ describe("scripts/test-windows-acl.ps1, off Windows", { skip: !hasPwsh && "pwsh 
       "no-redirect-refusal installer 3 W",
       "no-server-owner-check launcher 1 J",
       "no-setowner-link-flag installer 1 N",
+      "no-state-lock installer 1 M",
       "no-task-enable installer 1 N,R,S",
       "no-updater-child-owner updater 1 V",
     ]);
