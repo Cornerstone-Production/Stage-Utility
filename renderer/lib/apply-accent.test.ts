@@ -7,6 +7,7 @@ import { strict as assert } from "node:assert";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import postcss from "postcss";
 
 import { installDom } from "../test-dom.js";
@@ -151,7 +152,7 @@ describe("text on the accent reads at 4.5:1", () => {
         else if (/\.tsx?$/.test(e.name) && !/\.test\./.test(e.name)) files.push(full);
       }
     };
-    walk(new URL("..", import.meta.url).pathname);
+    walk(fileURLToPath(new URL("..", import.meta.url)));
     const offenders: string[] = [];
     for (const file of files.sort()) {
       readFileSync(file, "utf8").split("\n").forEach((line, i) => {

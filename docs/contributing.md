@@ -745,7 +745,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/field-rules.ts` | Is this field off the wire one the server takes? (a route lets the refusal throw; a restore check runs it inside `checked`) | `oneLine`, `optionalOneLine`, `oneOf`, `isPcoId`, `isWireId`, `isWireKey` (an id used as a property name), `canonicalInstant` (an ISO date and time as toISOString spells it, one with no zone read in the app time zone, or null) |
 | `main/services/file-exists.ts` | Is there a file at this path? | `fileExists` |
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
-| `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons) | `scanSource` |
+| `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons; through the type checker, the string each call to a function passes whatever name reaches it, and each subclass hands a base constructor, with every other reference listed) | `scanSource`, `SourceProgram`, `sourceFiles` |
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/image-files.ts` | Raster dimensions declared in an image header | `imageDimensions` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
@@ -772,6 +772,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
 | `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store; `stageWrite` for a writer that must stage several files before replacing any | `WriteQueue`, `KeyedQueue`, `atomicWrite`, `stageWrite` |
+| `main/services/zip-bounded.ts` | Unpacking an uploaded zip, counting what it really inflates to rather than what its headers claim | `inflateBounded` (each entry to a writer), `unzipToMemory`, `ZipLimitError` |
 | `main/types/css-color.ts` | Is this text a color the app stores, and what is it as numbers? (the picker and the server read one grammar) | `parseColor`, `isColorText` |
 | `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
 | `main/types/views.ts` | A view's layout revision as the number a save counts on from (a stored `"3"` is 3), and whether a value already is one | `layoutRevOf`, `isLayoutRev` |
@@ -942,10 +943,11 @@ because they are believed.
 This repository is public, so tracked files and commit messages carry no real
 addresses, people or places. `node scripts/check-public-hygiene.ts` reads every
 file `git ls-files` lists and exits 1 on any of the rules below. In CI it runs as
-`node scripts/check-public-hygiene.ts --commits origin/<base>`, which also reads
-the subject and body of every commit in the PR: subjects become the public
-release notes. A base that cannot be read fails the check rather than reading no
-commits.
+`node scripts/check-public-hygiene.ts --commits origin/<base> --pr-title`, which also reads
+the subject and body of every commit in the PR (subjects become the public
+release notes) and the PR's title, which it takes from `$PR_TITLE`. A base that
+cannot be read fails the check rather than reading no commits, and an empty
+`$PR_TITLE` fails it rather than passing a title it did not read.
 
 Lockfiles are skipped, and so is a file whose extension and first bytes both
 name one binary format (PNG, JPEG, GIF, ZIP, fonts and the others listed in the
@@ -956,7 +958,7 @@ tracked symlink is read as its target path, which is what git publishes for it.
 
 | Rule | Fails on | Use instead |
 |---|---|---|
-| Private IPv4 | an address in 10/8, 172.16/12, 192.168/16, 100.64/10 (carrier-grade NAT, Tailscale) or 169.254/16 (link-local), outside `192.168.1.x`, `10.0.0.x` and `192.168.0.x`. The cloud-metadata endpoint `169.254.169.254` is allowed by name | `192.168.1.50` for a machine on the LAN; `10.0.0.x` for a second network |
+| Private IPv4 | an address in 10/8, 172.16/12, 192.168/16, 100.64/10 (carrier-grade NAT, Tailscale) or 169.254/16 (link-local), outside `192.168.1.x` and `10.0.0.x`. Three whole addresses are allowed by name: the cloud-metadata endpoint `169.254.169.254`, `192.168.0.0` (INSTALL.md's firewall rule) and RossTalk's default device address `192.168.0.123`; the rest of `192.168.0.x` fails | `192.168.1.50` for a machine on the LAN; `10.0.0.x` for a second network |
 | IPv6 | a unique-local (starting `fc` or `fd`), link-local (`fe80` to `febf`) or global unicast address. Allowed: the documentation ranges `2001:db8::/32` and `3fff::/20`, and a unique-local or link-local address in `fd00::/64` or `fe80::/64` whose interface id fits in 16 bits. Loopback, multicast, IPv4-mapped and unassigned shapes (the app's `c1::3` ids) name no one and are not flagged | `2001:db8::1`, `fe80::1`, `fd00::5` |
 | Email | an address not at `example.com`, `example.org` or `example.net` (or a subdomain), a reserved TLD (`.example`, `.test`, `.invalid`, `.localhost`) or `users.noreply.github.com`. Four addresses are allowed by name: `noreply@anthropic.com`, `git@github.com`, Dependabot's sign-off `support@github.com` and the RFC 2617 example `testrealm@host.com` | `someone@example.org` |
 | Home path | a macOS, Linux or Windows home-directory path whose user is not `x`, `op`, `pi`, `someone`, `<someone>`, `youruser` or `Shared`. A Windows one in any case, with its backslashes single, doubled or quadrupled (a path in a string, or in JSON in a string) | `/Users/someone/...` |
@@ -971,7 +973,8 @@ only `private term #N`, the entry's 1-based position in the list, never the term
 A term found in a file's name reports line `0`, with the term in the path replaced
 by `***`, or the whole path withheld when the term is there only in a folded form
 (`FooBar`). A term over several lines is reported on the line where it starts. A
-finding in a commit message reads `commit <sha>:line: rule`.
+finding in a commit message reads `commit <sha>:line: rule`, and one in the PR's
+title `pull request title:1: rule`.
 
 A home path whose user is a variable (`$USER`, `${ME}`, `$(id -un)`,
 `%USERNAME%`) names nobody and is not flagged.

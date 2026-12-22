@@ -52,7 +52,9 @@ enforced in code rather than left to care:
   anything but the two invented receivers, is refused, before any DNS lookup. A
   datagram to a private address goes to loopback and dies there; one to any other
   address, a broadcast, multicast or a host name is refused, on a connected socket
-  too, and so is joining a multicast group. A refusal is an ordinary socket error
+  too, and so is joining a multicast group. A host name is never looked up either, by
+  `dns.lookup` or the resolve family (an OSC target named by host name asks the
+  resolver directly, outside any socket). A refusal is an ordinary socket error
   whose message starts `[docs-screenshots] refused`, logged once per destination.
   Nothing reaches the update check, a photo CDN, or a real device.
 - **Names and addresses**: everything shown is invented ([world.ts](world.ts)):

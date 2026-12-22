@@ -25,6 +25,10 @@
 // A refusal is the error Node would give for an unreachable host, in the same
 // place (the socket's error event, or the send callback), so the app's own
 // failure handling runs; its message starts "[docs-screenshots] refused".
+//   DNS                   a host name is never looked up (dns.lookup and the resolve
+//                         family, callback and promise forms): an OSC target
+//                         configured by host name asks directly, outside any socket.
+//                         localhost and an IP literal, which query no server, pass.
 //   os.networkInterfaces  the machine reports 192.168.1.20, so the connect QR, the
 //                         "open on the LAN" addresses and video push URLs name an
 //                         invented address rather than this Mac's own.
@@ -38,6 +42,7 @@
 //                         and optionally "item": the RUNDOWN index on air, or null for none
 
 import dgram from "node:dgram";
+import dns from "node:dns";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -207,6 +212,35 @@ dgram.Socket.prototype.emit = function emit(this: dgram.Socket, event: string | 
   }
   return realEmit.call(this, event, ...args);
 } as typeof dgram.Socket.prototype.emit;
+
+// ── DNS ───────────────────────────────────────────────────────────────────────
+
+// A lookup of a name asks the resolver, and the answer names a real device. `lookup` of
+// localhost or an IP literal asks nobody and stays; the resolve family always asks a server.
+const realLookup = dns.lookup as (...args: any[]) => unknown;
+dns.lookup = function lookup(hostname: unknown, ...args: any[]) {
+  if (typeof hostname !== "string" || hostname === "" || isLoopback(hostname) || net.isIP(hostname) !== 0) return realLookup.call(dns, hostname, ...args);
+  const err = refusal("a lookup", hostname);
+  const callback = args.at(-1);
+  if (typeof callback === "function") setImmediate(() => (callback as (err: Error) => void)(err));
+  return {};
+} as typeof dns.lookup;
+const realPromiseLookup = dns.promises.lookup as (...args: any[]) => Promise<unknown>;
+dns.promises.lookup = async function lookup(hostname: unknown, ...args: any[]) {
+  if (typeof hostname !== "string" || hostname === "" || isLoopback(hostname) || net.isIP(hostname) !== 0) return realPromiseLookup.call(dns.promises, hostname, ...args);
+  throw refusal("a lookup", hostname);
+} as typeof dns.promises.lookup;
+for (const name of ["resolve", "resolve4", "resolve6", "resolveAny", "resolveCname", "resolveMx", "resolveNs", "resolveSrv", "resolveTxt", "resolvePtr", "reverse"] as const) {
+  (dns as any)[name] = function resolve(hostname: unknown, ...args: any[]) {
+    const err = refusal("a DNS query", hostname);
+    const callback = args.at(-1);
+    if (typeof callback === "function") setImmediate(() => (callback as (err: Error) => void)(err));
+    return {};
+  };
+  (dns.promises as any)[name] = async (hostname: unknown) => {
+    throw refusal("a DNS query", hostname);
+  };
+}
 
 // ── the machine's own address ─────────────────────────────────────────────────
 

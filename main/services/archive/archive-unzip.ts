@@ -34,25 +34,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { Unzip, UnzipInflate, unzipSync } from "fflate";
-
 import { getUserDataPath } from "../app-paths.js";
 import { formatBytes } from "../bytes-format.js";
 import { errorMessage } from "../errors.js";
 import { scrub, scrubCause } from "../scrub.js";
+import { type UnzipLimits, ZipLimitError, inflateBounded } from "../zip-bounded.js";
+
+export type { UnzipLimits };
 
 const MB = 1024 * 1024;
-
-export interface UnzipLimits {
-  /** Every entry together, unpacked. */
-  total: number;
-  /** Any one entry, unpacked. */
-  entry: number;
-  /** Any one entry, unpacked, per byte it takes in the zip. */
-  ratio: number;
-  /** Entries in the zip, files and directories alike. */
-  entries: number;
-}
 
 /**
  * ENTRIES because the streaming pass costs more than linear in how many there
@@ -61,15 +51,6 @@ export interface UnzipLimits {
  * files each, rolled files included, and the stores); 10,000 is three times that.
  */
 export const ARCHIVE_UNZIP_LIMITS: UnzipLimits = { total: 1024 * MB, entry: 128 * MB, ratio: 100, entries: 10_000 };
-
-/** Unpacked bytes any entry may have beyond its ratio, so a small file that
- *  happens to pack well is not refused for it. */
-const RATIO_SLACK = 4 * 1024;
-
-/** Compressed bytes handed to the inflater at a time. Deflate's best ratio is
- *  about 1032 to 1, so a cap is overrun by at most about 16 MB before the count
- *  sees it. */
-const SLICE = 16 * 1024;
 
 /** An archive refused for what it holds, as opposed to one that is not a zip. */
 export class ArchiveRefusedError extends Error {
@@ -156,127 +137,53 @@ export function scratchFailed(cause: unknown): ArchiveScratchError {
   return err;
 }
 
+/** A ZipLimitError in the archive import's words, on an [archive] line. */
+function archiveRefusal(err: ZipLimitError, limits: UnzipLimits): ArchiveRefusedError {
+  switch (err.limit) {
+    case "entries":
+      return refuseArchive(`That archive holds more than ${limits.entries} files, more than any real one. Nothing was imported.`);
+    case "unlisted":
+      return refuseArchive("That archive holds entries its directory does not list. Nothing was imported.");
+    case "ratio":
+      return tooTight(err.entry ?? "", limits);
+    default:
+      return tooBig(err.limit === "entry" ? err.entry : null, limits);
+  }
+}
+
 /**
- * Every entry of `zip`, unpacked into `dir` (which must exist and be empty),
- * refusing one that would unpack past `limits`. Each chunk is written as it
- * inflates, so no entry is ever held whole.
- *
- * Two passes. The first reads the sizes the zip declares and inflates nothing,
- * so an honest bomb is refused at once; it is also what throws on a file that is
- * not a zip. The second inflates for real, a slice at a time, and counts what
- * comes out: a declared size is the uploader's claim, and an entry that lies
- * about it is stopped at the cap rather than after. So is one that unpacks to
- * more than `limits.ratio` times the bytes it takes in the zip, counted the
- * same way.
+ * Every entry of `zip`, unpacked into `dir` (which must exist and be empty) by
+ * inflateBounded (zip-bounded.ts), refusing one that would unpack past `limits`.
+ * Each chunk is written as it inflates, so no entry is ever held whole.
  *
  * Throws ArchiveRefusedError for a refusal, ArchiveScratchError when `dir`
  * would not take a write, and fflate's own error for a file that is not a
  * readable zip. What it wrote to `dir` before a throw is the caller's to remove.
  */
 export function unzipBounded(zip: Uint8Array, dir: string, limits: UnzipLimits = ARCHIVE_UNZIP_LIMITS): UnpackedArchive {
-  let declared = 0;
-  let packed = 0;
-  let count = 0;
-  // Each entry's size in the zip, by name, for one written with its sizes after
-  // its data (the stream reads those only at the end). Their sum cannot pass
-  // the zip's own length, so a lie here cannot buy a bigger ratio allowance.
-  const packedSizes = new Map<string, { sizes: number[]; next: number }>();
-  unzipSync(zip, {
-    filter: ({ name, size, originalSize, compression }) => {
-      if (++count > limits.entries) {
-        throw refuseArchive(`That archive holds more than ${limits.entries} files, more than any real one. Nothing was imported.`);
-      }
-      const unpacked = compression === 0 ? size : originalSize;
-      if (unpacked > limits.entry) throw tooBig(name, limits);
-      declared += unpacked;
-      if (declared > limits.total) throw tooBig(null, limits);
-      packed += size;
-      const listed = packedSizes.get(name);
-      if (listed) listed.sizes.push(size);
-      else packedSizes.set(name, { sizes: [size], next: 0 });
-      return false;
-    },
-  });
-  if (packed > zip.length) throw new Error("the entries claim more bytes than the zip holds");
-
   const files = new UnpackedArchive(dir);
-  // Descriptors of entries still inflating, closed however the pass ends.
-  const open = new Map<string, number>();
-  let total = 0;
-  let failure: unknown = null;
-  let streamed = 0;
-  const write = (fd: number, chunk: Uint8Array): boolean => {
-    try {
-      fs.writeSync(fd, chunk);
-      return true;
-    } catch (err) {
-      failure = scratchFailed(err);
-      return false;
-    }
-  };
-  const unzip = new Unzip((file) => {
-    if (failure) return;
-    // The stream reads local headers and never the directory the counts above
-    // came from: an entry the directory does not list (one listed, 300,000 in
-    // the body) would make the entry cap a claim instead of a limit.
-    const byName = packedSizes.get(file.name);
-    if (++streamed > count || !byName || byName.next >= byName.sizes.length) {
-      failure = refuseArchive("That archive holds entries its directory does not list. Nothing was imported.");
-      return;
-    }
-    let fd: number;
-    try {
-      fd = fs.openSync(files.place(file.name), "wx");
-    } catch (err) {
-      failure = scratchFailed(err);
-      return;
-    }
-    const token = `${streamed}`;
-    open.set(token, fd);
-    let size = 0;
-    // The stream's own count where the header gives it, else the directory's.
-    const listed = byName.sizes[byName.next++] ?? 0;
-    const inZip = typeof file.size === "number" && file.size >= 0 ? Math.min(file.size, listed || file.size) : listed;
-    const allowed = inZip * limits.ratio + RATIO_SLACK;
-    file.ondata = (err, chunk, final) => {
-      if (failure) return;
-      if (err) {
-        failure = err;
-        return;
-      }
-      size += chunk.length;
-      total += chunk.length;
-      if (size > limits.entry || total > limits.total) {
-        failure = tooBig(size > limits.entry ? file.name : null, limits);
-        file.terminate();
-        return;
-      }
-      if (size > allowed) {
-        failure = tooTight(file.name, limits);
-        file.terminate();
-        return;
-      }
-      if (chunk.length > 0 && !write(fd, chunk)) {
-        file.terminate();
-        return;
-      }
-      if (!final) return;
-      fs.closeSync(fd);
-      open.delete(token);
-    };
-    file.start();
-  });
-  unzip.register(UnzipInflate);
   try {
-    for (let at = 0; at < zip.length && !failure; at += SLICE) {
-      unzip.push(zip.subarray(at, at + SLICE), at + SLICE >= zip.length);
-    }
-  } finally {
-    // An entry cut short leaves its descriptor open; the files go with `dir`.
-    for (const fd of open.values()) fs.closeSync(fd);
+    inflateBounded(zip, limits, (name) => {
+      let fd: number;
+      try {
+        fd = fs.openSync(files.place(name), "wx");
+      } catch (err) {
+        throw scratchFailed(err);
+      }
+      return {
+        write: (chunk) => {
+          try {
+            fs.writeSync(fd, chunk);
+          } catch (err) {
+            throw scratchFailed(err);
+          }
+        },
+        close: () => fs.closeSync(fd),
+      };
+    });
+  } catch (err) {
+    throw err instanceof ZipLimitError ? archiveRefusal(err, limits) : err;
   }
-  if (failure) throw failure;
-  if (open.size > 0) throw new Error("an entry ends before its data does");
   return files;
 }
 

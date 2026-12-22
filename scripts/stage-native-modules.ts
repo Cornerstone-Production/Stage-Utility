@@ -19,6 +19,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,6 +105,32 @@ export function unsafeEntries(list: readonly string[]): string[] {
   return list.filter((name) => name.startsWith("/") || /^[A-Za-z]:/.test(name) || name.split(/[\\/]/).includes(".."));
 }
 
+/** How long a download may take, headers and body together. The native packages are tens of megabytes. */
+export const DOWNLOAD_TIMEOUT_MS = 120_000;
+
+/**
+ * The entries of a .tgz that are not a regular file or a directory: a symbolic or hard link
+ * (which a later entry could be written through, out of the folder, though every name is
+ * safe), a device, a fifo. Read from the type flag of each header, since the verbose
+ * listings of GNU tar and bsdtar differ. A package of compiled libraries has none.
+ */
+export function specialEntries(tgz: Buffer): string[] {
+  const tar = gunzipSync(tgz);
+  const out: string[] = [];
+  const text = (at: number, len: number) => tar.toString("utf8", at, at + len).split("\0")[0];
+  for (let at = 0; at + 512 <= tar.length; ) {
+    if (tar.subarray(at, at + 512).every((b) => b === 0)) break;
+    const flag = String.fromCharCode(tar[at + 156] || 0x30);
+    const size = parseInt(text(at + 124, 12).trim() || "0", 8);
+    const prefix = text(at + 345, 155);
+    const name = `${prefix ? `${prefix}/` : ""}${text(at, 100)}`;
+    // 0 file, 7 contiguous file, 5 directory; x, g, L: a pax or GNU long-name header describing the next entry.
+    if (!"075xgL".includes(flag)) out.push(`${name} (type ${flag})`);
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
+}
+
 /** The entries of a .tgz held in memory, listed by tar from stdin. */
 export function tarEntries(tgz: Buffer): string[] {
   const listed = spawnSync("tar", ["-tzf", "-"], { input: tgz, maxBuffer: 64 * 1024 * 1024 });
@@ -119,18 +146,31 @@ export function tarEntries(tgz: Buffer): string[] {
 export function unpackInto(tgz: Buffer, dir: string): void {
   const unsafe = unsafeEntries(tarEntries(tgz));
   if (unsafe.length > 0) throw new Error(`the archive has entries outside its folder: ${unsafe.slice(0, 3).join(", ")}`);
+  const special = specialEntries(tgz);
+  if (special.length > 0) throw new Error(`the archive has entries that are not files or folders: ${special.slice(0, 3).join(", ")}`);
   fs.mkdirSync(dir, { recursive: true });
   const tar = spawnSync("tar", ["-xzf", "-", "-C", dir, "--strip-components=1"], { input: tgz, stdio: ["pipe", "inherit", "inherit"] });
   if (tar.status !== 0) throw new Error("tar could not unpack the archive");
+}
+
+/** The bytes at `url`, or a throw naming it: a refusal, or no complete answer within DOWNLOAD_TIMEOUT_MS. */
+export async function download(url: string, timeoutMs = DOWNLOAD_TIMEOUT_MS): Promise<Buffer> {
+  // The signal covers the body as well as the headers: a server that stalls mid-file still ends.
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new Error(`${url} answered ${res.status}`);
+    return Buffer.from(await res.arrayBuffer());
+  } catch (err) {
+    if (err instanceof Error && err.name === "TimeoutError") throw new Error(`${url} did not finish within ${timeoutMs / 1000} s`, { cause: err });
+    throw err;
+  }
 }
 
 async function stage(platform: string, dest: string): Promise<void> {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const lock = (JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8")) as { packages: Record<string, LockEntry> }).packages;
   for (const pkg of nativePackages(lock, platform)) {
-    const res = await fetch(pkg.resolved);
-    if (!res.ok) throw new Error(`${pkg.resolved} answered ${res.status}`);
-    const bytes = Buffer.from(await res.arrayBuffer());
+    const bytes = await download(pkg.resolved);
     const problem = integrityProblem(bytes, pkg.integrity);
     if (problem) throw new Error(`${pkg.key}@${pkg.version}: ${problem}`);
     const dir = path.join(dest, pkg.key);
