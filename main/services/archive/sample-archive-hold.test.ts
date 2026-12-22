@@ -217,6 +217,11 @@ for (const [where, fn, file] of [
       // Before the stuck call returns, as on a real exit: every row is on disk.
       const onDisk = [...(await values(A)), ...(await values(T))];
       assert.ok(onDisk.includes("61") && onDisk.includes("62"), `a held row was not written on the way out: ${onDisk.join(",")}`);
+      // Recorded after the way out let go and before the process exits, and
+      // on disk before the stuck call lands.
+      att(A, 63);
+      att(T, 64);
+      await sampleArchive.flush();
       g.open();
       await paused.finished;
       await merging;
@@ -230,6 +235,8 @@ for (const [where, fn, file] of [
     const all = [...(await values(A)), ...(await values(T))];
     assert.equal(all.filter((v) => v === "61").length, 1, `row 61: ${all.join(",")}`);
     assert.equal(all.filter((v) => v === "62").length, 1, `row 62: ${all.join(",")}`);
+    assert.equal(all.filter((v) => v === "63").length, 1, `row 63, recorded after the way out let go: ${all.join(",")}`);
+    assert.equal(all.filter((v) => v === "64").length, 1, `row 64, recorded after the way out let go: ${all.join(",")}`);
     if (fn === "rename") assert.ok((await attendanceFiles(T)).includes("attendance.2.csv"), "the rows of a file being replaced were not written beside it");
   });
 }

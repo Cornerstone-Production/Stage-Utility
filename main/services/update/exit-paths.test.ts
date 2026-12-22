@@ -36,8 +36,8 @@ const REPO = path.join(HERE, "..", "..", "..");
 const ALLOWED_DIRECT_EXITS: Record<string, string> = {
   "main/services/update/relaunch.ts":
     "inside exitForRestart itself — the sanctioned exit, which spawns the kickstart first",
-  "server.ts":
-    "SIGTERM/SIGINT shutdown — the service manager is stopping us on purpose, so a kickstart would fight it",
+  "main/services/shutdown.ts":
+    "SIGTERM/SIGINT shutdown (server.ts registers it) — the service manager is stopping us on purpose, so a kickstart would fight it",
 };
 
 /** Every shipped .ts under main/, plus server.ts. Tests excluded. */
@@ -71,6 +71,12 @@ describe("process exit paths", () => {
       "a file ends the process directly without being listed in ALLOWED_DIRECT_EXITS — " +
         "route it through exitForRestart(), or add it with the reason it is exempt",
     );
+  });
+
+  it("server.ts ends a SIGTERM or SIGINT through exitOnSignals, which writes what the archive holds", () => {
+    // shutdown.test.ts runs exitOnSignals under a real signal; this ties it to
+    // the entry point, which no test can boot. Matched as a call.
+    assert.match(fs.readFileSync(path.join(REPO, "server.ts"), "utf8"), /^exitOnSignals\(/m, "server.ts must register its shutdown with exitOnSignals()");
   });
 
   it("every restart path goes through exitForRestart", () => {

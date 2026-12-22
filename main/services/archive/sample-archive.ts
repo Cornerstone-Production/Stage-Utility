@@ -156,6 +156,25 @@ export const holdLimits = { mergeStartMs: 8_000, importServiceMs: 60_000, warnAf
 /** How long the way out waits, per step, for rows to land (settleForExit). */
 export const exitLimits = { waitMs: 3_000 };
 
+/**
+ * Where a folder settleForExit could not let go writes until the process
+ * exits: the work holding it will not finish, and what it has in flight may
+ * still land. Into the merge's target, for a folder being removed; beside the
+ * file being replaced, for one whose rename is pending.
+ */
+type ExitRedirect = { into: ServiceCtx } | { beside: Beside };
+
+/** Rows written beside a file being replaced, one new file per source and column set. */
+interface Beside {
+  dir: string;
+  /** The file the pending rename replaces: never written. */
+  busy: string | null;
+  /** The file chosen for each `base` and header, so later rows append to it. */
+  files: Map<string, string>;
+  chain: Promise<void>;
+  failure: string | null;
+}
+
 /** The merge or import whose work is running here, so a withHold nested in it joins it. */
 const opInHand = new AsyncLocalStorage<HoldOp>();
 
@@ -165,6 +184,7 @@ class SampleArchive {
   private holds = new Map<string, Hold>();
   private seq = 0;
   private heldRowsWritten = new Set<(ctx: ServiceCtx, base: string) => void>();
+  private exitRedirects = new Map<string, ExitRedirect>();
 
   /** The open service's writers, or null when nothing is recording. */
   private entry(ctx: ServiceCtx): ServiceEntry | null {
@@ -273,6 +293,12 @@ class SampleArchive {
   private submit(ctx: ServiceCtx, base: string, headers: string[], row: Cell[], seq = this.seq++, at = Date.now()): void {
     if (!ctx.serviceKey) return;
     const folder = serviceDirName(ctx.serviceKey, ctx.serviceDate);
+    const exit = this.exitRedirects.get(folder);
+    if (exit) {
+      if ("into" in exit) this.submit(exit.into, base, headers, row, seq, at);
+      else this.writeBeside(exit.beside, [{ seq, ctx, base, headers, row, at }]);
+      return;
+    }
     const hold = this.holds.get(folder);
     if (!hold) {
       void this.appender(this.entry(ctx)!, base).append(headers, row);
@@ -529,6 +555,7 @@ class SampleArchive {
       await Promise.all(holds.map((h) => h.released));
     }
     const waits: Promise<void>[] = [];
+    for (const [f, exit] of this.exitRedirects) if ("beside" in exit && (folder === undefined || f === folder)) waits.push(exit.beside.chain);
     for (const e of this.services.values()) {
       if (folder !== undefined && path.basename(e.dir) !== folder) continue;
       for (const a of e.appenders.values()) waits.push(a.settled());
@@ -568,6 +595,10 @@ class SampleArchive {
    *   it, so the rows go to a new rolled file beside it (`spl.N.csv`, a name
    *   nothing is writing), which every reader reads with the rest.
    *
+   * The last two stay in force until the process exits (exitRedirects): a row
+   * recorded after this returns goes where the held ones went, never into the
+   * file or folder the stopped work may still replace or remove.
+   *
    * Says what it did on [archive] lines. Never rejects: resolves the failure,
    * or null when every row landed, for the caller to say before it exits.
    */
@@ -580,7 +611,11 @@ class SampleArchive {
       const removing = h.op.phase === "writing" ? h.op.removing : null;
       if (h.op.phase !== "writing") letGo.push(h);
       else if (removing) {
-        if (h.folder === removing.folder) h.movedTo = removing.into;
+        // Redirected now, so no row lands in its folder before the rm does.
+        if (h.folder === removing.folder) {
+          h.movedTo = removing.into;
+          this.exitRedirects.set(h.folder, { into: removing.into });
+        }
         letGo.push(h);
       } else sides.push(h);
     }
@@ -597,31 +632,41 @@ class SampleArchive {
       op.stopped = new HoldStoppedError("The server stopped before this finished. Run it again once it is back.");
       op.rejectStop(op.stopped);
     }
-    // Off the hold first, so nothing lets these go a second time.
-    const beside = sides.map((h) => {
-      const rows = h.parked;
+    // Off the hold first, so nothing lets these go a second time; redirected
+    // before they are let go, so no row lands in between.
+    for (const h of letGo) h.count = 1;
+    const besides = sides.map((h) => {
+      const beside: Beside = { dir: serviceDirPathOf(h.folder), busy: h.op.replacing, files: new Map(), chain: Promise.resolve(), failure: null };
+      this.exitRedirects.set(h.folder, { beside });
+      this.writeBeside(beside, h.parked);
       h.parked = [];
       h.count = 1;
-      return { h, rows };
+      return beside;
     });
-    for (const h of letGo) h.count = 1;
     this.release([...letGo, ...sides]);
     let failure: string | null = null;
-    const besideAll = async () => {
-      for (const { h, rows } of beside) await writeBeside(serviceDirPathOf(h.folder), rows, h.op.replacing);
-    };
-    const wrote = await settles(
-      besideAll().catch((err: unknown) => {
-        failure = `rows held for a file being replaced could not be written: ${scrubCause(errorMessage(err))}`;
-      }),
-      exitLimits.waitMs,
-    );
-    if (!wrote) failure = `rows held for a file being replaced were still being written after ${Math.round(exitLimits.waitMs / 1000)} s`;
+    const wrote = await settles(Promise.all(besides.map((b) => b.chain)), exitLimits.waitMs);
+    const refused = besides.find((b) => b.failure !== null);
+    if (refused) failure = `rows held for a file being replaced could not be written: ${refused.failure}`;
+    else if (!wrote) failure = `rows held for a file being replaced were still being written after ${Math.round(exitLimits.waitMs / 1000)} s`;
     if (!(await settles(this.flush(), exitLimits.waitMs))) {
       failure ??= `rows were still being written after ${Math.round(exitLimits.waitMs / 1000)} s; the disk is not answering`;
     }
     if (failure) console.error(`[archive] on the way out: ${failure}. They may be lost.`);
     return failure;
+  }
+
+  /** Queue rows onto a folder's file beside the one being replaced, in the order they were recorded. Never rejects. */
+  private writeBeside(beside: Beside, rows: ParkedRow[]): void {
+    if (rows.length === 0) return;
+    beside.chain = beside.chain.then(() =>
+      appendBeside(beside, rows).catch((err: unknown) => {
+        // Said, and returned by settleForExit; a row recorded after it has
+        // returned has no caller left to hear, as an appender's own failure.
+        beside.failure ??= scrubCause(errorMessage(err));
+        console.error(`[archive] on the way out: rows for ${scrub(path.basename(beside.dir))} could not be written beside the file being replaced: ${scrubCause(errorMessage(err))}`);
+      }),
+    );
   }
 
   /** Record what this service produced, so an importer knows what to expect.
@@ -756,28 +801,36 @@ function serviceDirPathOf(folder: string): string {
 }
 
 /**
- * Write rows into a new rolled file per source and column set: `base.N.csv`,
- * N past every file there and never `busy`, the file a pending rename may
- * still replace. Created exclusively, so nothing already there is touched.
+ * Write rows into a rolled file per source and column set beside the file
+ * being replaced: the one chosen for them before, else a new `base.N.csv`, N
+ * past every file there and never `busy`, the file a pending rename may still
+ * replace. A new one is created exclusively, so nothing already there is touched.
  */
-async function writeBeside(dir: string, rows: ParkedRow[], busy: string | null): Promise<void> {
+async function appendBeside(beside: Beside, rows: ParkedRow[]): Promise<void> {
+  const { dir, busy, files } = beside;
   const groups = new Map<string, ParkedRow[]>();
   for (const r of [...rows].sort((a, b) => a.seq - b.seq)) {
     const key = `${r.base}\n${r.headers.join(",")}`;
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
   await fs.mkdir(dir, { recursive: true });
-  for (const group of groups.values()) {
+  for (const [key, group] of groups) {
     const { base, headers } = group[0]!;
+    const lines = group.map((r) => encodeRow(r.row)).join("");
+    const chosen = files.get(key);
+    if (chosen) {
+      await fs.appendFile(path.join(dir, chosen), lines);
+      continue;
+    }
     const taken = new Set(await rolledFiles(dir, base));
     if (busy && path.dirname(busy) === dir) taken.add(path.basename(busy));
-    const body = [encodeRow(headers), ...group.map((r) => encodeRow(r.row))].join("");
     for (let i = 2; ; i++) {
       const name = `${base}.${i}.csv`;
       if (taken.has(name)) continue;
       if (i > MAX_ROLL) throw new Error(`${base}: more than ${MAX_ROLL} rolled files`);
       try {
-        await fs.writeFile(path.join(dir, name), body, { flag: "wx" });
+        await fs.writeFile(path.join(dir, name), encodeRow(headers) + lines, { flag: "wx" });
+        files.set(key, name);
         break;
       } catch (err) {
         if (errnoCode(err) !== "EEXIST") throw err;
