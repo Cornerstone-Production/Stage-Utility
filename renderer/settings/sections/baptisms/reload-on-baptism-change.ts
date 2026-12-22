@@ -1,6 +1,11 @@
 // The one place that decides a baptism session list needs reloading, shared by
-// baptism-operator.tsx and service-history-section.tsx. A plain subscribe function,
-// not a hook: each caller's effect owns its own fetch and cancellation guard.
+// baptism-operator.tsx and service-history-section.tsx. Both hold their own copy of
+// the list and must refetch when a session finishes or a Rebuild touches the store
+// from ANY source: this page's buttons, a second tab, the display's operator panel, or
+// Companion's baptism.advance/baptism.finish. A plain subscribe function, not a hook:
+// each caller's effect owns its own fetch, cancellation guard and dependency list
+// (service-history-section's is also keyed on `reloadKey` and `selectedKey`), and
+// wrapping it would drop the guard or force one dependency shape on both.
 
 import { onNotification } from "../../../lib/api";
 

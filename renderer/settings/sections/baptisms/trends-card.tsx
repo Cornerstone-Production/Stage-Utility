@@ -1,8 +1,9 @@
 // The Baptisms tab's Trends card: four tiles over the last TREND_WINDOW sessions
 // against the window before. Arithmetic is in trends.ts.
 //
-// Named trends-card.tsx, not trends.tsx: an extensionless `./trends` import
-// resolves to trends.ts before ".tsx", which silently dropped this component.
+// Named trends-card.tsx, not trends.tsx (matching history-trends/): an extensionless
+// `./trends` import resolves to trends.ts before ".tsx", so a trends.tsx beside it made
+// every `from "./trends"` drop this component silently.
 //
 // pctChange/pctLabel are reused for the Baptized tile only. The three duration
 // tiles compare an absolute clock delta and are not coloured good or bad: there is

@@ -57,8 +57,10 @@ export function planLaneItems(items: readonly ServiceTimelineItem[]): LaneItem[]
 /**
  * The stretches no span covers: every gap between one span's end and the next
  * span's start, plus, when the LAST span is closed, the stretch to `windowEndIso`
- * (now while live, the session's end otherwise). Touching spans make no gap, and
- * a running span (only ever the last) never starts one.
+ * (the caller passes now while live, so an armed wait with no baptism span yet still
+ * grows as a gap; the session's own end otherwise, never now). A POSITIVE-width test,
+ * so touching spans make no gap. A running span (only ever the last) never starts one:
+ * nothing follows it until it closes.
  */
 export function gapSpans(
   spans: readonly BaptismSpan[],
@@ -84,8 +86,12 @@ export function gapSpans(
 
 /**
  * The chart's x domain: this session's own start to its finish, never derived from
- * spans or plan items. LIVE, it reaches at least `nowMs`; NOT live, it stops at
- * `finishedAt`. Null when there is no readable `sessionStartedAt`.
+ * spans or plan items: widening to whatever any of them covered drew a session that ran
+ * about 25m to 47m as a 0m-85m axis, the sermon and closing one wide "not counted"
+ * block. LIVE, the domain reaches at least `nowMs` (an armed session with no span yet
+ * still needs an axis); NOT live, it stops at `finishedAt`, so a session left running
+ * across a crash is not drawn as still happening later. Null when there is no readable
+ * `sessionStartedAt`.
  */
 export function sessionWindow(
   sessionStartedAt: string | null,
@@ -101,9 +107,11 @@ export function sessionWindow(
 }
 
 /**
- * `items` clipped to `[startMs, endMs]`, anything wholly outside dropped. A
- * boundary touch is kept, matching laneSegments' inclusive test; an unparseable
- * item is left alone (laneSegments skips it).
+ * `items` clipped to `[startMs, endMs]`, anything wholly outside dropped, so the
+ * guarantee is this file's own rather than a side effect of laneSegments. A boundary
+ * touch is kept, matching laneSegments' inclusive `e >= domainStartMs && s <= domainEndMs`;
+ * an unparseable item is left alone (laneSegments skips it) rather than discarding a plan
+ * item that happened.
  */
 export function clipToSession(items: readonly LaneItem[], startMs: number, endMs: number): LaneItem[] {
   const out: LaneItem[] = [];
@@ -141,9 +149,11 @@ export function sessionSpans(
 }
 
 /**
- * Step ladder in minutes for a session past an hour: `longSessionStepMs` takes the
- * finest rung with at most 12 ticks. An unfinished timer has no ceiling on its
- * window, and each tick costs a measureText every second while live.
+ * Step ladder in minutes for a session past an hour (10m, 15m, 30m, 1h, 2h, 6h, 12h,
+ * 1d): `longSessionStepMs` takes the finest rung with at most 12 ticks. A timer left
+ * running (an unfinished Saturday rehearsal) resumes live after a restart, so its window
+ * has no ceiling: a flat 10-minute step drew 145 ticks a day in and 1009 a week in, each
+ * measured with a canvas measureText every second while live.
  */
 const LONG_SESSION_STEP_LADDER_MIN = [10, 15, 30, 60, 120, 360, 720, 1440];
 
@@ -180,15 +190,19 @@ export function sessionAxisTicks(domainStartMs: number, domainEndMs: number): nu
   return out;
 }
 
-/** "0m", "1m", ...: minutes elapsed since the session's start, never a clock time. */
+/** "0m", "1m", ...: minutes elapsed since the session's start, never a clock time: this
+ *  axis answers "how long has it run", unlike History's clock-anchored charts. */
 export function sessionAxisLabel(t: number, domainStartMs: number): string {
   return `${Math.round((t - domainStartMs) / 60_000)}m`;
 }
 
 /**
  * What the stat strip says while a timer segment is hovered. `windowEndMs` is the
- * boundary the segment was drawn to, so the duration matches the drawn length;
- * never `Date.now()`. Seconds are shown because a segment is often under a minute.
+ * boundary the segment was drawn to (the live edge for a running span, the window's end
+ * for one a past service left open), so the duration matches the drawn length; never
+ * `Date.now()`, which a mid-render caller could disagree with. Seconds are shown because
+ * a segment is often under a minute, and Started and Ended could otherwise read
+ * identically ("4:51" and "4:51") beside a duration of "0:03".
  */
 export function timerHoverFigures(item: TimerLaneItem, windowEndMs: number): StatFigure[] {
   const start = Date.parse(item.startedAt);

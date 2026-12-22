@@ -8,7 +8,7 @@ import { invoke, onNotification } from "../../../lib/api";
 import { logToServer } from "../../../lib/client-log";
 import { useLatestRef } from "../../../lib/use-latest-ref";
 
-/** Backstop interval while the answer is anything but "not-live". */
+/** Backstop interval while the answer is anything but "not-live" (see useServiceLive). */
 const LIVE_RECHECK_MS = 30_000;
 
 /** `checking` until a target's first answer arrives (including right after a
@@ -29,7 +29,11 @@ export interface LiveCheck {
  * /api/history/live`, which shares `assertNotLive`'s expression). Re-asked on
  * mount, on key change and on live (not replayed) "service-timeline:history"
  * pushes. A 30s backstop runs while the answer is not "not-live" (including
- * "checking", whose answer can be lost), because a service can stop with no push.
+ * "checking", whose answer can be lost, leaving nothing to ask again), because a
+ * service can stop recording with no push following: the live-poller's attendance tick
+ * still busy at the closing instant, or no ticks for a while (a dropped PCO poll, the
+ * plan deselected). `recheck`/`markLive` narrow the gap at the POST itself; nothing
+ * client-side can close it.
  *
  * An answer is accepted only for the current key: a slow answer for A must not
  * overwrite B's, which would leave B stuck on `checking` with no backstop. A key
@@ -85,7 +89,8 @@ export function useServiceLive(serviceKey: string | null): LiveCheck {
     };
   }, [serviceKey, askAndAccept]);
 
-  // The slow backstop, cleared once the answer is "not-live".
+  // The slow backstop, cleared (not a no-op) once the answer is "not-live": an ended
+  // service must not poll for the rest of a visit that outlasts any one service.
   useEffect(() => {
     if (!serviceKey || status === "not-live") return;
     const id = setInterval(() => {

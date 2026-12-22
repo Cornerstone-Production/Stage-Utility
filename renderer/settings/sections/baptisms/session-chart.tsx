@@ -71,7 +71,8 @@ const BAPTISM_FILL = "color-mix(in srgb, var(--color-live-9) 72%, transparent)";
 
 /**
  * Fetch `fetchFor(key)` once per `key` (again when `rev` changes), keyed by the key
- * it was fetched FOR so a switch never shows the previous data. A failure is
+ * it was fetched FOR so switching or losing a key shows loading/empty, not the previous
+ * key's data for the render before the new fetch resolves. A failure is
  * logged to /log and held in its own `error`, never folded into `empty`.
  * `loaded` is false until the current key's answer arrives; a null key or
  * inactive fetch is loaded with `empty`.
@@ -118,8 +119,10 @@ const fetchPlanItems = (serviceKey: string) =>
  * The session's timer lane, fetched once and refetched on every LIVE (not replayed)
  * "baptism:state" push for THIS `serviceKey`. Keyed because HistorySessionChart uses
  * it too, and every live press broadcasts whatever service is live, not the past one
- * shown. `error` is its own field, never folded into an empty `spans: []`; a later
- * push clears it. Exported for session-chart-refetch.test.tsx, which proves the
+ * shown (refetching on every push re-read a lane that could not have changed). A REPLAYED
+ * frame is skipped: the mount fetch already accounts for it. `error` is its own field,
+ * never folded into an empty `spans: []` (a failed fetch is not a session that recorded
+ * nothing); a later push clears it, since fetching is already change-driven. Exported for session-chart-refetch.test.tsx, which proves the
  * fetch count tracks pushes, not time.
  */
 export function useSessionLane(
@@ -131,7 +134,7 @@ export function useSessionLane(
     if (!serviceKey) return;
     return onNotification("baptism:state", (payload, replayed) => {
       if (replayed) return;
-      // Other live services broadcast the same channel.
+      // Every live service's presses broadcast this channel; only this key's mean the lane changed.
       if ((payload as BaptismState).serviceKey !== serviceKey) return;
       setRev((n) => n + 1);
     });
@@ -233,9 +236,11 @@ export function HistorySessionChart({ serviceKey, sessions, items }: HistorySess
   const measure = useMemo(() => makeTextMeasurer(LANE_FONT), []);
 
   const hostRef = useRef<HTMLDivElement>(null);
-  // The ref must sit on always-rendered content: useElementSize reads the host once
-  // on mount, so a ref that appears after `loaded` leaves the chart at its 640px
-  // default for good (see history-chart.tsx, "THE REF GOES ON BOTH BRANCHES").
+  // The ref must sit on always-rendered content: useElementSize reads the host once on
+  // mount (deps are the ref), and useSessionLane's fetch cannot resolve synchronously, so
+  // an early return above the div, or a ref only on a later-mounted element, attaches to
+  // nothing and never reruns: the chart stays at its 640px default for the page's life
+  // (the same bug as history-chart.tsx, "THE REF GOES ON BOTH BRANCHES").
   const width = chartWidth(useElementSize(hostRef).w);
 
   const multiple = sessions.length > 1;
@@ -313,19 +318,24 @@ export function SessionChart({ state, onHover }: SessionChartProps) {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
-  // The ref goes on the always-rendered content div, not SessionSvg's wrapper: see
-  // the same note in HistorySessionChart.
+  // The ref goes on the always-rendered content div, not SessionSvg's wrapper: while the
+  // lane loads, no branch renders SessionSvg, so a ref there is absent when the hook runs
+  // once on mount and never gets a second chance (see HistorySessionChart).
   // jsdom reports 0 for every box; keep the default rather than collapsing.
   const width = chartWidth(useElementSize(hostRef).w);
 
   const measure = useMemo(() => makeTextMeasurer(LANE_FONT), []);
-  // `now` is a once-a-second sample, but a press stamps its new span at the exact
-  // instant, which can be later than that sample. Without folding the latest span's
-  // start in, sessionSpans would filter out the span just opened for up to a second.
+  // `now` is a once-a-second sample (useServerNow), but a press stamps its new span at
+  // the exact instant, which can be later than that sample since the push-triggered lane
+  // refetch resolves well inside the second. Without folding the latest span's start in,
+  // sessionSpans would filter out the span just opened (and clip the one it closed) for up
+  // to a second. The window is this session's own start/finish, never from spans or items.
   const latestSpanStartMs = spans.length ? Date.parse(spans[spans.length - 1]!.startedAt) : NaN;
   const liveNowMs = live && Number.isFinite(latestSpanStartMs) ? Math.max(now, latestSpanStartMs) : now;
   const win = sessionWindow(state.sessionStartedAt, state.finishedAt, { live, nowMs: liveNowMs });
-  // Plain calls, not useMemo: small maps, and `rawPlanItems` changes every render anyway.
+  // Plain calls, not useMemo: both are one small array map (tens of spans at most), and
+  // `rawPlanItems`, fresh each render from two hook results, would only move the
+  // "changes every render" problem into a dependency array.
   const sessionOnlySpans = win ? sessionSpans(spans, win.startMs, win.endMs) : [];
   const timerItems = timerLaneItems(sessionOnlySpans);
   const planItems = win ? clipToSession(planLaneItems(rawPlanItems), win.startMs, win.endMs) : [];
@@ -355,8 +365,9 @@ export function SessionChart({ state, onHover }: SessionChartProps) {
             <EmptyNote text="No session recorded yet — the chart draws once the timer starts." />
           )
         ) : error ? (
-          // Not an empty note: a failed fetch is not a session that recorded nothing.
-          // A finished session gets no push until a press, so it is told to reload.
+          // Not an empty note: a failed fetch is not a session that recorded nothing. The
+          // lane refetches on mount and on a live baptism:state push, which only a press
+          // sends, so a finished session is told to reload rather than promised a retry.
           <ErrorNote>
             {live
               ? "Couldn't load the timing lane — it tries again at the next press."
@@ -500,9 +511,11 @@ function SessionSvg({
   const hoveredTimerSeg = hoverX != null
     ? (segmentAt(timerSegments, hoverX, "service") as (LaneSegment & { item: TimerLaneItem }) | null)
     : null;
-  // A running span's endedAt stays null, so its key alone would freeze the header's
-  // hover figures. Folding in domainEndMs (recomputed every second) keeps the key
-  // moving while the span is open and leaves a closed segment's key unchanged.
+  // A running span's endedAt stays null, so a key built from it alone is identical the
+  // whole time the pointer rests on it: the effect below would never rerun and the
+  // header's hover figures would freeze while the bar and Timer card keep counting.
+  // Folding in domainEndMs (recomputed every 1s render) keeps the key moving while the
+  // span is open and leaves a closed segment's key (endedAt wins) its own identity only.
   const hoveredKey = hoveredTimerSeg
     ? `${hoveredTimerSeg.item.itemId}-${hoveredTimerSeg.item.endedAt ?? `running-${Math.floor(domainEndMs / 1000)}`}`
     : "";

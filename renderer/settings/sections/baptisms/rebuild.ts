@@ -83,21 +83,25 @@ export async function runBaptismRebuild(args: {
   liveCheck: LiveCheck;
   onRebuilt: () => void;
   /**
-   * Set only by a save-failure entry's Rebuild. A 200 whose `restoredIds` lacks it
-   * reports that plainly: a full or read-only disk can drop the `finish` row too.
+   * Set only by a save-failure entry's Rebuild (the header's rebuilds a whole service
+   * and has no ONE session to answer for). A 200 whose `restoredIds` lacks it reports
+   * that plainly: a full or read-only disk can drop the `finish` row itself, leaving
+   * the raw rows with no finished copy of this session.
    */
   sessionId?: string;
 }): Promise<void> {
   if (!(await confirmBaptismRebuild(args.targetLabel))) return;
-  // The confirm can sit open until the target starts recording. Only an outright
-  // "live" refuses here; the server refuses on its own if it has to.
+  // The confirm can sit open until the target starts recording, and posting into that
+  // is a race the operator did not cause. Only an outright "live" refuses here: "failed"
+  // or a slow "not live" do not hold back a POST the server refuses on its own if it must.
   if ((await args.liveCheck.recheck()) === "live") {
     toast.error(STARTED_AGAIN);
     return;
   }
   try {
     const out = await invoke<BaptismRebuildOutcome>("baptism:rebuild", { serviceKey: args.serviceKey });
-    // Always, in case the "baptism:rebuilt" push was lost to an SSE reconnect.
+    // Always, even when the "baptism:rebuilt" push will reload the same list: a push
+    // lost to an SSE reconnect must not leave Past sessions showing the old list.
     args.onRebuilt();
     if (args.sessionId && !out.restoredIds.includes(args.sessionId)) {
       toast.error("The raw rows hold no finished copy of this session — copy the report now");
@@ -105,11 +109,15 @@ export async function runBaptismRebuild(args: {
     }
     toast.success(describeBaptismRebuild(out));
   } catch (e) {
-    // Two opposite reasons both answer 409 (ServiceIsLiveError, NoRawRowsError):
-    // tell them apart by `code`.
+    // Two opposite reasons both answer 409 (ServiceIsLiveError, NoRawRowsError), so tell
+    // them apart by `code`: treating every 409 as "started recording again" flipped the
+    // button to "still recording" for a service recorded before the raw layer existed
+    // (a timeline record but no baptism.csv), re-enabling it 30 seconds later to repeat.
     const code = (e as ApiError)?.code;
     if (code === "live") {
-      // The recheck narrows the race but cannot close it.
+      // The recheck narrows the race but cannot close it: the service can start
+      // recording between that check and this POST landing. Reflect it without
+      // another round trip.
       args.liveCheck.markLive();
       toast.error(STARTED_AGAIN);
       return;

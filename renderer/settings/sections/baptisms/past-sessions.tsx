@@ -3,8 +3,11 @@
 //
 // Counts and averages come from baptismStats([s]) per session, never
 // `people.length`: a grouped session's mid-testimony people are not baptized.
-// Each average dashes when its OWN denominator is zero (testified / people), not
-// fmtClock's "0:00", which would claim it took no time.
+// Each average dashes when its OWN denominator is zero (testified for Avg testimony,
+// people for Avg baptism), not fmtClock's "0:00", which would claim it took no time for
+// a session that simply had none yet: a grouped Finish during the testimonies has
+// testified people and nothing baptized, so only Avg baptism dashes there. figures.ts
+// and fmtBaptizeMs make the same call.
 
 import { Trash2Icon } from "lucide-react";
 

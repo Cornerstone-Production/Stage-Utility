@@ -2,8 +2,16 @@
 // (RecordingPill, useSectionNav, useHeaderInset are reused) so sections of a page
 // work the same on both tabs.
 //
-// Layout (sticky, the measured inset, the action wrap) is not unit-tested: jsdom
-// loads no stylesheet and reports every geometry as 0. Drive it in a browser.
+// Mirrored deliberately: a sticky band above an IntersectionObserver-highlighted nav,
+// over a scroller shared with every route, must not swallow an anchor jump into the
+// section below it; a second, differently-behaving solution would teach operators that
+// sections work differently on two tabs. StatStrip and CustomizePopover come from the
+// history-chart module every other section's figures use.
+//
+// Layout (sticky, the ResizeObserver measurement, the action group's wrap) is not
+// unit-tested: jsdom loads no stylesheet and reports every geometry as 0. Drive it in
+// a real browser, light and dark. baptismFigures is tested in figures.test.ts; the
+// Rebuild button's logic (target, disabled reason, confirm) is in header.test.tsx.
 
 import { useMemo, useRef } from "react";
 import { CopyIcon, DownloadIcon, WrenchIcon } from "lucide-react";
@@ -38,9 +46,11 @@ export const BAPTISM_SECTIONS = [
 
 /**
  * What the header says under the title. Reads only BaptismState, never the live
- * plan: `serviceTitle` is the session's own snapshot, so a finished session keeps
- * naming the service it ran during. It is null only when idle and nothing has run
- * this visit, the one case that returns the bare "No session running".
+ * plan: `serviceTitle` is the session's own snapshot (taken in start(), kept through
+ * finalize()), so a finished session keeps naming the service it ran during after the
+ * live plan moves on. It is null only when idle and nothing has run this visit
+ * (idleState()/reset() clear it together), the one case that returns the bare
+ * "No session running".
  */
 export function baptismSubline(state: BaptismState): string {
   if (state.phase !== "idle") {
@@ -78,7 +88,7 @@ export interface BaptismHeaderProps {
   hoverFigures?: StatFigure[] | null;
   /** Finished sessions, newest first; only `sessions[0]` is read (the Rebuild target when nothing is showing). */
   sessions: BaptismSession[];
-  /** The fetch behind `sessions` failed: distinct from an empty list. */
+  /** The fetch behind `sessions` failed: distinct from an empty list, so "nothing recorded yet" is never shown for a page that could not find out. */
   sessionsLoadFailed?: boolean;
   /** Called after Rebuild reaches the server, so Past sessions and Trends re-read the store. */
   onRebuilt: () => void;
@@ -91,7 +101,9 @@ export function BaptismHeader({
   sessionsLoadFailed = false,
   onRebuilt,
 }: BaptismHeaderProps) {
-  // Ticks only while live: the shell is persistent, so an idle ticker would outlive the page.
+  // Ticks only while live: an idle or finished session's figures do not move, and the
+  // shell is a persistent app (not a route that unmounts), so an idle ticker would
+  // outlive the page for no reason.
   const now = useServerNow(1000, state.phase !== "idle");
   const [figureKeys, toggleFigure] = useStoredKeys(BAPTISM_FIGURES_STORAGE_KEY, BAPTISM_FIGURE_KEYS, DEFAULT_BAPTISM_FIGURES);
   const allFigures = useMemo(() => baptismFigures(state, now), [state, now]);
@@ -125,7 +137,8 @@ export function BaptismHeader({
     await runBaptismRebuild({ serviceKey: targetServiceKey, targetLabel, liveCheck, onRebuilt });
   }
 
-  // Measured, not fixed: see useHeaderInset in history-service-header.tsx.
+  // Measured, not a fixed number: the action group wraps to a second line on a narrow
+  // window, so the settled height differs from the first render's (useHeaderInset).
   const ref = useRef<HTMLElement | null>(null);
   const bottom = useHeaderInset(ref);
   const active = useSectionNav(BAPTISM_SECTIONS.map((s) => s.id), bottom);
@@ -169,7 +182,10 @@ export function BaptismHeader({
         </div>
       </div>
 
-      {/* Not announced at rest: the figures tick every second. A hovered segment is a static reading, so that swap is announced. */}
+      {/* Not announced at rest: the figures change every second while a session records,
+          and a polite live region would read all six out on every tick. A hovered
+          segment is a static reading that changes only when the pointer moves to another
+          segment, so that swap is announced. */}
       <div data-testid="baptism-kpis" className="max-sm:-mx-1 max-sm:px-1">
         <StatStrip
           figures={displayed}

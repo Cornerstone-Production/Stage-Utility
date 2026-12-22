@@ -4,7 +4,9 @@
 //
 // baptizeMs === 0 means not yet baptized (a grouped session's `people` fills
 // during the testimony pass, and a per-person session finished mid-baptism leaves
-// the same shape), so Baptism prints a dash, not "0:00".
+// the same shape), so Baptism prints a dash, not "0:00": that would claim a baptism
+// took no time when none has happened. Not unit-tested: whether the split bar reads
+// at a glance (jsdom lays nothing out; only the percentages in `style` are asserted).
 
 import type { ReactNode } from "react";
 

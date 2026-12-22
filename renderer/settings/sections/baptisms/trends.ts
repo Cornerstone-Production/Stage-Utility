@@ -20,7 +20,9 @@ export interface BaptismTrendPoint {
   baptized: number;
   avgTestimonySec: number;
   avgBaptismSec: number;
-  /** finishedAt - startedAt, wall clock: includes the walk and every gap. */
+  /** finishedAt - startedAt, wall clock: includes the walk to the water and every gap,
+   *  so it differs from the summed testimony+baptism total the People and Past sessions
+   *  cards show; this is what a planner budgets. */
   wholeSegmentSec: number;
 }
 
@@ -55,7 +57,12 @@ export interface BaptismTrends {
   wholeSegmentSec: BaptismTrendTile;
 }
 
-/** The four tiles: the last `window` sessions against the `window` before. Sorted here because listSessions() is newest-first. */
+/**
+ * The four tiles: the last `window` sessions against the `window` before. `points` is
+ * sorted oldest-first here, once, not trusted from the caller: listSessions() is
+ * newest-first, and a caller that forgot to reverse it would silently compare the wrong
+ * two halves.
+ */
 export function baptismTrends(points: readonly BaptismTrendPoint[], window: number = TREND_WINDOW): BaptismTrends {
   const sorted = points.slice().sort((a, b) => a.t - b.t);
   return {

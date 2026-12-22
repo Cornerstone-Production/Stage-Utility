@@ -49,7 +49,9 @@ async function act(
 /**
  * One save-failure entry's "Rebuild from raw". It targets THIS entry's serviceKey,
  * not `state.serviceKey` (the next session's once one starts). A separate component
- * because each entry needs its own useServiceLive(). A successful rebuild clears
+ * because each entry needs its own useServiceLive() and a Hook cannot run inside the
+ * `.map()` callback. It reuses the header's live check, disabled reasons and
+ * confirm/POST/report flow. A successful rebuild clears
  * the entry on the server; the next `baptism:state` push removes it here.
  */
 function SaveErrorRebuild({ entry, onRebuilt }: { entry: BaptismSaveError; onRebuilt: () => void }) {
@@ -109,7 +111,8 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
 
   const phase = state.phase;
   // Armed (grouped, before the first press) has no clock either but is NOT paused:
-  // nothing is banked, so it must not offer "Resume".
+  // nothing is banked to resume, so it must not offer "Resume". The readout keeps
+  // showing what was banked, so a paused timer looks stopped, not broken.
   const paused = phase !== "idle" && !state.armed && !state.segmentStartedAt;
   // Includes time banked before a pause, or a paused clock reads 0:00.
   const liveMs = segmentElapsedMs(state, now);
@@ -118,9 +121,11 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
 
   const grouped = state.mode === "grouped";
   const lastBaptism = grouped && phase === "baptism" && state.baptismIndex >= state.people.length - 1;
-  // Armed is muted: not the active colour, and not a paused clock's either.
+  // Armed is muted: not the active colour (nothing is running yet) and not a paused
+  // clock's either (nothing is banked, so it must not read as "stopped mid-segment").
   const phaseColor = state.armed ? "text-fg-subtle" : phase === "testimony" ? "text-accent" : phase === "baptism" ? "text-live-11" : "text-fg-muted";
-  // The big clock: dimmed while armed (the number is not real yet), amber when paused.
+  // The big clock: dimmed while armed (the mockup's rule: the number is not real yet),
+  // amber when paused. Independent of phaseColor, which is the label above it.
   const clockColor = state.armed ? "text-fg-subtle" : paused ? "text-warn-11" : "text-fg";
 
   // Phase-aware primary action (label + channel), per workflow.
@@ -197,10 +202,14 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
             </span>
           </div>
 
-          {/* A LIST, not the latest failure: A failing, then B failing, then B
-              saving must not read as A resolved. One Dismiss clears all (after
-              the workflow toggle neither Reset nor Undo renders). Each entry's
-              Rebuild is SaveErrorRebuild above. */}
+          {/* Directly under the readout, which says "Finished" either way. Not gated on
+              the finished readout: Start and the workflow toggle carry every entry
+              (BaptismState.saveErrors) until THAT session saves, Reset clears the list or
+              Dismiss does; another session saving cleanly clears only its own entry.
+              A LIST, not the latest failure: A failing, then B failing, then B saving
+              must not read as A resolved. One Dismiss clears all, because after the
+              workflow toggle the state can hold nobody, where neither Reset nor Undo
+              renders. Each entry's Rebuild is SaveErrorRebuild above. */}
           {!!state.saveErrors?.length && (
             <div role="alert" className="flex items-start gap-2 rounded-lg border border-danger-9/40 bg-danger-9/10 px-3 py-2 text-footnote text-danger-11">
               <div className="flex-1">
@@ -292,7 +301,7 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
           </span>
         </div>
 
-        {/* Renders nothing on a plan nobody has bound. */}
+        {/* Renders nothing on a plan nobody has bound (most weekends), leaving this column empty. */}
         <BaptismTriggersPanel />
       </div>
     </div>
