@@ -4197,11 +4197,15 @@ export class StageController {
 
   // ── Presets ───────────────────────────────────────────────────────────
 
-  /** The saved layout (slot preset) with this id, or a 404 naming the id: recall,
+  /** The saved layout (slot preset) with this id, or a 404 (the id logged): recall,
    *  rename, overwrite, delete and a board made from one all refuse the same way. */
   private savedLayout(presets: readonly SlotPreset[], id: string): SlotPreset {
     const preset = presets.find((p) => p.id === id);
-    if (!preset) throw new SlotsNotFoundError(`There is no saved layout ${id}.`);
+    if (!preset) {
+      // The reply names it as the page does; the id is for whoever reads the log.
+      console.warn(`[stage-controller] saved layout refused: ${scrub(id)} not found`);
+      throw new SlotsNotFoundError("That saved layout no longer exists.");
+    }
     return preset;
   }
 

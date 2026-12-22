@@ -123,7 +123,7 @@ describe("preset name bounds on PATCH /api/presets/:id", () => {
 
 // An id naming no saved layout: recall answered 500 (a plain Error), and rename
 // and delete answered 200 having changed nothing, so a stale page read success.
-describe("an id that names no saved layout is a 404 naming it, and writes nothing", () => {
+describe("an id that names no saved layout is a 404 the operator can read, and writes nothing", () => {
   const UNKNOWN: [what: string, method: string, path: string, body?: unknown][] = [
     ["recall", "POST", "/api/presets/p-gone/apply", { viewId: "wall-1" }],
     ["rename", "PATCH", "/api/presets/p-gone", { name: "Renamed" }],
@@ -136,7 +136,9 @@ describe("an id that names no saved layout is a 404 naming it, and writes nothin
       const before = await presetsStore.load();
       const r = await call(p, method, body);
       assert.equal(r.status, 404, JSON.stringify(r.json));
-      assert.match((r.json as { error: string }).error, /no saved layout p-gone/);
+      // Named as the page names a layout, never by its internal id; a rename's
+      // body carries the new name, not the one the operator knows it by.
+      assert.equal((r.json as { error: string }).error, "That saved layout no longer exists.");
       assert.deepEqual(await presetsStore.load(), before);
     });
   }

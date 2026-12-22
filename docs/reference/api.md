@@ -251,7 +251,7 @@ Connected dot, the screen-size read) still lands. A report naming a feed id
 this build no longer holds is dropped on its own, without refusing the
 others. See [Health from the screens](../integrations/video-feeds.md#health-from-the-screens).
 
-**Presets** — every route answers the list of presets unless noted. A route naming a preset by `:id` answers `404` naming it when there is none, and writes nothing.
+**Presets** — every route answers the list of presets unless noted. A route naming a preset by `:id` answers `404` (`That saved layout no longer exists.`) when there is none, a `PATCH` that changes nothing included, and writes nothing; the log names the id (`[stage-controller] saved layout refused: … not found`).
 
 | Method | Path | Purpose |
 |---|---|---|
