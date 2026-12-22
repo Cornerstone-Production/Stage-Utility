@@ -7,7 +7,7 @@
 
 import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type AttendanceSample } from "../types/history.js";
 import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTimeline } from "../types/stage.js";
-import { serviceDirPath } from "./archive/archive-paths.js";
+import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
 import { carryPrimaryReading, mergeRunsInTimeOrder } from "./archive/merge-records.js";
@@ -940,6 +940,9 @@ function baptismSessionsWritten(plan: BaptismRebuildPlan, updated: number, added
 
 /** Matches ids across the whole batch first, then pairs the rest nearest-first within BAPTISM_SKEW_MS so an early session cannot steal a later one's closer match. Reads every stored session and writes nothing. */
 async function planBaptismRebuild(serviceKey: string, serviceDate: string): Promise<BaptismRebuildPlan> {
+  // A baptism-only rebuild is not on the edits' queue: this waits out a merge
+  // or an import holding the folder, and the rows recorded meanwhile.
+  await sampleArchive.flush(serviceDirName(serviceKey, serviceDate));
   const rows = await readBaptismRows(serviceKey, serviceDate);
   const allStored = await baptismStore.listSessions();
   const storedForService = () => allStored.filter((s) => s.serviceKey === serviceKey);
@@ -1312,6 +1315,17 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
  * (laterEnd). Its start stays the target's, even when the source began earlier.
  */
 export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
+  // Both folders are held for the whole merge, so a row recorded for either
+  // while it runs waits, and lands (the source's in the target) once it ends.
+  const folders: string[] = [];
+  for (const key of new Set([sourceKey, targetKey])) {
+    const date = key ? await serviceDateOf(key) : null;
+    if (date) folders.push(serviceDirName(key, date));
+  }
+  return sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey));
+});
+
+async function mergeHeld(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
   const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false };
   if (!sourceKey || !targetKey || sourceKey === targetKey) {
     throw new MergeRefusedError("Choose two different recordings to merge.", 400);
@@ -1462,4 +1476,4 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
       `archive ${scrub(outcome.archivesMoved ? "moved" : "left in place")}.`,
   );
   return outcome;
-});
+}

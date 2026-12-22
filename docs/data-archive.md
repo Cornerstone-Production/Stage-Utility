@@ -60,6 +60,17 @@ quiet. A manifest that cannot be written is said on an `[spl-recorder]` line. Th
 rows are on disk regardless and nothing reads them through it; the folder keeps
 its older manifest, or none, until the service closes again or is merged.
 
+A History merge, or an archive import, that rewrites a service's folder holds it
+until it finishes. Rows recorded for that service meanwhile wait in memory and are
+written, in the order they were recorded, the moment it lets go, whether it
+succeeded or failed; a merge writes those of the service it removed into the one
+it kept. An `[archive]` line says how many rows waited and for how long, and
+another says so when a hold is still open after 30 seconds. At most 20,000 rows
+wait per service, hours of readings: a hold that long is stuck on a disk that is
+not answering, and rows past that are dropped and counted on an `[archive]` line
+rather than written over the file being rewritten. Rows still waiting when the
+server stops are lost, with no line to say so.
+
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.
 

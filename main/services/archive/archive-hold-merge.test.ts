@@ -1,0 +1,177 @@
+// A History merge rewrites two service folders while the recorders may still be
+// writing to them. A row that reached either folder after the merge read it was
+// lost: in the source, deleted with the folder; in the target, written over by
+// the rewrite. The archive now holds both folders for the whole merge, parks the
+// rows recorded meanwhile in memory, and writes them when the merge lets go:
+// the source's into the target, since the source folder is gone.
+//
+// Every injection below runs the real recorder entry point and the real merge;
+// fs is wrapped only to pick the moment. A row is given up to SETTLE_MS to land
+// rather than awaited with flush(): flush waits for the hold, which waits for the
+// merge, which is waiting for this hook.
+
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import fsp from "node:fs/promises";
+import * as path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { captureConsole } from "../fixtures/capture-console.js";
+
+tempDataDir("archive-hold-merge-", { home: true });
+
+const { sampleArchive } = await import("./sample-archive.js");
+const { serviceDirPath } = await import("./archive-paths.js");
+const { readArchiveRows } = await import("./archive-rows.js");
+const { attendanceStore } = await import("../attendance-store.js");
+const { mergeServiceRecords } = await import("../history-edit.js");
+
+const DATE = "2026-08-09";
+const HDR = "at,attendance,occupancy,rawAttendance";
+const SETTLE_MS = 50;
+
+function rec(key: string, startMin: number) {
+  const t = (m: number) => new Date(Date.parse(`${DATE}T14:00:00.000Z`) + m * 60_000).toISOString();
+  return {
+    serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday", seriesTitle: null,
+    serviceDate: DATE, serviceTimeId: key, serviceTimeStartsAt: t(0), startedAt: t(startMin), serviceStartedAt: t(startMin),
+    endedAt: t(startMin + 2),
+    samples: [0, 1].map((i) => ({ t: t(startMin + i), attendance: 10 * i, occupancy: 10 * i })),
+    attendanceBaseline: 0, totalAttendance: 10, peakAttendance: 10, peakOccupancy: 10, minOccupancy: 0, lastAttendance: 10, lastOccupancy: 10,
+  } as never;
+}
+
+async function seed(key: string, file: string, lines: string[]) {
+  const dir = serviceDirPath(key, DATE);
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, file), lines.join("\n") + "\n");
+  return dir;
+}
+const count = async (dir: string, base: string) => (await readArchiveRows(dir, base))?.length ?? 0;
+const exists = (p: string) => fsp.access(p).then(() => true, () => false);
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** Let a recorded row land if nothing holds it; never hang on a hold. */
+const settle = () => Promise.race([sampleArchive.flush(), wait(SETTLE_MS)]);
+
+/** After the merge's first read of `file` returns, run `inject`, then go on. */
+function afterRead(file: string, inject: () => Promise<void>): () => void {
+  const real = fsp.readFile;
+  let fired = false;
+  (fsp as any).readFile = async (p: unknown, ...rest: unknown[]) => {
+    const out = await (real as any)(p, ...rest);
+    if (!fired && String(p) === file) {
+      fired = true;
+      await inject();
+    }
+    return out;
+  };
+  syncBuiltinESMExports();
+  return () => {
+    (fsp as any).readFile = real;
+    syncBuiltinESMExports();
+  };
+}
+
+async function pair(prefix: string) {
+  const A = `${prefix}-src`, T = `${prefix}-tgt`;
+  await attendanceStore.upsert(rec(T, 0));
+  await attendanceStore.upsert(rec(A, 10));
+  const aDir = await seed(A, "attendance.csv", [HDR, `${DATE}T14:10:00.000Z,0,0,0`, `${DATE}T14:11:00.000Z,10,10,10`]);
+  const tDir = await seed(T, "attendance.csv", [HDR, `${DATE}T14:00:00.000Z,0,0,0`, `${DATE}T14:01:00.000Z,10,10,10`]);
+  return { A, T, aDir, tDir };
+}
+
+test("a row recorded for the SOURCE after the merge read it lands in the target, and the source is not recreated", async (t) => {
+  captureConsole(t, "log", "warn");
+  const { A, T, aDir, tDir } = await pair("g1");
+  const undo = afterRead(path.join(aDir, "attendance.csv"), async () => {
+    // What attendance-recorder.ts calls on its tick.
+    sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 99, occupancy: 99, rawAttendance: 99 });
+    await settle();
+  });
+  try {
+    await mergeServiceRecords(A, T);
+  } finally {
+    undo();
+  }
+  await sampleArchive.flush();
+  const rows = (await readArchiveRows(tDir, "attendance")) ?? [];
+  assert.equal(rows.length, 5, "the row recorded for the source mid-merge is in neither folder");
+  assert.ok(rows.some((r) => r.attendance === "99"));
+  assert.equal(await exists(aDir), false, "the merged-away source folder was recreated");
+});
+
+test("a row recorded for the TARGET after the merge read it is not written over", async (t) => {
+  captureConsole(t, "log", "warn");
+  const { A, T, tDir } = await pair("g2");
+  // The last moment before the rewritten file replaces the target's: after
+  // every read of it, whichever the merge makes.
+  const realRename = fsp.rename;
+  let fired = false;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    if (!fired && String(to) === path.join(tDir, "attendance.csv")) {
+      fired = true;
+      sampleArchive.recordAttendance({ serviceKey: T, serviceDate: DATE }, { attendance: 77, occupancy: 77, rawAttendance: 77 });
+      await settle();
+    }
+    await (realRename as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    await mergeServiceRecords(A, T);
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  assert.ok(fired, "the hook never fired");
+  await sampleArchive.flush();
+  const rows = (await readArchiveRows(tDir, "attendance")) ?? [];
+  assert.equal(rows.length, 5, "the row recorded for the target mid-merge was overwritten");
+  assert.ok(rows.some((r) => r.attendance === "77"));
+});
+
+test("a source row landing as the merge writes the TARGET's file still reaches the target", async (t) => {
+  captureConsole(t, "log", "warn");
+  const { A, T, aDir, tDir } = await pair("g1l");
+  const realRename = fsp.rename;
+  let fired = false;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    await (realRename as any)(from, to);
+    if (!fired && String(to) === path.join(tDir, "attendance.csv")) {
+      fired = true;
+      sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 98, occupancy: 98, rawAttendance: 98 });
+      await settle();
+    }
+  };
+  syncBuiltinESMExports();
+  try {
+    await mergeServiceRecords(A, T);
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  await sampleArchive.flush();
+  assert.ok(fired, "the hook never fired");
+  assert.equal(await count(tDir, "attendance"), 5, "the late source row was lost");
+  assert.equal(await exists(aDir), false, "the merged-away source folder was recreated");
+});
+
+test("a source row recorded while the merge writes the records, after the raw rows moved, still reaches the target", async (t) => {
+  captureConsole(t, "log", "warn");
+  const { A, T, aDir, tDir } = await pair("g1r");
+  const realUpsert = attendanceStore.upsert.bind(attendanceStore);
+  let fired = false;
+  t.mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => {
+    if (!fired && r.serviceKey === T) {
+      fired = true;
+      sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 96, occupancy: 96, rawAttendance: 96 });
+      await settle();
+    }
+    return realUpsert(r as never);
+  });
+  await mergeServiceRecords(A, T);
+  await sampleArchive.flush();
+  assert.ok(fired, "the hook never fired");
+  assert.equal(await count(tDir, "attendance"), 5, "the source row recorded during the record legs was lost");
+  assert.equal(await exists(aDir), false, "the merged-away source folder was recreated");
+});
