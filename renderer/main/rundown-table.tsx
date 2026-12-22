@@ -225,13 +225,11 @@ function useKeepLiveRowCentred(
     const doc = wrap.ownerDocument;
     // Every wheel and touchmove in the document lands here, nearly all of them
     // nowhere near the rundown, and finding the scroller reads layout and computed
-    // style up the ancestors. Found once, kept while it still holds the rundown;
-    // one that is not scrolling yet (a short plan) is looked for again.
-    let found: HTMLElement | null = null;
-    const scroller = () => {
-      if (!found || !found.isConnected || !found.contains(wrap)) found = nearestScroller(wrap);
-      return found;
-    };
+    // style up the ancestors. It is found per event and never kept: the nearest
+    // scroller changes (a plan that grows until its own body scrolls, under a
+    // canvas that scrolled first), and a kept one would be the wrong object from
+    // then on. What spares the reads is the early return once a hand scroll is noted.
+    const scroller = () => nearestScroller(wrap);
     const within = (t: EventTarget | null) => {
       const s = scroller();
       return !!s && !!t && s.contains(t as Node);

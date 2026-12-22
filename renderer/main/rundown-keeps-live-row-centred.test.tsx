@@ -47,6 +47,10 @@ const env = {
   offsetH: 500,
   /** An engine with no Element.scrollTo. */
   noScrollTo: false,
+  /** Whether the rundown's own body overflows (a plan long enough to scroll). */
+  scrolls: true,
+  /** Whether the outer canvas (data-outer, when mounted) overflows. */
+  outerScrolls: false,
 };
 const SC_TOP = 100;
 const SC_H = 500;
@@ -57,6 +61,7 @@ let calls: { top: number; behavior: string }[] = [];
 let scrollTop = 0;
 
 const isScroller = (el: Element) => (el as HTMLElement).dataset?.scroller === "1";
+const isOuter = (el: Element) => (el as HTMLElement).dataset?.outer === "1";
 const isWrap = (el: Element) => !!el.parentElement && isScroller(el.parentElement);
 
 /** The live row's offset within the scroller's content, unscaled, from what was drawn. */
@@ -77,9 +82,9 @@ function stub(name: string, desc: PropertyDescriptor) {
 }
 stub("clientWidth", { get(this: HTMLElement) { return isScroller(this) || isWrap(this) ? env.width : 0; } });
 stub("scrollWidth", { get(this: HTMLElement) { return isWrap(this) ? Math.round(env.width * env.overflow) : 0; } });
-stub("clientHeight", { get(this: HTMLElement) { return isScroller(this) ? SC_H : isWrap(this) ? liveOffset() + 400 : 0; } });
+stub("clientHeight", { get(this: HTMLElement) { return isScroller(this) || isOuter(this) ? SC_H : isWrap(this) ? liveOffset() + 400 : 0; } });
 stub("offsetHeight", { get(this: HTMLElement) { return isScroller(this) ? env.offsetH : 0; } });
-stub("scrollHeight", { get(this: HTMLElement) { return isScroller(this) ? 5000 : 0; } });
+stub("scrollHeight", { get(this: HTMLElement) { return isScroller(this) ? (env.scrolls ? 5000 : 0) : isOuter(this) && env.outerScrolls ? 5000 : 0; } });
 stub("scrollTop", {
   get(this: HTMLElement) { return isScroller(this) ? scrollTop : 0; },
   set(this: HTMLElement, v: number) {
@@ -141,7 +146,7 @@ after(() => {
   return unmountAndTeardown(cleanup, teardown);
 });
 beforeEach(() => {
-  Object.assign(env, { width: 1280, overflow: 1, extra: 0, cols: 1, k: 1, offsetH: SC_H, noScrollTo: false });
+  Object.assign(env, { width: 1280, overflow: 1, extra: 0, cols: 1, k: 1, offsetH: SC_H, noScrollTo: false, scrolls: true, outerScrolls: false });
   calls = [];
   scrollTop = 0;
   observers.clear();
@@ -162,9 +167,9 @@ const columnsOf = (n: number) => {
   return COLUMN_SETS.get(n)!;
 };
 
-type Props = { items?: unknown[]; currentItemId?: string; cols?: number; textSizeClass?: string; freshColumns?: boolean };
-const el = (p: Props = {}) =>
-  React.createElement("div", { "data-scroller": "1", style: { overflowY: "auto" } },
+type Props = { items?: unknown[]; currentItemId?: string; cols?: number; textSizeClass?: string; freshColumns?: boolean; textScale?: number; outer?: boolean };
+const el = (p: Props = {}) => {
+  const body = React.createElement("div", { "data-scroller": "1", style: { overflowY: "auto" } },
     React.createElement(RundownTable, {
       items: p.items ?? ITEMS,
       // freshColumns: the same columns in a new array, as a caller hands over when a
@@ -172,7 +177,14 @@ const el = (p: Props = {}) =>
       columns: p.freshColumns ? [...columnsOf(p.cols ?? env.cols)] : columnsOf(p.cols ?? env.cols),
       currentItemId: p.currentItemId ?? "i13",
       ...(p.textSizeClass != null ? { textSizeClass: p.textSizeClass } : {}),
+      ...(p.textScale != null ? { textScale: p.textScale } : {}),
     } as never));
+  // An outer canvas that may scroll before the rundown's own body does, with a
+  // neighbour in it: a responsive layout on a phone.
+  return p.outer
+    ? React.createElement("div", { "data-outer": "1", style: { overflowY: "auto" } }, body, React.createElement("div", { "data-neighbour": "1" }))
+    : body;
+};
 
 /** The tree the current test mounted, for `rerender`. */
 let mounted: { rerender: (ui: unknown) => void } | null = null;
@@ -424,23 +436,78 @@ describe("a person who scrolled by hand is not pulled back", () => {
     assertCentredAfter(n, "height change after scrolling keys typed in another field");
   });
 
-  test("a wheel anywhere on the page does not walk the ancestors' styles again once the scroller is known", async () => {
-    // Every wheel and touchmove in the document reaches these listeners, most of
-    // them nowhere near the rundown; resolving the scroller reads layout and
-    // computed style on each ancestor, so it is resolved once and kept.
-    await mount();
+  /** Count getComputedStyle reads made while `fn` runs. */
+  function computedStyleReads(fn: () => void): number {
     const orig = g.getComputedStyle as (el: Element) => unknown;
     let reads = 0;
     g.getComputedStyle = (el: Element) => { reads++; return orig(el); };
-    try {
-      const other = document.createElement("div");
-      document.body.appendChild(other);
-      for (let i = 0; i < 20; i++) other.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
+    try { fn(); } finally { g.getComputedStyle = orig; }
+    return reads;
+  }
+
+  test("a wheel outside the rundown walks the ancestors' styles once an event until a hand scroll is noted, then not at all", async () => {
+    // Every wheel and touchmove in the document reaches these listeners, most of
+    // them nowhere near the rundown. The scroller is found per event (a kept one
+    // goes wrong when the nearest scroller changes), so the early return once a
+    // hand scroll is noted is what spares the reads. Here one ancestor scrolls, so
+    // finding it is exactly one computed-style read.
+    await mount();
+    const other = elsewhere("div");
+    const wheelOutside = () => other.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
+    assert.equal(computedStyleReads(() => { for (let i = 0; i < 20; i++) wheelOutside(); }), 20, "before a hand scroll: one read per wheel");
+    wheel();
+    assert.equal(computedStyleReads(() => { for (let i = 0; i < 20; i++) wheelOutside(); }), 0, "after a hand scroll is noted: no reads");
+    other.remove();
+  });
+
+  test("a plan that fits at first and then grows is noticed once it scrolls: a wheel inside the rundown, not one outside", async () => {
+    env.scrolls = false;
+    await mount();
+    const other = elsewhere("div");
+    other.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
+    env.scrolls = true;
+    other.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
+    other.remove();
+    let n = calls.length;
+    env.extra = 300;
+    await resized();
+    assertCentredAfter(n, "height change after wheels outside, once the plan scrolls");
+    wheel();
+    n = calls.length;
+    env.extra = 600;
+    await resized();
+    assert.equal(calls.length, n, `re-centred over a hand scroll in a plan that grew: ${JSON.stringify(calls.slice(n))}`);
+  });
+
+  describe("an outer canvas scrolls first, then the rundown's own body does", () => {
+    async function outerThenInner() {
+      env.scrolls = false;
+      env.outerScrolls = true;
+      await mount({ outer: true });
+      // A first touch elsewhere on the page, while the outer canvas is the nearest scroller.
+      const other = elsewhere("div");
+      other.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: 10 }));
       other.remove();
-    } finally {
-      g.getComputedStyle = orig;
+      env.scrolls = true;
     }
-    assert.ok(reads <= 1, `20 wheels outside the rundown read computed style ${reads} times`);
+
+    test("a drag on another object in the canvas is not a hand scroll of the rundown", async () => {
+      await outerThenInner();
+      document.querySelector("[data-neighbour]")!.dispatchEvent(new window.Event("touchmove", { bubbles: true }));
+      const n = calls.length;
+      env.extra = 300;
+      await resized();
+      assertCentredAfter(n, "height change after a drag on a neighbour in the canvas");
+    });
+
+    test("a press on the rundown's own scrollbar is a hand scroll", async () => {
+      await outerThenInner();
+      document.querySelector("[data-scroller]")!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
+      const n = calls.length;
+      env.extra = 300;
+      await resized();
+      assert.equal(calls.length, n, `re-centred over a scrollbar drag: ${JSON.stringify(calls.slice(n))}`);
+    });
   });
 
   test("a click that scrolled nothing is not a hand scroll", async () => {
