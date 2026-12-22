@@ -1302,7 +1302,8 @@ export interface LayoutGroup {
  * length and can carry controls, drill-down targets and editable fields. A
  * single layout forced to serve both is worse at each.
  */
-export type ViewSurface = "display" | "console";
+export const VIEW_SURFACES = ["display", "console"] as const;
+export type ViewSurface = (typeof VIEW_SURFACES)[number];
 
 /** A View's surface. Absent means "display": a View written before this field
  *  existed was rendering on a wall screen, and anything unrecognised (a hand

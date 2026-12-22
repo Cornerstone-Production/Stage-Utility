@@ -17,8 +17,9 @@ import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { MAX_SERVICE_TYPE_ID, MAX_SERVICE_TYPE_IDS } from "../settings-rules.js";
 import { isNameList, isOneLine, isStringList, storedOr } from "../../types/is-record.js";
-import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
-import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, MAX_NDI_SOURCE, nameProblem, type ViewSurface } from "../../types/views.js";
+import { type RouteCtx, json, error, BodyTooLargeError, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
+import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, MAX_NDI_SOURCE, nameProblem, VIEW_KIND_IDS, VIEW_SURFACES, type ViewSurface } from "../../types/views.js";
+import { oneOf } from "../field-rules.js";
 import type { ViewKind, LayoutDTO, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import { LayoutConflictError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
@@ -88,8 +89,9 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       const name = optionalName(res, body.name);
       if (name === null) return;
-      const kind = isDisplayKind(body.kind) ? body.kind : "slots";
-      const surface = body.surface === "console" ? "console" : "display";
+      // Absent takes the default; sent, it is held to the same rule an edit is.
+      const kind = "kind" in body ? oneOf(body.kind, "body.kind", VIEW_KIND_IDS) : "slots";
+      const surface = "surface" in body ? oneOf(body.surface, "body.surface", VIEW_SURFACES) : "display";
       const state = await stageController.createView(name ?? "", kind, surface);
       json(res, state, 201);
       return;
@@ -336,11 +338,29 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, badName);
         return;
       }
-      const hasKind = isDisplayKind(body.kind);
-      const hasNdiSource = "ndiSource" in body
-        && (typeof body.ndiSource === "string" || body.ndiSource === null);
+      // A field sent malformed is refused naming it, never dropped: a dropped field
+      // answered 200 having saved nothing of it.
+      const typed = typedFields(res, body, {
+        ndiSource: "string|null",
+        serviceCueLayoutId: "string|null",
+        scriptViewLayoutId: "string|null",
+        hideChrome: "boolean",
+        showInSidebar: "boolean",
+        layoutRev: "number",
+      });
+      if (!typed) return;
+      if ("kind" in body) oneOf(body.kind, "body.kind", VIEW_KIND_IDS);
+      if ("surface" in body) oneOf(body.surface, "body.surface", VIEW_SURFACES);
+      // A revision that is not one a save counts would skip the stale-edit check.
+      if (typed.layoutRev !== undefined && !(Number.isSafeInteger(typed.layoutRev) && typed.layoutRev >= 0)) {
+        error(res, "body.layoutRev must be the whole number of the revision the editor opened");
+        return;
+      }
+      const hasKind = "kind" in body;
+      const hasNdiSource = typed.ndiSource !== undefined;
       const storedNdi = stageController.getViews().find((v) => v.id === id)?.ndiSource ?? undefined;
-      if (typeof body.ndiSource === "string" && !storedOr(body.ndiSource, storedNdi, (s) => isOneLine(s, MAX_NDI_SOURCE))) {
+      // Refused, never cut to fit: a cut name is a different NDI source.
+      if (typeof typed.ndiSource === "string" && !storedOr(typed.ndiSource, storedNdi, (s) => isOneLine(s, MAX_NDI_SOURCE))) {
         error(res, `body.ndiSource must be one line of at most ${MAX_NDI_SOURCE} characters`);
         return;
       }
@@ -355,14 +375,10 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       // Keep accepting scriptViewLayoutId from older scripts, with serviceCueLayoutId taking precedence.
-      const serviceCueLayoutId = "serviceCueLayoutId" in body ? body.serviceCueLayoutId : body.scriptViewLayoutId;
-      const hasServiceCueLayout = serviceCueLayoutId === null || typeof serviceCueLayoutId === "string";
-      const hasHideChrome = typeof body.hideChrome === "boolean";
-      const hasShowInSidebar = typeof body.showInSidebar === "boolean";
-      if ("showInSidebar" in body && !hasShowInSidebar) {
-        error(res, "body.showInSidebar must be a boolean");
-        return;
-      }
+      const serviceCueLayoutId = "serviceCueLayoutId" in typed ? typed.serviceCueLayoutId : typed.scriptViewLayoutId;
+      const hasServiceCueLayout = serviceCueLayoutId !== undefined;
+      const hasHideChrome = typed.hideChrome !== undefined;
+      const hasShowInSidebar = typed.showInSidebar !== undefined;
       const calendarFilters =
         isSelectionList(body.calendarSources) && isSelectionList(body.calendarTags)
           ? { sources: body.calendarSources, tags: body.calendarTags }
@@ -371,7 +387,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.calendarSources and body.calendarTags must BOTH be arrays of { id, name } strings");
         return;
       }
-      const surface = body.surface === "console" ? "console" : body.surface === "display" ? "display" : null;
+      const surface = "surface" in body ? (body.surface as ViewSurface) : null;
       const hasSurface = surface !== null;
       if (!hasName && !hasKind && !hasNdiSource && !hasLayout && !hasSlotsLayout && !hasServiceCueLayout && !hasSurface && !hasHideChrome && !hasShowInSidebar && !calendarFilters) {
         error(res, "body.name (string), body.kind, body.ndiSource (string|null), body.layout (object), body.slotsLayout (object|null), body.surface (\"display\"|\"console\"), body.serviceCueLayoutId (string|null), body.hideChrome (boolean), body.showInSidebar (boolean), or body.calendarSources + body.calendarTags (arrays) required");
@@ -385,7 +401,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, refused);
         return;
       }
-      const cueRefused = hasServiceCueLayout ? await stageController.serviceCueLayoutRefusal(serviceCueLayoutId as string | null) : null;
+      const cueRefused = hasServiceCueLayout ? await stageController.serviceCueLayoutRefusal(serviceCueLayoutId) : null;
       if (cueRefused) {
         error(res, cueRefused);
         return;
@@ -393,9 +409,8 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       let state = stageController.getState();
       // Write the layout first so its revision check can return 409 before any other field lands.
       if (hasLayout) {
-        const expectedRev = typeof body.layoutRev === "number" ? body.layoutRev : undefined;
         try {
-          state = await stageController.setViewLayout(id, body.layout as LayoutDTO, expectedRev);
+          state = await stageController.setViewLayout(id, body.layout as LayoutDTO, typed.layoutRev);
         } catch (err) {
           if (err instanceof LayoutConflictError) {
             json(res, { error: err.message, code: err.code, currentRev: err.currentRev }, 409);
@@ -409,11 +424,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       if (surface === "console" && hasKind) state = await stageController.setViewKind(id, body.kind as ViewKind);
       if (hasSurface) state = await stageController.setViewSurface(id, surface);
       if (surface !== "console" && hasKind) state = await stageController.setViewKind(id, body.kind as ViewKind);
-      if (hasNdiSource) state = await stageController.setViewNdiSource(id, body.ndiSource as string | null);
+      if (hasNdiSource) state = await stageController.setViewNdiSource(id, typed.ndiSource ?? null);
       if (hasSlotsLayout) state = await stageController.setViewSlotsLayout(id, body.slotsLayout as ViewSlotsLayout | null);
-      if (hasServiceCueLayout) state = await stageController.setViewServiceCueLayout(id, serviceCueLayoutId as string | null);
-      if (hasHideChrome) state = await stageController.setViewHideChrome(id, body.hideChrome as boolean);
-      if (hasShowInSidebar) state = await stageController.setViewShowInSidebar(id, body.showInSidebar as boolean);
+      if (hasServiceCueLayout) state = await stageController.setViewServiceCueLayout(id, serviceCueLayoutId);
+      if (typed.hideChrome !== undefined) state = await stageController.setViewHideChrome(id, typed.hideChrome);
+      if (typed.showInSidebar !== undefined) state = await stageController.setViewShowInSidebar(id, typed.showInSidebar);
       if (calendarFilters) {
         state = await stageController.setViewCalendarFilters(id, calendarFilters.sources, calendarFilters.tags);
         // Force a refresh past the subscriber gate without making the save wait on Planning Center.
