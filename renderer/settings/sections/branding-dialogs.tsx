@@ -279,54 +279,47 @@ interface ImageActions {
 
 // ── Logo ──────────────────────────────────────────────────────────────────────
 
-export function LogoDialog({ open, brand, editor, ...actions }: { open: boolean; brand: Brand } & ImageActions) {
-  const isSet = !!brand.appLogo;
-  return (
-    <Frame
-      title="Logo"
-      open={open}
-      onClose={actions.onClose}
-      onFile={actions.onFile}
-      footer={<Actions isSet={isSet} removeLabel="Remove logo" {...actions} />}
-    >
-      <Lead>
-        PNG, JPG, SVG or WebP, up to {LOGO_LIMIT_LABEL}. Appears next to the name in the sidebar and on every display.
-      </Lead>
-      <Editor slot={editor} onUpload={actions.onUpload} />
-    </Frame>
-  );
-}
-
 // ── Empty slot image and default avatar ───────────────────────────────────────
 
-export function EmptySlotDialog({ open, isSet, editor, ...actions }: { open: boolean; isSet: boolean } & ImageActions) {
-  return (
-    <Frame
-      title="Empty slot image"
-      open={open}
-      onClose={actions.onClose}
-      onFile={actions.onFile}
-      footer={<Actions isSet={isSet} removeLabel="Remove empty slot image" {...actions} />}
-    >
-      <Lead>Centered in empty slots on the kiosk, recolored to the display&apos;s gray. Optional.</Lead>
-      <Editor slot={editor} onUpload={actions.onUpload} />
-    </Frame>
-  );
-}
+const IMAGE_DIALOGS = {
+  app: {
+    title: "Logo",
+    removeLabel: "Remove logo",
+    lead: (
+      <>
+        PNG, JPG, SVG or WebP, up to {LOGO_LIMIT_LABEL}. Appears next to the name in the sidebar and on every display.
+      </>
+    ),
+  },
+  empty: {
+    title: "Empty slot image",
+    removeLabel: "Remove empty slot image",
+    lead: "Centered in empty slots on the kiosk, recolored to the display's gray. Optional.",
+  },
+  avatar: {
+    title: "Default avatar",
+    removeLabel: "Remove default avatar",
+    lead: "Shown for scheduled people who have no photo in Planning Center, in place of their initials, recolored to match the theme. Optional. A built-in silhouette is used if unset.",
+  },
+};
 
-export function AvatarDialog({ open, isSet, editor, ...actions }: { open: boolean; isSet: boolean } & ImageActions) {
+export function ImageDialog({
+  kind,
+  open,
+  isSet,
+  editor,
+  ...actions
+}: { kind: keyof typeof IMAGE_DIALOGS; open: boolean; isSet: boolean } & ImageActions) {
+  const { title, removeLabel, lead } = IMAGE_DIALOGS[kind];
   return (
     <Frame
-      title="Default avatar"
+      title={title}
       open={open}
       onClose={actions.onClose}
       onFile={actions.onFile}
-      footer={<Actions isSet={isSet} removeLabel="Remove default avatar" {...actions} />}
+      footer={<Actions isSet={isSet} removeLabel={removeLabel} {...actions} />}
     >
-      <Lead>
-        Shown for scheduled people who have no photo in Planning Center, in place of their initials, recolored
-        to match the theme. Optional. A built-in silhouette is used if unset.
-      </Lead>
+      <Lead>{lead}</Lead>
       <Editor slot={editor} onUpload={actions.onUpload} />
     </Frame>
   );

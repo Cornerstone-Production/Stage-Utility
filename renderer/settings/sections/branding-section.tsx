@@ -13,7 +13,7 @@ import { DEFAULT_ICON_BACKGROUND, NO_TAB_BACKGROUND } from "@main/services/insta
 import { logToServer } from "../../lib/client-log";
 import { ART_MAX, renderIconSizes, toIconArt } from "../../lib/app-icon-render";
 import { AvatarCard, CARD, Describe, EmptySlotCard, IconCard, IdentityStage, QrCard } from "./branding-cards";
-import { AvatarDialog, EmptySlotDialog, IconDialog, LogoDialog, type EditorSlot, type PickOptions } from "./branding-dialogs";
+import { IconDialog, ImageDialog, type EditorSlot, type PickOptions } from "./branding-dialogs";
 import { LogoCropper } from "./logo-cropper";
 import { useSearchParam } from "../../lib/use-search-param";
 import { MAX_APP_NAME } from "@main/services/app-name";
@@ -410,14 +410,9 @@ export function BrandingSection({
     if (await handlers.handleSetBranding(saved)) closeAfter(seq);
   }
 
-  async function remove(field: "logo" | "emptyLogo" | "avatar") {
+  async function remove(field: "logo" | "emptyLogo" | "avatar" | "icon") {
     const seq = editSeq.current;
     if (await handlers.handleSetBranding({ [field]: null })) closeAfter(seq);
-  }
-
-  async function removeIcon() {
-    const seq = editSeq.current;
-    if (await handlers.handleSetBranding({ icon: null })) closeAfter(seq);
   }
 
   /** What `target`'s dialog shows where the image goes. */
@@ -594,9 +589,10 @@ export function BrandingSection({
 
       <QrCard checked={stageState.showQr ?? false} onChange={handlers.handleShowQrChange} />
 
-      <LogoDialog
+      <ImageDialog
+        kind="app"
         open={dialog === "app"}
-        brand={stageState}
+        isSet={!!stageState.appLogo}
         editor={editorFor("app")}
         onClose={closeDialog}
         onUpload={() => openPicker("app")}
@@ -619,9 +615,10 @@ export function BrandingSection({
         onClose={closeDialog}
         onUpload={() => openPicker("icon")}
         onFile={(f) => loadFile("icon", f)}
-        onRemove={() => void removeIcon()}
+        onRemove={() => void remove("icon")}
       />
-      <EmptySlotDialog
+      <ImageDialog
+        kind="empty"
         open={dialog === "empty"}
         isSet={!!stageState.emptySlotLogo}
         editor={editorFor("empty")}
@@ -630,7 +627,8 @@ export function BrandingSection({
         onFile={(f) => loadFile("empty", f)}
         onRemove={() => void remove("emptyLogo")}
       />
-      <AvatarDialog
+      <ImageDialog
+        kind="avatar"
         open={dialog === "avatar"}
         isSet={!!stageState.defaultAvatar}
         editor={editorFor("avatar")}
