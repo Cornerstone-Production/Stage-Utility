@@ -3,6 +3,10 @@
 // Every one of these is a per-BROWSER view preference: which lines a person
 // wants on screen and which figures they want in the strip. None of them is a
 // recording setting, and none of them should reach another operator's screen.
+//
+// The SPL metric list used to be the exception — it lived in
+// settingsStore.splVisibleMetrics, server-wide — so one person clicking a legend
+// entry changed what everybody saw. It is a localStorage entry now.
 
 import { useCallback, useEffect, useState } from "react";
 import { readStored, storeFailure, writeStored } from "../../../lib/safe-storage";

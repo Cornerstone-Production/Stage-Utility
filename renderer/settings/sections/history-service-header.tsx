@@ -6,7 +6,9 @@
 // the stat strip's scale, and a nav that highlights the section you are looking
 // at.
 //
-// The KPIs are the page's summary.
+// The KPIs are the page's summary. They replaced four stat tiles that sat above
+// the rundown and repeated Started/Planned/Actual/Avg overrun, so the same four
+// numbers were on screen twice as soon as the header existed.
 //
 // NOT unit-tested, because jsdom cannot see it: `position: sticky`, the
 // horizontal scroller the KPI row becomes on a phone, and the separator before
@@ -132,7 +134,10 @@ function withLevelNote<F extends StatFigure & { sub?: string }>(figures: F[], su
  * Everything derived from one recording that a figure about it can be built
  * from — the header's six KPIs and the All services row's four alike.
  *
- * ONE derivation, two presentations.
+ * ONE derivation, two presentations. The row used to compute its own late
+ * start, its own actual and its own delta-vs-plan; three expressions that were
+ * the same on the day they were written and had nothing holding them together
+ * afterwards.
  */
 function serviceFigureParts(timeline: ServiceTimeline, spl: ServiceSplHistory | null, plot: PlotPrefs, now?: number) {
   const sum = summarize(timeline, now);
@@ -228,6 +233,11 @@ function serviceKpisFrom(
        * which double-counts anyone who steps out and back — the two are
        * different numbers and this had them the wrong way round.
        *
+       * It took a door count as the value and `peakOccupancy` as "in room", so
+       * on one recorded service the header said "Peak attendance
+       * 2,061 / 1,196 in room" while the Attendance card directly below it said
+       * "PEAK 1,196 / ENTRIES 2,061". Two figures, one page, labelled
+       * oppositely.
        *
        * Both figures are the recorder's own stored fields, which is also what
        * the dashboard's people widgets read — so the header, the Attendance
