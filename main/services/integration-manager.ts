@@ -1179,9 +1179,12 @@ class IntegrationManager {
     message: string | null,
   ): void {
     const state = this.states.get(id);
-    if (state) {
-      this.states.set(id, { ...state, connection, message });
-    }
+    if (!state) return;
+    this.states.set(id, { ...state, connection, message });
+    // The instances payload says the primary's state as it says each extra's: every write to the
+    // row (the stream's listener, "Connecting to", switched off, a Test's answer or its throw)
+    // reaches it from here, so no caller can set one without the other.
+    if (id === "propresenter") propresenterManager.setPrimaryConnection(connection, message);
   }
 
   private getPcoRefreshIntervalMs(): number {
@@ -1204,18 +1207,12 @@ class IntegrationManager {
     console.log("[propresenter] a saved poll interval is ignored: the polling fallback was removed");
   }
 
-  /** The primary's row, and the same state on the instances payload, which says it for the primary as it does for each extra. */
-  private setPropresenterState(state: IntegrationState["connection"], message: string | null): void {
-    this.setConnectionState("propresenter", state, message);
-    propresenterManager.setPrimaryConnection(state, message);
-  }
-
   /** Start/stop the ProPresenter status stream to match enabled + configured state. */
   private applyPropresenter(): void {
     // Reflect live reachability on the Integrations card badge. Idempotent —
     // setting the same listener again just overwrites it.
     propresenterService.setConnectionListener((state, message) => {
-      this.setPropresenterState(state, message);
+      this.setConnectionState("propresenter", state, message);
       this.broadcastStates();
     });
 
@@ -1239,12 +1236,12 @@ class IntegrationManager {
       // row reads "Connecting to h:p" over a live stream until it next drops.
       // The same two lines are in ProPresenterManager.apply for the extras.
       if (!propresenterService.isRunning) {
-        this.setPropresenterState("connecting", `Connecting to ${host}:${port}`);
+        this.setConnectionState("propresenter", "connecting", `Connecting to ${host}:${port}`);
       }
       propresenterService.start();
     } else {
       propresenterService.stop();
-      this.setPropresenterState("disconnected", null);
+      this.setConnectionState("propresenter", "disconnected", null);
     }
 
     // Extra ProPresenter instances (additional auditoriums) — only while enabled.

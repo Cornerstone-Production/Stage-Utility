@@ -2,12 +2,15 @@
 // extra's: connecting and error, with the message, not only connected or disconnected. Driven through
 // the real manager, as propresenter-row.test.ts is, because the primary's state is the Integrations row's.
 //
+// Every write to the primary's row goes through one setter (integration-manager.ts
+// setConnectionState), so the Test button's answer and its throw reach the payload too.
+//
 // Nothing here contacts a real ProPresenter: the stub is a server on an ephemeral port on 127.0.0.1.
 
 import assert from "node:assert/strict";
 import * as http from "node:http";
 import * as net from "node:net";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { until } from "./fixtures/within.js";
 
@@ -71,5 +74,27 @@ describe("the primary's connection on the instances payload", () => {
   it("says disconnected with no message once switched off", async () => {
     await integrationManager.setEnabled("propresenter", false);
     assert.deepEqual(primary(), { state: "disconnected", message: null });
+  });
+
+  it("says a Test's error, with its message, while the integration is off", async () => {
+    states.set("propresenter", { ...states.get("propresenter")!, config: { name: "Main", host: "127.0.0.1", port: String(closedPort) } });
+    const answer = await integrationManager.test("propresenter");
+    assert.equal(answer.ok, false);
+    assert.equal(primary().state, "error");
+    assert.ok(primary().message, "the error carries its message");
+    assert.deepEqual(primary(), { state: row().connection, message: row().message });
+  });
+
+  it("says a Test that throws as an error, with the failure", async () => {
+    await integrationManager.setEnabled("propresenter", false);
+    mock.method(propresenterService, "test", () => Promise.reject(new Error("socket hang up")));
+    try {
+      await integrationManager.test("propresenter");
+    } finally {
+      mock.restoreAll();
+    }
+    assert.equal(primary().state, "error");
+    assert.match(primary().message ?? "", /socket hang up/);
+    assert.deepEqual(primary(), { state: row().connection, message: row().message });
   });
 });
