@@ -58,6 +58,14 @@ const actionBuild = actionSteps.find((st) => st.run?.includes("build-app.sh"));
 const archBuilds = (j: Job): { step: Step; arch: string }[] =>
   (j.steps ?? []).filter((st) => st.uses?.startsWith(HELPER_ARCH)).map((step) => ({ step, arch: String(step.with?.["arch"]) }));
 const needsOf = (j: Job): string[] => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
+/**
+ * Every secret a part of the workflow names, one entry per mention, sorted. Any `secrets`
+ * not followed by `.NAME` (`secrets['X']`, `toJSON(secrets)`, a job's `secrets: inherit`)
+ * is an entry of its own, so it cannot hide every secret behind one word. The whole text
+ * is searched, prose included: a false red is a comment to reword, a false green a leak.
+ */
+const secretsIn = (value: unknown): string[] =>
+  [...JSON.stringify(value).matchAll(/\bsecrets\b(?:\.([A-Za-z_][A-Za-z0-9_]*)\b)?/g)].map((m) => m[1] ?? "secrets, not by name").sort();
 
 type Ctx = { published: string; present: string; helperResult?: string };
 
@@ -833,10 +841,8 @@ describe("the failure status", () => {
 });
 
 describe("the release secrets live in the release environment", () => {
-  const SECRETS = /secrets\.(RELEASE_SIGNING_KEY|STAGE_TAP_TOKEN|RELEASE_APP_PRIVATE_KEY)\b/;
-
   it("every job that reads one names the environment, and no other job does", () => {
-    const readers = Object.entries(jobs).filter(([, j]) => SECRETS.test(JSON.stringify(j))).map(([name]) => name).sort();
+    const readers = Object.entries(jobs).filter(([, j]) => secretsIn(j).length > 0).map(([name]) => name).sort();
     const named = Object.entries(jobs).filter(([, j]) => j.environment === "release").map(([name]) => name).sort();
     assert.deepEqual(readers, ["artifacts", "release", "sign"]);
     assert.deepEqual(named, readers);
@@ -872,7 +878,16 @@ describe("a re-run of failed jobs finds what the first attempt made", () => {
   // Structural, not a search for `git tag` or `git push`: what a job can write is what
   // its credentials allow. The release app's token is the one identity a ruleset admits
   // to beta and main, and GITHUB_TOKEN writes only where a job's permissions say so.
-  it("holds the credentials that can push only where a re-run of the helper does not reach", () => {
+  //
+  // What a secret can reach is set where it is issued, not here, so this cannot prove
+  // a re-run pushes nothing. It pins what each job may hold instead: every secret by
+  // name, the release app to the release job, and GITHUB_TOKEN's writes. A re-run does
+  // reach two write credentials on purpose, both in artifacts: GITHUB_TOKEN's
+  // contents: write, which creates the release (the rulesets on beta, main and tags
+  // decide what else it may write), and STAGE_TAP_TOKEN, which pushes the Homebrew
+  // formula to the tap, a separate repository, and pushes nothing when the formula is
+  // already at that version.
+  it("pins every credential each job holds, and keeps the release app's token out of every job a re-run of the helper reaches", () => {
     // The jobs that need the helper, directly or through another job, are the ones a re-run
     // of failed jobs runs again.
     const downstream = new Set<string>(["helper"]);
@@ -896,6 +911,15 @@ describe("a re-run of failed jobs finds what the first attempt made", () => {
     assert.deepEqual(Object.keys(jobs).filter((name) => APP.test(JSON.stringify(jobs[name]))).sort(), ["release"]);
     const { release: _release, ...others } = jobs;
     assert.doesNotMatch(JSON.stringify({ ...doc, jobs: others }), APP, "outside the release job, the workflow names the release app");
+    // Every secret every job names, as an exact list, and none outside a job.
+    assert.deepEqual(secretsIn({ ...doc, jobs: undefined }), [], "the workflow's own env or defaults name a secret, which every job then holds");
+    const held = Object.entries(jobs).flatMap(([name, j]) => [...new Set(secretsIn(j))].map((s) => `${name}: ${s}`)).sort();
+    assert.deepEqual(held, [
+      "artifacts: STAGE_TAP_TOKEN",
+      "release: RELEASE_APP_PRIVATE_KEY",
+      "release: RELEASE_SIGNING_KEY",
+      "sign: RELEASE_SIGNING_KEY",
+    ]);
     // GITHUB_TOKEN's writes, every job's, as an exact list. Only artifacts may write
     // contents (the release itself), and it is the one job here whose `contents: write`
     // a re-run reaches.
