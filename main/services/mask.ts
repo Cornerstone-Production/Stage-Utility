@@ -19,7 +19,8 @@
 export const MASK = "••••";
 
 /**
- * What a password INPUT is seeded with when a secret is stored.
+ * What a form holds for a stored secret, and its password input shows as the
+ * placeholder of an empty field (renderer/lib/mask-field.ts), never as its value.
  *
  * Longer than {@link MASK} and always has been: a four-bullet password field
  * reads as a four-character password. It lives beside MASK rather than in the
@@ -84,4 +85,15 @@ export function hasSecretValue(value: unknown): value is string {
  *  one. */
 export function isTypedSecret(value: unknown): value is string {
   return hasSecretValue(value) && !isMask(value);
+}
+
+/**
+ * The mask with something typed into it: "••••••••abc", or "•••abc" after a few
+ * backspaces. What a field seeded with the mask sent when the typing landed after
+ * the bullets instead of over them, so it is never a credential: saving it would
+ * replace a working one with bullets and a fragment. The server refuses it (see
+ * credential-fold.ts) and no field holds the mask as its value any more.
+ */
+export function isMaskWithText(value: unknown): boolean {
+  return typeof value === "string" && !isMask(value) && value.includes(MASK[0]);
 }

@@ -340,7 +340,10 @@ describe("the landing list", () => {
     assert.deepEqual(landingOn(h.page)?.venues.map((v) => v.name), ["Main room"], "the resume did not send the list the restore held back");
   });
 
-  test("an old page that will not take its empty list keeps it, said on the move's own notice, and nothing tries it again", async () => {
+  // The retry wait is on a mocked clock, so "it has had time to retry" is a tick, not a real sleep
+  // a stalled runner could cut short. The mock stays on while the old page answers: a retry would
+  // be armed after that answer, so it cannot be enabled later (see the page-down retry test).
+  test("an old page that will not take its empty list keeps it, said on the move's own notice, and nothing tries it again", async (t) => {
     const h = await harness(venueDoc(), { landingRetry: { firstMs: 20, maxMs: 20 } });
     assert.ok((await h.publisher.publish("v-1")).ok);
     assert.ok((await h.publisher.setListed("v-1", true)).ok);
@@ -355,15 +358,21 @@ describe("the landing list", () => {
       oldLandingPuts++;
       return { status: 500, body: "" };
     };
-    await quietly(async () => {
-      await h.publisher.pageSaved({ origin: a.origin, token: TOKEN }, b.origin);
-      // The move's write, broadcast as the app's broadcaster does.
-      h.hear("stageplots:updated");
-      await h.publisher.settle();
-      // Whatever a retry would do, it has had time to do it.
-      await new Promise((r) => setTimeout(r, 100));
-      await h.publisher.settle();
-    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      await quietly(async () => {
+        await h.publisher.pageSaved({ origin: a.origin, token: TOKEN }, b.origin);
+        // The move's write, broadcast as the app's broadcaster does.
+        h.hear("stageplots:updated");
+        t.mock.timers.tick(30); // the change wait
+        await h.publisher.settle();
+        // Whatever a retry would do, it has had time to do it.
+        t.mock.timers.tick(100);
+        await h.publisher.settle();
+      });
+    } finally {
+      t.mock.timers.reset();
+    }
     assert.deepEqual(landingOn(other)?.venues.map((v) => v.name), ["Main room"]);
     assert.match(
       h.publisher.notice()?.message ?? "",
@@ -1215,19 +1224,26 @@ describe("a republish around a missing page, a restore and a start", () => {
     await h.publisher.settle();
     h.page.respond = (req) => (SP.test(req.path) && req.method === "PUT" ? { status: 503, body: "" } : h.page.worker(req));
     const lines = captureConsole(t, "log", "warn");
-    await rename(h, "Renamed");
-    await h.publisher.settle();
-    // A restore takes v-1's link away, queuing it for removal as a restore over it does, and the retry comes due.
-    const gone = (await h.venue()).publish!;
-    await stageplotsStore.update((d) => ({
-      ...d,
-      venues: d.venues.map((v) => (v.id === "v-1" ? { ...v, publish: undefined } : v)),
-      pendingRemovals: [...d.pendingRemovals, { secret: gone.secret, origin: gone.origin, since: "2026-11-13T10:00:00.000Z", reason: "restored over" }],
-    }));
-    await new Promise((r) => setTimeout(r, 1100));
-    await h.publisher.settle();
-    await h.edit((d) => ({ ...d, plots: d.plots.map((p) => (p.id === "p-9" ? { ...p, name: "Chapel renamed", version: p.version + 1 } : p)) }));
-    await h.publisher.settle();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      await rename(h, "Renamed");
+      t.mock.timers.tick(30); // the change wait
+      await h.publisher.settle();
+      // A restore takes v-1's link away, queuing it for removal as a restore over it does, and the retry comes due.
+      const gone = (await h.venue()).publish!;
+      await stageplotsStore.update((d) => ({
+        ...d,
+        venues: d.venues.map((v) => (v.id === "v-1" ? { ...v, publish: undefined } : v)),
+        pendingRemovals: [...d.pendingRemovals, { secret: gone.secret, origin: gone.origin, since: "2026-11-13T10:00:00.000Z", reason: "restored over" }],
+      }));
+      t.mock.timers.tick(1000); // the retry comes due
+      await h.publisher.settle();
+      await h.edit((d) => ({ ...d, plots: d.plots.map((p) => (p.id === "p-9" ? { ...p, name: "Chapel renamed", version: p.version + 1 } : p)) }));
+      t.mock.timers.tick(30);
+      await h.publisher.settle();
+    } finally {
+      t.mock.timers.reset();
+    }
     const retries = lines.filter((l) => l.includes("the page did not take"));
     assert.deepEqual(
       retries.map((l) => l.replace(/^.*\] /, "")),
@@ -2543,19 +2559,29 @@ describe("a patch that could not be read, read again", () => {
   test("is retried on a backoff with no event at all; once it reads, said once, and the venue that links it is sent again", async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
     const h = await harness(linkedDoc(), { patchRetry: RETRY });
-    h.patch.file = null;
-    assert.ok((await h.publisher.publish("v-1")).ok);
-    await h.publisher.settle();
-    assert.equal((await sb1(h)).patch, undefined);
-    // Fails a few times on the backoff, then reads: nothing is saved or broadcast.
-    await new Promise((r) => setTimeout(r, 120));
-    h.patch.file = patchFile();
-    await until(async () => (await sb1(h)).patch !== undefined, "the page to follow the patch again");
-    const healed = await sb1(h);
-    assert.deepEqual([healed.label, healed.patch?.channels.map((c) => c.path)], ["SB-1", ["SB-1/1"]]);
-    const ours = lines.filter((l) => l.startsWith("[stageplots]"));
-    assert.equal(ours.filter((l) => l.includes("could not read the patch sheet")).length, 1, ours.join(" / "));
-    assert.equal(ours.filter((l) => l.includes("the patch sheet can be read again")).length, 1, ours.join(" / "));
+    // The retry is armed by the first failed read, inside publish(), so the clock is mocked from here.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      h.patch.file = null;
+      assert.ok((await h.publisher.publish("v-1")).ok);
+      await h.publisher.settle();
+      assert.equal((await sb1(h)).patch, undefined);
+      // Fails a few times on the backoff (20, 40, 80 ms), then reads: nothing is saved or broadcast.
+      for (let i = 0; i < 3; i++) {
+        t.mock.timers.tick(80);
+        await new Promise((r) => setImmediate(r)); // the read's failure re-arms the next wait
+      }
+      h.patch.file = patchFile();
+      t.mock.timers.tick(80);
+      await until(async () => (await sb1(h)).patch !== undefined, "the page to follow the patch again");
+      const healed = await sb1(h);
+      assert.deepEqual([healed.label, healed.patch?.channels.map((c) => c.path)], ["SB-1", ["SB-1/1"]]);
+      const ours = lines.filter((l) => l.startsWith("[stageplots]"));
+      assert.equal(ours.filter((l) => l.includes("could not read the patch sheet")).length, 1, ours.join(" / "));
+      assert.equal(ours.filter((l) => l.includes("the patch sheet can be read again")).length, 1, ours.join(" / "));
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 
   test("a start that reads the patch sends the venues that link it again, so a page published unlinked before it follows", async () => {

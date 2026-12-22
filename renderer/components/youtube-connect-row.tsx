@@ -17,7 +17,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
 import { formatHms } from "@main/services/duration-format";
-import { isMask } from "@main/services/mask";
+import { secretInputProps } from "../lib/mask-field";
 import { Button, Input } from "./ui";
 
 type ConnectStatus =
@@ -64,7 +64,6 @@ export function YouTubeConnectRow({
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [showPaste, setShowPaste] = useState(false);
-  const [typed, setTyped] = useState<string | null>(null);
 
   const { data } = useQuery({
     queryKey: QUERY_KEY,
@@ -185,15 +184,10 @@ export function YouTubeConnectRow({
         <Input
           type="password"
           autoComplete="new-password"
-          // A stored token arrives as the mask. The field starts empty and shows the mask as its
-          // placeholder, so typing replaces nothing and appends to nothing: only what the operator
-          // typed is sent.
-          value={typed ?? (typeof rawValue === "string" && !isMask(rawValue) ? rawValue : "")}
-          onChange={(e) => {
-            setTyped(e.target.value);
-            onRawChange(e.target.value);
-          }}
-          placeholder={typeof rawValue === "string" && isMask(rawValue) ? rawValue : "Refresh Token"}
+          // A stored token arrives as the mask: an empty field with the mask as its placeholder,
+          // so only what the operator typed is sent.
+          {...secretInputProps(rawValue, "Refresh Token", onRawChange)}
+          onChange={(e) => onRawChange(e.target.value)}
           aria-label="Refresh Token"
           className="w-80 max-sm:w-full"
         />
