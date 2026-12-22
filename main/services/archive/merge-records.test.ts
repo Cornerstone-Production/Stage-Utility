@@ -214,9 +214,9 @@ test("timeline merge adds missing items in time order", () => {
   );
 });
 
-test("CSV merge unions rows by timestamp and keeps them ordered", () => {
+test("CSV merge unions rows and keeps them ordered by timestamp", () => {
   const mine = encodeRow(["at", "db"]) + encodeRow(["09:00", 90]) + encodeRow(["09:02", 92]);
-  const theirs = encodeRow(["at", "db"]) + encodeRow(["09:01", 91]) + encodeRow(["09:02", 999]);
+  const theirs = encodeRow(["at", "db"]) + encodeRow(["09:01", 91]) + encodeRow(["09:02", 92]);
   const out = mergeCsv(mine, theirs, parseRows, encodeRow);
   assert.deepEqual(parseRows(out as string), [
     ["at", "db"],
@@ -224,6 +224,33 @@ test("CSV merge unions rows by timestamp and keeps them ordered", () => {
     ["09:01", "91"],
     ["09:02", "92"],
   ]);
+});
+
+test("CSV merge keeps a different row stamped in the same millisecond as a local one", () => {
+  const mine = encodeRow(["at", "db"]) + encodeRow(["09:02", 92]);
+  const theirs = encodeRow(["at", "db"]) + encodeRow(["09:02", 999]);
+  const out = mergeCsv(mine, theirs, parseRows, encodeRow);
+  assert.deepEqual(parseRows(out as string), [
+    ["at", "db"],
+    ["09:02", "92"],
+    ["09:02", "999"],
+  ]);
+});
+
+test("CSV merge collapses an incoming row identical to a local one, so a re-import changes nothing", () => {
+  const mine = encodeRow(["at", "db"]) + encodeRow(["09:00", 90]) + encodeRow(["09:02", 92]);
+  assert.equal(mergeCsv(mine, mine, parseRows, encodeRow), mine);
+});
+
+test("CSV merge keeps every copy of a row that is genuinely there twice, on whichever side", () => {
+  const head = encodeRow(["at", "db"]);
+  const once = head + encodeRow(["09:05", 95]);
+  const twice = head + encodeRow(["09:05", 95]) + encodeRow(["09:05", 95]);
+  assert.equal(mergeCsv(once, twice, parseRows, encodeRow), twice, "local x1, incoming x2");
+  assert.equal(mergeCsv(twice, once, parseRows, encodeRow), twice, "local x2, incoming x1");
+  assert.equal(mergeCsv(twice, twice, parseRows, encodeRow), twice, "equal counts change nothing");
+  const other = head + encodeRow(["09:00", 90]);
+  assert.deepEqual(parseRows(mergeCsv(other, twice, parseRows, encodeRow) as string).length, 4, "none local: both incoming kept");
 });
 
 test("CSV merge refuses to interleave files with different column sets", () => {

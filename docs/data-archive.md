@@ -122,7 +122,7 @@ existed are left as they are.
 Merge deliberately does not combine per-item sound levels where both sides recorded
 the same item — those combine correctly only across disjoint time, and two machines
 watching one service overlap almost entirely. The raw samples are merged, so the
-figures can be recomputed properly.
+figures can be recomputed properly. Raw rows are merged by whole row, counting copies: each distinct row ends up with as many copies as the larger of the two files holds, so importing an archive twice adds nothing, two different rows with the same timestamp are both kept, and a row that is genuinely there twice is never collapsed to one. Rows are kept in time order.
 
 Each machine numbers its own plan items, so merged items are put in order of
 when they started and numbered again, as History's **Merge** does; an item whose
