@@ -786,6 +786,7 @@ function proFor(
     : { pro: ctx.propresenter, known: ctx.propresenterKnown };
 }
 
+/** Render one object's inner content (the positioned box wraps this). */
 function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
   // An object saved as one of the four widgets the Timer replaced reads as the
   // Timer from here on, so no arm below draws them and none can drift.
