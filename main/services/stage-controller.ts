@@ -265,7 +265,6 @@ export class SlotsNotFoundError extends Refused {
   }
 }
 
-/** One board a save-all was refused for: saved elsewhere since the page read it. */
 /** What one PATCH /api/outputs/:id may set on a screen, every field optional.
  *  `expectSurface` qualifies `viewId` (see setOutputView). The fields typed
  *  `unknown` are checked by patchOutput, which refuses a value they cannot hold. */
@@ -291,6 +290,7 @@ interface OutputStep {
   log: () => string;
 }
 
+/** One board a save-all was refused for: saved elsewhere since the page read it. */
 export interface StaleBoard {
   boardId: string;
   name: string;
