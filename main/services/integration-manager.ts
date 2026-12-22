@@ -4,7 +4,8 @@
 
 import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
-import type { IntegrationDescriptor, IntegrationState } from "../types/integrations.js";
+import { hasEnableSwitch, type IntegrationDescriptor, type IntegrationState } from "../types/integrations.js";
+import { Refused } from "./refused.js";
 import { DESCRIPTORS, PCO_DESCRIPTOR, PRODCOM_REDACT_KEY, PRODCOM_REDACT_OFF } from "./integration-descriptors.js";
 
 export { PRODCOM_REDACT_KEY, PRODCOM_REDACT_OFF, PRODCOM_REDACT_ON } from "./integration-descriptors.js";
@@ -129,6 +130,11 @@ function withNote(message: string | null, note: string | undefined): string | nu
 /**
  * Is this integration on, at load?
  *
+ * One whose own list is its switch (`enabledByList`) is off until that list is
+ * read, and then follows it (see setListRow): a stored value is never its
+ * answer. Those rows carried a switch that gated nothing, so whatever it left
+ * in settings.json says nothing about what is running. It stays on disk unread.
+ *
  * An INBOUND one always is: the server listens whether or not anything is
  * stored, so honouring a saved false would put the app's own record out of step
  * with what it is actually doing. That false exists on real installs — the row
@@ -140,9 +146,10 @@ function withNote(message: string | null, note: string | undefined): string | nu
  * the whole manager.
  */
 export function enabledFor(
-  descriptor: Pick<IntegrationDescriptor, "id" | "inbound">,
+  descriptor: Pick<IntegrationDescriptor, "id" | "inbound" | "enabledByList">,
   stored: Record<string, boolean> | undefined,
 ): boolean {
+  if (descriptor.enabledByList === true) return false;
   return descriptor.inbound === true || (stored?.[descriptor.id] ?? false);
 }
 
@@ -448,41 +455,7 @@ class IntegrationManager {
   async init(): Promise<void> {
     console.log("[integration-manager] init");
     propresenterManager.init();
-    const settings = await settingsStore.load();
-    // Anything still holding a credential in settings.json moves to secrets.bin
-    // before the state map is built from it — see planSecretMigration.
-    const saved = settings.integrationConfigs ?? {};
-    const plan = planSecretMigration(saved);
-    // Never allowed to throw out of here — this is awaited at server.ts's module
-    // top level, where a rejection is an uncaughtException and an exit 100, and
-    // a write that fails once fails on every restart. applySecretMigration
-    // returns the failure instead; the rows below carry it.
-    const migration = plan ? await applySecretMigration(plan) : null;
-    this.migrationNotes = plan && migration ? secretMigrationNotes(plan, migration) : new Map();
-    // `plan.configs` whether or not the move actually happened. Every secret key
-    // is masked out of the state below either way, so the two maps differ in one
-    // thing: plan.configs carries the SafeSpace marker. A box whose secrets.bin
-    // will not decrypt therefore still says SafeSpace needs its id back, instead
-    // of reading like a site that never had it.
-    const savedConfigs = plan?.configs ?? saved;
-
-    for (const descriptor of DESCRIPTORS) {
-      // Tolerate a settings.json missing this key entirely. DataStore does not
-      // deep-merge on load (deliberately — it keeps migrations honest), so an older
-      // config snapshot restored over a newer build can arrive without keys added
-      // since. Crashing init over it takes every display down.
-      const savedConfig = savedConfigs[descriptor.id] ?? {};
-      const enabled = enabledFor(descriptor, settings.integrationEnabled);
-      const secrets = await secretsStore.getSecrets(descriptor.id);
-
-      this.states.set(descriptor.id, {
-        id: descriptor.id,
-        enabled,
-        connection: "disconnected",
-        message: null,
-        config: maskSecrets(descriptor.id, savedConfig, secrets),
-      });
-    }
+    await this.loadStates();
 
     await this.startPco();
 
@@ -549,6 +522,48 @@ class IntegrationManager {
     }
 
     console.log("[integration-manager] init complete", scrub(Array.from(this.states.keys()).join(", ")));
+  }
+
+  /**
+   * Build the state map from settings.json, moving any credential still in it to
+   * secrets.bin first. The first step of boot; starts nothing.
+   */
+  private async loadStates(): Promise<void> {
+    const settings = await settingsStore.load();
+    // Anything still holding a credential in settings.json moves to secrets.bin
+    // before the state map is built from it — see planSecretMigration.
+    const saved = settings.integrationConfigs ?? {};
+    const plan = planSecretMigration(saved);
+    // Never allowed to throw out of here — this is awaited at server.ts's module
+    // top level, where a rejection is an uncaughtException and an exit 100, and
+    // a write that fails once fails on every restart. applySecretMigration
+    // returns the failure instead; the rows below carry it.
+    const migration = plan ? await applySecretMigration(plan) : null;
+    this.migrationNotes = plan && migration ? secretMigrationNotes(plan, migration) : new Map();
+    // `plan.configs` whether or not the move actually happened. Every secret key
+    // is masked out of the state below either way, so the two maps differ in one
+    // thing: plan.configs carries the SafeSpace marker. A box whose secrets.bin
+    // will not decrypt therefore still says SafeSpace needs its id back, instead
+    // of reading like a site that never had it.
+    const savedConfigs = plan?.configs ?? saved;
+
+    for (const descriptor of DESCRIPTORS) {
+      // Tolerate a settings.json missing this key entirely. DataStore does not
+      // deep-merge on load (deliberately — it keeps migrations honest), so an older
+      // config snapshot restored over a newer build can arrive without keys added
+      // since. Crashing init over it takes every display down.
+      const savedConfig = savedConfigs[descriptor.id] ?? {};
+      const enabled = enabledFor(descriptor, settings.integrationEnabled);
+      const secrets = await secretsStore.getSecrets(descriptor.id);
+
+      this.states.set(descriptor.id, {
+        id: descriptor.id,
+        enabled,
+        connection: "disconnected",
+        message: null,
+        config: maskSecrets(descriptor.id, savedConfig, secrets),
+      });
+    }
   }
 
   // ── Public API ─────────────────────────────────────────────────────────
@@ -934,6 +949,16 @@ class IntegrationManager {
     console.log(`[integration-manager] setEnabled ${scrub(id)} → ${scrub(enabled)}`);
     const state = this.states.get(id);
     if (!state) throw new Error(`Unknown integration: ${id}`);
+    // Refused, not ignored: an answer of 200 would tell the caller its switch
+    // took. Nothing is written, so a value stored by an older release stays.
+    const descriptor = DESCRIPTORS.find((d) => d.id === id);
+    if (descriptor && !hasEnableSwitch(descriptor)) {
+      const why = descriptor.inbound
+        ? "the other end connects to this server, so there is nothing here to switch"
+        : "each of its connections or targets has its own switch, and the row is on while any one is";
+      console.warn(`[integration-manager] refused to switch ${scrub(id)} ${enabled ? "on" : "off"}: ${why}`);
+      throw new Refused(`${descriptor.label} has no switch of its own: ${why}.`, 409);
+    }
 
     // Merged inside the write queue, for the reason spelled out in the config
     // save above: a nested spread built from a load() outside the queue is a
@@ -942,12 +967,6 @@ class IntegrationManager {
     // After the save, so a failed one leaves the switch the disk has. Read again,
     // not the row read above: the row may have moved while the save was out.
     this.states.set(id, { ...(this.states.get(id) ?? state), enabled });
-
-    if (id === "wireless") {
-      // Master toggle: re-apply connections without reloading from disk.
-      await wirelessManager.reapply();
-      this.refreshWirelessSummary();
-    }
 
     // Both ways: off clears the credentials, and on has to load them again, or the
     // tile's Test (which reads the stored credentials itself) passes while every
@@ -1426,8 +1445,8 @@ class IntegrationManager {
   /**
    * One of those lists changed: re-derive, then send the states frame.
    *
-   * Both halves matter. The summary is the badge ("2 of 3 target(s)"), which
-   * only init and the master toggle used to refresh; the broadcast is what
+   * Both halves matter. The summary is the badge ("2 of 3 target(s)") and, for
+   * these rows, `enabled`; the broadcast is what
    * carries `configured`, which follows the list length, so adding the first
    * receiver or target has to reach the page that is showing "Not set up".
    * Unconditional rather than change-gated: adding a target that is switched off
@@ -1799,25 +1818,22 @@ class IntegrationManager {
   }
 
   /**
-   * Refresh the master wireless IntegrationState to reflect an aggregated
+   * Refresh the Wireless Gear row to reflect an aggregated
    * summary of all connections managed by WirelessManager.
    */
   private refreshWirelessSummary(): void {
     const connections = wirelessManager.listConnections();
+    const on = connections.some((c) => c.enabled);
     const connected = connections.filter((c) => c.connection === "connected").length;
     if (connected > 0) {
-      this.setConnectionState(
-        "wireless",
-        "connected",
-        `${connected} of ${connections.length} connection(s) connected`,
-      );
+      this.setListRow("wireless", on, "connected", `${connected} of ${connections.length} connection(s) connected`);
     } else {
-      this.setConnectionState("wireless", "disconnected", null);
+      this.setListRow("wireless", on, "disconnected", null);
     }
   }
 
   /**
-   * Reflect the RossTalk targets on the master "rosstalk" row. Unlike OSC this is
+   * Reflect the RossTalk targets on the "rosstalk" row. Unlike OSC this is
    * TCP, so "connected" here means a socket is genuinely open — and the message
    * carries simulate mode, because a connected badge would otherwise imply commands
    * are reaching the device when they are being swallowed.
@@ -1827,24 +1843,42 @@ class IntegrationManager {
     const enabled = targets.filter((t) => t.enabled);
     const connected = enabled.filter((t) => t.connection === "connected").length;
     const sim = rosstalkManager.getSimulate() ? " — simulate mode" : "";
-    if (enabled.length === 0) {
-      this.setConnectionState("rosstalk", "disconnected", targets.length ? `${targets.length} target(s)` : null);
+    const on = enabled.length > 0;
+    if (!on) {
+      this.setListRow("rosstalk", on, "disconnected", targets.length ? `${targets.length} target(s)` : null);
     } else if (connected > 0) {
-      this.setConnectionState("rosstalk", "connected", `${connected} of ${enabled.length} target(s)${sim}`);
+      this.setListRow("rosstalk", on, "connected", `${connected} of ${enabled.length} target(s)${sim}`);
     } else {
-      this.setConnectionState("rosstalk", "error", `0 of ${enabled.length} target(s) reachable${sim}`);
+      this.setListRow("rosstalk", on, "error", `0 of ${enabled.length} target(s) reachable${sim}`);
     }
   }
 
-  /** Reflect an aggregated summary of OSC targets on the master "osc" state. */
+  /** Reflect an aggregated summary of OSC targets on the "osc" row. */
   private refreshOscSummary(): void {
     const targets = oscManager.listTargets();
     const enabled = targets.filter((t) => t.enabled).length;
     if (enabled > 0) {
-      this.setConnectionState("osc", "connected", `${enabled} target(s) active`);
+      this.setListRow("osc", true, "connected", `${enabled} target(s) active`);
     } else {
-      this.setConnectionState("osc", "disconnected", targets.length ? `${targets.length} target(s)` : null);
+      this.setListRow("osc", false, "disconnected", targets.length ? `${targets.length} target(s)` : null);
     }
+  }
+
+  /**
+   * A row whose own list is its switch (`enabledByList`): on while any one entry
+   * is, written with the summary so the two cannot disagree in a frame. These
+   * refreshes run on every change to the list, an entry switched on or off
+   * included, and the caller broadcasts after.
+   */
+  private setListRow(
+    id: "wireless" | "osc" | "rosstalk",
+    enabled: boolean,
+    connection: IntegrationState["connection"],
+    message: string | null,
+  ): void {
+    const state = this.states.get(id);
+    if (state) this.states.set(id, { ...state, enabled });
+    this.setConnectionState(id, connection, message);
   }
 
   private broadcastStates(): void {
