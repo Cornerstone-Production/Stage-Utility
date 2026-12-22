@@ -1121,7 +1121,12 @@ function Move-StateDirAside([string]$From, [string]$To) {
   # first, so each outcome is forced, three times over:
   #
   #   a. let in before the installer starts, it has made the folder by the time the
-  #      installer looks: the install refuses it, saying why
+  #      installer looks. The installer moves that aside, and the racing process has
+  #      a few milliseconds to make it again, or put a file in the new one, before it
+  #      is locked: the install refuses that, saying why. An attempt where it misses
+  #      them ends with the installer's own folder, locked and wholly its own, which
+  #      is no refusal to judge: it is a race lost, and is run again, up to five times
+  #      in all. Five lost is a failure that says the race never came up.
   #   b. held back until the installer has made the token in its new folder (a
   #      watcher here lets it in), it races the rest of the install and goes on
   #      after: the install ends locked, and every create and every read of the
@@ -1235,6 +1240,22 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       if ((Read-Text $rounds) -match ('^' + [regex]::Escape($label) + ' (\d+)$')) { return [int]$Matches[1] }
       return 0
     }
+    # Whether the state folder is wholly the installer's, as it is when the racing
+    # process got back in too late to matter: it and its token locked, it and
+    # everything in it owned by SYSTEM or Administrators, nothing planted. Asserts
+    # nothing; an in-first attempt that ends this way was a race lost, not judged.
+    $installerOnly = {
+      if (-not (Test-Path -LiteralPath $StateDir)) { return $false }
+      if (Test-Path -LiteralPath (Join-Path $StateDir 'planted')) { return $false }
+      foreach ($path in @($StateDir, (Join-Path $StateDir 'token'))) {
+        if (-not (Test-Path -LiteralPath $path)) { return $false }
+        if (((Get-AceList $path) -join '; ') -ne ($Locked -join '; ')) { return $false }
+      }
+      foreach ($path in @($StateDir) + @(Get-ChildItem -LiteralPath $StateDir -Force | ForEach-Object { $_.FullName })) {
+        if ((Get-OwnerSid $path) -notin @($System, $Admins)) { return $false }
+      }
+      return $true
+    }
     # b and r: the racing process held until the installer has made the token, then
     # racing the rest of the install and three rounds past it. Its exit goes in $last,
     # as what it writes is the checks' output.
@@ -1297,20 +1318,35 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       if ($started) {
         for ($i = 1; $i -le 3; $i++) {
           # a: in first. It makes the folder before the installer is started.
-          & $hold "a$i"
-          Clear-KioskInstall
-          Remove-Item -LiteralPath $pause -Force
-          $deadline = (Get-Date).AddSeconds(30)
-          while ((& $noted "a$i") -notcontains 'made the state folder' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-          Test-That ((& $noted "a$i") -contains 'made the state folder') "M a${i}: the racing process made the state folder before the install"
-          $run = Invoke-Installer
-          Disable-KioskTask
-          Write-Output $run.Output
-          # Refused at whichever step the racing process reached first: the folder made
-          # again after the move, made between the check and New-Item, or a file put
-          # in the new one before it was locked.
-          Test-That ($run.Exit -ne 0 -and $run.Output -match 'made\s+by\s+something\s+else|something\s+was\s+created|already\s+exists') "M a${i}: the install refused the folder the racing process made, saying why (exit $($run.Exit))"
-          Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'token'))) "M a${i}: no token was written into it"
+          $tries = 5
+          $judged = $false
+          for ($try = 1; $try -le $tries -and -not $judged; $try++) {
+            $a = "a$i.$try"
+            & $hold $a
+            Clear-KioskInstall
+            Remove-Item -LiteralPath $pause -Force
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((& $noted $a) -notcontains 'made the state folder' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            $made = (& $noted $a) -contains 'made the state folder'
+            Test-That $made "M ${a}: the racing process made the state folder before the install"
+            if (-not $made) { $judged = $true; continue }
+            $run = Invoke-Installer
+            Disable-KioskTask
+            Write-Output $run.Output
+            if ($run.Exit -eq 0 -and (& $installerOnly)) {
+              $next = if ($try -lt $tries) { 'retrying' } else { 'no tries left' }
+              Write-Output "M ${a}: race lost, ${next}: the installer made and locked the state folder before the racing process got back in"
+              continue
+            }
+            $judged = $true
+            # Refused at whichever step the racing process reached first: the folder made
+            # again after the move, made between the check and New-Item, or a file put
+            # in the new one before it was locked. An install that ended with something
+            # of the racing account's in its folder fails here too, as exit 0.
+            Test-That ($run.Exit -ne 0 -and $run.Output -match 'made\s+by\s+something\s+else|something\s+was\s+created|already\s+exists') "M ${a}: the install refused the folder the racing process made, saying why (exit $($run.Exit))"
+            Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'token'))) "M ${a}: no token was written into it"
+          }
+          Test-That $judged "M a${i}: the racer never got in first in $tries tries; the race did not come up, the installer was not judged"
 
           # b: the installer first.
           & $hold "b$i"
