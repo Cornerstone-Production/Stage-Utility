@@ -1,6 +1,7 @@
 // The Overview's derived numbers, in ONE place.
 //
-// Home's idle state shows the
+// These were computed inside service-history-section's component, which was fine
+// while History was the only surface showing them. Home's idle state shows the
 // same headline figures, and a second implementation is how two screens come to
 // disagree about the same number - the exact failure overview-scope.ts already
 // exists to prevent for the scope filters.

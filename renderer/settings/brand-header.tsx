@@ -30,6 +30,7 @@ export function BrandHeader({
     const fit = () => {
       let size = MAX_FONT;
       el.style.fontSize = `${size}px`;
+      // Single line: shrink by WIDTH only until it fits, then truncate at the floor.
       while (size > MIN_FONT && el.scrollWidth > box.clientWidth) {
         size -= 1;
         el.style.fontSize = `${size}px`;

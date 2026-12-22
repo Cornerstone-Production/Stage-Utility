@@ -12,7 +12,10 @@ import { Button, type ButtonProps } from "../../components/ui";
  * The lock deliberately does NOT disable these. A live service can go wrong and
  * the operator may genuinely need to update or restart in the middle of one, so
  * each of these opens a destructive override dialog instead of refusing — that
- * is the "or override in the dialog" the lock warning promises.
+ * is the "or override in the dialog" the lock warning promises. What was missing
+ * was the affordance: while locked they rendered exactly as they do when there
+ * is nothing to worry about, so the warning above them was the only thing on
+ * screen saying otherwise, and "Update now" in full accent said the opposite.
  *
  * Locked, a control takes an amber lock in place of whatever icon it had and a
  * label saying that pressing it now is an override; the two that are `accent`
