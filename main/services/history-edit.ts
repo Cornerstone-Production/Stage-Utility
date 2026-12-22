@@ -13,7 +13,7 @@ import { readArchiveRows } from "./archive/archive-rows.js";
 import { carryPrimaryReading, mergeRunsInTimeOrder } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
-import { sampleArchive } from "./archive/sample-archive.js";
+import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
 import { canonicalInstant } from "./field-rules.js";
 import { Refused } from "./refused.js";
@@ -1351,7 +1351,13 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
  * and aggregates re-derived; each record's end becomes the later of the two
  * (laterEnd). Its start stays the target's, even when the source began earlier.
  */
-export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
+export function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
+  // Counted from here, as the route hands it over: the wait behind other edits
+  // counts, so a stop is answered before the browser gives up (holdLimits).
+  return mergeQueued(sourceKey, targetKey, Date.now() + holdLimits.mergeStartMs);
+}
+
+const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string, startBy: number): Promise<MergeOutcome> {
   if (!sourceKey || !targetKey || sourceKey === targetKey) {
     throw new MergeRefusedError("Choose two different recordings to merge.", 400);
   }
@@ -1372,6 +1378,12 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
   // is going to be refused holds nothing and closes no writer, and a service
   // that came live during the checks above is refused here.
   for (const k of [sourceKey, targetKey]) assertNotLive(k, "merged");
+  // Past its deadline already (a long wait behind other edits): refused before
+  // it holds or forgets anything, as the hold would stop it at once.
+  if (Date.now() >= startBy) {
+    console.warn(`[archive] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: could not start in time, so it was not started. ${scrub(MERGE_STOPPED)}`);
+    throw new HoldStoppedError(MERGE_STOPPED);
+  }
   // Release both keys before the first write (see forgetAll).
   forgetAll(sourceKey, targetKey);
   // Both folders are held for the whole merge, so a row recorded for either
@@ -1379,7 +1391,7 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
   // And no recorder resumes either while it runs: one that did saved the
   // source back after the merge removed it (see whileMerging).
   return whileMerging([sourceKey, targetKey], () =>
-    sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity)),
+    sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity), { startBy }),
   );
 });
 

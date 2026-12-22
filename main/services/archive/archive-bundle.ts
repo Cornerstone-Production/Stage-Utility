@@ -51,7 +51,7 @@ import {
   type Flagged,
 } from "./archive-check.js";
 import { atomicWrite } from "../write-queue.js";
-import { HoldStoppedError, sampleArchive } from "./sample-archive.js";
+import { HoldStoppedError, holdLimits, sampleArchive } from "./sample-archive.js";
 import { asArchiveImport, assertSaved, heldByRecorder, oneArchiveWriteAtATime } from "../history-edit.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
@@ -529,9 +529,9 @@ export async function importArchive(
   return asArchiveImport(() => withBundle(zip, (bundle) => oneArchiveWriteAtATime(() => importBundle(bundle, opts.mode ?? "skip"))));
 }
 
-/** What an import stopped by a recording says of each raw file it did not write. */
+/** What an import stopped at its deadline (holdLimits) says of each raw file it did not write. */
 export const IMPORT_STOPPED =
-  "Not imported: the disk was not answering while this service went on recording, so the import stopped. " +
+  "Not imported: the disk was too slow to answer, so the import stopped before this file. " +
   "Nothing recorded was lost; import the archive again to bring this file in.";
 
 /** Where a bundle's raw entry lands, or null for a name that must not be written. */
@@ -762,7 +762,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
             }
           }
         },
-        IMPORT_STOPPED,
+        { stoppedMessage: IMPORT_STOPPED, startBy: Date.now() + holdLimits.importServiceMs },
       );
     } catch (err) {
       if (!(err instanceof HoldStoppedError)) throw err;
