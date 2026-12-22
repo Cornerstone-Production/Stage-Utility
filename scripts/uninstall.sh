@@ -188,7 +188,12 @@ remove_brew() {
           continue
         fi
       fi
-      run brew uninstall "$formula" || warn "could not uninstall ${formula}"
+      # A formula still installed is a failed run: "Done." over it sends the operator to
+      # reinstall on top of one that was never removed.
+      run brew uninstall "$formula" || {
+        warn "brew uninstall ${formula} failed, so ${formula} is still installed. Run it by hand to see why, then run this again."
+        FAILED=1
+      }
     fi
 
     # Orphan cleanup, INDEPENDENT of whether the formula is installed.
