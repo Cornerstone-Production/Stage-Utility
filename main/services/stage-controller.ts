@@ -4013,6 +4013,7 @@ export class StageController {
     // unref, as the prune timers: a one-shot check is never what keeps the process alive.
     this.updateCheckBootTimer.unref();
     this.updateCheckTimer = setInterval(() => void this.updateCheckTick(), 60 * 60 * 1000);
+    this.updateCheckTimer.unref();
   }
 
   stopUpdateChecks(): void {
@@ -6244,6 +6245,8 @@ export class StageController {
       // A value saved before the route held it to a range runs at the nearer end.
       { min: PCO_REFRESH_MIN.min * 60_000, max: PCO_REFRESH_MIN.max * 60_000, what: "[stage-controller] auto-refresh" },
     );
+    // A background poll is never what keeps the process alive, as the prune and update-check timers.
+    this.autoRefreshTimer.unref();
     // The roster timer ticks at a fixed cadence but only does work inside a
     // service window, so it costs nothing the rest of the week (see
     // rosterRefreshTick).
@@ -6257,6 +6260,7 @@ export class StageController {
         console.error("[stage-controller] roster refresh failed:", scrubError(err));
       });
     }, ROSTER_WINDOW_INTERVAL_MS);
+    this.rosterRefreshTimer.unref();
   }
 
   /**
