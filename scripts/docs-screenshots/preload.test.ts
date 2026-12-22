@@ -39,6 +39,8 @@ import dgram from "node:dgram";
 import http from "node:http";
 import net from "node:net";
 import tls from "node:tls";
+import dns from "node:dns";
+import * as dnsPromises from "node:dns/promises";
 
 const DOC = "192.0.2.1";
 const RECEIVER = "192.168.1.41"; // an invented receiver, answered by fakes/shure.ts
@@ -127,6 +129,14 @@ const tasks = {
     }),
   "fetch": () =>
     settle((done) => fetch("http://" + DOC + ":9/").then(() => done("answered"), (err) => done(said(err)))),
+  // osc-manager resolves a target named by host name through node:dns/promises, outside any socket.
+  "dns lookup, promise form": () =>
+    settle((done) => dnsPromises.lookup("console.invalid", { all: true }).then(() => done("answered"), (err) => done(said(err)))),
+  "dns lookup, callback form": () =>
+    settle((done) => dns.lookup("console.invalid", (err) => done(err ? said(err) : "answered"))),
+  "dns resolve": () => settle((done) => dnsPromises.resolve4("console.invalid").then(() => done("answered"), (err) => done(said(err)))),
+  "dns lookup of loopback": () => settle((done) => dnsPromises.lookup("localhost").then((a) => done("resolved " + typeof a.address), (err) => done(said(err)))),
+  "dns lookup of an address": () => settle((done) => dnsPromises.lookup(DOC).then((a) => done("resolved " + a.address), (err) => done(said(err)))),
   "tcp to a receiver": () => tcp(() => new net.Socket().connect(2202, RECEIVER)),
   "tcp to a receiver by options": () => tcp(() => net.connect({ host: RECEIVER, port: 2202 })),
   "udp to a private address": () => udpSend("192.168.1.80"),
@@ -172,6 +182,11 @@ describe("the screenshot preload's network sandbox", () => {
     assert.deepEqual(
       Object.fromEntries(Object.entries(got).map(([k, v]) => [k, refused(v)])),
       {
+        "dns lookup of an address": "resolved 192.0.2.1",
+        "dns lookup of loopback": "resolved string",
+        "dns lookup, callback form": "refused",
+        "dns lookup, promise form": "refused",
+        "dns resolve": "refused",
         "fetch": "refused",
         "http": "refused",
         "multicast membership": "refused",
