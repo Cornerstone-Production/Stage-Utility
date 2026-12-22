@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { PlanItemDTO } from "../../main/types/pco.js";
+import type { RundownCellContext } from "./rundown-table.js";
 import { buildServiceCueColumns, computeClocks, type ServiceCueSpec } from "./servicecue-columns.js";
 
 const item = (id: string, title: string, over: Partial<PlanItemDTO> = {}): PlanItemDTO => ({
@@ -44,20 +45,21 @@ describe("computeClocks anchors on the service start", () => {
 });
 
 describe("the Clock column", () => {
+  const ctx = {} as RundownCellContext;
   const spec = { columns: [], showClock: true, showLength: false, showKey: false, showBpm: false, showMeter: false, showArrangement: false, showItemNotes: false, showTotalTime: false, showMaxSpl: false } as ServiceCueSpec;
 
   test("writes each projected start with seconds, in the plan's zone", () => {
     const items = [item("a", "Song")];
     const col = buildServiceCueColumns(spec, computeClocks(items, ANCHOR), "UTC").find((c) => c.key === "clock")!;
-    const utc = String(col.render(items[0]));
+    const utc = String(col.render(items[0], ctx));
     assert.match(utc, /^\d{1,2}:00:00/, utc);
-    const chicago = String(buildServiceCueColumns(spec, computeClocks(items, ANCHOR), "America/Chicago").find((c) => c.key === "clock")!.render(items[0]));
+    const chicago = String(buildServiceCueColumns(spec, computeClocks(items, ANCHOR), "America/Chicago").find((c) => c.key === "clock")!.render(items[0], ctx));
     assert.match(chicago, /^\d{1,2}:00:00/);
     assert.notEqual(utc, chicago);
   });
 
   test("a row with no projection renders empty", () => {
     const col = buildServiceCueColumns(spec, computeClocks([item("a", "x")], ANCHOR), "UTC").find((c) => c.key === "clock")!;
-    assert.equal(col.render(item("not-in-clocks", "x")), "");
+    assert.equal(col.render(item("not-in-clocks", "x"), ctx), "");
   });
 });
