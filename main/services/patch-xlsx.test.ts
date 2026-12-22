@@ -80,6 +80,13 @@ describe("parseXlsx reads a real sheet as read-excel-file did", () => {
     assert.ok(rows.some((r) => r.includes("Channel 48")));
   });
 
+  it("reads the app's own export back with its line ends exactly, carriage returns included", async () => {
+    const labels = ["crlf\r\nx", "lone\rcr", "lf\nonly", "both\r\n\r\nends", "_x000D_ typed", "cr\r_x000D_"];
+    const sheet = { ...patchSheet, endpoints: patchSheet.endpoints.map((e, i) => ({ ...e, label: labels[i] ?? e.label })) } as PatchSheet;
+    const { rows } = await readsAsBefore(await toXlsx(exportRows(sheet)));
+    assert.deepEqual(rows.slice(0, labels.length).map((r) => r[3]), labels);
+  });
+
   it("reads numbers, booleans, dates, blanks and padded text", async () => {
     const book = await writeXlsxFile([
       [{ value: "Ch" }, { value: "Name" }, { value: "Live" }, { value: "Since" }, { value: "Gain" }, { value: "Note" }],
