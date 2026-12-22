@@ -65,6 +65,6 @@ export async function clientLogRoutes(c: RouteCtx): Promise<void> {
   }
 
   // Use warn so a browser cannot claim the server raised an error.
-  console.warn(`[${scrub(tag)}] ${scrub(message.slice(0, MAX_MESSAGE))}`);
+  console.warn(`[${scrub(tag)}] ${scrub(message.slice(0, MAX_MESSAGE), MAX_MESSAGE)}`);
   json(res, { ok: true });
 }

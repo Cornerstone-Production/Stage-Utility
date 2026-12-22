@@ -53,6 +53,18 @@ interface ConnectionCardProps {
   onRemove: (connections: WirelessConnection[]) => void;
 }
 
+/** A field's draft when it has its own, else `saved`. `in` would find "constructor" on the prototype of a plain object. */
+export function draftOr(drafts: Record<string, unknown>, key: string, saved: unknown): unknown {
+  return Object.hasOwn(drafts, key) ? drafts[key] : saved;
+}
+
+/** `drafts` without `key`'s draft once `sent` is what it holds; the same object when there is nothing to settle. */
+export function settleDraft(drafts: Record<string, unknown>, key: string, sent: unknown): Record<string, unknown> {
+  if (!Object.hasOwn(drafts, key) || !sameJson(drafts[key], sent)) return drafts;
+  const { [key]: _sent, ...rest } = drafts;
+  return rest;
+}
+
 function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardProps) {
   const provider = providers.find((p) => p.id === conn.providerId) ?? null;
 
@@ -65,15 +77,11 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const raw = conn.config[field.key];
     return isSecretField(field) && typeof raw === "string" && raw !== "" ? FORM_MASK : (raw ?? "");
   };
-  const shownValue = (field: ConfigField) => (field.key in drafts ? drafts[field.key] : savedValue(field));
+  const shownValue = (field: ConfigField) => draftOr(drafts, field.key, savedValue(field));
   const edit = (key: string, value: unknown) => setDrafts((prev) => ({ ...prev, [key]: value }));
   /** Once a field's save has answered, or failed, show the saved value again, unless more was typed meanwhile. */
   const settled = (key: string, sent: unknown) =>
-    setDrafts((prev) => {
-      if (!(key in prev) || !sameJson(prev[key], sent)) return prev;
-      const { [key]: _sent, ...rest } = prev;
-      return rest;
-    });
+    setDrafts((prev) => settleDraft(prev, key, sent));
 
   // A refused rename puts the saved name back, and so does an emptied field (useNameDraft).
   const name = useNameDraft(conn.name, renameConnection);

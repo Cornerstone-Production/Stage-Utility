@@ -17,6 +17,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
 import { formatHms } from "@main/services/duration-format";
+import { isMask } from "@main/services/mask";
 import { Button, Input } from "./ui";
 
 type ConnectStatus =
@@ -63,6 +64,7 @@ export function YouTubeConnectRow({
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [showPaste, setShowPaste] = useState(false);
+  const [typed, setTyped] = useState<string | null>(null);
 
   const { data } = useQuery({
     queryKey: QUERY_KEY,
@@ -183,9 +185,15 @@ export function YouTubeConnectRow({
         <Input
           type="password"
           autoComplete="new-password"
-          value={typeof rawValue === "string" ? rawValue : ""}
-          onChange={(e) => onRawChange(e.target.value)}
-          placeholder="Refresh Token"
+          // A stored token arrives as the mask. The field starts empty and shows the mask as its
+          // placeholder, so typing replaces nothing and appends to nothing: only what the operator
+          // typed is sent.
+          value={typed ?? (typeof rawValue === "string" && !isMask(rawValue) ? rawValue : "")}
+          onChange={(e) => {
+            setTyped(e.target.value);
+            onRawChange(e.target.value);
+          }}
+          placeholder={typeof rawValue === "string" && isMask(rawValue) ? rawValue : "Refresh Token"}
           aria-label="Refresh Token"
           className="w-80 max-sm:w-full"
         />

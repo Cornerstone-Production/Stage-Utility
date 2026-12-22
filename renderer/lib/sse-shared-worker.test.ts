@@ -441,3 +441,24 @@ test("a closed stream reopens after a jittered wait, never later than the cap", 
   const waits = Array.from({ length: 8 }, giveUp);
   assert.deepEqual(waits, [2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000, 30_000], "the backoff did not double to its 30 s cap and stay there");
 });
+
+// The listener's try used to wrap fanout() too, so a tab whose port refused a message made the
+// frame vanish with no trace. Only the parse is guarded now.
+test("a malformed frame is dropped quietly, but a failure handing a frame to a tab is not swallowed", async () => {
+  await import("./sse-shared-worker.js");
+  const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self.onconnect;
+  const ch = "x:fanout-failure";
+  const tab = fakePort();
+  onconnect({ ports: [tab.port] });
+  tab.port.onmessage!({ data: { type: "subscribe", channels: [ch] } });
+  const es = FakeUpstreamEventSource.instances.at(-1)!;
+
+  assert.doesNotThrow(() => es.listeners.get(ch)!({ data: "{not json" }), "a malformed frame must be ignored");
+  assert.equal(tab.posted.length, 0);
+
+  tab.port.postMessage = () => {
+    throw new Error("port is gone");
+  };
+  assert.throws(() => es.push(ch, { n: 1 }), /port is gone/, "a failing postMessage was swallowed as a malformed frame");
+  tab.port.onmessage!({ data: { type: "bye" } });
+});
