@@ -655,7 +655,16 @@ from the config files on disk: one that is not there, or does not parse (named o
 `[config-snapshot]`), places none, so each credential the backup names in it is
 cleared. One that is there and cannot be read (its permissions, a failing disk)
 fails the restore with `503` and changes nothing, no credential included, naming
-the file and the error. One that fails while the
+the file and the error. A restore that lands names each credential it cleared that
+can be entered again, and **Settings → Advanced → Data** shows them after Restore or
+Recall on a toast that stays until dismissed: `Enter the password or key for OBS
+Studio again. The restore cleared it so it could not be sent to a different
+address.` for one; for several, `Enter the passwords or keys for OBS Studio, Smaart
+(SPL) and Sennheiser Spectera connection "Base 1" again. …` (the first five named,
+the rest counted as `and 2 more`). One whose connection or feed the restore removed,
+or turned into another kind (another receiver model, a pull feed into a push feed),
+has nowhere to be entered again and is said on `[config-snapshot]` only, as every
+clear is. One that fails while the
 files are put in place puts back the exact bytes of every file already replaced,
 removes every file the restore created, and puts back every credential it cleared;
 the restore answers `503` saying so, and the server keeps running on the config

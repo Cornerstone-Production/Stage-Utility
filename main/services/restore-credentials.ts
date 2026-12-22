@@ -24,6 +24,11 @@
 // there and cannot be read is no such decision: the read throws, and the restore
 // fails with nothing changed (landAll), naming the file and why.
 //
+// A restore that lands names each credential the operator can enter again
+// (credentialsToReenter), for the reply to show. One whose connection or feed the
+// restore removes, or turns into another kind, has nowhere to enter it: that
+// clear is said on the log only.
+//
 // Imported lazily by config-snapshot.ts, which the backup scheduler pulls in at
 // boot.
 
@@ -33,6 +38,7 @@ import * as path from "node:path";
 import { getUserDataPath } from "./app-paths.js";
 import { credentialTargetMoved, describeTarget, type CredentialTarget } from "./credential-target.js";
 import { credentialTargetFor, credentialTargetIds } from "./integration-targets.js";
+import { DESCRIPTORS } from "./integration-descriptors.js";
 import { errnoCode, errorMessage, isNotFound } from "./errors.js";
 import { parseJson } from "./parse-json.js";
 import { scrub } from "./scrub.js";
@@ -40,7 +46,8 @@ import { secretsStore } from "./secrets.js";
 import { feedSecretSlot } from "./video/feed-id.js";
 import { pullCredentialTarget } from "./video/feed-input.js";
 import { pinFromStored, storedPinKey, toStoredPin } from "../providers/wireless/tls-certificate.js";
-import { wirelessCredentialTarget, wirelessSecretSlot } from "./wireless-credentials.js";
+import { providerRegistry } from "../providers/registry.js";
+import { credentialKeys, wirelessCredentialTarget, wirelessSecretSlot } from "./wireless-credentials.js";
 import { isRecord } from "../types/is-record.js";
 
 /** A wireless connection or a feed, as either side of a restore holds it. */
@@ -80,21 +87,23 @@ async function readLive(name: string, say = true): Promise<unknown> {
 }
 
 /** A stored credential a restore clears: its slot, the file whose new address
- *  moves it, what it held (to put back on a rollback), and the line that says why. */
+ *  moves it, what it held (to put back on a rollback), the line that says why,
+ *  and whether the restored config still has a field to enter it in again. */
 export interface CredentialClear {
   slot: string;
   file: string;
   what: string;
   secrets: Record<string, string>;
   line: string;
+  reenter: boolean;
 }
 
 /** The clears a restore makes, by slot: a bundle naming an id twice clears it once. */
 type Clears = Map<string, CredentialClear>;
 
 /** Note one slot to clear, with the line a landed restore says about it. `to`
- *  "removed" is a connection or feed the restore drops outright. Nothing is
- *  written here: see clearCredentials. */
+ *  "removed" is a connection or feed the restore drops outright, which leaves
+ *  nothing to enter it in again. Nothing is written here: see clearCredentials. */
 async function clear(
   clears: Clears,
   file: string,
@@ -102,6 +111,7 @@ async function clear(
   what: string,
   from: CredentialTarget | null,
   to: CredentialTarget | null | "removed",
+  reenter: boolean,
 ): Promise<void> {
   if (clears.has(slot)) return;
   const secrets = await secretsStore.getSecrets(slot);
@@ -112,7 +122,7 @@ async function clear(
       : `[config-snapshot] cleared the stored credential of ${scrub(what)}: the restore moves it from ` +
         `${scrub(describeTarget(from))} to ${scrub(describeTarget(to))}, and a credential is never sent to an address it was not entered for. ` +
         "Enter it again after the restart if the new address needs it.";
-  clears.set(slot, { slot, file, what, secrets, line });
+  clears.set(slot, { slot, file, what, secrets, line, reenter: reenter && to !== "removed" });
 }
 
 /**
@@ -120,7 +130,9 @@ async function clear(
  * bundle leaves out loses its credential, as deleting one does (left behind, it
  * would be picked up by the next one created under the same id: a feed's id
  * comes from its name), and each one the bundle carries keeps its credential
- * only while `keeps` says so.
+ * only while `keeps` says so. `reenter` says whether the restored one still has
+ * a field to enter a cleared credential in; `nameOf` is what the log and the
+ * reply call it.
  */
 async function clearReplaced(
   clears: Clears,
@@ -128,19 +140,24 @@ async function clearReplaced(
   live: Entry[],
   incoming: Entry[],
   slotOf: (id: string) => string,
+  nameOf: (e: Entry) => string,
   targetOf: (e: Entry) => CredentialTarget | null,
   keeps: (was: Entry | undefined, now: Entry) => boolean,
+  reenter: (was: Entry | undefined, now: Entry) => boolean,
 ): Promise<void> {
   const kept = new Set(incoming.map((e) => e.id));
   for (const e of live) {
-    if (!kept.has(e.id)) await clear(clears, file, slotOf(e.id), e.name, targetOf(e), "removed");
+    if (!kept.has(e.id)) await clear(clears, file, slotOf(e.id), nameOf(e), targetOf(e), "removed", false);
   }
   const byId = new Map(live.map((e) => [e.id, e]));
   for (const e of incoming) {
     const was = byId.get(e.id);
-    if (!keeps(was, e)) await clear(clears, file, slotOf(e.id), e.name, was ? targetOf(was) : null, targetOf(e));
+    if (!keeps(was, e)) await clear(clears, file, slotOf(e.id), nameOf(e), was ? targetOf(was) : null, targetOf(e), reenter(was, e));
   }
 }
+
+/** An integration as its Settings card names it: "OBS Studio", not "obs". */
+const integrationName = (id: string) => DESCRIPTORS.find((d) => d.id === id)?.label ?? id;
 
 /**
  * The wireless connections a restore writes, where each one the bundle carries
@@ -188,7 +205,8 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
     for (const id of credentialTargetIds()) {
       const from = credentialTargetFor(id, isRecord(live[id]) ? live[id] : undefined);
       const to = credentialTargetFor(id, isRecord(next[id]) ? next[id] : undefined);
-      if (credentialTargetMoved(from, to)) await clear(clears, "settings.json", id, id, from, to);
+      // An integration stays the kind it is, so its card always has the field.
+      if (credentialTargetMoved(from, to)) await clear(clears, "settings.json", id, integrationName(id), from, to, true);
     }
   }
 
@@ -203,8 +221,17 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
       // The key, not the certificate: a backup from before a same-key re-issue is the same base station.
       key: storedPinKey(e.tlsPin),
     });
-    await clearReplaced(clears, "wireless-connections.json", entriesOf(await readLive("wireless-connections.json")), entriesOf(wireless), wirelessSecretSlot, target, (was, now) =>
-      was !== undefined && !credentialTargetMoved(target(was), target(now)),
+    await clearReplaced(
+      clears,
+      "wireless-connections.json",
+      entriesOf(await readLive("wireless-connections.json")),
+      entriesOf(wireless),
+      wirelessSecretSlot,
+      (e) => `${providerRegistry.getDescriptor(providerOf(e))?.label ?? "Wireless"} connection "${e.name}"`,
+      target,
+      (was, now) => was !== undefined && !credentialTargetMoved(target(was), target(now)),
+      // Another receiver model asks for its own password, if any: not this one again.
+      (was, now) => (was === undefined || providerOf(was) === providerOf(now)) && credentialKeys(providerOf(now)).length > 0,
     );
   }
 
@@ -212,13 +239,24 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
   if (isRecord(video)) {
     const liveFile = await readLive("video-feeds.json");
     const target = (e: Entry) => pullCredentialTarget(e.source);
-    await clearReplaced(clears, "video-feeds.json", entriesOf(isRecord(liveFile) ? liveFile.feeds : undefined), entriesOf(video.feeds), feedSecretSlot, target, (was, now) => {
-      // A push feed's publish password is this server's own and goes nowhere,
-      // so it stays while the feed stays a push feed. Anything else keeps its
-      // password only while it pulls from the same place.
-      if (kindOf(was) === "push" && kindOf(now) === "push") return true;
-      return was !== undefined && kindOf(was) === kindOf(now) && target(was) !== null && !credentialTargetMoved(target(was), target(now));
-    });
+    await clearReplaced(
+      clears,
+      "video-feeds.json",
+      entriesOf(isRecord(liveFile) ? liveFile.feeds : undefined),
+      entriesOf(video.feeds),
+      feedSecretSlot,
+      (e) => `video feed "${e.name}"`,
+      target,
+      (was, now) => {
+        // A push feed's publish password is this server's own and goes nowhere,
+        // so it stays while the feed stays a push feed. Anything else keeps its
+        // password only while it pulls from the same place.
+        if (kindOf(was) === "push" && kindOf(now) === "push") return true;
+        return was !== undefined && kindOf(was) === kindOf(now) && target(was) !== null && !credentialTargetMoved(target(was), target(now));
+      },
+      // Only a pull feed's password is typed in; a push feed's is made by this server.
+      (was, now) => kindOf(now) === "pull" && (was === undefined || kindOf(was) === "pull"),
+    );
   }
   return [...clears.values()];
 }
@@ -228,6 +266,13 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
 export function sayCleared(c: CredentialClear): void {
   // Built from scrubbed parts already; scrubbed whole too, as every logged value is.
   console.warn(scrub(c.line, 1000));
+}
+
+/** What a landed restore names for the operator to enter again: each clear that
+ *  left a field to enter it in, by the name its log line uses, scrubbed as there.
+ *  A name only, never a value. */
+export function credentialsToReenter(clears: readonly CredentialClear[]): string[] {
+  return clears.filter((c) => c.reenter).map((c) => scrub(c.what));
 }
 
 /** Clear them all in one write of secrets.bin: it lands whole or changes nothing

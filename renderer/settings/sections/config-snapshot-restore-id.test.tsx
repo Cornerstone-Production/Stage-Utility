@@ -44,7 +44,7 @@ let fetchStub: { restore: () => void } | null = null;
 /** How many screens /api/devices says are set up here. */
 let boundHere = 0;
 
-function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[] } = {}) {
+function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[]; credentialsCleared?: string[] } = {}) {
   restores = [];
   boundHere = opts.bound ?? 0;
   fetchStub = stubFetchWithLog((url, init) => {
@@ -53,7 +53,7 @@ function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snap
       restores.push({ url, body });
       // The server's update lock: a service under way refuses a restore without override.
       if (opts.locked && body.override !== true) return reply(409, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
-      return ok({ ok: true, applied: [], restarting: true, ...(opts.leftOut ? { leftOut: opts.leftOut } : {}) });
+      return ok({ ok: true, applied: [], restarting: true, ...(opts.leftOut ? { leftOut: opts.leftOut } : {}), ...(opts.credentialsCleared ? { credentialsCleared: opts.credentialsCleared } : {}) });
     }
     if (url.includes("/api/config/snapshots")) {
       return ok([{
@@ -201,6 +201,70 @@ describe("what a restore left out", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
     await eventually(() => assert.equal(shown(), true, "the left-out view is not on screen"));
     assert.equal(sticky, true, "the left-out view is on a toast that runs out");
+  });
+});
+
+describe("the credentials a restore cleared", () => {
+  // Names only, from the reply: a backup carries no secrets, so one whose address
+  // the restore changed was cleared, and the operator has to type it again. On a
+  // toast of its own that stays until dismissed, as the left-out views are.
+  const realError = toast.error;
+  let said: { message: string; sticky?: boolean }[] = [];
+  beforeEach(() => {
+    __resetToastsForTests();
+    said = [];
+    toast.error = (message, opts) => {
+      said.push({ message: String(message), sticky: opts?.sticky });
+      realError(message, opts);
+    };
+  });
+  afterEach(() => {
+    toast.error = realError;
+  });
+  const onScreen = (text: string) => (document.body.textContent ?? "").includes(text);
+
+  const cases: [string[], string][] = [
+    [["OBS"], "Enter the password or key for OBS again. The restore cleared it so it could not be sent to a different address."],
+    [
+      ["OBS", "ProPresenter", 'Shure connection "Stage"'],
+      'Enter the passwords or keys for OBS, ProPresenter and Shure connection "Stage" again. The restore cleared them so they could not be sent to a different address.',
+    ],
+    [
+      ["A", "B", "C", "D", "E", "F", "G"],
+      "Enter the passwords or keys for A, B, C, D, E and 2 more again. The restore cleared them so they could not be sent to a different address.",
+    ],
+  ];
+  for (const [names, text] of cases) {
+    test(`Upload & restore names ${names.length} cleared ${names.length === 1 ? "credential" : "credentials"} on a toast that stays`, async () => {
+      stubFetch(null, { credentialsCleared: names });
+      mount();
+      await settle();
+      const dialog = await upload(OWN);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
+      await eventually(() => assert.equal(onScreen(text), true, `not on screen: ${text}\n${said.map((s) => s.message).join("\n")}`));
+      assert.deepEqual(said.filter((s) => s.message === text), [{ message: text, sticky: true }], "said once, on a toast that runs out");
+    });
+  }
+
+  test("Recall names them too", async () => {
+    stubFetch(OWN, { credentialsCleared: ["OBS"] });
+    mount();
+    await settle();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
+    await eventually(() => assert.equal(onScreen(cases[0][1]), true, "the cleared credential is not on screen"));
+    assert.equal(said.find((s) => s.message === cases[0][1])?.sticky, true);
+  });
+
+  test("a restore that cleared none says nothing about credentials", async () => {
+    stubFetch(null);
+    mount();
+    await settle();
+    const dialog = await upload(OWN);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
+    await eventually(() => assert.equal(onScreen("Restored."), true));
+    assert.equal(onScreen("Enter the password"), false);
   });
 });
 

@@ -37,3 +37,23 @@ export function restartOutcome(selfRecovers: boolean | undefined, done: string, 
   }
   return `${done} The server is restarting.`;
 }
+
+/** How many credentials the toast after a restore names; the rest are counted. */
+const CLEARED_NAMED = 5;
+
+/**
+ * The toast after a restore that cleared stored credentials the operator can
+ * enter again (the reply's `credentialsCleared`): a snapshot carries no secrets,
+ * so one whose address the restore changed was cleared rather than sent there.
+ */
+export function clearedCredentialsMessage(names: readonly string[]): string {
+  if (names.length === 1) {
+    return `Enter the password or key for ${names[0]} again. The restore cleared it so it could not be sent to a different address.`;
+  }
+  const shown = names.slice(0, CLEARED_NAMED);
+  const list =
+    names.length > CLEARED_NAMED
+      ? `${shown.join(", ")} and ${names.length - CLEARED_NAMED} more`
+      : `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
+  return `Enter the passwords or keys for ${list} again. The restore cleared them so they could not be sent to a different address.`;
+}

@@ -619,6 +619,9 @@ export interface RestoreOptions {
   /** Filled, once the restore lands, with a sentence naming the entries it left
    *  out whole (views of a kind this build does not have), for the reply to show. */
   leftOut?: string[];
+  /** Filled, once the restore lands, with the name of each stored credential it
+   *  cleared that the operator can enter again (credentialsToReenter). Names only. */
+  credentialsCleared?: string[];
 }
 
 /** The default for every caller that does not ask: a second box that also runs
@@ -1282,7 +1285,7 @@ class ConfigSnapshotService {
       }
     }
     // Imported lazily for the reason pauseBackgroundWriters is.
-    const { clearCredentials, credentialsARestoreMoves, keepRememberedCertificates, putBackCredentials, sayCleared } = await import("./restore-credentials.js");
+    const { clearCredentials, credentialsARestoreMoves, credentialsToReenter, keepRememberedCertificates, putBackCredentials, sayCleared } = await import("./restore-credentials.js");
     if (toRestore.has(WIRELESS_FILE)) {
       // A live file that cannot be read fails the restore here, as it would at the clear.
       try {
@@ -1326,6 +1329,7 @@ class ConfigSnapshotService {
     }
     for (const line of onLanding) console.log(line);
     for (const c of clears) sayCleared(c);
+    opts.credentialsCleared?.push(...credentialsToReenter(clears));
     applied.push(...writes.map((w) => w.name));
     return applied;
   }

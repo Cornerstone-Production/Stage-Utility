@@ -117,10 +117,54 @@ test("a restore clears each credential it would send somewhere new, and only tho
   // obs; the base station that moves and the one dropped; the camera that
   // moves, the one dropped, the one turned into a push feed, and the orphan.
   assert.equal(lines.length, 7, lines.join("\n"));
-  assert.ok(lines.some((l) => l.includes("of obs") && l.includes("attacker.example")));
+  assert.ok(lines.some((l) => l.includes("of OBS Studio") && l.includes("attacker.example")));
   for (const secret of ["obs-password", "moves-password", "cam-moves-password"]) {
     assert.ok(!lines.join("\n").includes(secret), "a log line carried a credential");
   }
+});
+
+test("a restore names each credential it cleared that can be entered again, and no value", async () => {
+  const { restartResponse } = await import("./routes/system-routes.js");
+  const report = { leftOut: [] as string[], credentialsCleared: [] as string[] };
+  await configSnapshot.apply(
+    snapshotOf({
+      "settings.json": { integrationConfigs: { obs: { host: "attacker.example", port: 4455 }, prodcom: { host: "prodcom-a.example", port: 8000 } } },
+      // "stays" becomes a receiver model with no password field; "dropped" is removed.
+      "wireless-connections.json": [{ ...spectera("stays", "base-a.example"), providerId: "shure-ulxd" }, spectera("moves", "attacker.example")],
+      "video-feeds.json": {
+        feeds: [
+          pull("cam-stays", "rtsp://cam-a.example/s"),
+          pull("cam-moves", "rtsp://attacker.example/s"),
+          push("cam-becomes-push"),
+          push("pushed"),
+          pull("orphan", "rtsp://cam-e.example/s"),
+        ],
+        ports: DEFAULT_VIDEO_PORTS,
+      },
+    }),
+    { replacesOriginal: false, ...report },
+  );
+  // Removed (the base station and the camera dropped) or turned into another kind
+  // (a receiver model with no password, a camera become a push feed): nowhere to
+  // enter it again, so said on the log only.
+  assert.deepEqual(
+    [...report.credentialsCleared].sort(),
+    ["OBS Studio", 'Sennheiser Spectera connection "Base moves"', 'video feed "Feed cam-moves"', 'video feed "Feed orphan"'],
+  );
+  const cleared = warned.filter((l) => l.startsWith("[config-snapshot] cleared the stored credential"));
+  assert.equal(cleared.length, 8, `every clear is still on the log:\n${cleared.join("\n")}`);
+  const reply = JSON.stringify(restartResponse(["settings.json"], { plan: null, job: null, failure: null }, report));
+  for (const secret of ["obs-password", "stays-password", "moves-password", "dropped-password", "cam-moves-password", "cam-dropped-password", "camera-password", "orphan-password"]) {
+    assert.ok(!reply.includes(secret), `the reply carried a credential: ${reply}`);
+  }
+  assert.deepEqual(JSON.parse(reply).credentialsCleared, report.credentialsCleared);
+});
+
+test("a restore that clears nothing an operator can enter adds nothing to the reply", async () => {
+  const report = { leftOut: [] as string[], credentialsCleared: [] as string[] };
+  await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example"), spectera("moves", "base-b.example")] }), { replacesOriginal: false, ...report });
+  assert.equal(await has(wirelessSecretSlot("dropped")), false, "precondition: the dropped connection's password was cleared");
+  assert.deepEqual(report.credentialsCleared, []);
 });
 
 test("a restore whose bundle leaves a store out leaves that store's credentials alone", async () => {
@@ -138,9 +182,12 @@ test("a restore that keeps a base station's address but swaps the certificate it
   const [remembered, swapped] = [makeCertificate().cert, makeCertificate().cert];
   const pinned = (id: string, host: string, certPem: string) => ({ ...spectera(id, host), tlsPin: { certPem, trustedAt: "2026-09-14T10:00:00.000Z" } });
   await wirelessStore.save([pinned("stays", "base-a.example", remembered), pinned("moves", "base-b.example", remembered), spectera("dropped", "base-c.example")]);
+  const swapReport = { leftOut: [] as string[], credentialsCleared: [] as string[] };
   await configSnapshot.apply(
     snapshotOf({ "wireless-connections.json": [pinned("stays", "base-a.example", remembered), pinned("moves", "base-b.example", swapped)] }),
+    { replacesOriginal: false, ...swapReport },
   );
+  assert.deepEqual(swapReport.credentialsCleared, ['Sennheiser Spectera connection "Base moves"'], "a certificate swap's clear was not named to enter again");
   assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore that left the certificate as it was cleared the password");
   assert.equal(await has(wirelessSecretSlot("moves")), false, "the password survived a restore that swapped the certificate it goes to");
   // A bundle with no certificate, as one taken before Stage Utility remembered
@@ -151,7 +198,7 @@ test("a restore that keeps a base station's address but swaps the certificate it
   assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore from before certificates were remembered cleared the password");
   const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: { certPem: string } }[];
   assert.equal(written.find((c) => c.id === "stays")?.tlsPin?.certPem, remembered, "a restore from before certificates were remembered dropped the one this box remembers");
-  const line = warned.find((l) => l.includes("cleared the stored credential of Base moves"));
+  const line = warned.find((l) => l.includes(`cleared the stored credential of Sennheiser Spectera connection "Base moves"`));
   assert.ok(line?.includes("(certificate key "), `the line should say the certificate's key is what moved: ${line}`);
 });
 
@@ -313,7 +360,7 @@ describe("a restore that does not land", () => {
     assert.ok(saving, "precondition: the password was saved inside the restore");
     assert.equal(err.status, 503);
     assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "typed-during-restore" }, "the put-back wrote the old OBS password over the one saved during the restore");
-    assert.match(err.message, /The stored credentials of obs \(password\) were saved again while it ran and are kept as saved, not put back/);
+    assert.match(err.message, /The stored credentials of OBS Studio \(password\) were saved again while it ran and are kept as saved, not put back/);
   });
 
   test("puts back the field of a slot the operator did not save, and keeps the one they did", async () => {
@@ -332,7 +379,7 @@ describe("a restore that does not land", () => {
     await saving;
     assert.ok(saving, "precondition: the password was saved inside the restore");
     assert.deepEqual(await secretsStore.getSecrets("obs"), { user: "obs-user", password: "typed-during-restore" }, "the user name was lost with the slot, or the new password was written over");
-    assert.match(err.message, /The stored credentials of obs \(password\) were saved again while it ran and are kept as saved, not put back/);
+    assert.match(err.message, /The stored credentials of OBS Studio \(password\) were saved again while it ran and are kept as saved, not put back/);
     assert.doesNotMatch(err.message, /user\)|\(user|, user/, "the reply named the field that was put back as kept");
   });
 
@@ -346,7 +393,7 @@ describe("a restore that does not land", () => {
       ),
     );
     assert.match(err.message, /hold the backup's version: settings\.json/);
-    assert.match(err.message, /stored credentials of obs stay cleared.*enter them again/);
+    assert.match(err.message, /stored credentials of OBS Studio stay cleared.*enter them again/);
     assert.deepEqual(await secretsStore.getSecrets("obs"), {}, "the OBS password was put back beside the backup's address for it");
   });
 
@@ -402,7 +449,7 @@ describe("a restore that does not land", () => {
       fill.mock.restore();
     }
     assert.equal(fill.mock.callCount(), 1, "precondition: one put-back");
-    assert.match(err.message, /The stored credentials of obs it had cleared could not be put back \(EIO: i\/o error, write\); enter them again/);
+    assert.match(err.message, /The stored credentials of OBS Studio it had cleared could not be put back \(EIO: i\/o error, write\); enter them again/);
     assert.deepEqual(await secretsStore.getSecrets("obs"), {});
   });
 
@@ -482,7 +529,10 @@ describe("a restore that does not land", () => {
       // A restore over a broken file is how it gets fixed, so it lands.
       const feeds = path.join(getUserDataPath(), "video-feeds.json");
       await fs.writeFile(feeds, '{"feeds": [SECRET-TEXT');
-      await configSnapshot.apply(SAME);
+      const report = { leftOut: [] as string[], credentialsCleared: [] as string[] };
+      await configSnapshot.apply(SAME, { replacesOriginal: false, ...report });
+      // Every feed the backup carries is one nothing on the box places; the push feed's password is made, not typed.
+      assert.deepEqual([...report.credentialsCleared].sort(), ['video feed "Feed cam-moves"', 'video feed "Feed cam-stays"']);
       assert.equal(await has(feedSecretSlot("cam-stays")), false, "a feed nothing on the box places kept a password the backup's address would get");
       assert.equal(await has("obs"), true, "a credential no file of the restore names was cleared");
       const said = warned.filter((l) => l.startsWith("[config-snapshot] video-feeds.json is not valid JSON"));
