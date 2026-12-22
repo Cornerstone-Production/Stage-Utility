@@ -397,14 +397,16 @@ function span(startedAt: string, endedAt: string | null): string {
 
 /**
  * An override kept from an earlier edit, canonicalised as this edit writes it
- * back. Older builds stored any spelling Date.parse took, so one canonicalInstant
- * does not read is the instant every reader of it takes (Date.parse), and one
- * nothing reads is kept as it was: it is not this edit's to refuse.
+ * back. Older builds stored any spelling Date.parse took, and every reader of a
+ * stored stamp reads it with Date.parse, so that is the instant it keeps: the
+ * app time zone is for a stamp the operator sends now (canonicalInstant), never
+ * a reason to move one already stored. One nothing reads is kept as it was: it
+ * is not this edit's to refuse.
  */
 function storedInstant(v: string | undefined): string | undefined {
   if (v === undefined) return undefined;
   const at = Date.parse(v);
-  return canonicalInstant(v) ?? (Number.isFinite(at) ? new Date(at).toISOString() : v);
+  return Number.isFinite(at) ? new Date(at).toISOString() : v;
 }
 
 /**

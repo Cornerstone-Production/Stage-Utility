@@ -447,6 +447,13 @@ describe("a time sent with no zone", () => {
   });
 });
 
+/** `ms` as a wall-clock reading in this machine's zone, with no zone on it. */
+function hostWall(ms: number): string {
+  const d = new Date(ms);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+
 // Beta took any spelling Date.parse read, so an override stored then can be in
 // one canonicalInstant does not take. An edit of the other field keeps it, and
 // writes it back as the instant.
@@ -460,8 +467,15 @@ describe("an override stored in an older spelling", () => {
   for (const [spelling, start] of [
     ["a space for the T", "2026-09-17 20:16:00Z"],
     ["a date as toUTCString writes it", "Thu, 17 Sep 2026 20:16:00 GMT"],
+    // No zone: every reader of a stored stamp takes Date.parse's reading, the
+    // host's, so that is the instant kept, whatever the app zone. Spelled in this
+    // machine's own zone so it names 20:16 UTC here and on CI alike.
+    ["no zone, kept as the instant its readers take", hostWall(Date.parse("2026-09-17T20:16:00.000Z"))],
   ] as const) {
-    it(`does not block an end-only edit: ${spelling}`, async () => {
+    it(`does not block an end-only edit: ${spelling}`, async (t) => {
+      const was = appTimeZone();
+      setAppTimeZone("Asia/Tokyo");
+      t.after(() => setAppTimeZone(was));
       const tl = (await serviceTimelineStore.get(KEY))!;
       tl.itemTimeEdits = [{ itemId: "vid-1", sequence: 0, startedAt: start, editedAt: WINDOW_START }];
       await serviceTimelineStore.upsert(tl);

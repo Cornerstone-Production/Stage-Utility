@@ -18,8 +18,8 @@
 //   mid-row, the next row glued onto it, and Rebuild copying that into an
 //   item's start is one way a box's own history gets there.
 //
-// Either way a record is written with each time it holds as toISOString spells
-// it (canonicalInstant), as the routes that edit a record store one.
+// Either way a record is written with each time that parses as toISOString
+// spells it, as the routes that edit a record store one.
 //
 // Export runs the record checks here (and the file-count and byte caps, in
 // archive-bundle.ts) and logs what it finds, so an operator reading /log hears
@@ -32,7 +32,6 @@ import type {
   ServiceSplHistory,
   ServiceTimeline,
 } from "../../types/stage.js";
-import { canonicalInstant } from "../field-rules.js";
 import { isSafeFieldName } from "../safe-key.js";
 
 /** Where in a value it is wrong, and what it should have been. */
@@ -59,12 +58,13 @@ const rule =
 
 const text = rule("text", (v) => typeof v === "string");
 const id = rule("a nonempty string", (v) => typeof v === "string" && v.length > 0);
-// Stored as toISOString spells it, as the routes that edit a record store one, so
-// the same instant sorts and compares the same; a spelling canonicalInstant does
-// not read is kept as it came.
+// Stored as toISOString spells the instant, as the routes that edit a record
+// store one, so the same instant sorts and compares the same. The instant is the
+// one Date.parse reads, as every reader of a stored stamp reads it: an archive
+// holds stamps already stored, which the app time zone does not move.
 const time: Check = Object.assign(
   rule("a time", (v) => typeof v === "string" && Number.isFinite(Date.parse(v))),
-  { canon: (v: unknown) => canonicalInstant(v) ?? v },
+  { canon: (v: unknown) => new Date(Date.parse(v as string)).toISOString() },
 );
 const num = rule("a finite number", (v) => typeof v === "number" && Number.isFinite(v));
 const bool = rule("true or false", (v) => typeof v === "boolean");
