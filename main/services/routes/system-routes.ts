@@ -11,6 +11,7 @@ import { dismissJustUpdated, runningReleaseNotes } from "../update/running-notes
 import { exitForRestart, type RelaunchPrep } from "../update/relaunch.js";
 import { backupScheduler } from "../backup-scheduler.js";
 import { configSnapshot, MAX_SNAPSHOTS, type RestoreOptions } from "../config-snapshot.js";
+import type { ClearedCredential } from "../restore-credentials.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { restartLock } from "../service-activity.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
@@ -38,7 +39,7 @@ export function restartResponse(
   applied: unknown,
   relaunch: RelaunchPrep,
   { leftOut = [], credentialsCleared = [] }: Partial<RestoreReport> = {},
-): { ok: true; applied: unknown; restarting: true; relaunchFailure?: string; leftOut?: string[]; credentialsCleared?: string[] } {
+): { ok: true; applied: unknown; restarting: true; relaunchFailure?: string; leftOut?: string[]; credentialsCleared?: ClearedCredential[] } {
   return {
     ok: true,
     applied,
@@ -46,8 +47,8 @@ export function restartResponse(
     ...(relaunch.failure ? { relaunchFailure: relaunch.failure } : {}),
     // What a restore left out whole, a sentence per store (RestoreOptions.leftOut).
     ...(leftOut.length > 0 ? { leftOut: [...leftOut] } : {}),
-    // The stored credentials it cleared that the operator can enter again, by name.
-    ...(credentialsCleared.length > 0 ? { credentialsCleared: [...credentialsCleared] } : {}),
+    // The stored credentials it cleared that the operator can enter again: a name and why, never a value.
+    ...(credentialsCleared.length > 0 ? { credentialsCleared: credentialsCleared.map(({ name, reason }) => ({ name, reason })) } : {}),
   };
 }
 

@@ -657,11 +657,16 @@ cleared. One that is there and cannot be read (its permissions, a failing disk)
 fails the restore with `503` and changes nothing, no credential included, naming
 the file and the error. A restore that lands names each credential it cleared that
 can be entered again, and **Settings → Advanced → Data** shows them after Restore or
-Recall on a toast that stays until dismissed: `Enter the password or key for OBS
-Studio again. The restore cleared it so it could not be sent to a different
-address.` for one; for several, `Enter the passwords or keys for OBS Studio, Smaart
-(SPL) and Sennheiser Spectera connection "Base 1" again. …` (the first five named,
-the rest counted as `and 2 more`). One whose connection or feed the restore removed,
+Recall on a toast that stays until dismissed, one sentence for each reason present,
+each naming only its own. One whose address moved, or whose slot a new pull feed
+took: `Enter the password or key for OBS Studio again. The restore cleared it so it
+could not be sent to a different address.`, or for several `Enter the passwords or
+keys for OBS Studio, Smaart (SPL) and Sennheiser Spectera connection "Base 1" again.
+…`. One cleared because its live file did not parse: `The saved settings for OBS
+Studio could not be read, so its password or key was cleared; enter it again.` One
+whose base station's certificate changed at the same address: `The certificate for
+Sennheiser Spectera connection "Base" changed, so its password was cleared; enter it
+again.` Each sentence names the first five and counts the rest (`and 2 more`). One whose connection or feed the restore removed,
 or turned into another kind (another receiver model, a pull feed into a push feed),
 has nowhere to be entered again and is said on `[config-snapshot]` only, as every
 clear is. One that fails while the

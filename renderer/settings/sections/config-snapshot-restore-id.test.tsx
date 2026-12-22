@@ -16,6 +16,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 import type { SectionHandlers } from "../types.js";
+import type { ClearedCredential } from "../../../main/services/restore-credentials.js";
 
 const teardown = installRenderDom();
 
@@ -44,7 +45,7 @@ let fetchStub: { restore: () => void } | null = null;
 /** How many screens /api/devices says are set up here. */
 let boundHere = 0;
 
-function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[]; credentialsCleared?: string[] } = {}) {
+function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[]; credentialsCleared?: ClearedCredential[] } = {}) {
   restores = [];
   boundHere = opts.bound ?? 0;
   fetchStub = stubFetchWithLog((url, init) => {
@@ -223,20 +224,43 @@ describe("the credentials a restore cleared", () => {
   });
   const onScreen = (text: string) => (document.body.textContent ?? "").includes(text);
 
-  const cases: [string[], string][] = [
-    [["OBS"], "Enter the password or key for OBS again. The restore cleared it so it could not be sent to a different address."],
+  const moved = (...names: string[]) => names.map((name) => ({ name, reason: "moved" as const }));
+  const unreadable = (...names: string[]) => names.map((name) => ({ name, reason: "unreadable" as const }));
+  const certificate = (...names: string[]) => names.map((name) => ({ name, reason: "certificate" as const }));
+  const cases: [string, ClearedCredential[], string][] = [
+    ["one moved", moved("OBS"), "Enter the password or key for OBS again. The restore cleared it so it could not be sent to a different address."],
     [
-      ["OBS", "ProPresenter", 'Shure connection "Stage"'],
+      "three moved",
+      moved("OBS", "ProPresenter", 'Shure connection "Stage"'),
       'Enter the passwords or keys for OBS, ProPresenter and Shure connection "Stage" again. The restore cleared them so they could not be sent to a different address.',
     ],
     [
-      ["A", "B", "C", "D", "E", "F", "G"],
+      "seven moved",
+      moved("A", "B", "C", "D", "E", "F", "G"),
       "Enter the passwords or keys for A, B, C, D, E and 2 more again. The restore cleared them so they could not be sent to a different address.",
     ],
+    ["one unreadable", unreadable("OBS Studio"), "The saved settings for OBS Studio could not be read, so its password or key was cleared; enter it again."],
+    [
+      "two unreadable",
+      unreadable("OBS Studio", "ProdCom"),
+      "The saved settings for OBS Studio and ProdCom could not be read, so their passwords or keys were cleared; enter them again.",
+    ],
+    [
+      "one certificate",
+      certificate('Sennheiser Spectera connection "Base"'),
+      'The certificate for Sennheiser Spectera connection "Base" changed, so its password was cleared; enter it again.',
+    ],
+    [
+      "all three, each naming only its own",
+      [...unreadable("OBS Studio"), ...moved('video feed "Lobby"', 'video feed "Stage"'), ...certificate('Sennheiser Spectera connection "Base"')],
+      'Enter the passwords or keys for video feed "Lobby" and video feed "Stage" again. The restore cleared them so they could not be sent to a different address. ' +
+        "The saved settings for OBS Studio could not be read, so its password or key was cleared; enter it again. " +
+        'The certificate for Sennheiser Spectera connection "Base" changed, so its password was cleared; enter it again.',
+    ],
   ];
-  for (const [names, text] of cases) {
-    test(`Upload & restore names ${names.length} cleared ${names.length === 1 ? "credential" : "credentials"} on a toast that stays`, async () => {
-      stubFetch(null, { credentialsCleared: names });
+  for (const [what, cleared, text] of cases) {
+    test(`Upload & restore says why on a toast that stays: ${what}`, async () => {
+      stubFetch(null, { credentialsCleared: cleared });
       mount();
       await settle();
       const dialog = await upload(OWN);
@@ -247,14 +271,14 @@ describe("the credentials a restore cleared", () => {
   }
 
   test("Recall names them too", async () => {
-    stubFetch(OWN, { credentialsCleared: ["OBS"] });
+    stubFetch(OWN, { credentialsCleared: moved("OBS") });
     mount();
     await settle();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
-    await eventually(() => assert.equal(onScreen(cases[0][1]), true, "the cleared credential is not on screen"));
-    assert.equal(said.find((s) => s.message === cases[0][1])?.sticky, true);
+    await eventually(() => assert.equal(onScreen(cases[0][2]), true, "the cleared credential is not on screen"));
+    assert.equal(said.find((s) => s.message === cases[0][2])?.sticky, true);
   });
 
   test("a restore that cleared none says nothing about credentials", async () => {

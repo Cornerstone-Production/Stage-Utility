@@ -50,6 +50,7 @@ import { clockOptions, displayTimeZone, formatClock, formatDate, formatDateTime,
 import { appZoneOf } from "../../lib/app-zone";
 import { weekdayOf } from "@main/services/app-timezone";
 import type { BackupSchedule } from "../../../main/services/backup-scheduler";
+import type { ClearedCredential } from "@main/services/restore-credentials";
 import type { SectionProps } from "../types";
 import { clearedCredentialsMessage, restartConsequence, restartOutcome } from "../../lib/restart-warning";
 import { useUpdateStatus } from "../../app/queries";
@@ -151,8 +152,8 @@ const SHOW_ALL: ShowRow = () => true;
 
 /** What a call that restarts the server answers: why it could not arrange its own relaunch, if it could not. */
 /** `leftOut`: a restore's sentence naming the views it left out whole; `credentialsCleared`:
- *  the stored credentials it cleared that can be entered again (restartResponse). */
-type RestartAnswer = { relaunchFailure?: string; leftOut?: string[]; credentialsCleared?: string[] };
+ *  the stored credentials it cleared that can be entered again, each with why (restartResponse). */
+type RestartAnswer = { relaunchFailure?: string; leftOut?: string[]; credentialsCleared?: ClearedCredential[] };
 
 const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ANY_DAY = "any";

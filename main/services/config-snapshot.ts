@@ -44,7 +44,7 @@ import { isRecord } from "../types/is-record.js";
 import { atomicWrite, stageWrite, type StagedWrite } from "./write-queue.js";
 import { checkingStoredFile, heldText } from "./restore-check.js";
 import { restoreViews } from "./views-store.js";
-import type { CredentialClear } from "./restore-credentials.js";
+import type { ClearedCredential, CredentialClear } from "./restore-credentials.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
 import { errnoCode, errorMessage, isNotFound } from "./errors.js";
@@ -627,8 +627,9 @@ export interface RestoreOptions {
    *  out whole (views of a kind this build does not have), for the reply to show. */
   leftOut?: string[];
   /** Filled, once the restore lands, with the name of each stored credential it
-   *  cleared that the operator can enter again (credentialsToReenter). Names only. */
-  credentialsCleared?: string[];
+   *  cleared that the operator can enter again, and why (credentialsToReenter).
+   *  Names and reasons only. */
+  credentialsCleared?: ClearedCredential[];
 }
 
 /** The default for every caller that does not ask: a second box that also runs

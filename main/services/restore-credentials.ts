@@ -25,9 +25,11 @@
 // fails with nothing changed (landAll), naming the file and why.
 //
 // A restore that lands names each credential the operator can enter again
-// (credentialsToReenter), for the reply to show. One whose connection or feed the
-// restore removes, or turns into another kind, has nowhere to enter it: that
-// clear is said on the log only.
+// (credentialsToReenter), with why it was cleared, for the reply to show: its
+// address moved (or a new pull feed took its slot), its live file did not parse,
+// or its base station's certificate changed at the same address. One whose
+// connection or feed the restore removes, or turns into another kind, has nowhere
+// to enter it: that clear is said on the log only.
 //
 // Imported lazily by config-snapshot.ts, which the backup scheduler pulls in at
 // boot.
@@ -67,28 +69,41 @@ const configOf = (e: Entry | undefined) => (isRecord(e?.config) ? e.config : {})
 const providerOf = (e: Entry | undefined) => (typeof e?.providerId === "string" ? e.providerId : "");
 const kindOf = (e: Entry | undefined) => (isRecord(e?.source) ? e.source.kind : undefined);
 
-/** A live config file as it sits on disk, or undefined when there is none or it
- *  does not parse (said unless `say` is false). One that cannot be read throws,
- *  naming the file and the cause: see the header. */
-async function readLive(name: string, say = true): Promise<unknown> {
+/** A live config file as it sits on disk: its value, undefined when there is
+ *  none or it does not parse, and `unparsed` for the second (said unless `say` is
+ *  false). One that cannot be read throws, naming the file and the cause: see the
+ *  header. */
+async function readLive(name: string, say = true): Promise<{ value: unknown; unparsed: boolean }> {
   let text: string;
   try {
     text = await fs.readFile(path.join(getUserDataPath(), name), "utf8");
   } catch (err) {
-    if (isNotFound(err)) return undefined;
+    if (isNotFound(err)) return { value: undefined, unparsed: false };
     throw new Error(`${name} could not be read (${errnoCode(err) ?? errorMessage(err)})`, { cause: err });
   }
   try {
-    return parseJson(text, name);
+    return { value: parseJson(text, name), unparsed: false };
   } catch (err) {
     if (say) console.warn(`[config-snapshot] ${scrub(`${errorMessage(err)}, so each stored credential the restore names in it is cleared: nothing says where it was entered for`, 400)}`);
-    return undefined;
+    return { value: undefined, unparsed: true };
   }
+}
+
+/** Why a restore cleared a credential the operator can enter again: its address
+ *  moved (or a new pull feed took the slot), the live file that placed it did not
+ *  parse, or its base station's certificate changed at the same address. */
+export type ClearReason = "moved" | "unreadable" | "certificate";
+
+/** One credential a landed restore names in its reply: a name and a reason, never a value. */
+export interface ClearedCredential {
+  name: string;
+  reason: ClearReason;
 }
 
 /** A stored credential a restore clears: its slot, the file whose new address
  *  moves it, what it held (to put back on a rollback), the line that says why,
- *  and whether the restored config still has a field to enter it in again. */
+ *  whether the restored config still has a field to enter it in again, and the
+ *  reason the reply gives. */
 export interface CredentialClear {
   slot: string;
   file: string;
@@ -96,6 +111,7 @@ export interface CredentialClear {
   secrets: Record<string, string>;
   line: string;
   reenter: boolean;
+  reason: ClearReason;
 }
 
 /** The clears a restore makes, by slot: a bundle naming an id twice clears it once. */
@@ -112,6 +128,7 @@ async function clear(
   from: CredentialTarget | null,
   to: CredentialTarget | null | "removed",
   reenter: boolean,
+  reason: ClearReason,
 ): Promise<void> {
   if (clears.has(slot)) return;
   const secrets = await secretsStore.getSecrets(slot);
@@ -122,7 +139,7 @@ async function clear(
       : `[config-snapshot] cleared the stored credential of ${scrub(what)}: the restore moves it from ` +
         `${scrub(describeTarget(from))} to ${scrub(describeTarget(to))}, and a credential is never sent to an address it was not entered for. ` +
         "Enter it again after the restart if the new address needs it.";
-  clears.set(slot, { slot, file, what, secrets, line, reenter: reenter && to !== "removed" });
+  clears.set(slot, { slot, file, what, secrets, line, reenter: reenter && to !== "removed", reason });
 }
 
 /**
@@ -131,8 +148,8 @@ async function clear(
  * would be picked up by the next one created under the same id: a feed's id
  * comes from its name), and each one the bundle carries keeps its credential
  * only while `keeps` says so. `reenter` says whether the restored one still has
- * a field to enter a cleared credential in; `nameOf` is what the log and the
- * reply call it.
+ * a field to enter a cleared credential in, and `reasonOf` why it was cleared;
+ * `nameOf` is what the log and the reply call it.
  */
 async function clearReplaced(
   clears: Clears,
@@ -144,15 +161,16 @@ async function clearReplaced(
   targetOf: (e: Entry) => CredentialTarget | null,
   keeps: (was: Entry | undefined, now: Entry) => boolean,
   reenter: (was: Entry | undefined, now: Entry) => boolean,
+  reasonOf: (was: Entry | undefined, now: Entry) => ClearReason,
 ): Promise<void> {
   const kept = new Set(incoming.map((e) => e.id));
   for (const e of live) {
-    if (!kept.has(e.id)) await clear(clears, file, slotOf(e.id), nameOf(e), targetOf(e), "removed", false);
+    if (!kept.has(e.id)) await clear(clears, file, slotOf(e.id), nameOf(e), targetOf(e), "removed", false, "moved");
   }
   const byId = new Map(live.map((e) => [e.id, e]));
   for (const e of incoming) {
     const was = byId.get(e.id);
-    if (!keeps(was, e)) await clear(clears, file, slotOf(e.id), nameOf(e), was ? targetOf(was) : null, targetOf(e), reenter(was, e));
+    if (!keeps(was, e)) await clear(clears, file, slotOf(e.id), nameOf(e), was ? targetOf(was) : null, targetOf(e), reenter(was, e), reasonOf(was, e));
   }
 }
 
@@ -169,7 +187,7 @@ const integrationName = (id: string) => DESCRIPTORS.find((d) => d.id === id)?.la
 export async function keepRememberedCertificates(restored: unknown): Promise<unknown> {
   if (!Array.isArray(restored)) return restored;
   // Said by the clear that reads it next.
-  const live = new Map(entriesOf(await readLive("wireless-connections.json", false)).map((e) => [e.id, e]));
+  const live = new Map(entriesOf((await readLive("wireless-connections.json", false)).value).map((e) => [e.id, e]));
   const target = (e: Entry) => wirelessCredentialTarget(providerOf(e), configOf(e));
   return restored.map((e: unknown) => {
     if (!isRecord(e) || e.tlsPin !== undefined || typeof e.id !== "string") return e;
@@ -197,7 +215,7 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
   const clears: Clears = new Map();
   const settings = files.get("settings.json");
   if (isRecord(settings)) {
-    const liveSettings = await readLive("settings.json");
+    const { value: liveSettings, unparsed } = await readLive("settings.json");
     const live = isRecord(liveSettings) && isRecord(liveSettings.integrationConfigs) ? liveSettings.integrationConfigs : {};
     const next = isRecord(settings.integrationConfigs) ? settings.integrationConfigs : {};
     // Every secret these integrations hold goes to the target, so the whole
@@ -206,7 +224,7 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
       const from = credentialTargetFor(id, isRecord(live[id]) ? live[id] : undefined);
       const to = credentialTargetFor(id, isRecord(next[id]) ? next[id] : undefined);
       // An integration stays the kind it is, so its card always has the field.
-      if (credentialTargetMoved(from, to)) await clear(clears, "settings.json", id, integrationName(id), from, to, true);
+      if (credentialTargetMoved(from, to)) await clear(clears, "settings.json", id, integrationName(id), from, to, true, unparsed ? "unreadable" : "moved");
     }
   }
 
@@ -216,15 +234,17 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
     // a bundle that kept the address and swapped the certificate would hand the
     // password to whatever presents the new one. One that carries none has had
     // this box's put in by keepRememberedCertificates, so it keeps the password.
+    const address = (e: Entry) => wirelessCredentialTarget(providerOf(e), configOf(e));
     const target = (e: Entry) => ({
-      ...wirelessCredentialTarget(providerOf(e), configOf(e)),
+      ...address(e),
       // The key, not the certificate: a backup from before a same-key re-issue is the same base station.
       key: storedPinKey(e.tlsPin),
     });
+    const liveFile = await readLive("wireless-connections.json");
     await clearReplaced(
       clears,
       "wireless-connections.json",
-      entriesOf(await readLive("wireless-connections.json")),
+      entriesOf(liveFile.value),
       entriesOf(wireless),
       wirelessSecretSlot,
       (e) => `${providerRegistry.getDescriptor(providerOf(e))?.label ?? "Wireless"} connection "${e.name}"`,
@@ -232,6 +252,8 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
       (was, now) => was !== undefined && !credentialTargetMoved(target(was), target(now)),
       // Another receiver model asks for its own password, if any: not this one again.
       (was, now) => (was === undefined || providerOf(was) === providerOf(now)) && credentialKeys(providerOf(now)).length > 0,
+      // Kept where it was, so what changed is the certificate it requires.
+      (was, now) => (liveFile.unparsed ? "unreadable" : was !== undefined && !credentialTargetMoved(address(was), address(now)) ? "certificate" : "moved"),
     );
   }
 
@@ -242,7 +264,7 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
     await clearReplaced(
       clears,
       "video-feeds.json",
-      entriesOf(isRecord(liveFile) ? liveFile.feeds : undefined),
+      entriesOf(isRecord(liveFile.value) ? liveFile.value.feeds : undefined),
       entriesOf(video.feeds),
       feedSecretSlot,
       (e) => `video feed "${e.name}"`,
@@ -256,6 +278,7 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
       },
       // Only a pull feed's password is typed in; a push feed's is made by this server.
       (was, now) => kindOf(now) === "pull" && (was === undefined || kindOf(was) === "pull"),
+      () => (liveFile.unparsed ? "unreadable" : "moved"),
     );
   }
   return [...clears.values()];
@@ -269,10 +292,10 @@ export function sayCleared(c: CredentialClear): void {
 }
 
 /** What a landed restore names for the operator to enter again: each clear that
- *  left a field to enter it in, by the name its log line uses, scrubbed as there.
- *  A name only, never a value. */
-export function credentialsToReenter(clears: readonly CredentialClear[]): string[] {
-  return clears.filter((c) => c.reenter).map((c) => scrub(c.what));
+ *  left a field to enter it in, by the name its log line uses, scrubbed as there,
+ *  and why it was cleared. A name and a reason only, never a value. */
+export function credentialsToReenter(clears: readonly CredentialClear[]): ClearedCredential[] {
+  return clears.filter((c) => c.reenter).map((c) => ({ name: scrub(c.what), reason: c.reason }));
 }
 
 /** Clear them all in one write of secrets.bin: it lands whole or changes nothing
