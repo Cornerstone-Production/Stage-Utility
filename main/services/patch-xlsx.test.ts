@@ -349,7 +349,7 @@ const PROBE_MS = 5_000;
 /**
  * How far the peak resident size may grow. Reading a part filled to the 8 MB cap is the cost of an
  * accepted upload, and a legitimate one costs the same: the sheet at the cell limit measured 98 to
- * 103 MiB and the worst flood (rich-text runs) 116 to 121 MiB, over three runs each on an idle Mac.
+ * 103 MiB and the worst flood (rich-text runs) 116 to 122 MiB, over three runs each on a Mac running other suites.
  * What this guards against measured 300 MiB to out of heap.
  */
 const PROBE_MIB = 144;
