@@ -15,6 +15,7 @@ import { plural } from "../plural.js";
 import { scrubError } from "../scrub.js";
 import { armTimeout, clearedInterval } from "../timers.js";
 import { logUpdateEvent } from "../update-log.js";
+import { updateNoticesStore } from "../update-notices-store.js";
 
 /** No progress file change, no log growth, no result, for this long → marked
  *  stalled: the UI leaves "updating" and the log says so. Nothing is killed. */
@@ -275,6 +276,11 @@ export class RunMonitor {
           // Nothing moved (a checkout already past the newest release): nothing is
           // coming to restart this process, and nothing needs to.
           logUpdateEvent("the update finished with nothing to install; the server keeps running");
+          // The "Updated to" notice was written before the run, for a release it did not
+          // install. No caller is left to tell, so a failure to take it back is logged.
+          updateNoticesStore
+            .update((cur) => ({ ...cur, justUpdated: null }))
+            .catch((err: unknown) => logUpdateEvent(`could not take back the update notice of a run that installed nothing: ${scrubError(err)}`));
           this.host.set("idle", null);
           this.stopProgressPolling();
         } else if (result.ok) {

@@ -33,6 +33,7 @@ const { parseReleases } = await import("./update/release-check.js");
 const { platformAsset } = await import("./update/package-availability.js");
 const { BREW_PATHS } = await import("./update/homebrew-strategy.js");
 const { TarballStrategy } = await import("./update/tarball-strategy.js");
+const { updateNoticesStore } = await import("./update-notices-store.js");
 
 const asset = (tag: string) => {
   const a = platformAsset(tag.replace(/^v/, ""), process.platform, process.arch);
@@ -502,6 +503,7 @@ describe("the restart decision, once the script reports", () => {
 
   it("a script that finished with nothing to install restarts nothing, and is not a failure", async (t: TestContext) => {
     const { u, lines, report } = await started(t);
+    assert.notEqual((await updateNoticesStore.load()).justUpdated, null, "the apply wrote its notice before the run");
     report(true, { unchanged: true });
     await until(() => u.getStatus().phase === "idle", "the poller to read the result", 5000);
     const s = u.getStatus();
@@ -509,6 +511,7 @@ describe("the restart decision, once the script reports", () => {
     assert.equal(s.restartPending, false);
     assert.equal(s.lastResult?.ok, true);
     assert.equal(s.lastResult?.unchanged, true);
+    await until(async () => (await updateNoticesStore.load()).justUpdated === null, "the notice written before the run to be taken back", 5000);
     assert.ok(lines.includes("[updater] the update finished with nothing to install; the server keeps running"), JSON.stringify(lines));
     assert.ok(!lines.some((l) => /restarting|FAILED/.test(l)), JSON.stringify(lines));
   });
