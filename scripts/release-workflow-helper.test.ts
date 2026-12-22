@@ -693,6 +693,17 @@ describe("a draft left by an interrupted create counts as not published", () => 
     assert.equal(stuck.status, 1, stuck.out);
     assert.deepEqual(stuck.outputs, []);
     assert.match(stuck.out, /::error::v1\.2\.3 still has a draft release after deleting three/);
+    // Three deleted, and the fourth draft is seen before the step gives up.
+    assert.deepEqual(stuck.calls, [VIEW, DELETE(100), VIEW, DELETE(101), VIEW, DELETE(102), VIEW]);
+    assert.deepEqual(stuck.left, ["draft 103"]);
+  });
+
+  it("looks again after deleting a third draft, rather than reporting one left", () => {
+    const r = runExisting(["draft", "draft", "draft"]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=false"]);
+    assert.deepEqual(r.calls, [VIEW, DELETE(100), VIEW, DELETE(101), VIEW, DELETE(102), VIEW]);
+    assert.deepEqual(r.left, []);
   });
 
   it("gates the choice, the create and the check's source on that answer", () => {

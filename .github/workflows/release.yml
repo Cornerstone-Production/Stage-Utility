@@ -997,7 +997,8 @@ jobs:
           V: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
-          for _ in 1 2 3; do
+          # Up to three drafts are deleted; a fourth look that still finds one stops.
+          for n in 0 1 2 3; do
             if out=$(gh release view "v$V" --json isDraft,databaseId --jq '"\(.isDraft) \(.databaseId)"' 2>&1); then
               read -r draft id <<<"$out"
               if [ "$draft" = false ]; then
@@ -1005,6 +1006,7 @@ jobs:
                 echo "[release] v$V is published already and cannot be added to; not creating it again"
                 exit 0
               elif [ "$draft" = true ] && [[ "$id" =~ ^[0-9]+$ ]]; then
+                if [ "$n" = 3 ]; then break; fi
                 # By the id just seen to be a draft: gh release delete looks the tag up
                 # again, and may find a published release beside the draft.
                 echo "[release] v$V has a draft release, left by a create that stopped part way; deleting the draft (not the tag) to create the release whole"
