@@ -12,8 +12,10 @@
 // merged most recently — it may still be in CI, or may have failed it. Following
 // the tip meant a red build could land on a stage display minutes after a merge.
 //
-// A track with no tags at all (a fork, or a branch that has never released) falls
-// back to following the tip, so the updater never becomes a silent no-op.
+// A track with no tags at all (a fork, or a branch that has never released) has
+// nothing signed to move to: the update script refuses to follow its tip unless a
+// person runs it by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1 (scripts/update-gate.ts),
+// and says so on an [update] line rather than doing nothing silently.
 //
 // Degrades gracefully when this isn't a git checkout (isGitRepo:false → the UI
 // tells the operator to update from the CLI).
@@ -371,19 +373,18 @@ export class Updater {
    * Track-switching has to fetch the other branch before it can see its tags.
    * Resolved here rather than in the update script so that both paths order
    * versions through the same tested comparator — a shell `sort` would rank a
-   * prerelease above its own release. Null means the track has no tags and the
-   * script should follow its tip.
+   * prerelease above its own release. Null means the track has no tags, and the
+   * script, given no release, refuses to follow its tip.
    */
   private async targetTagFor(branch: string): Promise<string | null> {
     try {
       return latestOnTrack(await this.candidateTags(branch), branch)?.tag ?? null;
     } catch (err) {
-      // Null is a real answer ("no pin — resolve the newest at apply time"),
-      // but the failure that produced it must not vanish: unpinned, the
-      // installer lands on whatever is newest when IT runs, which may not be
-      // what the operator was shown.
+      // Null hands the script no release, which it refuses to follow
+      // (scripts/update-gate.ts), but the failure that produced it must not
+      // vanish behind that refusal.
       logUpdateEvent(
-        `could not resolve the newest release on ${branch}; applying unpinned — ${errorMessage(err)}`,
+        `could not resolve the newest release on ${branch}; the update script is given none and refuses — ${errorMessage(err)}`,
       );
       return null;
     }
@@ -393,7 +394,7 @@ export class Updater {
    * The commit GitHub names for the tag a checkout is about to land on, which
    * the update script checks the fetched tag against (`fetch --tags --force`
    * takes whatever the fetch says the tag is). Empty when there is nothing to
-   * check: no tag (the track follows its tip), a packaged install (it installs
+   * check: no tag (the script refuses it), a packaged install (it installs
    * from release assets, not a fetched tag), or GitHub could not be read, which
    * goes ahead unchecked and says so, as the published-release hold does.
    */

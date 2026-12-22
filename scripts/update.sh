@@ -124,14 +124,15 @@ write_result() {
   # A tag is verified code (the release workflow tests and builds before tagging);
   # the branch tip may still be in CI or have failed it. TAG is resolved by the
   # server, which orders versions properly — a shell `sort -V` ranks a prerelease
-  # above its own release. Empty TAG = the track has never released, so follow the
-  # tip rather than refusing to update at all. A TAG that is set and missing fails.
+  # above its own release. Empty TAG = the server pinned no release: the tip is followed
+  # only by a hand run with the override (scripts/update-gate.ts). A TAG that is set
+  # and missing fails.
   TAG="${STAGE_UPDATE_TAG:-}"
   echo "[update] git fetch --tags --force origin $BRANCH"
   git fetch --tags --force origin "$BRANCH" || { echo "[update] git fetch failed (offline?)"; write_result false; exit 1; }
 
   # The one commit this run decides on: the release the server pinned, or the tip a
-  # track that has never released follows. Resolved once, here. Every check below (the
+  # hand run with the override follows. Resolved once, here. Every check below (the
   # commit GitHub names, the release check, the signature) is of this commit, and the
   # move goes to it by sha, never by name: a name is read again at the move, and a
   # concurrent `git fetch --tags --force` (the server's own update check, or a second
@@ -173,24 +174,25 @@ write_result() {
     fi
   fi
   # May this box move to $TAG at all (scripts/update-gate.ts: no older version, no
-  # unsigned release, no unverified tip on a track that releases), and is it ours?
+  # unsigned release, no unverified tip without the override), and is it ours?
   # Any doubt refuses: there is no path past a check that could not be made.
   if GATE="$(node --no-warnings "$REPO/scripts/update-gate.ts" "$BRANCH" "$TAG" 2>&1)"; then GATE_RC=0; else GATE_RC=$?; fi
   [ -z "$GATE" ] || printf '%s\n' "$GATE"
   # Only a decision goes ahead: 0 (verify the release) or 3 (unverified, saying why on a
-  # line of its own). A refusal (1) says why too. Anything else, either of those silent,
-  # or any other status (a node too old to run it, a crash), is a check that did not
-  # decide, and refuses on a line /log shows.
+  # line that starts with "[update] ", as update.ps1 requires too). A refusal (1) says
+  # why the same way. Anything else, either of those silent, or any other status (a
+  # node too old to run it, a crash), is a check that did not decide, and refuses on a
+  # line /log shows.
   case "$GATE_RC" in
     0) ;;
-    1 | 3) [[ $GATE == *"[update] "* ]] || GATE_RC="undecided $GATE_RC" ;;
+    1 | 3) [[ $'\n'$GATE == *$'\n[update] '* ]] || GATE_RC="undecided $GATE_RC" ;;
     *) GATE_RC="undecided $GATE_RC" ;;
   esac
-  # Fail closed: an unverified go-ahead is only ever for a track that has never released
-  # or a hand run with the override. A pinned release on any other run is verified or not
-  # installed, whatever the release check said.
-  if [ "$GATE_RC" = 3 ] && [ -n "$TAG" ] && [ "${STAGE_UPDATE_ALLOW_UNSIGNED:-}" != 1 ]; then
-    echo "[update] the release check (scripts/update-gate.ts) let $TAG through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed"
+  # Fail closed: an unverified go-ahead is only ever for a hand run with the override,
+  # a pinned release and a branch tip alike. Any other run installs what verifies or
+  # nothing, whatever the release check said.
+  if [ "$GATE_RC" = 3 ] && [ "${STAGE_UPDATE_ALLOW_UNSIGNED:-}" != 1 ]; then
+    echo "[update] the release check (scripts/update-gate.ts) let $TARGET through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed"
     write_result false; exit 1
   fi
   case "$GATE_RC" in

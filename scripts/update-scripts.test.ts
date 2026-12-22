@@ -252,8 +252,11 @@ interface Case {
   marker?: "this-commit" | "older-commit";
   /** The checkout's change helpers exit non-zero without answering (3 and 4, so the log can tell them apart), as an unrunnable one does. */
   brokenHelpers?: boolean;
-  /** The release tag the server pinned, and whether origin has it on the update's commit. */
+  /** The release tag the server pinned, and whether origin has it on the update's commit.
+   *  By default NEXT, pushed and signed, as every unattended run has one. */
   tag?: { name: string; pushed: boolean; commit?: "the-tagged-one" | "another" };
+  /** No release is pinned (STAGE_UPDATE_TAG empty): the run asks to follow the branch tip. */
+  tip?: boolean;
   /** What the tag's GitHub release publishes. By default a release-commit.txt naming the
    *  tag at the update's commit and its signature by the installed key. */
   release?: Release;
@@ -314,8 +317,9 @@ interface Release {
 /** One update, whole: what npm was asked to do, and the run's log as the result file carries it. */
 function runUpdate(
   script: "update.sh" | "update.ps1",
-  c: Case,
+  given: Case,
 ): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; readme: string; serverPid: number; restartPending: boolean } {
+  const c: Case = given.tip ? given : { tag: { name: NEXT, pushed: true }, ...given };
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -556,7 +560,8 @@ for (const [script, available] of SCRIPT_LIST) {
     // npm ci empties node_modules before it fails. A retry landing on a commit whose lockfile
     // matches the last finished build's would find nothing to install, if that record survived.
     test("a retry after a failed npm ci reinstalls, even onto a commit that undoes the update", () => {
-      const r = runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev", revertAfterFailure: true });
+      // A retry that lands on another commit: the tip, followed by hand with the override.
+      const r = runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev", revertAfterFailure: true, tip: true, allowUnsigned: true });
       assert.notEqual(r.head, r.second, "the retry landed on the revert");
       assert.deepEqual(r.calls, ["ci --include=dev", "run build"]);
     });
@@ -742,7 +747,7 @@ for (const [script, available] of SCRIPT_LIST) {
     });
 
     test("following a tip the checkout is already past fails rather than reporting an update it did not make", () => {
-      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], aheadOfOrigin: true, fails: true });
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tip: true, allowUnsigned: true, aheadOfOrigin: true, fails: true });
       assert.notEqual(r.head, r.second, "the checkout stays on its own commit");
       assert.deepEqual(r.calls, [], "nothing is installed or built");
       assert.match(r.log, /\[update\] the checkout is not at origin\/main \([0-9a-f]{12}\) after the move \(a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it\) - refusing/);
@@ -768,27 +773,35 @@ for (const [script, available] of SCRIPT_LIST) {
       refused({ changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: true }, trackSwitch: true, stepDown: UNSIGNED_ERA }, /the first release with a signed manifest - refusing a rollback/);
     });
 
-    test("with no release tag, a track that has releases refuses to follow its tip", () => {
-      refused({ changes: ["renderer/app/x.tsx"], olderTagOnTrack: true }, new RegExp(`\\[update\\] no release tag was given, but main has releases \\(newest ${esc(OLDER_SIGNED)}\\) - refusing to follow its tip unverified; nothing was changed`));
+    test("with no release tag and the override, a track that has releases refuses to follow its tip", () => {
+      refused({ changes: ["renderer/app/x.tsx"], tip: true, allowUnsigned: true, olderTagOnTrack: true }, new RegExp(`\\[update\\] no release tag was given, but main has releases \\(newest ${esc(OLDER_SIGNED)}\\) - refusing to follow its tip unverified; nothing was changed`));
     });
 
-    test("an origin that moves the release tags off the branch cannot lead a box running a signed release onto its tip", () => {
-      refused(
-        { changes: ["renderer/app/x.tsx"], installed: INSTALLED, olderTagOnTrack: true, tagMovedOffTrack: true },
-        new RegExp(`\\[update\\] no release tag was given, but the installed v${esc(INSTALLED)} is a signed release - refusing to follow the tip of main unverified \\(to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1\\); nothing was changed`),
-      );
+    test("an origin that moves the release tags off the branch cannot lead a box onto its tip", () => {
+      for (const installed of [INSTALLED, TIP_INSTALL]) {
+        refused(
+          { changes: ["renderer/app/x.tsx"], tip: true, installed, olderTagOnTrack: true, tagMovedOffTrack: true },
+          /\[update\] no release tag was given - refusing to follow the tip of main unverified \(to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1\); nothing was changed/,
+        );
+      }
       // The override set by hand follows it on purpose, and says it is unverified.
-      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], installed: INSTALLED, olderTagOnTrack: true, tagMovedOffTrack: true, allowUnsigned: true });
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tip: true, installed: INSTALLED, olderTagOnTrack: true, tagMovedOffTrack: true, allowUnsigned: true });
       assert.equal(r.head, r.second);
-      assert.match(r.log, new RegExp(`\\[update\\] following the tip of origin/main UNVERIFIED over the signed v${esc(INSTALLED)}, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`));
+      assert.match(r.log, /\[update\] following the tip of origin\/main UNVERIFIED, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set/);
     });
 
     test("only a release check's explicit pass installs a pinned release: every other exit refuses, said or silent, 3 included", () => {
       const said = "[update] something the release check printed";
-      // The unverified go-ahead is kept for the two runs that have one (a track that has
-      // never released, and a hand run with the override), and silent it refuses there too.
-      refused({ changes: ["renderer/app/x.tsx"], brokenGate: 3 }, /\[update\] the release check \(scripts\/update-gate\.ts\) exited 3 without deciding - refusing; nothing was changed/);
+      // The unverified go-ahead is kept for a hand run with the override alone, and silent
+      // it refuses there too. Without the override a tip is refused like a pinned release.
+      refused({ changes: ["renderer/app/x.tsx"], tip: true, allowUnsigned: true, brokenGate: 3 }, /\[update\] the release check \(scripts\/update-gate\.ts\) exited 3 without deciding - refusing; nothing was changed/);
       refused({ ...next, brokenGate: 3, allowUnsigned: true }, /\[update\] the release check \(scripts\/update-gate\.ts\) exited 3 without deciding - refusing; nothing was changed/);
+      refused({ changes: ["renderer/app/x.tsx"], tip: true, brokenGate: 3, brokenGateSays: said }, /\[update\] the release check \(scripts\/update-gate\.ts\) let origin\/main through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed/);
+      // Its reason is a line of its own that starts with "[update] ", in both scripts:
+      // the tag anywhere else in what it printed is not a decision.
+      for (const status of [1, 3]) {
+        refused({ ...next, allowUnsigned: true, brokenGate: status, brokenGateSays: "node: [update] a crash that quotes the tag" }, new RegExp(`\\[update\\] the release check \\(scripts/update-gate\\.ts\\) exited ${status} without deciding - refusing; nothing was changed`));
+      }
       for (const status of [1, 2, 3, 7, 42]) {
         for (const says of [undefined, said]) {
           const why =
@@ -834,10 +847,13 @@ for (const [script, available] of SCRIPT_LIST) {
       }
     });
 
-    test("with no release tag, a track that has never released follows its tip, and says it is unverified", () => {
-      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"] });
+    test("with no release tag, a track that has never released follows its tip only with the override, and says it is unverified", () => {
+      for (const installed of [INSTALLED, TIP_INSTALL]) {
+        refused({ changes: ["renderer/app/x.tsx"], tip: true, installed }, /\[update\] no release tag was given - refusing to follow the tip of main unverified/);
+      }
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tip: true, allowUnsigned: true });
       assert.equal(r.head, r.second);
-      assert.match(r.log, /\[update\] following the tip of origin\/main, which has never released: unverified, since no signed release exists to check it against/);
+      assert.match(r.log, /\[update\] following the tip of origin\/main UNVERIFIED, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set/);
       assert.deepEqual(r.fetchCalls, []);
     });
   });

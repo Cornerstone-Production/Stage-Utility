@@ -52,7 +52,7 @@ export class GitStrategy implements UpdateStrategy {
       // A rollback past the version rules is for a person at a shell, never a run
       // the server starts: a service unit that set it would carry it into every update.
       STAGE_UPDATE_ALLOW_UNSIGNED: "",
-      // The release to land on; a track never released follows its tip.
+      // The release to land on. Without one the script refuses to follow the tip.
       ...(o.version ? { STAGE_UPDATE_TAG: o.version } : {}),
     };
     if (this.platform === "win32") {
@@ -77,7 +77,8 @@ interface CheckoutIo {
  * from GitStrategy: a declared tarball inside a checkout checks this way.
  *
  * Tags, not the branch tip: the release workflow tests and builds before it
- * tags, and the tip may still be in CI. A track with no tags follows its tip.
+ * tags, and the tip may still be in CI. A track with no tags has nothing to install:
+ * the update script refuses its tip unless run by hand with the override.
  */
 export class CheckoutCheck {
   /** Tags whose hold has been logged, so an hourly check says it once. */

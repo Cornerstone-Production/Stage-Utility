@@ -402,8 +402,8 @@ A server follows **tags, not the tip of its branch**. A tag is cut only after li
 type-check, tests and the build have all passed, so a failed build cannot reach a
 display. Work that has merged but not yet released is reported as such rather than
 counted as an available update, so a track stalled on a red build reads as *waiting*
-rather than *up to date*. A branch with no tags falls back to following its tip,
-unverified, on a box that has never run a signed release. A git checkout moves to a tag only once the release's signed manifest
+rather than *up to date*. A branch with no tags has nothing signed to install: its tip
+is followed only by an update run by hand with `STAGE_UPDATE_ALLOW_UNSIGNED=1`. A git checkout moves to a tag only once the release's signed manifest
 verifies against the key it already has, and never to an older version unless the
 operator switched tracks ([A release must be
 signed](updates-and-logs.md#a-release-must-be-signed)).

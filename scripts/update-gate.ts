@@ -9,7 +9,7 @@
 // checkout, and act on the exit status:
 //
 //   0  go ahead once the release's signed manifest verifies (the script checks it)
-//   3  go ahead unverified: the line printed says why that is allowed
+//   3  go ahead unverified, only with STAGE_UPDATE_ALLOW_UNSIGNED=1: the line printed says why
 //   1  refuse: the line printed says why, and nothing is changed
 //
 // Anything else is a failure of this script, which the update scripts also refuse.
@@ -27,12 +27,10 @@
 //   with STAGE_UPDATE_STEP_DOWN naming exactly this tag, a release on the chosen
 //   track. updater.ts sets that for switchTrack's launch alone. Its signature is
 //   still checked.
-// - No tag means the track has never released and the box follows its branch tip,
-//   which nothing signs. Allowed only when the track has no release tags at all,
-//   and never on a box already running FIRST_SIGNED or later: the track's tags come
-//   from the fetch, so an origin that moved them off the branch would otherwise
-//   steer a box that has run signed code onto an unsigned tip. The hand-set
-//   override lets such a box follow a tip on purpose, logged as unverified.
+// - No tag means following the branch tip, which nothing signs. Refused, unless
+//   the same override is set by hand, and then only on a track with no release
+//   tags at all; it is logged as unverified. The server passes no tag only when it
+//   could not pin one, so an unattended run never follows a tip.
 //
 // The server never passes STAGE_UPDATE_ALLOW_UNSIGNED on (main/services/update/
 // git-strategy.ts blanks it), so the override reaches this only from a hand-run update.
@@ -81,28 +79,17 @@ export function decide(i: GateInput): GateDecision {
   const first = parseTag(FIRST_SIGNED) as ParsedTag;
 
   if (i.tag === "") {
-    if (!installed) return refuse(`no release tag was given and the installed version could not be read from HEAD:package.json - refusing to follow the tip of ${branch} unverified`);
-    // Read from the installed tree, not the fetch, so an origin cannot talk it down.
-    // The override lifts this refusal alone: the track must still have no releases.
-    const signedBox = compareTags(installed, first) >= 0;
-    if (signedBox && !i.allowUnsigned) {
-      return refuse(
-        `no release tag was given, but the installed ${installed.tag} is a signed release - refusing to follow the tip of ${branch} unverified ` +
-          "(to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1)",
-      );
+    // A tip is never signed. Only a hand run with the override follows one, and the
+    // fetched tags are not read before that is settled.
+    if (!i.allowUnsigned) {
+      return refuse(`no release tag was given - refusing to follow the tip of ${branch} unverified (to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1)`);
     }
+    // The override lifts that refusal alone: the track must still have no releases.
     const tags = i.trackTags();
     if (tags === null) return refuse(`no release tag was given and the release tags on ${branch} could not be listed - refusing to follow its tip unverified`);
     const newest = latestOnTrack(tags, i.branch);
     if (newest) return refuse(`no release tag was given, but ${branch} has releases (newest ${shown(newest.tag)}) - refusing to follow its tip unverified`);
-    return {
-      status: GO_UNVERIFIED,
-      lines: [
-        signedBox
-          ? `[update] following the tip of origin/${branch} UNVERIFIED over the signed ${installed.tag}, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`
-          : `[update] following the tip of origin/${branch}, which has never released: unverified, since no signed release exists to check it against`,
-      ],
-    };
+    return { status: GO_UNVERIFIED, lines: [`[update] following the tip of origin/${branch} UNVERIFIED, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`] };
   }
 
   const target = parseTag(i.tag);

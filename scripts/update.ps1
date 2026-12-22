@@ -114,8 +114,9 @@ try {
   Write-Progress-Step "pull"
   # A tag is verified code (the release workflow tests and builds before tagging);
   # the branch tip may still be in CI or have failed it. The tag is resolved by the
-  # server, which orders versions properly. Empty = the track has never released,
-  # so follow the tip rather than refusing to update at all. Set and missing fails.
+  # server, which orders versions properly. Empty = the server pinned no release: the
+  # tip is followed only by a hand run with the override (scripts/update-gate.ts).
+  # Set and missing fails.
   $tag = $env:STAGE_UPDATE_TAG
   "[update] git fetch --tags --force origin $branch" | Out-File -Append $log
   git fetch --tags --force origin $branch *>> $log; if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
@@ -163,25 +164,26 @@ try {
     }
   }
   # May this box move to $tag at all (scripts/update-gate.ts: no older version, no
-  # unsigned release, no unverified tip on a track that releases), and is it ours?
+  # unsigned release, no unverified tip without the override), and is it ours?
   # Any doubt refuses, as in update.sh. The branch goes first: an empty tag is dropped
   # from a native command's arguments by Windows PowerShell.
   $gate = @(node --no-warnings (Join-Path $repo "scripts/update-gate.ts") $branch $tag 2>&1)
   $gateRc = $LASTEXITCODE
   if ($gate.Count -gt 0) { ($gate | ForEach-Object { "$_" }) | Out-File -Append $log }
   # Only a decision goes ahead, as in update.sh: 0 (verify the release) or 3 (unverified,
-  # saying why). Anything else, either silent, or any other status, refuses.
+  # saying why on a line that starts with "[update] "). Anything else, either silent, or
+  # any other status, refuses.
   $said = [bool]($gate | Where-Object { "$_".StartsWith("[update] ") })
   if ($gateRc -ne 0 -and -not (($gateRc -eq 1 -or $gateRc -eq 3) -and $said)) {
     "[update] the release check (scripts/update-gate.ts) exited $gateRc without deciding - refusing; nothing was changed" | Out-File -Append $log
     throw "release $tag refused"
   }
   if ($gateRc -eq 1) { throw "release $tag refused" }
-  # Fail closed, as in update.sh: unverified only for a track that has never released or
-  # a hand run with the override.
-  if ($gateRc -eq 3 -and $tag -and $env:STAGE_UPDATE_ALLOW_UNSIGNED -ne "1") {
-    "[update] the release check (scripts/update-gate.ts) let $tag through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed" | Out-File -Append $log
-    throw "release $tag refused"
+  # Fail closed, as in update.sh: unverified only for a hand run with the override, a
+  # pinned release and a branch tip alike.
+  if ($gateRc -eq 3 -and $env:STAGE_UPDATE_ALLOW_UNSIGNED -ne "1") {
+    "[update] the release check (scripts/update-gate.ts) let $target through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed" | Out-File -Append $log
+    throw "release $target refused"
   }
   if ($gateRc -eq 0) {
     # Is it ours? As in update.sh: scripts/verify-release.ts, run from this working

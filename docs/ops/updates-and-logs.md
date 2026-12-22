@@ -15,8 +15,9 @@ The target is a **release tag**, not the tip of the branch — see
 somehow diverged fails loudly instead of having its history rewritten underneath it.
 A tag the server picked that is not on origin after the fetch fails the run (`[update]
 release tag v1.28.0 is not on origin after the fetch - refusing to update to the branch
-tip instead`) with nothing changed; only a track that has never released follows its
-tip, and only on a box that has never run a signed release. The fetch takes tags with `--force`, so a stale local copy of a tag gives way
+tip instead`) with nothing changed; a run given no tag at all refuses to follow the tip
+unless a person runs it by hand with the override (see [A release must be
+signed](#a-release-must-be-signed)). The fetch takes tags with `--force`, so a stale local copy of a tag gives way
 to GitHub's. Before the fetch, the server reads the commit GitHub names for the tag (its
 `git/ref/tags` entry, peeled through an annotated tag) and the script refuses a
 fetched tag at any other commit (`[update] release tag v1.28.0 is at <commit> after
@@ -97,31 +98,31 @@ installed version from `HEAD:package.json`):
 - **A check that does not decide.** Only a decision the check says goes ahead: a pass
   (then the signature decides) or an unverified go-ahead naming why. Every other exit,
   or either of those silent, refuses: `[update] the release check
-  (scripts/update-gate.ts) exited N without deciding - refusing`. An unverified
-  go-ahead for a pinned release on a run without `STAGE_UPDATE_ALLOW_UNSIGNED=1`
-  refuses too, whatever the check said: `[update] the release check
+  (scripts/update-gate.ts) exited N without deciding - refusing`. Its reason must be
+  a line that starts with `[update] `; the words anywhere else in what it printed do
+  not count. An unverified go-ahead on a run without `STAGE_UPDATE_ALLOW_UNSIGNED=1`,
+  for a pinned release or a branch tip, refuses too, whatever the check said:
+  `[update] the release check
   (scripts/update-gate.ts) let v1.32.0 through unverified without
   STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing`.
 - **Nothing to judge by.** `[update] the installed version could not be read from
-  HEAD:package.json, so a downgrade cannot be told from an update - refusing v1.32.0`;
-  with no release tag, `[update] no release tag was given and the installed version
-  could not be read from HEAD:package.json - refusing to follow the tip of beta
-  unverified`, or `[update] no release tag was given and the release tags on beta
-  could not be listed - refusing to follow its tip unverified`.
-- **No release to check.** A track that has never released follows its branch tip,
-  which nothing signs: `[update] following the tip of origin/beta, which has never
-  released: unverified, since no signed release exists to check it against`. A track
-  that has releases must name one: `[update] no release tag was given, but main has
-  releases (newest v1.31.2) - refusing to follow its tip unverified`. A box running
-  `FIRST_SIGNED` or later never follows a tip, whatever the fetched tags say, since an
-  origin could move them off the branch: `[update] no release tag was given, but the
-  installed v1.32.0 is a signed release - refusing to follow the tip of main
-  unverified (…)`. To follow the tip of a track that has no releases on purpose, run
-  the update by hand with
-  `STAGE_UPDATE_ALLOW_UNSIGNED=1` and no `STAGE_UPDATE_TAG` (the server never passes
-  the override on, so only a hand run can); it says so:
-  `[update] following the tip of origin/main UNVERIFIED over the signed v1.32.0,
-  because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`.
+  HEAD:package.json, so a downgrade cannot be told from an update - refusing v1.32.0`.
+- **No release to check.** A branch tip is signed by nothing, so a run given no
+  release tag refuses it, whatever the box runs and whatever the fetched tags say:
+  `[update] no release tag was given - refusing to follow the tip of main unverified
+  (to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1)`.
+  The server gives none when its track has no release tags (a fork, or a branch that
+  has never released), and when it could not work out the newest release, which
+  `[updater]` says: `could not resolve the newest release on main; the update script
+  is given none and refuses — …`. To follow the tip of a track that has no releases on
+  purpose, run the update by hand with `STAGE_UPDATE_ALLOW_UNSIGNED=1` and no
+  `STAGE_UPDATE_TAG` (the server never passes the override on, so only a hand run
+  can). It still refuses a track that has releases (`[update] no release tag was given,
+  but main has releases (newest v1.31.2) - refusing to follow its tip unverified`) or
+  whose tags cannot be listed (`[update] no release tag was given and the release tags
+  on main could not be listed - refusing to follow its tip unverified`), and otherwise
+  says what it did: `[update] following the tip of origin/main UNVERIFIED, because
+  STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`.
 
 **Newer than the latest release.** A checkout with commits on top of the newest
 release on its track, and still that release's version, has nothing to install. It is
@@ -654,7 +655,7 @@ a path or a credential. If you see one, report it.
 | `[tsl]` | Connection state to a Ross multiviewer over TSL UMD, and an unreachable one once per outage ([Connection outages](#connection-outages)): [Ross MultiViewer](../integrations/ross-tsl.md); browser-side, TSL feeds that could not be saved |
 | `[ui]` | Browser-side: a page or screen crashing while it drew, with the error and the names of the components it was in, never their props or state. Not sent from the public ServiceCue page, which has no log |
 | `[update-log]` | `update.log` not taking a write: the cause, once per outage, and a recovery line. The line is on `/log` already and is not kept for a retry, so the last update's activity may be missing after the restart: [Diagnosing a failed (or slow) update](#diagnosing-a-failed-or-slow-update) |
-| `[updater]` | The update flow described above, including a one-line install's installer download that failed or came back empty (`could not download the installer from <url>: <error>`), a stalled update marked, then stopped at the 60-minute hard ceiling, a stop that did not take (`could not stop the update script …`), and a new one refused until it exits; on a Homebrew install, the tap's formula version unreadable (`could not read the Homebrew tap's formula version (<why>)`: no release is held back as still building), once per stretch of failures with a reminder if it goes on, and `reads the Homebrew tap's formula version again`; an update, track switch or restart that went ahead of a service under way by override (`… went ahead while a service is under way (…): the update lock was overridden, as asked`); a tag held back until its release is published, and the releases being unreadable so none is; a checkout newer than the latest release (`this install is newer than v<version>, the latest release on <track>; it will update at the next one`, once per release) and a run that finished with nothing to install ([A release must be signed](#a-release-must-be-signed)); What's new failing to read the running release's notes (`could not load the release notes for v<version>: <why>`), or reading them and failing to keep them (`fetched the release notes for v<version> but could not keep them: <why>`); a file `.gitattributes` pins (`-text`) checked out again because, with every CRLF made LF, it was byte for byte the committed file, before the dirty-tree check, and each such file it could not check (`could not check <file> for line ends .gitattributes pins`, with why); and (browser side) the update lock failing to read, and What's new's request for the notes failing (`could not read the release notes for What's new: <why>`); browser-side, the release notice that could not be read or dismissed |
+| `[updater]` | The update flow described above, including a one-line install's installer download that failed or came back empty (`could not download the installer from <url>: <error>`), a stalled update marked, then stopped at the 60-minute hard ceiling, a stop that did not take (`could not stop the update script …`), and a new one refused until it exits; on a Homebrew install, the tap's formula version unreadable (`could not read the Homebrew tap's formula version (<why>)`: no release is held back as still building), once per stretch of failures with a reminder if it goes on, and `reads the Homebrew tap's formula version again`; an update, track switch or restart that went ahead of a service under way by override (`… went ahead while a service is under way (…): the update lock was overridden, as asked`); a tag held back until its release is published, and the releases being unreadable so none is; a checkout newer than the latest release (`this install is newer than v<version>, the latest release on <track>; it will update at the next one`, once per release) and a run that finished with nothing to install ([A release must be signed](#a-release-must-be-signed)); the newest release on a track that could not be worked out, so the update script is given none and refuses (`could not resolve the newest release on <track>; the update script is given none and refuses — <why>`); What's new failing to read the running release's notes (`could not load the release notes for v<version>: <why>`), or reading them and failing to keep them (`fetched the release notes for v<version> but could not keep them: <why>`); a file `.gitattributes` pins (`-text`) checked out again because, with every CRLF made LF, it was byte for byte the committed file, before the dirty-tree check, and each such file it could not check (`could not check <file> for line ends .gitattributes pins`, with why); and (browser side) the update lock failing to read, and What's new's request for the notes failing (`could not read the release notes for What's new: <why>`); browser-side, the release notice that could not be read or dismissed |
 | `[video-export]` | Exporting video feeds: the count, and whether passwords or relay ports were included: [Moving feeds between servers](../integrations/video-feeds.md#moving-feeds-between-servers) |
 | `[video-import]` | Importing video feeds: how many were added, replaced, kept, already the same or skipped (with the reason), and whether passwords or relay ports were applied; a failed import whose undo of the passwords cleared for moved feeds failed too: [Moving feeds between servers](../integrations/video-feeds.md#moving-feeds-between-servers) |
 | `[video]` | Relay starts (once per process), exits and restarts, downloads and checksums, port conflicts, a relay left over from the last run, the relay not answering, reconcile and proxy failures, feeds going live, delayed or offline, a pull feed's device not answering the relay's dial or the page's camera check, B-frames detected, a push feed's password rotating, a pull feed's stored password cleared because its address moved to another camera or off an encrypted scheme, or because a new feed landed on the slot of an earlier one, a feed add or edit whose save failed and whose undo failed too (the feed left stored without its password), the MediaMTX archive that cannot be looked for and can be again, a screen struggling with a feed or playing it smoothly again, and a screen lagging on a feed (holding the delay in its own browser) or no longer; browser-side, a Video widget's feed failing on a screen (once per failing streak: the first failure, a reminder at most every 5 minutes, the recovery), a feed falling back to HLS on a screen and back to WebRTC, a feed refused by a screen's own HLS switch and allowed again, a screen's playback stats failing to read and reading again, a browser refusing a Listen tap's sound or its level meter (once per cause), and a widget crashing: [Video feeds](../integrations/video-feeds.md#logging) |
