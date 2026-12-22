@@ -151,52 +151,113 @@ build script skips the helper jobs and releases as before.
 Both architectures build on one Apple silicon runner (`macos-15`), one after the other,
 x86_64 cross-compiled, through `.github/actions/helper-arch`. One that fails does not stop
 the other from building and uploading; the job then ends failed, naming it. When that job
-does not succeed, whether a build failed or GitHub never gave it a runner (it cancels a
-job that waits about 15 minutes for one), a fallback job builds whichever zips are
-missing on GitHub's Intel Mac runner (`macos-15-intel`), a separate pool, from the same
-tagged tree and with the same checks. Nothing those checks do runs the built app, so an
-arm64 build is checked on Intel as it is on Apple silicon. The archives are built beside
-the helper; publishing waits for the helper job and its fallback, each bounded at 90
-minutes.
+does not succeed, whether a build failed or GitHub never gave it a runner, a fallback job
+builds whichever zips are missing on GitHub's Intel Mac runner (`macos-15-intel`), a
+separate pool, from the same tagged tree and with the same checks. (A job left waiting
+for a macOS runner has been seen cancelled after about 15 minutes, as v1.31.0's arm64 job
+was; GitHub does not document that limit.) Nothing those checks do runs the built app, so
+an arm64 build is checked on Intel as it is on Apple silicon. The archives are built
+beside the helper; publishing waits for the helper job and its fallback, each bounded at
+90 minutes.
 
-An architecture that neither job built is handled by the kind of release:
-
-- **A beta** is published without that zip and its signature, with an error annotation
-  naming the architecture. The next beta carries it.
-- **A stable release** is not published. The artifacts job stops before `gh release
-  create` with an error naming the architecture:
-
-  ```
-  Mac output helper: no helper build for arm64, so v1.31.1 is not published: a stable release cannot be added to once it is out. Re-run failed jobs on this run to build arm64 and publish v1.31.1 with every asset; nothing is tagged or bumped again.
-  ```
-
-  The tag stays pushed with no release, which no server updates to. Press **Re-run failed
-  jobs** on that run (`gh run rerun <run-id> --failed`) within a week. GitHub re-runs the
-  failed and cancelled jobs and the jobs that need them, so the helper builds again (on the
-  fallback if Apple silicon is still short), the `sign` job signs both zips, and the
-  artifacts job publishes every asset. The jobs that succeeded are not re-run and keep
-  their outputs, so the release job does not bump or tag again, and the archives are
-  taken from the first attempt's artifact; every release artifact is kept for 7 days. Do
-  not press **Re-run all jobs**: the release job runs again, finds the version already
-  tagged, and stands down, publishing nothing. The same happens when the release job
-  itself failed after it tagged (its status write, say), since re-running the failed
-  jobs then includes it; in that case re-run the `helper` job from its own page instead,
-  which re-runs the jobs after it and leaves the release job's outputs as they were.
+### A release is checked complete before it is published
 
 The assets are made before the release is created, because releases in this
 repository are immutable: a published release cannot be added to, so a missing asset
-cannot be uploaded afterwards, by a rerun or by hand. The next release carries it. The
-artifacts job's last step compares what the release has with what it should and names
-each missing file, on the run page and in the log:
+cannot be uploaded afterwards, by a rerun or by hand. Just before `gh release create`,
+the artifacts job's **Check the release is complete** step compares what the release
+would carry with every file a release of that tree must carry
+(`scripts/release-assets.ts`): an archive for each platform `scripts/build-artifacts.sh`
+builds, `kiosk-windows.ps1.sig`, and, when the tagged tree has the helper, each
+architecture's zip and its `.sig`. A `sign` job that failed or never ran leaves every
+signature missing, and so does a set that does not verify, since a partial set is never
+attached.
+
+- **A beta** is published without what is missing, with an error annotation naming each
+  file. The next beta carries it.
+
+  ```
+  [release] v1.29.1-beta.5 published without: StageUtilityOutput-x86_64.zip, StageUtilityOutput-x86_64.zip.sig; a published release cannot be added to, so the next release carries them
+  ```
+
+- **A stable release** is not published. The step stops the job, naming every missing
+  file and the jobs that make them (`archives`, `helper`, `sign`). The tag stays pushed
+  with no release, which no server updates to. How to recover depends on whether the
+  release job, which tagged, succeeded, and the message says which.
+
+Re-running the failed jobs of a beta published short builds what failed but cannot
+attach it: the artifacts job finds the release published, skips creating it, and the
+check names the gap again, from the release's own assets.
+
+#### Recovering a stopped stable release
+
+**The release job succeeded** (the usual case, a helper build or the signing that
+failed):
 
 ```
-[release] v1.29.1-beta.5 published without: StageUtilityOutput-x86_64.zip, StageUtilityOutput-x86_64.zip.sig; a published release cannot be added to, so the next release carries them
+[release] v1.31.1 is not published: it is missing StageUtilityOutput-arm64.zip, StageUtilityOutput-arm64.zip.sig, and a stable release cannot be added to once it is out. Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; `helper`, `sign` make these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.
 ```
 
-Re-running the failed jobs of a beta published that way builds what failed but cannot
-attach it: the artifacts job finds the release published, skips creating it, and names
-the gap again. It never bumps or tags a second time; the release job that did is not
-re-run.
+Press **Re-run failed jobs** on that run (`gh run rerun <run-id> --failed`) within a
+week. GitHub re-runs the failed jobs and the jobs that depend on them, so the helper
+builds again (on the fallback if Apple silicon is still short), `sign` signs both zips,
+and the artifacts job publishes every asset. The jobs that succeeded are not re-run and
+keep their outputs, so the release job does not bump or tag again, and the archives are
+taken from the first attempt's artifact; every release artifact is kept for 7 days. Do
+not press **Re-run all jobs**: the release job runs again and stands down, publishing
+nothing.
+
+GitHub documents re-running *failed* jobs and does not say whether a *cancelled* job (a
+helper job that never got a runner, say) counts as one. If the re-run leaves a cancelled
+job as it was, re-run each cancelled one by hand from its own page on the run, in this
+order, skipping any that succeeded: `helper`, `helper-fallback`, `sign`, then
+`artifacts`. Re-running a job from its page also re-runs the jobs after it, so starting
+at the first cancelled one is usually enough.
+
+**The release job failed after it tagged** (its status write, say):
+
+```
+[release] v1.31.1 is not published: it is missing StageUtilityOutput-arm64.zip, StageUtilityOutput-arm64.zip.sig, and a stable release cannot be added to once it is out. The release job ended failure after it tagged, so re-run `helper`, `sign` from their own pages on this run (each also re-runs the jobs after it, this one included), and nothing else: a re-run of the release job stands the run down and leaves v1.31.1 unpublished.
+```
+
+Do not press **Re-run failed jobs** or **Re-run all jobs** here. Either re-runs the
+release job, which finds the version tagged and stands down, and every job after it is
+skipped. Re-run the named jobs from their own pages instead: a job re-run that way
+re-runs the jobs that depend on it, and the release job keeps its outputs from the
+attempt that tagged.
+
+**If the release job was re-run anyway**, the run can no longer publish that tag: its
+newest attempt says nothing was tagged, so every job after the release job skips, in a
+re-run of any of them too. A new run cannot either: on `main` it measures from the
+newest stable tag, which is this one, and finds nothing to release. Do not delete the
+tag: `package.json` on `main` is already at its version, and every later run would fail
+at `npm version`. Two ways out:
+
+- **Publish it by hand** from the run's artifacts, when they are all there (the first
+  attempt's archives, both helper zips and the signatures; they are kept 7 days):
+
+  ```bash
+  gh run download <run-id> -n archives -D dist
+  gh run download <run-id> -p 'output-helper-*' -D helper-dist   # one folder per architecture
+  gh run download <run-id> -n release-signatures -D sig-dist
+  git checkout v<version>
+  node --no-warnings scripts/release-notes.ts <version> v<previous stable> > notes.md
+  gh release create v<version> --verify-tag --title v<version> --notes-file notes.md --latest \
+    dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig
+  ```
+
+  Check each signature first (`openssl dgst -sha256 -verify
+  scripts/kiosk/release-signing.pub.pem -signature sig-dist/<name>.sig <file>`, the
+  launcher's file being `git show v<version>:scripts/kiosk/kiosk-windows.ps1`), and that
+  the asset list is the one above, before you create it: a published release cannot be
+  corrected.
+
+- **Release the next version.** When a missing file was never built or signed, it
+  cannot be published by hand (the signing key is only in the `release` environment).
+  Leave the tag unpublished, which no server updates to, and land the next releasable
+  change on `main`: it releases as the next patch, measured from this tag, with every
+  asset. Its notes are generated from this tag too, so add what the unpublished
+  version carried to that release's notes by hand.
 
 The app is compiled fresh for every release, since the version is stamped into it and
 the helper's updater compares that. What is cached between release runs is the
@@ -223,10 +284,11 @@ helper's zips from the helper job's artifact, and verifies each signature agains
 committed public key. The artifacts job checks the set again before it attaches it: one
 signature per payload, each verifying. No secret, or a secret that is not the committed
 key's private half, stops the run before it tags. A signing failure after the tag does
-not cost the release: it is published without signatures and the run carries an
+not lose the tag: a beta is published without signatures and the run carries an
 error annotation, and every Mac helper and Windows kiosk refuses that release, staying
-on the version it has, until a signed one. A partial or mismatched set is never
-attached.
+on the version it has, until a signed one; a stable release is stopped by the
+[completeness check](#a-release-is-checked-complete-before-it-is-published) and
+re-run. A partial or mismatched set is never attached.
 
 ### A tag that moved is not published
 
