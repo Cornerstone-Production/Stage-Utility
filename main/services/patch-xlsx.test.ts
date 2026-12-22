@@ -143,6 +143,16 @@ describe("parseXlsx reads a real sheet as read-excel-file did", () => {
 });
 
 // Every reach below is only just past a limit; the far reaches of the reports run in the child below.
+/** `parts`' workbook relationships with the first sheet, shared strings and styles at these targets. */
+function relsTargeting(parts: Record<string, Uint8Array>, sheet: string, sharedStrings: string, styles: string): Record<string, Uint8Array> {
+  const target = { worksheet: sheet, sharedStrings, styles };
+  const xml = new TextDecoder().decode(parts["xl/_rels/workbook.xml.rels"]);
+  let edits = 0;
+  const edited = xml.replace(/(Type="[^"]*\/(worksheet|sharedStrings|styles)" Target=")[^"]*"/g, (_, head: string, kind: keyof typeof target) => (edits++, `${head}${target[kind]}"`));
+  assert.equal(edits, 3, xml);
+  return { "xl/_rels/workbook.xml.rels": new TextEncoder().encode(edited) };
+}
+
 describe("parseXlsx refuses past its limits, saying which and what to do", () => {
   it("refuses an upload over the size limit without opening it", async () => {
     await assert.rejects(parseXlsx(Buffer.alloc(XLSX_MAX_BYTES + 1, 1).toString("base64")), refusedWith(/over the 5 MB the import reads\. Save the patch sheet/));
@@ -210,6 +220,20 @@ describe("parseXlsx refuses past its limits, saying which and what to do", () =>
     await assert.rejects(parseXlsx(b64(await withTail(`${"<a>".repeat(XLSX_MAX_DEPTH)}${"</a>".repeat(XLSX_MAX_DEPTH)}`))), refusedWith(/nests its tags more than 64 deep/));
   });
 
+  it("refuses a workbook that names one part for two jobs, through a relationship or the default name", async () => {
+    const parts = unzipSync(await workbook(3, 3));
+    for (const [sheet, sharedStrings, styles] of [
+      ["worksheets/sheet1.xml", "worksheets/sheet1.xml", "styles.xml"],
+      ["worksheets/sheet1.xml", "sharedStrings.xml", "worksheets/sheet1.xml"],
+      ["workbook.xml", "sharedStrings.xml", "styles.xml"],
+    ]) {
+      await assert.rejects(parseXlsx(b64(zipSync({ ...parts, ...relsTargeting(parts, sheet!, sharedStrings!, styles!) }))), refusedWith(/names one part for more than one job/), `${sheet} ${sharedStrings} ${styles}`);
+    }
+    // No shared strings relationship: the sheet at the name the strings are read from by default.
+    const rels = new TextDecoder().decode(parts["xl/_rels/workbook.xml.rels"]).replace(/<Relationship [^>]*\/sharedStrings"[^>]*\/>/, "").replace("worksheets/sheet1.xml", "sharedStrings.xml");
+    await assert.rejects(parseXlsx(b64(zipSync({ ...parts, "xl/_rels/workbook.xml.rels": new TextEncoder().encode(rels) }))), refusedWith(/names one part for more than one job/));
+  });
+
   it("throws, rather than reading a short sheet, on a sheet cut off mid-way", async () => {
     const cut = editSheet(await workbook(3, 3), (x) => x.slice(0, x.indexOf("</sheetData>") - 10));
     await assert.rejects(parseXlsx(b64(cut)), (err: unknown) => err instanceof Error && !(err instanceof Refused));
@@ -266,6 +290,16 @@ const PROBES: Record<string, Probe> = {
   "deep-nesting": { build: () => withTail(fill("<a>")), status: 400, says: /nests its tags/ },
   "long-comment": { build: () => withTail(`<!--${fill("x")}-->`), status: 400 },
   "parts-past-the-total": { build: async () => editSheet(await withTail(fill("<row/>")), (x) => x.replace("</styleSheet>", `<x>${fill("<xf/>")}</x></styleSheet>`), "xl/styles.xml"), status: 400, says: /unpacks to more than 8 MB/ },
+  // The sheet, the shared strings and the styles all one 8 MB part, which was read three times.
+  "one-part-three-roles": {
+    build: async () => {
+      const parts = unzipSync(await workbook(3, 3));
+      parts["xl/q.xml"] = new TextEncoder().encode(`<x>${fill("<q/>")}</x>`);
+      return Buffer.from(zipSync({ ...parts, ...relsTargeting(parts, "q.xml", "q.xml", "q.xml") }));
+    },
+    status: 400,
+    says: /names one part for more than one job/,
+  },
   "parts-never-read": {
     build: async () => {
       const parts = unzipSync(await workbook(3, 3));

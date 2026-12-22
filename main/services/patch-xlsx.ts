@@ -205,7 +205,11 @@ function readWorkbook(parts: Map<string, Uint8Array>): Workbook {
     },
   });
   if (!found.sheet) throw new Error("the workbook's first sheet has no part");
-  return { sheet: found.sheet, sharedStrings: found.sharedStrings ?? "xl/sharedStrings.xml", styles: found.styles ?? "xl/styles.xml", epoch1904: epoch1904 ?? false };
+  const workbook = { sheet: found.sheet, sharedStrings: found.sharedStrings ?? "xl/sharedStrings.xml", styles: found.styles ?? "xl/styles.xml", epoch1904: epoch1904 ?? false };
+  // Each part is read once: one 8 MB part named as the sheet, the text and the styles would be read three times.
+  const read = ["xl/workbook.xml", "xl/_rels/workbook.xml.rels", workbook.sheet, workbook.sharedStrings, workbook.styles];
+  if (new Set(read).size < read.length) throw new Refused(`That .xlsx names one part for more than one job, which a spreadsheet app never writes. ${SAVE_AGAIN}.`);
+  return workbook;
 }
 
 function readSharedStrings(bytes: Uint8Array | undefined, budget: TextBudget): string[] {
