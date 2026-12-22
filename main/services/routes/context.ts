@@ -250,13 +250,16 @@ export async function readRawBody(
 ): Promise<Buffer> {
   const declared = declaredSize(req, limit);
   let into = declared !== null && declared <= RESERVED_UP_FRONT ? Buffer.allocUnsafe(declared) : null;
+  // No more than the route allows, and no more than the sender declared: past its
+  // own header the body would run off the end of the buffer reserved for it.
+  const bound = Math.min(declared ?? limit, limit);
   let chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const bytes = chunk as Buffer;
     // Checked as it arrives, not just against the header: content-length is the
     // sender's claim and a chunked request does not send one at all.
-    if (total + bytes.byteLength > (declared ?? limit)) {
+    if (total + bytes.byteLength > bound) {
       // Pause, do NOT destroy. Destroying the request tears down the socket, and
       // the 413 written afterwards is silently dropped — the caller saw
       // ECONNRESET on exactly the path this streaming check exists for.

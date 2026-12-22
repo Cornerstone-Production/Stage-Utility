@@ -208,6 +208,9 @@ function recordBigBuffers(size: number): Made {
     [typedArray, "from", "Uint8Array.from"],
     [typedArray.prototype, "slice", "Uint8Array.prototype.slice"],
     [Buffer.prototype, "slice", "Buffer.prototype.slice"],
+    // A copy can leave as a bare ArrayBuffer, wrapped afterwards in a view.
+    [ArrayBuffer.prototype, "slice", "ArrayBuffer.prototype.slice"],
+    [globalThis, "structuredClone", "structuredClone"],
   ];
   let depth = 0;
   const mocks = hooks.map(([owner, key, name]) => {
@@ -224,7 +227,7 @@ function recordBigBuffers(size: number): Made {
       const copied = !(name === "Buffer.from" && typeof args[0] === "string");
       // Buffer.prototype.slice is a view, so only its typed-array namesake copies.
       const isCopy = name !== "Buffer.prototype.slice";
-      if (depth === 0 && copied && isCopy && out instanceof Uint8Array && out.byteLength >= size) list.push(`${name} ${out.byteLength}`);
+      if (depth === 0 && copied && isCopy && (out instanceof Uint8Array || out instanceof ArrayBuffer) && out.byteLength >= size) list.push(`${name} ${out.byteLength}`);
       return out;
     });
   });
@@ -306,6 +309,75 @@ test("a body that declares its size arrives byte for byte", async () => {
     headers: { "content-length": String(sent.length) },
   }) as unknown as http.IncomingMessage;
   assert.ok(sent.equals(await readRawBody(req)));
+});
+
+// Reserved once half has arrived, so what is held stays within twice what was
+// received: one byte short of half reserves nothing, the byte that makes half
+// reserves the one buffer.
+test("a declared body is reserved at half, not before and not after", async () => {
+  const declared = 16 * 1024 * 1024;
+  const stream = new Readable({ read() {} });
+  const req = Object.assign(stream, { headers: { "content-length": String(declared) } }) as unknown as http.IncomingMessage;
+  const almostHalf = Buffer.alloc(declared / 2 - 1, 1);
+  const lastByte = Buffer.from([2]);
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  };
+  const made = recordBigBuffers(declared);
+  const read = readRawBody(req).catch(() => null);
+  try {
+    stream.push(almostHalf);
+    await settle();
+    assert.deepEqual(made.list, [], "reserved before half had arrived");
+    stream.push(lastByte);
+    await settle();
+    assert.deepEqual(made.list, [`Buffer.allocUnsafe ${declared}`], "half had arrived and the body was not reserved once");
+  } finally {
+    made.restore();
+    stream.destroy();
+    await read;
+  }
+});
+
+function chunkedRequest(sent: Buffer, headers: Record<string, string>): http.IncomingMessage {
+  const chunks: Buffer[] = [];
+  for (let at = 0; at < sent.length; at += 64 * 1024) chunks.push(sent.subarray(at, at + 64 * 1024));
+  return Object.assign(Readable.from(chunks), { headers }) as unknown as http.IncomingMessage;
+}
+
+// The declared size is checked against the route's limit before anything is
+// reserved. Without that check the body would be reserved at its declared size
+// once half had arrived, a buffer larger than the route allows.
+test("a declared size over the limit answers 413 and reserves nothing as large as the limit", async () => {
+  const limit = 1024 * 1024;
+  const sent = Buffer.alloc(limit + 1, 1);
+  const req = chunkedRequest(sent, { "content-length": String(limit + 1) });
+  const made = recordBigBuffers(limit);
+  let status: number | undefined;
+  try {
+    await readRawBody(req, limit).catch((err: { status?: number }) => {
+      status = err.status;
+    });
+  } finally {
+    made.restore();
+  }
+  assert.equal(status, 413, "a body declared over the limit was read");
+  assert.deepEqual(made.list, [], "a body declared over the limit was reserved");
+});
+
+// The bytes are copied into a buffer of the declared size, so a sender that goes
+// past its own header is refused rather than read off the end of it.
+test("a body that sends more than it declared is refused at the declared size", async () => {
+  const req = chunkedRequest(Buffer.alloc(200, 1), { "content-length": "100" });
+  let status: number | undefined;
+  const out = await readRawBody(req, 4096).catch((err: { status?: number }) => {
+    status = err.status;
+    return null;
+  });
+  assert.equal(out, null, `a body past its declared size was read as ${out?.length} bytes`);
+  assert.equal(status, 413);
+  const large = chunkedRequest(Buffer.alloc(300_000, 1), { "content-length": "200000" });
+  await assert.rejects(readRawBody(large, 1024 * 1024), { status: 413 }, "a large body past its declared size was read");
 });
 
 // ── The context the dispatcher builds ──────────────────────────────────────
