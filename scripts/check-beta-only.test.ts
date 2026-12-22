@@ -229,3 +229,23 @@ describe("git reads", () => {
     assert.equal(gitCalls(8), gitCalls(2));
   });
 });
+
+describe("a release cycle's log larger than Node's default 1 MiB child-process buffer", () => {
+  it("is read whole rather than failing with ENOBUFS", () => {
+    const dir = makeRepo();
+    commit(dir, "old.txt", "old", "chore: seed");
+    run(dir, ["tag", "v1.0.0"]);
+    commit(dir, "thing.txt", "new", "feat(thing): add the thing");
+    // One commit whose body alone is over 1 MiB, passed as a file so it stays under the argument-size limit.
+    writeFile(dir, "msg.txt", `fix(thing): a change to the new thing\n\n${("y".repeat(99) + "\n").repeat(11_000)}`);
+    writeFile(dir, "thing.txt", "changed");
+    run(dir, ["add", "thing.txt"]);
+    run(dir, ["commit", "-q", "-F", join(dir, "msg.txt")]);
+    const size = Number(run(dir, ["cat-file", "-s", "HEAD"]));
+    assert.ok(size > 1024 * 1024, `the commit is ${size} bytes, not over 1 MiB`);
+
+    const flagged = inRepo(dir, () => findBetaOnlyCandidates("v1.0.0", "v1.0.0"));
+    assert.equal(flagged.length, 1);
+    assert.equal(flagged[0].sharedWith[0].file, "thing.txt");
+  });
+});

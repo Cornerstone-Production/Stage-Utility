@@ -36,7 +36,8 @@ const PATCH_TYPES = new Set<string>(COMMIT_TYPE_FILE.patch.filter((t) => !FEAT_T
 const typeOf = (subject: string) => parseSubject(subject)?.type ?? "";
 
 function git(args: string[]): string {
-  return execFileSync("git", args, { encoding: "utf8" });
+  // No output cap: Node's default (1 MiB) is smaller than one release cycle's log, and a cycle only grows.
+  return execFileSync("git", args, { encoding: "utf8", maxBuffer: Infinity });
 }
 
 function lastStableTag(): string | null {
