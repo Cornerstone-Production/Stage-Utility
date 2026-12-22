@@ -2,6 +2,20 @@ import AppKit
 import QuartzCore
 import StageUtilityOutputCore
 
+/// Where a window goes: a rectangle, in screen coordinates, on one display.
+///
+/// A display output takes the whole display. A placement is a rectangle rather than
+/// a screen so that a window could later take part of one; nothing here assumes a
+/// window is a whole screen.
+struct WindowPlacement: Equatable {
+  var screen: NSScreen
+  var frame: NSRect
+
+  static func fullScreen(of screen: NSScreen) -> WindowPlacement {
+    WindowPlacement(screen: screen, frame: screen.frame)
+  }
+}
+
 /// The window's content: a black field holding the surface's host view, which it
 /// lays out at the size the turn needs and turns about its centre. Nothing here knows
 /// what draws inside the host view.
@@ -39,7 +53,7 @@ private final class TurnedSurfaceView: NSView {
   }
 }
 
-/// A borderless window on a screen, with the surface's host view as its content,
+/// A borderless window at a placement, with the surface's host view as its content,
 /// and what the window counts. The page itself, and everything about loading it, is
 /// the `WebSurface`, which knows nothing of windows or screens, nor which engine
 /// draws it.
@@ -49,17 +63,18 @@ final class WindowDestination: NSObject {
   private var link: CADisplayLink?
   private var ticks = 0
   private var sampleStart = CACurrentMediaTime()
-  private var screen: NSScreen
+  private var placement: WindowPlacement
   private var turned: TurnedSurfaceView?
   private(set) var rotation: Rotation = .none
 
-  init(screen: NSScreen) {
-    self.screen = screen
+  init(placement: WindowPlacement) {
+    self.placement = placement
     super.init()
   }
 
   func attach(_ view: NSView) {
-    let win = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
+    let screen = placement.screen
+    let win = NSWindow(contentRect: placement.frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
     win.isReleasedWhenClosed = false
     win.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
     win.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
@@ -70,7 +85,7 @@ final class WindowDestination: NSObject {
     field.rotation = rotation
     turned = field
     win.contentView = field
-    win.setFrame(screen.frame, display: true)
+    win.setFrame(placement.frame, display: true)
     win.orderFrontRegardless()
     window = win
     startLink(on: screen)
@@ -93,13 +108,13 @@ final class WindowDestination: NSObject {
   }
 
   /// The display moved or changed size: follow it.
-  func move(to new: NSScreen) {
-    let screenChanged = new != screen
-    screen = new
+  func move(to new: WindowPlacement) {
+    let screenChanged = new.screen != placement.screen
+    placement = new
     guard let window else { return }
     if window.frame != new.frame { window.setFrame(new.frame, display: true) }
     // The old display link belongs to the old screen.
-    if screenChanged || window.screen != new { startLink(on: new) }
+    if screenChanged || window.screen != new.screen { startLink(on: new.screen) }
   }
 
   /// Counters since the last call, as the health post reports them.

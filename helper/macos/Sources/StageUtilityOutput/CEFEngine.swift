@@ -86,7 +86,7 @@ enum CEFEngine {
     state = .ready(api)
     // Off the main thread, which also draws every output: a trim reads and
     // writes 5 MB. Only its outcome comes back here, to be logged.
-    _ = Timer.scheduledTimer(withTimeInterval: LogFileCap.checkInterval, repeats: true) { _ in
+    logCapTimer = Timer.scheduledTimer(withTimeInterval: LogFileCap.checkInterval, repeats: true) { _ in
       DispatchQueue.global(qos: .utility).async {
         let outcome = Result { try LogFileCap.enforce(chromiumLog) }
         DispatchQueue.main.async { MainActor.assumeIsolated { logCapOutcome(outcome) } }
@@ -98,6 +98,8 @@ enum CEFEngine {
     return app
   }
 
+  /// Held so the repeating check has an owner; the run loop retains it too.
+  private static var logCapTimer: Timer?
   private static var logCapFailing = false
 
   /// What keeping Chromium's own log under its cap did (see `LogFileCap`). A
