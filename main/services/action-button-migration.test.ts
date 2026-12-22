@@ -136,3 +136,21 @@ describe("a rules write that fails on the Nth rule, with the engine running", ()
     assert.deepEqual(owned, ["view-1/o-1", "view-1/o-2", "view-1/o-3"]);
   });
 });
+
+describe("two passes over the same Buttons at once, with the engine running", () => {
+  test("each Button ends with one rule, and neither pass fails on the other's cue name", async () => {
+    await automationStore.saveRules([]);
+    await viewsStore.save([] as never);
+    await automationEngine.init();
+    const buttons = [1, 2].map((n) => ({ ...actionButton({ actionId: "obs.record", params: {}, label: `Twice ${n}` }), id: `t-${n}` }));
+    const [a, b] = await Promise.all([
+      runActionButtonMigration([view(buttons)], { deps: await liveRulesDeps() }),
+      runActionButtonMigration([view(buttons)], { onImport: true, deps: await liveRulesDeps() }),
+    ]);
+    assert.equal(a.failure, null);
+    assert.equal(b.failure, null, "the second pass planned from a snapshot the first had not yet written");
+    const owned = automationEngine.listRules().map((r) => `${r.ownedBy?.viewId}/${r.ownedBy?.objectId}`).sort();
+    assert.deepEqual(owned, ["view-1/t-1", "view-1/t-2"]);
+    assert.equal(a.rulesWritten + b.rulesWritten, 2);
+  });
+});

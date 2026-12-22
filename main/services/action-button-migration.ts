@@ -260,15 +260,31 @@ async function defaultDeps(): Promise<ActionButtonMigrationDeps> {
  * next start tries again over the same Buttons, which until then draw "Needs
  * converting" and do nothing (the app has no renderer that presses one).
  */
-export async function runActionButtonMigration(
+export function runActionButtonMigration(
   views: View[],
-  opts: {
-    /** Views arriving through an import rather than the start-up pass: worded as such on the log. */
-    onImport?: boolean;
-    /** A layout saved by the editor (an older tab can send the type back): worded as such. */
-    onSave?: boolean;
-    deps?: ActionButtonMigrationDeps;
-  } = {},
+  opts: ActionButtonMigrationOpts = {},
+): Promise<ActionButtonMigrationRun> {
+  // One pass at a time. A pass plans from the rules it read and writes after awaits; a second
+  // pass (an import during a layout save) planning from the same snapshot would give one Button
+  // two rules, or fail on the first one's cue name.
+  const run = passes.then(() => migrateOnce(views, opts));
+  passes = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+let passes: Promise<void> = Promise.resolve();
+
+interface ActionButtonMigrationOpts {
+  /** Views arriving through an import rather than the start-up pass: worded as such on the log. */
+  onImport?: boolean;
+  /** A layout saved by the editor (an older tab can send the type back): worded as such. */
+  onSave?: boolean;
+  deps?: ActionButtonMigrationDeps;
+}
+
+async function migrateOnce(
+  views: View[],
+  opts: ActionButtonMigrationOpts,
 ): Promise<ActionButtonMigrationRun> {
   const left = (failure: string | null): ActionButtonMigrationRun => ({ views, rulesWritten: 0, cuesWritten: [], line: null, failure });
   const d = opts.deps ?? (await defaultDeps());
