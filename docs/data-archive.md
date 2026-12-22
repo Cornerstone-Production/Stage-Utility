@@ -40,6 +40,12 @@ Nothing is written outside a service.
 
 Rows are only ever whole: each ends in a newline and the parser stops at the last
 one, so a file cut short by a power loss reads back as every complete row it had.
+The incomplete line such a cut leaves is removed before the writer next appends to
+that file, so the next row, or the header of a file whose very first write was
+cut, starts on a line of its own; an `[archive]` line says how many bytes went.
+Readers walk rows in time order. A row whose `at` cannot be read keeps its place
+after the row written before it, so a Finish with a damaged stamp still closes its
+own baptism session.
 If a meter starts reporting a new metric mid-service the writer moves to
 `spl.2.csv` rather than leaving earlier rows misaligned. A file that is there and
 cannot be read, or stops taking rows, is passed over the same way and left as it
@@ -61,6 +67,9 @@ no automatic pruning.
 
 **Settings → Advanced → Data → Data archive.** Download produces
 `stage-archive-YYYY-MM-DD.zip` — the raw CSVs plus the recorded service records.
+The CSVs are written exactly as recorded, for this app to read back, and are not
+made safe for a spreadsheet: a plan item titled `=…` opens as a formula. Import
+one into a spreadsheet as text rather than opening it directly.
 
 This is not the config snapshot. **Config snapshot** covers how the app is set up;
 the **Data archive** covers what it recorded. They are separate files with separate
@@ -115,6 +124,16 @@ the same item — those combine correctly only across disjoint time, and two mac
 watching one service overlap almost entirely. The raw samples are merged, so the
 figures can be recomputed properly.
 
+Each machine numbers its own plan items, so merged items are put in order of
+when they started and numbered again, as History's **Merge** does; an item whose
+start cannot be read goes last. An item's single sound reading is its record's
+primary metric. When the two machines were set to different ones (LAeq on one,
+Peak on the other), an item taken from the archive is read in this machine's:
+from its per-metric figures when it has that metric, and with no single reading
+when it does not, its own reading kept under its own metric's name. The
+`[archive]` line counts the items with none. History's **Merge** does the same
+for a source recorded under another metric, on a `[history-edit]` line.
+
 A record exported while its service was still recording arrives open. The import
 closes it as the server closes an orphan at startup: at the last moment its own
 stamps or an in-service people count show the service running, never at the time
@@ -150,6 +169,11 @@ An archive is refused whole, with nothing written, when:
   a record, or a list in a record (items, samples, people) that is not a list.
   Inspect refuses it before the import is offered, naming the file, the service
   and the field.
+- it is imported with **Merge** and a raw CSV in it has other columns than this
+  machine's file of the same name for that service (a meter that reported other
+  metrics, or files that rolled differently on the two machines). Rows cannot be
+  interleaved across two column sets, and keeping one side's file would drop the
+  other's rows. The refusal names the file and the service.
 
 A record whose fields are not what this machine stores (a time that does not
 parse, a number that is not finite, a sample that is not a reading, an item that
@@ -230,8 +254,8 @@ them again from the rows underneath, each from its own file:
 
 | Record | Derived from | How |
 |---|---|---|
-| Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end |
-| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count |
+| Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end. A row whose `at` cannot be read is skipped and counted on a `[service-timeline]` line |
+| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count. A row whose `at` cannot be read is skipped, rather than becoming an item's start or end, and counted on an `[spl-history]` line |
 | Attendance | the record's own samples | Peak, lowest and last re-derived, as **Recalculate** does |
 | Baptism sessions | `baptism.csv` | See [Baptisms are merged, never replaced](#baptisms-are-merged-never-replaced) — unlike the other three, this leg never removes a session at all, not even at the MAX_SESSIONS cap: a new session the store has no room for is simply not added, not evicted for |
 

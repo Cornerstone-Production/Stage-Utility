@@ -287,3 +287,23 @@ test("rows are folded in time order, not the order of the files they are in", as
   assert.equal(items[0].startedAt, "2026-10-18T14:00:00.000Z");
   assert.equal(items[0].endedAt, "2026-10-18T14:02:00.000Z", "the item ended at the row read last, not the latest");
 });
+
+test("a sample row whose stamp cannot be read starts and ends no item, and is counted", async (t) => {
+  // Taken as it was, a torn stamp became an item's endedAt (the last row of
+  // a run) or its startedAt (the first), which every chart then placed nowhere.
+  const warned: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => void warned.push(String(args[0])));
+  const ctx = { serviceKey: "st1:pTorn:t9", serviceDate: "2026-07-26" };
+  await writeSplCsv(ctx, [
+    { at: "2026-07-26T09:00:0", itemId: "i1", item: "Welcome", v: 70 },
+    { at: "2026-07-26T09:00:01.000Z", itemId: "i1", item: "Welcome", v: 80 },
+    { at: "2026-07-26T09:00:02.000Z", itemId: "i1", item: "Welcome", v: 85 },
+    { at: "2026-07-26T09:0", itemId: "i1", item: "Welcome", v: 90 },
+  ]);
+  const items = (await rebuildSplItems(ctx.serviceKey, ctx.serviceDate))!;
+  assert.deepEqual(
+    items.map((i) => [i.startedAt, i.endedAt, i.metrics["SPL A Slow"]!.count]),
+    [["2026-07-26T09:00:01.000Z", "2026-07-26T09:00:02.000Z", 2]],
+  );
+  assert.deepEqual(warned, ["[spl-history] rebuild of st1:pTorn:t9: skipped 2 sample row(s) with an unreadable timestamp"]);
+});

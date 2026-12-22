@@ -19,7 +19,7 @@ import { isSafeFieldName } from "../safe-key.js";
 import { scrub } from "../scrub.js";
 import { carryItemTimeEdits, logOrphanedItemTimeEdits } from "../history-item-times.js";
 import { serviceDirPath } from "./archive-paths.js";
-import { readArchiveRows, rowsByTime, type ArchiveRow } from "./archive-rows.js";
+import { readArchiveRows, readableStamp, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 
 /** How many SPL sample rows a service has archived, or 0 if none. */
 export async function archivedSampleCount(serviceKey: string, serviceDate: string): Promise<number> {
@@ -48,16 +48,22 @@ export async function rebuildSplItems(
   const openRun = new Map<string, { item: SplItemHistory; lastAtMs: number }>();
   const items: SplItemHistory[] = [];
   let sequence = 0;
+  let skipped = 0;
 
   for (const row of rows) {
     const itemId = row.itemId;
     if (!itemId) continue;
-    const atMs = row.at ? Date.parse(row.at) : NaN;
+    // A row whose stamp cannot be read cannot start or end an item, or say
+    // whether a run went on; its cells are as suspect as its stamp. Skipped
+    // and counted, as the timing rebuild does.
+    const at = readableStamp(row.at);
+    if (at === null) {
+      skipped += 1;
+      continue;
+    }
+    const atMs = Date.parse(at);
     const open = openRun.get(itemId);
-    // No parsable stamp on either side means no clock to judge by — keep the run.
-    const sameRun =
-      open != null &&
-      (!Number.isFinite(atMs) || !Number.isFinite(open.lastAtMs) || atMs - open.lastAtMs < SERVICE_GAP_MS);
+    const sameRun = open != null && atMs - open.lastAtMs < SERVICE_GAP_MS;
     let item = sameRun ? open!.item : undefined;
     if (!item) {
       item = {
@@ -69,13 +75,13 @@ export async function rebuildSplItems(
         metrics: Object.create(null) as SplItemHistory["metrics"],
         maxSpl: null,
         sampleCount: 0,
-        startedAt: row.at || new Date(0).toISOString(),
+        startedAt: at,
         endedAt: null,
       };
       items.push(item);
     }
-    openRun.set(itemId, { item, lastAtMs: Number.isFinite(atMs) ? atMs : (open?.lastAtMs ?? NaN) });
-    if (row.at) item.endedAt = row.at;
+    openRun.set(itemId, { item, lastAtMs: atMs });
+    item.endedAt = at;
     if (row.item && !item.title) item.title = row.item;
 
     // Every column that is not one of the three fixed ones is a metric.
@@ -95,6 +101,11 @@ export async function rebuildSplItems(
       st.leq = addLeqSample(st.leq ?? null, st.count, v);
       st.count += 1;
     }
+  }
+  if (skipped > 0) {
+    console.warn(
+      `[spl-history] rebuild of ${scrub(serviceKey)}: skipped ${scrub(skipped)} sample row(s) with an unreadable timestamp`,
+    );
   }
   return items;
 }
@@ -204,15 +215,15 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
   let skipped = 0;
   for (const row of rowsByTime(rows)) {
     if (row.kind !== "item") continue;
-    const at = row.at ?? "";
-    const atMs = Date.parse(at);
     // An unparseable stamp cannot be ordered, end the entry before it, or judge a
     // step back; taken anyway it corrupted startedAt and the previous endedAt.
     // Counted, not logged per row.
-    if (!Number.isFinite(atMs)) {
+    const at = readableStamp(row.at);
+    if (at === null) {
       skipped += 1;
       continue;
     }
+    const atMs = Date.parse(at);
     let title = row.detail ?? "";
 
     // Close the on-air entry before deciding what this row does, in the live

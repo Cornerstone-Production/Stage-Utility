@@ -62,8 +62,13 @@ On every SSE (re)connect the app primes itself from REST, in this order:
 
 - `GET /api/v1/channels` for each channel's name and color, keyed by channel id
 - `GET /api/v1/keywords` and `GET /api/v1/channels/{id}/keywords` for the words
-  ProdCom marks sensitive (see [Sensitive keywords](#sensitive-keywords))
+  ProdCom marks sensitive (see [Sensitive keywords](#sensitive-keywords)), four
+  channels at a time
 - `GET /api/v1/transcript?since=…&limit=200&offset=…` for the transcript so far
+
+Each of these reads, and **Test connection**, has 4 s for its whole answer and
+at most 4 MB of it; past either, or on a connection that breaks mid-answer, the
+read fails and says why.
 
 That transcript endpoint is paginated, mandatorily so, and ascending from the
 oldest entry the box still holds — often several days back. `since` narrows it to
@@ -247,7 +252,8 @@ itself.
 
 Interim partials (many per second while someone speaks) are coalesced into at
 most one broadcast per ~250 ms; final lines push immediately. An in-progress line
-(a partial) is held per channel until its final arrives, or for 30 seconds after
+(a partial) is held per channel until its final arrives (live, or in a reconnect's
+backfill), or for 30 seconds after
 it last changed; an unchanged re-send from ProdCom does not reset that clock, and
 a sweep every five seconds clears a stale partial even when nobody else speaks.
 
@@ -352,9 +358,12 @@ The `/log` page has the evidence when something looks wrong:
 Smaller lines, each once per occurrence:
 
 - `[prodcom] connecting <host>:<port>` when the integration starts
+- `[integration-manager] ProdCom did not start: …` when its start at boot failed;
+  the card shows the same reason and the rest of the server comes up
 - `[prodcom] no transcript data for 900s — treating the stream as dead`, the SSE
   15-minute silence timer firing: the card reads *Transcript stream went silent —
-  reconnecting* and the stream is reopened
+  reconnecting* and the stream is reopened. The same line with `4s` is a stream
+  request ProdCom accepted and never answered
 - `[prodcom] websocket reported an error: …` for an `error` frame ProdCom sent over the
   socket
 - `[prodcom] websocket transcript frames carry the entry …` once per connection, where

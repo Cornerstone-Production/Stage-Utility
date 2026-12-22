@@ -107,6 +107,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
 
     const byEvent = new Map<string, ScoreGameDTO>();
     const failures = new Set<string>();
+    let answered = 0;
     const failedStamps = new Set<string>();
     const liveSlates = new Set<string>();
 
@@ -117,6 +118,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
         try {
           const payload = await fetchScoreboard(meta.path, stamp);
           const parsed = parseScoreboard(id, payload, this.followedIn(id));
+          answered++;
           for (const g of parsed) byEvent.set(g.eventId, g);
           if (parsed.some((g) => g.state === "in")) liveSlates.add(stamp);
         } catch (err) {
@@ -137,8 +139,9 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
 
     const games = [...byEvent.values()];
 
-    // EVERY league failed. That is a connection failure, not a partial result.
-    if (failures.size > 0 && games.length === 0) {
+    // EVERY read failed. That is a connection failure, not a partial result; a
+    // league that answered with no games answered.
+    if (failures.size > 0 && answered === 0) {
       this.fail([...failures].join("; "));
       return;
     }

@@ -24,7 +24,7 @@ import { isReaperTransportCommand, reaperService } from "./reaper-service.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
 import { stageController } from "./stage-controller.js";
 import { matchRoster } from "./automation-roster-match.js";
-import { signalStore } from "./signal-store.js";
+import { SIGNAL_ACTION_ID, signalStore } from "./signal-store.js";
 import { WriteQueue } from "./write-queue.js";
 // A separate module rather than nine more literals here: they share resolveLayer,
 // byUuid, nameSegment and flagAction, and the verify-then-report reasoning is a
@@ -171,8 +171,8 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
     run: async (params) => ok(String(params.message ?? "(no message)")),
   },
 
-  "companion.signal-from-roster": {
-    id: "companion.signal-from-roster",
+  [SIGNAL_ACTION_ID]: {
+    id: SIGNAL_ACTION_ID,
     label: "Set a Companion signal from the roster",
     help:
       "Publishes a value for a Companion Trigger to act on. Never contacts Dante and never presses a button. " +

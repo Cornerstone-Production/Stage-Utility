@@ -173,6 +173,27 @@ describe("live-poller: one poll chain", () => {
     );
   });
 
+  it("a recorder that rejects on every tick is said once with its cause, no stack, then once recovered", async (t) => {
+    fakeTime(t);
+    const lines = captureConsole(t, "error", "log");
+    const c = stageController as unknown as Controller;
+    let broken = true;
+    c.maybeAutoAdvance = () => (broken ? Promise.reject(new Error("disk full")) : Promise.resolve());
+    livePoller.start();
+    await settle();
+    await advanceSeconds(t, 12);
+
+    const failures = lines.filter((l) => l.includes("[live-poller] auto-advance tick failed:"));
+    assert.equal(failures.length, 1, `one line per outage, not one per tick: ${failures.join(" | ")}`);
+    assert.match(failures[0]!, /auto-advance tick failed: disk full$/, "the first failure names its cause");
+    assert.doesNotMatch(failures[0]!, /\bat .*\(|\\n\s+at /, "no stack per failure");
+
+    broken = false;
+    await advanceSeconds(t, 130); // past the 2 min the success must hold
+    const recovered = lines.filter((l) => l.includes("[live-poller] auto-advance tick failed: recovered"));
+    assert.equal(recovered.length, 1, `one recovery line: ${lines.join(" | ")}`);
+  });
+
   it("stop() while a tick awaits fetchLive leaves no chain, and the late read acts on nothing", async (t) => {
     fakeTime(t);
     holdNext = true;

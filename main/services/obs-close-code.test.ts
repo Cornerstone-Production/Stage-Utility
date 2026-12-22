@@ -136,6 +136,63 @@ describe("a close that says do not come back", () => {
   });
 });
 
+describe("after a stand-down", () => {
+  test("a passing Test connection connects again, as the stand-down message says it will", async () => {
+    // GUARD. The row says "save or test the OBS integration to try again", but
+    // Test only wrote its own result over the row: the card turned green while
+    // nothing held a connection, and the walls read OBS as offline under it.
+    // Driven through the manager, where Test and the connection meet.
+    const { integrationManager } = await import("./integration-manager.js");
+    const states = (integrationManager as unknown as { states: Map<string, unknown> }).states;
+    states.set("obs", {
+      id: "obs",
+      enabled: false,
+      connection: "disconnected",
+      message: null,
+      config: { host: "127.0.0.1", port: String(fake.port) },
+    });
+    await integrationManager.setEnabled("obs", true);
+    await waitForConnected();
+    fake.closeAll(4011);
+    await sleep(RECONNECT_WINDOW_MS);
+    assert.equal(fake.attempts.length, 1, "the kick did not stand the integration down");
+
+    const tested = await integrationManager.test("obs");
+    assert.equal(tested.ok, true, `Test failed against the stub: ${tested.message}`);
+    // Test's own socket is one attempt; the connection it starts is the next.
+    await waitForConnected();
+    assert.ok(fake.attempts.length >= 3, `Test passed and nothing reconnected (${fake.attempts.length} attempt(s))`);
+    await integrationManager.setEnabled("obs", false);
+  });
+
+  test("a passing Test connection during a long back-off connects now, not when the back-off ends", async (t) => {
+    // GUARD. Out of a service window the back-off stretches toward half an hour.
+    // A Test that passed while the connection was still waiting it out painted
+    // the row green over no link, because resume() only acted on a stand-down.
+    const { integrationManager } = await import("./integration-manager.js");
+    const states = (integrationManager as unknown as { states: Map<string, unknown> }).states;
+    states.set("obs", {
+      id: "obs",
+      enabled: false,
+      connection: "disconnected",
+      message: null,
+      config: { host: "127.0.0.1", port: String(fake.port) },
+    });
+    Object.defineProperty(obsService, "reconnectBaseMs", { get: () => 600_000, configurable: true });
+    t.after(() => Object.defineProperty(obsService, "reconnectBaseMs", { get: () => 100, configurable: true }));
+    fake.refuseIdentifyWith = 4008; // not a stand-down: the connection backs off and waits
+    await integrationManager.setEnabled("obs", true);
+    await sleep(300);
+    assert.equal(fake.attempts.length, 1, "the refused attempt did not back off");
+    fake.refuseIdentifyWith = null;
+
+    const tested = await integrationManager.test("obs");
+    assert.equal(tested.ok, true, `Test failed against the stub: ${tested.message}`);
+    await waitForConnected();
+    await integrationManager.setEnabled("obs", false);
+  });
+});
+
 describe("the stand-down table", () => {
   test("holds exactly the three codes a retry cannot help", () => {
     // EXACT, not a floor. Values from obs-websocket protocol.md's

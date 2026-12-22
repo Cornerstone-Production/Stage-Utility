@@ -43,8 +43,9 @@ describe("notes content", () => {
     // The whole point. An in-memory-only note would read as saved right up until
     // the next restart.
     await notesStore.set("obj-1", { text: "sound check at 8" });
-    await notesStore.init(); // re-read from disk
-    assert.equal(notesStore.get("obj-1").text, "sound check at 8");
+    // From the file: init() reads it once and does not read it again.
+    const file = JSON.parse(await fs.readFile(path.join(TMP, "notes.json"), "utf-8")) as Record<string, { text?: string }>;
+    assert.equal(file["obj-1"]?.text, "sound check at 8");
   });
 
   it("keys by object, so two objects do not share content", async () => {
@@ -61,7 +62,6 @@ describe("notes content", () => {
 
   it("stores checklist ticks", async () => {
     await notesStore.set("cl", { items: [{ id: "a", text: "Mics on", done: true }] });
-    await notesStore.init();
     assert.equal(notesStore.get("cl").items?.[0].done, true);
   });
 
@@ -69,7 +69,6 @@ describe("notes content", () => {
     await notesStore.set("keep", { text: "keep me" });
     await notesStore.set("drop", { text: "delete me" });
     await notesStore.forget(["drop"]);
-    await notesStore.init();
     assert.equal(notesStore.get("keep").text, "keep me");
     assert.deepEqual(notesStore.get("drop"), {});
   });

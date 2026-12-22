@@ -25,7 +25,8 @@ Built for a room full of always-on screens.
   rewrite your whole history, and one that cannot be saved does not stop the next
   from recording: see
   [When a recorded service cannot be saved](#when-a-recorded-service-cannot-be-saved).
-- **Disk caches are pruned.** Photos and plan attachments go by age and size, and
+- **Disk caches are pruned.** Photos and plan attachments go by age and size, the
+  photo cache's size and file count also as each photo is written, and
   the Mac output helper's downloads (`cache/output-helper/`) are cut back to the
   running version. Images are served immutable so a screen fetches each one once.
 - **Updates skip what they can** — no reinstall unless dependencies changed, no
@@ -501,7 +502,8 @@ Two backups exist in the app, and they cover different things:
 
 - **Settings → Advanced → Data → Backups → Config snapshot** — a config snapshot, saved
   in-app or downloaded as a file, for moving a configuration between machines.
-  Credentials are deliberately excluded, so the file is safe to store.
+  Passwords and keys are deliberately excluded, but each published stage plot's secret link
+  is included: anyone with the file can open those plots, so keep it as private as the links.
 - **Settings → Advanced → Data → Data archive** — recorded services and their
   raw samples. See [data archive](../data-archive.md).
 
@@ -545,6 +547,10 @@ and saved layouts, the views, the screens' names, the settings lists of text, th
 notes, the saved colors, the saved layout and group libraries and the context bar
 are the exception: one bad field in them never refuses the restore.
 
+- **Settings maps.** One bad entry in the icon colors, icon glyphs, caption
+  channel colors, integration switches or integration configs is dropped, with one
+  `[config-snapshot]` line naming the field and the stored value. Only a wrong
+  type for the map itself refuses the restore.
 - **Mic slots.** A slot, a slot list, a plan's slot exception or a board entry that
   no reader can use is kept as stored for the reader to skip. A slot board's blank
   name is restored as its id and any other cut to one line of 80 characters, and
@@ -562,7 +568,23 @@ are the exception: one bad field in them never refuses the restore.
   that is not true or false, a surface, a layout, a board id) is dropped back to
   its default. A name that is not one line of at most 80 characters is cut to
   one, as a screen's is (a screen with no name at all is restored under its id).
-  An entry that is not a view at all is kept for the reader to skip.
+  An entry that is not a view at all is kept for the reader to skip. A backup
+  carries `views.json` as it is, so a view like this stays on the server it is
+  on, and in its backups, and each of its fields is named at start-up on
+  `[stage-controller] stored view …`; only a restore leaves it out or cleans it.
+  Every backup (scheduled, **Back up now**, a saved snapshot, a download) also
+  names each such view, by name and id, with the field and what a restore would
+  do with it, on one line: `[config-snapshot] backup carries views.json as it
+  is; a restore of it would clean or leave out: …`. A restore's reply names
+  the views it left out in one sentence, and **Settings → Advanced → Data**
+  shows it after Restore or Recall on a toast that stays until dismissed (its
+  X, or F8 then Escape): `Left out view "<name>": this version does not know
+  its kind. It is still in the backup file.` for one; for several, `Left out 7
+  views this version does not know: "A", "B", "C", "D", "E" and 2 more. They
+  are still in the backup file.` (the first five named, the rest counted, and
+  `cannot use` in place of `does not know` when any was left out for another
+  reason, such as an id twice).
+  An import refuses such a view rather than storing it.
 - **Settings lists of text.** The service-type allowlist, the sound-level
   metrics and the plan-note categories and teams are held to their save bounds
   (the allowlist to 500 ids of up to 64 characters): an entry that is not text, or
@@ -726,7 +748,9 @@ landed.
   1,000,000,000 is dropped and logged, and the floor is worked out from the ids in
   the backup. A view numbered past that is left out and logged, and does not count
   toward the floor; a screen, or a legacy display, numbered past it refuses the
-  restore. No install the app has made comes near it.
+  restore. No install the app has made comes near it. A floor already in
+  `settings.json` that is not one (a hand edit, or a restore on an older build) is
+  ignored and logged, and replaced by the next floor written.
 
 Four things a save checks are not checked on a restore, because the snapshot
 cannot answer them: whether a service type or plan still exists in Planning
