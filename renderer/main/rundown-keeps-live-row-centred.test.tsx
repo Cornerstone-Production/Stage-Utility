@@ -351,6 +351,37 @@ describe("a person who scrolled by hand is not pulled back", () => {
     assert.equal(calls.length, n, `re-centred over a PageUp: ${JSON.stringify(calls.slice(n))}`);
   });
 
+  /** An element on the page that is not in the rundown's scroller. */
+  function elsewhere(tag: string): HTMLElement {
+    const node = document.createElement(tag);
+    document.body.appendChild(node);
+    return node;
+  }
+
+  for (const type of ["wheel", "touchmove"]) {
+    test(`a ${type} elsewhere on the page is not a hand scroll of the rundown`, async () => {
+      await mount();
+      const other = elsewhere("div");
+      other.dispatchEvent(type === "wheel" ? new window.WheelEvent("wheel", { bubbles: true, deltaY: 200 }) : new window.Event("touchmove", { bubbles: true }));
+      other.remove();
+      const n = calls.length;
+      env.extra = 300;
+      await resized();
+      assertCentredAfter(n, `height change after a ${type} outside the scroller`);
+    });
+  }
+
+  test("a scrolling key typed in a field outside the scroller is not a hand scroll", async () => {
+    await mount();
+    const field = elsewhere("input");
+    for (const key of ["PageUp", " ", "ArrowDown", "Home"]) field.dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true, key }));
+    field.remove();
+    const n = calls.length;
+    env.extra = 300;
+    await resized();
+    assertCentredAfter(n, "height change after scrolling keys typed in another field");
+  });
+
   test("a click that scrolled nothing is not a hand scroll", async () => {
     await mount();
     document.querySelector(".bg-live-9\\/10")!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
