@@ -242,7 +242,9 @@ class PatchStore {
       // Stamped after the file it replaces, whatever the clock says: newest() orders by the stamp, and a save in the
       // same millisecond as the last, or after the clock stepped back (across a restart too, or a restore from a
       // machine whose clock ran ahead), would otherwise tie with or sort before the file it overtook.
-      next = { ...file, updatedAt: new Date(Math.min(LAST_STAMP_MS, Math.max(Date.now(), stampMs(prev.updatedAt) + 1))).toISOString() };
+      // Read as a load reads it, so the file stored, answered and broadcast is one every reader takes: a save may carry
+      // a number where text belongs (POST /api/patch accepts it as its digits), and every open /patch page trims it.
+      next = { ...this.read(file), updatedAt: new Date(Math.min(LAST_STAMP_MS, Math.max(Date.now(), stampMs(prev.updatedAt) + 1))).toISOString() };
       return next;
     });
     if (next === null) return null;

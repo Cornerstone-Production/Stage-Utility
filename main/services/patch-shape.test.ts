@@ -35,6 +35,7 @@ const { exportRows } = await import("./patch-export.js");
 const { callRoute } = await import("./routes/route-harness.js");
 const { serviceCueRoutes } = await import("./routes/servicecue-routes.js");
 const { patchStore } = await import("./patch-store.js");
+const { addBroadcastListener } = await import("./broadcaster.js");
 
 import type { PatchEndpoint, PatchFile, PatchSheet } from "../types/patch.js";
 
@@ -171,3 +172,26 @@ describe("POST /api/patch", () => {
   });
 });
 
+
+describe("a save that sends a number where text belongs", () => {
+  // POST /api/patch takes a number (it reads as its digits), so the file the save stores, answers and broadcasts on
+  // patch:updated must already be the read one: every open /patch page runs trim() on the broadcast as it arrives.
+  test("stores, answers and broadcasts text, so the export and the /patch headings cannot throw", async () => {
+    const heard: unknown[] = [];
+    addBroadcastListener((channel, payload) => {
+      if (channel === "patch:updated") heard.push(payload);
+    });
+    {
+      const odd = file(sheet({ endpoints: [{ rackId: 9, dir: "in", index: 1, consoleChannel: 3, label: 7, owner: 1 }] as never }));
+      const r = await callRoute(serviceCueRoutes, "/api/patch", { method: "POST", body: { file: odd } });
+      assert.equal(r.status, 200);
+      const want = { rackId: "9", dir: "in", index: 1, consoleChannel: "3", label: "7", owner: "1" };
+      const answered = r.json as PatchFile;
+      assert.deepEqual(answered.sheets[0]!.endpoints[0], want, "the save answered the number");
+      assert.deepEqual((heard.at(-1) as PatchFile).sheets[0]!.endpoints[0], want, "the broadcast carried the number");
+      assert.deepEqual((await patchStore.load()).sheets[0]!.endpoints[0], want);
+      exportRows(answered.sheets[0]!);
+      exportRows((heard.at(-1) as PatchFile).sheets[0]!);
+    }
+  });
+});
