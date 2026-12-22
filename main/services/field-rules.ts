@@ -7,6 +7,7 @@
 // Worker must not take this file.
 
 import { isOneLine } from "../types/is-record.js";
+import { zonedWallTime } from "./app-timezone.js";
 import { Refused } from "./refused.js";
 import { isSafeKey } from "./safe-key.js";
 
@@ -52,14 +53,32 @@ export function oneOf<const T extends string>(v: unknown, what: string, values: 
 /** The longest instant taken, in characters: an ISO instant with an offset is 29. */
 const INSTANT_CHARS = 40;
 
-/** An ISO date with a time on it. A bare date would be read as midnight UTC,
- *  which is the evening before across the Americas. */
-const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+/** An ISO date with a time on it, `T` or a space between. A bare date would be
+ *  read as midnight UTC, which is the evening before across the Americas. */
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+
+/** A stamp that names its zone: `Z` or an offset at the end. */
+const ZONED = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/** A stamp that names no zone, as its parts: date, hour, minute, second, milliseconds. */
+const WALL = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?$/;
 
 /** The ISO instant `v` names, in toISOString's one spelling, so the same instant
  *  always stores, compares and sorts the same; null for anything else (not text,
- *  over 40 characters, no time on it, or one Date cannot read). */
+ *  over 40 characters, no time on it, or one Date cannot read). A stamp that names
+ *  no zone is a wall-clock reading in the app time zone (app-timezone.ts), never
+ *  the host's: servers run UTC, and the operator who typed it did not. */
 export function canonicalInstant(v: unknown): string | null {
-  const at = typeof v === "string" && v.length <= INSTANT_CHARS && DATE_TIME.test(v) ? Date.parse(v) : NaN;
-  return Number.isFinite(at) ? new Date(at).toISOString() : null;
+  if (typeof v !== "string" || v.length > INSTANT_CHARS || !DATE_TIME.test(v)) return null;
+  if (ZONED.test(v)) {
+    const at = Date.parse(v);
+    return Number.isFinite(at) ? new Date(at).toISOString() : null;
+  }
+  const m = WALL.exec(v);
+  if (!m) return null;
+  const [, day, hour, minute, second = "00", ms = ""] = m;
+  // Read as UTC only to refuse what is no time at all (25:00, 20:60).
+  if (!Number.isFinite(Date.parse(`${day}T${hour}:${minute}:${second}Z`))) return null;
+  const at = zonedWallTime(day!, Number(hour), Number(minute), Number(second)) + Number(ms.padEnd(3, "0"));
+  return new Date(at).toISOString();
 }

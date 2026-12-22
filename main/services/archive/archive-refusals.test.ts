@@ -511,6 +511,40 @@ test("a record whose time does not parse is written as it came and flagged, besi
   await forget(other, KEY);
 });
 
+// An archive's times are stored as the routes that edit a record store one: as
+// toISOString spells the instant, flagged record or not, nested lists included.
+test("an imported record's times are stored as the instant, flagged or not", async (t) => {
+  const other = "st1:pCanon:t1";
+  const item = { itemId: "i1", title: "Welcome", sequence: 0, startedAt: `${DATE}T03:05:00-06:00`, endedAt: `${DATE} 09:10:00Z` };
+  const zip = zipSync({
+    "manifest.json": manifest([
+      { serviceKey: other, serviceDate: DATE, dir: null },
+      { serviceKey: KEY, serviceDate: DATE, dir: null },
+    ]),
+    "stores/spl-history.json": strToU8(
+      JSON.stringify({
+        services: {
+          [other]: splRecord({ serviceKey: other, startedAt: `${DATE}T03:00:00-06:00`, items: [item] }),
+          [KEY]: splRecord({ startedAt: "around nine", endedAt: `${DATE}T04:00:00-06:00` }),
+        },
+      }),
+    ),
+    "stores/attendance-history.json": strToU8(
+      JSON.stringify({ services: { [other]: attendanceRecord({ serviceKey: other, samples: [{ t: `${DATE}T03:01:00-06:00`, attendance: 10, occupancy: 9 }] }) } }),
+    ),
+  });
+  await flagged(t, zip, "spl-history.json", KEY, /^startedAt is not a time$/);
+  const good = (await splHistoryStore.get(other))!;
+  assert.deepEqual(
+    [good.startedAt, good.items[0]?.startedAt, good.items[0]?.endedAt, (await attendanceStore.get(other))?.samples[0]?.t],
+    [`${DATE}T09:00:00.000Z`, `${DATE}T09:05:00.000Z`, `${DATE}T09:10:00.000Z`, `${DATE}T09:01:00.000Z`],
+    "an imported time was stored as it came",
+  );
+  const odd = (await splHistoryStore.get(KEY))!;
+  assert.deepEqual([odd.startedAt, odd.endedAt], ["around nine", `${DATE}T10:00:00.000Z`], "a flagged record's good time was stored as it came");
+  await forget(other, KEY);
+});
+
 test("a reason names a metric by position and cuts a long key, quoting nothing else of the record", async (t) => {
   const long = `st1:${"p".repeat(200)}:t1`;
   const item = { itemId: "i1", title: "Welcome", sequence: 0, metrics: { "Secret Metric": { max: "loud" } }, startedAt: `${DATE}T09:00:00.000Z` };

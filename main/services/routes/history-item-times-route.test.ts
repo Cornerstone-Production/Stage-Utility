@@ -31,6 +31,7 @@ const { addBroadcastListener } = await import("../broadcaster.js");
 const { handlerErrorStatus } = await import("../remote-server.js");
 const { errorMessage } = await import("../errors.js");
 const { serviceDirPath } = await import("../archive/archive-paths.js");
+const { appTimeZone, setAppTimeZone } = await import("../app-timezone.js");
 
 const KEY = "st1:plan9:evening";
 const WINDOW_START = "2026-09-17T20:15:00.000Z";
@@ -415,6 +416,34 @@ describe("a time an edit stores", () => {
     assert.equal(out.status, 200, out.body);
     const stored = (await serviceTimelineStore.get(KEY))!;
     assert.deepEqual([stored.startedAt, stored.endedAt], ["2026-09-17T20:10:00.000Z", WINDOW_END], "the window was stored as sent, not as the instant");
+  });
+});
+
+// A stamp sent with no zone is a wall-clock reading in the app time zone, never
+// the host's: servers run UTC and the operator who typed it did not. Tokyo is
+// neither this machine's zone nor CI's, so a read in the host zone fails here.
+describe("a time sent with no zone", () => {
+  beforeEach(async () => {
+    idle();
+    await serviceTimelineStore.delete(KEY);
+    await seed();
+  });
+
+  it("is read in the app time zone, for the window and an item", async (t) => {
+    const was = appTimeZone();
+    setAppTimeZone("Asia/Tokyo");
+    t.after(() => setAppTimeZone(was));
+    // 05:17 on the 18th in Tokyo is FIXED_END.
+    const item = await post({ serviceKey: KEY, itemId: "vid-1", sequence: 0, endedAt: "2026-09-18T05:17:00" });
+    assert.equal(item.status, 200, item.body);
+    const window = await post({ serviceKey: KEY, endedAt: "2026-09-18 06:50" }, "/api/history/window");
+    assert.equal(window.status, 200, window.body);
+    const stored = (await serviceTimelineStore.get(KEY))!;
+    assert.deepEqual(
+      [stored.itemTimeEdits?.[0]?.endedAt, stored.endedAt],
+      [FIXED_END, "2026-09-17T21:50:00.000Z"],
+      "a stamp with no zone was not read in the app time zone",
+    );
   });
 });
 
