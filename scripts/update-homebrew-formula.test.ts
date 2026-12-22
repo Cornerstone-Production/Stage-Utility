@@ -135,6 +135,7 @@ describe("the release workflow's tap step", () => {
         status: r.status,
         out: r.stdout + r.stderr,
         formula: git(remote, ["show", "main:Formula/stage-utility.rb"]),
+        beta: spawnSync("git", ["show", "main:Formula/stage-utility-beta.rb"], { cwd: remote, encoding: "utf8" }).stdout,
         commits: Number(git(remote, ["rev-list", "--count", "main"])),
       };
     } finally {
@@ -156,5 +157,16 @@ describe("the release workflow's tap step", () => {
     assert.equal(r.formula, held.trimEnd(), "the tap moved back");
     assert.equal(r.commits, 1, "something was pushed to the tap");
     assert.match(r.out, /\[homebrew\] stage-utility\.rb is at 1\.31\.2, newer than 1\.31\.1; leaving it there/);
+    assert.doesNotMatch(r.out, /already at 1\.31\.1/, "the step says the tap is at the version it refused");
+  });
+
+  it("pushes a prerelease to the beta formula and leaves the stable one byte for byte", () => {
+    const held = formulaAt("1.31.2");
+    const r = runStep("1.32.0-beta.1", held);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.formula, held.trimEnd(), "a beta touched the stable formula");
+    assert.equal(versionOf(r.beta), "1.32.0-beta.1");
+    assert.match(r.beta, /^class StageUtilityBeta\b/m);
+    assert.equal(r.commits, 2);
   });
 });

@@ -1216,7 +1216,7 @@ jobs:
           # The original check saw a clean tree, said "already at", and would have
           # published the formula exactly never — a green step and no formula.
           git add -A
-          if git diff --cached --quiet; then echo "tap already at $V"; exit 0; fi
+          if git diff --cached --quiet; then echo "[homebrew] nothing to push to the tap"; exit 0; fi
           git commit -m "stage-utility $V"
           git push
 
