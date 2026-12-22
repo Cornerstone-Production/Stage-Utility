@@ -54,6 +54,17 @@ describe("release notes, by section", () => {
     assert.deepEqual(out, [{ section: "New", lines: ["one", "two"], omitted: 0 }]);
   });
 
+  test("a fenced block inside a blockquote is skipped, not rendered as prose", () => {
+    const out = parseReleaseSections("## New\n- one\n> ```bash\n> curl example\n> ```\n- two\n");
+    assert.deepEqual(out, [{ section: "New", lines: ["one", "two"], omitted: 0 }]);
+  });
+
+  test("a prose line starting with # is not a heading, so the bullets after it stay", () => {
+    const out = parseReleaseSections("## Fixed\n- one\n#42 was the report\n- two\n");
+    assert.deepEqual(out[0].lines, ["one", "two"]);
+    assert.equal(out[0].note, "#42 was the report");
+  });
+
   test("markdown emphasis and code ticks are stripped", () => {
     const out = parseReleaseSections("## New\n- **Bold** and `code`\n");
     assert.deepEqual(out[0].lines, ["Bold and code"]);

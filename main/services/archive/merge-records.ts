@@ -6,8 +6,9 @@
 // Fill, never overwrite: only what this box lacks is taken, so the operation is
 // safe to run twice. Where both sides recorded an item, the local SPL figures
 // stay: two boxes on one service overlap, so combining them would count the same
-// sound twice. (The raw CSVs merge by timestamp, so a rebuild can recompute it.)
+// sound twice. (The raw CSVs merge by whole row, so a rebuild can recompute it.)
 
+import { cellsUnder } from "../csv.js";
 import type { AttendanceSample } from "../../types/history.js";
 import { alignAttendance, attendanceStats, finiteOrNull, frameOffset, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
 
@@ -477,8 +478,13 @@ export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: Timeline
 }
 
 /**
- * Union two CSV texts on the first column (the timestamp), keeping the local row
- * where both have one. Returns null when the headers disagree, since rows written
+ * Union two CSV texts as multisets of whole rows: each distinct row ends up with
+ * max(copies here, copies incoming) copies. Re-importing a box's own archive
+ * changes nothing (equal counts); two different rows stamped in the same
+ * millisecond both survive (a redundant pair recording one service); and a row
+ * that is genuinely there twice (two presses logged in one millisecond) is never
+ * collapsed to one, whichever side holds both. A doubled row on a retry is
+ * acceptable, a lost one is not. Sorted by the first column (the timestamp). Returns null when the headers disagree, since rows written
  * against different column sets cannot be interleaved: the import refuses the
  * archive before writing anything (see csvMergeFault in archive-bundle.ts) rather
  * than keep one side's file.
@@ -491,8 +497,20 @@ export function mergeCsv(mine: string, theirs: string, parse: (t: string) => str
   const header = a[0];
   if (header.length !== b[0].length || !header.every((h, i) => h === b[0][i])) return null;
 
-  const seen = new Set(a.slice(1).map((r) => r[0]));
-  const extra = b.slice(1).filter((r) => !seen.has(r[0]));
+  // Keyed on the cells under the header (a torn row's glued tail cut, as
+  // History Merge's rewrite cuts it), so a row an earlier merge trimmed still
+  // matches the untrimmed copy in an older archive.
+  const rowKey = (r: string[]) => JSON.stringify(cellsUnder(header, r));
+  // Copies of each row this box holds that an incoming copy has not yet matched.
+  const unmatched = new Map<string, number>();
+  for (const r of a.slice(1)) unmatched.set(rowKey(r), (unmatched.get(rowKey(r)) ?? 0) + 1);
+  const extra = b.slice(1).filter((r) => {
+    const k = rowKey(r);
+    const n = unmatched.get(k) ?? 0;
+    if (n === 0) return true;
+    unmatched.set(k, n - 1);
+    return false;
+  });
   const rows = [...a.slice(1), ...extra].sort((x, y) => x[0].localeCompare(y[0]));
   return [header, ...rows].map((r) => encode(r)).join("");
 }
