@@ -85,7 +85,14 @@ the merge or import has got:
   no row is dropped. They keep waiting, an `[archive]` line says how many every
   30 seconds, and they are written when it finishes.
 
-Rows still waiting when the server stops are lost, with no line to say so.
+On the way out (a stop, a restart for an update or a config restore, or a
+crash), the server writes every row still queued or waiting, giving each step a
+few seconds. A merge or import that will not finish now is stopped and let go,
+and its rows written where they were recorded; one removing the folder it merged
+away sends that folder's rows into the service it was merged into; one in the
+middle of replacing a file writes them into a new rolled file beside it
+(`attendance.3.csv`), which every reader reads with the rest. An `[archive]` line
+says so, and another says when rows could not be written in time and may be lost.
 
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.

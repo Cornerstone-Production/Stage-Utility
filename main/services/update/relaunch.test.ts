@@ -367,6 +367,34 @@ describe("a crash loop at boot backs off", () => {
     assert.deepEqual(exited, [0], "the exit is armed whatever the kick did");
   });
 
+  // The updater's restart, a config restore and the crash path all leave through
+  // here: rows a recorder queued, or a merge or import held, are written first.
+  it("exitForRestart writes the archive's last rows before it exits, by default through settleForExit", async (t) => {
+    const { sampleArchive } = await import("../archive/sample-archive.js");
+    const order: string[] = [];
+    let settled!: () => void;
+    const settling = new Promise<void>((resolve) => (settled = resolve));
+    t.mock.method(sampleArchive, "settleForExit", async () => {
+      order.push("settle");
+      await settling;
+      order.push("settled");
+      return null;
+    });
+    exitForRestart(0, 0, {
+      kind: "git",
+      platform: "linux",
+      env: {},
+      log: { log: () => {}, error: () => {} },
+      warn: quiet,
+      exit: (c) => void order.push(`exit ${c}`),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(order, ["settle"], "exited before the archive's rows were written");
+    settled();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(order, ["settle", "settled", "exit 0"]);
+  });
+
   it("the kick's sleep is the step's delay", () => {
     const spawned: string[] = [];
     scheduleRelaunch({

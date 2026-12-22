@@ -13,7 +13,7 @@ import { captureConsole } from "../fixtures/capture-console.js";
 
 tempDataDir("sample-archive-hold-");
 
-const { sampleArchive, holdLimits, HoldStoppedError, MERGE_STOPPED } = await import("./sample-archive.js");
+const { sampleArchive, holdLimits, exitLimits, HoldStoppedError, MERGE_STOPPED } = await import("./sample-archive.js");
 const { serviceDirName, serviceDirPath } = await import("./archive-paths.js");
 const { parseRows } = await import("../csv.js");
 
@@ -270,3 +270,89 @@ test("a hold with nothing recorded in it writes nothing and says nothing", async
   await sampleArchive.withHold([folderOf("quiet")], async () => {});
   assert.deepEqual(lines, []);
 });
+
+/** Hold `run` at the first call of fs[fn] on `target` until the gate opens. */
+function pauseAt(fn: "readFile" | "mkdir" | "rename" | "rm", target: string, g: { opened: Promise<void> }) {
+  const real = (fsp as any)[fn];
+  let reached!: () => void;
+  const arrived = new Promise<void>((resolve) => (reached = resolve));
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => (finish = resolve));
+  let fired = false;
+  (fsp as any)[fn] = async (...args: unknown[]) => {
+    const at = String(fn === "rename" ? args[1] : args[0]);
+    if (!(!fired && at === target)) return real(...args);
+    fired = true;
+    reached();
+    await g.opened;
+    try {
+      return await real(...args);
+    } finally {
+      finish();
+    }
+  };
+  syncBuiltinESMExports();
+  return {
+    arrived,
+    /** The held call has run, once the gate opened: what a stopped merge does after has landed. */
+    finished,
+    undo: () => {
+      (fsp as any)[fn] = real;
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+/** The attendance files in one folder. */
+const attendanceFiles = async (key: string) =>
+  (await fsp.readdir(serviceDirPath(key, DATE)).catch(() => [] as string[])).filter((n) => n.startsWith("attendance")).sort();
+
+for (const [where, fn, file] of [
+  ["still reading", "readFile", "src"],
+  ["between its reads and its first write", "mkdir", "tgtDir"],
+  ["replacing the target's file", "rename", "tgt"],
+  ["removing the merged-away folder", "rm", "srcDir"],
+] as const) {
+  test(`on the way out, a merge ${where} leaves no row it held unwritten`, async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    const savedExit = { ...exitLimits };
+    exitLimits.waitMs = 50;
+    t.after(() => Object.assign(exitLimits, savedExit));
+    const A = `exit-${fn}-src`, T = `exit-${fn}-tgt`;
+    await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+    await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+    const target =
+      file === "src" ? path.join(serviceDirPath(A, DATE), "attendance.csv")
+      : file === "tgt" ? path.join(serviceDirPath(T, DATE), "attendance.csv")
+      : file === "tgtDir" ? serviceDirPath(T, DATE)
+      : serviceDirPath(A, DATE);
+    const g = gate();
+    const paused = pauseAt(fn, target, g);
+    // Held twice, as a History merge holds them (mergeServiceRecords, then mergeInto).
+    const merging = sampleArchive
+      .withHold([folderOf(A), folderOf(T)], () => sampleArchive.mergeInto(ctxOf(A), ctxOf(T)))
+      .then(() => "merged", (err: unknown) => err);
+    try {
+      await paused.arrived;
+      att(A, 61);
+      att(T, 62);
+      assert.equal(await sampleArchive.settleForExit(), null, lines.join("\n"));
+      // Before the stuck call returns, as on a real exit: every row is on disk.
+      const onDisk = [...(await values(A)), ...(await values(T))];
+      assert.ok(onDisk.includes("61") && onDisk.includes("62"), `a held row was not written on the way out: ${onDisk.join(",")}`);
+      g.open();
+      await paused.finished;
+      await merging;
+      await wait(20); // and the step after it, which throws for a stopped merge
+    } finally {
+      g.open();
+      paused.undo();
+    }
+    await sampleArchive.flush();
+    // Whatever the stuck call did after, each row is still there once, in a file a reader reads.
+    const all = [...(await values(A)), ...(await values(T))];
+    assert.equal(all.filter((v) => v === "61").length, 1, `row 61: ${all.join(",")}`);
+    assert.equal(all.filter((v) => v === "62").length, 1, `row 62: ${all.join(",")}`);
+    if (fn === "rename") assert.ok((await attendanceFiles(T)).includes("attendance.2.csv"), "the rows of a file being replaced were not written beside it");
+  });
+}

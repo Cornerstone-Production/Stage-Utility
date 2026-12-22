@@ -71,6 +71,7 @@ import { EncryptionKeyUnavailable, ensureEncryptionKey } from "./main/services/e
 import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-holder.js";
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
+import { sampleArchive } from "./main/services/archive/sample-archive.js";
 import { messagesService } from "./main/services/messages-service.js";
 import { homeSnoozes } from "./main/services/home-snoozes.js";
 import { trendsPrefs } from "./main/services/trends-prefs.js";
@@ -240,6 +241,9 @@ async function shutdown(signal: string): Promise<void> {
     await baptismTimerService.flush().catch((err) => {
       console.error("[baptism-timer] state not saved before shutdown:", scrubError(err));
     });
+    // Rows still queued, or held by a merge or an import that will not finish.
+    // Bounded, never rejects, and says on [archive] lines what it could not write.
+    await sampleArchive.settleForExit();
   }
   console.log("[server] shutdown complete");
   process.exit(0);

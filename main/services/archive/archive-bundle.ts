@@ -746,7 +746,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
               continue;
             }
             // From the read of the file here to its rename, a row let in would be written over.
-            sampleArchive.beginWrite();
+            sampleArchive.beginWrite(dest);
             attempted.add(name);
             try {
               await importRawFile(files, name, dest, merge.has(s.serviceKey));

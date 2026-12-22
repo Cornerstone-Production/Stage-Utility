@@ -12,13 +12,13 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { BaptismRawFields } from "../../types/stage.js";
-import { errorMessage, isNotFound } from "../errors.js";
+import { errnoCode, errorMessage, isNotFound } from "../errors.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { armTimeout, cleared } from "../timers.js";
 import { atomicWrite } from "../write-queue.js";
-import { serviceDirName, serviceDirPath } from "./archive-paths.js";
+import { archiveRoot, serviceDirName, serviceDirPath } from "./archive-paths.js";
 import { readArchiveRows, rolledFiles, rowsByTime, unreadableArchiveFile, type ArchiveRow } from "./archive-rows.js";
-import { CsvAppender } from "./csv-appender.js";
+import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
 import { cellsUnder, encodeRow, parseRows } from "../csv.js";
 
 export interface ServiceCtx {
@@ -85,6 +85,9 @@ interface HoldOp {
   rejectStop: (err: HoldStoppedError) => void;
   /** A folder reached the limit while this was writing: stop at the next `open`. */
   stopWanted: boolean;
+  /** While `writing`: the file being replaced, or the merged-away folder being removed and where its rows belong. Read on the way out (settleForExit). */
+  replacing: string | null;
+  removing: { folder: string; into: ServiceCtx } | null;
   /** The outermost withHold has returned. */
   done: boolean;
 }
@@ -135,6 +138,9 @@ export const MERGE_STOPPED =
  * a line says how many every warnAfterMs, and they are written when it ends.
  */
 export const holdLimits = { stopEditAt: 20_000, warnAfterMs: 30_000 };
+
+/** How long the way out waits, per step, for rows to land (settleForExit). */
+export const exitLimits = { waitMs: 3_000 };
 
 /** The merge or import whose work is running here, so a withHold nested in it joins it. */
 const opInHand = new AsyncLocalStorage<HoldOp>();
@@ -313,7 +319,7 @@ class SampleArchive {
     }
     let rejectStop!: (err: HoldStoppedError) => void;
     const stop = new Promise<never>((_, reject) => (rejectStop = reject));
-    const op: HoldOp = { phase: "open", stoppedMessage, stopped: null, stop, rejectStop, stopWanted: false, done: false };
+    const op: HoldOp = { phase: "open", stoppedMessage, stopped: null, stop, rejectStop, stopWanted: false, replacing: null, removing: null, done: false };
     const holds = held.map((folder) => this.hold(folder, op));
     const work = opInHand.run(op, async () => {
       const open = [...this.services.values()].filter((e) => held.includes(path.basename(e.dir)));
@@ -342,9 +348,18 @@ class SampleArchive {
    * let go early. Throws if it was stopped. Synchronous, and called right
    * before the write, so a stop cannot land between the check and the write.
    */
-  beginWrite(): void {
+  beginWrite(file: string): void {
     const op = this.heldOp();
     op.phase = "writing";
+    op.replacing = file;
+  }
+
+  /** As beginWrite, for a merge about to remove the folder it merged away into `into`. */
+  beginRemove(folder: string, into: ServiceCtx): void {
+    const op = this.heldOp();
+    op.phase = "writing";
+    op.replacing = null;
+    op.removing = { folder, into };
   }
 
   /** The file is in place: the work is between files again, and stops now if a recording asked it to. */
@@ -352,6 +367,7 @@ class SampleArchive {
     const op = this.heldOp();
     if (op.phase !== "writing") return;
     op.phase = "open";
+    op.replacing = null;
     if (op.stopWanted) this.stopOp(op, null);
   }
 
@@ -496,10 +512,7 @@ class SampleArchive {
    * everything settled.
    */
   async flushWithin(folder: string, ms: number): Promise<boolean> {
-    let timer: NodeJS.Timeout | null = null;
-    const late = new Promise<false>((resolve) => (timer = armTimeout(() => resolve(false), ms)));
-    const settled = await Promise.race([this.flush(folder).then(() => true as const), late]);
-    if (timer) clearTimeout(timer);
+    const settled = await settles(this.flush(folder), ms);
     if (!settled) {
       console.log(
         `[archive] ${scrub(folder)}: a read waited ${scrub(ms)} ms for rows still being written` +
@@ -508,6 +521,75 @@ class SampleArchive {
       );
     }
     return settled;
+  }
+
+  /**
+   * On the way out (server.ts's shutdown, exitForRestart): write every row
+   * still queued or held, so a restart loses none. Waits up to
+   * exitLimits.waitMs for merges and imports to let go and the writers to
+   * settle. A hold still open then belongs to work that will never finish:
+   *
+   * - `open` or `through`: let go; its rows go to their writers.
+   * - `writing`, a merge removing the folder it merged away: that folder's rows
+   *   and the target's go into the target, whose files are final by then.
+   * - `writing`, a file being replaced: the pending rename may still land over
+   *   it, so the rows go to a new rolled file beside it (`spl.N.csv`, a name
+   *   nothing is writing), which every reader reads with the rest.
+   *
+   * Says what it did on [archive] lines. Never rejects: resolves the failure,
+   * or null when every row landed, for the caller to say before it exits.
+   */
+  async settleForExit(): Promise<string | null> {
+    if (await settles(this.flush(), exitLimits.waitMs)) return null;
+    const left = [...this.holds.values()];
+    const sides: Hold[] = [];
+    const letGo: Hold[] = [];
+    for (const h of left) {
+      const removing = h.op.phase === "writing" ? h.op.removing : null;
+      if (h.op.phase !== "writing") letGo.push(h);
+      else if (removing) {
+        if (h.folder === removing.folder) h.movedTo = removing.into;
+        letGo.push(h);
+      } else sides.push(h);
+    }
+    const waiting = left.reduce((n, h) => n + h.parked.length, 0);
+    console.warn(
+      `[archive] on the way out: ${scrub(left.length)} folder(s) still held by a merge or import that will not finish; ` +
+        `writing the ${scrub(waiting)} row(s) recorded meanwhile` +
+        (sides.length > 0 ? `, those of a file being replaced into a new file beside it (${scrub(sides.map((h) => h.folder).join(", "))}).` : "."),
+    );
+    // The work holding them writes nothing more: a merge still reading would
+    // otherwise go on to rename a file over rows let go into it here.
+    for (const op of new Set(left.map((h) => h.op))) {
+      if (op.stopped) continue;
+      op.stopped = new HoldStoppedError("The server stopped before this finished. Run it again once it is back.");
+      op.rejectStop(op.stopped);
+    }
+    // Off the hold first, so nothing lets these go a second time.
+    const beside = sides.map((h) => {
+      const rows = h.parked;
+      h.parked = [];
+      h.count = 1;
+      return { h, rows };
+    });
+    for (const h of letGo) h.count = 1;
+    this.release([...letGo, ...sides]);
+    let failure: string | null = null;
+    const besideAll = async () => {
+      for (const { h, rows } of beside) await writeBeside(serviceDirPathOf(h.folder), rows, h.op.replacing);
+    };
+    const wrote = await settles(
+      besideAll().catch((err: unknown) => {
+        failure = `rows held for a file being replaced could not be written: ${scrubCause(errorMessage(err))}`;
+      }),
+      exitLimits.waitMs,
+    );
+    if (!wrote) failure = `rows held for a file being replaced were still being written after ${Math.round(exitLimits.waitMs / 1000)} s`;
+    if (!(await settles(this.flush(), exitLimits.waitMs))) {
+      failure ??= `rows were still being written after ${Math.round(exitLimits.waitMs / 1000)} s; the disk is not answering`;
+    }
+    if (failure) console.error(`[archive] on the way out: ${failure}. They may be lost.`);
+    return failure;
   }
 
   /** Record what this service produced, so an importer knows what to expect.
@@ -554,12 +636,12 @@ class SampleArchive {
         await fs.mkdir(tgtDir, { recursive: true });
         const body = [encodeRow(header), ...all.map((r) => encodeRow(header.map((h) => r[h] ?? "")))].join("");
         // The last point it can stop with nothing written (see HoldPhase).
-        this.beginWrite();
+        this.beginWrite(path.join(tgtDir, `${base}.csv`));
         await atomicWrite(path.join(tgtDir, `${base}.csv`), body);
         moved[base] = srcRows.length;
       }
 
-      this.beginWrite();
+      this.beginRemove(srcFolder, target);
       await fs.rm(srcDir, { recursive: true, force: true });
       // Gone: what waits for it now belongs to the target, and must not recreate it.
       const src = this.holds.get(srcFolder);
@@ -633,6 +715,53 @@ async function baseFileRows(dir: string, base: string): Promise<ArchiveRow[]> {
     header.forEach((h, i) => (rec[h] = cells[i]));
     return rec;
   });
+}
+
+/** Whether `p` settles within `ms`. */
+async function settles(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | null = null;
+  const late = new Promise<false>((resolve) => (timer = armTimeout(() => resolve(false), ms)));
+  try {
+    return await Promise.race([p.then(() => true as const), late]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** The folder a hold names, as a path. */
+function serviceDirPathOf(folder: string): string {
+  return path.join(archiveRoot(), folder);
+}
+
+/**
+ * Write rows into a new rolled file per source and column set: `base.N.csv`,
+ * N past every file there and never `busy`, the file a pending rename may
+ * still replace. Created exclusively, so nothing already there is touched.
+ */
+async function writeBeside(dir: string, rows: ParkedRow[], busy: string | null): Promise<void> {
+  const groups = new Map<string, ParkedRow[]>();
+  for (const r of [...rows].sort((a, b) => a.seq - b.seq)) {
+    const key = `${r.base}\n${r.headers.join(",")}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  await fs.mkdir(dir, { recursive: true });
+  for (const group of groups.values()) {
+    const { base, headers } = group[0]!;
+    const taken = new Set(await rolledFiles(dir, base));
+    if (busy && path.dirname(busy) === dir) taken.add(path.basename(busy));
+    const body = [encodeRow(headers), ...group.map((r) => encodeRow(r.row))].join("");
+    for (let i = 2; ; i++) {
+      const name = `${base}.${i}.csv`;
+      if (taken.has(name)) continue;
+      if (i > MAX_ROLL) throw new Error(`${base}: more than ${MAX_ROLL} rolled files`);
+      try {
+        await fs.writeFile(path.join(dir, name), body, { flag: "wx" });
+        break;
+      } catch (err) {
+        if (errnoCode(err) !== "EEXIST") throw err;
+      }
+    }
+  }
 }
 
 /** Every column across the rows, `at` first, then first-seen order. */
