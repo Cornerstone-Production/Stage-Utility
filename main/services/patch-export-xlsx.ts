@@ -8,10 +8,10 @@
 // "01" becoming the number 1, or connector "B-1" being coerced, would silently
 // rewrite the sheet an engineer patches against.
 
-import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import writeXlsxFile, { type Cell, type Row } from "write-excel-file/node";
 
 import { EXPORT_HEADERS, rowCells, type ExportRow } from "./patch-export.js";
+import { keepCarriageReturns } from "./xlsx-table.js";
 
 /** Widths in characters, sized for what each column actually holds — Path carries
  *  a whole hop chain and is unreadable at the default width. */
@@ -29,20 +29,4 @@ export async function toXlsx(rows: ExportRow[]): Promise<Buffer> {
     stickyRowsCount: 1,
   }).toBuffer();
   return rows.some((r) => rowCells(r).some((v) => v.includes("\r"))) ? keepCarriageReturns(book) : book;
-}
-
-/**
- * write-excel-file writes a carriage return as itself, and every XML reader turns a
- * line end in text into a bare line feed, so "a\r\nb" would come back "a\nb", from
- * this app's import and from Excel alike. Excel writes one as `_x000D_`, which any
- * spreadsheet reader turns back into the character. Every cell here is a shared
- * string, so that part is the one to rewrite; the writer has already escaped any
- * `_x000D_` the text held, so the new ones are unambiguous.
- */
-function keepCarriageReturns(book: Buffer): Buffer {
-  const parts = unzipSync(book);
-  const strings = parts["xl/sharedStrings.xml"];
-  if (!strings) throw new Error("the export has no shared strings to carry its carriage returns");
-  parts["xl/sharedStrings.xml"] = strToU8(strFromU8(strings).replaceAll("\r", "_x000D_"));
-  return Buffer.from(zipSync(parts));
 }
