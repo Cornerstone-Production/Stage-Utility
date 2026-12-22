@@ -154,35 +154,28 @@ export class SourceProgram {
   callArgs(target: ts.Symbol, index: number): { values: string[]; unresolved: string[] } {
     const values: string[] = [];
     const unresolved: string[] = [];
+    for (const ref of this.references(target)) {
+      if (!ref.call) {
+        unresolved.push(`${ref.at}: ${ref.around.getText()}`);
+        continue;
+      }
+      const arg = ref.call.arguments[index];
+      const value = this.literal(arg);
+      if (value === null) unresolved.push(`${ref.at}: ${arg?.getText() ?? `no argument ${index}`}`);
+      else values.push(value);
+    }
     const home = target.declarations?.[0]?.getSourceFile();
     const module = home && this.checker.getSymbolAtLocation(home);
+    if (!module) return { values, unresolved };
     this.walk((node, source) => {
       // The module itself, held whole: `import("./broadcaster.js")`, or a
       // namespace import used as anything but `hub.name`. What is taken out of it
       // is a new name the checker cannot tie back to the target.
       const isImportCall = ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword;
       const held = isImportCall ? node.arguments[0] : ts.isIdentifier(node) && !ts.isNamespaceImport(node.parent) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) ? node : undefined;
-      if (module && held && this.resolve(held) === module) {
+      if (held && this.resolve(held) === module) {
         unresolved.push(`${this.repoPath(source)}:${enclosingName(node)}: ${(isImportCall ? node : node.parent).getText()}`);
-        return;
       }
-      if (!ts.isIdentifier(node) || this.resolve(node) !== target) return;
-      const parent = node.parent;
-      // Declaring it, or naming it in an import or export, binds a name; what
-      // that name does is read where it is used.
-      if ((ts.isFunctionDeclaration(parent) || ts.isVariableDeclaration(parent)) && parent.name === node) return;
-      if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isImportClause(parent)) return;
-      const callee = ts.isPropertyAccessExpression(parent) && parent.name === node ? parent : node;
-      const call = callee.parent;
-      const at = `${this.repoPath(source)}:${enclosingName(node)}`;
-      if (!ts.isCallExpression(call) || call.expression !== callee) {
-        unresolved.push(`${at}: ${call.getText()}`);
-        return;
-      }
-      const arg = call.arguments[index];
-      const value = this.literal(arg);
-      if (value === null) unresolved.push(`${at}: ${arg?.getText() ?? `no argument ${index}`}`);
-      else values.push(value);
     });
     return { values, unresolved };
   }
@@ -190,12 +183,13 @@ export class SourceProgram {
   /**
    * Every reference to `target` (a function, or a class member such as a method)
    * that is not its declaration or an import or export of it, with where it is as
-   * `<file>:<function>` and whether it is called right there. A reference that is
-   * not a call (`const go = updater.restart`) is the caller's to list too: a call
-   * made through it is one the scan cannot place.
+   * `<file>:<function>`, the call it is the callee of (if it is one) and the
+   * expression around it. A reference that is not a call (`const go =
+   * updater.restart`) is the caller's to list too: a call made through it is one
+   * the scan cannot place.
    */
-  references(target: ts.Symbol): { node: ts.Identifier; at: string; called: boolean }[] {
-    const out: { node: ts.Identifier; at: string; called: boolean }[] = [];
+  references(target: ts.Symbol): { node: ts.Identifier; at: string; called: boolean; call: ts.CallExpression | undefined; around: ts.Node }[] {
+    const out: ReturnType<SourceProgram["references"]> = [];
     const declared = target.declarations?.[0];
     this.walk((node, source) => {
       if (!ts.isIdentifier(node)) return;
@@ -207,7 +201,8 @@ export class SourceProgram {
       if (target.declarations?.some((d) => ts.getNameOfDeclaration(d) === node)) return;
       if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isImportClause(parent)) return;
       const callee = ts.isPropertyAccessExpression(parent) && parent.name === node ? parent : node;
-      out.push({ node, at: `${this.repoPath(source)}:${enclosingName(node)}`, called: ts.isCallExpression(callee.parent) && callee.parent.expression === callee });
+      const call = ts.isCallExpression(callee.parent) && callee.parent.expression === callee ? callee.parent : undefined;
+      out.push({ node, at: `${this.repoPath(source)}:${enclosingName(node)}`, called: call !== undefined, call, around: callee.parent });
     });
     return out;
   }
