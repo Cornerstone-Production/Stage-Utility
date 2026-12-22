@@ -73,9 +73,9 @@ const fixture = (): PatchFile => ({
 });
 
 /** The server: serves the file, and keeps what was saved. */
-function stubServer() {
+function stubServer(start: PatchFile = fixture()) {
   const saves: PatchFile[] = [];
-  let current = fixture();
+  let current = start;
   const f = stubFetchWithLog((url, init) => {
     if (url.endsWith("/api/patch")) {
       if (init?.method === "POST") {
@@ -597,6 +597,71 @@ describe("devices", () => {
       const row1 = within(sourceOf(1).closest("tr") as HTMLElement);
       assert.equal(!!row1.queryByRole("button", { name: /Snake Q · A-1/ }), true);
       assert.equal(hasText("Unsaved changes"), true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  /** Remove device on a device's open editor, then the confirm's dialog. */
+  const askToRemove = async (name: RegExp) => {
+    await act(async () => { fireEvent.click(devices().getByRole("button", { name })); });
+    await act(async () => { fireEvent.click(devices().getByRole("button", { name: "Remove device" })); });
+    return eventually(() => screen.getByRole("alertdialog"));
+  };
+
+  test("Remove device asks, naming the device and what goes with it, and cancel leaves everything", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Snake A/);
+      assert.equal(!!within(dialog).queryByText('Remove "Snake A"? Its 2 hops through it are removed with it.'), true);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })); });
+      await settle();
+      assert.equal(!!devices().queryByRole("button", { name: /^Snake A/ }), true, "cancel keeps the device");
+      assert.equal(hasText("Unsaved changes"), false, "cancel changes nothing");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("removing a stage device removes every hop through it, and the endpoints stay", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Snake A/);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Remove" })); });
+      await settle();
+      assert.equal(!!devices().queryByRole("button", { name: /^Snake A/ }), false);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+      await eventually(() => assert.equal(f.saves.length, 1, "saved once"));
+      const analog = f.saves[0]!.sheets[0]!;
+      assert.deepEqual(analog.devices.map((d) => d.id), ["rack", "snB"]);
+      assert.deepEqual(analog.endpoints.flatMap((e) => (e.path ?? []).map((h) => h.deviceId)), ["dev-deleted"], "only the hop through a device that was already gone is left");
+      assert.equal(analog.endpoints.length, 4, "the rack's endpoints stay");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("removing a rack removes its endpoints from the default patch, the variants and the weeks in the one save", async () => {
+    const start = fixture();
+    const analog = start.sheets[0]!;
+    analog.variants = [{ id: "var1", name: "Acoustic", overrides: { "rack:in:1": { rackId: "rack", dir: "in", index: 1, label: "Alt" } } }];
+    analog.assignments = { byServiceType: {}, byPlan: { p1: { tweaks: { "rack:in:2": { rackId: "rack", dir: "in", index: 2, label: "Tweak" } } } } };
+    const f = stubServer(start);
+    try {
+      await mount();
+      const dialog = await askToRemove(/^Main Rack/);
+      assert.equal(!!within(dialog).queryByText('Remove "Main Rack"? Its 4 endpoints are removed with it.'), true);
+      await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Remove" })); });
+      await settle();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+      await eventually(() => assert.equal(f.saves.length, 1, "saved once"));
+      const saved = f.saves[0]!.sheets[0]!;
+      assert.deepEqual(saved.devices.map((d) => d.id), ["snA", "snB"]);
+      assert.deepEqual(saved.endpoints, []);
+      assert.deepEqual(saved.variants[0]!.overrides, {});
+      assert.deepEqual(saved.assignments.byPlan, {});
     } finally {
       f.restore();
     }

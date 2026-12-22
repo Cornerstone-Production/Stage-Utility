@@ -80,7 +80,7 @@ test("an edit keeps the endpoint where it was in the list", async () => {
 test("the Devices card: two devices added before a re-render are both kept, under different names", async () => {
   type DevChange = PatchDevice[] | ((prev: PatchDevice[]) => PatchDevice[]);
   const calls: DevChange[] = [];
-  render(React.createElement(PatchDeviceManager, { devices: [RACK], onChange: ((c: DevChange) => void calls.push(c)) as never }));
+  render(React.createElement(PatchDeviceManager, { devices: [RACK], onChange: ((c: DevChange) => void calls.push(c)) as never, onRemove: async () => false }));
   const add = screen.getByRole("button", { name: /Add device/ });
   await act(async () => {
     fireEvent.click(add);

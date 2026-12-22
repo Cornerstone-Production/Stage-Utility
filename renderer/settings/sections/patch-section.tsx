@@ -7,8 +7,9 @@ import { invoke, onNotification, type ApiError } from "../../lib/api";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { LeaveGuard } from "../../components/leave-guard";
 import { Button, ErrorNote, Input, SkeletonRows, toast, confirm , UnsavedBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
-import { mergeOverrides, diffEndpoints, endpointsEqual } from "../../lib/patch-resolve";
+import { mergeOverrides, diffEndpoints, endpointsEqual, withoutDevice } from "../../lib/patch-resolve";
 import { uid } from "@main/services/uid";
+import { plural } from "@main/services/plural";
 import { PatchDeviceManager, EYEBROW } from "./patch-device-manager";
 import { PatchImport } from "./patch-import";
 import { PatchWeekly } from "./patch-weekly";
@@ -203,6 +204,19 @@ export function PatchSection() {
   const changeAssignments = (change: (prev: PatchAssignments) => PatchAssignments) => patchSheet((s) => ({ ...s, assignments: change(s.assignments) }));
   const changeVariants = (change: (prev: PatchVariant[]) => PatchVariant[]) => patchSheet((s) => ({ ...s, variants: change(s.variants) }));
 
+  /** Removes a device with its endpoints and the hops through it, in one change, once the operator says so. */
+  async function removeDevice(id: string): Promise<boolean> {
+    const d = sheet.devices.find((x) => x.id === id);
+    if (!d) return false;
+    const { endpoints, hops } = withoutDevice(sheet, id);
+    const goes = [endpoints && plural(endpoints, "endpoint"), hops && `${plural(hops, "hop")} through it`].filter(Boolean).join(" and ");
+    const message = `Remove "${d.name || "Unnamed device"}"?${goes ? ` Its ${goes} are removed with it.` : ""}`;
+    if (!(await confirm({ title: "Remove device?", message, confirmLabel: "Remove", destructive: true }))) return false;
+    // On the sheet as it is when the confirm is answered, not as it was when Remove was pressed.
+    patchSheet((s) => withoutDevice({ ...s, devices: s.devices.filter((x) => x.id !== id) }, id).sheet);
+    return true;
+  }
+
   // Sheet management (tabs).
   function switchSheet(id: string) {
     setActiveSheetId(id);
@@ -388,7 +402,7 @@ export function PatchSection() {
           prints, and the print stylesheet releases this grid (see styles.css). */}
       <div className="grid items-start gap-3.5 lg:grid-cols-[250px_minmax(0,1fr)]">
         <aside className="patch-print-hide flex flex-col gap-3">
-          <PatchDeviceManager devices={sheet.devices} onChange={changeDevices} />
+          <PatchDeviceManager devices={sheet.devices} onChange={changeDevices} onRemove={removeDevice} />
           <PatchWeekly variants={sheet.variants} assignments={sheet.assignments} plan={plan} onChange={changeAssignments} />
         </aside>
         {/* The only thing that belongs on paper. Everything else here is editing

@@ -61,6 +61,40 @@ export function diffEndpoints(next: PatchEndpoint[], base: PatchEndpoint[]): Rec
   return out;
 }
 
+/**
+ * A sheet with a device's endpoints and every hop through it taken out, wherever they are: the default
+ * patch, each variant's overrides and each plan's one-off tweaks. Removing only the device would leave
+ * endpoints on a rack that is gone and hops naming an id that matches nothing. `endpoints` counts the
+ * default patch's endpoints removed, `hops` the hops removed from the endpoints that stay. The device
+ * itself is left to the caller, which has already decided to remove it.
+ */
+export function withoutDevice(sheet: PatchSheet, deviceId: string): { sheet: PatchSheet; endpoints: number; hops: number } {
+  let hops = 0;
+  const stripHops = <T extends Partial<PatchEndpoint>>(e: T): T => {
+    if (!Array.isArray(e.path)) return e;
+    const path = e.path.filter((h) => h.deviceId !== deviceId);
+    hops += e.path.length - path.length;
+    return path.length === e.path.length ? e : { ...e, path };
+  };
+  const overrides = (ov: Record<string, Partial<PatchEndpoint>>) =>
+    Object.fromEntries(Object.entries(readOverrides(ov)).filter(([, o]) => o.rackId !== deviceId).map(([k, o]) => [k, stripHops(o)]));
+  const stay = sheet.endpoints.filter((e) => e.rackId !== deviceId);
+  const byPlan: PatchSheet["assignments"]["byPlan"] = {};
+  for (const [planId, entry] of Object.entries(sheet.assignments.byPlan)) {
+    const { tweaks, ...rest } = entry;
+    const kept = tweaks ? overrides(tweaks) : {};
+    const next: PatchSheet["assignments"]["byPlan"][string] = Object.keys(kept).length ? { ...rest, tweaks: kept } : rest;
+    if (Object.keys(next).length) byPlan[planId] = next;
+  }
+  const out: PatchSheet = {
+    ...sheet,
+    endpoints: stay.map(stripHops),
+    variants: sheet.variants.map((v) => ({ ...v, overrides: overrides(v.overrides) })),
+    assignments: { ...sheet.assignments, byPlan },
+  };
+  return { sheet: out, endpoints: sheet.endpoints.length - stay.length, hops };
+}
+
 export interface ResolvedPatch {
   endpoints: PatchEndpoint[];
   /** endpointKeys that differ from the default (drives the "what changed" highlight). */

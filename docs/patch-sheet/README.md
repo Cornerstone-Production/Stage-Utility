@@ -63,7 +63,9 @@ cells and ripple cleanly (`B-1` → `B-2`) in the patch table.
 Each device is one line — color, name, kind, and input/output counts. Click it to
 open its editor under the line: name, kind, channel counts, color (ten swatches or
 none), the connector-label generator, and **Remove device**. **Add device** appends a
-rack, opens it and selects its name for typing.
+rack, opens it and selects its name for typing. **Remove device** asks first, saying how many
+endpoints and hops go with it: a removed rack takes its endpoints from the default patch, every
+variant and every week's tweaks, and any device takes the hops through it from all three.
 
 A [stage plot](../features/stageplots.md#patch-link) connection point can link to a
 device: it takes the device's name and color, and a tap on it lists the channels whose
