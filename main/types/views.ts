@@ -317,6 +317,23 @@ export interface View {
   layoutRev?: number;
 }
 
+/** A layout revision as it is stored and sent: a whole number of at least 0. */
+export function isLayoutRev(rev: unknown): rev is number {
+  return Number.isSafeInteger(rev) && (rev as number) >= 0;
+}
+
+/**
+ * A view's layout revision as the number a save counts up from and the
+ * stale-edit check compares: absent is 0, and a stored value that is not a whole
+ * number reads as the one it spells ("3" is 3), else 0. Counted on as stored, a
+ * revision of "3" became "31" on the next save.
+ */
+export function layoutRevOf(rev: unknown): number {
+  if (isLayoutRev(rev)) return rev;
+  if (typeof rev === "string" && /^\d{1,15}$/.test(rev)) return Number(rev);
+  return 0;
+}
+
 /**
  * Charger alignment as a screen draws it, in inches: the screen's own active
  * width and its board's column width. The server resolves one per slots screen
@@ -1302,7 +1319,8 @@ export interface LayoutGroup {
  * length and can carry controls, drill-down targets and editable fields. A
  * single layout forced to serve both is worse at each.
  */
-export type ViewSurface = "display" | "console";
+export const VIEW_SURFACES = ["display", "console"] as const;
+export type ViewSurface = (typeof VIEW_SURFACES)[number];
 
 /** A View's surface. Absent means "display": a View written before this field
  *  existed was rendering on a wall screen, and anything unrecognised (a hand

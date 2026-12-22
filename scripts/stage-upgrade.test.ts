@@ -33,9 +33,15 @@ interface World {
   services?: "listed" | "absent" | "fails";
   /** What /api/version answers; nothing means nothing listens. */
   answers?: string;
+  /** `brew upgrade` fails, and the service is down once it has: brew stopped it before failing. */
+  upgradeStops?: boolean;
+  /** `brew upgrade` fails without having stopped anything. */
+  upgradeFails?: boolean;
+  /** `uname` says Darwin, so the launchd steps run. */
+  darwin?: boolean;
 }
 
-function run({ keg = "1.2.3", from = "1.2.2", installed = ["stage-utility"], args = [], services = "listed", answers }: World) {
+function run({ keg = "1.2.3", from = "1.2.2", installed = ["stage-utility"], args = [], services = "listed", answers, upgradeStops, upgradeFails, darwin }: World) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir);
   const bin = path.join(dir, "bin");
@@ -50,17 +56,24 @@ function run({ keg = "1.2.3", from = "1.2.2", installed = ["stage-utility"], arg
     fails: 'echo "Error: another brew process is running" >&2; exit 1',
   }[services];
   const calls = path.join(dir, "brew-calls");
+  const stopped = path.join(dir, "stopped");
+  const launchctlCalls = path.join(dir, "launchctl-calls");
+  const upgrade = upgradeStops ? `touch "${stopped}"; exit 1` : upgradeFails ? "exit 1" : `ln -sfn "../Cellar/$2/${keg}" "${prefix}/opt/$2"`;
   // `brew upgrade` relinks the formula to the keg the world says it lands on.
   fs.writeFileSync(
     path.join(bin, "brew"),
-    `#!/bin/bash\necho "$*" >> "${calls}"\ncase "$1 $2" in\n  "services list") ${list} ;;\n  "upgrade "*) ln -sfn "../Cellar/$2/${keg}" "${prefix}/opt/$2" ;;\n  --prefix*) echo "${prefix}" ;;\n  *) exit 0 ;;\nesac\n`,
+    `#!/bin/bash\necho "$*" >> "${calls}"\ncase "$1 $2" in\n  "services list") ${list} ;;\n  "upgrade "*) ${upgrade} ;;\n  "services restart") rm -f "${stopped}" ;;\n  --prefix*) echo "${prefix}" ;;\n  *) exit 0 ;;\nesac\n`,
     { mode: 0o755 },
   );
-  fs.writeFileSync(path.join(bin, "curl"), answers === undefined ? "#!/bin/sh\nexit 7\n" : `#!/bin/sh\nprintf '%s' '${answers}'\n`, { mode: 0o755 });
-  for (const stub of ["launchctl", "sleep"]) fs.writeFileSync(path.join(bin, stub), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  // A brew that stopped the service leaves nothing answering until the service is restarted.
+  fs.writeFileSync(path.join(bin, "curl"), answers === undefined ? "#!/bin/sh\nexit 7\n" : `#!/bin/sh\n[ -e "${stopped}" ] && exit 7\nprintf '%s' '${answers}'\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "launchctl"), `#!/bin/sh\necho "$*" >> "${launchctlCalls}"\nexit 0\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  if (darwin) fs.writeFileSync(path.join(bin, "uname"), "#!/bin/sh\necho Darwin\n", { mode: 0o755 });
   const r = spawnSync("bash", [SCRIPT, ...args], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir } });
   const brewCalls = fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").split("\n").filter(Boolean) : [];
-  return { status: r.status, out: r.stdout, err: r.stderr, brewCalls };
+  const launchctl = fs.existsSync(launchctlCalls) ? fs.readFileSync(launchctlCalls, "utf8").split("\n").filter(Boolean) : [];
+  return { status: r.status, out: r.stdout, err: r.stderr, brewCalls, launchctl };
 }
 
 describe("stage-upgrade", () => {
@@ -148,5 +161,28 @@ describe("stage-upgrade", () => {
   it("restarts for a formula revision bump", () => {
     const r = run({ from: "1.2.3", keg: "1.2.3_1", answers: '{"version":"1.2.3"}' });
     assert.ok(r.brewCalls.includes("services restart stage-utility"), r.brewCalls.join("\n"));
+  });
+
+  it("starts the service again when brew upgrade failed after stopping it", () => {
+    const r = run({ upgradeStops: true, answers: '{"version":"1.2.2"}' });
+    assert.equal(r.status, 1, r.out);
+    assert.ok(r.brewCalls.includes("services restart stage-utility"), r.brewCalls.join("\n"));
+    assert.match(r.err, /brew upgrade failed and stopped the service; starting it again/);
+    assert.match(r.err, /Up again/);
+  });
+
+  it("leaves a service alone when brew upgrade failed and it is still answering", () => {
+    const r = run({ upgradeFails: true, answers: '{"version":"1.2.2"}' });
+    assert.equal(r.status, 1, r.out);
+    assert.ok(!r.brewCalls.some((c) => c.startsWith("services restart")), r.brewCalls.join("\n"));
+    assert.match(r.err, /brew upgrade failed; the service was not stopped, so it is left alone/);
+  });
+
+  it("forces the spawn without -k, so a server that is still starting is not killed", () => {
+    const r = run({ darwin: true });
+    assert.equal(r.status, 1, r.out);
+    const kicks = r.launchctl.filter((c) => c.startsWith("kickstart"));
+    assert.equal(kicks.length, 1, r.launchctl.join("\n"));
+    assert.doesNotMatch(kicks[0], /(^| )-\w*k/, kicks[0]);
   });
 });

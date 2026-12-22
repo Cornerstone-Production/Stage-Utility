@@ -296,7 +296,10 @@ jobs:
           # base forward a second time. Measuring the level from LAST instead is
           # why -beta.N never once reached 2 across twenty prereleases.
           LAST=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo "")
-          STABLE=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -v -- '-' | head -1 || true)
+          # The tags are read on their own line so that a git failure fails the step; only
+          # "no stable tag yet" (grep finding nothing) may leave STABLE empty.
+          TAGS=$(git tag -l 'v[0-9]*' --sort=-v:refname)
+          STABLE=$(grep -v -- '-' <<<"$TAGS" | head -1 || true)
           echo "last tag: ${LAST:-<none>}  last stable: ${STABLE:-<none>}"
 
           # The level rule lives in scripts/release-level.sh so a test can drive it

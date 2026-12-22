@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // The dark theme's greys are strictly R=G=B. A grey with any blue bias reads
 // "blueish" beside the neutral app shell (STYLE_GUIDE.md, avoid purple). The
@@ -12,7 +13,7 @@ import { join } from "node:path";
 // hold a hex or rgb()/rgba() literal are read; var(), color-mix() and the like
 // derive from something else.
 
-const CSS = readFileSync(join(new URL("./", import.meta.url).pathname, "styles.css"), "utf8");
+const CSS = readFileSync(join(fileURLToPath(new URL("./", import.meta.url)), "styles.css"), "utf8");
 
 // Accent and status colours are themeable or semantic, not greys.
 const NOT_GREY = new Set(["--brand-accent"]);

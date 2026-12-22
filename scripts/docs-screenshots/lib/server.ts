@@ -112,7 +112,7 @@ export async function startServer(opts: { dataDir: string; port: number; now: Da
   const base = `http://127.0.0.1:${port}`;
   const version = await waitFor(async () => {
     if (exited) throw new Error(`the server exited; see ${logFile}`);
-    const res = await fetch(`${base}/api/version`);
+    const res = await fetch(`${base}/api/version`, { signal: AbortSignal.timeout(2000) });
     return res.ok ? res.json() : null;
   }, "the server to answer");
   // Verify the server before writing: it must be the one we just started, on the

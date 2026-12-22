@@ -46,11 +46,11 @@ describe("public-hygiene workflow", () => {
     assert.deepEqual(doc.permissions, { contents: "read" });
   });
 
-  it("has one run step, and it is exactly the script, over the tree and the PR's commits", () => {
+  it("has one run step, and it is exactly the script, over the tree, the PR's commits and its title", () => {
     assert.equal(check.length, 1);
     assert.equal(
       check[0].run,
-      ["set -uo pipefail", 'git fetch -q origin "$BASE_REF"', 'node scripts/check-public-hygiene.ts --commits "origin/$BASE_REF"', ""].join("\n"),
+      ["set -uo pipefail", 'git fetch -q origin "$BASE_REF"', 'node scripts/check-public-hygiene.ts --commits "origin/$BASE_REF" --pr-title', ""].join("\n"),
     );
     assert.ok(fs.existsSync(path.join(HERE, "check-public-hygiene.ts")), "the script the workflow runs does not exist");
   });
@@ -61,6 +61,7 @@ describe("public-hygiene workflow", () => {
       REQUIRE_TERMS:
         "${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && '1' || '' }}",
       BASE_REF: "${{ github.base_ref }}",
+      PR_TITLE: "${{ github.event.pull_request.title }}",
     });
   });
 

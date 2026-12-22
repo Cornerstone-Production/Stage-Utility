@@ -52,6 +52,28 @@ installed_version() {
   printf '%s\n' "${keg%_*}"
 }
 
+# Brew's own restart, then, on a Mac where launchd refuses it, the stale label cleared and a
+# plain start. The caller says what it is restarting and waits for the answer itself.
+restart_service() {
+  if ! "$BREW" services restart "$FORMULA" >/dev/null 2>&1; then
+    if [ "$(uname -s)" = "Darwin" ]; then
+      # "Bootstrap failed: 5" means the old label is still registered, and launchd
+      # refuses to load a label twice. Clearing it is what lets the start succeed.
+      # bootout is asynchronous, so wait for the label to actually go.
+      echo "==> Restart refused; clearing the stale launchd registration"
+      launchctl bootout "${DOMAIN}/${LABEL}" >/dev/null 2>&1
+      for _ in $(seq 1 20); do
+        launchctl print "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || break
+        sleep 0.2
+      done
+    fi
+    "$BREW" services start "$FORMULA" >/dev/null 2>&1
+  fi
+}
+
+# Whether `brew services list` output ($1) names this formula.
+is_service() { awk -v f="$FORMULA" '$1 == f { found = 1 } END { exit !found }' <<<"$1"; }
+
 was_up=""
 alive >/dev/null && was_up=1
 
@@ -59,7 +81,16 @@ before="$(installed_keg)" || before=""
 
 echo "==> Upgrading ${FORMULA}"
 "$BREW" upgrade "$FORMULA" || {
-  echo "stage-upgrade: brew upgrade failed; leaving the service alone" >&2
+  # brew stops the service before it unlinks the old keg, so a failure can land after the stop.
+  # A server that was answering and is not now is started again, on whatever is installed.
+  if [ -n "$was_up" ] && ! alive >/dev/null && services="$("$BREW" services list)" && is_service "$services"; then
+    echo "stage-upgrade: brew upgrade failed and stopped the service; starting it again on what is installed (${before:-unknown})" >&2
+    restart_service
+    for _ in $(seq 1 15); do alive >/dev/null && break; sleep 1; done
+    if alive >/dev/null; then echo "==> Up again: $(alive)" >&2; else echo "stage-upgrade: ${FORMULA} did not come back on ${URL}; start it with: brew services restart ${FORMULA}" >&2; fi
+  else
+    echo "stage-upgrade: brew upgrade failed; the service was not stopped, so it is left alone" >&2
+  fi
   exit 1
 }
 
@@ -82,7 +113,7 @@ if ! services="$("$BREW" services list)"; then
   echo "  brew services restart ${FORMULA}" >&2
   exit 1
 fi
-if ! awk -v f="$FORMULA" '$1 == f { found = 1 } END { exit !found }' <<<"$services"; then
+if ! is_service "$services"; then
   echo "==> ${FORMULA} is not set up as a service here; nothing to restart"
   exit 0
 fi
@@ -92,20 +123,7 @@ if ! want="$(installed_version)"; then
 fi
 
 echo "==> Restarting the service"
-if ! "$BREW" services restart "$FORMULA" >/dev/null 2>&1; then
-  if [ "$(uname -s)" = "Darwin" ]; then
-    # "Bootstrap failed: 5" means the old label is still registered, and launchd
-    # refuses to load a label twice. Clearing it is what lets the start succeed.
-    # bootout is asynchronous, so wait for the label to actually go.
-    echo "==> Restart refused; clearing the stale launchd registration"
-    launchctl bootout "${DOMAIN}/${LABEL}" >/dev/null 2>&1
-    for _ in $(seq 1 20); do
-      launchctl print "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || break
-      sleep 0.2
-    done
-  fi
-  "$BREW" services start "$FORMULA" >/dev/null 2>&1
-fi
+restart_service
 
 # The only success signal that counts is the server answering, as the version
 # just installed: an old process still on the port answers too.
@@ -120,10 +138,11 @@ for i in $(seq 1 25); do
   fi
   # launchd parks a RunAtLoad spawn outside a foreground session ("pended
   # nondemand spawn"), so brew reports success and nothing runs. kickstart
-  # demands the start; it is idempotent, and skipped entirely if it came up.
+  # demands the start. Not -k, which kills a running instance: one still starting
+  # (migrations, the first build after an update) would lose the seconds it has used.
   if [ "$i" = 4 ] && [ "$(uname -s)" = "Darwin" ]; then
     echo "==> Not answering as ${want} yet; forcing the spawn"
-    launchctl kickstart -k -p "${DOMAIN}/${LABEL}" >/dev/null 2>&1
+    launchctl kickstart -p "${DOMAIN}/${LABEL}" >/dev/null 2>&1
   fi
   sleep 1
 done

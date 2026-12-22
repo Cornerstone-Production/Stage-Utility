@@ -76,6 +76,19 @@ export const DEPLOYED_ELSEWHERE_KEYS = [
   "workers_dev", // set once, on the Worker
 ];
 
+/**
+ * The keys the manifest reads inside `durable_objects` and inside each of its bindings, sorted.
+ * Another one would be acted on by wrangler and dropped from deploy.json, so it throws too.
+ */
+export const DURABLE_OBJECTS_KEYS = ["bindings"];
+export const DURABLE_BINDING_KEYS = ["class_name", "name"];
+
+/** A line naming the keys of `value` that are not in `allowed`, or null. */
+function unknownKeys(value: Record<string, unknown>, allowed: readonly string[]): string | null {
+  const unknown = Object.keys(value).filter((k) => !allowed.includes(k)).sort();
+  return unknown.length > 0 ? unknown.map((k) => `"${k}"`).join(", ") : null;
+}
+
 /** wrangler.jsonc is JSON with comments and trailing commas. TypeScript's own reader takes both. */
 export async function parseWranglerConfig(text: string): Promise<Record<string, unknown>> {
   // Loaded here so a box without it fails inside the command's own handler, which is soft.
@@ -121,11 +134,18 @@ export function deployManifest(input: {
   const flags = wrangler.compatibility_flags ?? [];
   if (!isStringList(flags)) throw new Error('wrangler.jsonc "compatibility_flags" is not a list of names');
 
-  const objects = isRecord(durable) && Array.isArray(durable.bindings) ? durable.bindings : [];
+  if (durable !== undefined && !isRecord(durable)) throw new Error('wrangler.jsonc "durable_objects" is not an object');
+  const durableObjects = durable ?? {};
+  const extraObjectKeys = unknownKeys(durableObjects, DURABLE_OBJECTS_KEYS);
+  if (extraObjectKeys) throw new Error(`wrangler.jsonc "durable_objects" has ${extraObjectKeys}, which deploy.json does not carry: add it to scripts/servicecue-bundle.ts (DURABLE_OBJECTS_KEYS, and the manifest)`);
+  if (durableObjects.bindings !== undefined && !Array.isArray(durableObjects.bindings)) throw new Error('wrangler.jsonc "durable_objects.bindings" is not a list');
+  const objects: unknown[] = durableObjects.bindings ?? [];
   const bindings: DeployBinding[] = [{ type: "assets", name: binding }];
   for (const b of objects) {
     if (!isRecord(b) || typeof b.name !== "string" || typeof b.class_name !== "string") throw new Error('wrangler.jsonc "durable_objects.bindings" has an entry with no name and class_name');
     if (b.script_name !== undefined) throw new Error(`wrangler.jsonc binds ${b.name} to another Worker's class (script_name), which this Worker upload does not carry`);
+    const extraBindingKeys = unknownKeys(b, DURABLE_BINDING_KEYS);
+    if (extraBindingKeys) throw new Error(`wrangler.jsonc binds ${b.name} with ${extraBindingKeys}, which deploy.json does not carry: add it to scripts/servicecue-bundle.ts (DURABLE_BINDING_KEYS, and the manifest)`);
     bindings.push({ type: "durable_object_namespace", name: b.name, class_name: b.class_name });
   }
 

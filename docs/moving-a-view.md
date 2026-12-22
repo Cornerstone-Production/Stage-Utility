@@ -150,7 +150,7 @@ carry an id, a name and a config, and the config is held to the rules the target
 own edit form applies (a port is a whole number from 1 to 65535, a RossTalk family
 is `carbonite` or `ultrix`). Each view is held to the check a config restore
 applies to a stored view (its kind, layout, slot board, ServiceCue layout, NDI
-source, flags, calendar lists and surface), so the file is refused naming the
+source, flags, calendar lists, surface and layout revision), so the file is refused naming the
 view and the field rather than storing a view a later restore would have to clean
 or leave out.
 

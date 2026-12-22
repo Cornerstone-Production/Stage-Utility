@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { PUBLISH_PROTOCOL_VERSION, VIEWER_HTML, viewerBuildFromHtml } from "../main/types/servicecue-publish.js";
 import { staticHeaders } from "../publish/servicecue/src/headers.js";
-import { CARRIED_KEYS, DEPLOYED_ELSEWHERE_KEYS, bundleServiceCue, deployManifest, outDirProblem, parseWranglerConfig } from "./servicecue-bundle.js";
+import { CARRIED_KEYS, DEPLOYED_ELSEWHERE_KEYS, DURABLE_BINDING_KEYS, DURABLE_OBJECTS_KEYS, bundleServiceCue, deployManifest, outDirProblem, parseWranglerConfig } from "./servicecue-bundle.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WRANGLER_TEXT = fs.readFileSync(path.join(ROOT, "publish/servicecue/wrangler.jsonc"), "utf8");
@@ -136,6 +136,17 @@ describe("deployManifest follows its sources", () => {
     }
   });
 
+  test("a key nested in durable_objects or in one of its bindings that the manifest does not carry is an error too", () => {
+    const hub = { name: "HUB", class_name: "PublishHub" };
+    for (const extra of ["migrations", "environment"]) {
+      assert.throws(() => deployManifest({ ...base, wrangler: { ...base.wrangler, durable_objects: { bindings: [hub], [extra]: [] } } }), new RegExp(`"durable_objects" has "${extra}"`));
+      assert.throws(() => deployManifest({ ...base, wrangler: { ...base.wrangler, durable_objects: { bindings: [{ ...hub, [extra]: "x" }] } } }), new RegExp(`HUB with "${extra}"`));
+    }
+    // Not a list, or not an object: dropped to "no bindings" before.
+    assert.throws(() => deployManifest({ ...base, wrangler: { ...base.wrangler, durable_objects: { bindings: "HUB" } } }), /is not a list/);
+    assert.throws(() => deployManifest({ ...base, wrangler: { ...base.wrangler, durable_objects: "HUB" } }), /"durable_objects" is not an object/);
+  });
+
   test("vars become bindings: a string as plain text, anything else as JSON, in name order", () => {
     const m = deployManifest({ ...base, wrangler: { ...base.wrangler, vars: { MAX_VIEWERS: 500, GREETING: "hi", FLAGS: ["a"] } } });
     assert.deepEqual(m.bindings.slice(2), [
@@ -163,8 +174,8 @@ describe("deployManifest follows its sources", () => {
     assert.deepEqual(Object.keys(wrangler).filter((k) => !known.has(k)), []);
   });
 
-  test("the two lists of keys are sorted, one per line, and share none", () => {
-    for (const list of [CARRIED_KEYS, DEPLOYED_ELSEWHERE_KEYS]) assert.deepEqual([...list], [...list].sort());
+  test("the lists of keys are sorted, one per line, and the top-level two share none", () => {
+    for (const list of [CARRIED_KEYS, DEPLOYED_ELSEWHERE_KEYS, DURABLE_OBJECTS_KEYS, DURABLE_BINDING_KEYS]) assert.deepEqual([...list], [...list].sort());
     assert.deepEqual(CARRIED_KEYS.filter((k) => DEPLOYED_ELSEWHERE_KEYS.includes(k)), []);
   });
 });
