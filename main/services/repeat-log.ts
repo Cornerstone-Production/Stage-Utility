@@ -160,6 +160,12 @@ export class OutageLog {
     return this.runs.has(key);
   }
 
+  /** Drop the run of every key not in `keep`. For a caller whose subjects come and
+   *  go: a subject that is gone, or later comes back, starts a fresh outage. */
+  forgetExcept(keep: ReadonlySet<string>): void {
+    for (const key of this.runs.keys()) if (!keep.has(key)) this.runs.delete(key);
+  }
+
   /** Drop every run, or just `key`'s. For a reconfigure: nothing learned about
    *  the old credentials or the old scope is true of the new ones, and carrying
    *  a run across would suppress the first line of the next outage. A keyed

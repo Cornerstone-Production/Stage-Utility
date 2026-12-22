@@ -147,4 +147,15 @@ describe("OutageLog", () => {
     assert.equal(o.failing("kept"), true, "forgetting one key dropped another's run");
     assert.equal(o.fail("gone", "refused", T0 + 1000).log, true, "a new run for the forgotten key was swallowed as a repeat");
   });
+
+  it("forgetExcept drops every run but the ones kept", () => {
+    const o = new OutageLog();
+    o.fail("gone", "refused", T0);
+    o.fail("kept", "refused", T0);
+
+    o.forgetExcept(new Set(["kept"]));
+
+    assert.equal(o.failing("gone"), false, "a key outside the kept set still reads as failing");
+    assert.equal(o.failing("kept"), true, "a kept key lost its run");
+  });
 });

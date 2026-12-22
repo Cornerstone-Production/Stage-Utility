@@ -286,6 +286,51 @@ describe("a view that keeps failing", () => {
   });
 });
 
+describe("a view's outage record", () => {
+  async function tick(): Promise<void> {
+    calendarBroadcaster.refreshInBackground("timer");
+    await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const setViews = (views: View[]): void => {
+    (stageController as unknown as { state: { views: View[] } }).state = { ...stageController.getState(), views };
+  };
+
+  it("is dropped with the view, so one switched back to a calendar starts a new outage", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    const calendar = { id: "v-switched", name: "Switched", kind: "calendar", createdAt: "" } as View;
+    answer = () => {
+      throw new Error("planning center unreachable");
+    };
+    setViews([calendar]);
+    await tick();
+    setViews([]);
+    await tick();
+    setViews([calendar]);
+    await tick();
+    const said = lines.filter((l) => l.includes("v-switched") && l.includes("could not be refreshed"));
+    assert.equal(said.length, 2, `a returning view's first failure was hidden by its old outage: ${JSON.stringify(said)}`);
+    assert.ok(!said.some((l) => l.includes("still failing")), `a returning view read as a continuing outage: ${JSON.stringify(said)}`);
+  });
+
+  it("is written once when two refreshes fold into one pass", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    setViews([{ id: "v-folded", name: "Folded", kind: "calendar", createdAt: "" } as View]);
+    // The first pass reads, the folded one fails: both callers get that pass's failures.
+    let pass = 0;
+    answer = () => {
+      if (pass++ === 0) return grid([]);
+      throw new Error("planning center unreachable");
+    };
+    calendarBroadcaster.refreshInBackground("one");
+    calendarBroadcaster.refreshInBackground("two");
+    await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    await new Promise((resolve) => setImmediate(resolve));
+    const said = lines.filter((l) => l.includes("v-folded") && l.includes("could not be refreshed"));
+    assert.equal(said.length, 1, `folded callers wrote ${said.length} lines: ${JSON.stringify(said)}`);
+  });
+});
+
 describe("two refreshes at once", () => {
   it("THE GUARD: the wall does not revert to what the slower read saw", async () => {
     // The settings picker fires a forced refresh per toggle and does not wait

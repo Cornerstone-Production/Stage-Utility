@@ -57,8 +57,11 @@ class CalendarBroadcaster {
     void this.refresh(force)
       .then((failed) => {
         for (const f of failed) {
+          // Callers folded into one pass share these failures: whoever writes the line consumes the decision.
           if (!f.say.log) continue;
-          console.warn(`[calendar] view ${scrub(f.viewId)} could not be refreshed (${scrub(reason)}): ${scrubCause(f.message)}${scrub(f.say.note)}`);
+          const { note } = f.say;
+          f.say = { log: false, note: "" };
+          console.warn(`[calendar] view ${scrub(f.viewId)} could not be refreshed (${scrub(reason)}): ${scrubCause(f.message)}${scrub(note)}`);
         }
       })
       .catch((err: unknown) => {
@@ -112,6 +115,9 @@ class CalendarBroadcaster {
     const views = stageController.getState().views.filter((v) => v.kind === "calendar");
     const next: CalendarGridFrame = {};
     const failed: CalendarRefreshFailure[] = [];
+    // A deleted view, or one no longer a calendar, keeps no outage: if it comes back
+    // it is a new one, and "still failing after N" would be about a different view.
+    this.outages.forgetExcept(new Set(views.map((v) => v.id)));
 
     for (const view of views) {
       try {
