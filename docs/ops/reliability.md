@@ -792,7 +792,9 @@ edit or an older build's file is reported, never taken out of service.
 
 **Settings → Advanced → Data → Automatic backups.** Writes a config snapshot, and
 optionally the data archive, on an interval you choose — keeping the most recent
-few and deleting the rest.
+few and deleting the rest. Switching the schedule on writes the first backup
+straight away, with the options and destination set at that moment, so set the
+destination before switching it on.
 
 Leaving the destination blank keeps them in the data directory, which does not
 survive a disk failure. Point it at a mounted network share and the copies land
