@@ -147,6 +147,41 @@ function Ask-MayRestart {
   return @($true, "could not ask the server whether it may restart ($why) and its process (pid $serverPid) has exited; restarting, since nothing is running to interrupt")
 }
 
+# The server's start time and process name. A pid alone does not name it for long:
+# an update can run for an hour, and a server that exits meanwhile frees its number
+# for any other process. Read as the script starts, while the server that spawned it
+# runs, and again just before it is stopped. Empty when no such process runs.
+function Get-ServerIdentity {
+  $id = 0
+  if (-not [int]::TryParse([string]$env:STAGE_UPDATE_SERVER_PID, [ref]$id)) { return "" }
+  $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if (-not $p) { return "" }
+  try { return "$($p.ProcessName)|$($p.StartTime.ToUniversalTime().Ticks)" } catch { return "" }
+}
+
+# Stop the server for its restart, only while its pid still names the process this
+# update started beside ($script:ServerId, read by Get-ServerIdentity when the script
+# started). One that could not be read then is not stopped either: the restart is
+# left pending, for the operator, as a held one is. The same two functions are in
+# scripts/update.ps1 and install.ps1, and their bash twins in update.sh and
+# install.sh; scripts/update-scripts.test.ts holds each pair to the same text and
+# runs all four. Returns @(stopped?, why not).
+function Stop-Server {
+  $serverPid = $env:STAGE_UPDATE_SERVER_PID
+  if (-not $script:ServerId) {
+    if ($env:STAGE_UPDATE_RESTART_PENDING) {
+      try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content -Path $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -ErrorAction Stop } catch {}
+    }
+    return @($false, "restart held: the server's process (pid $serverPid) could not be identified when this update started, so it is not signalled; the new build is installed and waits for a restart from Settings")
+  }
+  if ((Get-ServerIdentity) -ne $script:ServerId) {
+    return @($false, "not signalling pid $serverPid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's")
+  }
+  Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue
+  return @($true, "")
+}
+$script:ServerId = Get-ServerIdentity
+
 function Write-LogLine ($line) {
   Write-Host $line
   foreach ($t in $script:LogTargets) {
@@ -306,7 +341,8 @@ try {
     if ($env:STAGE_UPDATE_SERVER_PID) {
       Log "signalling server pid $env:STAGE_UPDATE_SERVER_PID to exit for restart"
       Start-Sleep -Seconds 1  # let the HTTP response that triggered this flush
-      Stop-Process -Id ([int]$env:STAGE_UPDATE_SERVER_PID) -Force -ErrorAction SilentlyContinue
+      $stop = Stop-Server
+      if (-not $stop[0]) { Log-Update $stop[1] }
     } else {
       Log "WARNING: no STAGE_UPDATE_SERVER_PID given - the new build is in place but nothing was restarted"
     }

@@ -61,6 +61,29 @@ function standInServer(): number {
   standIns.push(ownProcess(pid));
   return pid;
 }
+
+/** A stand-in for a server whose pid another program holds by the restart: once
+ *  `trigger` exists it execs `sleep`, keeping its pid under a new command line.
+ *  The kernel will not hand a pid on to order; this is the same thing as the
+ *  script sees it. Returns the pid and an end() for after the test, since the
+ *  stranger it becomes is not the process standInServer() records. */
+function recycledServer(trigger: string): { pid: number; end: () => void } {
+  const pid = Number(
+    spawnSync("sh", ["-c", `sh -c 'while [ ! -e "$0" ]; do sleep 0.05; done; exec sleep 61' "${trigger}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim(),
+  );
+  const before = ownProcess(pid);
+  standIns.push(before);
+  // `ps -o lstart=,command=`: a 24-character start time, then the command line.
+  const startedAt = before.identity?.slice(0, 24);
+  return {
+    pid,
+    // Only this process under its new command line: same start time, `sleep 61`.
+    end: () => {
+      const now = ownProcess(pid);
+      if (startedAt && now.identity?.slice(0, 24) === startedAt && now.identity.slice(24).trim() === "sleep 61") killIfStillOurs(now);
+    },
+  };
+}
 // A stand-in that outlived its 60 s has gone, and its number may now be another
 // process's: only one that is still the sleep this file started is ended.
 after(() => {
@@ -77,11 +100,13 @@ function alive(pid: number): boolean {
 }
 
 /** A server in its own process answering the may-restart question with `body`,
- *  so it can answer while a synchronous script run blocks this one. */
-async function gate(body: unknown): Promise<{ url: string; close: () => void }> {
+ *  so it can answer while a synchronous script run blocks this one. With `touch`,
+ *  it creates that file as it answers: the moment the script is about to restart. */
+async function gate(body: unknown, touch?: string): Promise<{ url: string; close: () => void }> {
+  const mark = touch ? `require("fs").writeFileSync(${JSON.stringify(touch)}, ""); ` : "";
   const p = spawn(process.execPath, [
     "-e",
-    `require("http").createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end(${JSON.stringify(JSON.stringify(body))}); }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
+    `require("http").createServer((q, r) => { ${mark}r.setHeader("content-type", "application/json"); r.end(${JSON.stringify(JSON.stringify(body))}); }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
   ]);
   const port = await new Promise<string>((resolve) => p.stdout.once("data", (d) => resolve(String(d).trim())));
   return { url: `http://127.0.0.1:${port}`, close: () => p.kill() };
@@ -174,14 +199,14 @@ interface Case {
   fails?: boolean;
   /** Restart for real: no auto-install deferral, a stand-in server pid to signal,
    *  and the URL the script asks whether it may restart. */
-  restart?: { url: string };
+  restart?: { url: string; serverPid?: number };
 }
 
 /** One update, whole: what npm was asked to do, and the run's log as the result file carries it. */
 function runUpdate(
   script: "update.sh" | "update.ps1",
   c: Case,
-): { calls: string[]; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -235,7 +260,7 @@ function runUpdate(
     STAGE_UPDATE_CHECKOUT: c.trackSwitch ? "1" : "",
     STAGE_UPDATE_DEFER_RESTART: c.restart ? "" : "1",
     STAGE_UPDATE_RESTART_PENDING: path.join(dir, "restart-pending"),
-    ...(c.restart ? { STAGE_UPDATE_SERVER_URL: c.restart.url, STAGE_UPDATE_SERVER_PID: String(standInServer()) } : {}),
+    ...(c.restart ? { STAGE_UPDATE_SERVER_URL: c.restart.url, STAGE_UPDATE_SERVER_PID: String(c.restart.serverPid ?? standInServer()) } : {}),
     STAGE_UPDATE_TAG: c.tag?.name ?? "",
     // What the server read from GitHub for the tag: the commit origin tagged, or another one.
     STAGE_UPDATE_TAG_COMMIT: c.tag?.commit === "the-tagged-one" ? second : c.tag?.commit === "another" ? before : "",
@@ -273,6 +298,8 @@ function runUpdate(
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
     builtRev: fs.existsSync(builtRev) ? fs.readFileSync(builtRev, "utf8").trim() : null,
     updateLog: fs.readFileSync(path.join(dir, "update.log"), "utf8"),
+    // The live log as the run left it: what follows the result file is only here.
+    liveLog: fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "",
     serverPid,
     restartPending: fs.existsSync(path.join(dir, "restart-pending")),
     head: git(repo, "rev-parse", "HEAD").trim(),
@@ -409,6 +436,26 @@ for (const [script, available] of SCRIPT_LIST) {
       }
     });
 
+    // A server that exited mid-update frees its pid, and the restart must not end
+    // whatever holds the number by then.
+    test("a server pid that names another process by the restart is not signalled", async () => {
+      const trigger = path.join(fs.mkdtempSync(path.join(SCRATCH, "recycle-")), "now");
+      const stranger = recycledServer(trigger);
+      const g = await gate({ mayRestart: true, reasons: [] }, trigger);
+      try {
+        const r = runUpdate(script, { changes: ["README.md"], restart: { url: g.url, serverPid: stranger.pid } });
+        assert.equal(r.head, r.second, "the build is installed");
+        assert.equal(alive(stranger.pid), true, "the process holding the old server's pid must not be signalled");
+        assert.match(
+          script === "update.sh" ? r.liveLog : r.updateLog,
+          new RegExp(`not signalling pid ${stranger.pid}, which is no longer the server this update started beside`),
+        );
+      } finally {
+        g.close();
+        stranger.end();
+      }
+    });
+
     test("a server that refuses the connection is down, and is restarted: there is nothing to interrupt", async () => {
       const r = runUpdate(script, { changes: ["README.md"], restart: { url: await nobody() } });
       assert.equal(exited(r.serverPid), true);
@@ -456,15 +503,17 @@ describe("the .mjs forwarders older update scripts call", () => {
 // same way. They cannot run whole here (they download a release), so their
 // may-restart function is run on its own against the same answers, and held to
 // the same text as update.sh's and update.ps1's so the copies cannot drift.
+/** A function as written in a script: from the line `start` matches to the first `}` alone on a line. */
+const fn = (file: string, start: RegExp): string => {
+  const lines = fs.readFileSync(file, "utf8").split("\n");
+  const from = lines.findIndex((l) => start.test(l));
+  assert.ok(from >= 0, `${file} has no ${start}`);
+  const to = lines.findIndex((l, i) => i > from && l === "}");
+  return lines.slice(from, to + 1).join("\n");
+};
+
 describe("the installers ask before they restart, as the update scripts do", () => {
   const ROOT = path.dirname(SCRIPTS);
-  const fn = (file: string, start: RegExp): string => {
-    const lines = fs.readFileSync(file, "utf8").split("\n");
-    const from = lines.findIndex((l) => start.test(l));
-    assert.ok(from >= 0, `${file} has no ${start}`);
-    const to = lines.findIndex((l, i) => i > from && l === "}");
-    return lines.slice(from, to + 1).join("\n");
-  };
   const bashFn = (file: string) => fn(file, /^may_restart\(\) \{$/);
   const psFn = (file: string) => fn(file, /^function Ask-MayRestart \{$/);
 
@@ -563,6 +612,78 @@ describe("the installers ask before they restart, as the update scripts do", () 
   }
 });
 
+// The restart signals the server's pid, and a server that exits during an update
+// frees that number for any other process. Each script reads the server's identity
+// as it starts and signals only while the pid still names it. Four copies of one
+// pair of functions, each run here as written in its own file.
+describe("the scripts signal only the server they started beside", () => {
+  const ROOT = path.dirname(SCRIPTS);
+  const bashFns = (file: string) => [/^server_identity\(\) \{$/, /^stop_server\(\) \{$/].map((re) => fn(file, re)).join("\n");
+  const psFns = (file: string) => [/^function Get-ServerIdentity \{$/, /^function Stop-Server \{$/].map((re) => fn(file, re)).join("\n");
+
+  test("install.sh and update.sh carry the same functions; install.ps1 and update.ps1 too", () => {
+    assert.equal(bashFns(path.join(ROOT, "install.sh")), bashFns(path.join(SCRIPTS, "update.sh")));
+    assert.equal(psFns(path.join(ROOT, "install.ps1")), psFns(path.join(SCRIPTS, "update.ps1")));
+  });
+
+  type Between = "nothing" | "it becomes another program" | "it was not identified";
+  /** Reads the identity, lets `between` happen, then stops: "<signalled|kept>|<what it said>". */
+  const bashIn = (file: string) => (pid: number, between: Between, trigger: string, marker: string) =>
+    runAsync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail; ${bashFns(file)}\nSERVER_ID="$(server_identity)"\n` +
+          (between === "it becomes another program" ? `: >"${trigger}"; sleep 0.5\n` : between === "it was not identified" ? `SERVER_ID=""\n` : "") +
+          `if out="$(stop_server)"; then echo "signalled|"; else echo "kept|$out"; fi`,
+      ],
+      { ...process.env, STAGE_UPDATE_SERVER_PID: String(pid), STAGE_UPDATE_RESTART_PENDING: marker },
+    );
+  const psIn = (file: string) => (pid: number, between: Between, trigger: string, marker: string) =>
+    runAsync(
+      "pwsh",
+      [
+        "-NoProfile",
+        "-Command",
+        `${psFns(file)}\n$script:ServerId = Get-ServerIdentity\n` +
+          (between === "it becomes another program" ? `New-Item -ItemType File -Path '${trigger}' | Out-Null; Start-Sleep -Milliseconds 500\n` : between === "it was not identified" ? `$script:ServerId = ""\n` : "") +
+          `$s = Stop-Server; "$(if ($s[0]) { 'signalled' } else { 'kept' })|$($s[1])"`,
+      ],
+      { ...process.env, STAGE_UPDATE_SERVER_PID: String(pid), STAGE_UPDATE_RESTART_PENDING: marker },
+    );
+  const copies: [string, ReturnType<typeof bashIn>, boolean | string][] = [
+    ["install.sh", bashIn(path.join(ROOT, "install.sh")), true],
+    ["scripts/update.sh", bashIn(path.join(SCRIPTS, "update.sh")), true],
+    ["install.ps1", psIn(path.join(ROOT, "install.ps1")), pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
+    ["scripts/update.ps1", psIn(path.join(SCRIPTS, "update.ps1")), pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
+  ];
+  for (const [name, run, available] of copies) {
+    test(`${name} signals the server it started beside, and nothing else`, { skip: available === true ? false : String(available) }, async () => {
+      const dir = fs.mkdtempSync(path.join(SCRATCH, "stop-"));
+      const same = recycledServer(path.join(dir, "never"));
+      const becomes = recycledServer(path.join(dir, "now"));
+      const unknown = recycledServer(path.join(dir, "never"));
+      const marker = (n: string) => path.join(dir, `pending-${n}`);
+      try {
+        const [a, b, c] = await Promise.all([
+          run(same.pid, "nothing", path.join(dir, "never"), marker("a")),
+          run(becomes.pid, "it becomes another program", path.join(dir, "now"), marker("b")),
+          run(unknown.pid, "it was not identified", path.join(dir, "never"), marker("c")),
+        ]);
+        assert.equal(a, "signalled|");
+        assert.equal(exited(same.pid), true, "the server it started beside is signalled");
+        assert.equal(b, `kept|not signalling pid ${becomes.pid}, which is no longer the server this update started beside: that process has exited, and the number may now be another process's`);
+        assert.equal(alive(becomes.pid), true, "the process that holds the pid now is not");
+        assert.match(c, new RegExp(`^kept\\|restart held: the server's process \\(pid ${unknown.pid}\\) could not be identified when this update started`));
+        assert.equal(alive(unknown.pid), true, "a server it could not identify is not signalled");
+        assert.deepEqual(["a", "b", "c"].map((n) => fs.existsSync(marker(n))), [false, false, true], "and its restart is left pending for the operator");
+      } finally {
+        for (const p of [same, becomes, unknown]) p.end();
+      }
+    });
+  }
+});
+
 // The installers' swap path, run whole: the call to the may-restart function is
 // what a test of the function alone cannot see. A stand-in curl (install.sh) or
 // stand-in cmdlets (install.ps1) serve a fixture release in place of GitHub and
@@ -591,12 +712,12 @@ describe("the installers' swap path asks before it restarts", () => {
     return { archive, digest };
   }
 
-  function runInstall(script: "install.sh" | "install.ps1", url: string) {
+  function runInstall(script: "install.sh" | "install.ps1", url: string, server?: number) {
     const dir = fs.mkdtempSync(path.join(SCRATCH, "swap-"));
     const { archive, digest } = fixture(dir);
     const prefix = path.join(dir, "prefix");
     fs.mkdirSync(prefix);
-    const serverPid = standInServer();
+    const serverPid = server ?? standInServer();
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       STAGE_UPDATE_MODE: "swap",
@@ -706,6 +827,21 @@ exit $LASTEXITCODE
         assert.equal(r.restartPending, false);
       } finally {
         g.close();
+      }
+    });
+
+    test(`${script}: a server pid that names another process by the restart is not signalled`, { skip }, async () => {
+      const trigger = path.join(fs.mkdtempSync(path.join(SCRATCH, "recycle-")), "now");
+      const stranger = recycledServer(trigger);
+      const g = await gate({ mayRestart: true, reasons: [] }, trigger);
+      try {
+        const r = runInstall(script, g.url, stranger.pid);
+        assert.equal(r.swapped, true);
+        assert.equal(alive(stranger.pid), true, "the process holding the old server's pid must not be signalled");
+        assert.match(r.log, new RegExp(`^\\[update\\] not signalling pid ${stranger.pid}, which is no longer the server`, "m"), "and /log says why");
+      } finally {
+        g.close();
+        stranger.end();
       }
     });
   }

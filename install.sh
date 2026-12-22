@@ -149,6 +149,39 @@ may_restart() {
   return 0
 }
 
+# The server's start time and command line. A pid alone does not name it for long:
+# an update can run for an hour, and a server that exits meanwhile frees its number
+# for any other process. Read as the script starts, while the server that spawned it
+# runs, and again just before it is signalled. Empty when no such process runs.
+server_identity() {
+  [ -n "${STAGE_UPDATE_SERVER_PID:-}" ] || return 0
+  ps -o lstart=,command= -p "$STAGE_UPDATE_SERVER_PID" 2>/dev/null || true
+}
+
+# Signal the server to exit for its restart, only while its pid still names the
+# process this update started beside ($SERVER_ID, read by server_identity when the
+# script started). One that could not be read then is not signalled either: the
+# restart is left pending, for the operator, as a held one is. The same two
+# functions are in scripts/update.sh and install.sh, and their PowerShell twins in
+# update.ps1 and install.ps1; scripts/update-scripts.test.ts holds each pair to the
+# same text and runs all four. Returns 0 when it signalled; otherwise prints why not.
+stop_server() {
+  local pid="${STAGE_UPDATE_SERVER_PID:-}"
+  if [ -z "$SERVER_ID" ]; then
+    [ -z "${STAGE_UPDATE_RESTART_PENDING:-}" ] || date -u +%Y-%m-%dT%H:%M:%SZ >"$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
+    echo "restart held: the server's process (pid $pid) could not be identified when this update started, so it is not signalled; the new build is installed and waits for a restart from Settings"
+    return 1
+  fi
+  if [ "$(server_identity)" != "$SERVER_ID" ]; then
+    echo "not signalling pid $pid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
+    return 1
+  fi
+  kill "$pid" 2>/dev/null && return 0
+  echo "could not signal the server (pid $pid); it may have already exited"
+  return 1
+}
+SERVER_ID="$(server_identity)"
+
 # ── Where things go ───────────────────────────────────────────────────────────
 case "$(uname -s)" in
   Linux)  OS=linux;  PREFIX="${STAGE_PREFIX:-/opt/stage-utility}";       DATA="${STAGE_DATA:-/var/lib/stage-utility}" ;;
@@ -446,8 +479,8 @@ if [ "${STAGE_UPDATE_MODE:-}" = "swap" ]; then
   if [ -n "${STAGE_UPDATE_SERVER_PID:-}" ]; then
     log "signalling server pid ${STAGE_UPDATE_SERVER_PID} to exit for restart"
     sleep 1  # let the HTTP response that triggered this flush first
-    kill "$STAGE_UPDATE_SERVER_PID" 2>/dev/null \
-      || log "WARNING: could not signal pid ${STAGE_UPDATE_SERVER_PID}; it may have already exited"
+    # [update], so a server that is still running forwards why to /log.
+    STOPPED="$(stop_server)" || echo "[update] $STOPPED"
   else
     log "WARNING: no STAGE_UPDATE_SERVER_PID given - the new build is in place but nothing was restarted"
   fi

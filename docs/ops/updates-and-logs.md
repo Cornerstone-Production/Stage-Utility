@@ -52,7 +52,15 @@ The server stays alive through pull/install/build, polling two files the script
 writes (`update-progress.json`, `update-result.json`) and broadcasting sub-phase
 progress on the `update:status` SSE channel. On success the script writes the
 result file, sleeps briefly, then **kills the server** — the service manager
-relaunches it on the new build. On failure it writes the result and leaves the
+relaunches it on the new build. A pid alone does not name the server for the length
+of an update, since a server that exits meanwhile frees its number for any other
+process: each script reads the server's start time and command line (on Windows its
+start time and name) as it starts, and signals the pid only while it still names
+that process (`[update] not signalling pid N, which is no longer the server this
+update started beside …` otherwise, which also lands in `update.log`). One whose
+identity could not be read at the start is not signalled, and its restart is left
+pending for the operator (`[update] restart held: the server's process (pid N)
+could not be identified …`). On failure it writes the result and leaves the
 server running on the old build. A result stamped in the second the update started
 counts as this update's.
 

@@ -15,7 +15,7 @@
 #   STAGE_UPDATE_TAG         release tag to land on; empty = follow the branch tip
 #   STAGE_UPDATE_TAG_COMMIT  the commit GitHub names for that tag; empty = unchecked
 #   STAGE_UPDATE_NODE_DIR    dir holding node/npm, prepended to PATH
-#   STAGE_UPDATE_SERVER_PID  server pid to kill on success
+#   STAGE_UPDATE_SERVER_PID  server pid to signal on success, while it is still that process
 #   STAGE_UPDATE_RESULT      path to write the JSON result file
 set -uo pipefail
 
@@ -107,6 +107,39 @@ may_restart() {
   echo "could not ask the server whether it may restart ($why) and its process (pid $pid) has exited; restarting, since nothing is running to interrupt"
   return 0
 }
+
+# The server's start time and command line. A pid alone does not name it for long:
+# an update can run for an hour, and a server that exits meanwhile frees its number
+# for any other process. Read as the script starts, while the server that spawned it
+# runs, and again just before it is signalled. Empty when no such process runs.
+server_identity() {
+  [ -n "${STAGE_UPDATE_SERVER_PID:-}" ] || return 0
+  ps -o lstart=,command= -p "$STAGE_UPDATE_SERVER_PID" 2>/dev/null || true
+}
+
+# Signal the server to exit for its restart, only while its pid still names the
+# process this update started beside ($SERVER_ID, read by server_identity when the
+# script started). One that could not be read then is not signalled either: the
+# restart is left pending, for the operator, as a held one is. The same two
+# functions are in scripts/update.sh and install.sh, and their PowerShell twins in
+# update.ps1 and install.ps1; scripts/update-scripts.test.ts holds each pair to the
+# same text and runs all four. Returns 0 when it signalled; otherwise prints why not.
+stop_server() {
+  local pid="${STAGE_UPDATE_SERVER_PID:-}"
+  if [ -z "$SERVER_ID" ]; then
+    [ -z "${STAGE_UPDATE_RESTART_PENDING:-}" ] || date -u +%Y-%m-%dT%H:%M:%SZ >"$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
+    echo "restart held: the server's process (pid $pid) could not be identified when this update started, so it is not signalled; the new build is installed and waits for a restart from Settings"
+    return 1
+  fi
+  if [ "$(server_identity)" != "$SERVER_ID" ]; then
+    echo "not signalling pid $pid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
+    return 1
+  fi
+  kill "$pid" 2>/dev/null && return 0
+  echo "could not signal the server (pid $pid); it may have already exited"
+  return 1
+}
+SERVER_ID="$(server_identity)"
 
 write_result() {
   node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log}))' \
@@ -291,8 +324,10 @@ fi
 write_progress restarting
 write_result true
 
-# Let the HTTP response flush, then restart by exiting the server.
+# Let the HTTP response flush, then restart by exiting the server. A server that is
+# not signalled may already be gone, so why goes to update.log as well as /log.
 sleep 2
-if [ -n "${STAGE_UPDATE_SERVER_PID:-}" ]; then
-  kill "$STAGE_UPDATE_SERVER_PID" 2>/dev/null || true
+if [ -n "${STAGE_UPDATE_SERVER_PID:-}" ] && ! STOPPED="$(stop_server)"; then
+  echo "[update] $STOPPED" >>"$LOG" 2>&1
+  [ -z "$ULOG" ] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [update.sh] $STOPPED" >>"$ULOG" 2>/dev/null || true
 fi
