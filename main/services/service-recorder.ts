@@ -243,12 +243,13 @@ export interface NewRecordContext {
   startedAt: string;
 }
 
-/** Keys a History merge is working on, for as long as it runs. In memory only. */
-const merging = new Set<string>();
+/** Keys a History merge is working on, for as long as it runs, and when it
+ *  stops holding a recording of each back (`until`, a Date.now() time). In memory only. */
+const merging = new Map<string, { until: number; said: boolean }>();
 
 /** The keys marked now, sorted. Read by tests: a merge that is refused marks none. */
 export function mergingKeys(): string[] {
-  return [...merging].sort();
+  return [...merging.keys()].sort();
 }
 
 /**
@@ -257,15 +258,31 @@ export function mergingKeys(): string[] {
  * one beginning mid-merge found the source still stored, resumed it and saved
  * it back after the merge removed it. An establish of a marked key is
  * dropped and read again on the next tick (see clearForgotten). Merges run one
- * at a time (history-edit's queue), so a set is enough.
+ * at a time (history-edit's queue), so one map is enough.
+ *
+ * Until `until`, the merge's own deadline. A merge still marking a key after
+ * it is stuck on the disk past the point it can stop, and a recording comes
+ * first: from then an establish of that key goes ahead, and the merge changes
+ * none of that service's records after (see history-edit's mergeHeld).
  */
-export async function whileMerging<R>(keys: string[], fn: () => Promise<R>): Promise<R> {
-  for (const k of keys) merging.add(k);
+export async function whileMerging<R>(keys: string[], fn: () => Promise<R>, until = Infinity): Promise<R> {
+  for (const k of keys) merging.set(k, { until, said: false });
   try {
     return await fn();
   } finally {
     for (const k of keys) merging.delete(k);
   }
+}
+
+/** A key a merge has held back past its deadline: an establish of it goes ahead, said once per merge. */
+function mergeGivesWay(key: string): void {
+  const m = merging.get(key);
+  if (!m || Date.now() < m.until || m.said) return;
+  m.said = true;
+  console.warn(
+    `[archive] a recording started on ${scrub(key)}, which a History merge stuck on the disk has not finished with; ` +
+      "it records, and the merge changes none of that service's records from here.",
+  );
 }
 
 export abstract class ServiceRecorder<T extends ServiceRecord> {
@@ -376,10 +393,12 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
 
   /** Begin an establish with nothing forgotten but what a merge in progress
    *  is working on: those keys stay forgotten, so this establish drops one
-   *  rather than resuming the record the merge is about to remove. */
+   *  rather than resuming the record the merge is about to remove. Not past
+   *  the merge's deadline (whileMerging): a recording comes first. */
   private clearForgotten(): void {
     this.forgotten.clear();
-    for (const k of merging) this.forgotten.add(k);
+    const now = Date.now();
+    for (const [k, m] of merging) if (now < m.until) this.forgotten.add(k);
   }
 
   /** Called once a record has just been established or resumed. */
@@ -925,6 +944,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     if (place.kind === "held") return;
     const { key, serviceTypeId, planId, date } = place;
     const serviceTimeId = live.serviceTimeId;
+    mergeGivesWay(key);
 
     // Only one establish runs at a time (each recorder's busy latch), so what
     // was forgotten before this one began cannot matter to it.

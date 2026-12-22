@@ -145,6 +145,39 @@ describe("a recorder tick while a History merge is running", () => {
     return { keyA, keyB, finish };
   }
 
+  /** As mergeHeldOpen, held instead once the raw files are moved and before
+   *  the records: replacing files and removing a folder, which no deadline
+   *  stops. Resolves `done` with what the merge ended with. */
+  async function mergeStuckWriting(t: TestContext, rec: Recorder) {
+    const keyA = `75953:${planId}:occ-a`;
+    const keyB = `75953:${planId}:occ-b`;
+    await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
+    await tick("2026-10-18T16:05:00.000Z", "occ-b", "welcome");
+    await tick("2026-10-18T18:10:00.000Z", "occ-c", "other");
+    for (let i = 0; i < 100 && !((await rec.store.get(keyA)) && (await rec.store.get(keyB))); i++) await settle();
+    assert.ok((await rec.store.get(keyA)) && (await rec.store.get(keyB)), "setup: the two services were never saved");
+    mock.timers.setTime(Date.parse("2026-10-18T22:00:00.000Z"));
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    let reached!: () => void;
+    const arrived = new Promise<void>((resolve) => (reached = resolve));
+    const realMergeInto = sampleArchive.mergeInto.bind(sampleArchive);
+    t.mock.method(sampleArchive, "mergeInto", async (...args: Parameters<typeof realMergeInto>) => {
+      const moved = await realMergeInto(...args);
+      reached();
+      await opened;
+      return moved;
+    });
+    const done = mergeServiceRecords(keyA, keyB).then(() => "merged", (err: unknown) => err);
+    t.after(async () => {
+      open();
+      await done;
+    });
+    const first = await Promise.race([arrived.then(() => null), done.then(() => "the merge never moved the raw files")]);
+    assert.equal(first, null, "setup: the merge ended before it moved the raw files");
+    return { keyA, keyB, open, done };
+  }
+
   /** Ticks that change the open record on `occ` (an item change, a sample),
    *  then the debounced save. */
   async function changeAndSave(occ: string, key: string, rec: Recorder, done: (r: Rec | null) => boolean): Promise<Rec | null> {
@@ -237,6 +270,58 @@ describe("a recorder tick while a History merge is running", () => {
       assert.equal(cur?.startedAt, "2026-10-18T22:00:05.000Z", `${name}: resumed the merged-away record`);
       const saved = await changeAndSave("occ-a", keyA, rec, (r) => r !== null);
       assert.equal(saved?.startedAt, "2026-10-18T22:00:05.000Z", `${name}: the merged-away source was saved again`);
+    });
+
+    // A merge stuck replacing files cannot be stopped, and held both services
+    // unrecordable until it ended: a service that went live meanwhile recorded
+    // nothing. Past the merge's deadline a recording goes ahead, and the merge
+    // stops before it changes or deletes that service's records.
+    it(`${name}: a recording starts on a key a stuck merge holds past its deadline, and the merge leaves its records alone`, { timeout: 20_000 }, async (t) => {
+      const warns = captureConsole(t, "warn");
+      const { keyA, keyB, open, done } = await mergeStuckWriting(t, rec);
+      const before = JSON.stringify(await rec.store.get(keyB));
+      // Before the deadline the establish is dropped, as in the open phase.
+      await tick("2026-10-18T22:00:05.000Z", "occ-a", "doors");
+      assert.equal(rec.getCurrent(), null, `${name}: established the source before the merge's deadline`);
+      // Past it, the merge still marking both keys: the recording starts.
+      await tick("2026-10-18T22:00:10.000Z", "occ-a", "doors");
+      assert.deepEqual(mergingKeys(), [keyA, keyB].sort(), "setup: the merge was no longer marking its keys");
+      assert.equal(rec.getCurrent()?.serviceKey, keyA, `${name}: a stuck merge kept a live service from recording`);
+      assert.ok(warns.some((l) => l.includes("[archive] a recording started on") && l.includes(keyA)), "the give-way was not logged");
+      open();
+      const ended = await done;
+      assert.ok(ended instanceof Error && /recording right now/.test(ended.message), `the merge went on over a recording: ${String(ended)}`);
+      assert.ok(await rec.store.get(keyA), `${name}: the merge deleted the record a recording had just resumed`);
+      assert.equal(JSON.stringify(await rec.store.get(keyB)), before, `${name}: the merge changed the target's record`);
+      assert.equal(rec.getCurrent()?.serviceKey, keyA, `${name}: the recording did not survive the merge ending`);
+    });
+
+    it(`${name}: a recording that starts while a merge past its deadline writes this record keeps the source's record`, { timeout: 20_000 }, async (t) => {
+      captureConsole(t, "warn");
+      const keyA = `75953:${planId}:occ-a`;
+      const keyB = `75953:${planId}:occ-b`;
+      await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
+      await tick("2026-10-18T16:05:00.000Z", "occ-b", "welcome");
+      await tick("2026-10-18T18:10:00.000Z", "occ-c", "other");
+      for (let i = 0; i < 100 && !((await rec.store.get(keyA)) && (await rec.store.get(keyB))); i++) await settle();
+      mock.timers.setTime(Date.parse("2026-10-18T22:00:00.000Z"));
+      // The merge's write of this store's target record is slow: the service
+      // comes live past the deadline, between that write and the source's delete.
+      const store = rec.store as unknown as { upsert(r: Rec): Promise<void> };
+      const realUpsert = store.upsert.bind(store);
+      let fired = false;
+      t.mock.method(store, "upsert", async (r: Rec) => {
+        await realUpsert(r);
+        if (!fired && r.serviceKey === keyB && mergingKeys().length > 0) {
+          fired = true;
+          await tick("2026-10-18T22:00:10.000Z", "occ-a", "doors");
+        }
+      });
+      const ended = await mergeServiceRecords(keyA, keyB).then(() => "merged", (err: unknown) => err);
+      assert.ok(fired, "setup: the merge never wrote the target record");
+      assert.equal(rec.getCurrent()?.serviceKey, keyA, `${name}: the recording did not start`);
+      assert.ok(ended instanceof Error && /recording right now/.test(ended.message), `the merge went on over a recording: ${String(ended)}`);
+      assert.ok(await rec.store.get(keyA), `${name}: the merge deleted the record a recording had just resumed`);
     });
 
     it(`${name}: does not resume the target's pre-merge copy mid-merge and save it over the merge`, { timeout: 20_000 }, async (t) => {

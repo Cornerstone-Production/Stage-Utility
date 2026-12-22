@@ -26,7 +26,7 @@ import { baptismTimerService } from "./baptism-timer-service.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
 import { splHistoryStore } from "./spl-history-store.js";
 import { broadcast } from "./broadcaster.js";
-import { deleteAnnounced } from "./history-removed.js";
+import { deleteAnnounced, type HistoryRemovedChannel } from "./history-removed.js";
 import {
   bindItemTimeEdits,
   broadcastTimeline,
@@ -1390,8 +1390,10 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
   // while it runs waits, and lands (the source's in the target) once it ends.
   // And no recorder resumes either while it runs: one that did saved the
   // source back after the merge removed it (see whileMerging).
-  return whileMerging([sourceKey, targetKey], () =>
-    sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity), { startBy }),
+  return whileMerging(
+    [sourceKey, targetKey],
+    () => sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity), { startBy }),
+    startBy,
   );
 });
 
@@ -1406,8 +1408,24 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
   // got here, so no record is touched.
   sampleArchive.letThrough();
 
+  // A merge stuck on the disk past its deadline lets a recording of either
+  // service start (whileMerging). Whatever it then does to that service's
+  // records the recorder would save over, so it stops: before each leg, and
+  // before each delete of the source, which the recorder may have just resumed.
+  const noRecordingStarted = () => {
+    for (const k of [sourceKey, targetKey]) if (heldByRecorder(k)) throw new ServiceIsLiveError("merged");
+  };
+  const dropSource = async (store: { delete(serviceKey: string): Promise<boolean> }, channel: HistoryRemovedChannel | null) => {
+    noRecordingStarted();
+    await deleteAnnounced(store, channel, sourceKey);
+  };
+
   // Each leg stops the merge where it fails, and the error names what already landed.
-  const leg = (name: string, run: () => Promise<void>) => mergeLeg(name, sourceKey, targetKey, outcome, run);
+  const leg = (name: string, run: () => Promise<void>) =>
+    mergeLeg(name, sourceKey, targetKey, outcome, async () => {
+      noRecordingStarted();
+      await run();
+    });
 
   // ── Timeline ──
   await leg("timeline", async () => {
@@ -1425,14 +1443,14 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
       await serviceTimelineStore.upsert(tgtTl);
       logOrphanedItemTimeEdits(targetKey, "a merge", rekeyed.orphaned);
-      await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
+      await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(tgtTl);
       outcome.merged.push("timeline");
     } else if (srcTl) {
       // Source-only: re-key rather than leave it behind over a moved archive.
       const moved = adoptIdentity(srcTl, targetIdentity);
       await serviceTimelineStore.upsert(moved);
-      await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
+      await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(moved);
       outcome.moved.push("timeline");
     }
@@ -1468,13 +1486,13 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
         );
       }
       sayNotRebased(targetKey, "merge", skipped);
-      await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
+      await dropSource(attendanceStore, ATTENDANCE_REMOVED_CHANNEL);
       broadcast("attendance:history", tgtAt);
       outcome.merged.push("attendance");
     } else if (srcAt) {
       const moved = adoptIdentity(srcAt, targetIdentity);
       await attendanceStore.upsert(moved);
-      await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
+      await dropSource(attendanceStore, ATTENDANCE_REMOVED_CHANNEL);
       broadcast("attendance:history", moved);
       outcome.moved.push("attendance");
     }
@@ -1503,13 +1521,13 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       }
       tgtSpl.endedAt = laterEnd(tgtSpl.endedAt, srcSpl.endedAt);
       await splHistoryStore.upsert(tgtSpl);
-      await deleteAnnounced(splHistoryStore, null, sourceKey);
+      await dropSource(splHistoryStore, null);
       broadcast("spl:history", tgtSpl);
       outcome.merged.push("spl");
     } else if (srcSpl) {
       const moved = adoptIdentity(srcSpl, targetIdentity);
       await splHistoryStore.upsert(moved);
-      await deleteAnnounced(splHistoryStore, null, sourceKey);
+      await dropSource(splHistoryStore, null);
       broadcast("spl:history", moved);
       outcome.moved.push("spl");
     }

@@ -493,6 +493,11 @@ class SampleArchive {
     }
   }
 
+  /** Whether a merge or an import is working on this service's folder now. */
+  isHeld(ctx: ServiceCtx): boolean {
+    return this.holds.has(serviceDirName(ctx.serviceKey, ctx.serviceDate));
+  }
+
   /**
    * Call `fn` each time rows a hold kept back are handed to the writers, once
    * per service and source. A read that would not wait for the hold (see
