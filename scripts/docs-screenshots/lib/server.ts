@@ -8,9 +8,10 @@
 //     replaced by this one
 //   - the kiosk discovery port is moved in settings.json before start, so the Mac
 //     output helper's probes on UDP 8789 are never answered
-//   - it is stopped by port, never by pattern
+//   - it is stopped by its own pid, on SIGTERM and SIGINT and on exit, never by
+//     pattern and never by whatever holds the port
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,14 +47,21 @@ export function portHolder(port: number): number[] {
   }
 }
 
-export function killByPort(port: number): void {
-  for (const pid of portHolder(port)) {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      /* already gone */
-    }
+/**
+ * Make sure `child` dies with this process: on SIGTERM and SIGINT (after `stop`
+ * has had its turn) and on any exit, by the child's own pid. A process that dies
+ * on a signal runs no `finally`, which is how a killed run left its server up.
+ */
+export function guardChild(child: ChildProcess, stop: () => Promise<void>): void {
+  const alive = () => child.exitCode === null && child.signalCode === null;
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    process.once(signal, () => {
+      stop().finally(() => process.exit(code));
+    });
   }
+  process.on("exit", () => {
+    if (alive()) child.kill("SIGKILL");
+  });
 }
 
 async function waitFor<T>(fn: () => T | Promise<T>, what: string, ms = 60_000): Promise<NonNullable<T>> {
@@ -109,6 +117,14 @@ export async function startServer(opts: { dataDir: string; port: number; now: Da
     exited = true;
   });
 
+  const stop = async () => {
+    if (exited) return;
+    child.kill("SIGTERM");
+    await waitFor(() => exited, "the server to exit", 15_000).catch(() => child.kill("SIGKILL"));
+  };
+  // From here on the server cannot outlive this process, whatever happens next.
+  guardChild(child, stop);
+
   const base = `http://127.0.0.1:${port}`;
   const version = await waitFor(async () => {
     if (exited) throw new Error(`the server exited; see ${logFile}`);
@@ -118,16 +134,8 @@ export async function startServer(opts: { dataDir: string; port: number; now: Da
   // Verify the server before writing: it must be the one we just started, on the
   // scratch directory, not something that was already on the port.
   if (fs.realpathSync(version.dataDir) !== fs.realpathSync(dataDir)) {
-    child.kill("SIGTERM");
+    await stop();
     throw new Error(`the server on ${port} uses ${version.dataDir}, not ${dataDir}; refusing to write to it`);
   }
-  return {
-    base,
-    port,
-    child,
-    stop: async () => {
-      child.kill("SIGTERM");
-      await waitFor(() => portHolder(port).length === 0, "the port to free", 15_000).catch(() => killByPort(port));
-    },
-  };
+  return { base, port, child, stop };
 }

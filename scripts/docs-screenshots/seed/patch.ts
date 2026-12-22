@@ -100,7 +100,7 @@ export async function seedPatch(api: Api, now: Date) {
         },
       },
     ],
-    updatedAt: new Date().toISOString(),
+    updatedAt: now.toISOString(),
   };
   await api.post("/api/patch", { file });
 }
