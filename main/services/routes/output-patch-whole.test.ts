@@ -71,6 +71,17 @@ describe("PATCH /api/outputs/:id — a refused field leaves every field as it wa
     assert.equal(wall()?.locked, undefined, "the lock landed beside a refused blackout");
   });
 
+  it("an empty body is refused, and so is one carrying only fields the route does not take", async () => {
+    // typedFields leaves an absent field out rather than returning it as undefined,
+    // so the spread of the flags adds no key and the "nothing to change" check sees none.
+    for (const body of [{}, { colour: "red" }]) {
+      const before = structuredClone(wall());
+      const r = await patch(body);
+      assert.equal(r.status, 400, JSON.stringify(r.json));
+      assert.deepEqual(wall(), before);
+    }
+  });
+
   it("a body whose every field is valid lands every field, in one write", async () => {
     const r = await patch({ blackout: true, rotation: 90, textSize: 150, name: "Back wall" });
     assert.equal(r.status, 200);
