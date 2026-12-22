@@ -5,8 +5,8 @@
 // preview never covers anything. The groups run down the left and the widgets
 // fill the right, so one group is a click and the 57 are one scroll.
 //
-// What a tile looks like and how it drags is palette.tsx's (WidgetIcon,
-// usePaletteDrag): the shelf is a second layout of the same tiles, not a second
+// What a tile looks like and how it drags is WidgetIcon's (palette.tsx) and
+// usePaletteDrag's (below): the shelf is a second layout of the same tiles, not a second
 // implementation of them.
 
 import { useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
@@ -21,11 +21,25 @@ import { searchShortcutLabel } from "../components/page-tabs";
 import { GROUP_ACCENT, WidgetIcon } from "./palette";
 
 /** The drag half of a palette tile: HTML5 drag for a mouse, pointer events for a
- *  finger, and the click that a finger drag must not also fire. Shared by the
- *  list Palette and the editor's widget shelf so a tile behaves the same on both. */
+ *  finger, and the click that a finger drag must not also fire. */
 export interface PaletteDragHandlers {
+  /** A drag has begun; the canvas listens for the drop. */
   onDragStart: (t: LayoutObjectType) => void;
   onDragEnd: () => void;
+  /**
+   * A widget dragged onto the canvas with a FINGER, released at this client
+   * point.
+   *
+   * HTML5 drag and drop — which is what `onDragStart`/`onDragEnd` above serve —
+   * has no touch implementation in any browser, so on an iPad the palette could
+   * only ever be tapped. This is the same gesture done in pointer events; the
+   * caller turns the point into canvas fractions and runs the SAME placement
+   * code the drop handler runs, so a finger and a mouse land a widget in the
+   * same place with the same size and the same container nesting.
+   *
+   * Absent → the palette is tap-only (the picker over a drawn box, which has no
+   * canvas to drop onto).
+   */
   onDropAt?: (t: LayoutObjectType, clientX: number, clientY: number) => void;
 }
 
@@ -159,6 +173,9 @@ export interface WidgetShelfProps extends PaletteDragHandlers {
   onAdd: (t: LayoutObjectType) => void;
   /** Types whose integration is not set up: dimmed, still usable. */
   dimmed: Set<LayoutObjectType>;
+  /** Hide types whose integration is not set up. Lives here rather than on the
+   *  toolbar: a filter belongs beside the list it filters, and the toolbar had
+   *  three controls all answering "what can I add?". */
   hideUnconfigured: boolean;
   onToggleHideUnconfigured: () => void;
   folded: boolean;

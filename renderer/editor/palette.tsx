@@ -202,6 +202,7 @@ export function Palette({ types, onAdd, dimmed }: PaletteProps) {
                 draggable
                 onClick={() => onAdd(t)}
                 onDragStart={(e) => {
+                  // Firefox refuses to start a drag without data on the transfer.
                   e.dataTransfer.setData("text/plain", t);
                   e.dataTransfer.effectAllowed = "copy";
                 }}
