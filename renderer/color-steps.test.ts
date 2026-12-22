@@ -21,12 +21,13 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { compile } from "tailwindcss";
 
 import { withoutComments } from "./source-comments.js";
 
-const ROOT = new URL("./", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("./", import.meta.url));
 const NODE_MODULES = join(ROOT, "..", "node_modules");
 
 /** Every stylesheet the theme pulls in, comments blanked: a comment is not a declaration. */

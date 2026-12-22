@@ -218,13 +218,18 @@ start_previous() {
   fi
 }
 trap start_previous EXIT
-if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+# --no-service is a build only: it never restarts the service afterwards, so it must not stop it.
+if [[ "${INSTALL_SERVICE}" -eq 1 ]] && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
   log "Stopping ${SERVICE_NAME} service..."
   systemctl stop "${SERVICE_NAME}"
   STOPPED=1
 fi
 # Also kill any stray process holding the port (e.g. a manual server start).
-STRAY_PIDS="$(listening_pids "${PORT}")" && SCAN_OK=1 || SCAN_OK=""
+if [[ "${INSTALL_SERVICE}" -eq 0 ]]; then
+  STRAY_PIDS="" SCAN_OK=1
+else
+  STRAY_PIDS="$(listening_pids "${PORT}")" && SCAN_OK=1 || SCAN_OK=""
+fi
 if [[ -z "${SCAN_OK}" ]]; then
   warn "Skipped the check for a stray process on port ${PORT}: none of lsof, fuser or ss is installed."
 elif [[ -n "${STRAY_PIDS}" ]]; then
