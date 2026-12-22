@@ -14,7 +14,7 @@ tempDataDir("propresenter-thumbnail-route-");
 
 const { proxyRoutes } = await import("./proxy-routes.js");
 const { callRoute } = await import("./route-harness.js");
-const { propresenterManager } = await import("../propresenter-service.js");
+const { propresenterManager, propresenterService } = await import("../propresenter-service.js");
 
 let server: http.Server;
 let port = 0;
@@ -46,9 +46,11 @@ beforeEach(() => {
   answer = jpeg;
 });
 
-/** Point the proxy at the stub, showing slide `index` of presentation `uuid`. */
-function showing(uuid: string, index = 0): void {
-  mock.method(propresenterManager, "getThumbnailTarget", () => ({ host: "127.0.0.1", port, uuid, index }));
+/** Point the proxy at the stub, showing slide `index` of presentation `uuid` in
+ *  arrangement `arr`; `key` is the server's preview key, spelt as the status spells it. */
+function showing(uuid: string, index = 0, arr = ""): void {
+  const key = `${uuid}:${arr}:${index}`;
+  mock.method(propresenterManager, "getThumbnailTarget", () => ({ host: "127.0.0.1", port, uuid, index, key }));
 }
 
 describe("the ProPresenter thumbnail proxy", () => {
@@ -145,11 +147,70 @@ describe("the ProPresenter thumbnail proxy", () => {
       assert.equal(out.body, "slide-2", "a thumbnail cached under a client's key answered for another slide");
     });
 
+    it("fetches again when the arrangement changes under the same slide index", async () => {
+      // The path names only the presentation and the index, so a cache keyed by
+      // it served the old arrangement's slide until sixteen others pushed it out.
+      let image = "arrangement-A";
+      answer = (_req, res) => {
+        res.writeHead(200, { "Content-Type": "image/jpeg" });
+        res.end(image);
+      };
+      showing("reordered", 3, "arr1");
+      const first = await callRoute(proxyRoutes, "/api/propresenter/thumbnail?k=reordered:arr1:3");
+      image = "arrangement-B";
+      showing("reordered", 3, "arr2");
+      const second = await callRoute(proxyRoutes, "/api/propresenter/thumbnail?k=reordered:arr2:3");
+      assert.deepEqual([first.body, second.body], ["arrangement-A", "arrangement-B"], "a reorder served the old arrangement's slide");
+      assert.equal(seen.length, 2);
+    });
+
     it("still shares one fetch between displays showing the same slide", async () => {
       showing("shared", 3);
       await callRoute(proxyRoutes, "/api/propresenter/thumbnail?k=a");
       await callRoute(proxyRoutes, "/api/propresenter/thumbnail?k=b");
       assert.equal(seen.length, 1, "each display fetched the slide again");
     });
+  });
+});
+
+// The target is the real one here: built from a status, as a refresh builds it.
+describe("the thumbnail target", () => {
+  it("carries the status's preview key, which changes with the arrangement", () => {
+    const svc = propresenterService as unknown as {
+      host: string | null;
+      port: number | null;
+      buildStatus: (...a: unknown[]) => { slidePreviewKey: string | null };
+    };
+    svc.host = "127.0.0.1";
+    svc.port = 1;
+    const build = (arrangement: string) =>
+      svc.buildStatus.call(
+        propresenterService,
+        {
+          presentation: {
+            id: { uuid: "p-1", name: "Song" },
+            current_arrangement: arrangement,
+            arrangements: [
+              { id: { uuid: "a-1", name: "One" }, groups: ["g"] },
+              { id: { uuid: "a-2", name: "Two" }, groups: ["g"] },
+            ],
+            groups: [{ uuid: "g", name: "Verse", slides: [{ text: "a" }, { text: "b" }] }],
+          },
+        },
+        { current: { text: "" }, next: { text: "" } },
+        { presentation_index: { index: 1 } },
+        { current: null, next: null },
+        null,
+      ).slidePreviewKey;
+    const keys: (string | null | undefined)[] = [];
+    for (const arrangement of ["a-1", "a-2"]) {
+      const shown = build(arrangement);
+      const target = propresenterService.getThumbnailTarget();
+      assert.equal(target?.key, shown, "the proxy's key is not the status's slidePreviewKey");
+      keys.push(target?.key);
+    }
+    assert.notEqual(keys[0], keys[1], "a new arrangement left the preview key unchanged");
+    svc.host = null;
+    svc.port = null;
   });
 });
