@@ -5,7 +5,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { getUserDataPath } from "./app-paths.js";
+import { errorMessage } from "./errors.js";
 import { addLogLine, setLogSink, type StoredLogLine } from "./log-buffer.js";
+import { RepeatLog } from "./repeat-log.js";
+import { scrubCause } from "./scrub.js";
 import { trimFileToLastBytes } from "./trim-file.js";
 
 /** Roughly 10k lines at typical length, hard-capped by bytes rather than count so
@@ -21,7 +24,13 @@ const FLUSH_MS = 2000;
  *  never contains a colon, so an older line cannot carry it. */
 const ESCAPED = ":e";
 
+/** Lines held for a retry while the disk will not take them. A dead disk would
+ *  otherwise grow the queue for as long as the server runs; the oldest go first. */
+const MAX_QUEUED = REPLAY_LINES;
+
 let queue: string[] = [];
+/** A write that fails keeps failing (a full or read-only disk): said once per outage. */
+const writeErrors = new RepeatLog("[log-persist] could not write server.log:");
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 
 export function serverLogPath(): string {
@@ -44,10 +53,20 @@ export function flushLogQueue(): void {
   queue = [];
   try {
     fs.appendFileSync(serverLogPath(), batch.join("\n") + "\n");
-    trim();
-  } catch {
-    /* logging must never break the app */
+  } catch (err) {
+    // Keep the lines for the next flush, oldest dropped past the bound. The
+    // report is a console line: stderr, /log, and (queued behind the held lines)
+    // server.log once the disk takes writes again. It is said once per outage,
+    // so it cannot refill the queue it is reporting on. Nothing throws: logging
+    // must never break the app.
+    queue = batch.concat(queue).slice(-MAX_QUEUED);
+    const failed = writeErrors.fail(`${scrubCause(errorMessage(err))} — the lines are held and retried at each flush`, Date.now());
+    if (failed.line) console.error(failed.line);
+    return;
   }
+  const healed = writeErrors.ok(Date.now());
+  if (healed.line) console.log(healed.line);
+  trim();
 }
 
 /** Keep only the last MAX_BYTES, cut at a line boundary so no partial line survives. */
