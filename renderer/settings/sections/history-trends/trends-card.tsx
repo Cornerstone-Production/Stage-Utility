@@ -29,7 +29,7 @@
 // the label it replaced, but that is an expectation, not something this
 // session drove in a browser to confirm.
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { cn } from "../../../lib/cn";
 import { errorMessage } from "@main/services/errors";
@@ -466,7 +466,7 @@ export function TrendsCard({
     return ordered;
   }, [tiles, recordings]);
   const colorIndexes = useMemo(() => assignColorIndexes(readColorAssignment(), typeIds), [typeIds]);
-  const colorOf = (key: string) => colorForIndex(colorIndexes[key] ?? 0);
+  const colorOf = useCallback((key: string) => colorForIndex(colorIndexes[key] ?? 0), [colorIndexes]);
 
   // Persist it, so the assignment survives a reload and next week's chart is
   // the same picture. A browser that refuses to write says so on a [history]
@@ -498,7 +498,7 @@ export function TrendsCard({
       return {
       id: key || "all",
       label: `${tiles.find((t) => (t.serviceTypeId ?? "") === key)?.name ?? "Services"}${noReading ? ` · ${noSound(soundMetric)}` : ""}`,
-      color: colorForIndex(colorIndexes[key] ?? 0),
+      color: colorOf(key),
       // Every line the same weight — see TREND_LINE_WIDTH. `role` still picks
       // which one the gradient and the live edge would belong to; this chart
       // has neither.
@@ -530,7 +530,7 @@ export function TrendsCard({
       format: (v: number) => fmtValue(v, measure),
       };
     });
-  }, [ranged, tiles, hidden, measure, colorIndexes, clock, sound, soundMetric, soundUnavailable]);
+  }, [ranged, tiles, hidden, measure, colorOf, clock, sound, soundMetric, soundUnavailable]);
 
   /** The tiles that are DRAWN. `hidden` keys a type by its series id (the type id,
    *  or "all" for the no-type bucket), the key the series filter uses too. */
