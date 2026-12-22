@@ -214,6 +214,19 @@ describe("stage-plot files", () => {
     assert.ok(!(await here()).includes(`${orphanPdf}.pdf`));
   });
 
+  test("a tidy that is held off says so on one [stageplots] line each time", async () => {
+    const said = await captureConsoleDuringAsync(["warn", "log"], async () => {
+      await files.tidyStagePlotFiles(source(async () => {
+        throw new Error("no read");
+      }));
+      await files.tidyStagePlotFiles({ get: async () => EMPTY_DOC, loadedFromCorrupt: true });
+    });
+    assert.deepEqual(said, [
+      "[stageplots] tidy skipped, nothing deleted: the stage plots could not be read: no read",
+      "[stageplots] tidy skipped, nothing deleted: stageplots.json could not be parsed and the plots were started empty; restore from its .corrupt- copy, if one was made, then restart",
+    ]);
+  });
+
   test("a damaged stageplots.json, read first by the tidy itself, deletes no file, nor after a restart", async () => {
     const kept = await damagedStore();
     // No read before the tidy: at boot, the daily tidy is the store's first reader.
