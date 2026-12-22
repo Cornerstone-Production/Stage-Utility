@@ -1,13 +1,31 @@
-// The Session card: a baptism session as two lanes on one time axis, timer over
-// plan. See "The Session chart" in docs/features/servicecue-and-baptisms.md.
+// session-chart.tsx — the Session card: a baptism session drawn as two lanes
+// on one time axis, timer over plan, so the planning conversation can answer
+// "how much of the song set did the baptisms take" — which no single lane can,
+// because the dunks spread across several songs. See "The Session chart" in
+// docs/features/servicecue-and-baptisms.md for what an operator sees.
 //
-// Not HistoryChart (no y axis): it reuses the lane geometry (laneSegments,
-// laneLabel, segmentAt), the text measurer and keepAxisLabels. The axis ticks are
-// its own (sessionAxisTicks), since timeTicks' 10-minute floor draws no axis for a
-// session under ten minutes.
+// NOT HistoryChart: that component needs a series[] and a yScale, and this
+// chart has no y axis — a baptism session is a sequence, not a measurement over
+// time. What IS reused is the lane GEOMETRY (laneSegments/laneLabel/segmentAt),
+// the text measurer and keepAxisLabels' collision avoidance, so overlap
+// stacking, clipping and the live edge behave exactly as History's do. The
+// axis TICKS themselves are this chart's own (session-lane.ts's
+// sessionAxisTicks): this chart moved off history-chart's timeTicks(), whose
+// 10-minute floor drew no axis at all for the sub-ten-minute sessions this
+// chart commonly has to draw; see that function's own comment. The SVG itself
+// is this file's own.
 //
-// Not unit-tested: placement, label overflow and the live-edge pulse. jsdom loads no
-// stylesheet and lays nothing out. Checked in a browser against seeded sessions.
+// WHAT IS NOT UNIT-TESTED HERE, AND WHY — same reasoning as history-chart.tsx's
+// own note: jsdom loads no stylesheet and lays nothing out, so a test cannot see
+// a block positioned a pixel off, a label that overflows its bar, or the
+// live-edge pulse actually pulsing. What IS unit-tested: the arithmetic
+// (session-lane.ts), the fetch-on-push behaviour (session-chart-refetch.test.tsx,
+// which needs a real render but asserts on invoke() call counts, not on pixels),
+// the Customize toggle's wiring and persistence (session-chart.test.tsx, which
+// needs a real render but asserts on element presence, not pixels), and the
+// three empty-state branches rendering the right text (session-chart.test.tsx).
+// Checked in a real browser against seeded, real recorded sessions — short and
+// long, both workflows.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -52,8 +70,11 @@ import {
 import { useLatestRef } from "../../../lib/use-latest-ref";
 import { toastStoreFailure } from "../../../lib/store-failure-toast";
 
-/** Customize's one choice: whether the plan lane draws. A per-browser view
- *  preference (see history-chart/prefs.ts), not a recording setting. */
+/** The Session card's own Customize choice: whether the plan lane draws at
+ *  all. One group, one option, deliberately — see the card's own head for
+ *  why nothing else belongs in this popover. A per-browser view preference
+ *  like every other Customize in this app (see history-chart/prefs.ts), not a
+ *  recording setting. */
 export const SESSION_LANES_STORAGE_KEY = "baptism:sessionLanes";
 const SESSION_LANE_KEYS = ["planItems"];
 
@@ -63,7 +84,8 @@ const PAD_R = 14;
 const PAD_T = 10;
 const ROW_H = 30;
 const ROW_GAP = 6;
-/** Air between the timer and plan lane groups: different kinds of thing on one axis. */
+/** Air between the timer lane group and the plan lane group — the two are
+ *  different KINDS of thing on the same axis, not two rows of one lane. */
 const LANE_SPACING = 14;
 const AXIS_H = 18;
 const TESTIMONY_FILL = "color-mix(in srgb, var(--color-accent) 78%, transparent)";
@@ -95,6 +117,8 @@ function useKeyedFetch<T>(
       })
       .catch((err: unknown) => {
         if (cancelled) return;
+        // Reaches /log — a bare console.warn only ever reached a devtools
+        // console nobody has open at 9am on a Sunday. See client-log.ts.
         logToServer("baptism", `${failureLabel} for ${key}: ${errorMessage(err)}`);
         setFetched({ key, data: empty, error: true });
       });
@@ -116,14 +140,32 @@ const fetchPlanItems = (serviceKey: string) =>
   invoke<ServiceTimeline | null>("serviceTimeline:get", { serviceKey }).then((tl) => tl?.items ?? NO_ITEMS);
 
 /**
- * The session's timer lane, fetched once and refetched on every LIVE (not replayed)
- * "baptism:state" push for THIS `serviceKey`. Keyed because HistorySessionChart uses
- * it too, and every live press broadcasts whatever service is live, not the past one
- * shown (refetching on every push re-read a lane that could not have changed). A REPLAYED
- * frame is skipped: the mount fetch already accounts for it. `error` is its own field,
- * never folded into an empty `spans: []` (a failed fetch is not a session that recorded
- * nothing); a later push clears it, since fetching is already change-driven. Exported for session-chart-refetch.test.tsx, which proves the
- * fetch count tracks pushes, not time.
+ * The session's timer lane, fetched once and refetched on every LIVE
+ * "baptism:state" push FOR THIS `serviceKey` — never on a timer, and never
+ * twice for one push (a REPLAYED frame is the connect-time cache a late
+ * subscriber is handed, which this component's own mount fetch already
+ * accounts for; refetching on it too would be a second read of the same
+ * truth, not a new one).
+ *
+ * "For this serviceKey" matters because this hook also backs
+ * HistorySessionChart, the read-only PAST-service entry point on a service's
+ * History page: `baptism:state` broadcasts on every press of WHATEVER
+ * service is live right now, which is almost never the past one History is
+ * showing. Refetching on every push regardless of whose it was meant a
+ * History page left open during an unrelated live baptism elsewhere re-read
+ * a lane that could not have changed, once per press, for as long as the
+ * page stayed open.
+ *
+ * `error` is its OWN field, never folded into an empty `spans: []` — a fetch
+ * that failed (a network blip, a server restart mid-service) is not a session
+ * that recorded nothing, and the two used to be indistinguishable on screen.
+ * A later push clears it naturally: fetching is already change-driven, so the
+ * next successful read replaces it without anything here needing to retry by
+ * hand.
+ *
+ * Exported for session-chart-refetch.test.tsx, which drives this through the
+ * real renderer/lib/api.ts with a fake EventSource and proves the fetch count
+ * tracks pushes, not elapsed time — the guard a polling implementation fails.
  */
 export function useSessionLane(
   serviceKey: string | null,
@@ -134,7 +176,9 @@ export function useSessionLane(
     if (!serviceKey) return;
     return onNotification("baptism:state", (payload, replayed) => {
       if (replayed) return;
-      // Every live service's presses broadcast this channel; only this key's mean the lane changed.
+      // Only a push naming THIS service's key can mean this hook's own lane
+      // changed — every other live service's own presses broadcast the same
+      // channel, and are no business of a chart showing a different one.
       if ((payload as BaptismState).serviceKey !== serviceKey) return;
       setRev((n) => n + 1);
     });
@@ -145,10 +189,25 @@ export function useSessionLane(
 }
 
 /**
- * The plan lane for the live tab's SessionChart while no session is live: fetched
- * once per serviceKey, since a finished timeline does not change. HistorySessionChart
- * does not use it (its caller passes `det.items`). A failure degrades to an empty
- * plan lane, never a wrong statement; it is logged and the caller shows a note.
+ * The plan lane for the LIVE Baptisms tab's own SessionChart, for whichever
+ * session is not currently live (`active` is `!live`): fetched once per
+ * serviceKey, with nothing to refetch on — a finished session's own recorded
+ * timeline does not change under it, unlike the live one (see
+ * useServiceTimeline, which refetches on "service-timeline:history" for
+ * exactly that reason).
+ *
+ * HistorySessionChart, the read-only PAST-service entry point on a service's
+ * History page, does NOT use this hook — its caller already holds the same
+ * `serviceTimeline:get` read (service-history-section.tsx's own `det.items`)
+ * and passes it down as a prop, so a page reads its own plan items exactly
+ * once rather than fetching them again here for the identical service.
+ *
+ * A failure here degrades to an empty plan lane rather than its own EMPTY-STATE
+ * note: unlike the timer lane, it never produces a WRONG statement on screen —
+ * the timer lane still draws; there is simply no plan block under it. It is
+ * not silent either way, though: logToServer always reaches /log, and the
+ * caller shows its own small note when `error` is true and the plan lane
+ * would otherwise just look empty with nothing said about why.
  */
 function usePastPlanItems(
   serviceKey: string | null,
@@ -172,9 +231,11 @@ function useLaneHover(svgRef: React.RefObject<SVGSVGElement | null>, width: numb
 }
 
 /**
- * One PAST session's chart on its own window, so several can share one width
- * measurement and fetch. Each owns its hover: a pointer over session 1 must not
- * highlight session 2.
+ * One PAST session's own chart, on that session's own window — the stateless
+ * half of HistorySessionChart below. Kept separate so several of these can
+ * sit under ONE shared width measurement and ONE shared pair of fetches
+ * (HistorySessionChart's own), each still owning its own hover position: a
+ * pointer over session 1's lane must not highlight a segment in session 2's.
  */
 function PastSessionChart({
   width,
@@ -215,20 +276,44 @@ function PastSessionChart({
 
 export interface HistorySessionChartProps {
   serviceKey: string;
-  /** Every baptism session History linked to this service (usually one), each with its own chart-or-note and splits. */
+  /** Every baptism session History linked to this service (linkBaptisms) —
+   *  usually one; a reset-and-restart, or two sessions genuinely recorded in
+   *  one service, means more, and each gets its own chart-or-note and its
+   *  own per-person splits, in the order given. */
   sessions: readonly BaptismSession[];
-  /** The service's plan items, the same `serviceTimeline:get` read the caller holds
-   *  (`det.items`). A private fetch let an item-time edit move the caller's "Vs plan"
-   *  figure while this lane kept the old times. The caller handles a failed read. */
+  /** The service's own plan items — the SAME `serviceTimeline:get` read the
+   *  caller already holds (service-history-section.tsx's `det.items`), passed
+   *  down rather than fetched a second time here. Keeping a private fetch of
+   *  the identical route meant an item-time edit updated the caller's own
+   *  "Vs plan" figure while this chart's plan lane kept drawing the pre-edit
+   *  times until the page reloaded, and every History service page issued
+   *  the timeline GET twice for no reason. The caller's own failed-read
+   *  handling (loadFailed.has("timeline")) covers a fetch failure now — this
+   *  component no longer shows its own plan-fetch note. */
   items: readonly ServiceTimelineItem[];
 }
 
 /**
- * The read-only past-service entry point onto the Session chart, for the History
- * Baptisms card. It shares useSessionLane (one fetch for the whole service) and
- * slices per session with sessionWindow/sessionSpans/clipToSession. A session with no
- * spans in its window, or matched only by time overlap, gets its splits and one
- * plain "no timeline" line, never an empty chart.
+ * The read-only, PAST-service entry point onto the Session chart, for the
+ * Baptisms card on a service's History page.
+ *
+ * Shares useSessionLane outright with the live SessionChart above — one fetch
+ * of the spans, for the WHOLE service, exactly as it already works — and
+ * slices per session with the same sessionWindow/sessionSpans/clipToSession
+ * arithmetic every live chart uses (see sessionSpans' own comment: the lane
+ * endpoint already returns every session's spans concatenated, which is what
+ * makes drawing more than one session here possible without a second route).
+ * SessionSvg itself is never copied, only called again. Nothing here is
+ * imported by baptism-operator.tsx, so the live Baptisms page renders exactly
+ * as before.
+ *
+ * A session matched to this service by exact serviceKey but whose own window
+ * has no spans in the shared lane (recorded before the raw layer existed, or
+ * the merge otherwise never captured it) — and a session matched only by
+ * time overlap, which by construction can never have raw rows filed under
+ * THIS service's key — both get their splits and one plain line saying no
+ * timeline was recorded, never an empty chart that reads as nothing
+ * happened.
  */
 export function HistorySessionChart({ serviceKey, sessions, items }: HistorySessionChartProps) {
   const { spans, loaded, error } = useSessionLane(serviceKey);
@@ -236,11 +321,18 @@ export function HistorySessionChart({ serviceKey, sessions, items }: HistorySess
   const measure = useMemo(() => makeTextMeasurer(LANE_FONT), []);
 
   const hostRef = useRef<HTMLDivElement>(null);
-  // The ref must sit on always-rendered content: useElementSize reads the host once on
-  // mount (deps are the ref), and useSessionLane's fetch cannot resolve synchronously, so
-  // an early return above the div, or a ref only on a later-mounted element, attaches to
-  // nothing and never reruns: the chart stays at its 640px default for the page's life
-  // (the same bug as history-chart.tsx, "THE REF GOES ON BOTH BRANCHES").
+  // THE REF GOES ON CONTENT THAT IS ALWAYS RENDERED — see history-chart.tsx's
+  // own "THE REF GOES ON BOTH BRANCHES" note for the identical bug. This
+  // measuring hook (useElementSize) reads the host ONCE, on mount, before useSessionLane's fetch — which never
+  // resolves synchronously — has any chance to flip `loaded` true. An early
+  // `return null` above this div meant the FIRST render had no element for
+  // the ref to find at all: the effect fired once against
+  // `hostRef.current === null`, attached to nothing, and (its dep is the ref) never
+  // ran again once the real content finally existed — the chart was stuck at
+  // its 640px default for the rest of the page's life, regardless of the
+  // card's own real width. The `!loaded` gate now lives INSIDE the div,
+  // around the children alone, so this div — and the ref on it — exists from
+  // the very first render.
   const width = chartWidth(useElementSize(hostRef).w);
 
   const multiple = sessions.length > 1;
@@ -248,7 +340,10 @@ export function HistorySessionChart({ serviceKey, sessions, items }: HistorySess
   return (
     <div ref={hostRef} className="flex flex-col gap-5">
       {!loaded ? null : sessions.map((session) => {
-        // Only a session keyed to this exact service has rows in its lane (see linkBaptisms).
+        // Only a session KEYED to this exact service can have raw rows in
+        // its shared lane at all — one matched by time overlap (a keyless,
+        // older session) never ran under this key, so there is nothing in
+        // these rows that could be its. See linkBaptisms' own doc comment.
         const win = session.serviceKey === serviceKey
           ? sessionWindow(session.startedAt, session.finishedAt, { live: false, nowMs: 0 })
           : null;
@@ -286,27 +381,37 @@ export function HistorySessionChart({ serviceKey, sessions, items }: HistorySess
   );
 }
 
-/** The deepest lane index in use, or -1. */
+/** The deepest lane index in use, or -1 for no segments — see laneSegments. */
 function maxLane(segments: readonly LaneSegment[]): number {
   return segments.reduce((m, s) => Math.max(m, s.lane), -1);
 }
 
 export interface SessionChartProps {
   state: BaptismState;
-  /** A hovered timer segment's figures for the header strip; null when none is hovered, and once more on unmount. */
+  /**
+   * What a hovered timer segment says, so the page's header can show it in
+   * the stat strip instead of the at-rest figures — the same swap History's
+   * own attendance and sound charts make when hovered. Called with null when
+   * nothing is hovered, and once more when this unmounts.
+   */
   onHover?: (figures: StatFigure[] | null) => void;
 }
 
 export function SessionChart({ state, onHover }: SessionChartProps) {
   const serviceKey = state.serviceKey ?? null;
-  // "Live" means the wall clock keeps moving (armed and paused close their last span,
-  // see baptism-lane.ts): the domain and trailing gap grow toward now.
+  // A clock is still reachable — testimony, baptism, armed or paused — even
+  // though none of those has an OPEN span at every instant (armed and paused
+  // both close their last span; see baptism-lane.ts). "Live" here means the
+  // WALL CLOCK keeps moving, which is what decides whether the domain and any
+  // trailing gap grow toward now or stop at the recorded window's end.
   const live = state.phase !== "idle";
 
   const { spans, loaded, error } = useSessionLane(serviceKey);
   const currentTimeline = useServiceTimeline();
   const { items: pastItems, error: planError } = usePastPlanItems(serviceKey, !live);
-  // The live timeline can outrun this session, so use it only while its serviceKey matches.
+  // The live timeline can outrun this session (a producer moves on to the next
+  // plan the moment the baptisms finish), so it is only this session's plan
+  // while its own serviceKey still matches.
   const rawPlanItems: ServiceTimelineItem[] =
     live && currentTimeline?.serviceKey === serviceKey ? currentTimeline.items : !live ? pastItems : [];
 
@@ -318,24 +423,39 @@ export function SessionChart({ state, onHover }: SessionChartProps) {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
-  // The ref goes on the always-rendered content div, not SessionSvg's wrapper: while the
-  // lane loads, no branch renders SessionSvg, so a ref there is absent when the hook runs
-  // once on mount and never gets a second chance (see HistorySessionChart).
+  // THE REF GOES ON THE ALWAYS-RENDERED CONTENT DIV BELOW, not on SessionSvg's
+  // own wrapper. The measuring hook (useElementSize) runs once, on mount, and returns early when the
+  // host is not there — but while the lane is still loading, none of the three
+  // branches below render SessionSvg at all, so a ref that only existed on
+  // SessionSvg's own div was never there yet when this ran, and — deps being
+  // `[]` — never got a second chance once the lane finished loading and
+  // SessionSvg finally mounted. The chart stayed at its 640px default,
+  // letterboxed in its card, for the rest of the page's life.
+  // history-chart.tsx hit the identical bug the same way and fixed it the
+  // same way; see its own "THE REF GOES ON BOTH BRANCHES" note.
   // jsdom reports 0 for every box; keep the default rather than collapsing.
   const width = chartWidth(useElementSize(hostRef).w);
 
   const measure = useMemo(() => makeTextMeasurer(LANE_FONT), []);
-  // `now` is a once-a-second sample (useServerNow), but a press stamps its new span at
-  // the exact instant, which can be later than that sample since the push-triggered lane
-  // refetch resolves well inside the second. Without folding the latest span's start in,
-  // sessionSpans would filter out the span just opened (and clip the one it closed) for up
-  // to a second. The window is this session's own start/finish, never from spans or items.
+  // The window is THIS session's own start/finish, never derived from spans
+  // or plan items — see sessionWindow's own comment for the bug that was.
+  //
+  // `now` is only a once-a-second sample (useServerNow above), but a press
+  // stamps its own new span's startedAt at the exact instant it happens —
+  // which can be (briefly) LATER than the last sample, since the
+  // push-triggered lane refetch that follows every press resolves well
+  // inside that second. Without folding in the latest span's own start,
+  // `sessionSpans` below would filter the very span the press just opened
+  // back out (and clip the span it closed right at the plot's edge) for up
+  // to a second, until the next tick caught up.
   const latestSpanStartMs = spans.length ? Date.parse(spans[spans.length - 1]!.startedAt) : NaN;
   const liveNowMs = live && Number.isFinite(latestSpanStartMs) ? Math.max(now, latestSpanStartMs) : now;
   const win = sessionWindow(state.sessionStartedAt, state.finishedAt, { live, nowMs: liveNowMs });
-  // Plain calls, not useMemo: both are one small array map (tens of spans at most), and
-  // `rawPlanItems`, fresh each render from two hook results, would only move the
-  // "changes every render" problem into a dependency array.
+  // Plain calls, not useMemo: both are a single small array map (a session
+  // has tens of spans and items at most), so memoizing them buys nothing and
+  // `rawPlanItems`, computed fresh above from two hook results, would just
+  // move the "changes every render" problem into a dependency array instead
+  // of removing it.
   const sessionOnlySpans = win ? sessionSpans(spans, win.startMs, win.endMs) : [];
   const timerItems = timerLaneItems(sessionOnlySpans);
   const planItems = win ? clipToSession(planLaneItems(rawPlanItems), win.startMs, win.endMs) : [];
@@ -357,17 +477,26 @@ export function SessionChart({ state, onHover }: SessionChartProps) {
       <div ref={hostRef} className="flex flex-col gap-3 p-4">
         {!loaded ? null : !serviceKey ? (
           live ? (
-            // The timer IS running with no PCO service open (emitRaw's `raw: no
-            // service open, session not archived` case), so "draws once the timer
-            // starts" would be false: nothing is being written for this chart.
+            // Distinct from the idle empty note below: the timer IS running —
+            // a plan item auto-started it, or the operator pressed Start,
+            // with no PCO service open. Saying "the chart draws once the
+            // timer starts" while a clock is
+            // visibly running is false, and this is exactly the failure case
+            // emitRaw's own `raw: no service open, session not archived` log
+            // line exists for: this session's presses are not being written
+            // anywhere, so there will never be anything for this chart, or
+            // Past sessions, to show for it.
             <EmptyNote text="No service is open, so this session's presses are not being archived and the chart has nothing to draw." />
           ) : (
             <EmptyNote text="No session recorded yet — the chart draws once the timer starts." />
           )
         ) : error ? (
-          // Not an empty note: a failed fetch is not a session that recorded nothing. The
-          // lane refetches on mount and on a live baptism:state push, which only a press
-          // sends, so a finished session is told to reload rather than promised a retry.
+          // Distinct from BOTH empty notes below on purpose — a failed fetch
+          // is not a session that recorded nothing, and must never read as
+          // one. The lane refetches on a live baptism:state push, which only
+          // a press sends, and on mount. A finished session gets no push
+          // until someone presses something, so it is told to reload rather
+          // than promised a retry that may never come.
           <ErrorNote>
             {live
               ? "Couldn't load the timing lane — it tries again at the next press."
@@ -454,7 +583,9 @@ interface SessionSvgProps {
   spans: BaptismSpan[];
   timerItems: TimerLaneItem[];
   planItems: LaneItem[];
-  /** Off, the layout closes up to the timer lane's height (no empty row left behind). */
+  /** Customize's "Plan items" choice. Off, the plan lane draws nothing and
+   *  the layout closes up to the timer lane's own height — see the geometry
+   *  below, not a CSS hide that would leave the empty row's space behind. */
   showPlanLane: boolean;
   hoverX: number | null;
   onMove: (e: React.PointerEvent<SVGSVGElement>) => void;
@@ -502,20 +633,31 @@ function SessionSvg({
     const span = domainEndMs - domainStartMs || 1;
     return plotX0 + ((ms - domainStartMs) / span) * (plotX1 - plotX0);
   };
-  // Elapsed minutes ("0m", "1m"), not a clock time; see sessionAxisTicks.
+  // Elapsed minutes since the session's own start ("0m", "1m", ...), not a
+  // clock time — see sessionAxisTicks's own comment for why this chart does
+  // not reuse history-chart's timeTicks(). keepAxisLabels is still the SAME
+  // shared collision-avoidance geometry every History chart's axis uses; only
+  // the ticks and the text handed to it are this chart's own.
   const axisText = (t: number) => sessionAxisLabel(t, domainStartMs);
   const ticks = useMemo(() => sessionAxisTicks(domainStartMs, domainEndMs), [domainStartMs, domainEndMs]);
   const labelledTicks = keepAxisLabels(ticks, { xOf, text: axisText, measure, plotX0, plotX1 });
 
-  // segmentAt returns the declared LaneSegment, losing the TimerLaneItem narrowing; assert it back.
+  // segmentAt's own signature returns the DECLARED `LaneSegment`, which loses
+  // the TimerLaneItem narrowing timerSegments carries — see the cast building
+  // timerSegments above for why that narrowing is safe to assert back.
   const hoveredTimerSeg = hoverX != null
     ? (segmentAt(timerSegments, hoverX, "service") as (LaneSegment & { item: TimerLaneItem }) | null)
     : null;
-  // A running span's endedAt stays null, so a key built from it alone is identical the
-  // whole time the pointer rests on it: the effect below would never rerun and the
-  // header's hover figures would freeze while the bar and Timer card keep counting.
-  // Folding in domainEndMs (recomputed every 1s render) keeps the key moving while the
-  // span is open and leaves a closed segment's key (endedAt wins) its own identity only.
+  // A running span's own endedAt is null for as long as it runs, so a key
+  // built from it alone stays IDENTICAL for the whole time the pointer rests
+  // on it — the effect below, keyed on this, would then never re-run, and
+  // the header's hover figures would freeze at whatever duration was true the
+  // instant the hover started, while the bar and the Timer card keep
+  // counting. Folding in domainEndMs (already recomputed every 1s render, via
+  // useServerNow above) keeps the key moving for exactly as long as the span
+  // stays open, without changing it at all once the span closes (endedAt then
+  // wins outright, so hovering a closed segment still keys on nothing but its
+  // own identity).
   const hoveredKey = hoveredTimerSeg
     ? `${hoveredTimerSeg.item.itemId}-${hoveredTimerSeg.item.endedAt ?? `running-${Math.floor(domainEndMs / 1000)}`}`
     : "";

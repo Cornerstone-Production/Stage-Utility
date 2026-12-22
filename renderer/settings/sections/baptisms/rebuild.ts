@@ -1,4 +1,8 @@
-// The Rebuild from raw logic, shared with the save-failure entry's own Rebuild.
+// rebuild.ts — the Rebuild from raw logic: why the button is disabled, what
+// it confirms, and how it posts and reports success or failure.
+//
+// Shared so the save-failure entry's own Rebuild action reuses the exact
+// flow rather than a second copy of it.
 
 import type { BaptismRebuildOutcome } from "@main/services/history-edit";
 
@@ -12,9 +16,15 @@ import { logFailure } from "../../../lib/report-failure";
 const STARTED_AGAIN = "This service started recording again — rebuild once it ends";
 
 /**
- * What a baptism-only rebuild did, in a sentence. `kept` and `newer` are distinct
- * on purpose: `kept` was never touched by these rows; `newer` matched, but the
- * store's copy won as a later correction.
+ * What a baptism-only rebuild did, in a sentence — the same "say what
+ * changed" discipline describeRebuild uses for History's whole-service one,
+ * over the narrower shape rebuildServiceBaptisms answers with.
+ *
+ * `newer` and `kept` are both "left alone", but for different reasons worth
+ * telling apart: `kept` is a session these rows never touched at all; `newer`
+ * is one they DID match, and the store's own copy won because it is newer
+ * than what the rows can show (a correction made after the service closed).
+ * Folding them into one number would hide that the second kind exists at all.
  */
 export function describeBaptismRebuild(out: BaptismRebuildOutcome): string {
   const parts = [`${out.updated} updated`, `${out.added} added`];
@@ -22,15 +32,26 @@ export function describeBaptismRebuild(out: BaptismRebuildOutcome): string {
   if (out.disagreeing > 0) parts.push(`${out.disagreeing} disagreeing with the rows`);
   if (out.invalid > 0) parts.push(`${out.invalid} could not be read`);
   if (out.kept > 0) parts.push(`${out.kept} left alone`);
-  // A rebuild never evicts (baptismStore.mergeRebuilt): at the cap it stops adding, and says so.
+  // A rebuild never evicts an existing session to make room (see
+  // baptismStore.mergeRebuilt) — at the MAX_SESSIONS cap it simply stops
+  // adding new ones, and says so, rather than silently discarding them.
   if (out.full > 0) parts.push(`the store is full, so ${out.full} were not added`);
   return `Rebuilt from raw: ${parts.join(", ")}`;
 }
 
 /**
- * Why Rebuild from raw is disabled, or `null`. Each reason stays distinct: merging
- * them would send an operator to reload a fine page, hunt a recording a session
- * predates, or wait out a recording that already ended.
+ * Why Rebuild from raw is disabled, or `null` when it is not.
+ *
+ * Pure and exported so each reason is provable directly in header.test.tsx
+ * without needing Radix's hover machinery to reach a rendered tooltip (jsdom
+ * mounts a Tooltip's content only while it is open — see this file's own
+ * comment; a few of the tests below drive that open with a real focus event
+ * where the exact rendered text matters, but the exhaustive "every reason is
+ * distinct" check calls this function directly). Conflating any of these
+ * would send an operator to reload a page that was actually fine (a load
+ * failure), to look for a "missing" recording that a session simply predates
+ * the serviceKey field on, or to wait out a recording that already ended
+ * because the last check of it happened to fail.
  */
 export function baptismRebuildDisabledReason(args: {
   targetServiceKey: string | null;
@@ -55,11 +76,23 @@ export function baptismRebuildDisabledReason(args: {
   return "Nothing has been recorded yet — there is no service to rebuild";
 }
 
-/** How the confirm dialog names its target; shared by the header and each save-failure entry (which has a date but no title). */
+/**
+ * How Rebuild from raw names its target in a confirm dialog: title and date
+ * together when both exist, whichever one exists alone, or a neutral
+ * fallback when neither does. Shared so the header's own action and each
+ * save-failure entry's own (which has a date from its session id but never
+ * a title) describe "this service" the same way rather than two slightly
+ * different sentences drifting apart.
+ */
 export function rebuildTargetLabel(title: string | null, date: string | null): string {
   return title && date ? `${title} (${fmtDate(date)})` : (title ?? (date ? fmtDate(date) : "this service"));
 }
 
+/**
+ * Confirm before writing, naming the service — the exact dialog this header
+ * has always shown, pulled out so the save-failure note's per-entry Rebuild
+ * action reuses the same wording rather than a second copy of it.
+ */
 async function confirmBaptismRebuild(targetLabel: string): Promise<boolean> {
   return confirm({
     title: "Rebuild from raw?",
@@ -73,9 +106,13 @@ async function confirmBaptismRebuild(targetLabel: string): Promise<boolean> {
 }
 
 /**
- * Confirm, recheck liveness, POST /api/baptism/rebuild, report: the one place that
- * posts it. `liveCheck` is the CALLER's own useServiceLive(): the header's target
- * and a failed entry's serviceKey are different questions.
+ * Confirm, recheck liveness right before the write, POST, and report — the
+ * one place this repo posts to POST /api/baptism/rebuild, so the header's
+ * own action and the save-failure note's per-entry one cannot refuse,
+ * confirm or report a rebuild differently. `liveCheck` is always the
+ * CALLER's own `useServiceLive()`: the header's targetServiceKey and a
+ * failed entry's own serviceKey are never the same question, and each needs
+ * its own answer rather than sharing one hook instance.
  */
 export async function runBaptismRebuild(args: {
   serviceKey: string;
@@ -83,25 +120,31 @@ export async function runBaptismRebuild(args: {
   liveCheck: LiveCheck;
   onRebuilt: () => void;
   /**
-   * Set only by a save-failure entry's Rebuild (the header's rebuilds a whole service
-   * and has no ONE session to answer for). A 200 whose `restoredIds` lacks it reports
-   * that plainly: a full or read-only disk can drop the `finish` row itself, leaving
-   * the raw rows with no finished copy of this session.
+   * Set only by a save-failure entry's own Rebuild — never by the header's,
+   * which rebuilds a whole service and has no ONE session to answer for.
+   * When set, a 200 that did not actually restore THIS session (its id is
+   * missing from the response's own `restoredIds`) reports that plainly
+   * instead of the generic success toast: a full or read-only disk can drop
+   * the `finish` row itself, not just the JSON save, leaving the raw rows
+   * with no finished copy of this session for a rebuild to find at all.
    */
   sessionId?: string;
 }): Promise<void> {
   if (!(await confirmBaptismRebuild(args.targetLabel))) return;
-  // The confirm can sit open until the target starts recording, and posting into that
-  // is a race the operator did not cause. Only an outright "live" refuses here: "failed"
-  // or a slow "not live" do not hold back a POST the server refuses on its own if it must.
+  // Asked again, right now: the confirm dialog can sit open long enough for
+  // the target to start recording, and posting into that would be a race
+  // the operator did not cause. Only an outright "live" answer refuses here
+  // — "failed" or a slow "not live" are not reasons to hold back a POST the
+  // server will refuse on its own if it has to.
   if ((await args.liveCheck.recheck()) === "live") {
     toast.error(STARTED_AGAIN);
     return;
   }
   try {
     const out = await invoke<BaptismRebuildOutcome>("baptism:rebuild", { serviceKey: args.serviceKey });
-    // Always, even when the "baptism:rebuilt" push will reload the same list: a push
-    // lost to an SSE reconnect must not leave Past sessions showing the old list.
+    // Always, even when the server's own "baptism:rebuilt" push will reload
+    // the same list: the operator just pressed Rebuild, and a push lost to an
+    // SSE reconnect must not leave Past sessions showing the old list.
     args.onRebuilt();
     if (args.sessionId && !out.restoredIds.includes(args.sessionId)) {
       toast.error("The raw rows hold no finished copy of this session — copy the report now");
@@ -109,20 +152,28 @@ export async function runBaptismRebuild(args: {
     }
     toast.success(describeBaptismRebuild(out));
   } catch (e) {
-    // Two opposite reasons both answer 409 (ServiceIsLiveError, NoRawRowsError), so tell
-    // them apart by `code`: treating every 409 as "started recording again" flipped the
-    // button to "still recording" for a service recorded before the raw layer existed
-    // (a timeline record but no baptism.csv), re-enabling it 30 seconds later to repeat.
+    // A 409 is a DECISION, not one failure — the route answers it for two
+    // opposite reasons (ServiceIsLiveError and NoRawRowsError both refuse
+    // with 409), and treating every 409 as "started recording again" is its
+    // own bug: a service recorded before the raw layer existed has a
+    // timeline record but no baptism.csv at all, which is exactly this
+    // page's own fallback target on a freshly upgraded server until the
+    // first new session lands — every click toasted the live-service
+    // message, flipped the button to "still recording," and re-enabled it
+    // within 30 seconds only to repeat. The server's own `code` on the
+    // response tells the two apart.
     const code = (e as ApiError)?.code;
     if (code === "live") {
-      // The recheck narrows the race but cannot close it: the service can start
-      // recording between that check and this POST landing. Reflect it without
-      // another round trip.
+      // The recheck above narrows the race but cannot close it: the service
+      // can still start recording in the moment between that check and this
+      // POST landing. Reflect that without waiting for yet another round
+      // trip, rather than the generic failure message.
       args.liveCheck.markLive();
       toast.error(STARTED_AGAIN);
       return;
     }
-    // no-raw-rows is not a liveness problem: leave the button as it was.
+    // Not a liveness problem at all — leave the button exactly as it was
+    // and say what the server actually refused on.
     toast.error(code === "no-raw-rows" ? errorMessage(e) : `Rebuild failed: ${errorMessage(e)}`);
     logFailure("baptism", "rebuild", e);
   }

@@ -1,17 +1,25 @@
-// The Baptisms tab's sticky header. Mirrors history-service-header.tsx on purpose
-// (RecordingPill, useSectionNav, useHeaderInset are reused) so sections of a page
-// work the same on both tabs.
+// header.tsx — the Baptisms tab's sticky header: title, recording pill, service
+// sub-line, the action group, the stat strip and the section nav.
 //
-// Mirrored deliberately: a sticky band above an IntersectionObserver-highlighted nav,
-// over a scroller shared with every route, must not swallow an anchor jump into the
-// section below it; a second, differently-behaving solution would teach operators that
-// sections work differently on two tabs. StatStrip and CustomizePopover come from the
-// history-chart module every other section's figures use.
+// Mirrors history-service-header.tsx's shape deliberately — sticky band above an
+// IntersectionObserver-highlighted nav, over a scroller shared with every other
+// route — because it is the same problem (a sticky header that must not swallow
+// an anchor jump into the section below it) and a second, differently-behaving
+// solution here would only teach an operator that "sections of a page" work
+// differently on two tabs for no reason. RecordingPill, useSectionNav and
+// useHeaderInset are reused outright; StatStrip and CustomizePopover come from
+// the same history-chart module every other section's figures use.
 //
-// Layout (sticky, the ResizeObserver measurement, the action group's wrap) is not
-// unit-tested: jsdom loads no stylesheet and reports every geometry as 0. Drive it in
-// a real browser, light and dark. baptismFigures is tested in figures.test.ts; the
-// Rebuild button's logic (target, disabled reason, confirm) is in header.test.tsx.
+// NOT unit-tested for its LAYOUT, for the same reason ServiceHeader is not:
+// `position: sticky`, the ResizeObserver measurement below, and the action
+// group's wrap are all stylesheet/layout, and jsdom loads no stylesheet and
+// reports every geometry as 0. Driven in a real browser instead, light and
+// dark, once a server is running to look at. baptismFigures — the actual
+// arithmetic this header displays — is tested in figures.test.ts; the pieces
+// borrowed from history-service-header.tsx are proven by its own test file.
+// The Rebuild from raw button's LOGIC — which serviceKey it targets, when it
+// is disabled and why, and that it confirms before posting — is behaviour,
+// not layout, and IS unit-tested in header.test.tsx.
 
 import { useMemo, useRef } from "react";
 import { CopyIcon, DownloadIcon, WrenchIcon } from "lucide-react";
@@ -34,8 +42,10 @@ import { useServiceLive } from "./use-service-live";
 import { baptismRebuildDisabledReason, rebuildTargetLabel, runBaptismRebuild } from "./rebuild";
 import { toastStoreFailure } from "../../../lib/store-failure-toast";
 
-/** The sections the nav links to, in page order. Ids live here so the nav and the
- *  cards in baptism-operator.tsx cannot disagree about where a link lands. */
+/** The five sections the nav links to, in page order. Session, People, Past
+ *  sessions and Trends each render as their own card in baptism-operator.tsx;
+ *  their ids are defined here so the nav and the cards cannot disagree about
+ *  where a link lands. */
 export const BAPTISM_SECTIONS = [
   { id: "s-timer", label: "Timer" },
   { id: "s-session", label: "Session" },
@@ -45,12 +55,15 @@ export const BAPTISM_SECTIONS = [
 ] as const;
 
 /**
- * What the header says under the title. Reads only BaptismState, never the live
- * plan: `serviceTitle` is the session's own snapshot (taken in start(), kept through
- * finalize()), so a finished session keeps naming the service it ran during after the
- * live plan moves on. It is null only when idle and nothing has run this visit
- * (idleState()/reset() clear it together), the one case that returns the bare
- * "No session running".
+ * What the header says under the title.
+ *
+ * Reads only BaptismState — never the live PCO plan — because `serviceTitle` is
+ * the session's OWN snapshot (taken in start(), kept through finalize()), so a
+ * finished session keeps naming the service it actually ran during even after
+ * the live plan has moved on to something else. It is null exactly when idle
+ * AND no session has ever run this visit (idleState()/reset() clear it
+ * together), which is also the only time this returns the bare "No session
+ * running".
  */
 export function baptismSubline(state: BaptismState): string {
   if (state.phase !== "idle") {
@@ -63,10 +76,14 @@ export function baptismSubline(state: BaptismState): string {
 }
 
 /**
- * The Copy report text for the current (or just-finished) session. Not buildReport's
- * BAPTISMS section (service-history-section.tsx), which summarizes a finished
- * service's archived sessions: this one comes off the figures on screen, so the
- * pasted text cannot disagree with the strip.
+ * A plain-text summary of the current (or just-finished) session — the
+ * clipboard target for Copy report.
+ *
+ * A sibling of buildReport's BAPTISMS section in service-history-section.tsx,
+ * not a reuse of it: that one summarizes a FINISHED service's archived
+ * sessions (possibly several, matched by service window); this one is the
+ * session this page is timing right now, straight off the figures already on
+ * screen, so the pasted text can never disagree with the strip beside it.
  */
 export function baptismReportText(state: BaptismState, figures: readonly StatFigure[]): string {
   const lines: string[] = [state.serviceTitle ?? "Baptisms"];
@@ -74,7 +91,9 @@ export function baptismReportText(state: BaptismState, figures: readonly StatFig
   lines.push("", ...figures.map((f) => `${f.label}: ${f.value}`));
   if (state.people.length) {
     lines.push("", "PEOPLE");
-    // fmtBaptizeMs, not fmtClock: a mid-testimony entry (baptizeMs 0) reads as a dash.
+    // fmtBaptizeMs, not fmtClock: a mid-testimony entry (baptizeMs 0) must
+    // read as a dash here too, matching the People card for the same
+    // person — this used to print "baptism 0:00" instead.
     state.people.forEach((p, i) =>
       lines.push(`${i + 1}. testimony ${fmtClock(p.testimonyMs)} · baptism ${fmtBaptizeMs(p.baptizeMs)}`),
     );
@@ -84,13 +103,27 @@ export function baptismReportText(state: BaptismState, figures: readonly StatFig
 
 export interface BaptismHeaderProps {
   state: BaptismState;
-  /** A hovered Session-chart segment's figures, replacing the at-rest strip while hovered. */
+  /**
+   * A hovered Session-chart segment's own figures, replacing the at-rest strip
+   * for as long as the pointer is over it — the same swap History's own
+   * attendance and sound charts make on hover, relocated to this page's own
+   * header strip because the mockup's Session card carries no strip of its own.
+   * Null (the default) shows the Customize-selected at-rest figures.
+   */
   hoverFigures?: StatFigure[] | null;
-  /** Finished sessions, newest first; only `sessions[0]` is read (the Rebuild target when nothing is showing). */
+  /**
+   * Finished sessions, newest first — read only for `sessions[0]`, the
+   * service (and its title/date) Rebuild from raw targets when nothing is
+   * currently showing.
+   */
   sessions: BaptismSession[];
-  /** The fetch behind `sessions` failed: distinct from an empty list, so "nothing recorded yet" is never shown for a page that could not find out. */
+  /** True when the fetch behind `sessions` itself failed — distinct from a
+   *  genuinely empty list, so "nothing has been recorded yet" is never shown
+   *  for a page that simply could not find out. */
   sessionsLoadFailed?: boolean;
-  /** Called after Rebuild reaches the server, so Past sessions and Trends re-read the store. */
+  /** Called after Rebuild from raw actually reaches the server, so Past
+   *  sessions and Trends (which read the store, not this page's own live
+   *  state) can pick up whatever it changed. */
   onRebuilt: () => void;
 }
 
@@ -101,26 +134,32 @@ export function BaptismHeader({
   sessionsLoadFailed = false,
   onRebuilt,
 }: BaptismHeaderProps) {
-  // Ticks only while live: an idle or finished session's figures do not move, and the
-  // shell is a persistent app (not a route that unmounts), so an idle ticker would
-  // outlive the page for no reason.
+  // Ticks only while a session is live — an idle or finished session's figures
+  // do not move, and a timer nobody needs is a timer that outlives the page for
+  // no reason (this shell is a persistent app, not a route that unmounts).
   const now = useServerNow(1000, state.phase !== "idle");
   const [figureKeys, toggleFigure] = useStoredKeys(BAPTISM_FIGURES_STORAGE_KEY, BAPTISM_FIGURE_KEYS, DEFAULT_BAPTISM_FIGURES);
   const allFigures = useMemo(() => baptismFigures(state, now), [state, now]);
   const shown = useMemo(() => allFigures.filter((f) => figureKeys.includes(f.key)), [allFigures, figureKeys]);
   const displayed = hoverFigures ?? shown;
 
-  // Rebuild targets the service this page shows (state.serviceKey survives past
-  // Finish), else the newest past session's key; null when neither exists.
+  // Which service Rebuild from raw targets: the one this page is showing,
+  // running or finished (state.serviceKey survives past Finish — see
+  // baptismSubline above); failing that, the most recent PAST session's own
+  // key. Null when neither exists — nothing has ever been recorded here, or
+  // (see disabledReason below) something failed short of an actual key.
   const mostRecentSession = sessions[0] ?? null;
   const targetServiceKey = state.serviceKey ?? mostRecentSession?.serviceKey ?? null;
 
-  // Named for the confirm below.
+  // Named for the confirm below — "rebuild this?" is only a real question
+  // once the operator can see what "this" is.
   const targetTitle = state.serviceKey ? state.serviceTitle : (mostRecentSession?.title ?? null);
   const targetDate = state.serviceKey ? (state.sessionStartedAt ?? state.finishedAt) : (mostRecentSession?.startedAt ?? null);
   const targetLabel = rebuildTargetLabel(targetTitle, targetDate);
 
-  // Whether the SERVICE (not the baptism timer) is live, asked of the server: see useServiceLive.
+  // Whether the SERVICE (not the baptism timer — a finished session's service
+  // can still be recording) is live, asked of the server directly — see
+  // useServiceLive's own comment for why a client-side guess is not this.
   const liveCheck = useServiceLive(targetServiceKey);
 
   const disabledReason = baptismRebuildDisabledReason({
@@ -137,8 +176,10 @@ export function BaptismHeader({
     await runBaptismRebuild({ serviceKey: targetServiceKey, targetLabel, liveCheck, onRebuilt });
   }
 
-  // Measured, not a fixed number: the action group wraps to a second line on a narrow
-  // window, so the settled height differs from the first render's (useHeaderInset).
+  // The header's own geometry, measured — see useHeaderInset's own doc
+  // comment in history-service-header.tsx for why this cannot be a fixed
+  // number: the action group wraps to a second line on a narrow window, and
+  // the height this header settles at is not the one it first renders at.
   const ref = useRef<HTMLElement | null>(null);
   const bottom = useHeaderInset(ref);
   const active = useSectionNav(BAPTISM_SECTIONS.map((s) => s.id), bottom);
@@ -148,7 +189,9 @@ export function BaptismHeader({
       ref={ref}
       data-testid="baptism-header"
       className={cn(
-        // The app's one scroller is the shell's <main> (PAGE_SCROLLER_ID in shell.tsx), so `sticky top-0` pins under the context bar.
+        // The app's one scroller is the shell's <main> — see the comment on
+        // PAGE_SCROLLER_ID in shell.tsx — so `sticky top-0` pins to its top,
+        // immediately under the context bar, exactly like ServiceHeader.
         "sticky top-0 z-20 -mx-1 flex flex-col gap-3 bg-bg px-1 pb-2 pt-1",
         "border-b border-line",
         "before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-bg before:content-['']",
@@ -167,6 +210,8 @@ export function BaptismHeader({
           <Button variant="filled" size="small" onClick={() => void copyReport(baptismReportText(state, allFigures), "baptism")} tooltip="Copy a plain-text summary of this session">
             <CopyIcon className="size-3.5 text-fg-muted" /> Copy report
           </Button>
+          {/* The existing multi-sheet .xlsx export, scoped to the one sheet this
+              page is about — see GET /api/history/export in history-export.ts. */}
           <Button variant="filled" size="small" onClick={() => window.location.assign("/api/history/export?include=baptisms")} tooltip="Download every baptism ever recorded, as a spreadsheet">
             <DownloadIcon className="size-3.5 text-fg-muted" /> Export
           </Button>

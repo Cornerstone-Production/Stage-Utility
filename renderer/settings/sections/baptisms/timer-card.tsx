@@ -1,6 +1,16 @@
-// The Baptisms tab's Timer card: the readout and controls an operator touches
-// during a live service. The old Totals grid is superseded by the header's stat strip.
-
+// timer-card.tsx — the Baptisms tab's Timer card: the readout an operator
+// touches during a live service, and the controls around it.
+//
+// MOVED out of baptism-operator.tsx, not rewritten: every behaviour this
+// panel was hardened through many review rounds for survives unchanged here —
+// the armed readout, the grouped button labels, Pause hidden while armed, the
+// typed primaryChannel, the workflow toggle locked mid-session, and
+// BaptismTriggersPanel. renderer/main/baptism-operator-armed.test.tsx drives
+// this through <BaptismOperator/> and is proof: it still passes unedited.
+//
+// The old Totals grid that used to sit below the controls does NOT move here —
+// it is superseded by the header's stat strip (see ./header.tsx), which shows
+// the same six numbers (and more) whether or not anyone has been baptized yet.
 import { useState } from "react";
 import { DropletIcon, RotateCcwIcon, Undo2Icon, FlagIcon, PauseIcon, PlayIcon, WrenchIcon } from "lucide-react";
 
@@ -18,9 +28,16 @@ import { errorMessage } from "@main/services/errors";
 import { logFailure } from "../../../lib/report-failure";
 
 /**
- * Invoke a channel with a busy flag, toasting a failure. Keep this a top-level
- * `function` declaration: api-channels.test.ts's source scan attributes an
- * `invoke` nested inside TimerCard to the wrong declaration.
+ * Invoke a channel, tracking a busy flag around it and surfacing a failure as
+ * a toast rather than swallowing it.
+ *
+ * A plain top-level function, not a method on TimerCard — nothing here reads
+ * component state, only the setter it's given. (It also keeps `act` a
+ * standalone `function` declaration api-channels.test.ts's structural scan can
+ * find on its own: nested one level inside TimerCard, its own `invoke` call
+ * was being attributed to TimerCard's enclosing declaration instead, because
+ * nothing between the two closed a brace first — the scan is a literal source
+ * walk, not a parser, and this is the shape it needs.)
  */
 async function act(
   setBusy: (busy: boolean) => void,
@@ -38,7 +55,8 @@ async function act(
   } finally {
     setBusy(false);
   }
-  // The server accepted the action: a failing reload is logged, never toasted.
+  // The server accepted the action; a failing reload must not read as the
+  // action failing, so it is logged and never toasted.
   try {
     after?.();
   } catch (err) {
@@ -47,12 +65,23 @@ async function act(
 }
 
 /**
- * One save-failure entry's "Rebuild from raw". It targets THIS entry's serviceKey,
- * not `state.serviceKey` (the next session's once one starts). A separate component
- * because each entry needs its own useServiceLive() and a Hook cannot run inside the
- * `.map()` callback. It reuses the header's live check, disabled reasons and
- * confirm/POST/report flow. A successful rebuild clears
- * the entry on the server; the next `baptism:state` push removes it here.
+ * One save-failure entry's own "Rebuild from raw" — targets THAT entry's own
+ * serviceKey, never `state.serviceKey` (the header's own target, which is
+ * the NEXT session's once one has started — see baptismSubline). Reuses the
+ * header's live check, disabled-reason table and confirm/POST/report flow
+ * outright (useServiceLive from ./use-service-live; baptismRebuildDisabledReason,
+ * rebuildTargetLabel, runBaptismRebuild from ./rebuild) rather than a second
+ * copy of any of them.
+ *
+ * A separate component, not inline in the `saveErrors.map()` below, because
+ * each entry's live check is its own `useServiceLive()` call — a Hook can't
+ * run inside a callback passed to `.map()`.
+ *
+ * A successful rebuild clears THIS entry on the SERVER (see
+ * baptismTimerService.clearRestoredSaveErrors) and the next `baptism:state`
+ * push is what removes it from the note — this component never removes it
+ * itself. `onRebuilt` only tells Past sessions and Trends (which read the
+ * store, not this push) to reload.
  */
 function SaveErrorRebuild({ entry, onRebuilt }: { entry: BaptismSaveError; onRebuilt: () => void }) {
   const liveCheck = useServiceLive(entry.serviceKey ?? null);
@@ -91,16 +120,22 @@ function SaveErrorRebuild({ entry, onRebuilt }: { entry: BaptismSaveError; onReb
 
 export interface TimerCardProps {
   state: BaptismState;
-  /** Called after a Finish succeeds, so Past sessions and Trends pick up the session. */
+  /** Called after a Finish action succeeds, so the Past sessions and Trends
+   *  cards (past-sessions.tsx, trends-card.tsx) pick up the newly logged
+   *  session. */
   onFinished: () => void;
-  /** Called after a save-failure entry's Rebuild reaches the server, so Past sessions and Trends re-read the store. */
+  /** Called after a save-failure entry's own Rebuild from raw actually
+   *  reaches the server, so Past sessions and Trends (which read the store,
+   *  not this card's `state` prop) can pick up whatever it restored. */
   onRebuilt: () => void;
 }
 
 export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
   const [busy, setBusy] = useState(false);
 
-  // The SERVER's clock: segmentStartedAt is server-stamped, so a drifted console clock would read as elapsed time.
+  // The SERVER's clock. segmentStartedAt is stamped by the server, so a console
+  // whose own clock has drifted would report the drift as elapsed time — and the
+  // same segment would read differently here and on a display object.
   const segStart = state.segmentStartedAt ?? null;
   const now = useServerNow(250, !!segStart);
 
@@ -110,30 +145,41 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
   }
 
   const phase = state.phase;
-  // Armed (grouped, before the first press) has no clock either but is NOT paused:
-  // nothing is banked to resume, so it must not offer "Resume". The readout keeps
-  // showing what was banked, so a paused timer looks stopped, not broken.
+  // Paused = a phase is running but its clock is not, AND there is banked time
+  // to resume from. Armed (grouped baptisms, before the first press) looks the
+  // same — no clock, nothing banked — but is not paused: there is nothing to
+  // resume, so it must not offer a "Resume" button. The readout keeps showing
+  // what was banked, so a paused timer looks stopped rather than looking broken.
   const paused = phase !== "idle" && !state.armed && !state.segmentStartedAt;
-  // Includes time banked before a pause, or a paused clock reads 0:00.
+  // Includes what the segment banked before a pause, or a paused clock reads
+  // 0:00 and looks broken. `now` only ticks while it runs, which is why the
+  // paused value holds steady.
   const liveMs = segmentElapsedMs(state, now);
   const sum = summarizeBaptism(state);
   const justFinished = phase === "idle" && state.finishedAt != null && state.people.length > 0;
 
   const grouped = state.mode === "grouped";
   const lastBaptism = grouped && phase === "baptism" && state.baptismIndex >= state.people.length - 1;
-  // Armed is muted: not the active colour (nothing is running yet) and not a paused
-  // clock's either (nothing is banked, so it must not read as "stopped mid-segment").
+  // Armed gets its own quiet, muted treatment — not the active baptism colour
+  // (nothing is running yet) and deliberately not any colour a paused clock
+  // would use either: armed has nothing banked to resume, so it must not read
+  // as "stopped mid-segment."
   const phaseColor = state.armed ? "text-fg-subtle" : phase === "testimony" ? "text-accent" : phase === "baptism" ? "text-live-11" : "text-fg-muted";
-  // The big clock: dimmed while armed (the mockup's rule: the number is not real yet),
-  // amber when paused. Independent of phaseColor, which is the label above it.
+  // The big clock itself: dimmed while armed (the mockup's own rule — the
+  // number on screen is not real yet), amber while genuinely paused, full
+  // strength otherwise. Independent of phaseColor, which is the LABEL above it.
   const clockColor = state.armed ? "text-fg-subtle" : paused ? "text-warn-11" : "text-fg";
 
   // Phase-aware primary action (label + channel), per workflow.
   let primaryLabel: string;
-  // Typed as IpcChannel so a misspelled channel fails `tsc`; api-channels.test.ts reads each assignment.
+  // Typed against the full IpcChannel union, not `string`, so an unwired or
+  // misspelled channel assigned below fails `tsc`; api-channels.test.ts reads
+  // each assignment to know which channels this button can send.
   let primaryChannel: IpcChannel;
   if (state.armed) {
-    // Grouped only: advance() starts person 1 without banking the intro (BaptismState.armed).
+    // Grouped only: the song is live but nobody's clock has started. This press
+    // is exactly what advance() exists for — starting person 1 without banking
+    // the stretch the band's intro took. See BaptismState.armed.
     primaryLabel = "First person in";
     primaryChannel = "baptism:advance";
   } else if (phase === "idle") {
@@ -145,7 +191,9 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
   } else {
     // baptism
     if (grouped) {
-      // Each press marks a boundary; "Last person out" also finishes the session.
+      // Each press marks a boundary, not a "baptize" command — "Next person in"
+      // ends the current person's segment and starts the next; "Last person
+      // out" ends the final one and is the one that also finishes the session.
       primaryLabel = lastBaptism ? "Last person out" : "Next person in";
       primaryChannel = lastBaptism ? "baptism:finish" : "baptism:next";
     } else {
@@ -154,7 +202,8 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
     }
   }
 
-  // Armed overrides every other label, so it is not mistaken for a baptism under way.
+  // Readout heading. Armed overrides every other label — the one thing the
+  // operator must not mistake it for is a baptism already under way.
   let readoutLabel: string;
   if (state.armed) readoutLabel = "Baptisms · armed";
   else if (phase === "idle") readoutLabel = justFinished ? "Finished" : "Ready";

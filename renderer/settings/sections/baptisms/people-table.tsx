@@ -1,18 +1,36 @@
-// One row per person timed in a session, plus a split bar of testimony versus
-// baptism. PeopleTable is shared: PeopleCard (current session) and the History
-// card (via HistorySessionChart) both render it.
+// people-table.tsx — one row per person timed in a session, at the rundown's
+// own scale — 10px uppercase headers, 13px mono-tabular rows — plus a split
+// bar showing how much of each person's time was testimony versus baptism.
 //
-// baptizeMs === 0 means not yet baptized (a grouped session's `people` fills
-// during the testimony pass, and a per-person session finished mid-baptism leaves
-// the same shape), so Baptism prints a dash, not "0:00": that would claim a baptism
-// took no time when none has happened. Not unit-tested: whether the split bar reads
-// at a glance (jsdom lays nothing out; only the percentages in `style` are asserted).
+// PeopleTable is the reusable half: any BaptismPerson[], live or archived.
+// PeopleCard wraps it for the Baptisms tab's own card, reading the CURRENT
+// (or just-finished) session's state.people. The read-only History card
+// (service-history-section.tsx, via baptisms/session-chart.tsx's
+// HistorySessionChart) renders PeopleTable directly, once per linked
+// session, for exactly the per-person splits that page used to show and then
+// lost — the same figures, the same row, never a forked copy of either.
+//
+// A grouped session's `people` fills during the TESTIMONY pass, before anyone
+// is baptized — see summarizeBaptism's own doc comment. An entry with
+// baptizeMs === 0 has not been baptized yet and MUST NOT print "0:00" under
+// Baptism: that would claim a baptism took no time when none has happened yet.
+// It prints a dash instead. The same check also covers a per-person session
+// finished mid-baptism, which can leave the identical shape behind.
+//
+// NOT unit-tested: whether the split bar's width actually reads at a glance
+// next to its neighbours — jsdom lays nothing out, so this only asserts the
+// computed percentages landing in the `style` attribute, not pixels.
 
 import type { ReactNode } from "react";
 
 import { fmtBaptizeMs, fmtClock } from "../../../main/use-baptism-state";
 
-/** The table alone. `null` for an empty list: the caller words "nobody" itself. */
+/**
+ * The table alone — no card shell, no "none yet" copy of its own. `null` for
+ * an empty list rather than an empty `<table>`: a caller with its own idea of
+ * what "nobody" means here (PeopleCard's live "press Start", a past session's
+ * own wording) decides what to show instead.
+ */
 export function PeopleTable({ people }: { people: readonly BaptismPerson[] }) {
   if (people.length === 0) return null;
   const max = Math.max(1, ...people.map((p) => p.testimonyMs + p.baptizeMs));
