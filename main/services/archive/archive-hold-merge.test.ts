@@ -26,6 +26,9 @@ const { readArchiveRows } = await import("./archive-rows.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { mergeServiceRecords } = await import("../history-edit.js");
 const { buildArchive, importArchive } = await import("./archive-bundle.js");
+const { splRecorder } = await import("../spl-recorder.js");
+const { mergingKeys } = await import("../service-recorder.js");
+const { ServiceIsLiveError } = await import("../history-edit.js");
 
 const DATE = "2026-08-09";
 const HDR = "at,attendance,occupancy,rawAttendance";
@@ -210,4 +213,43 @@ test("an archive import started during a merge waits for it, and both finish", a
   // is there once, in whichever folder now holds it.
   const both = [...((await readArchiveRows(tDir, "attendance")) ?? []), ...((await readArchiveRows(aDir, "attendance")) ?? [])];
   assert.equal(both.filter((x) => x.attendance === "55").length, 1, "row 55 the import wrote was lost or doubled");
+});
+
+test("a merge naming a live service takes no hold, closes no writer and marks no key", async (t) => {
+  captureConsole(t, "log", "warn");
+  const { A, T, aDir } = await pair("live");
+  // A writer open on the live service, as its recorder leaves one.
+  sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 5, occupancy: 5, rawAttendance: 5 });
+  await sampleArchive.flush();
+  const marked: string[][] = [];
+  t.mock.method(splRecorder, "isRecording", (k: string) => {
+    marked.push(mergingKeys());
+    return k === A;
+  });
+  const holds = t.mock.method(sampleArchive, "withHold");
+  const closes = t.mock.method(sampleArchive, "closeService");
+  await assert.rejects(mergeServiceRecords(A, T), ServiceIsLiveError);
+  assert.equal(holds.mock.callCount(), 0, "a merge that was refused took a hold");
+  assert.equal(closes.mock.callCount(), 0, "a merge that was refused closed the live service's writers");
+  assert.ok(marked.length > 0, "setup: the live check never ran");
+  assert.deepEqual(marked.flat(), [], "a merge that was refused marked a key against the recorders");
+  assert.equal(await count(aDir, "attendance"), 3, "the live service's rows moved");
+});
+
+test("a service that comes live during the merge's checks is refused before the hold", async (t) => {
+  captureConsole(t, "log", "warn");
+  const { A, T, aDir } = await pair("late-live");
+  let live = false;
+  t.mock.method(splRecorder, "isRecording", (k: string) => live && k === A);
+  const realGet = attendanceStore.get.bind(attendanceStore);
+  // The target's second read is identityOf's, after assertEditable's live check.
+  let reads = 0;
+  t.mock.method(attendanceStore, "get", async (k: string) => {
+    if (k === T && ++reads === 2) live = true;
+    return realGet(k);
+  });
+  const holds = t.mock.method(sampleArchive, "withHold");
+  await assert.rejects(mergeServiceRecords(A, T), ServiceIsLiveError, "merged a service that came live during the checks");
+  assert.equal(holds.mock.callCount(), 0);
+  assert.equal(await count(aDir, "attendance"), 2);
 });

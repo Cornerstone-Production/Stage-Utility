@@ -246,6 +246,11 @@ export interface NewRecordContext {
 /** Keys a History merge is working on, for as long as it runs. In memory only. */
 const merging = new Set<string>();
 
+/** The keys marked now, sorted. Read by tests: a merge that is refused marks none. */
+export function mergingKeys(): string[] {
+  return [...merging].sort();
+}
+
 /**
  * Run a History merge with its keys marked. The merge forgets both in every
  * recorder first, but an establish clears what was forgotten when it begins:

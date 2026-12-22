@@ -1322,22 +1322,13 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
  * (laterEnd). Its start stays the target's, even when the source began earlier.
  */
 export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
-  // Both folders are held for the whole merge, so a row recorded for either
-  // while it runs waits, and lands (the source's in the target) once it ends.
-  const folders: string[] = [];
-  for (const key of new Set([sourceKey, targetKey])) {
-    const date = key ? await serviceDateOf(key) : null;
-    if (date) folders.push(serviceDirName(key, date));
-  }
-  // And no recorder resumes either while it runs: one that did saved the
-  // source back after the merge removed it (see whileMerging).
-  return whileMerging([sourceKey, targetKey], () => sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey)));
-});
-
-async function mergeHeld(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
-  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false };
   if (!sourceKey || !targetKey || sourceKey === targetKey) {
     throw new MergeRefusedError("Choose two different recordings to merge.", 400);
+  }
+  const folders: string[] = [];
+  for (const key of [sourceKey, targetKey]) {
+    const date = await serviceDateOf(key);
+    if (date) folders.push(serviceDirName(key, date));
   }
   await assertEditable("merged", sourceKey, targetKey);
 
@@ -1347,8 +1338,23 @@ async function mergeHeld(sourceKey: string, targetKey: string): Promise<MergeOut
     throw new MergeRefusedError(`Nothing to merge into: no record found for "${scrub(targetKey)}".`, 404);
   }
 
+  // Every check passed. From the last one to the hold, no await: a merge that
+  // is going to be refused holds nothing and closes no writer, and a service
+  // that came live during the checks above is refused here.
+  for (const k of [sourceKey, targetKey]) assertNotLive(k, "merged");
   // Release both keys before the first write (see forgetAll).
   forgetAll(sourceKey, targetKey);
+  // Both folders are held for the whole merge, so a row recorded for either
+  // while it runs waits, and lands (the source's in the target) once it ends.
+  // And no recorder resumes either while it runs: one that did saved the
+  // source back after the merge removed it (see whileMerging).
+  return whileMerging([sourceKey, targetKey], () =>
+    sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity)),
+  );
+});
+
+async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: OccurrenceIdentity): Promise<MergeOutcome> {
+  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false };
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
