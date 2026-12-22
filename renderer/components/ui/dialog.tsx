@@ -143,6 +143,8 @@ interface DialogProps {
   children?: React.ReactNode;
 }
 
+const TEXT_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel", "password", "number"]);
+
 export function Dialog({
   trigger,
   title,
@@ -165,6 +167,7 @@ export function Dialog({
   useResyncOn([isOpen], () => setFailure(null));
 
   function handleConfirm() {
+    if (confirmDisabled || busy) return;
     const outcome = onConfirm?.();
     if (!(outcome instanceof Promise)) {
       if (outcome !== false) setOpen(false);
@@ -183,6 +186,16 @@ export function Dialog({
       .finally(() => setBusy(false));
   }
 
+  // Enter in a single-line field confirms, as it does in a native dialog. Only an <input> of a typing kind: a textarea
+  // needs Enter for a newline, and Enter on a focused button (Cancel, a page tile, a select) already clicks that button.
+  // A key that commits an IME composition is not a confirm either.
+  function confirmOnEnter(e: React.KeyboardEvent) {
+    if (e.key !== "Enter" || e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (!(e.target instanceof HTMLInputElement) || !TEXT_INPUT_TYPES.has(e.target.type)) return;
+    e.preventDefault();
+    handleConfirm();
+  }
+
   return (
     <DialogPrimitive.Root open={isOpen} onOpenChange={setOpen}>
       {trigger && (
@@ -194,6 +207,7 @@ export function Dialog({
       <DialogPortal>
         <DialogOverlay />
         <DialogPrimitive.Content
+          onKeyDown={confirmOnEnter}
           className={cn(
             "fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2",
             "w-full max-w-sm rounded-xl border border-line-strong bg-bg p-6 shadow-xl",

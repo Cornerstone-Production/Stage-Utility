@@ -315,6 +315,48 @@ describe("a wireless number field stepped once", () => {
   });
 });
 
+describe("a wireless connection's number fields while unset", () => {
+  async function openUlxd(name: string) {
+    const list = await wirelessManager.addConnection({ name, providerId: "shure-ulxd" });
+    const id = list[list.length - 1]!.id;
+    await mount();
+    const row = (await eventually(() => screen.getByDisplayValue(name))) as HTMLInputElement;
+    const expand = row.parentElement?.querySelector<HTMLButtonElement>('button[aria-label="Expand"]');
+    if (expand) fireEvent.click(expand);
+    const port = (await eventually(() => screen.getByRole("textbox", { name: "TCP Port" }))) as HTMLInputElement;
+    const channels = screen.getByRole("textbox", { name: "Number of Channels" }) as HTMLInputElement;
+    return { id, port, channels };
+  }
+
+  test("are empty and show the placeholder, not 0; touching them without typing saves nothing; clearing a set one saves it unset, not 0", async () => {
+    const { id, port, channels } = await openUlxd("Unset numbers");
+    assert.deepEqual([port.value, channels.value], ["", ""], "an unset number showed a value");
+    assert.deepEqual([port.placeholder, channels.placeholder], ["2202", "4"]);
+
+    const before = bridge.writes.length;
+    for (const input of [port, channels]) {
+      fireEvent.focus(input);
+      fireEvent.blur(input);
+    }
+    // Typed into and emptied again without leaving: still unset, so still nothing to save.
+    fireEvent.focus(port);
+    fireEvent.change(port, { target: { value: "5" } });
+    fireEvent.change(port, { target: { value: "" } });
+    fireEvent.blur(port);
+    await settle();
+    assert.equal(bridge.writes.slice(before).filter((w) => w.method === "PATCH").length, 0, "an unset field left unset was saved");
+    const config = () => wirelessManager.listConnections().find((c) => c.id === id)!.config;
+    assert.ok(config().port == null || config().port === "", `port stored as ${String(config().port)}`);
+
+    commit(port, "2300");
+    await eventually(() => assert.equal(config().port, 2300));
+    commit(port, "");
+    await eventually(() => assert.ok(config().port == null || config().port === "", `clearing stored ${String(config().port)}`));
+    assert.notEqual(config().port, 0);
+    assert.equal(port.value, "", "the cleared field did not stay empty");
+  });
+});
+
 // maxLength is the browser's to enforce, which jsdom does not do for typed text;
 // what is checked is that each field carries the bound the server refuses past.
 describe("a wireless connection's text fields", () => {

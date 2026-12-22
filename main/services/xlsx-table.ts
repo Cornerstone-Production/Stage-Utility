@@ -20,6 +20,8 @@
 // Patch all workbook parts in the final write pass, when they can be read and overwritten.
 // Supply the headers because xl/sharedStrings.xml is unavailable during that pass.
 
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+
 import { escapeHtml } from "./html-escape.js";
 
 /** A 1-based column number as its letters: 1 is A, 27 is AA, 16384 is XFD. */
@@ -141,4 +143,22 @@ export function tableFeature(specs: readonly TableSpec[], namePrefix = "Data") {
       },
     },
   };
+}
+
+/**
+ * write-excel-file writes a carriage return as itself, and every XML reader turns a
+ * line end in text into a bare line feed, so "a\r\nb" would come back "a\nb", from
+ * this app's import and from Excel alike. Excel writes one as `_x000D_`, which any
+ * spreadsheet reader turns back into the character. Every cell the app writes is a shared
+ * string, so that part is the one to rewrite; the writer has already escaped any
+ * `_x000D_` the text held, so the new ones are unambiguous.
+ */
+export function keepCarriageReturns(book: Buffer): Buffer {
+  const parts = unzipSync(book);
+  const strings = parts["xl/sharedStrings.xml"];
+  if (!strings) throw new Error("the workbook has no shared strings to carry its carriage returns");
+  const text = strFromU8(strings);
+  if (!text.includes("\r")) return book;
+  parts["xl/sharedStrings.xml"] = strToU8(text.replaceAll("\r", "_x000D_"));
+  return Buffer.from(zipSync(parts));
 }

@@ -1,7 +1,7 @@
 // POST /api/patch replaces the whole file, so a save from a page that loaded an older copy would
 // silently put back what another window changed since. A save carries `base`, the updatedAt of
 // the file the page loaded; one older than the stored file is refused 409 `stale` and writes
-// nothing. A save with no base (a page from before the field) still saves, said once on [patch].
+// nothing. A save with no base (a client from before the field) still saves, said once on [patch].
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
@@ -64,7 +64,7 @@ test("an empty base, a page loaded before the patch was ever saved, is refused o
   assert.equal((await patchStore.load()).sheets[0]!.name, "Saved since");
 });
 
-test("a save with no base saves, for a page from before the field, and is said once", async () => {
+test("a save with no base saves, for a client from before the field, and is said once, in words that fit any client", async () => {
   lines.length = 0;
   await patchStore.save(file("Newer"));
   const r1 = await post({ file: file("Old page") });
@@ -72,7 +72,12 @@ test("a save with no base saves, for a page from before the field, and is said o
   assert.equal(r1.status, 200);
   assert.equal(r2.status, 200);
   assert.equal((await patchStore.load()).sheets[0]!.name, "Old page again");
-  assert.equal(lines.filter((l) => l.startsWith("[patch]") && /without the patch it was based on/.test(l)).length, 1, lines.join(" / "));
+  const said = lines.filter((l) => l.startsWith("[patch]") && /without base/.test(l));
+  assert.equal(said.length, 1, lines.join(" / "));
+  // An API client (Companion, a script, Home Assistant) is not a page: the line names the missing field and says the client may be out of date.
+  assert.doesNotMatch(said[0]!, /page|older build/);
+  assert.match(said[0]!, /updatedAt/);
+  assert.match(said[0]!, /client may be out of date/);
 });
 
 test("a base that is not text is refused 400 and saves nothing", async () => {

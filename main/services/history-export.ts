@@ -11,7 +11,7 @@
 
 import writeXlsxFile, { type Cell, type Row } from "write-excel-file/node";
 
-import { tableFeature, type TableSpec } from "./xlsx-table.js";
+import { keepCarriageReturns, tableFeature, type TableSpec } from "./xlsx-table.js";
 import { appTimeZone, zonedDateKey } from "./app-timezone.js";
 import { isCalendarDate } from "./calendar-date.js";
 import { safeFilename } from "./export-filename.js";
@@ -451,8 +451,10 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     );
   }
 
-  return writeXlsxFile(
+  const book = await writeXlsxFile(
     sheets.map((s) => s.sheet),
     { features: [tableFeature(sheets.map((s) => s.table))] },
   ).toBuffer();
+  // A title or note typed with a line break can hold a carriage return; see keepCarriageReturns.
+  return keepCarriageReturns(book);
 }
