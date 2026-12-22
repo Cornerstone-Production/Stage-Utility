@@ -1306,7 +1306,10 @@ Add-Content -LiteralPath $Out -Value 'stopped'
           $run = Invoke-Installer
           Disable-KioskTask
           Write-Output $run.Output
-          Test-That ($run.Exit -ne 0 -and $run.Output -match 'made\s+by\s+something\s+else') "M a${i}: the install refused the folder the racing process made, saying why (exit $($run.Exit))"
+          # Refused at whichever step the racing process reached first: the folder made
+          # again after the move, made between the check and New-Item, or a file put
+          # in the new one before it was locked.
+          Test-That ($run.Exit -ne 0 -and $run.Output -match 'made\s+by\s+something\s+else|something\s+was\s+created|already\s+exists') "M a${i}: the install refused the folder the racing process made, saying why (exit $($run.Exit))"
           Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'token'))) "M a${i}: no token was written into it"
 
           # b: the installer first.
