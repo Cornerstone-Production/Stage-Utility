@@ -216,6 +216,46 @@ extension SurfaceFrameSource {
     #expect(source.fill(request, into: frame.target) != nil)
   }
 
+  /// The frame buffers a size change needs are made with the lock free, so the
+  /// card's fill is not held up for the allocation, and swapped in in one step. The
+  /// allocation hook asks, on the allocating thread, whether the lock is free as it
+  /// runs: an order, not a time, so a loaded runner cannot fail it. Here the card also
+  /// changes size again while they are made (from the same thread, only once the lock
+  /// is known free, so a regression fails rather than deadlocks): the buffers made for
+  /// the old size are never put in, and the next picture is made and sent at the new
+  /// size.
+  @Test func frameBuffersAreMadeWithTheLockFree() throws {
+    let sizes = Locked<[[Int]]>([])
+    let lockFree = Locked<[Bool]>([])
+    var source: SurfaceFrameSource!
+    source = SurfaceFrameSource(converter: converter, now: { DispatchTime.now().uptimeNanoseconds }) {
+      [converter] rowBytes, height in
+      sizes.value.append([rowBytes, height])
+      let free = source.lockIsFree()
+      lockFree.value.append(free)
+      if sizes.value.count == 1, free { source.learnSize(width: 4, height: 1) }
+      return try converter.makeFrameBuffer(rowBytes: rowBytes, height: height)
+    }
+    source.learnSize(width: 2, height: 1)
+    try source.present(bgraSurface(width: 2, height: 1, [.grey(255), .grey(255)]))
+    source.waitForConversions()
+    #expect(lockFree.value == Array(repeating: true, count: 4), "the lock was held while the frame buffers were made")
+    #expect(sizes.value == Array(repeating: [4, 1], count: 4))
+    // Nothing went in at the old size, and nothing is sent until a picture is
+    // converted at the new one.
+    let request = CardFrameRequest(index: 0, streamTime: 0, timeScale: 60000)
+    #expect(source.fill(request, into: FrameMemory(width: 2, height: 1).target) == nil)
+    #expect(source.fill(request, into: FrameMemory(width: 4, height: 1).target) == nil)
+    try source.present(bgraSurface(width: 4, height: 1, Array(repeating: .grey(255), count: 4)))
+    source.waitForConversions()
+    #expect(sizes.value.count == 8)
+    #expect(sizes.value.suffix(4) == Array(repeating: [8, 1], count: 4))
+    #expect(lockFree.value == Array(repeating: true, count: 8))
+    let frame = FrameMemory(width: 4, height: 1)
+    #expect(source.fill(request, into: frame.target) != nil)
+    #expect(frame.pairs == [[128, 235, 128, 235], [128, 235, 128, 235]])
+  }
+
   /// A picture converted for one frame size is not copied into a frame of another:
   /// a port reopened in a bigger mode fills its pre-roll before the source learns
   /// the new size, and copying the old picture would read past its buffer.
