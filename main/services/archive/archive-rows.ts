@@ -41,7 +41,9 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
       throw unreadableArchiveFile(dir, name, err);
     }
     found = true;
-    out.push(...archiveFileRows(text));
+    // A loop, not push(...rows): a spread passes one argument per row, and a
+    // file of about 120,000 rows overflows the stack.
+    for (const row of archiveFileRows(text)) out.push(row);
   }
   return found ? out : null;
 }
