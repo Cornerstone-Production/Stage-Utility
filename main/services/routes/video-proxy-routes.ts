@@ -205,7 +205,7 @@ export async function videoProxyRoutes(c: RouteCtx): Promise<void> {
   }
 
   // Buffered, so an over-cap body never reaches the relay.
-  const body = parsed.kind === "hls" ? null : Buffer.from(await readRawBody(req, MAX_PROXY_BODY_BYTES));
+  const body = parsed.kind === "hls" ? null : await readRawBody(req, MAX_PROXY_BODY_BYTES);
 
   // Only a new WHEP session or a playlist GET says someone wants to watch.
   const isWhepCreate = parsed.kind === "whep" && parsed.session === null && method === "POST";
