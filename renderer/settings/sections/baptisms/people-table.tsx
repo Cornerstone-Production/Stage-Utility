@@ -1,36 +1,16 @@
-// people-table.tsx — one row per person timed in a session, at the rundown's
-// own scale — 10px uppercase headers, 13px mono-tabular rows — plus a split
-// bar showing how much of each person's time was testimony versus baptism.
+// One row per person timed in a session, plus a split bar of testimony versus
+// baptism. PeopleTable is shared: PeopleCard (current session) and the History
+// card (via HistorySessionChart) both render it.
 //
-// PeopleTable is the reusable half: any BaptismPerson[], live or archived.
-// PeopleCard wraps it for the Baptisms tab's own card, reading the CURRENT
-// (or just-finished) session's state.people. The read-only History card
-// (service-history-section.tsx, via baptisms/session-chart.tsx's
-// HistorySessionChart) renders PeopleTable directly, once per linked
-// session, for exactly the per-person splits that page used to show and then
-// lost — the same figures, the same row, never a forked copy of either.
-//
-// A grouped session's `people` fills during the TESTIMONY pass, before anyone
-// is baptized — see summarizeBaptism's own doc comment. An entry with
-// baptizeMs === 0 has not been baptized yet and MUST NOT print "0:00" under
-// Baptism: that would claim a baptism took no time when none has happened yet.
-// It prints a dash instead. The same check also covers a per-person session
-// finished mid-baptism, which can leave the identical shape behind.
-//
-// NOT unit-tested: whether the split bar's width actually reads at a glance
-// next to its neighbours — jsdom lays nothing out, so this only asserts the
-// computed percentages landing in the `style` attribute, not pixels.
+// baptizeMs === 0 means not yet baptized (a grouped session's `people` fills
+// during the testimony pass, and a per-person session finished mid-baptism leaves
+// the same shape), so Baptism prints a dash, not "0:00".
 
 import type { ReactNode } from "react";
 
 import { fmtBaptizeMs, fmtClock } from "../../../main/use-baptism-state";
 
-/**
- * The table alone — no card shell, no "none yet" copy of its own. `null` for
- * an empty list rather than an empty `<table>`: a caller with its own idea of
- * what "nobody" means here (PeopleCard's live "press Start", a past session's
- * own wording) decides what to show instead.
- */
+/** The table alone. `null` for an empty list: the caller words "nobody" itself. */
 export function PeopleTable({ people }: { people: readonly BaptismPerson[] }) {
   if (people.length === 0) return null;
   const max = Math.max(1, ...people.map((p) => p.testimonyMs + p.baptizeMs));
@@ -59,10 +39,7 @@ export function PeopleTable({ people }: { people: readonly BaptismPerson[] }) {
               <td className="px-3 py-1.5">Person {i + 1}</td>
               <td className="px-3 py-1.5 text-right font-mono tabular-nums text-accent">{fmtClock(p.testimonyMs)}</td>
               <td className="px-3 py-1.5 text-right font-mono tabular-nums text-live-11">
-                {/* fmtBaptizeMs decides the TEXT (shared with Copy report's
-                    header.tsx, so the two can't disagree about the same
-                    person); `baptized` only decides the dimmer colour
-                    for the dash. */}
+                {/* fmtBaptizeMs (shared with Copy report) decides the text; `baptized` only dims the dash. */}
                 {baptized ? fmtBaptizeMs(p.baptizeMs) : <span className="text-fg-subtle">{fmtBaptizeMs(p.baptizeMs)}</span>}
               </td>
               <td className="px-3 py-1.5 text-right font-mono tabular-nums text-fg">{fmtClock(total)}</td>

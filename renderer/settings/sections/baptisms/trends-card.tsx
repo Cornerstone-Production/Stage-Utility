@@ -1,37 +1,12 @@
-// trends-card.tsx — the Baptisms tab's Trends card: four tiles over the last
-// TREND_WINDOW sessions against the TREND_WINDOW before, so a planner can
-// answer "how long do baptisms take" from history instead of guessing off one
-// Sunday. See trends.ts for the arithmetic and for why
-// COMPARABLE_ABOVE/TrendMeasure do not carry over from history-trends.
+// The Baptisms tab's Trends card: four tiles over the last TREND_WINDOW sessions
+// against the window before. Arithmetic is in trends.ts.
 //
-// NAMED trends-card.tsx, not trends.tsx, deliberately matching
-// history-trends/trends-card.tsx beside history-trends/trends.ts: a renderer
-// import resolves an extensionless specifier before trying ".tsx", so a
-// trends.tsx living next to this file's trends.ts made every `from "./trends"`
-// resolve to the arithmetic module and drop this component silently. Proven
-// while writing this file's own test, not guessed — `./trends.js` resolved to
-// trends.ts's exports, missing TrendsCard entirely, until the rename.
+// Named trends-card.tsx, not trends.tsx: an extensionless `./trends` import
+// resolves to trends.ts before ".tsx", which silently dropped this component.
 //
-// Sparkline and TREND_WINDOW are History's own, reused as-is rather than a
-// second copy. pctChange/pctLabel (History's OWN trends-card.tsx, a sibling
-// module of the same name one directory over) are reused for the one tile
-// that IS a percentage comparison — Baptized per service, where "more" is the
-// same kind of good news History's own Attendance tile colours green. The
-// other three tiles compare an absolute clock delta and are never coloured
-// good or bad: there is no agreed "right direction" for a testimony, a baptism
-// or a whole segment getting longer or shorter, unlike a count of people.
-//
-// The mockup's own Trends section is static illustrative markup — the numbers
-// on it are hand-typed, never computed by its script — so this reads it for
-// STRUCTURE (four tiles, a sparkline, a headline, a change figure, a short
-// caption) rather than for its exact sample figures, and drops its per-tile
-// captions' editorial claims about the data ("...steady") that this component
-// has no way to know are true.
-//
-// NOT unit-tested: whether a tile's caption or change figure actually FITS
-// without wrapping at a narrow width — jsdom lays nothing out. What IS tested,
-// in trends-card.test.tsx: baptismTrendPoint's reduction from a session, and
-// fmtClockDelta's formatting at both sides of the one-minute boundary.
+// pctChange/pctLabel are reused for the Baptized tile only. The three duration
+// tiles compare an absolute clock delta and are not coloured good or bad: there is
+// no agreed direction for a testimony or baptism getting longer.
 
 import { cn } from "../../../lib/cn";
 import { baptismStats } from "../../../lib/link-baptisms";
@@ -43,9 +18,7 @@ import { baptismTrends, type BaptismTrendPoint, type BaptismTrendTile } from "./
 import { plural } from "@main/services/plural";
 import { minOf } from "../../../lib/extent";
 
-/** "+4s" · "−3s" · "+5:02" · "0s" — a duration CHANGE, signed and compact
- *  under a minute rather than always "0:04". The three duration tiles compare
- *  this instead of a percentage — see the module comment. */
+/** "+4s" · "−3s" · "+5:02" · "0s": a signed duration change, compact under a minute. */
 export function fmtClockDelta(ms: number): string {
   const rounded = Math.round(ms);
   if (rounded === 0) return "0s";
@@ -55,33 +28,15 @@ export function fmtClockDelta(ms: number): string {
 }
 
 /**
- * One service occurrence's own sessions, reduced to one BaptismTrendPoint —
- * or null when NONE of them has a start time that will parse, the same
- * defensiveness trendClock's own callers apply rather than plotting a point
- * at NaN.
+ * One SERVICE's sessions reduced to one BaptismTrendPoint, or null when none has a
+ * parseable start. Takes the whole group (a reset-and-restart, or kids then adults,
+ * is two sessions sharing a `serviceKey`), so a two-session service is not counted
+ * as two half-size services. `wholeSegmentSec` sums each session's wall clock; `t`
+ * is the earliest start.
  *
- * Takes the whole GROUP a service produced, not one session: a reset and
- * restart, or a kids' group finished then an adults' group finished in the
- * same grouped service, are two BaptismSessions sharing one `serviceKey`, and
- * "Baptized per service" means what it says — one point per SERVICE, not per
- * session, or a service with two sessions counts as two services at half the
- * real number each. `baptismStats` already takes a set, so the group's totals
- * and averages come from it directly; `wholeSegmentSec` is the SUM of each
- * session's own wall clock (each session is its own separate segment of
- * running time), and `t` is the group's EARLIEST `startedAt`, for oldest-first
- * sorting. Grouping itself is `groupSessionsByService`'s job, exported for its
- * own test: the arithmetic in trends.ts is only as honest as what feeds it.
- *
- * Also null when NOBODY in the group was baptized: an ordinary Finish during
- * the testimonies, a Finish while armed, or a test run finished instead of
- * reset all log a real session with a real wall clock and nothing baptized.
- * Counted in, each fed `avgBaptismSec: 0` and its own short wall clock into
- * every tile's average — measured against three real sessions plus one such
- * session, "Avg baptism" moved from 45s to 33.75s and "Whole segment" from 25
- * to 19.25 minutes. A group that baptized nobody is left out of the trend
- * entirely, not folded in at zero: TrendsCard's four tiles all read off this
- * ONE point per service, so excluding it here is what keeps every tile — not
- * just "Baptized per service" — honest about the same set of real services.
+ * Also null when nobody in the group was baptized (a Finish during testimonies, while
+ * armed, or a test run): folded in at zero it dragged "Avg baptism" from 45s to
+ * 33.75s. Excluding it here keeps all four tiles on the same set of real services.
  */
 export function baptismTrendPoint(group: readonly BaptismSession[]): BaptismTrendPoint | null {
   const stats = baptismStats(group);
@@ -104,10 +59,8 @@ export function baptismTrendPoint(group: readonly BaptismSession[]): BaptismTren
 }
 
 /**
- * Sessions that belong to the same service occurrence — sharing a
- * `serviceKey` — grouped together, in first-seen order; a session with no key
- * (older data, or one recorded before the key existed) stays its own group of
- * one, exactly as every session behaved before grouping existed.
+ * Sessions sharing a `serviceKey`, grouped in first-seen order; a session with no
+ * key (older data) stays its own group.
  */
 export function groupSessionsByService(sessions: readonly BaptismSession[]): BaptismSession[][] {
   const order: string[] = [];
@@ -128,14 +81,11 @@ export function groupSessionsByService(sessions: readonly BaptismSession[]): Bap
 
 export interface TrendsCardProps {
   sessions: readonly BaptismSession[];
-  /** The sessions list failed to load — the same guard Past sessions applies
-   *  to the identical fetch, so a network blip cannot read as "no history". */
+  /** The sessions list failed to load: a network blip must not read as "no history". */
   loadError?: boolean;
 }
 
-/** One tile's change, already decided and coloured — or null when there is
- *  nothing to compare against, or nothing sensible to divide by (a percentage
- *  tile whose prior average rounds to zero or less). */
+/** One tile's change, decided and coloured; null when there is nothing to compare or divide by. */
 interface TrendChange {
   text: string;
   tone: "ok" | "danger" | "muted";
@@ -206,17 +156,8 @@ export function TrendsCard({ sessions, loadError = false }: TrendsCardProps) {
 }
 
 /**
- * What the change slot says when there is no change figure — two different
- * facts that used to share one caption ("no prior window yet"):
- *
- * - no prior window exists at all (tile.prior is null, below MIN_PRIOR_DAYS)
- * - a full prior window exists but averaged (rounds to) zero, so a percentage
- *   change has no basis to divide by (see pctChange) — reachable today only
- *   by "Baptized per service", the one tile that IS a percentage.
- *
- * The prior-vs-zero decision itself is noPriorCaption, shared with
- * history-trends/trends-card.tsx's own tiles, which have the identical
- * ambiguity behind a different "no latest value at all" fallback.
+ * What the change slot says with no change figure: no prior window at all, or a
+ * prior that rounds to zero (no basis for a percentage). See noPriorCaption.
  */
 function noChangeCaption(tile: BaptismTrendTile): string {
   if (tile.latest == null) return "—";

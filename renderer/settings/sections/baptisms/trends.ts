@@ -1,62 +1,36 @@
-// trends.ts — the arithmetic behind the Baptisms tab's Trends card, with no
-// React and no DOM — the same split as history-trends/trends.ts, for the same
-// reason: what a window averages and what it is compared against are tested as
-// arithmetic, not through a render jsdom cannot lay out.
+// The arithmetic behind the Baptisms Trends card, with no React or DOM, like
+// history-trends/trends.ts. By the time a BaptismTrendPoint arrives it is one point
+// per SERVICE (trends-card.tsx groups sessions by `serviceKey`), so there is no
+// day-grouping. TREND_WINDOW and MIN_PRIOR_DAYS are history's.
 //
-// A baptism trend needs none of history-trends' day-grouping machinery, but a
-// baptism SESSION is not always one service's occurrence — a reset-and-
-// restart, or a kids' group then an adults' group both finished in the same
-// grouped service, are two sessions sharing one `serviceKey`. By the time a
-// BaptismTrendPoint reaches this module it is already one point per SERVICE:
-// trends-card.tsx's groupSessionsByService groups sessions by that key before
-// baptismTrendPoint reduces each group to a point. So there is no day that
-// can hold several points to add up or take the loudest of, and no "day
-// still running" state. TREND_WINDOW and MIN_PRIOR_DAYS carry over UNCHANGED:
-// the last eight services against the eight before, and fewer than three
-// prior services means no change figure rather than a misleading one.
-//
-// COMPARABLE_ABOVE does NOT carry over. It is typed Record<TrendMeasure,
-// number>, and TrendMeasure is "attendance" | "sound" — neither is a baptism.
-// Widening that union for one more caller would make a future attendance/sound
-// change think about baptisms too. It also does not fit here: three of these
-// four tiles compare an ABSOLUTE clock delta ("+4s"), which never divides and
-// so has no zero-basis floor to set; only the count tile divides, and
-// pctChange (reused from trends-card.tsx) already refuses to divide by a basis
-// at or below zero on its own.
+// COMPARABLE_ABOVE is not reused: it is typed by TrendMeasure (attendance/sound),
+// and three of these four tiles compare an absolute clock delta, which has no
+// zero-basis floor. Only the count tile divides, and pctChange already refuses a
+// basis at or below zero.
 
 import { MIN_PRIOR_DAYS, TREND_WINDOW, mean } from "../history-trends/trends";
 
 export { MIN_PRIOR_DAYS, TREND_WINDOW };
 
-/** One finished baptism session, reduced to what a trend tile is drawn from —
- *  the same idea as TrendRecording in history-trends/trends.ts: a recording
- *  stripped to only the numbers a trend needs. */
+/** One finished baptism session, reduced to what a trend tile is drawn from. */
 export interface BaptismTrendPoint {
-  /** Epoch ms the session started. Used only to sort oldest-first; the
-   *  session's own card (Past sessions) is what names it on screen. */
+  /** Epoch ms the session started; for sorting oldest-first. */
   t: number;
-  /** People actually baptized this session. Never people.length — see
-   *  baptismStats' own doc comment for why a grouped session's mid-testimony
-   *  entries must not count here. */
+  /** People actually baptized, never people.length (see baptismStats). */
   baptized: number;
   avgTestimonySec: number;
   avgBaptismSec: number;
-  /** finishedAt - startedAt, wall clock. Distinct from the summed
-   *  testimony+baptism total the People and Past sessions cards show: this is
-   *  what a planner budgets, including the walk to the water and every gap. */
+  /** finishedAt - startedAt, wall clock: includes the walk and every gap. */
   wholeSegmentSec: number;
 }
 
-/** One tile's derived numbers: a sparkline's points, an average to lead with,
- *  and what it is measured against. */
+/** One tile's derived numbers. */
 export interface BaptismTrendTile {
-  /** Up to TREND_WINDOW values, oldest first — the sparkline's points. */
+  /** Up to TREND_WINDOW values, oldest first. */
   recent: number[];
-  /** The mean of `recent`. Null when there are no sessions at all. */
+  /** The mean of `recent`; null with no sessions. */
   latest: number | null;
-  /** The mean of the up-to-TREND_WINDOW sessions immediately before `recent`.
-   *  Null below MIN_PRIOR_DAYS of them — a thin comparison is not shown rather
-   *  than passed off as a solid one. */
+  /** The mean of the sessions before `recent`; null below MIN_PRIOR_DAYS of them. */
   prior: number | null;
   /** How many prior sessions actually fed `prior`. Zero when `prior` is null. */
   priorCount: number;
@@ -81,14 +55,7 @@ export interface BaptismTrends {
   wholeSegmentSec: BaptismTrendTile;
 }
 
-/**
- * The four tiles: the last `window` sessions against the `window` before.
- *
- * `points` may arrive in any order — sorted oldest-first here, once, rather
- * than trusted from the caller. baptismStore.listSessions() returns
- * newest-first, and a caller that forgot to reverse it would silently compare
- * the wrong two halves against each other.
- */
+/** The four tiles: the last `window` sessions against the `window` before. Sorted here because listSessions() is newest-first. */
 export function baptismTrends(points: readonly BaptismTrendPoint[], window: number = TREND_WINDOW): BaptismTrends {
   const sorted = points.slice().sort((a, b) => a.t - b.t);
   return {

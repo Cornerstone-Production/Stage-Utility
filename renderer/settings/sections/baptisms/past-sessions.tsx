@@ -1,31 +1,10 @@
-// past-sessions.tsx — the Baptisms tab's Past sessions card: History's own
-// list-row shape, one row per FINISHED session, each linking to that
-// service's History page.
+// The Baptisms tab's Past sessions card: one row per FINISHED session, linking to
+// that service's History page.
 //
-// Supersedes baptism-operator.tsx's old expandable list. That list's own
-// expand arrow showed a finished session's per-person splits; this card does
-// not reproduce that view. The richer replacement — the SAME lane and table
-// Session renders, read-only, on History's own Baptisms card — is a later
-// PR's work, reusing the spans this PR's Session card already draws rather
-// than a second copy. Nothing recorded is lost in the meantime: every
-// person's split is still on the session, Copy report and the export both
-// still carry it, and a keyed session's cross-link lands on the right service
-// today even before that richer view exists. Only the per-person VIEW of a
-// past session waits for it, not an expand arrow here — the same kind of
-// interim gap already accepted for the header's Rebuild action.
-//
-// Counts and averages come from baptismStats, applied to ONE session at a
-// time — never s.people.length, which would count a grouped session's
-// mid-testimony entries as baptized. See link-baptisms.ts's own doc comment.
-//
-// Avg testimony and Avg baptism each dash rather than print fmtClock's own
-// "0:00" when their OWN denominator is zero (testified / people
-// respectively, not each other's) — "0:00" claims a baptism (or testimony)
-// took no time, which is false for a session that simply had none yet: a
-// grouped Finish during the testimonies has real testified people and
-// nothing baptized, so only Avg baptism dashes there. The header's own stat
-// strip (figures.ts) and fmtBaptizeMs (use-baptism-state.ts) make the exact
-// same call for the same reason.
+// Counts and averages come from baptismStats([s]) per session, never
+// `people.length`: a grouped session's mid-testimony people are not baptized.
+// Each average dashes when its OWN denominator is zero (testified / people), not
+// fmtClock's "0:00", which would claim it took no time.
 
 import { Trash2Icon } from "lucide-react";
 
