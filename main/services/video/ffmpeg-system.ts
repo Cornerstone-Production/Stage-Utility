@@ -19,11 +19,29 @@ import * as path from "node:path";
 
 import type { FfmpegStatus } from "../../types/video.js";
 import { isRecord } from "../../types/is-record.js";
+import { DataStore } from "../data-store.js";
 import { errorMessage } from "../errors.js";
 import { WriteQueue } from "../write-queue.js";
 import { scrub, scrubCause } from "../scrub.js";
-import { ffmpegPathStore, loadFfmpegPath } from "./ffmpeg-path-store.js";
 import { isOneLine, MAX_PATH_LENGTH } from "../../types/is-record.js";
+
+// Where ffmpeg is, when the operator says so. "" means find it automatically.
+//
+// Runtime, not config: the path names a file on THIS machine, so a backup
+// restored onto another server must never carry it there. It is a program the
+// server will run; it has to be chosen on the box it runs on.
+
+export interface FfmpegPathFile {
+  path: string;
+}
+
+export const ffmpegPathStore = new DataStore<FfmpegPathFile>("video-ffmpeg.json", { path: "" }, "runtime");
+
+/** The saved path, "" when none is set or the file holds anything else. */
+export async function loadFfmpegPath(): Promise<string> {
+  const raw = (await ffmpegPathStore.load()) as Partial<FfmpegPathFile> | null;
+  return typeof raw?.path === "string" ? raw.path : "";
+}
 
 /** Long enough for a cold start of a 80 MB binary on a slow disk; short enough
  *  that a hung one cannot hold up whatever asked. */
