@@ -765,7 +765,7 @@ async function uploadPdf(c: RouteCtx): Promise<void> {
 
 function pageParam(name: string, url: URL, key: string): number {
   const n = queryNumber(url, key);
-  if (n === null || !Number.isInteger(n) || n < 1 || n > 10_000) refuseUpload(name, null, `?${key}= must be a page number`);
+  if (n === null || !Number.isInteger(n) || n < 1 || n > STAGEPLOT_LIMITS.pdfPages) refuseUpload(name, null, `?${key}= must be a page number`);
   return n;
 }
 
