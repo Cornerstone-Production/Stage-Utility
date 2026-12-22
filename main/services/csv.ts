@@ -128,6 +128,15 @@ export function parseRows(text: string): string[][] {
  * terminator, so `text.slice(end)` is the line parseRows drops. Equal to the
  * length when the text ends on a terminator.
  */
+/**
+ * A row's cells fitted to its header: short rows padded with "", long ones cut
+ * to the header's width. The one reading of a row under a header, so a reader
+ * and a merge key agree on what a torn or glued row holds.
+ */
+export function cellsUnder(header: readonly string[], row: readonly string[]): string[] {
+  return header.map((_, i) => row[i] ?? "");
+}
+
 export function completeRowsEnd(text: string): number {
   return scan(text).end;
 }

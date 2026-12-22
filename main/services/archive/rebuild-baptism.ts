@@ -85,6 +85,8 @@ export function baptismPresses(rows: BaptismRow[]): BaptismRow[] {
 interface OpenSession {
   mode: BaptismMode;
   startedAt: string;
+  /** 0 for the first start in its millisecond, then 1, 2 … (see baptismSessionId). */
+  ordinal: number;
   people: BaptismPerson[];
   /** per-person only: the testimony baptized() banked, awaiting its baptism. */
   pendingTestimonyMs: number | null;
@@ -136,6 +138,9 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
     unknownEvent: rows.length - presses.length,
   };
   let open: OpenSession | null = null;
+  // Starts seen per millisecond: a second start in the same millisecond gets an
+  // ordinal, or both sessions would share one id and the store drops one.
+  const startsAtMs = new Map<number, number>();
 
   for (const r of presses) {
     const at = r.at ?? "";
@@ -158,7 +163,10 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
         skips.unknownMode += 1;
         mode = "grouped";
       }
-      open = { mode, startedAt: at, people: [], pendingTestimonyMs: null, logged: null, justFinished: false };
+      const ms = Date.parse(at);
+      const ordinal = startsAtMs.get(ms) ?? 0;
+      startsAtMs.set(ms, ordinal + 1);
+      open = { mode, startedAt: at, ordinal, people: [], pendingTestimonyMs: null, logged: null, justFinished: false };
       continue;
     }
 
@@ -246,7 +254,7 @@ export function rebuildBaptismSessions(rows: BaptismRow[], identity: BaptismIden
         // it already logged alone.
         if (open.people.length === 0) break;
         const session: BaptismSession = {
-          id: baptismSessionId(open.startedAt),
+          id: baptismSessionId(open.startedAt, open.ordinal),
           startedAt: open.startedAt,
           // As the row has it, even unreadable: planBaptismRebuild (history-edit.ts)
           // counts such a session `invalid` and neither adds it nor lets it
