@@ -61,7 +61,7 @@ import { WriteQueue } from "./write-queue.js";
 // written again here. A leaf module, so the panels can import it too.
 import { hasSecretValue, isTypedSecret, MASK } from "./mask.js";
 // What each value in a credential field asks for: keep, clear, set or ignore.
-import { foldSecret } from "./credential-fold.js";
+import { foldSecret, MaskWithTextRefused } from "./credential-fold.js";
 
 // configNumber, positiveConfigNumber and hostPortOf live in integration-targets.ts,
 // beside the targets that decide where each stored credential may be sent.
@@ -189,10 +189,12 @@ export function foldConfigEntries(
   entries: Record<string, unknown>,
   secretKeys: readonly string[],
   id = "?",
-): { config: Record<string, unknown>; secrets: Record<string, string>; clearedSecrets: string[] } {
+): { config: Record<string, unknown>; secrets: Record<string, string>; clearedSecrets: string[]; refusedSecrets: string[] } {
   const config: Record<string, unknown> = Object.create(null);
   const secrets: Record<string, string> = Object.create(null);
   const clearedSecrets: string[] = [];
+  // The mask with text in it: the caller refuses the whole save (see credential-fold.ts).
+  const refusedSecrets: string[] = [];
   for (const [rawKey, value] of Object.entries(entries)) {
     if (!CONFIG_KEY.test(rawKey) || RESERVED_KEYS.has(rawKey)) {
       console.warn(
@@ -208,6 +210,7 @@ export function foldConfigEntries(
       const edit = foldSecret(value);
       if (edit.kind === "clear") clearedSecrets.push(key);
       else if (edit.kind === "set") secrets[key] = edit.value;
+      else if (edit.kind === "refuse") refusedSecrets.push(key);
       else if (edit.kind === "ignore") {
         // The TYPE, never the value — this is a credential slot.
         console.warn(
@@ -220,7 +223,7 @@ export function foldConfigEntries(
       config[key] = value;
     }
   }
-  return { config, secrets, clearedSecrets };
+  return { config, secrets, clearedSecrets, refusedSecrets };
 }
 
 /**
@@ -701,11 +704,21 @@ class IntegrationManager {
     if (!state) throw new Error(`Unknown integration: ${id}`);
 
     const secretKeys = secretKeysFor(id);
-    const { config: nonSecretConfig, secrets: newSecrets, clearedSecrets } = foldConfigEntries(
+    const { config: nonSecretConfig, secrets: newSecrets, clearedSecrets, refusedSecrets } = foldConfigEntries(
       config,
       secretKeys,
       id,
     );
+    // Refused before anything is written: a save is all or nothing, and the
+    // operator retypes the field (credential-fold.ts says why it is refused).
+    if (refusedSecrets.length > 0) {
+      console.warn(
+        `[integration-manager] refused a save on ${scrub(id)}: ${scrub(refusedSecrets.join(", "))} held the hidden ` +
+          "placeholder with text added. Nothing was changed.",
+      );
+      const fields = DESCRIPTORS.find((d) => d.id === id)?.configSchema ?? [];
+      throw new MaskWithTextRefused(refusedSecrets.map((k) => fields.find((f) => f.key === k)?.label ?? k));
+    }
 
     // THE MARKER IS DERIVED, SO IT NEVER COMES OFF A REQUEST BODY.
     //

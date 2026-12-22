@@ -85,3 +85,14 @@ export function hasSecretValue(value: unknown): value is string {
 export function isTypedSecret(value: unknown): value is string {
   return hasSecretValue(value) && !isMask(value);
 }
+
+/**
+ * The mask with something typed into it: "••••••••abc", or "•••abc" after a few
+ * backspaces. What a field seeded with the mask sent when the typing landed after
+ * the bullets instead of over them, so it is never a credential: saving it would
+ * replace a working one with bullets and a fragment. The server refuses it (see
+ * credential-fold.ts) and no field holds the mask as its value any more.
+ */
+export function isMaskWithText(value: unknown): boolean {
+  return typeof value === "string" && !isMask(value) && value.includes(MASK[0]);
+}
