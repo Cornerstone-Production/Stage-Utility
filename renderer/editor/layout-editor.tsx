@@ -2494,8 +2494,6 @@ export function LayoutEditor({
                   setSelectedIds(new Set([o.id]));
                   setDirty(true);
                 }}
-                onDragStart={() => {}}
-                onDragEnd={() => {}}
               />
             </div>
           </div>

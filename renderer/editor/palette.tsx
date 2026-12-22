@@ -32,8 +32,6 @@ import {
 
 import { LAYOUT_OBJECTS, PALETTE_GROUP_ORDER, widgetMatchesQuery, type PaletteGroup } from "../main/layout-objects";
 import { cn } from "../lib/cn";
-import { Checkbox } from "../components/ui/checkbox";
-import { usePaletteDrag } from "./widget-shelf";
 
 /** Icon per type. A full Record so a new object cannot appear as a blank tile. */
 export const ICONS: Record<LayoutObjectType, LucideIcon> = {
@@ -135,31 +133,8 @@ export interface PaletteProps {
   types: LayoutObjectType[];
   /** Adding by click, for anyone who would rather not drag. */
   onAdd: (t: LayoutObjectType) => void;
-  /** A drag has begun; the canvas listens for the drop. */
-  onDragStart: (t: LayoutObjectType) => void;
-  onDragEnd: () => void;
-  /**
-   * A widget dragged onto the canvas with a FINGER, released at this client
-   * point.
-   *
-   * HTML5 drag and drop — which is what `onDragStart`/`onDragEnd` above serve —
-   * has no touch implementation in any browser, so on an iPad the palette could
-   * only ever be tapped. This is the same gesture done in pointer events; the
-   * caller turns the point into canvas fractions and runs the SAME placement
-   * code the drop handler runs, so a finger and a mouse land a widget in the
-   * same place with the same size and the same container nesting.
-   *
-   * Absent → the palette is tap-only (the picker over a drawn box, which has no
-   * canvas to drop onto).
-   */
-  onDropAt?: (t: LayoutObjectType, clientX: number, clientY: number) => void;
   /** Types whose integration is not set up — dimmed, still usable. */
   dimmed?: Set<LayoutObjectType>;
-  /** Hide types whose integration is not set up. Lives here rather than on the
-   *  toolbar: a filter belongs beside the list it filters, and the toolbar had
-   *  three controls all answering "what can I add?". */
-  hideUnconfigured?: boolean;
-  onToggleHideUnconfigured?: () => void;
 }
 
 /** The tinted icon tile, in the colour of the widget's group. */
@@ -178,14 +153,13 @@ export function WidgetIcon({ type, className, iconClassName }: { type: LayoutObj
   );
 }
 
-export function Palette({ types, onAdd, onDragStart, onDragEnd, onDropAt, dimmed, hideUnconfigured, onToggleHideUnconfigured }: PaletteProps) {
+export function Palette({ types, onAdd, dimmed }: PaletteProps) {
   // The palette is a browse, and browsing every group is the wrong job when you
   // already know the widget's name — which is most of the time, after the first
   // week. Home's add-widget sheet already had this box; the predicate behind it
   // is shared (widgetMatchesQuery), so the same words find the same widgets on
   // both surfaces rather than two filters drifting apart.
   const [q, setQ] = useState("");
-  const { tileProps, ghostEl } = usePaletteDrag({ onDragStart, onDragEnd, onDropAt });
 
   const byGroup = PALETTE_GROUP_ORDER.map((g) => ({
     group: g,
@@ -209,16 +183,6 @@ export function Palette({ types, onAdd, onDragStart, onDragEnd, onDropAt, dimmed
           "placeholder:text-fg-subtle outline-none focus-visible:ring-2 focus-visible:ring-focus",
         )}
       />
-      {onToggleHideUnconfigured && (
-        <label className="flex cursor-pointer items-center gap-2 px-2 py-1.5 text-caption2 text-fg-muted">
-          <Checkbox
-            checked={hideUnconfigured ?? false}
-            onCheckedChange={() => onToggleHideUnconfigured()}
-            className="size-3.5"
-          />
-          Hide widgets whose integration is not set up
-        </label>
-      )}
       {byGroup.length === 0 && (
         <p className="p-3 text-caption2 text-fg-subtle">
           Nothing matches the current filter.
@@ -235,7 +199,12 @@ export function Palette({ types, onAdd, onDragStart, onDragEnd, onDropAt, dimmed
               <button
                 key={t}
                 type="button"
-                {...tileProps(t, onAdd)}
+                draggable
+                onClick={() => onAdd(t)}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData("text/plain", t);
+                  e.dataTransfer.effectAllowed = "copy";
+                }}
                 title={spec.blurb}
                 className={cn(
                   "flex w-full cursor-grab items-start gap-2.5 rounded-md px-2 py-1.5 text-left",
@@ -258,7 +227,6 @@ export function Palette({ types, onAdd, onDragStart, onDragEnd, onDropAt, dimmed
           })}
         </div>
       ))}
-      {ghostEl}
     </div>
   );
 }
