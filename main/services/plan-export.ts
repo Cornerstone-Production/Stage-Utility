@@ -14,7 +14,7 @@
 // devices, endpoints and the default patch are the building's, and a variant is
 // an overlay of overrides on top of whatever the destination's own patch says.
 
-import { collectBundleParts, pickBoards, pickSlots, bundleEnvelope } from "./view-export.js";
+import { collectBundleParts, pickBoards, pickSlots, bundleEnvelope, withinImportLimit } from "./view-export.js";
 import { forEachSlotsGrid, gridBoardId, viewBoardId } from "./slot-boards.js";
 import { viewsStore } from "./views-store.js";
 import { slotsStore } from "./slots-store.js";
@@ -156,7 +156,8 @@ export async function buildPlanBundle(
   opts: PlanExportOptions,
   deps: PlanExportDeps = controllerTypes,
 ): Promise<ViewBundle> {
-  const { bundle, boards } = await buildPlan(opts, deps);
+  const { bundle: whole, boards } = await buildPlan(opts, deps);
+  const bundle = withinImportLimit(whole);
   const patch = bundle.sideData.patchVariants?.length ?? 0;
   // Scrubbed as one string: the log scan is syntactic.
   const counts =

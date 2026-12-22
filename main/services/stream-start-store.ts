@@ -70,4 +70,14 @@ export const streamStartStore = {
     cache = {};
     loaded = false;
   },
+
+  /** For tests: a restart. Waits for the saves already queued, then drops every
+   *  copy in memory (this module's and the store's), so the next init() reads
+   *  stream-starts.json as a fresh process would. _reset() alone leaves the
+   *  store's own copy, which init() would answer from without touching the file. */
+  async _restart(): Promise<void> {
+    cache = {};
+    loaded = false;
+    await store.reload();
+  },
 };

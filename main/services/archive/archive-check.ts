@@ -18,6 +18,9 @@
 //   mid-row, the next row glued onto it, and Rebuild copying that into an
 //   item's start is one way a box's own history gets there.
 //
+// Either way a record is written with each time that parses as toISOString
+// spells it, as the routes that edit a record store one.
+//
 // Export runs the record checks here (and the file-count and byte caps, in
 // archive-bundle.ts) and logs what it finds, so an operator reading /log hears
 // about a record like that before the day they restore from it.
@@ -37,8 +40,16 @@ interface Fault {
   wants: string;
 }
 
-/** Null when `value` passes. */
-type Check = (value: unknown) => Fault | null;
+/** Null when `value` passes. `canon`, on a check that has one, is a passing
+ *  value as the store keeps it, which shape() writes back into the record: the
+ *  records are the archive's own parsed JSON, never a store's. */
+type Check = ((value: unknown) => Fault | null) & { canon?: (v: unknown) => unknown };
+
+/** `check`, keeping `inner`'s canon for a value that is there. */
+function canonFrom(check: Check, inner: Check): Check {
+  const canon = inner.canon;
+  return canon ? Object.assign(check, { canon: (v: unknown) => (v == null ? v : canon(v)) }) : check;
+}
 
 const rule =
   (wants: string, test: (v: unknown) => boolean): Check =>
@@ -47,46 +58,54 @@ const rule =
 
 const text = rule("text", (v) => typeof v === "string");
 const id = rule("a nonempty string", (v) => typeof v === "string" && v.length > 0);
-const time = rule("a time", (v) => typeof v === "string" && Number.isFinite(Date.parse(v)));
+// Stored as toISOString spells the instant, as the routes that edit a record
+// store one, so the same instant sorts and compares the same. The instant is the
+// one Date.parse reads, as every reader of a stored stamp reads it: an archive
+// holds stamps already stored, which the app time zone does not move.
+const time: Check = Object.assign(
+  rule("a time", (v) => typeof v === "string" && Number.isFinite(Date.parse(v))),
+  { canon: (v: unknown) => new Date(Date.parse(v as string)).toISOString() },
+);
 const num = rule("a finite number", (v) => typeof v === "number" && Number.isFinite(v));
 const bool = rule("true or false", (v) => typeof v === "boolean");
 const yes = rule("true", (v) => v === true);
 
-const orNull =
-  (c: Check): Check =>
-  (v) =>
-    v === null ? null : c(v);
+const orNull = (c: Check): Check => canonFrom((v) => (v === null ? null : c(v)), c);
 /** May be absent; when present, must pass. */
-const opt =
-  (c: Check): Check =>
-  (v) =>
-    v === undefined ? null : c(v);
+const opt = (c: Check): Check => canonFrom((v) => (v === undefined ? null : c(v)), c);
 const maybe = (c: Check): Check => opt(orNull(c));
 
 function under(head: string, f: Fault): Fault {
   return { at: f.at === "" ? head : f.at.startsWith("[") ? `${head}${f.at}` : `${head}.${f.at}`, wants: f.wants };
 }
 
-/** An object whose named fields each pass. Fields not named are left alone. */
+/** An object whose named fields each pass, the first that does not as its
+ *  fault. Fields not named are left alone. Every field is visited, past a fault
+ *  too, so a flagged record still has every passing field canonicalised. */
 function shape(fields: Record<string, Check>): Check {
   return (v) => {
     if (!isRecord(v)) return { at: "", wants: "an object" };
+    let first: Fault | null = null;
     for (const [field, check] of Object.entries(fields)) {
-      const f = check(Object.hasOwn(v, field) ? v[field] : undefined);
-      if (f) return under(field, f);
+      const has = Object.hasOwn(v, field);
+      const f = check(has ? v[field] : undefined);
+      if (f) first ??= under(field, f);
+      else if (has && check.canon) v[field] = check.canon(v[field]);
     }
-    return null;
+    return first;
   };
 }
 
+/** Every entry visited, as shape() visits every field. */
 function listOf(c: Check): Check {
   return (v) => {
     if (!Array.isArray(v)) return { at: "", wants: "a list" };
+    let first: Fault | null = null;
     for (let i = 0; i < v.length; i++) {
       const f = c(v[i]);
-      if (f) return under(`[${i}]`, f);
+      if (f) first ??= under(`[${i}]`, f);
     }
-    return null;
+    return first;
   };
 }
 
@@ -96,11 +115,12 @@ function mapOf(c: Check): Check {
   return (v) => {
     if (!isRecord(v)) return { at: "", wants: "an object" };
     const values = Object.values(v);
+    let first: Fault | null = null;
     for (let i = 0; i < values.length; i++) {
       const f = c(values[i]);
-      if (f) return under(`[${i}]`, f);
+      if (f) first ??= under(`[${i}]`, f);
     }
-    return null;
+    return first;
   };
 }
 

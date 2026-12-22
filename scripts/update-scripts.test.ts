@@ -18,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { killIfStillOurs, ownProcess, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "update-scripts-"));
@@ -54,20 +55,16 @@ function stubBin(dir: string): string {
 
 /** A stand-in for the running server: a process the script may signal. Started
  *  through sh so it is not this process's child, and is reaped when it dies. */
-const standIns: number[] = [];
+const standIns: OwnedProcess[] = [];
 function standInServer(): number {
   const pid = Number(spawnSync("sh", ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"], { encoding: "utf8" }).stdout.trim());
-  standIns.push(pid);
+  standIns.push(ownProcess(pid));
   return pid;
 }
+// A stand-in that outlived its 60 s has gone, and its number may now be another
+// process's: only one that is still the sleep this file started is ended.
 after(() => {
-  for (const pid of standIns) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      /* already gone */
-    }
-  }
+  for (const owned of standIns) killIfStillOurs(owned);
 });
 
 function alive(pid: number): boolean {

@@ -232,7 +232,7 @@ export class DeviceManager {
         this.entries.set(connectionId, { provider, connectionId, connectionName, ...connectedWith });
         conn.connection = provider.getConnectionState();
         Object.assign(conn, failureFields(provider.getConnectionFailure()));
-        console.log(`[device-manager] connected: ${connectionId} (${conn.name})`);
+        console.log(`[device-manager] connected: ${scrub(`${connectionId} (${conn.name})`)}`);
       } catch (err) {
         const msg = errorMessage(err);
         console.error("[device-manager] connect error for:", connectionId, scrubCause(msg));

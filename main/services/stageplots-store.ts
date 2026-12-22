@@ -29,6 +29,7 @@ import { DataStore } from "./data-store.js";
 import { firstFree, truncatingJoin } from "./first-free.js";
 import { slugText } from "./slug.js";
 import { errorMessage } from "./errors.js";
+import { canonicalInstant } from "./field-rules.js";
 import { cutText, isRecord } from "../types/is-record.js";
 import { asArray, asObject, checked, refuse, required, textList, uniqueIds } from "./restore-check.js";
 import { scrub } from "./scrub.js";
@@ -54,13 +55,6 @@ const SOURCE_EXTS: readonly BackgroundSourceExt[] = ["png", "jpg"];
 function planIdProblem(v: unknown): string | null {
   return typeof v === "string" && STAGEPLOT_ID.test(v) ? null : "the plan id must be 1 to 80 letters, digits, - or _";
 }
-
-/** The longest plan date taken, in characters: an ISO instant with an offset is 29. */
-const PLAN_DATE_CHARS = 40;
-
-/** An ISO date with a time on it. A bare date would be read as midnight UTC,
- *  which is the evening before across the Americas. */
-const PLAN_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
 /** A plan date as stored: null, or the ISO instant `v` names (isoInstant). */
 function planDateOf(v: unknown): string | null {
@@ -235,15 +229,9 @@ function pageOrNull(v: unknown, what: string): number | null {
 /** The longest last-error sentence kept. */
 const PUBLISH_ERROR_CHARS = 600;
 
-/**
- * The ISO instant `v` names, in toISOString's one spelling, so the same instant always compares
- * equal. A string over 40 characters, without a time, or one Date cannot read, is a refusal
- * (thrown): "<what> must be an ISO date and time<or>".
- */
+/** canonicalInstant, with anything it does not read a refusal (thrown): "<what> must be an ISO date and time<or>". */
 export function isoInstant(v: unknown, what: string, or = ""): string {
-  const at = typeof v === "string" && v.length <= PLAN_DATE_CHARS && PLAN_DATE_TIME.test(v) ? Date.parse(v) : NaN;
-  if (!Number.isFinite(at)) refuse(`${what} must be an ISO date and time${or}`);
-  return new Date(at).toISOString();
+  return canonicalInstant(v) ?? refuse(`${what} must be an ISO date and time${or}`);
 }
 
 /** A list of `what`, each passing `ok`, at most `max`, sorted and without repeats. */

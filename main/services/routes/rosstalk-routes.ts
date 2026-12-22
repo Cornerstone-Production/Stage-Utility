@@ -6,7 +6,7 @@ import { replyMessage } from "../reply-error.js";
 import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, requiredField } from "./context.js";
 import { ROSSTALK_COMMANDS, commandsForFamily } from "../rosstalk-commands.js";
 import { rosstalkManager } from "../rosstalk-manager.js";
-import { ROSSTALK_CONFIG_RULES, parseTargetPatch } from "../target-list.js";
+import { ROSSTALK_CONFIG_RULES, createdTargetName, parseTargetPatch } from "../target-list.js";
 
 export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -18,15 +18,14 @@ export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
 
   if (method === "POST" && pathname === "/api/rosstalk/targets") {
     const body = await readBodyOrEmpty(req);
-    const name = typeof body.name === "string" ? body.name : undefined;
-    json(res, await rosstalkManager.addTarget({ name }), 201);
+    json(res, await rosstalkManager.addTarget({ name: createdTargetName(body.name) }), 201);
     return;
   }
 
   const idMatch = pathname.match(/^\/api\/rosstalk\/targets\/([^/]+)$/);
   if (method === "PATCH" && idMatch) {
     const body = await readJsonObject(req);
-    const patch = parseTargetPatch(body, { configRules: ROSSTALK_CONFIG_RULES });
+    const patch = parseTargetPatch(body, { configRules: ROSSTALK_CONFIG_RULES, kept: rosstalkManager.listTargets().find((t) => t.id === idMatch[1]) });
     json(res, await rosstalkManager.updateTarget({ id: idMatch[1], patch }));
     return;
   }

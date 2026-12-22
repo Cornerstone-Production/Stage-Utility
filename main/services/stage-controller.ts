@@ -265,6 +265,31 @@ export class SlotsNotFoundError extends Refused {
   }
 }
 
+/** What one PATCH /api/outputs/:id may set on a screen, every field optional.
+ *  `expectSurface` qualifies `viewId` (see setOutputView). The fields typed
+ *  `unknown` are checked by patchOutput, which refuses a value they cannot hold. */
+export interface OutputPatch {
+  viewId?: string | null;
+  expectSurface?: ViewSurface;
+  name?: string;
+  blackout?: boolean;
+  locked?: boolean;
+  hideTopBar?: boolean;
+  allowHls?: boolean;
+  groups?: unknown;
+  textSize?: unknown;
+  rotation?: unknown;
+  videoMode?: unknown;
+  slug?: string;
+}
+
+/** One field of an OutputPatch: its change, built against the screen in the
+ *  write's turn (throwing to refuse, null when it is already so), and its log line. */
+interface OutputStep {
+  build: (current: Output) => Partial<Output> | null;
+  log: () => string;
+}
+
 /** One board a save-all was refused for: saved elsewhere since the page read it. */
 export interface StaleBoard {
   boardId: string;
@@ -685,8 +710,8 @@ export class StageController {
    * Fixing it five times over would be five copies to drift; serialising the
    * read-compute-assign-write instead makes each one indivisible, which is what
    * they all already assumed they were. Nothing in here re-enters, so it cannot
-   * deadlock: the slug/view setters validate and then call
-   * commitOutputPatch, they do not nest.
+   * deadlock: every single-screen setter goes through patchOutput, which
+   * queues once and does not nest.
    */
   private outputWrites = new WriteQueue();
 
@@ -4117,14 +4142,14 @@ export class StageController {
    *  channel label. Persisted + broadcast so kiosks recolor live. */
   async setCaptionChannelColor(channel: string, color: string | null): Promise<StageState> {
     const key = channel.trim();
+    // The route holds both to their rules (a channel name, a hex color or null); these
+    // are for a caller that did not, and refuse rather than answer ok having saved nothing.
     // A restore refuses these keys, so a save must never write one.
-    if (!key || !isSafeKey(key)) return this.state;
+    if (!key || !isSafeKey(key)) throw new Refused("a caption channel needs a name");
+    if (color !== null && !CAPTION_COLOR.test(color.trim())) throw new Refused("a caption color is a hex color, or null to go back to automatic");
     const colors = new Map(Object.entries(this.state.captionChannelColors));
-    if (color && CAPTION_COLOR.test(color.trim())) {
-      colors.set(key, normalizeCaptionColor(color));
-    } else {
-      colors.delete(key); // null/invalid → revert to auto
-    }
+    if (color !== null) colors.set(key, normalizeCaptionColor(color));
+    else colors.delete(key);
     const next = Object.fromEntries(colors);
     await this.commitSetting({ captionChannelColors: next });
     this.broadcast();
@@ -4443,7 +4468,7 @@ export class StageController {
   /**
    * The one write behind every setter that changes fields on a single view: patch
    * it, log, assign the state, save, recompute, broadcast. The views twin of
-   * commitOutputPatch, for the setters with nothing of their own to do between the
+   * patchOutput, for the setters with nothing of their own to do between the
    * save and the broadcast. The caller has already refused what it refuses and
    * built `logLine` with scrub() on every value it carries.
    */
@@ -5208,7 +5233,7 @@ export class StageController {
             // the same synchronous turn as the assignment below: createScreen
             // checks the same things first so a refusal costs nothing, but by the
             // time this runs another write may have taken the slug or turned the
-            // view into something else. See commitOutputPatch's `check`.
+            // view into something else. See patchOutput.
             if (slug) {
               const verdict = validateSlug(slug, [...this.takenSlugs(), id]);
               if (!verdict.ok) throw new Error(verdict.reason);
@@ -5223,7 +5248,7 @@ export class StageController {
             const outputs = [...this.state.outputs, created];
             // State FIRST, in the same synchronous turn as the read above and
             // before the write — what createView, duplicateView and
-            // commitOutputPatch all do. Assigning it after the await instead let
+            // patchOutput all do. Assigning it after the await instead let
             // this line clobber, in memory, an edit that landed while the write
             // was in flight. The queue above is what stops the disk half: that
             // edit's patch used to land AFTER this write and replace the whole
@@ -5258,71 +5283,177 @@ export class StageController {
   }
 
   async renameOutput(id: string, name: string): Promise<StageState> {
-    const trimmed = name.trim();
-    if (!trimmed) throw new Error("outputs:rename — name must be non-empty");
-    return this.commitOutputPatch(
-      id,
-      { name: trimmed },
-      `[stage-controller] renameOutput id=${scrub(id)} name="${scrub(trimmed)}"`,
-    );
+    return this.patchOutput(id, { name });
   }
 
   /**
-   * Write fields onto one Output and push the result everywhere it has to go.
+   * Set any of a screen's fields in ONE write: every field is checked before any
+   * lands, so refusing one leaves the screen as it was. PATCH /api/outputs/:id
+   * used to write them one at a time, and a rotation refused after a blackout
+   * answered 400 with the screen already black.
    *
-   * The tail every single-field output mutator shared, verbatim, in SIX places:
-   * patch the array, persist, re-resolve so each kiosk's ResolvedOutput
-   * descriptor follows, broadcast, return. Extracted when "hide the top bar"
-   * would have made it a seventh — the duplication this repository pays for
-   * most, and the one whose copies drift. A caller that refuses some values
-   * (setOutputView, setOutputSlug) validates first and then comes
-   * here.
-   *
-   * One entry, patched. Writes of the whole list (dropView's unroute,
-   * removeOutput, reorderOutputs, stripUnknownOutputGroups) call commitOutputs,
-   * which this ends in; the legacy migration at boot writes views alongside and
-   * patches directly.
-   *
-   * `recomputeResolved` is not optional and not a caller's choice: an Output
-   * field the kiosk reads lives on ResolvedOutput too, so skipping it leaves
-   * every display rendering the previous value.
-   *
-   * `check` is where a caller that refuses some values refuses them. It runs
-   * inside the write queue, against the state as it is at that moment, in the
-   * same synchronous turn as the assignment, and throws to refuse. A check run
-   * before the call joined the queue is a check on a state that may be gone by
-   * the time the write lands: two screens both found /wing free and both took
-   * it. The screen itself is looked up there too, check or not: a rename queued
-   * behind a remove of the same screen logged the rename and answered 200 having
-   * written nothing.
-   *
-   * `patch` as a function is built from the screen in that same turn, and null
-   * writes, logs and broadcasts nothing: for a value read off the screen or off
-   * another store (an "already so" compare, the message groups that exist), which
-   * read before the queue answered for a state another write had already changed.
+   * A value refused whatever the state (a rotation of 45, an empty name) is
+   * refused before the queue. One judged against the state (a slug another
+   * screen holds, a group or view deleted meanwhile, the view's kind against
+   * `expectSurface`) is judged in the write's turn, before anything is assigned.
+   * Each field that changes logs its own line. A field already set that way
+   * (text size, rotation, video mode) writes nothing, and a patch of only those
+   * writes nothing at all.
    */
-  private async commitOutputPatch(
-    id: string,
-    patch: Partial<Output> | ((current: Output) => Partial<Output> | null),
-    logLine: string | (() => string),
-    check?: (output: Output) => void,
-  ): Promise<StageState> {
-    const wrote = await this.outputWrites.enqueue(async () => {
+  async patchOutput(id: string, fields: OutputPatch): Promise<StageState> {
+    this.requireOutput(id, "outputs:update");
+    const steps: OutputStep[] = [];
+    let roleBefore: { controlSurface: boolean; screen: string } | undefined;
+    const { viewId } = fields;
+    if (viewId !== undefined) {
+      if (viewId !== null) this.requireView(viewId, "outputs:setView");
+      // Home has no geometry: it is a stack of cards sized for a browser column,
+      // edited in its own tab, so on a screen it would render as exactly that. The
+      // picker does not offer it, but an API call or a restored config still can.
+      if (viewId === HOME_VIEW_ID) {
+        throw new Error(
+          `"Home" is the operator's front page, not a screen. Make a view for this screen instead.`,
+        );
+      }
+      // Either kind of view may go on any screen: the view decides whether the
+      // screen's buttons work, so there is no pairing to refuse. Asking the
+      // operator before a screen goes live is the client's job; `expectSurface` is
+      // how it makes the server hold the answer to what it asked about.
+      steps.push({
+        // Against the views as they are in the write's turn: a view deleted while
+        // this waited its turn must not be pointed at.
+        build: (current) => {
+          const view = viewId === null ? undefined : this.requireView(viewId, "outputs:setView");
+          if (viewId !== null) this.assertViewNotBeingDeleted(viewId);
+          if (view) this.assertViewIsExpectedKind(view, fields.expectSurface);
+          roleBefore = { controlSurface: screenIsControlSurface(current, this.state.views), screen: screenName(current) };
+          return { viewId };
+        },
+        log: () => `[stage-controller] setOutputView output=${scrub(id)} → view=${scrub(viewId ?? "(none)")}`,
+      });
+    }
+    if (fields.name !== undefined) {
+      const name = fields.name.trim();
+      if (!name) throw new Error("outputs:rename — name must be non-empty");
+      steps.push({ build: () => ({ name }), log: () => `[stage-controller] renameOutput id=${scrub(id)} name="${scrub(name)}"` });
+    }
+    const { blackout, locked, hideTopBar, allowHls } = fields;
+    if (blackout !== undefined) {
+      steps.push({ build: () => ({ blackout }), log: () => `[stage-controller] setOutputBlackout output=${scrub(id)} → ${scrub(blackout ? "ON" : "off")}` });
+    }
+    if (locked !== undefined) {
+      steps.push({ build: () => ({ locked }), log: () => `[stage-controller] setOutputLocked output=${scrub(id)} → ${scrub(locked ? "LOCKED" : "unlocked")}` });
+    }
+    if (hideTopBar !== undefined) {
+      steps.push({ build: () => ({ hideTopBar }), log: () => `[stage-controller] setOutputHideTopBar output=${scrub(id)} → ${scrub(hideTopBar ? "HIDDEN" : "shown")}` });
+    }
+    if (allowHls !== undefined) {
+      steps.push({ build: () => ({ allowHls }), log: () => `[stage-controller] setOutputAllowHls output=${scrub(id)} → ${scrub(allowHls ? "allowed" : "WebRTC only")}` });
+    }
+    // The fields typed `unknown` count as sent when their key is there, whatever
+    // the value: setOutputGroups(id, undefined) is a refusal, not a no-op.
+    const sent = (k: keyof OutputPatch): boolean => Object.hasOwn(fields, k);
+    const { groups } = fields;
+    if (sent("groups")) {
+      if (!isStringList(groups)) {
+        throw new Error("outputs:setGroups — groups must be an array of group ids");
+      }
+      let names = "";
+      steps.push({
+        // Against the groups as they are in the write's turn: one deleted while this
+        // waited would be written on dangling, after the strip a delete runs.
+        build: () => {
+          const config = messagingStore.get().groups;
+          const known = new Set(config.map((g) => g.id));
+          const missing = groups.find((g) => !known.has(g));
+          if (missing !== undefined) {
+            throw new Error(`outputs:setGroups — no message group has the id ${missing}`);
+          }
+          const chosen = config.filter((g) => groups.includes(g.id));
+          names = chosen.map((g) => g.name).join(", ");
+          return { groups: chosen.map((g) => g.id) };
+        },
+        log: () => `[stage-controller] setOutputGroups output=${scrub(id)} → ${scrub(names || "no groups")}`,
+      });
+    }
+    if (sent("textSize")) {
+      // A display opened with `?text=` on every boot sends the size it already has;
+      // writing it each time would rewrite the settings file and log a line.
+      if (!isStorableTextSize(fields.textSize)) {
+        throw new Error(`outputs:setTextSize — textSize must be a number from ${MIN_TEXT_SIZE} to ${MAX_TEXT_SIZE}`);
+      }
+      const textSize = clampTextSize(fields.textSize);
+      steps.push({
+        build: (current) => (current.textSize === textSize ? null : { textSize }),
+        log: () => `[stage-controller] setOutputTextSize output=${scrub(id)} → ${scrub(textSize)}%`,
+      });
+    }
+    const { rotation } = fields;
+    if (sent("rotation")) {
+      if (!isRotation(rotation)) {
+        throw new Error(`outputs:setRotation — rotation must be one of ${ROTATIONS.join(", ")}`);
+      }
+      steps.push({
+        build: (current) => ((current.rotation ?? 0) === rotation ? null : { rotation }),
+        log: () => `[stage-controller] setOutputRotation output=${scrub(id)} → ${scrub(rotation)}`,
+      });
+    }
+    const { videoMode } = fields;
+    if (sent("videoMode")) {
+      if (!isVideoMode(videoMode)) {
+        throw new Error(`outputs:setVideoMode — videoMode must be one of ${VIDEO_MODES.join(", ")}`);
+      }
+      steps.push({
+        build: (current) => ((current.videoMode ?? DEFAULT_VIDEO_MODE) === videoMode ? null : { videoMode }),
+        log: () => `[stage-controller] setOutputVideoMode output=${scrub(id)} → ${scrub(videoMode)}`,
+      });
+    }
+    if (fields.slug !== undefined) {
+      const slug = fields.slug.trim().toLowerCase();
+      steps.push({
+        build: () => {
+          const verdict = validateSlug(slug, this.takenSlugs(id));
+          if (!verdict.ok) throw new Error(verdict.reason);
+          return { slug: slug === "" ? undefined : slug };
+        },
+        log: () => `[stage-controller] setOutputSlug id=${scrub(id)} slug="${scrub(slug)}"`,
+      });
+    }
+    if (sent("groups")) await messagingStore.init();
+    const changed: OutputStep[] = [];
+    await this.outputWrites.enqueue(async () => {
+      // Looked up in the write's turn: a rename queued behind a remove of the same
+      // screen logged the rename and answered 200 having written nothing.
       const current = this.state.outputs.find((o) => o.id === id);
       if (!current) throw new Error(`output ${id} not found`);
-      check?.(current);
-      const next = typeof patch === "function" ? patch(current) : patch;
-      if (!next) return false;
-      console.log(scrub(typeof logLine === "function" ? logLine() : logLine, 400));
-      const outputs = this.state.outputs.map((o) => (o.id === id ? { ...o, ...next } : o));
-      await this.commitOutputs(outputs);
-      return true;
+      // Every step builds, and so refuses, before the one assignment, in the same
+      // synchronous turn: a check made before the queue is a check on a state that
+      // may be gone by the time the write lands (two screens both found /wing free
+      // and both took it).
+      let next: Partial<Output> = {};
+      for (const step of steps) {
+        const part = step.build(current);
+        if (!part) continue;
+        next = { ...next, ...part };
+        changed.push(step);
+      }
+      if (changed.length === 0) return;
+      for (const step of changed) console.log(scrub(step.log(), 400));
+      await this.commitOutputs(this.state.outputs.map((o) => (o.id === id ? { ...o, ...next } : o)));
     });
-    if (wrote) {
+    // Not optional: an Output field the kiosk reads lives on ResolvedOutput too,
+    // so skipping the re-resolve leaves every display rendering the previous value.
+    if (changed.length > 0) {
       this.recomputeResolved();
       this.broadcast();
     }
-    return this.state;
+    const state = this.state;
+    if (roleBefore && changed.length > 0) {
+      const view = viewId === null ? undefined : state.views.find((v) => v.id === viewId);
+      const isControlSurface = viewIsConsole(view);
+      if (isControlSurface !== roleBefore.controlSurface) this.logRoleFlip(roleBefore.screen, isControlSurface, view?.name);
+    }
+    return state;
   }
 
   /**
@@ -5335,16 +5466,7 @@ export class StageController {
    * that page instead of the display.
    */
   async setOutputSlug(id: string, slug: string): Promise<StageState> {
-    const trimmed = slug.trim().toLowerCase();
-    return this.commitOutputPatch(
-      id,
-      { slug: trimmed === "" ? undefined : trimmed },
-      `[stage-controller] setOutputSlug id=${scrub(id)} slug="${scrub(trimmed)}"`,
-      () => {
-        const verdict = validateSlug(trimmed, this.takenSlugs(id));
-        if (!verdict.ok) throw new Error(verdict.reason);
-      },
-    );
+    return this.patchOutput(id, { slug });
   }
 
   /** Every screen id and friendly link in use, except `exceptId`'s own: re-saving
@@ -5364,40 +5486,7 @@ export class StageController {
    * Companion recall, a script.
    */
   async setOutputView(id: string, viewId: string | null, opts: { expectSurface?: ViewSurface } = {}): Promise<StageState> {
-    this.requireOutput(id, "outputs:setView");
-    if (viewId !== null) this.requireView(viewId, "outputs:setView");
-    // Home has no geometry: it is a stack of cards sized for a browser column,
-    // edited in its own tab, so on a screen it would render as exactly that. The
-    // picker does not offer it, but an API call or a restored config still can.
-    if (viewId === HOME_VIEW_ID) {
-      throw new Error(
-        `"Home" is the operator's front page, not a screen. Make a view for this screen instead.`,
-      );
-    }
-    // Either kind of view may go on any screen: the view decides whether the
-    // screen's buttons work, so there is no pairing to refuse. Asking the
-    // operator before a screen goes live is the client's job; `expectSurface` is
-    // how it makes the server hold the answer to what it asked about.
-    let wasControlSurface = false;
-    let flippedScreenName = id;
-    const state = await this.commitOutputPatch(
-      id,
-      { viewId },
-      `[stage-controller] setOutputView output=${scrub(id)} → view=${scrub(viewId ?? "(none)")}`,
-      // Inside the write, against the views as they are then: a view deleted while
-      // this waited its turn must not be pointed at.
-      (current) => {
-        const view = viewId === null ? undefined : this.requireView(viewId, "outputs:setView");
-        if (viewId !== null) this.assertViewNotBeingDeleted(viewId);
-        if (view) this.assertViewIsExpectedKind(view, opts.expectSurface);
-        wasControlSurface = screenIsControlSurface(current, this.state.views);
-        flippedScreenName = screenName(current);
-      },
-    );
-    const view = viewId === null ? undefined : state.views.find((v) => v.id === viewId);
-    const isControlSurface = viewIsConsole(view);
-    if (isControlSurface !== wasControlSurface) this.logRoleFlip(flippedScreenName, isControlSurface, view?.name);
-    return state;
+    return this.patchOutput(id, { viewId, expectSurface: opts.expectSurface });
   }
 
   /** One `[screens]` line for a screen whose role just changed, so the log answers
@@ -5793,44 +5882,32 @@ export class StageController {
 
   /** Toggle (or set) a full black blackout on an output, independent of its View. */
   async setOutputBlackout(id: string, blackout: boolean): Promise<StageState> {
-    return this.commitOutputPatch(
-      id,
-      { blackout },
-      `[stage-controller] setOutputBlackout output=${scrub(id)} → ${scrub(blackout ? "ON" : "off")}`,
-    );
+    return this.patchOutput(id, { blackout });
   }
+
 
   /** Lock/unlock an output's kiosk chrome (hides the QR/settings + home logo links
    *  so a handed-out display link can't navigate away). */
   async setOutputLocked(id: string, locked: boolean): Promise<StageState> {
-    return this.commitOutputPatch(
-      id,
-      { locked },
-      `[stage-controller] setOutputLocked output=${scrub(id)} → ${scrub(locked ? "LOCKED" : "unlocked")}`,
-    );
+    return this.patchOutput(id, { locked });
   }
+
 
   /** Show or hide an output's kiosk top bar (brand, plan context and QR). Per
    *  display: a stage-facing wall wants the strip back, another screen wants the
    *  context. Independent of the lock, which keeps the bar and strips its links. */
   async setOutputHideTopBar(id: string, hideTopBar: boolean): Promise<StageState> {
-    return this.commitOutputPatch(
-      id,
-      { hideTopBar },
-      `[stage-controller] setOutputHideTopBar output=${scrub(id)} → ${scrub(hideTopBar ? "HIDDEN" : "shown")}`,
-    );
+    return this.patchOutput(id, { hideTopBar });
   }
+
 
   /** Allow or refuse HLS playback on this output's Video widgets. Off keeps a
    *  struggling Pi on WebRTC only, at the cost of any feed that needs HLS
    *  (B-frames) refusing to play here at all. */
   async setOutputAllowHls(id: string, allowHls: boolean): Promise<StageState> {
-    return this.commitOutputPatch(
-      id,
-      { allowHls },
-      `[stage-controller] setOutputAllowHls output=${scrub(id)} → ${scrub(allowHls ? "allowed" : "WebRTC only")}`,
-    );
+    return this.patchOutput(id, { allowHls });
   }
+
 
   /**
    * Put a screen in message groups. Every id must be a group that exists in the
@@ -5840,30 +5917,9 @@ export class StageController {
    * whatever else is in the body.
    */
   async setOutputGroups(id: string, groups: unknown): Promise<StageState> {
-    this.requireOutput(id, "outputs:setGroups");
-    if (!isStringList(groups)) {
-      throw new Error("outputs:setGroups — groups must be an array of group ids");
-    }
-    await messagingStore.init();
-    let names = "";
-    return this.commitOutputPatch(
-      id,
-      // Against the groups as they are in the write's turn: one deleted while this
-      // waited would be written on dangling, after the strip a delete runs.
-      () => {
-        const config = messagingStore.get().groups;
-        const known = new Set(config.map((g) => g.id));
-        const missing = groups.find((g) => !known.has(g));
-        if (missing !== undefined) {
-          throw new Error(`outputs:setGroups — no message group has the id ${missing}`);
-        }
-        const chosen = config.filter((g) => groups.includes(g.id));
-        names = chosen.map((g) => g.name).join(", ");
-        return { groups: chosen.map((g) => g.id) };
-      },
-      () => `[stage-controller] setOutputGroups output=${scrub(id)} → ${scrub(names || "no groups")}`,
-    );
+    return this.patchOutput(id, { groups });
   }
+
 
   /**
    * How many screens hold each message group that is not in `known`. Read only:
@@ -5928,16 +5984,9 @@ export class StageController {
    *  a display opened with `?text=` on every boot would otherwise rewrite the
    *  settings file and log a line each time. */
   async setOutputTextSize(id: string, textSize: unknown): Promise<StageState> {
-    if (!isStorableTextSize(textSize)) {
-      throw new Error(`outputs:setTextSize — textSize must be a number from ${MIN_TEXT_SIZE} to ${MAX_TEXT_SIZE}`);
-    }
-    const size = clampTextSize(textSize);
-    return this.commitOutputPatch(
-      id,
-      (current) => (current.textSize === size ? null : { textSize: size }),
-      `[stage-controller] setOutputTextSize output=${scrub(id)} → ${scrub(size)}%`,
-    );
+    return this.patchOutput(id, { textSize });
   }
+
 
   /**
    * Set how far the Mac output helper turns this screen's picture. Refuses
@@ -5946,15 +5995,9 @@ export class StageController {
    * absent.
    */
   async setOutputRotation(id: string, rotation: unknown): Promise<StageState> {
-    if (!isRotation(rotation)) {
-      throw new Error(`outputs:setRotation — rotation must be one of ${ROTATIONS.join(", ")}`);
-    }
-    return this.commitOutputPatch(
-      id,
-      (current) => ((current.rotation ?? 0) === rotation ? null : { rotation }),
-      `[stage-controller] setOutputRotation output=${scrub(id)} → ${scrub(rotation)}`,
-    );
+    return this.patchOutput(id, { rotation });
   }
+
 
   /**
    * Set the video mode a DeckLink port sends this screen in. Refuses a name that
@@ -5962,15 +6005,9 @@ export class StageController {
    * when the screen already has that mode, the default counting for absent.
    */
   async setOutputVideoMode(id: string, videoMode: unknown): Promise<StageState> {
-    if (!isVideoMode(videoMode)) {
-      throw new Error(`outputs:setVideoMode — videoMode must be one of ${VIDEO_MODES.join(", ")}`);
-    }
-    return this.commitOutputPatch(
-      id,
-      (current) => ((current.videoMode ?? DEFAULT_VIDEO_MODE) === videoMode ? null : { videoMode }),
-      `[stage-controller] setOutputVideoMode output=${scrub(id)} → ${scrub(videoMode)}`,
-    );
+    return this.patchOutput(id, { videoMode });
   }
+
 
   /** Reorder outputs to match the given id order (drag-and-drop). */
   async reorderOutputs(orderedIds: string[]): Promise<StageState> {
@@ -6489,7 +6526,7 @@ export class StageController {
     return this.commitState({ views }, () => viewsStore.save(views), { resolve: true });
   }
 
-  /** The outputs list, committed to settings.json. Only inside outputWrites (see commitOutputPatch). */
+  /** The outputs list, committed to settings.json. Only inside outputWrites (see patchOutput). */
   private commitOutputs(outputs: Output[]): Promise<void> {
     return this.commitState({ outputs }, () => settingsStore.patch({ outputs }), { resolve: true });
   }

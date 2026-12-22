@@ -21,7 +21,7 @@ import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFI
 import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, MAX_NDI_SOURCE, nameProblem, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
-import { LayoutConflictError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
+import { LayoutConflictError, stageController, ViewScreensChangedError, ViewShownError, type OutputPatch } from "../stage-controller.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
@@ -562,17 +562,14 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, badName);
         return;
       }
-      const hasViewId = "viewId" in body
-        && (typeof body.viewId === "string" || body.viewId === null);
-      const hasBlackout = typeof body.blackout === "boolean";
-      const hasLocked = typeof body.locked === "boolean";
-      const hasHideTopBar = typeof body.hideTopBar === "boolean";
-      const hasAllowHls = typeof body.allowHls === "boolean";
-      const hasGroups = "groups" in body;
-      const hasTextSize = "textSize" in body;
-      const hasRotation = "rotation" in body;
-      const hasVideoMode = "videoMode" in body;
-      const hasSlug = typeof body.slug === "string";
+      // A field sent with the wrong kind is refused, never dropped: a dropped
+      // blackout answered 200 and left the screen showing.
+      const flags = typedFields(res, body, { blackout: "boolean", locked: "boolean", hideTopBar: "boolean", allowHls: "boolean", slug: "string" });
+      if (!flags) return;
+      if ("viewId" in body && typeof body.viewId !== "string" && body.viewId !== null) {
+        error(res, "body.viewId must be a view id, or null for none");
+        return;
+      }
       if (refuseMode(res, body)) return;
       const expectSurface = body.expectSurface;
       if ("expectSurface" in body) {
@@ -585,24 +582,24 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
           return;
         }
       }
-      if (!hasName && !hasViewId && !hasBlackout && !hasLocked && !hasHideTopBar && !hasAllowHls && !hasGroups && !hasTextSize && !hasRotation && !hasVideoMode && !hasSlug) {
+      const fields: OutputPatch = {
+        ...flags,
+        ...(hasName ? { name: body.name as string } : {}),
+        ...("viewId" in body ? { viewId: body.viewId as string | null, expectSurface: expectSurface as ViewSurface | undefined } : {}),
+        ...("groups" in body ? { groups: body.groups } : {}),
+        ...("textSize" in body ? { textSize: body.textSize } : {}),
+        ...("rotation" in body ? { rotation: body.rotation } : {}),
+        ...("videoMode" in body ? { videoMode: body.videoMode } : {}),
+      };
+      if (Object.keys(fields).length === 0) {
         error(res, "body.name (string), body.viewId (string|null), body.blackout (boolean), body.locked (boolean), body.hideTopBar (boolean), body.allowHls (boolean), body.groups (string[]), body.textSize (number, 50 to 300), body.rotation (0, 90, 180 or 270), body.videoMode (string), or body.slug (string) required");
         return;
       }
-      let state = stageController.getState();
+      let state;
       try {
-        // Route the view first so a kind mismatch can return 409 before any other field lands.
-        if (hasViewId) state = await stageController.setOutputView(id, body.viewId as string | null, { expectSurface: expectSurface as ViewSurface | undefined });
-        if (hasName) state = await stageController.renameOutput(id, body.name as string);
-        if (hasBlackout) state = await stageController.setOutputBlackout(id, body.blackout as boolean);
-        if (hasLocked) state = await stageController.setOutputLocked(id, body.locked as boolean);
-        if (hasHideTopBar) state = await stageController.setOutputHideTopBar(id, body.hideTopBar as boolean);
-        if (hasAllowHls) state = await stageController.setOutputAllowHls(id, body.allowHls as boolean);
-        if (hasGroups) state = await stageController.setOutputGroups(id, body.groups);
-        if (hasTextSize) state = await stageController.setOutputTextSize(id, body.textSize);
-        if (hasRotation) state = await stageController.setOutputRotation(id, body.rotation);
-        if (hasVideoMode) state = await stageController.setOutputVideoMode(id, body.videoMode);
-        if (hasSlug) state = await stageController.setOutputSlug(id, body.slug as string);
+        // One write: every field is checked before any lands, so a refusal of one
+        // (a 400, or a 409 for the view's kind) leaves the screen as it was.
+        state = await stageController.patchOutput(id, fields);
       } catch (err) {
         answerScreenWriteFailure(res, err);
         return;
