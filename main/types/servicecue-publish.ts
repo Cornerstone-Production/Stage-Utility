@@ -462,7 +462,6 @@ export const STAGEPLOTS_IMAGE_TYPE = "image/webp";
  */
 export const STAGEPLOTS_MAX_KEYS = 100;
 
-/** The key of a venue's index. */
 export const STAGEPLOTS_INDEX_KEY = "index";
 
 /** The key of a plot, or null for an id that is not one. */

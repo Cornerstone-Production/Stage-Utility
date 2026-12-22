@@ -269,7 +269,6 @@ async function readJson(res: Response): Promise<unknown> {
   }
 }
 
-/** The ceiling for a request carrying `bytes`. */
 function ceilingMs(baseMs: number, bytes: number): number {
   return Math.min(MAX_REQUEST_MS, baseMs + Math.floor(bytes / BYTES_PER_EXTRA_SECOND) * 1000);
 }

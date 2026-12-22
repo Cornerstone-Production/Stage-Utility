@@ -1414,12 +1414,10 @@ export class StagePlotsPublisher {
     return { ok: true, left: after.pendingRemovals, removed: gone.length, page };
   }
 
-  /** Add to the queue. */
   private async queue(entries: PendingRemoval[]): Promise<void> {
     await this.update((d) => ({ ...d, pendingRemovals: [...d.pendingRemovals, ...entries] }));
   }
 
-  /** Take out of the queue what `which` names. */
   private async unqueue(which: (e: PendingRemoval) => boolean): Promise<void> {
     await this.update((d) => (d.pendingRemovals.some(which) ? { ...d, pendingRemovals: d.pendingRemovals.filter((e) => !which(e)) } : d));
   }
