@@ -315,7 +315,7 @@ interface Release {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   c: Case,
-): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; readme: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; readme: string; serverPid: number; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -450,7 +450,7 @@ function runUpdate(
     const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
     if (fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
     else assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
-    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string };
+    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string; unchanged?: boolean };
     assert.equal(result.ok, !fails, log);
     return result;
   };
@@ -483,6 +483,7 @@ function runUpdate(
     before,
     second,
     log: result.log,
+    unchanged: result.unchanged === true,
     readme: fs.readFileSync(path.join(repo, "README.md"), "utf8"),
   };
 }
@@ -810,6 +811,17 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.equal(r.readme, "first\n", "nothing of the unsigned commit is in the tree");
       assert.match(r.log, new RegExp(`names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
       assert.match(r.log, new RegExp(`\\[update\\] git merge --ff-only ${r.second} \\(${esc(NEXT)}\\)`));
+    });
+
+    test("a checkout already past the newest release has nothing to install, and does not fail", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true }, installed: NEXT.slice(1), aheadOfOrigin: true });
+      assert.notEqual(r.head, r.second, "the checkout stays on its own commit");
+      assert.equal(r.unchanged, true, "the result says nothing was installed");
+      assert.deepEqual(r.calls, [], "nothing is installed or built");
+      assert.deepEqual(r.fetchCalls, [], "nothing is downloaded");
+      assert.match(r.log, new RegExp(`\\[update\\] this install is newer than ${esc(NEXT)}, the latest release; it will update at the next one - nothing was changed`));
+      assert.match(r.updateLog, /finished: nothing to do/);
+      assert.equal(r.restartPending, false, "no restart is waiting");
     });
 
     test("a signature check that cannot decide refuses, and says so, whatever it exits with, a silent 0 included", () => {

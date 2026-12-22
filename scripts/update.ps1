@@ -90,13 +90,15 @@ function Ask-MayRestart {
   return @($true, "could not ask the server whether it may restart ($why) and its process (pid $serverPid) has exited; restarting, since nothing is running to interrupt")
 }
 
-function Write-Result($ok) {
+# `Write-Result $true -unchanged`: finished, and nothing was moved, installed or restarted.
+function Write-Result($ok, [switch]$unchanged) {
   $logText = ""
   try { $logText = Get-Content -Raw $log } catch {}
   if ($logText -and $logText.Length -gt 4000) { $logText = $logText.Substring($logText.Length - 4000) }
-  @{ ok = [bool]$ok; finishedAt = (Get-Date).ToUniversalTime().ToString("o"); log = $logText } |
-    ConvertTo-Json -Compress | Set-Content -Encoding utf8 $result
-  Persist-Run $(if ($ok) { "success" } else { "FAILED" })
+  $r = @{ ok = [bool]$ok; finishedAt = (Get-Date).ToUniversalTime().ToString("o"); log = $logText }
+  if ($unchanged) { $r.unchanged = $true }
+  $r | ConvertTo-Json -Compress | Set-Content -Encoding utf8 $result
+  Persist-Run $(if (-not $ok) { "FAILED" } elseif ($unchanged) { "nothing to do" } else { "success" })
 }
 
 # Publish the current step so the (still-running) server can broadcast progress.
@@ -144,6 +146,20 @@ try {
   if ($tag -and $tagCommit -and $want -ne $tagCommit) {
     "[update] release tag $tag is at $($want.Substring(0, 12)) after the fetch, but GitHub names $($tagCommit.Substring(0, [Math]::Min(12, $tagCommit.Length))) for it - refusing; nothing was changed" | Out-File -Append $log
     throw "release tag $tag moved"
+  }
+  # A checkout already past the newest release has nothing to install, and that is not
+  # a failure. Told from a rollback by the installed version, as in update.sh.
+  if ($tag -and -not $env:STAGE_UPDATE_CHECKOUT -and [string](git rev-parse HEAD 2>$null) -ne $want) {
+    git merge-base --is-ancestor $want HEAD 2>$null
+    if ($LASTEXITCODE -eq 0) {
+      $running = ""
+      try { $running = [string]((git show HEAD:package.json 2>$null | Out-String | ConvertFrom-Json).version) } catch {}
+      if ($running -and "v$($running.TrimStart('v'))" -eq $tag) {
+        "[update] this install is newer than $tag, the latest release; it will update at the next one - nothing was changed" | Out-File -Append $log
+        Write-Result $true -unchanged
+        exit 0
+      }
+    }
   }
   # May this box move to $tag at all (scripts/update-gate.ts: no older version, no
   # unsigned release, no unverified tip on a track that releases), and is it ours?

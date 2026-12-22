@@ -545,10 +545,18 @@ export function UpdatesPanel({
                   {s.lastResult.log ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
                 </p>
               ) : null}
+              {/* A checkout built past the newest release: not behind, and not a
+                  failure either. It moves at the next release. */}
               {!justUpdated && s && available === 0 && !awaiting && !updating && (!s.lastResult || s.lastResult.ok) ? (
-                <p className="mt-1 flex items-center gap-1.5 text-caption2 text-green-10">
-                  <CheckCircle2Icon className="size-3.5" /> You're on the latest release.
-                </p>
+                s.aheadOfRelease && s.targetTag ? (
+                  <p className="mt-1 text-caption2 text-gray-9">
+                    This install is newer than <span className="font-mono">{s.targetTag}</span>, the latest release. It will update at the next one.
+                  </p>
+                ) : (
+                  <p className="mt-1 flex items-center gap-1.5 text-caption2 text-green-10">
+                    <CheckCircle2Icon className="size-3.5" /> You're on the latest release.
+                  </p>
+                )
               ) : null}
               {/* Work is merged but not released. Normal for a few minutes while the
                   release build runs; if it persists, that build failed and the track

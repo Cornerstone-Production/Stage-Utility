@@ -7,7 +7,7 @@ import type { UpdateStatus } from "../../types/stage.js";
 import { summarizeChangelog } from "../changelog.js";
 import { errorMessage } from "../errors.js";
 import { latestOnTrack, newerThan, unpublishedTags } from "../release-tags.js";
-import { scrubCause } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { logUpdateEvent } from "../update-log.js";
 import type { InstallKind } from "./install-kind.js";
 import { CHANGELOG_CAP, NOTES_CAP, type ReleaseInfo } from "./release-check.js";
@@ -83,6 +83,8 @@ export class CheckoutCheck {
   /** Tags whose hold has been logged, so an hourly check says it once. */
   private readonly heldLogged = new Set<string>();
   private publishedReadFailed = false;
+  /** The release this checkout was last logged as newer than, so an hourly check says it once. */
+  private aheadLogged: string | null = null;
 
   constructor(private readonly io: CheckoutIo) {}
 
@@ -110,6 +112,15 @@ export class CheckoutCheck {
     const latestDate = await git(["show", "-s", "--format=%cI", targetRef]);
     const behind = Number.parseInt(await git(["rev-list", "--count", `HEAD..${targetRef}`]).catch(() => "0"), 10) || 0;
     const releasesBehind = tagBased ? newerThan(tags, branch, currentTag).length : 0;
+    // Commits on top of the newest release, none of them released yet: a clone built
+    // past it. Not a failure, and nothing to install until the next release.
+    const aheadOfRelease =
+      target !== null && behind === 0 && currentTag === target.tag &&
+      (Number.parseInt(await git(["rev-list", "--count", `${targetRef}..HEAD`]).catch(() => "0"), 10) || 0) > 0;
+    if (aheadOfRelease && this.aheadLogged !== target.tag) {
+      logUpdateEvent(scrub(`this install is newer than ${target.tag}, the latest release on ${branch}; it will update at the next one`));
+    }
+    this.aheadLogged = aheadOfRelease ? (target?.tag ?? null) : null;
 
     // Merged but not released: non-zero while a release builds, and stays so when
     // one fails. Curated like the changelog, since a `ci:` or `docs:` commit never
@@ -162,6 +173,7 @@ export class CheckoutCheck {
       releasesBehind,
       unreleasedCommits,
       tagBased,
+      aheadOfRelease,
       latestSha,
       latestDate,
       changelog: pending.slice(0, CHANGELOG_CAP),

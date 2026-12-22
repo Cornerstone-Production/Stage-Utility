@@ -194,6 +194,7 @@ const CHECKOUT_STATUS = {
   releasesBehind: 1,
   unreleasedCommits: 1,
   tagBased: true,
+  aheadOfRelease: false,
   changelogSections: [{ section: "Fixed", lines: ["x — the newest fix"], omitted: 0 }],
   changelogIntro: null,
 };
@@ -470,10 +471,10 @@ describe("the restart decision, once the script reports", () => {
     await u.checkForUpdate();
     await u.applyUpdate();
     assert.equal(u.getStatus().phase, "updating");
-    const report = (ok: boolean) =>
+    const report = (ok: boolean, extra: Record<string, unknown> = {}) =>
       fs.writeFileSync(
         path.join(TMP, "update-result.json"),
-        JSON.stringify({ ok, finishedAt: new Date(Date.now() + 1000).toISOString(), log: ok ? "" : "npm ci failed" }),
+        JSON.stringify({ ok, finishedAt: new Date(Date.now() + 1000).toISOString(), log: ok ? "" : "npm ci failed", ...extra }),
       );
     return { u, lines, report };
   }
@@ -495,6 +496,19 @@ describe("the restart decision, once the script reports", () => {
     assert.equal(s.step, null);
     assert.equal(s.restartPending, true);
     assert.ok(lines.includes("[updater] build applied — restart deferred until the operator takes it"), JSON.stringify(lines));
+  });
+
+  it("a script that finished with nothing to install restarts nothing, and is not a failure", async (t: TestContext) => {
+    const { u, lines, report } = await started(t);
+    report(true, { unchanged: true });
+    await until(() => u.getStatus().phase === "idle", "the poller to read the result", 5000);
+    const s = u.getStatus();
+    assert.equal(s.step, null, "not left waiting on a restart nothing will make");
+    assert.equal(s.restartPending, false);
+    assert.equal(s.lastResult?.ok, true);
+    assert.equal(s.lastResult?.unchanged, true);
+    assert.ok(lines.includes("[updater] the update finished with nothing to install; the server keeps running"), JSON.stringify(lines));
+    assert.ok(!lines.some((l) => /restarting|FAILED/.test(l)), JSON.stringify(lines));
   });
 
   it("a failed script leaves the server running and says so", async (t: TestContext) => {

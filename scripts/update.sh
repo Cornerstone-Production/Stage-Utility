@@ -112,10 +112,11 @@ may_restart() {
   return 0
 }
 
+# `write_result true unchanged`: finished, and nothing was moved, installed or restarted.
 write_result() {
-  node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log}))' \
-    "$1" "$RESULT" "$LOG" 2>/dev/null || true
-  persist_run "$([ "$1" = "true" ] && echo success || echo FAILED)"
+  node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log,...(process.argv[4]==="unchanged"?{unchanged:true}:{})}))' \
+    "$1" "$RESULT" "$LOG" "${2:-}" 2>/dev/null || true
+  persist_run "$([ "$1" = "true" ] && { [ "${2:-}" = unchanged ] && echo "nothing to do" || echo success; } || echo FAILED)"
 }
 
 {
@@ -157,6 +158,19 @@ write_result() {
   if [ -n "$TAG" ] && [ -n "$TAG_COMMIT" ] && [ "$WANT" != "$TAG_COMMIT" ]; then
     echo "[update] release tag $TAG is at ${WANT:0:12} after the fetch, but GitHub names ${TAG_COMMIT:0:12} for it - refusing; nothing was changed"
     write_result false; exit 1
+  fi
+  # A checkout already past the newest release (commits on top of it, none released
+  # yet) has nothing to install: a fast-forward cannot go back, and this is not a
+  # failure. Told from a rollback by the installed version (HEAD:package.json, the tree
+  # the box runs now): past the release it is still that release's version, while a
+  # rollback runs a newer one.
+  if [ -n "$TAG" ] && [ -z "${STAGE_UPDATE_CHECKOUT:-}" ] && [ "$(git rev-parse HEAD)" != "$WANT" ] &&
+    git merge-base --is-ancestor "$WANT" HEAD; then
+    RUNNING="$(git show HEAD:package.json 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).version??""))}catch{}})' 2>/dev/null)"
+    if [ -n "$RUNNING" ] && [ "v${RUNNING#v}" = "$TAG" ]; then
+      echo "[update] this install is newer than $TAG, the latest release; it will update at the next one - nothing was changed"
+      write_result true unchanged; exit 0
+    fi
   fi
   # May this box move to $TAG at all (scripts/update-gate.ts: no older version, no
   # unsigned release, no unverified tip on a track that releases), and is it ours?

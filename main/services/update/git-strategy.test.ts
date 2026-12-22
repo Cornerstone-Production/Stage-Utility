@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 
-import { GitStrategy } from "./git-strategy.js";
+import { captureConsole } from "../fixtures/capture-console.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { parseReleases } from "./release-check.js";
+
+// The check logs to update.log in the data dir: a scratch one.
+tempDataDir("stage-git-strategy-");
+const { CheckoutCheck, GitStrategy } = await import("./git-strategy.js");
 import type { ApplyOptions } from "./strategy.js";
 
 const all = () => true;
@@ -62,5 +68,46 @@ describe("GitStrategy", () => {
     assert.equal(p.command, "powershell.exe");
     assert.ok(p.args.some((a) => a.endsWith("update.ps1")), "must point at the PowerShell script");
     assert.ok(!p.args.some((a) => a.endsWith("update.sh")), "must not point at the bash script");
+  });
+});
+
+describe("CheckoutCheck, on a checkout past the newest release", () => {
+  /** A checkout on main, `past` commits on top of v2.0.0, the newest release; `describe` is the newest tag at or behind HEAD. */
+  const check = (past: number, describe = "v2.0.0") =>
+    new CheckoutCheck({
+      git: async (args) => {
+        const a = args.join(" ");
+        if (a === "rev-parse --abbrev-ref HEAD") return "main";
+        if (a.startsWith("fetch")) return "";
+        if (a.startsWith("tag --list")) return "v1.9.0\nv2.0.0";
+        if (a.startsWith("describe")) return describe;
+        if (a.startsWith("rev-parse --short")) return "abc1234";
+        if (a.startsWith("show -s")) return "2026-12-01T00:00:00Z";
+        if (a === "rev-list --count HEAD..v2.0.0") return "0";
+        if (a === "rev-list --count v2.0.0..HEAD") return String(past);
+        if (a.startsWith("log")) return "";
+        throw new Error(`unexpected git call: git ${a}`);
+      },
+      fetchReleases: async () =>
+        parseReleases(["v2.0.0", "v1.9.0"].map((tag) => ({ tag_name: tag, name: tag, draft: false, published_at: "2026-12-01T00:00:00Z", body: "" }))),
+    });
+
+  it("reports it newer than the latest release, not behind, and says so on [updater] once per release", async (t: TestContext) => {
+    const logs = captureConsole(t, "log");
+    const c = check(3);
+    const first = await c.check();
+    assert.equal(first.aheadOfRelease, true);
+    assert.equal(first.behind, 0);
+    assert.equal(first.targetTag, "v2.0.0");
+    await c.check();
+    assert.deepEqual(
+      logs.filter((l) => l.includes("newer than")),
+      ["[updater] this install is newer than v2.0.0, the latest release on main; it will update at the next one"],
+    );
+  });
+
+  it("is not ahead on the release itself, or past an older one (a rollback's shape)", async () => {
+    assert.equal((await check(0).check()).aheadOfRelease, false);
+    assert.equal((await check(3, "v1.9.0").check()).aheadOfRelease, false);
   });
 });

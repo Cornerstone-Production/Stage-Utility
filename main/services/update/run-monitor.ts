@@ -146,9 +146,9 @@ export class RunMonitor {
   readResult(): UpdateStatus["lastResult"] {
     try {
       const raw = fs.readFileSync(this.resultFile(), "utf8");
-      const r = JSON.parse(raw) as { ok?: boolean; finishedAt?: string; log?: string };
+      const r = JSON.parse(raw) as { ok?: boolean; finishedAt?: string; log?: string; unchanged?: unknown };
       if (typeof r.ok !== "boolean") return null;
-      return { ok: r.ok, finishedAt: r.finishedAt ?? "", log: r.log ?? null };
+      return { ok: r.ok, finishedAt: r.finishedAt ?? "", log: r.log ?? null, ...(r.ok && r.unchanged === true ? { unchanged: true } : {}) };
     } catch {
       return null;
     }
@@ -249,7 +249,13 @@ export class RunMonitor {
       if (result && Date.parse(result.finishedAt || "") >= this.applyStartedAt && result.finishedAt !== this.stallMark) {
         this.drainLiveLog();
         if (markedStalled) logUpdateEvent(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
-        if (result.ok) {
+        if (result.ok && result.unchanged) {
+          // Nothing moved (a checkout already past the newest release): nothing is
+          // coming to restart this process, and nothing needs to.
+          logUpdateEvent("the update finished with nothing to install; the server keeps running");
+          this.host.set("idle", null);
+          this.stopProgressPolling();
+        } else if (result.ok) {
           if (this.host.restartPending()) {
             // Deferred: nothing is coming to kill this process, and restart()
             // refuses while the phase says "updating".
