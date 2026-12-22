@@ -46,20 +46,35 @@ describe("flush()", () => {
     await timer.flush();
   });
 
-  it("leaves no pending save to land on a record written after it", async () => {
-    timer.reset();
-    timer.start(); // arms commit()'s debounced save
-    await timer.flush();
-    const mine = { ...timer.getState(), serviceTitle: "written after the flush" } as BaptismState;
-    await baptismStore.saveCurrent(mine);
-    await sleep(900); // past the debounce the flush cancelled
-    assert.equal(
-      (await baptismStore.loadCurrent())?.serviceTitle,
-      "written after the flush",
-      "a save still pending from the press landed on top of the later write",
-    );
-    timer.reset();
-    await timer.flush();
+  // The debounce is on a mocked clock: the pending save, if flush() left one, fires on the tick
+  // instead of after a real 900 ms, and the saves it started are awaited rather than waited out.
+  it("leaves no pending save to land on a record written after it", async (t) => {
+    const realSave = baptismStore.saveCurrent.bind(baptismStore);
+    const saves: Promise<void>[] = [];
+    t.mock.method(baptismStore, "saveCurrent", (s: BaptismState) => {
+      const p = realSave(s);
+      saves.push(p);
+      return p;
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      timer.reset();
+      timer.start(); // arms commit()'s debounced save
+      await timer.flush();
+      const mine = { ...timer.getState(), serviceTitle: "written after the flush" } as BaptismState;
+      await baptismStore.saveCurrent(mine);
+      t.mock.timers.tick(900); // past the debounce the flush cancelled
+      await Promise.all(saves);
+      assert.equal(
+        (await baptismStore.loadCurrent())?.serviceTitle,
+        "written after the flush",
+        "a save still pending from the press landed on top of the later write",
+      );
+      timer.reset();
+      await timer.flush();
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 });
 
@@ -91,6 +106,8 @@ describe("the debounced save after a press", () => {
 });
 
 describe("a flush during a failing save", () => {
+  // The debounce is on a mocked clock, so the save goes out on a tick and "no retry is armed" is
+  // a tick past the retry's wait, not a real second a stalled runner could cut short.
   it("leaves no retry armed behind it", async (t) => {
     timer.reset();
     await timer.flush();
@@ -102,14 +119,22 @@ describe("a flush during a failing save", () => {
       calls += 1;
       if (calls === 1) await new Promise<void>((_, reject) => (failInFlight = () => reject(new Error("disk full"))));
     });
-    timer.start();
-    for (let i = 0; i < 40 && calls === 0; i++) await sleep(50); // the debounced save is out
-    assert.equal(calls, 1, "precondition: the debounced save started");
-    const flushed = timer.flush(); // a stop: writes now and cancels what is pending
-    failInFlight();
-    await flushed;
-    await sleep(1_000);
-    assert.equal(calls, 2, "the failed save armed a retry after the flush had saved");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      timer.start();
+      t.mock.timers.tick(800); // the debounced save is out
+      assert.equal(calls, 1, "precondition: the debounced save started");
+      const flushed = timer.flush(); // a stop: writes now and cancels what is pending
+      failInFlight();
+      await flushed;
+      // The failed save's rejection is handled a few microtasks after flush() resolves, and a retry
+      // would be armed by that handler: let it run before the clock moves past the retry's wait.
+      await new Promise((r) => setImmediate(r));
+      t.mock.timers.tick(1_000);
+      assert.equal(calls, 2, "the failed save armed a retry after the flush had saved");
+    } finally {
+      t.mock.timers.reset();
+    }
     t.mock.restoreAll();
     timer.reset();
     await timer.flush();
