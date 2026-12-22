@@ -81,6 +81,7 @@ function Slider({
   background,
   label,
   thumbColor,
+  percent = false,
 }: {
   value: number;
   max: number;
@@ -88,6 +89,8 @@ function Slider({
   background: string;
   label: string;
   thumbColor: string;
+  /** A 0..1 value read out as a percentage: rounding 0.3 to a whole number says 0. */
+  percent?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const pick = useCallback(
@@ -109,8 +112,9 @@ function Slider({
       role="slider"
       aria-label={label}
       aria-valuemin={0}
-      aria-valuemax={max}
-      aria-valuenow={Math.round(value)}
+      aria-valuemax={percent ? 100 : max}
+      aria-valuenow={Math.round(percent ? value * 100 : value)}
+      aria-valuetext={percent ? `${Math.round(value * 100)}%` : undefined}
       tabIndex={0}
       onPointerDown={down}
       onPointerMove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && pick(e.clientX)}
@@ -411,6 +415,7 @@ function ColorPanel({
           label={`${label} opacity`}
           value={draft.a}
           max={1}
+          percent
           onChange={(a) => commit({ ...draft, a })}
           thumbColor={swatchCss}
           background={`linear-gradient(to right, transparent, ${formatColor({ ...current, a: 1 })}), ${CHECKS}`}
