@@ -24,12 +24,14 @@ import { type UnzipLimits, ZipLimitError, unzipToMemory } from "./zip-bounded.js
 /** A patch sheet is a few hundred rows; the body cap alone (8 MiB of base64) would let a 6 MiB workbook through. */
 export const XLSX_MAX_BYTES = 5 * 1024 * 1024;
 /**
- * What the workbook's parts may inflate to, counted as they inflate. Everything
- * is held in memory, so this is the bound on it. The ratio is above deflate's
- * best (about 1032 to 1), so never refuses on its own: a sheet of repeated cells
- * honestly packs past 100 to 1, and the total already bounds the memory.
+ * What the workbook's parts may inflate to, counted as they inflate. The XML parts
+ * are held in memory and inflating costs about five times what comes out in
+ * short-lived buffers, so this is the bound on a request's memory: about 75 MiB at
+ * worst. A sheet at the cell limit is about 4 MB of XML. The ratio is above
+ * deflate's best (about 1032 to 1), so never refuses on its own: a sheet of
+ * repeated cells honestly packs past 100 to 1, and the total already bounds it.
  */
-export const XLSX_UNZIP_LIMITS: UnzipLimits = { total: 16 * 1024 * 1024, entry: 8 * 1024 * 1024, ratio: 2000, entries: 1000 };
+export const XLSX_UNZIP_LIMITS: UnzipLimits = { total: 8 * 1024 * 1024, entry: 8 * 1024 * 1024, ratio: 2000, entries: 1000 };
 /** The farthest row and column a cell holding something may sit in, and their product. */
 export const XLSX_MAX_ROWS = 5_000;
 export const XLSX_MAX_COLUMNS = 100;
@@ -55,9 +57,6 @@ function zipRefusal(err: ZipLimitError): Refused {
   }
   if (err.limit === "entries") {
     return new Refused(`That .xlsx holds more than ${XLSX_UNZIP_LIMITS.entries} parts, which no patch sheet needs. ${SAVE_SMALLER}.`);
-  }
-  if (err.limit === "entry" || err.limit === "ratio") {
-    return new Refused(`One part of that .xlsx unpacks to more than ${formatBytes(XLSX_UNZIP_LIMITS.entry, { whole: true })}, which no patch sheet needs. ${SAVE_SMALLER}.`);
   }
   return new Refused(`That .xlsx unpacks to more than ${formatBytes(XLSX_UNZIP_LIMITS.total, { whole: true })}, which no patch sheet needs. ${SAVE_SMALLER}.`);
 }
@@ -501,7 +500,7 @@ export async function parseXlsx(base64: string): Promise<{ headers: string[]; ro
   const budget = new TextBudget();
   const ctx: SheetContext = { strings: readSharedStrings(parts.get(book.sharedStrings), budget), styles: readStyles(parts.get(book.styles)), epoch1904: book.epoch1904, dateCache: new Map() };
   const sheetPart = parts.get(book.sheet);
-  if (!sheetPart) throw new Error(`the workbook's first sheet (${book.sheet}) is missing`);
+  if (!sheetPart) throw new Error(`the workbook's first sheet (${book.sheet.slice(0, 80)}) is missing`);
   const sheet = readSheet(sheetPart, ctx, budget);
 
   // Every kept row holds something, so none is blank. The reply is counted on its own:

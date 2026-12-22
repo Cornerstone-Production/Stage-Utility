@@ -171,8 +171,8 @@ its last channel; label text around it (`Ch 3`, `#3`) is fine. A row whose chann
 is anything else (`1-2`, `1.5`, past the rack's last channel) is flagged before
 **Apply import** and left out.
 
-An Excel file is read from its first sheet only, up to 5 MB, 16 MB once unpacked
-(8 MB for any one part), and 5,000 rows, 100 columns (CV) and 100,000 cells,
+An Excel file is read from its first sheet only, up to 5 MB, 8 MB once unpacked,
+and 5,000 rows, 100 columns (CV) and 100,000 cells,
 counted to the farthest cell holding something. Empty rows and cells, formatted or
 not, cost nothing and do not count. A file past one of these is refused with the
 limit it hit. The usual cause is a stray value far below or to the right of the

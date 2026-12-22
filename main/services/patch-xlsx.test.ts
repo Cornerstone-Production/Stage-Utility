@@ -6,9 +6,11 @@
 //
 // The uploads crafted to cost memory or time run through the route in a child process under a
 // 512 MB heap cap, each built here and handed over as a file, and each must answer within
-// PROBE_MS with the peak resident size grown by less than PROBE_MIB. Every one of them was red
-// against the importer before this reader (faa84661b): out of heap, 17 s and more blocked, or
-// 300 to 650 MiB grown.
+// PROBE_MS with the peak resident size grown by less than PROBE_MIB. Against the importer before
+// this reader (faa84661b), the far cell hidden by a comment, a processing instruction or a decoy r
+// ran out of heap, 3 KB of open tags blocked for 18.8 s, a far empty row grew 570 MiB and the
+// floods 118 to 377 MiB; the far cell in plain sight, the lying header and the unlisted entry were
+// already refused there.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -114,6 +116,12 @@ describe("parseXlsx reads a real sheet as read-excel-file did", () => {
     assert.equal(headers[1], "Head 2b");
   });
 
+  it("reads text that is not ASCII, and entities, across the parser's read boundary", async () => {
+    const tail = Array.from({ length: 2_000 }, (_, i) => `<row r="${i + 4}"><c r="A${i + 4}" t="inlineStr"><is><t>é &amp; 日本 &#x1F3A4; ${i}</t></is></c></row>`).join("");
+    const { rows } = await readsAsBefore(await withTail(tail));
+    assert.equal(rows.at(-1)![0], "é & 日本 \u{1F3A4} 1999");
+  });
+
   it("reads a sheet at the column limit", async () => {
     const { headers, rows } = await readsAsBefore(await workbook(100, XLSX_MAX_COLUMNS));
     assert.equal(headers.length, XLSX_MAX_COLUMNS);
@@ -140,13 +148,12 @@ describe("parseXlsx refuses past its limits, saying which and what to do", () =>
     await assert.rejects(parseXlsx(Buffer.alloc(XLSX_MAX_BYTES + 1, 1).toString("base64")), refusedWith(/over the 5 MB the import reads\. Save the patch sheet/));
   });
 
-  it("refuses a small archive whose part, or whose parts together, unpack past the limits", async () => {
+  it("refuses a small archive whose parts unpack past the limit, one part or several", async () => {
     const bomb = zipSync({ "xl/worksheets/sheet1.xml": new Uint8Array(XLSX_UNZIP_LIMITS.entry + 1) });
     assert.ok(bomb.length < XLSX_MAX_BYTES, "the archive itself is under the upload limit");
-    await assert.rejects(parseXlsx(b64(bomb)), refusedWith(/One part of that \.xlsx unpacks to more than 8 MB.*Save the patch sheet/));
-    const part = new Uint8Array(XLSX_UNZIP_LIMITS.entry);
-    const parts = zipSync({ "xl/a.xml": part, "xl/b.xml": part, "xl/c.xml": part });
-    await assert.rejects(parseXlsx(b64(parts)), refusedWith(/That \.xlsx unpacks to more than 16 MB.*Save the patch sheet/));
+    await assert.rejects(parseXlsx(b64(bomb)), refusedWith(/unpacks to more than 8 MB.*Save the patch sheet/));
+    const half = new Uint8Array(XLSX_UNZIP_LIMITS.total / 2);
+    await assert.rejects(parseXlsx(b64(zipSync({ "xl/a.xml": half, "xl/b.xml": half, "xl/c.xml": half }))), refusedWith(/unpacks to more than 8 MB.*Save the patch sheet/));
   });
 
   it("refuses more rows than the limit", async () => {
@@ -252,6 +259,28 @@ const PROBES: Record<string, Probe> = {
   "attribute-flood": { build: () => withTail(`<row r="4"><c r="A4"${manyAttributes()}><v>1</v></c></row>`), status: 400, says: /attributes/ },
   "deep-nesting": { build: () => withTail(fill("<a>")), status: 400, says: /nests its tags/ },
   "long-comment": { build: () => withTail(`<!--${fill("x")}-->`), status: 400 },
+  "parts-past-the-total": { build: async () => editSheet(await withTail(fill("<row/>")), (x) => x.replace("</styleSheet>", `<x>${fill("<xf/>")}</x></styleSheet>`), "xl/styles.xml"), status: 400, says: /unpacks to more than 8 MB/ },
+  "parts-never-read": {
+    build: async () => {
+      const parts = unzipSync(await workbook(3, 3));
+      const half = new TextEncoder().encode("<a/>".repeat(Math.floor((XLSX_UNZIP_LIMITS.total - 64 * 1024) / 8)));
+      return Buffer.from(zipSync({ ...parts, "xl/a.xml": half, "xl/b.xml": half }));
+    },
+    status: 200,
+  },
+  // What the verifier's reader-versus-scanner cases became: a second r, a CDATA value, Excel's last row.
+  "duplicate-r": { build: () => withTail(`<row r="200000"><c r="A1" r="XFD200000"><v>1</v></c></row>`), status: 400 },
+  "same-name-attribute-flood": { build: () => withTail(`<row r="4"><c r="A4"${fill(' a="1"')}><v>1</v></c></row>`), status: 400 },
+  "cdata-in-far-cell": { build: () => withTail(`<row r="200000"><c r="XFD200000" t="inlineStr"><is><t><![CDATA[x]]></t></is></c></row>`), status: 200 },
+  "excel-last-row": { build: () => withTail(`<row r="1048576"/>`), status: 200 },
+  // Entities a DOCTYPE declares, nested to expand a billion-fold, in text and in an attribute.
+  "entity-expansion": {
+    build: async () => {
+      const decl = `<!DOCTYPE x [<!ENTITY a "aaaaaaaaaa">${["b", "c", "d", "e"].map((n, i) => `<!ENTITY ${n} "${`&${"abcd"[i]};`.repeat(10)}">`).join("")}]>`;
+      return editSheet(await withTail(`<row r="4"><c r="A4" t="inlineStr" x="&e;"><is><t>&e;&e;</t></is></c><c r="B4"><v>&e;</v></c></row>`), (x) => x.replace("?>", `?>${decl}`));
+    },
+    status: 400,
+  },
   "long-text": { build: () => withTail(`<row r="4"><c r="A4" t="inlineStr"><is><t>${fill("x")}</t></is></c></row>`), status: 400, says: /more than 4 MB of text/ },
 };
 
