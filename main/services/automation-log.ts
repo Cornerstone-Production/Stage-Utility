@@ -27,7 +27,10 @@ export const automationLog = {
   async init(): Promise<void> {
     // Newest first. Whatever add() recorded before the disk was read is newer than
     // what the disk holds, and replacing the list with the file's would drop it.
-    entries = [...entries, ...(await store.load())].slice(0, CAP);
+    // Read the list AFTER the await: spreading `entries` before it would copy the
+    // list as it was when the read began and drop what add() recorded meanwhile.
+    const disk = await store.load();
+    entries = [...entries, ...disk].slice(0, CAP);
     loaded = true;
   },
 

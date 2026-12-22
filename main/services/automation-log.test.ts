@@ -50,4 +50,14 @@ describe("automation log", () => {
     assert.deepEqual(automationLog.list(), []);
     assert.deepEqual(JSON.parse(fs.readFileSync(FILE, "utf8")), []);
   });
+
+  it("keeps an entry added while init is still reading the file", async (t) => {
+    let release!: (rows: AutomationLogEntry[]) => void;
+    t.mock.method(DataStore.prototype, "load", () => new Promise<AutomationLogEntry[]>((resolve) => (release = resolve)));
+    const initializing = automationLog.init();
+    automationLog.add(entry("during"));
+    release([entry("from-disk")]);
+    await initializing;
+    assert.deepEqual(automationLog.list().map((e) => e.ruleName), ["during", "from-disk"], "an entry added during the read was dropped");
+  });
 });
