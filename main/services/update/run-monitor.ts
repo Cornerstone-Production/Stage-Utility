@@ -8,10 +8,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { isRecord } from "../../types/is-record.js";
 import type { UpdateStatus } from "../../types/stage.js";
 import { getUserDataPath } from "../app-paths.js";
 import { parseJson } from "../parse-json.js";
 import { plural } from "../plural.js";
+import { replyText } from "../reply-error.js";
 import { scrubError } from "../scrub.js";
 import { armTimeout, clearedInterval } from "../timers.js";
 import { logUpdateEvent } from "../update-log.js";
@@ -164,13 +166,18 @@ export class RunMonitor {
     }
   }
 
-  /** The last run's result file (written by scripts/update.*, install.*, the brew script). */
+  /** The last run's result file (written by scripts/update.*, install.*, the brew script).
+   *  Every client gets it in the status, so each field is taken only as its own type, and
+   *  the log (git's and npm's output, which name files on the server) as a reply may carry it. */
   readResult(): UpdateStatus["lastResult"] {
     try {
-      const raw = readPowerShellText(this.resultFile());
-      const r = JSON.parse(raw) as { ok?: boolean; finishedAt?: string; log?: string };
-      if (typeof r.ok !== "boolean") return null;
-      return { ok: r.ok, finishedAt: r.finishedAt ?? "", log: r.log ?? null };
+      const r: unknown = JSON.parse(readPowerShellText(this.resultFile()));
+      if (!isRecord(r) || typeof r.ok !== "boolean") return null;
+      return {
+        ok: r.ok,
+        finishedAt: typeof r.finishedAt === "string" ? r.finishedAt : "",
+        log: typeof r.log === "string" ? replyText(r.log) : null,
+      };
     } catch {
       return null;
     }
