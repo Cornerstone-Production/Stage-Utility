@@ -215,7 +215,7 @@ describe("the live row stays centred while the layout settles", () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
-    let wide = true;
+    let wide: boolean;
     try {
       flushSync(() => root.render(el()));
       wide = document.querySelector("table") !== null;
