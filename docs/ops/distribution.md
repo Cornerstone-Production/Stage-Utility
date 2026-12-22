@@ -147,11 +147,31 @@ the releases API lists for the asset; no checksum file is published beside them.
 release made before GitHub began serving asset digests (2025) has none, and its zips
 cannot be verified, so a server running one refuses them. A tree without the
 build script skips the job and releases as before. The two architectures build
-independently: one that fails, is cancelled or never gets a runner releases without
-its zip and signature rather than stopping the release, and the other's are attached
-as usual (the archives are built beside them, but publishing waits for both, up to
-their 60-minute timeout). Macs on the missing architecture whose server runs that
-version cannot install the helper until the server updates.
+independently, and the archives are built beside them, but publishing waits for both,
+up to their 60-minute timeout.
+
+An architecture that fails, is cancelled or never gets a runner is handled by the kind of
+release:
+
+- **A beta** is published without that zip and its signature, with an error annotation
+  naming the architecture. The next beta carries it.
+- **A stable release** is not published. The artifacts job stops before `gh release
+  create` with an error naming the architecture:
+
+  ```
+  Mac output helper: no helper build for arm64, so v1.31.1 is not published: a stable release cannot be added to once it is out. Re-run failed jobs on this run to build arm64 and publish v1.31.1 with every asset; nothing is tagged or bumped again.
+  ```
+
+  The tag stays pushed with no release, which no server updates to. Press **Re-run failed
+  jobs** on that run (`gh run rerun <run-id> --failed`) within a week. GitHub re-runs the
+  failed jobs and the jobs that need them, so the helper builds again, the `sign` job signs
+  both zips, and the artifacts job publishes every asset. The jobs that succeeded are not
+  re-run and keep their outputs, so the release job does not bump or tag again, and the
+  archives are taken from the first attempt's artifact, which is kept for 7 days. If the
+  helper job shows as cancelled and the re-run leaves it out, re-run that job from its own
+  page instead; that also re-runs the jobs after it. Do not press **Re-run all jobs**: the
+  release job runs again, finds the version already tagged, and stands down, publishing
+  nothing.
 
 The assets are made before the release is created, because releases in this
 repository are immutable: a published release cannot be added to, so a missing asset
@@ -163,9 +183,10 @@ each missing file, on the run page and in the log:
 [release] v1.29.1-beta.5 published without: StageUtilityOutput-x86_64.zip, StageUtilityOutput-x86_64.zip.sig; a published release cannot be added to, so the next release carries them
 ```
 
-Re-running the failed jobs of such a run builds what failed but cannot attach it: the
-artifacts job finds the release published, skips creating it, and names the gap again.
-It never bumps or tags a second time; the release job that did is not re-run.
+Re-running the failed jobs of a beta published that way builds what failed but cannot
+attach it: the artifacts job finds the release published, skips creating it, and names
+the gap again. It never bumps or tags a second time; the release job that did is not
+re-run.
 
 The app is compiled fresh for every release, since the version is stamped into it and
 the helper's updater compares that. What is cached between release runs is the

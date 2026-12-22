@@ -39,10 +39,11 @@ describe("expectedAssets", () => {
 
   it("is told the architectures the helper job builds", () => {
     const wf = parse(fs.readFileSync(path.join(HERE, "..", ".github", "workflows", "release.yml"), "utf8")) as {
-      jobs: Record<string, { strategy?: { matrix?: { arch?: string[] } }; steps?: { env?: Record<string, string> }[] }>;
+      jobs: Record<string, { env?: Record<string, string>; strategy?: { matrix?: { arch?: string[] } }; steps?: { env?: Record<string, string> }[] }>;
     };
-    const told = wf.jobs["artifacts"]?.steps?.map((s) => s.env?.["ARCHES"]).filter(Boolean);
-    assert.deepEqual(told, [wf.jobs["helper"]?.strategy?.matrix?.arch?.join(" ")]);
+    // Once, for the whole job: the helper check and this step read the same list.
+    assert.deepEqual(wf.jobs["artifacts"]?.steps?.map((s) => s.env?.["ARCHES"]).filter(Boolean), []);
+    assert.equal(wf.jobs["artifacts"]?.env?.["ARCHES"], wf.jobs["helper"]?.strategy?.matrix?.arch?.join(" "));
   });
 });
 

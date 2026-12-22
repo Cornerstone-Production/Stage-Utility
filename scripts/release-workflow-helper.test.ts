@@ -42,6 +42,7 @@ interface Job {
   outputs?: Record<string, string>;
   permissions?: Record<string, string>;
   environment?: string;
+  env?: Record<string, string>;
   steps?: Step[];
 }
 const doc = parse(fs.readFileSync(WORKFLOW, "utf8")) as { on?: { push?: { branches?: string[] } }; jobs: Record<string, Job> };
@@ -332,16 +333,68 @@ describe("the helper's download reaches the release", () => {
     assert.deepEqual(r.attached, TARBALLS);
   });
 
-  it("says so, with an error annotation, only when the helper build failed or was cancelled", () => {
-    const say = artifacts.steps?.find((st) => st.run?.includes("::error") && st.if?.includes("needs.helper.result"));
-    assert.ok(say, "no step annotates a failed helper build");
-    for (const [result, want] of [["failure", true], ["cancelled", true], ["success", false], ["skipped", false]] as const) {
-      assert.equal(evaluate(say.if as string, { published: "true", present: "true", helperResult: result }), want, `helper ${result}`);
+  const check = artifacts.steps?.find((st) => st.name === "Check the Mac output helper");
+
+  /** The check step's own shell, run on a temp tree: the zips that were downloaded, a tagged tree with or without the build script. */
+  function runCheck({ pre, zips, script = true }: { pre: string; zips: string[]; script?: boolean }) {
+    assert.ok(check?.run, "no step checks the helper builds before the release is created");
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-check-"));
+    try {
+      if (script) {
+        fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
+        fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), "#!/bin/sh\n");
+      }
+      const dir = path.join(tree, String(download?.with?.["path"]));
+      fs.mkdirSync(dir, { recursive: true });
+      for (const z of zips) fs.writeFileSync(path.join(dir, z), "x");
+      // The step's env as the runner hands it over: the job's ARCHES, the release job's outputs.
+      assert.equal(check.env?.["PRE"], "${{ needs.release.outputs.prerelease }}");
+      assert.equal(check.env?.["V"], "${{ needs.release.outputs.version }}");
+      const r = spawnSync("bash", ["-c", check.run], { cwd: tree, encoding: "utf8", env: { PATH: process.env.PATH ?? "", ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre } });
+      return { status: r.status, out: r.stdout + r.stderr };
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
     }
-    assert.match(say.run as string, /::error title=Mac output helper::.*failed or was cancelled.*released without StageUtilityOutput/);
-    // The release is still created, and not behind that condition: only an existing release skips it.
-    assert.equal(create?.if, "steps.existing.outputs.exists == 'false'", "the create step must not be conditional on the helper");
-    assert.ok((artifacts.steps ?? []).indexOf(say) < (artifacts.steps ?? []).indexOf(create as Step), "the annotation comes before the release is created");
+  }
+
+  it("stops a stable release that is missing a helper build, before it is published, naming the architecture and the re-run", () => {
+    // v1.31.0: arm64 never got a runner and the stable release went out without it.
+    const r = runCheck({ pre: "false", zips: ["StageUtilityOutput-x86_64.zip"] });
+    assert.equal(r.status, 1, "a stable release missing arm64 was not stopped");
+    assert.match(r.out, /::error title=Mac output helper::no helper build for arm64, so v1\.2\.3 is not published.*Re-run failed jobs/);
+    assert.doesNotMatch(r.out, /x86_64/, "names an architecture that built");
+    const both = runCheck({ pre: "false", zips: [] });
+    assert.equal(both.status, 1);
+    assert.match(both.out, /no helper build for arm64 x86_64/);
+    // The stop is a failed step, so every later step, the create among them, is skipped:
+    // none of them may carry a status function that runs it anyway.
+    const steps = artifacts.steps ?? [];
+    const at = steps.indexOf(check!);
+    assert.ok(at >= 0 && at < steps.indexOf(create as Step), "the check does not come before the release is created");
+    assert.ok(steps.indexOf(download as Step) < at, "the check does not come after the zips are downloaded");
+    for (const st of steps.slice(at + 1)) assert.doesNotMatch(st.if ?? "", /always\(\)|failure\(\)|cancelled\(\)/, `${st.name} runs after a stopped release`);
+    assert.equal(check?.if, undefined, "the check is conditional");
+    assert.equal(check?.["continue-on-error" as keyof Step], undefined, "the check cannot stop anything");
+  });
+
+  it("still publishes a beta that is missing a helper build, with an error annotation", () => {
+    const r = runCheck({ pre: "true", zips: ["StageUtilityOutput-x86_64.zip"] });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /::error title=Mac output helper::no helper build for arm64, so v1\.2\.3 is released without StageUtilityOutput/);
+  });
+
+  it("lets a release through when every architecture built, or when the tree has no helper", () => {
+    const all = ["StageUtilityOutput-arm64.zip", "StageUtilityOutput-x86_64.zip"];
+    for (const pre of ["true", "false"]) {
+      const r = runCheck({ pre, zips: all });
+      assert.equal(r.status, 0, r.out);
+      assert.doesNotMatch(r.out, /::error/);
+    }
+    const none = runCheck({ pre: "false", zips: [], script: false });
+    assert.equal(none.status, 0, none.out);
+    assert.doesNotMatch(none.out, /::error/);
+    // The create step is not itself conditional on the helper: only an existing release skips it.
+    assert.equal(create?.if, "steps.existing.outputs.exists == 'false'");
     assert.ok((artifacts.if as string).includes("always()"));
   });
 });

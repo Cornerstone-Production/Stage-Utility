@@ -841,7 +841,9 @@ jobs:
           name: archives
           path: dist/
           if-no-files-found: error
-          retention-days: 1
+          # A week, not a day: "Re-run failed jobs" after a stable release stopped for
+          # a missing helper does not re-run this job, and publishes this artifact.
+          retention-days: 7
 
   # Downloadable installs, attached to the release the job above just published.
   #
@@ -851,11 +853,11 @@ jobs:
   # checked against their published hashes. Five archives take about half a minute.
   artifacts:
     # `helper` is a need so its zips can go into the release in the one create
-    # call. It cannot stop the release, since the `always()` below runs this job
-    # whether the helper was skipped, failed, cancelled or passed, but it can
-    # delay it: the archives wait for the helper job to finish, up to its 60
-    # minute timeout plus any wait for a macOS runner. A failed or cancelled
-    # helper is announced by the error step below.
+    # call. The `always()` below runs this job whether the helper was skipped,
+    # failed, cancelled or passed, and the archives wait for the helper job to
+    # finish, up to its 60 minute timeout plus any wait for a macOS runner. A
+    # missing helper build stops a stable release before it is published, and is
+    # announced on a beta: the "Check the Mac output helper" step below.
     needs: [release, archives, helper-gate, helper, sign]
     # `always()`, not the default success(): once the tag is pushed the
     # archives must follow whatever happens to the release job afterwards — a
@@ -870,6 +872,10 @@ jobs:
     environment: release
     permissions:
       contents: write
+    env:
+      # The helper job's architectures, for the helper check and the missing-asset
+      # step (scripts/release-assets.test.ts holds them equal).
+      ARCHES: arm64 x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -895,25 +901,51 @@ jobs:
         # Every architecture that built and verified, whether or not the other
         # did. `needs.helper.result` is the whole matrix's, so gating on it once
         # dropped arm64's good zip because x86_64 never got a runner (v1.29.1-beta.5).
-        # A missing architecture leaves the release without it, and the installer
-        # does NOT recover from that: a Mac on that architecture whose server runs
-        # this version cannot install the helper until the server updates to a
-        # release that has it. The last step names what is missing.
+        # A missing architecture stops a stable release and leaves a beta without
+        # it (the next step), and the installer does NOT recover from a release
+        # without it: a Mac on that architecture whose server runs that version
+        # cannot install the helper until the server updates to one that has it.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: output-helper-*
           merge-multiple: true
           path: helper-dist
 
-      - name: Say so when the Mac output helper failed
-        # The tag is already pushed, so the release is still created, without the
-        # helper. This only makes the gap visible in the run instead of leaving a
-        # green job that shipped a release Macs cannot install the helper from.
-        if: ${{ needs.helper.result == 'failure' || needs.helper.result == 'cancelled' }}
+      # By the zips that are here, not by `needs.helper.result`: an architecture is
+      # present when a job built and uploaded it, whichever job that was. And by the
+      # tagged tree, not the helper-gate's answer, so a gate that failed cannot read
+      # as "no helper".
+      #
+      # A beta is published without the missing architecture: a tag with no release
+      # is a deployment that cannot update, and the next hour's beta carries it. A
+      # stable release is not. It cannot be added to once it is out, and the next
+      # stable can be weeks away (v1.31.0 went out without arm64), so the run stops
+      # here, before anything is published, and "Re-run failed jobs" builds what is
+      # missing and publishes the whole set. The tag stays pushed with no release
+      # meanwhile, which no updater installs, and the re-run does not tag again: the
+      # release job succeeded, so it is not re-run.
+      - name: Check the Mac output helper
         env:
           V: ${{ needs.release.outputs.version }}
+          PRE: ${{ needs.release.outputs.prerelease }}
         run: |
-          echo "::error title=Mac output helper::a helper build failed or was cancelled, so v$V is released without StageUtilityOutput for that architecture (the last step names each missing file). Those Macs cannot install the helper until their server updates to a release that has it."
+          set -euo pipefail
+          if [ ! -f helper/macos/build-app.sh ]; then exit 0; fi
+          missing=()
+          for arch in $ARCHES; do
+            if [ ! -f "helper-dist/StageUtilityOutput-$arch.zip" ]; then missing+=("$arch"); fi
+          done
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "[release] v$V has a Mac output helper build for each of: $ARCHES"
+            exit 0
+          fi
+          list="${missing[*]}"
+          if [ "$PRE" = true ]; then
+            echo "::error title=Mac output helper::no helper build for $list, so v$V is released without StageUtilityOutput for it (the last step names each missing file). Those Macs cannot install the helper until their server updates to a release that has it."
+          else
+            echo "::error title=Mac output helper::no helper build for $list, so v$V is not published: a stable release cannot be added to once it is out. Re-run failed jobs on this run to build $list and publish v$V with every asset; nothing is tagged or bumped again."
+            exit 1
+          fi
 
       - name: Fetch the release signatures
         # Only from a sign job that succeeded. Without them the release is still
@@ -931,11 +963,12 @@ jobs:
       # release cannot be added to, so v1.9.2 shipped with no downloads and every
       # install command that resolves releases/latest broke. Prereleases were
       # unaffected, which is why this survived the whole beta line.
-      # A rerun of this job (after a helper that never got a runner, say) finds
-      # the release already published. Releases here are immutable once
-      # published, so there is nothing to add to and nothing to create: the run
-      # skips the create rather than failing on it, and the last step names what
-      # the release is missing.
+      # A rerun of this job after it published (a beta whose helper never got a
+      # runner, say) finds the release already published. Releases here are
+      # immutable once published, so there is nothing to add to and nothing to
+      # create: the run skips the create rather than failing on it, and the last
+      # step names what the release is missing. A stable release stopped by the
+      # helper check above is not published yet, so its rerun creates it.
       - name: Is the release published already
         id: existing
         env:
@@ -1048,7 +1081,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.release.outputs.version }}
           HELPER: ${{ needs.helper-gate.outputs.present }}
-          ARCHES: arm64 x86_64
         run: |
           set -euo pipefail
           PRESENT=$(gh release view "v$V" --json assets --jq '.assets[].name')
