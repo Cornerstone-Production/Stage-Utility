@@ -184,8 +184,11 @@ function idFor(row: Partial<HistoryMilestone>, seen: Map<string, number>): strin
 function reportSkipped(skipped: string[]): void {
   for (const label of skipped) {
     // A row with no label (a null, a number, or an entry without one) has none to quote.
-    const name = label ? `milestone "${scrub(label)}"` : "a milestone entry with no label";
-    console.log(`[history] ${name} has no valid date, skipped`);
+    if (!label) {
+      console.log("[history] a milestone entry with no label has no valid date, skipped");
+      continue;
+    }
+    console.log(`[history] milestone "${scrub(label)}" has no valid date, skipped`);
   }
 }
 
