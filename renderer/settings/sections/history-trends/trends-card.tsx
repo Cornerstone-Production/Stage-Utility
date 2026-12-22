@@ -531,8 +531,7 @@ export function TrendsCard({
   const series = useMemo<ChartSeries[]>(() => {
     const byType = groupByType(ranged);
     // Order decides only which line draws on top; the COLOUR no longer follows
-    // it — see colorIndexes. It used to, and that is how The Gathering was
-    // blue on Attendance and green on Sound.
+    // it — see colorIndexes.
     const order = tiles.map((t) => t.serviceTypeId ?? "").filter((k) => byType.has(k));
     for (const k of byType.keys()) if (!order.includes(k)) order.push(k);
     // A type with no reading AT ALL for the chosen sound metric keeps its LEGEND
@@ -644,10 +643,7 @@ export function TrendsCard({
     const endMs = maxOf(ranged.map((r) => r.t));
     // `seriesId` is the chart's name for the same thing `serviceTypeId` names
     // here, and it is what scopes the mark: a milestone against one type draws
-    // only while that type's line does, in that line's colour. The field was
-    // stored and documented and then dropped on the way to the chart, so a
-    // milestone somebody had scoped to the Youth service drew across the
-    // Weekend line in the neutral grey of one that belonged to everything.
+    // only while that type's line does, in that line's colour.
     return trendMilestones(stored, ranged, { startMs, endMs }).map((m) => ({
       ...m,
       seriesId: m.serviceTypeId ?? undefined,

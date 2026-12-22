@@ -626,10 +626,7 @@ export function typeTrends(
   for (const [key, all] of groupByType(recordings)) {
     // ONE derivation, shared by `everyDay` (the headline and its comparison
     // basis, below) and `days` (the sparkline and the chart's line), so the
-    // tile's headline and the last node on the line are the same number. They
-    // were not: the headline was a mean over every recording and the line was
-    // too, and once the line became per-day the tile would have been quoting a
-    // different statistic under it.
+    // tile's headline and the last node on the line are the same number.
     const sorted = all.slice().sort(byTime);
     const everyDay = dayServices(sorted, measure);
     const days = dailyValues(sorted, measure, clock);
@@ -864,8 +861,7 @@ export function rangeLabel(range: RangeWeeks): string {
  *
  * "8w" is a button and "last 8 weeks" is prose, and All needs a different shape
  * of phrase entirely: "last all weeks" is not a thing, and "last 0 weeks" is
- * worse. The subtitle used to name a fixed eight-day window, which was true when
- * the tile averaged one and is now three numbers on one card that disagree.
+ * worse.
  */
 export function rangeSpan(range: RangeWeeks): string {
   return range === "all" ? "every recorded day" : `last ${range} weeks`;
