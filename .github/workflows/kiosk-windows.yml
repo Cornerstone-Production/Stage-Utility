@@ -64,6 +64,7 @@ jobs:
           - no-redirect-refusal
           - no-server-owner-check
           - no-setowner-link-flag
+          - no-state-lock
           - no-task-enable
           - no-updater-child-owner
     steps:

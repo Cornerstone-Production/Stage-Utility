@@ -328,7 +328,7 @@ build toolchain — installed or to update. About 45 to 55 MB compressed and 150
 disk, most of it the runtime.
 
 The server is bundled into one file, `server.mjs`, with its pure-JavaScript
-packages (`fflate`, `read-excel-file`, `write-excel-file`) inside it. One package
+packages (`fflate`, `sax`, `write-excel-file`) inside it. One package
 cannot be: `sharp`, which converts stage-plot backgrounds, loads a compiled image
 library for the machine it runs on. The bundle leaves it as an import, and each
 archive carries a `node_modules/` beside `server.mjs` holding `sharp`, its JavaScript

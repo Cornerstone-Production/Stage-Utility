@@ -133,10 +133,8 @@ export function PatchWeekly({
               lines beside its select. */}
           <div className="flex flex-col gap-1 text-caption1">
             <span className="min-w-0 font-medium text-fg">This week{plan.planTitle ? ` · ${plan.planTitle}` : ""}</span>
-            {/* The per-plan override is the one assignment no delete path
-                cleans up: removing a variant clears it from byServiceType and
-                leaves byPlan pointing at it. The Select keeps that id visible
-                rather than reading as "Use standing". */}
+            {/* A file saved before deleting a variant cleared its plans' overrides can still name
+                one that is gone. The Select keeps that id visible rather than reading as "Use standing". */}
             <Select value={planEntry?.variantId ?? ""} onValueChange={(v) => setPlanVariant(plan.planId!, v)}>
               <SelectTrigger className="h-6 w-full px-2"><SelectValue /></SelectTrigger>
               <SelectContent>

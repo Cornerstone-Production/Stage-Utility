@@ -28,7 +28,7 @@ import path from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { killIfStillOurs, ownProcess, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
+import { killIfStillOurs, ownProcess, pidOrThrow, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { FIRST_SIGNED } from "./update-gate.ts";
@@ -213,7 +213,7 @@ function exited(pid: number): boolean {
 /** The pid of a process that has exited: the server is gone. */
 function gonePid(): number {
   const pid = standInServer();
-  process.kill(pid, "SIGKILL");
+  process.kill(pidOrThrow(pid), "SIGKILL");
   assert.equal(exited(pid), true, `pid ${pid} did not exit`);
   return pid;
 }
