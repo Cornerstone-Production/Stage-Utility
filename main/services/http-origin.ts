@@ -40,7 +40,10 @@ export function hostnameOf(value: string | undefined | null): string | null {
  * No Origin header  → not a browser cross-site request (Companion, curl, a
  *                     script, or a same-origin navigation). Allowed.
  * Origin present    → its hostname must match the Host it was sent to.
- * Origin: "null"    → a sandboxed iframe or opaque origin. Rejected.
+ * Origin: "null"    → an opaque origin: a sandboxed iframe, a file:// or data:
+ *                     page, a request after a cross-origin redirect. Rejected
+ *                     before parsing, since "null" read as a host would equal
+ *                     a Host of `null`.
  *
  * Ports are ignored so the Vite dev proxy (:3000 → :8788) keeps working, and so
  * the friendly port 80 and 8788 interoperate.
@@ -52,6 +55,7 @@ export function hostnameOf(value: string | undefined | null): string | null {
  */
 export function isCrossOrigin(origin: string | undefined, host: string | undefined): boolean {
   if (!origin) return false;
+  if (origin.trim().toLowerCase() === "null") return true;
   const from = hostnameOf(origin);
   const to = hostnameOf(host);
   return from === null || to === null || from !== to;
