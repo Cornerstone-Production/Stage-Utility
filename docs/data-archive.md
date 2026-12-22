@@ -60,8 +60,9 @@ quiet. A manifest that cannot be written is said on an `[spl-recorder]` line. Th
 rows are on disk regardless and nothing reads them through it; the folder keeps
 its older manifest, or none, until the service closes again or is merged.
 
-A History merge, or an archive import, that rewrites a service's folder holds it
-until it finishes. Rows recorded for that service meanwhile wait in memory and are
+A History merge that rewrites a service's folder holds it until it finishes; an
+archive import holds each service's folder only while it writes that service's
+files. Rows recorded for that service meanwhile wait in memory and are
 written, in the order they were recorded, the moment it lets go, whether it
 succeeded or failed; a merge writes those of the service it removed into the one
 it kept. An `[archive]` line says how many rows waited and for how long, and

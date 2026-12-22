@@ -720,22 +720,23 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // Raw files. A null dir means the service predates the archive and has none.
   // Merging unions whole rows, counting copies; replacing overwrites the file outright.
   const rawFilesFailed: { file: string; reason: string }[] = [];
-  // Held while they are written: a row the recorder appended between the read
-  // of a file below and its write was written over.
-  const writing = touched.filter((s) => s.dir).map((s) => serviceDirName(s.serviceKey, s.serviceDate));
+  // Each service's folder is held while its files are written: a row the
+  // recorder appended between the read of a file below and its write was
+  // written over. One at a time, so a folder is held for its own files only.
   // Entries taken in hand, so a stop can say which were not.
   const attempted = new Set<string>();
-  try {
-    await sampleArchive.withHold(
-      writing,
-      async () => {
-        for (const s of touched) {
-          if (!s.dir) continue;
-          // s.dir is the manifest's claim: used only to match entry names; the
-          // destination is recomputed by serviceDirName, so a crafted manifest cannot
-          // walk out of the archive root.
-          const prefix = `archive/${s.dir}/`;
-          const dirName = serviceDirName(s.serviceKey, s.serviceDate);
+  let stopped: HoldStoppedError | null = null;
+  for (const s of touched) {
+    if (!s.dir) continue;
+    // s.dir is the manifest's claim: used only to match entry names; the
+    // destination is recomputed by serviceDirName, so a crafted manifest cannot
+    // walk out of the archive root.
+    const prefix = `archive/${s.dir}/`;
+    const dirName = serviceDirName(s.serviceKey, s.serviceDate);
+    try {
+      await sampleArchive.withHold(
+        [dirName],
+        async () => {
           for (const name of files.names()) {
             if (!name.startsWith(prefix)) continue;
             const dest = rawDestination(name, dirName);
@@ -759,12 +760,16 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
               sampleArchive.endWrite();
             }
           }
-        }
-      },
-      IMPORT_STOPPED,
-    );
-  } catch (err) {
-    if (!(err instanceof HoldStoppedError)) throw err;
+        },
+        IMPORT_STOPPED,
+      );
+    } catch (err) {
+      if (!(err instanceof HoldStoppedError)) throw err;
+      stopped = err;
+      break;
+    }
+  }
+  if (stopped) {
     // A recording outranked the import: every file it had not taken in hand is
     // said, so importing the archive again brings them in. Records already landed.
     for (const s of touched) {
@@ -773,7 +778,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       for (const name of files.names()) {
         if (!name.startsWith(prefix) || attempted.has(name)) continue;
         const dest = rawDestination(name, serviceDirName(s.serviceKey, s.serviceDate));
-        if (dest) rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason: err.message });
+        if (dest) rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason: stopped.message });
       }
     }
   }

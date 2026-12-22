@@ -126,3 +126,41 @@ test("an import whose service fills its hold stops between files, says which it 
   assert.deepEqual(((await readArchiveRows(dir, "spl")) ?? []).map((r) => r.dbA).sort(), ["70", "71", "72"]);
   assert.deepEqual(((await readArchiveRows(dir, "attendance")) ?? []).map((r) => r.attendance), ["7"]);
 });
+
+test("an import holds one service's folder at a time: another service's row lands while it writes the next", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const keys = ["st1:pX:t1", "st1:pY:t1"];
+  for (const k of keys) {
+    await splHistoryStore.upsert({ ...(record("Plan") as object), serviceKey: k } as never);
+    sampleArchive.recordSpl({ serviceKey: k, serviceDate: DATE }, "i1", "Song", { dbA: 60 });
+  }
+  await sampleArchive.flush();
+  const zip = await buildArchive();
+  for (const k of keys) await splHistoryStore.upsert({ ...(record("Plan (edited)") as object), serviceKey: k } as never);
+
+  const dirs = keys.map((k) => serviceDirPath(k, DATE));
+  const realRename = fsp.rename;
+  let firstDir = null as string | null;
+  let landed = null as string[] | null;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    const dir = dirs.find((d) => String(to).startsWith(d + path.sep));
+    if (dir && firstDir === null) firstDir = dir;
+    if (dir && firstDir !== null && dir !== firstDir && landed === null) {
+      // Writing the second service: the first one's folder is not held any more.
+      const first = keys[dirs.indexOf(firstDir)]!;
+      sampleArchive.recordSpl({ serviceKey: first, serviceDate: DATE }, "i1", "Song", { dbA: 61 });
+      await Promise.race([sampleArchive.flush(path.basename(firstDir)), wait(SETTLE_MS)]);
+      landed = ((await readArchiveRows(firstDir, "spl")) ?? []).map((r) => r.dbA!);
+    }
+    await (realRename as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    await importArchive(zip, { mode: "merge" });
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  assert.ok(landed, "the hook never fired");
+  assert.ok(landed.includes("61"), "a service the import had finished with was still held while it wrote another");
+});
