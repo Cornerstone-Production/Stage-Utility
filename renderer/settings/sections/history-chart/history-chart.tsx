@@ -555,7 +555,8 @@ export function HistoryChart({
           </LegendToggle>
         );
       })}
-      {/* The swatch is the mark itself, in the
+      {/* The peak triangle, NAMED: the first thing anybody asked about the sound
+          chart was what its mark was. The swatch is the mark itself, in the
           primary series' colour. */}
       {peakPoints.length > 0 && (
         <span data-legend-peak-mark className="inline-flex items-center gap-1.5">

@@ -6,6 +6,7 @@
 // the stat strip's scale, and a nav that highlights the section you are looking
 // at.
 //
+// The KPIs are the page's summary.
 //
 // NOT unit-tested, because jsdom cannot see it: `position: sticky`, the
 // horizontal scroller the KPI row becomes on a phone, and the separator before

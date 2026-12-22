@@ -9,7 +9,6 @@
 // (baptisms/trends-card.tsx — a different file, easy to confuse with the one
 // above) does not use this module at all: it reuses Sparkline and pctChange
 // from history-trends directly.
-//
 
 export {
   HistoryChart,

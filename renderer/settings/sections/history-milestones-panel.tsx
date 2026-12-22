@@ -6,6 +6,8 @@
 // of one type; those are not editable here because they are not an opinion —
 // they are a fact about the recordings, re-derived on every read.
 //
+// In Advanced rather than on History itself: it is a short list somebody edits
+// twice a year, and the History tab is a reading surface.
 //
 // The store REFUSES a date it cannot draw (see history-milestones-store.ts), so
 // a bad one comes back as a failure toast rather than as a row that silently
