@@ -728,52 +728,59 @@ export const slotsStore = {
   },
 
   /** Drop one plan's override. Resolves TRUE when there was one to drop, so the
-   *  caller can tell "reverted" from "there was nothing to revert". */
+   *  caller can tell "reverted" from "there was nothing to revert".
+   *
+   *  Judged in the write's turn, on the file the write is built on: read before
+   *  the queue, a revert queued behind a save of that plan found nothing and left
+   *  the save standing, and two reverts at once both reported one. */
   async clearOverride(boardId: string, planId: string): Promise<boolean> {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
-    const existing = await this.getOverride(boardId, planId);
-    if (!existing) return false;
+    let cleared = false;
     await mutate((file) => {
       const byPlan = file.overrides.get(boardId);
-      if (!byPlan?.has(planId)) return null;
+      if (!byPlan || !readableOverride(boardId, planId, byPlan.get(planId))) return null;
       byPlan.delete(planId);
       if (byPlan.size === 0) file.overrides.delete(boardId);
+      cleared = true;
       return file;
     });
-    return true;
+    return cleared;
   },
 
   /**
    * Make a plan's override the service type's default, then drop the override
-   * ("Set as default").
+   * ("Set as default"). Resolves with the override promoted, or null when there
+   * was none, or its slot list could not be read.
    *
    * Use the override's service type so promotion cannot target the wrong default.
+   * Read in the write's turn, as clearOverride is: read before the queue, a
+   * promote behind a revert reported promoting what was already gone, and one
+   * behind a save answered with the slots the save replaced.
    */
   async promoteOverride(boardId: string, planId: string): Promise<SlotsOverride | null> {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
-    const existing = await this.getOverride(boardId, planId);
-    if (!existing) return null;
-    assertSafeKey(existing.serviceTypeId, "serviceTypeId");
-    let promoted = true;
+    let promoted = null as SlotsOverride | null;
     await mutate((file) => {
       const byPlan = file.overrides.get(boardId);
       const override = byPlan?.get(planId);
-      if (!byPlan || !override) return null;
+      const read = readableOverride(boardId, planId, override);
+      if (!byPlan || !override || !read) return null;
+      assertSafeKey(read.serviceTypeId, "serviceTypeId");
       // A slot list that is not a list reads as no slots: promoting it would
       // empty the default and drop what the file holds. Left as it is instead.
       if (!Array.isArray(override.slots)) {
-        promoted = false;
         console.warn(`[slots] ${scrub(wherePlan(boardId, planId))}: the slot list is not a list, so it is not promoted; it stays saved as it is`);
         return null;
       }
-      writeInto(file, { boardId, target: { kind: "default", serviceTypeId: override.serviceTypeId }, slots: override.slots });
+      writeInto(file, { boardId, target: { kind: "default", serviceTypeId: read.serviceTypeId }, slots: override.slots });
       byPlan.delete(planId);
       if (byPlan.size === 0) file.overrides.delete(boardId);
+      promoted = read;
       return file;
     });
-    return promoted ? existing : null;
+    return promoted;
   },
 
   /**
