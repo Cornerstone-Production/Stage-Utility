@@ -63,11 +63,7 @@ export function ActionPane({
   // to a click elsewhere. A tab close or a reload runs no unmount, so the page leaving sends it
   // too, as the one keepalive request the write is (POST /api/automation/owned-press).
   useEffect(() => {
-    const sendPending = () => {
-      if (!pendingRef.current) return;
-      clearTimeout(pendingRef.current.timer);
-      pendingRef.current.send();
-    };
+    const sendPending = () => pendingRef.current?.send();
     const stopListening = flushOnPageLeave(sendPending);
     return () => {
       stopListening();
@@ -83,12 +79,17 @@ export function ActionPane({
     // A command with a field still blank would be refused by the server, and a
     // Button bound to a command that refuses is worse than one bound to nothing.
     if (!spec || validateParams(spec.params, next.params).length > 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const send = () => {
+      clearTimeout(timer);
       pendingRef.current = null;
       void onWrite({ name: spec.label, action: { id: next.actionId, params: next.params } });
     };
     if (delayMs <= 0) send();
-    else pendingRef.current = { timer: setTimeout(send, delayMs), send };
+    else {
+      timer = setTimeout(send, delayMs);
+      pendingRef.current = { timer, send };
+    }
   }
 
   if (isError) return <ErrorNote>Could not load the app&rsquo;s actions.</ErrorNote>;
