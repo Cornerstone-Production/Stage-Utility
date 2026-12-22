@@ -6,7 +6,9 @@ import { errorMessage } from "@main/services/errors";
 // Not report-failure's logFailure, which says the same: the public pages share this kit, and report-failure is not in
 // their bundle (scripts/servicecue-public-build.test.ts). client-log already is, and stays quiet on a public page.
 import { logToServer } from "../../lib/client-log";
+import { useResyncOn } from "../../lib/use-resync-on";
 import { Button } from "./button";
+import { ErrorNote } from "./error-note";
 
 // ── Low-level Radix primitives (re-exported for advanced use) ─────────────────
 
@@ -131,7 +133,8 @@ interface DialogProps {
    * Closes the dialog, unless it returns false. One that returns a promise keeps the
    * dialog open, Confirm off, until it settles, and closes only if it resolves to
    * anything but false: a write that failed resolves false and keeps what was typed.
-   * A rejection keeps it open too, and is logged as a fault in the caller.
+   * A rejection keeps it open too, says why in the dialog until the next attempt, and
+   * is logged as a fault in the caller.
    */
   onConfirm?: () => void | boolean | Promise<void | boolean>;
   /** Optional controlled open state. */
@@ -157,6 +160,9 @@ export function Dialog({
   const setOpen = isControlled ? (onOpenChange ?? (() => {})) : setInternalOpen;
 
   const [busy, setBusy] = React.useState(false);
+  const [failure, setFailure] = React.useState<string | null>(null);
+  // A message about one attempt does not outlive the dialog it was shown in.
+  useResyncOn([isOpen], () => setFailure(null));
 
   function handleConfirm() {
     const outcome = onConfirm?.();
@@ -164,11 +170,15 @@ export function Dialog({
       if (outcome !== false) setOpen(false);
       return;
     }
+    setFailure(null);
     setBusy(true);
     outcome
       .then(
         (ok) => ok !== false && setOpen(false),
-        (err: unknown) => logToServer("settings", `could not finish "${title}": ${errorMessage(err)}`),
+        (err: unknown) => {
+          logToServer("settings", `could not finish "${title}": ${errorMessage(err)}`);
+          setFailure(errorMessage(err));
+        },
       )
       .finally(() => setBusy(false));
   }
@@ -201,6 +211,7 @@ export function Dialog({
             </DialogPrimitive.Description>
           )}
           {children && <div className="mb-4">{children}</div>}
+          {failure && <ErrorNote className="mb-4">{failure}</ErrorNote>}
           <div className="flex items-center justify-end gap-2">
             <DialogPrimitive.Close asChild>
               <Button variant="transparent" size="small">Cancel</Button>
