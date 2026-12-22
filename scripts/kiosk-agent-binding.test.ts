@@ -138,7 +138,7 @@ function pwshAgent(boundTo = "local/StageUtility/bound-to"): Agent {
     "  if (Test-Path $f) { Get-Content $f }",
     "}",
   ].join("\n");
-  const loop = cut(launcher, "if (Test-Path $serverFile)", "$target =", stub);
+  const loop = cut(launcher, "# A server file skips discovery", "$target =", stub);
   return boot((dir) => {
     // Write-Host goes to the information stream; 6>&1 is not wanted, so it is
     // mirrored to stderr for the log check.
