@@ -4,8 +4,10 @@
 // back, and changing the order of the energy arithmetic changes its last bits.
 // The other SPL tests compare within a tolerance, or recompute their expectation
 // with the same addLeqSample, so they stay green through a reordered fold. These
-// compare with strictEqual against literals, over levels awkward enough that a
-// reordering moves the result.
+// compare with strictEqual against the arithmetic as written before the folds
+// were shared (copied here, not imported), over levels awkward enough that a
+// reordering moves the result. Not literals: Math.log10 and ** may round
+// differently on another Node, and CI is not this machine.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
@@ -21,16 +23,36 @@ const { rebuildSplItems } = await import("./archive/rebuild.js");
 const { serviceDirPath } = await import("./archive/archive-paths.js");
 const { bucketSeries } = await import("./spl-series.js");
 
-// Order-sensitive levels, found by search: the incremental fold over S ends one
-// bit away from leqOf(S), and leqOf over R reversed ends one bit away from
-// leqOf(R). (Swapping two operands of one addition proves nothing: IEEE
-// addition commutes.)
+// Order-sensitive levels, found by search (on Node 26, arm64): the incremental
+// fold over S ends one bit away from leqOf(S), and leqOf over R reversed one bit
+// away from leqOf(R). Swapping two operands of one addition proves nothing:
+// IEEE addition commutes.
 const S = [76.07, 94.12, 107.16, 95.35, 97.02, 100.88];
 const R = [78.61, 76.77, 101.86, 76.61, 67.63, 74.88];
 
-const INC_S = 100.98823424140986;
-const INC_R = 94.1354236994921;
 const MAX_S = 107.16;
+
+/** addLeqSample's fold, as written. */
+function refInc(xs: readonly number[]): number {
+  let leq: number | null = null;
+  let count = 0;
+  for (const v of xs) {
+    leq = leq == null || count <= 0 ? v : 10 * Math.log10((count * 10 ** (leq / 10) + 10 ** (v / 10)) / (count + 1));
+    count += 1;
+  }
+  return leq as number;
+}
+
+/** leqOf, as written before it went through combineLeq. */
+function refLeqOf(xs: readonly number[]): number | null {
+  const usable = xs.filter((s) => Number.isFinite(s));
+  if (usable.length === 0) return null;
+  return 10 * Math.log10(usable.reduce((sum, s) => sum + 10 ** (s / 10), 0) / usable.length);
+}
+
+const INC_S = refInc(S);
+const INC_R = refInc(R);
+const round2 = (v: number) => Math.round(v * 100) / 100;
 
 describe("SPL folds, exactly", () => {
   it("addLeqSample over a series", () => {
@@ -44,11 +66,11 @@ describe("SPL folds, exactly", () => {
   });
 
   it("leqOf and combineLeq", () => {
-    assert.equal(leqOf(S), 100.98823424140987);
-    assert.equal(leqOf(R), 94.1354236994921);
-    assert.equal(leqOf([...R].reverse()), 94.13542369949207);
-    assert.equal(leqOf([Number.NaN, ...R]), 94.1354236994921);
-    assert.equal(combineLeq([{ leq: INC_S, count: 6 }, { leq: INC_R, count: 6 }, { leq: null, count: 3 }]), 98.79286340064483);
+    for (const xs of [S, R, [...R].reverse(), [Number.NaN, ...R], []]) assert.equal(leqOf(xs), refLeqOf(xs));
+    assert.equal(
+      combineLeq([{ leq: INC_S, count: 6 }, { leq: INC_R, count: 6 }, { leq: null, count: 3 }]),
+      10 * Math.log10((6 * 10 ** (INC_S / 10) + 6 * 10 ** (INC_R / 10)) / 12),
+    );
   });
 
   it("the live recorder's per-metric and legacy folds", () => {
@@ -92,13 +114,13 @@ describe("SPL folds, exactly", () => {
     assert.deepEqual({ ...items![0].metrics }, { "SPL A Slow": { max: MAX_S, avg: null, leq: INC_S, count: 6 } });
   });
 
-  // Rounded to two places on the way out, so this pins the buckets and their
-  // max, not the last bits of the fold.
+  // Rounded to two places on the way out, so this pins the buckets, their max
+  // and the fold, not the fold's last bits.
   it("a bucketed series", () => {
     const rows = [...S, ...R].map((v, i) => ({ at: new Date(Date.UTC(2026, 6, 26, 15, 0, i)).toISOString(), "SPL A Slow": String(v) }));
     assert.deepEqual(bucketSeries(rows, "SPL A Slow", 6), [
-      { t: Date.UTC(2026, 6, 26, 15, 0, 0), max: MAX_S, avg: 100.99 },
-      { t: Date.UTC(2026, 6, 26, 15, 0, 6), max: 101.86, avg: 94.14 },
+      { t: Date.UTC(2026, 6, 26, 15, 0, 0), max: MAX_S, avg: round2(INC_S) },
+      { t: Date.UTC(2026, 6, 26, 15, 0, 6), max: 101.86, avg: round2(INC_R) },
     ]);
   });
 });
