@@ -1336,7 +1336,8 @@ button.score-capsule:focus-visible {
   padding: 5px 8px;
 }
 /* The colour has to run past the seam before it fades, or the feather starts
-   under the number. */
+   under the number. 16px with the stops shifted to suit; 22px with the panel's
+   stops was the same idea paid for in width. */
 .score-capsule .score-side-away {
   padding-right: 16px;
 }
@@ -1421,7 +1422,9 @@ button.score-capsule:focus-visible {
      must leave. The biggest is the focused card's `0 18px 44px`; a blur reaches
      half its radius: 22px sideways, 4px up, 40px down. Rounded up so the clip edge
      is never the last visible pixel; the extra at the bottom also covers
-     layoutStack's `offsetHeight` rounding (up to 2.25px). */
+     layoutStack's `offsetHeight` rounding (up to 2.25px). Measured at
+     320/360/390/430/768 in both themes before the clip was widened: the shadow
+     escaped it by 22px left, 2px right, 4px above and 28.25px below. */
   --score-shadow-x: 24px;
   /* How far the shadow may climb past the bar's bottom edge onto the bar. The clip
      starts this far above it and the shell's top margin adds the same, so the
@@ -1521,7 +1524,8 @@ button.score-capsule:focus-visible {
   /* TWO LAYERS; the small upward one is the point. `0 6px 20px` alone reaches 4px
      above the card and the panel floats 6px below the bar, so the top 2px of that
      gap was bare page: a hairline that read as the shadow sliced off by the bar.
-     Clip room cannot fix it; nothing was clipped. */
+     Clip room cannot fix it; nothing was clipped. Measured room: 24px left, 24
+     right, 6 top, 46 bottom, against reaches of 22, 22, 4 and 16. */
   box-shadow:
     0 -2px 24px rgba(0, 0, 0, .20),
     0 6px 20px rgba(0, 0, 0, .42);
@@ -1676,7 +1680,9 @@ button.score-capsule:focus-visible {
    queries below already decided which matchups fit, so the box must not shrink
    under them. At min-height: 0 a Medium tile (4px over budget) cut the list above
    its last row and the venue rule (mt-auto) sat flush against the second chip,
-   which read as a clipped chip. The budget is held by home-scores-fit.test.ts. */
+   which read as a clipped chip. The card uses 91px of the 94 a 120px tile leaves:
+   five clear pixels between chip and rule. The budget is held by
+   home-scores-fit.test.ts. */
 .home-scores-list {
   display: flex;
   flex-direction: column;
@@ -1738,7 +1744,8 @@ button.score-capsule:focus-visible {
   /* The chip is the row's height. 17px type on the inherited 1.5 made a 25.5px
      line box, taller than the 24px circle. Leading only, never ink: the span does
      not clip, so glyphs (a digit, a three-digit score, the em dash of a null score)
-     overflow this box but stay inside the row. */
+     keep their 22px natural extent and overflow this 17px box by 2.5px each way,
+     still inside the 24px row. */
   line-height: 1;
 }
 .home-scores-foot {
@@ -1760,8 +1767,9 @@ button.score-capsule:focus-visible {
 }
 
 /* ── layout editor: touch targets ────────────────────────────────────────────
-   A 9px resize handle is unreachable by finger. The square stays 9px; a
-   transparent ::after widens what ACCEPTS the pointerdown (a pseudo-element, not
+   A 9px resize handle is unreachable by finger (about 40px of contact, no
+   cursor). The square stays 9px; a transparent ::after widens what ACCEPTS the
+   pointerdown to 28px, centred (a pseudo-element, not
    padding, so the handle, selection outline and grid do not move). Coarse
    pointers only: on a mouse the pads of eight handles would swallow clicks meant
    for the object underneath. The pad is per handle, in --handle-pad from
@@ -1778,7 +1786,8 @@ button.score-capsule:focus-visible {
 
 /* ── Slot card: what gives way when the card is short ───────────────────────
    Priority is name > mic row > IEM row > position line > photo. Text scales with
-   the card (cqmin) down to a floor. Under about 9rem the badges leave the photo;
+   the card (cqmin) down to a floor. Under about 9rem (144px) the badges leave the
+   photo (too short to hold them, and clipped halves are worse than none);
    under 8rem the position line goes and a two-line name is held to one, ellipsis
    at the end, never a clipped glyph. The card is the nearest size container. */
 @container (max-height: 9rem) {
