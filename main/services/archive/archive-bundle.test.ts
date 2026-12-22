@@ -285,6 +285,8 @@ test("merge fills the gap without touching what this box already recorded", asyn
     ["at", "db"],
     ["09:00", "80"],
     ["09:05", "91"],
+    // A different reading at the same stamp is another row, not a duplicate.
+    ["09:05", "95"],
   ]);
 });
 
@@ -586,5 +588,22 @@ test("a merge whose raw CSV has this box's columns still merges", async () => {
   assert.equal(
     await fs.readFile(path.join(dir, "spl.csv"), "utf8"),
     "at,db\n2026-10-07T09:00:00.000Z,80\n2026-10-07T09:05:00.000Z,91\n",
+  );
+});
+
+test("a merge keeps an archive's row stamped in the same millisecond as a different row here, and collapses a true duplicate", async () => {
+  const key = "st1:pSameMs:t1";
+  await splHistoryStore.upsert(record(key, "2026-10-08"));
+  const dir = await writeRaw("2026-10-08_st1-pSameMs-t1", "at,db\n2026-10-08T09:00:00.000Z,80\n2026-10-08T09:01:00.000Z,81\n");
+  const zip = await buildArchive();
+  // This box's copy kept the 09:01 row's stamp with another reading, as a
+  // redundant pair's two boxes would have.
+  await splHistoryStore.upsert({ ...(record(key, "2026-10-08") as object), meterId: "m2" } as never);
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n2026-10-08T09:00:00.000Z,80\n2026-10-08T09:01:00.000Z,99\n");
+  const res = await importArchive(zip, { mode: "merge" });
+  assert.ok(res.merged.includes(key));
+  assert.equal(
+    await fs.readFile(path.join(dir, "spl.csv"), "utf8"),
+    "at,db\n2026-10-08T09:00:00.000Z,80\n2026-10-08T09:01:00.000Z,99\n2026-10-08T09:01:00.000Z,81\n",
   );
 });

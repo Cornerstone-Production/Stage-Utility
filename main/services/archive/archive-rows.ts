@@ -9,7 +9,7 @@ import * as path from "node:path";
 
 import { StoreReadError } from "../data-store.js";
 import { isNotFound } from "../errors.js";
-import { parseRows } from "../csv.js";
+import { cellsUnder, parseRows } from "../csv.js";
 
 /** A parsed row keyed by its file's header. Key order is the header's order. */
 export type ArchiveRow = Record<string, string>;
@@ -53,7 +53,8 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
     // holding either).
     for (const r of rows.slice(1)) {
       const rec: ArchiveRow = Object.create(null);
-      header.forEach((h, idx) => (rec[h] = r[idx] ?? ""));
+      const cells = cellsUnder(header, r);
+      header.forEach((h, idx) => (rec[h] = cells[idx]));
       out.push(rec);
     }
   }
