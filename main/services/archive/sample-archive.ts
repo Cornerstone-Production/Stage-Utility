@@ -17,9 +17,9 @@ import { scrub, scrubCause } from "../scrub.js";
 import { armTimeout, cleared } from "../timers.js";
 import { atomicWrite } from "../write-queue.js";
 import { archiveRoot, serviceDirName, serviceDirPath } from "./archive-paths.js";
-import { readArchiveRows, rolledFiles, rowsByTime, unreadableArchiveFile, type ArchiveRow } from "./archive-rows.js";
+import { archiveFileRows, readArchiveRows, rolledFiles, rowsByTime, unreadableArchiveFile, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
-import { cellsUnder, encodeRow, parseRows } from "../csv.js";
+import { encodeRow } from "../csv.js";
 
 export interface ServiceCtx {
   serviceKey: string;
@@ -203,9 +203,8 @@ class SampleArchive {
    * Sparse state changes: a plan item going live, an automation rule firing.
    *
    * The column set is FIXED: two header shapes would roll the file on every
-   * alternation, and readArchiveRows concatenates rolled files in file order, so a
-   * rebuild would walk rows out of time order. An automation row writes empty
-   * cells where a `kind=item` row carries identity (see rebuildTimelineRecord).
+   * alternation, a new file each time. An automation row writes empty cells
+   * where a `kind=item` row carries identity (see rebuildTimelineRecord).
    */
   recordEvent(ctx: ServiceCtx, source: string, kind: string, detail: string, item?: EventItemFields): void {
     this.submit(
@@ -699,22 +698,12 @@ class SampleArchive {
 /** The rows of `base.csv` alone, the one file a merge rewrites; none when it
  *  is not there. The caller has already read every file of the source. */
 async function baseFileRows(dir: string, base: string): Promise<ArchiveRow[]> {
-  let text: string;
   try {
-    text = await fs.readFile(path.join(dir, `${base}.csv`), "utf8");
+    return archiveFileRows(await fs.readFile(path.join(dir, `${base}.csv`), "utf8"));
   } catch (err) {
     if (isNotFound(err)) return [];
     throw unreadableArchiveFile(dir, `${base}.csv`, err);
   }
-  const [header, ...rows] = parseRows(text);
-  if (!header) return [];
-  // As readArchiveRows keys them: no prototype, every column kept.
-  return rows.map((r) => {
-    const rec: ArchiveRow = Object.create(null);
-    const cells = cellsUnder(header, r);
-    header.forEach((h, i) => (rec[h] = cells[i]));
-    return rec;
-  });
 }
 
 /** Whether `p` settles within `ms`. */
