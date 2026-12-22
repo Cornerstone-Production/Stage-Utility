@@ -4205,6 +4205,12 @@ export class StageController {
     return preset;
   }
 
+  /** Refuses as a write to it would when there is no saved layout with this id:
+   *  a PATCH that changes nothing still says the layout is gone. */
+  async requirePreset(id: string): Promise<void> {
+    this.savedLayout(await presetsStore.load(), id);
+  }
+
   async listPresets(): Promise<SlotPreset[]> {
     return presetsStore.load();
   }

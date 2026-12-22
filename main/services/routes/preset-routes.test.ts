@@ -129,6 +129,7 @@ describe("an id that names no saved layout is a 404 naming it, and writes nothin
     ["rename", "PATCH", "/api/presets/p-gone", { name: "Renamed" }],
     ["overwrite", "PATCH", "/api/presets/p-gone", { slots: [slot("new")] }],
     ["delete", "DELETE", "/api/presets/p-gone"],
+    ["a PATCH with nothing to change", "PATCH", "/api/presets/p-gone", {}],
   ];
   for (const [what, method, p, body] of UNKNOWN) {
     it(`${what}`, async () => {
