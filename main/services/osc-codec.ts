@@ -64,9 +64,15 @@ export const MAX_OSC_ADDRESS = 256;
 /** The largest UDP payload over IPv4. */
 const MAX_DATAGRAM = 65_507;
 
+/** Throws when an address is past what encodeMessage builds. The one copy of the rule:
+ *  oscManager.checkSend calls it too, so a simulated send is refused where the live one is. */
+export function checkAddressLength(address: string): void {
+  if (address.length > MAX_OSC_ADDRESS) throw new Error(`OSC address is at most ${MAX_OSC_ADDRESS} characters`);
+}
+
 /** Encode one OSC message to a Buffer ready to send over UDP. Throws on an argument that cannot be sent as given. */
 export function encodeMessage(address: string, args: OscArg[] = []): Buffer {
-  if (address.length > MAX_OSC_ADDRESS) throw new Error(`OSC address is at most ${MAX_OSC_ADDRESS} characters`);
+  checkAddressLength(address);
   if (args.length > MAX_OSC_ARGS) throw new Error(`an OSC message takes at most ${MAX_OSC_ARGS} arguments (this has ${args.length})`);
   let tags = ",";
   const argBufs: Buffer[] = [];

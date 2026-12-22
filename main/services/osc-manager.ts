@@ -16,7 +16,7 @@ import { isIP } from "node:net";
 
 import type { OscArg, OscFeedbackDTO, OscTarget, OscTargetConfig } from "../types/osc.js";
 import { broadcast } from "./broadcaster.js";
-import { decodePacket, encodeMessage } from "./osc-codec.js";
+import { checkAddressLength, decodePacket, encodeMessage } from "./osc-codec.js";
 import { logSwitchedOn, oscStore, readSwitchedOnTargets } from "./osc-store.js";
 import { armInterval, trailing } from "./timers.js";
 import { settingsStore, type SettingsData } from "./settings-store.js";
@@ -388,6 +388,7 @@ class OscManager {
     const { host, port } = this.addrOf(t);
     if (!host || !port) throw new Error(`osc:send — target "${t.name}" has no host/port`);
     if (!address.startsWith("/")) throw new Error("OSC address must start with '/'");
+    checkAddressLength(address);
     return { host, port };
   }
 

@@ -48,6 +48,15 @@ describe("osc.send", () => {
     assert.match(sim.detail, /must start with/);
   });
 
+  test("an address past the codec's cap fails in simulate as it does live", async () => {
+    const params = { targetId: OSC_ID, address: `/${"a".repeat(299)}` };
+    const sim = await osc.run(params, { simulate: true });
+    const live = await osc.run(params, { simulate: false });
+    assert.equal(live.ok, false);
+    assert.equal(sim.ok, false, `simulate said ok: ${JSON.stringify(sim)}`);
+    assert.match(sim.detail, /address is at most 256/);
+  });
+
   test("an unknown target fails in simulate", async () => {
     const sim = await osc.run({ targetId: "nope", address: "/x" }, { simulate: true });
     assert.equal(sim.ok, false);
