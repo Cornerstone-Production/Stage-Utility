@@ -203,6 +203,20 @@ whole, through the same check, and says so on the run page:
 [release] v1.31.1 has a draft release, left by a create that stopped part way; deleting the draft (not the tag) to create the release whole
 ```
 
+A stable release is marked **Latest**, the release `releases/latest` and every install
+command resolve, only when its version is above every published stable release
+(`scripts/release-latest.ts`, by semver precedence, never by date). The artifacts job
+lists the published releases just before it creates this one, every page, drafts and
+prereleases left out. A stopped stable release re-run after a newer one shipped is
+published without the mark, and the run says so:
+
+```
+[release] v1.31.1 is not newer than v1.31.2, already published; publishing v1.31.1 without marking it Latest, so releases/latest stays at v1.31.2
+```
+
+A list that cannot be read publishes nothing, with an error on the run page: re-run the
+`artifacts` job. A prerelease is never Latest and makes no such check.
+
 #### Recovering a stopped stable release
 
 **The release job succeeded** (the usual case, a helper build or the signing that
@@ -262,9 +276,13 @@ at `npm version`. Two ways out:
   gh run download <run-id> -n release-signatures -D sig-dist
   git checkout v<version>
   node --no-warnings scripts/release-notes.ts <version> v<previous stable> > notes.md
-  gh release create v<version> --verify-tag --title v<version> --notes-file notes.md --latest \
+  gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'
+  gh release create v<version> --verify-tag --title v<version> --notes-file notes.md --latest=<true|false> \
     dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig
   ```
+
+  `--latest=true` only when `<version>` is above every stable release the list prints,
+  by version, not by date; otherwise `--latest=false`, as the workflow decides it.
 
   Check each signature first (`openssl dgst -sha256 -verify
   scripts/kiosk/release-signing.pub.pem -signature sig-dist/<name>.sig <file>`, the
@@ -277,7 +295,12 @@ at `npm version`. Two ways out:
   Leave the tag unpublished, which no server updates to, and land the next releasable
   change on `main`: it releases as the next patch, measured from this tag, with every
   asset. Its notes are generated from this tag too, so add what the unpublished
-  version carried to that release's notes by hand.
+  version carried to that release's notes by hand. A later re-run of the older run
+  still publishes nothing, since its release job's newest attempt tagged nothing. A
+  stopped run whose release job was never re-run can still publish while its artifacts
+  last; re-run after a newer release shipped, it publishes the older version without
+  marking it Latest, saying so on the run page, so `releases/latest` and every install
+  stay on the newer release.
 
 The app is compiled fresh for every release, since the version is stamped into it and
 the helper's updater compares that. What is cached between release runs is the

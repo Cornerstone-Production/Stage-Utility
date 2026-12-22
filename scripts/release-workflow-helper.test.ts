@@ -421,7 +421,7 @@ describe("the helper's download reaches the release", () => {
   const choose = artifacts.steps?.find((st) => st.name === "Choose the release's assets");
 
   /** The choose and create steps' own shells, run for real on a temp tree with `gh` and `node` stood in for. */
-  function runCreate(populate: (tree: string) => void): { status: number | null; err: string; attached: string[] } {
+  function runCreate(populate: (tree: string) => void, { pre = "true", latest = "" } = {}): { status: number | null; err: string; attached: string[]; args: string[] } {
     assert.ok(create?.run, "no create step");
     assert.ok(choose?.run, "no step chooses the assets");
     const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-create-"));
@@ -439,12 +439,12 @@ describe("the helper's download reaches the release", () => {
       const script = create.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md"));
       // No signatures here (scripts/release-signing-workflow.test.ts covers them):
       // the release is still created, which is what these test.
-      const env = { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tree, COMMIT: commit };
+      const env = { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: pre, LATEST: latest, RUNNER_TEMP: tree, COMMIT: commit };
       const chosen = spawnSync("bash", ["-c", choose.run!], { cwd: tree, encoding: "utf8", env });
       assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
       const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env });
       const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-      return { status: r.status, err: r.stderr, attached: args.filter((a) => !a.startsWith("-") && /\.(tar\.gz|zip|sha256)$/.test(a)).sort() };
+      return { status: r.status, err: r.stdout + r.stderr, attached: args.filter((a) => !a.startsWith("-") && /\.(tar\.gz|zip|sha256)$/.test(a)).sort(), args };
     } finally {
       fs.rmSync(tree, { recursive: true, force: true });
       fs.rmSync(bin, { recursive: true, force: true });
@@ -472,6 +472,25 @@ describe("the helper's download reaches the release", () => {
     const r = runCreate(() => undefined);
     assert.equal(r.status, 0, r.err);
     assert.deepEqual(r.attached, TARBALLS);
+  });
+
+  // A stopped stable release re-run after a newer one shipped must not take Latest back.
+  it("marks a stable release Latest only as the decision step says, and publishes nothing without one", () => {
+    assert.equal(create?.env?.["LATEST"], "${{ steps.latest.outputs.latest }}");
+    for (const latest of ["true", "false"]) {
+      const r = runCreate(() => undefined, { pre: "false", latest });
+      assert.equal(r.status, 0, r.err);
+      assert.ok(r.args.includes(`--latest=${latest}`), r.args.join(" "));
+      assert.ok(!r.args.includes("--latest") && !r.args.includes("--prerelease"), r.args.join(" "));
+    }
+    const none = runCreate(() => undefined, { pre: "false" });
+    assert.equal(none.status, 1, none.err);
+    assert.deepEqual(none.args, [], "a release was created with no Latest decision");
+    assert.match(none.err, /::error title=Latest release::no decision whether v1\.2\.3 is Latest/);
+    // A prerelease is never Latest and needs no decision.
+    const beta = runCreate(() => undefined);
+    assert.equal(beta.status, 0, beta.err);
+    assert.ok(beta.args.includes("--prerelease") && !beta.args.some((a) => a.startsWith("--latest")), beta.args.join(" "));
   });
 
   const check = artifacts.steps?.find((st) => st.name === "Check the release is complete");
@@ -721,6 +740,81 @@ describe("a draft left by an interrupted create counts as not published", () => 
     assert.equal(steps.find((st) => st.name === "Choose the release's assets")?.if, "steps.existing.outputs.exists == 'false'");
     assert.equal(steps.find((st) => st.run?.includes("gh release create"))?.if, "steps.existing.outputs.exists == 'false'");
     assert.equal(steps.find((st) => st.name === "Check the release is complete")?.env?.["PUBLISHED"], "${{ steps.existing.outputs.exists }}");
+  });
+});
+
+// The releases list, as GitHub pages it, and the decision step's own shell with only `gh`
+// stood in for: its --jq filter runs in real jq, page by page as gh applies it, and the
+// decision in the real scripts/release-latest.ts.
+describe("a stable release is Latest only when it is the newest", () => {
+  const steps = jobs["artifacts"].steps ?? [];
+  const step = steps.find((st) => st.id === "latest");
+  const release = (tag: string, { draft = false, prerelease = false } = {}) => ({ tag_name: tag, draft, prerelease });
+  // The newest stable is on the second page, and older than the first page's entries by date.
+  const PAGES = [
+    [release("v1.32.0", { draft: true }), release("v1.33.0-beta.2", { prerelease: true }), release("v1.31.0"), release("v1.9.9")],
+    [release("v1.31.2"), release("v1.30.0")],
+  ];
+
+  function runLatest(version: string, { fail = false } = {}) {
+    assert.ok(step?.run, "no step decides whether the release is Latest");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-latest-"));
+    try {
+      const output = path.join(dir, "output");
+      const log = path.join(dir, "gh.log");
+      fs.writeFileSync(output, "");
+      PAGES.forEach((page, i) => fs.writeFileSync(path.join(dir, `page${i}.json`), JSON.stringify(page)));
+      fs.writeFileSync(
+        path.join(dir, "gh"),
+        [
+          "#!/bin/bash",
+          'echo "$*" >> "$GH_LOG"',
+          '[ -z "${FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }',
+          '[ "$1" = api ] || { echo "unexpected: $*" >&2; exit 2; }',
+          "paginate=false; jq=''",
+          'while [ $# -gt 0 ]; do case "$1" in --paginate) paginate=true ;; --jq) jq=$2; shift ;; esac; shift; done',
+          'for page in "$PAGES"/page*.json; do jq -r "$jq" "$page"; [ "$paginate" = true ] || break; done',
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const r = spawnSync("bash", ["-c", step.run], {
+        cwd: path.join(HERE, ".."),
+        encoding: "utf8",
+        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, GH_LOG: log, PAGES: dir, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: version, ...(fail ? { FAIL: "1" } : {}) },
+      });
+      return { status: r.status, out: r.stdout + r.stderr, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean) };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("runs for a stable release about to be created, and never for a prerelease", () => {
+    assert.equal(step?.if, "steps.existing.outputs.exists == 'false' && needs.release.outputs.prerelease != 'true'");
+    assert.equal(step?.env?.["V"], "${{ needs.release.outputs.version }}");
+    const create = steps.find((st) => st.run?.includes("gh release create"));
+    assert.ok(steps.indexOf(step!) >= 0 && steps.indexOf(step!) < steps.indexOf(create!), "the decision does not come before the create");
+  });
+
+  it("is Latest when newer than every published stable release, by version", () => {
+    const r = runLatest("1.32.0");
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["latest=true"]);
+    assert.match(r.out, /\[release\] v1\.32\.0 is newer than every published stable release \(the newest is v1\.31\.2\); marking it Latest/);
+  });
+
+  it("is not Latest when an older version is re-run after a newer one shipped, and says so", () => {
+    const r = runLatest("1.31.1");
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["latest=false"]);
+    assert.match(r.out, /\[release\] v1\.31\.1 is not newer than v1\.31\.2, already published; publishing v1\.31\.1 without marking it Latest/);
+  });
+
+  it("stops, deciding nothing, when the releases cannot be listed", () => {
+    const r = runLatest("1.32.0", { fail: true });
+    assert.equal(r.status, 1, r.out);
+    assert.deepEqual(r.outputs, []);
+    assert.match(r.out, /::error title=Latest release::could not list the published releases/);
   });
 });
 

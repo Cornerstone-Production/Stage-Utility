@@ -1109,6 +1109,26 @@ jobs:
           export HELPER PRESENT
           node --no-warnings scripts/release-assets.ts
 
+      # A stable release is Latest only when it is newer than every published stable
+      # release. A stopped stable release can be re-run after a newer one shipped, and
+      # --latest would point releases/latest, and every install command that resolves
+      # it, back at the older one. Decided from the releases GitHub lists now, every
+      # page, by version (scripts/release-latest.ts), never by date. A list that cannot
+      # be read publishes nothing: rerun this job.
+      - name: Decide whether the release is Latest
+        id: latest
+        if: steps.existing.outputs.exists == 'false' && needs.release.outputs.prerelease != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'); then
+            echo "::error title=Latest release::could not list the published releases, so whether v$V is the newest cannot be told and it is not published. Rerun this job."
+            exit 1
+          fi
+          node --no-warnings scripts/release-latest.ts "$V" <<<"$tags"
+
       - name: Create the release with its assets
         if: steps.existing.outputs.exists == 'false'
         env:
@@ -1118,6 +1138,7 @@ jobs:
           STABLE: ${{ needs.release.outputs.stable }}
           PRE: ${{ needs.release.outputs.prerelease }}
           COMMIT: ${{ needs.release.outputs.commit }}
+          LATEST: ${{ steps.latest.outputs.latest }}
         run: |
           set -euo pipefail
           # Scope the notes the way the version is scoped: a stable release spans
@@ -1148,7 +1169,14 @@ jobs:
             echo "::error title=Release commit::v$V is at ${at:-no commit} on GitHub, but the release job tagged $COMMIT, so v$V is not published: the release would lock the moved tag for good. Put the tag back at $COMMIT and rerun this job."
             exit 1
           fi
-          if [ "$PRE" = true ]; then kind=--prerelease; else kind=--latest; fi
+          if [ "$PRE" = true ]; then
+            kind=--prerelease
+          elif [ "$LATEST" = true ] || [ "$LATEST" = false ]; then
+            kind="--latest=$LATEST"
+          else
+            echo "::error title=Latest release::no decision whether v$V is Latest ('${LATEST:-}'), so it is not published. Rerun this job."
+            exit 1
+          fi
           # --verify-tag: should the tag vanish after the check above, gh would
           # otherwise make a new one at the default branch's head.
           gh release create "v$V" \
