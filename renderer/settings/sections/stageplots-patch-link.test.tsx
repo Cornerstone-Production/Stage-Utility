@@ -51,3 +51,32 @@ for (const kind of ["__proto__", "constructor", "toString"]) {
     );
   });
 }
+
+// The colour dot beside a linked device: a filled swatch when the device has a colour, a dashed
+// outline when it has none, dimmed when the link is lost.
+async function dotOf(props: Partial<FieldProps>, testId: string) {
+  const linked = { ...item, patchLink: { sheetId: "s1", deviceId: "d1", lastName: "Box", lastColor: null } };
+  await mountInAct(render, React.createElement(PatchDeviceField, { item: linked, link: undefined, patch: null, dispatch: () => undefined, ...props }));
+  return screen.getByTestId(testId).querySelector("span[aria-hidden]") as HTMLElement;
+}
+
+test("a linked device's dot is a swatch in its colour, and dashed with none", async () => {
+  const swatch = await dotOf({ item: { ...item, color: "#123456", patchLink: { sheetId: "s1", deviceId: "d1", lastName: "Box", lastColor: null } } }, "link-on");
+  assert.equal(swatch.className, "size-2.5 flex-none rounded-full");
+  assert.equal(swatch.style.background, "rgb(18, 52, 86)");
+  cleanup();
+  const none = await dotOf({}, "link-on");
+  assert.equal(none.className, "size-2.5 flex-none rounded-full border border-dashed border-fg-subtle");
+  assert.equal(none.getAttribute("style"), null);
+});
+
+test("a lost link's dot is dimmed, filled or dashed by the colour it last had", async () => {
+  const lost = (color: string | null) => ({ link: { state: "unlinked" as const, reason: "removed" as const, name: "Box", color } });
+  const swatch = await dotOf(lost("#123456"), "link-lost");
+  assert.equal(swatch.className, "size-2.5 flex-none rounded-full opacity-55");
+  assert.equal(swatch.style.background, "rgb(18, 52, 86)");
+  cleanup();
+  const none = await dotOf(lost(null), "link-lost");
+  assert.equal(none.className, "size-2.5 flex-none rounded-full border border-dashed border-fg-subtle opacity-55");
+  assert.equal(none.getAttribute("style"), null);
+});
