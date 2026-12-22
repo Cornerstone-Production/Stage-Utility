@@ -1330,6 +1330,8 @@ Add-Content -LiteralPath $Out -Value 'stopped'
             $made = (& $noted $a) -contains 'made the state folder'
             Test-That $made "M ${a}: the racing process made the state folder before the install"
             if (-not $made) { $judged = $true; continue }
+            # TEMPORARY: hold the racer in a2 so it always loses, to show the retry path.
+            if ($i -eq 2) { & $hold "$a-held" }
             $run = Invoke-Installer
             Disable-KioskTask
             Write-Output $run.Output
