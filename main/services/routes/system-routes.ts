@@ -10,7 +10,8 @@ import { updateNoticesStore } from "../update-notices-store.js";
 import { dismissJustUpdated, runningReleaseNotes } from "../update/running-notes.js";
 import { exitForRestart, type RelaunchPrep } from "../update/relaunch.js";
 import { backupScheduler } from "../backup-scheduler.js";
-import { configSnapshot, MAX_SNAPSHOTS } from "../config-snapshot.js";
+import { configSnapshot, MAX_SNAPSHOTS, type RestoreOptions } from "../config-snapshot.js";
+import type { ClearedCredential } from "../restore-credentials.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { restartLock } from "../service-activity.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
@@ -30,11 +31,15 @@ function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string):
   return true;
 }
 
+/** What a landed restore tells the operator, filled by configSnapshot.apply (RestoreOptions). */
+type RestoreReport = Required<Pick<RestoreOptions, "leftOut" | "credentialsCleared">>;
+const restoreReport = (): RestoreReport => ({ leftOut: [], credentialsCleared: [] });
+
 export function restartResponse(
   applied: unknown,
   relaunch: RelaunchPrep,
-  leftOut: readonly string[] = [],
-): { ok: true; applied: unknown; restarting: true; relaunchFailure?: string; leftOut?: string[] } {
+  { leftOut = [], credentialsCleared = [] }: Partial<RestoreReport> = {},
+): { ok: true; applied: unknown; restarting: true; relaunchFailure?: string; leftOut?: string[]; credentialsCleared?: ClearedCredential[] } {
   return {
     ok: true,
     applied,
@@ -42,6 +47,8 @@ export function restartResponse(
     ...(relaunch.failure ? { relaunchFailure: relaunch.failure } : {}),
     // What a restore left out whole, a sentence per store (RestoreOptions.leftOut).
     ...(leftOut.length > 0 ? { leftOut: [...leftOut] } : {}),
+    // The stored credentials it cleared that the operator can enter again: a name and why, never a value.
+    ...(credentialsCleared.length > 0 ? { credentialsCleared: credentialsCleared.map(({ name, reason }) => ({ name, reason })) } : {}),
   };
 }
 
@@ -216,11 +223,11 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       // A restore restarts the server, so it takes the update lock; `override` too is read only from the wrapper.
       if (!lockAllows(c, wrapped ? body : {}, "Restoring a config backup")) return;
       try {
-        const leftOut: string[] = [];
-        const applied = await configSnapshot.apply(bundle, { replacesOriginal, leftOut });
+        const report = restoreReport();
+        const applied = await configSnapshot.apply(bundle, { replacesOriginal, ...report });
         // Before the reply, so relaunchFailure reaches the operator. launchd parks a bare
         // exit, so exitForRestart kicks the service back itself.
-        json(res, restartResponse(applied, exitForRestart(1200), leftOut));
+        json(res, restartResponse(applied, exitForRestart(1200), report));
       } catch (err) {
         replyFailure(res, err);
       }
@@ -267,9 +274,9 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       const body = await readBodyOrEmpty(req);
       if (!lockAllows(c, body, "Recalling a saved snapshot")) return;
       try {
-        const leftOut: string[] = [];
-        const applied = await configSnapshot.recall(snapRecallMatch[1], { replacesOriginal: body.replacesOriginal === true, leftOut });
-        json(res, restartResponse(applied, exitForRestart(1200), leftOut));
+        const report = restoreReport();
+        const applied = await configSnapshot.recall(snapRecallMatch[1], { replacesOriginal: body.replacesOriginal === true, ...report });
+        json(res, restartResponse(applied, exitForRestart(1200), report));
       } catch (err) {
         replyFailure(res, err);
       }
