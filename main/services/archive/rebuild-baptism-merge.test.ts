@@ -123,6 +123,10 @@ describe("rebuildServiceBaptisms — an intact store", () => {
     await sampleArchive.flush();
     serviceTimelineRecorder.forget(ctx.serviceKey);
 
+    // The timer saves its `current` 800ms after a press (schedulePersist). Left
+    // pending, that write lands between the two reads below whenever the test
+    // runs slowly, and the file differs only in `current`. Settle it first.
+    await baptismTimerService.flush();
     const before = await readStoreFile();
     const outcome = await rebuildServiceBaptisms(ctx.serviceKey);
     const after = await readStoreFile();
