@@ -48,8 +48,9 @@ export function publicState(state: StageState, effectiveTimeZone: string): Publi
  * (servicecue-body.tsx serviceCueLive: `mode`, `currentItemId`, and `serviceEnded`, whether
  * Live is parked past the plan's SERVICE END header, which ends the service) and the clock
  * (useServerClock: `serverNow`) read exactly these. `itemSchedule`, `planTimes`,
- * `currentItemTitle`, `nextItemTitle` and the service time are the rundown's and the automation engine's, and stay in
- * the building.
+ * `currentItemTitle`, `nextItemTitle` and the service time are the rundown's and the
+ * automation engine's, and are not sent in this frame; `label` carries the live item's
+ * title, which the rundown already publishes.
  */
 export const PUBLIC_LIVE_FIELDS = [
   "currentItemId",
