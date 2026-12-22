@@ -92,6 +92,30 @@ function withApiPassRedacted(users: RelayUser[]): RelayUser[] {
   return users.map((u) => (u.user === name && u.pass ? { ...u, pass: "<redacted>" } : u));
 }
 
+/**
+ * What a refused users patch leaves without the user it needs, judged against the users the relay
+ * holds now: each publish path no held user grants (same name and addresses), named as a path is.
+ * A password is not compared: the relay answers every one as "<redacted>", and the user it holds
+ * still admits the publisher it admitted before, so a feed whose password changed stays given and
+ * only a device already on the new password is refused, by the relay. A user granting anything
+ * other than publish (the reader, the API's own) that the relay lacks leaves every feed unread, so
+ * then every feed is named.
+ */
+function pathsWithoutUser(desired: RelayUser[], held: RelayUser[], feeds: RelayFeed[]): string[] {
+  const holders = canonicalUsers(held);
+  const sameUser = (a: RelayUser, b: RelayUser) => a.user === b.user && isDeepStrictEqual([...a.ips].sort(), [...b.ips].sort());
+  const out: string[] = [];
+  for (const want of canonicalUsers(desired)) {
+    const same = holders.filter((h) => sameUser(h, want));
+    for (const p of want.permissions) {
+      if (same.some((h) => h.permissions.some((q) => q.action === p.action && (q.path ?? "") === (p.path ?? "")))) continue;
+      if (p.action !== "publish" || !p.path) return feeds.map((f) => f.id);
+      out.push(p.path);
+    }
+  }
+  return out;
+}
+
 /** MediaMTX, driven through its own control API; the only VideoRelay implementation. Every call authenticates as the API user. */
 export class MediaMtxRelay implements VideoRelay {
   private readonly authorization: string;
@@ -141,8 +165,14 @@ export class MediaMtxRelay implements VideoRelay {
 
     const desiredUsers = relayUsers(feeds, this.apiPassword);
     const currentUsers = global.authInternalUsers ?? [];
+    // A refused users patch does not stop the path writes (an orphaned path is still removed); it is reported with them.
+    let usersFailure: string | null = null;
     if (!isDeepStrictEqual(canonicalUsers(withApiPassRedacted(desiredUsers)), canonicalUsers(currentUsers))) {
-      await this.request("PATCH", "/v3/config/global/patch", { authInternalUsers: desiredUsers });
+      try {
+        await this.request("PATCH", "/v3/config/global/patch", { authInternalUsers: desiredUsers });
+      } catch (err) {
+        usersFailure = errorMessage(err);
+      }
     }
 
     // Every path is attempted whatever an earlier one did; failures are rethrown together so the caller retries.
@@ -169,13 +199,16 @@ export class MediaMtxRelay implements VideoRelay {
         failures.push({ name, reason: errorMessage(err) });
       }
     }
-    if (failures.length > 0) {
+    if (failures.length > 0 || usersFailure !== null) {
       // Count-free on purpose: OutageLog keys on this message, and a retry only
       // attempts what is still pending, so a count would read one outage as a new one.
-      throw new RelayReconcileError(
-        `could not set up relay paths (${failures.map((f) => `${f.name}: ${f.reason}`).join("; ")})`,
-        failures.map((f) => f.name),
-      );
+      const said = [
+        ...(usersFailure !== null ? [`could not update relay users (${usersFailure})`] : []),
+        ...(failures.length > 0 ? [`could not set up relay paths (${failures.map((f) => `${f.name}: ${f.reason}`).join("; ")})`] : []),
+      ];
+      // A refused patch changed nothing: a path keeps the user it had, and only one the relay holds none for is not given.
+      const failed = new Set([...failures.map((f) => f.name), ...(usersFailure !== null ? pathsWithoutUser(desiredUsers, currentUsers, feeds) : [])]);
+      throw new RelayReconcileError(said.join("; "), [...failed]);
     }
   }
 
