@@ -59,7 +59,10 @@ export function PeopleTable({ people }: { people: readonly BaptismPerson[] }) {
               <td className="px-3 py-1.5">Person {i + 1}</td>
               <td className="px-3 py-1.5 text-right font-mono tabular-nums text-accent">{fmtClock(p.testimonyMs)}</td>
               <td className="px-3 py-1.5 text-right font-mono tabular-nums text-live-11">
-                {/* fmtBaptizeMs (shared with Copy report) decides the text; `baptized` only dims the dash. */}
+                {/* fmtBaptizeMs decides the TEXT (shared with Copy report's
+                    header.tsx, so the two can't disagree about the same
+                    person); `baptized` only decides the dimmer colour
+                    for the dash. */}
                 {baptized ? fmtBaptizeMs(p.baptizeMs) : <span className="text-fg-subtle">{fmtBaptizeMs(p.baptizeMs)}</span>}
               </td>
               <td className="px-3 py-1.5 text-right font-mono tabular-nums text-fg">{fmtClock(total)}</td>
