@@ -187,6 +187,31 @@ export class SourceProgram {
     return { values, unresolved };
   }
 
+  /**
+   * Every reference to `target` (a function, or a class member such as a method)
+   * that is not its declaration or an import or export of it, with where it is as
+   * `<file>:<function>` and whether it is called right there. A reference that is
+   * not a call (`const go = updater.restart`) is the caller's to list too: a call
+   * made through it is one the scan cannot place.
+   */
+  references(target: ts.Symbol): { node: ts.Identifier; at: string; called: boolean }[] {
+    const out: { node: ts.Identifier; at: string; called: boolean }[] = [];
+    const declared = target.declarations?.[0];
+    this.walk((node, source) => {
+      if (!ts.isIdentifier(node)) return;
+      // By declaration, not identity: a member read off an instance can come back
+      // as a transient copy of its symbol (seen for `updater.applyUpdate`).
+      const symbol = this.resolve(node);
+      if (!symbol || (symbol !== target && (!declared || symbol.declarations?.[0] !== declared))) return;
+      const parent = node.parent;
+      if (target.declarations?.some((d) => ts.getNameOfDeclaration(d) === node)) return;
+      if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isImportClause(parent)) return;
+      const callee = ts.isPropertyAccessExpression(parent) && parent.name === node ? parent : node;
+      out.push({ node, at: `${this.repoPath(source)}:${enclosingName(node)}`, called: ts.isCallExpression(callee.parent) && callee.parent.expression === callee });
+    });
+    return out;
+  }
+
   /** True when `cls` is `base` or extends it, through any number of classes. */
   private derives(cls: ts.ClassLikeDeclaration, base: ts.Symbol): boolean {
     for (let c: ts.ClassLikeDeclaration | undefined = cls, depth = 0; c && depth < 32; depth++) {

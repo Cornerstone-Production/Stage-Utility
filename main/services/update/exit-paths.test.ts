@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { SourceProgram, sourceFiles as shippedFiles } from "../fixtures/ast-scan.js";
 
 // Every way this process can end, enumerated.
 //
@@ -72,18 +74,82 @@ describe("process exit paths", () => {
         "route it through exitForRestart(), or add it with the reason it is exempt",
     );
   });
+});
 
-  it("every restart path goes through exitForRestart", () => {
-    // The three sites that expect something to bring the process back. Each must
-    // call it — matched as a call, so an import alone does not satisfy this.
-    const callers = [
-      "main/services/routes/system-routes.ts", // operator restart + config restore
-      "main/services/updater.ts", // restart after an applied update
-      "server.ts", // uncaughtException
-    ];
-    for (const rel of callers) {
-      const src = fs.readFileSync(path.join(REPO, rel), "utf8");
-      assert.match(src, /exitForRestart\(/, `${rel} must restart through exitForRestart()`);
+// Every call that restarts this server, or starts an update or restore that ends in
+// a restart, found by the type checker (an `as` import or a method read off any
+// instance is still the call). The exitForRestart entries are what holds each
+// restart path to going through it. The update lock is the question each must answer
+// first (service-activity.ts restartLock); a route answers it with lockAllows,
+// which update-lock-route.test.ts drives for each. A call not in this list fails
+// here until it is listed with how the lock holds it, or why it need not.
+//
+// Proven red: deleting `lockAllows(...)` from the restart route fails the second
+// test; a new `updater.restart()` anywhere fails the first.
+const RESTART_CALLS = [
+  // Restoring a recall goes through apply; reached only from the recall route below.
+  "main/services/config-snapshot.ts:recall ConfigSnapshotService.apply",
+  // The five routes: each behind lockAllows in its own block (checked below).
+  "main/services/routes/system-routes.ts:systemRoutes ConfigSnapshotService.apply",
+  "main/services/routes/system-routes.ts:systemRoutes ConfigSnapshotService.recall",
+  "main/services/routes/system-routes.ts:systemRoutes Updater.applyUpdate",
+  "main/services/routes/system-routes.ts:systemRoutes Updater.restart",
+  "main/services/routes/system-routes.ts:systemRoutes Updater.switchTrack",
+  "main/services/routes/system-routes.ts:systemRoutes exitForRestart",
+  "main/services/routes/system-routes.ts:systemRoutes exitForRestart",
+  // The scheduled auto-update: shouldAutoApply holds it while restartLock is active.
+  "main/services/stage-controller.ts:updateCheckTick Updater.applyUpdate",
+  // Inside the restart the route gated.
+  "main/services/updater.ts:restart exitForRestart",
+  // Switching to the track already followed is an update, gated by the track route.
+  "main/services/updater.ts:switchTrack Updater.applyUpdate",
+  // uncaughtException: a fatal exit, not a choice.
+  "server.ts:<module> exitForRestart",
+];
+
+describe("calls that restart the server", () => {
+  const program = new SourceProgram([...shippedFiles("main"), "server.ts"]);
+  const member = (cls: ts.Symbol, name: string): ts.Symbol => {
+    const m = cls.members?.get(ts.escapeLeadingUnderscores(name));
+    if (!m) throw new Error(`${cls.name} declares no ${name}`);
+    return m;
+  };
+  const updater = program.exported("main/services/updater.ts", "Updater");
+  const snapshots = program.topLevel("main/services/config-snapshot.ts", "ConfigSnapshotService");
+  const targets: [string, ts.Symbol][] = [
+    ["exitForRestart", program.exported("main/services/update/relaunch.ts", "exitForRestart")],
+    ["Updater.restart", member(updater, "restart")],
+    ["Updater.applyUpdate", member(updater, "applyUpdate")],
+    ["Updater.switchTrack", member(updater, "switchTrack")],
+    ["ConfigSnapshotService.apply", member(snapshots, "apply")],
+    ["ConfigSnapshotService.recall", member(snapshots, "recall")],
+  ];
+  const found = targets.flatMap(([name, symbol]) => program.references(symbol).map((r) => ({ ...r, name })));
+
+  it("are exactly the listed ones", () => {
+    assert.deepEqual(
+      found.map((r) => `${r.at} ${r.name}${r.called ? "" : " (not called)"}`).sort(),
+      [...RESTART_CALLS].sort(),
+      "a call that restarts the server is not in RESTART_CALLS: hold it with the update lock (lockAllows in a route, restartLock elsewhere), then list it with how",
+    );
+  });
+
+  it("each one in a route comes after lockAllows in the same route", () => {
+    const lockAllows = program.topLevel("main/services/routes/system-routes.ts", "lockAllows");
+    const inRoutes = found.filter((r) => r.at.startsWith("main/services/routes/"));
+    assert.ok(inRoutes.length > 0);
+    for (const r of inRoutes) {
+      // The route's block: the then-branch of the nearest `if` holding the call.
+      let block: ts.Node | undefined = r.node;
+      while (block && !(ts.isIfStatement(block.parent) && block.parent.thenStatement === block)) block = block.parent;
+      assert.ok(block, `${r.at} ${r.name} is not inside a route's if block`);
+      let gated = false;
+      const visit = (n: ts.Node): void => {
+        if (ts.isCallExpression(n) && n.end <= r.node.pos && program.checker.getSymbolAtLocation(n.expression) === lockAllows) gated = true;
+        ts.forEachChild(n, visit);
+      };
+      visit(block);
+      assert.ok(gated, `${r.at} ${r.name} (line ${r.node.getSourceFile().getLineAndCharacterOfPosition(r.node.pos).line + 1}) runs without asking lockAllows first`);
     }
   });
 });
