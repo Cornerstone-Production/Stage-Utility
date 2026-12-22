@@ -284,7 +284,10 @@ export class Updater {
   }
 
   /**
-   * Record what this update is about to install, BEFORE it runs.
+   * Record what this update is installing, as it starts: after the spawn, so an
+   * apply refused or failed before it is not announced, and before the script can
+   * restart this process. A run that then fails or stalls takes it back
+   * (RunMonitor.withdrawNotice).
    *
    * After the restart the live status describes the NEXT pending release, not
    * the one just installed — so a dialog reading it would confidently show the
@@ -359,8 +362,10 @@ export class Updater {
     }
     const tag = this.status.targetTag ?? null;
     const tagCommit = await this.tagCommitFor(tag);
+    const started = this.launch(branch, false, opts.deferRestart === true, tag, tagCommit);
+    // Queued in the notices store at once, so a take-back the run's result causes lands after it.
     await this.captureJustUpdated(tag);
-    return this.launch(branch, false, opts.deferRestart === true, tag, tagCommit);
+    return started;
   }
 
   /**

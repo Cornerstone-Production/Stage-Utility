@@ -684,11 +684,15 @@ is always listed. Fixed and Improved each state their own held-back count at the
 end of the section, so the filter is never silent. Prereleases list everything:
 on the beta track, the fix is the reason to update.
 
-The after-update dialog's notes are captured **before** the update runs.
-Afterwards the update status describes the next pending release rather than the
-one just installed, so for that dialog there is no later moment when the right
-answer is still knowable. What's new, below, reads the kept notes or the
-release itself instead.
+The after-update dialog's notes are captured as the update starts, before it can
+restart the server. Afterwards the update status describes the next pending release
+rather than the one just installed, so for that dialog there is no later moment when
+the right answer is still knowable. What's new, below, reads the kept notes or the
+release itself instead. An update that fails, is marked stalled, or is stopped takes
+the dialog back, so the next page load does not announce a version that never
+installed; a stalled one that finishes after all puts it back. A take-back that
+cannot be saved says so on `[updater]` (`could not take back the update notice of a
+failed update: <why>`).
 
 ### What's new, at any time
 
