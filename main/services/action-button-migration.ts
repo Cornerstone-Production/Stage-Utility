@@ -160,12 +160,23 @@ export function migrationLine(m: Pick<ActionButtonMigration, "count" | "perView"
 /** What the pass reads and writes, so a test can swap any of it. */
 export interface ActionButtonMigrationDeps {
   loadRules(): Promise<Rule[]>;
-  /** Append `rules` to the ones already there. */
-  addRules(rules: Rule[]): Promise<void>;
+  /**
+   * Append `rules` to the ones already there. Never throws for a write that landed in part: it
+   * returns the rules that did land and the failure that stopped the rest (null when all landed).
+   */
+  addRules(rules: Rule[]): Promise<AddRulesResult>;
   /** Why the rules or the views would refuse a save, or null. */
   refusal(): Error | null;
   /** The registry's name for an action id. */
   actionLabel(actionId: string): string | undefined;
+}
+
+/** What an `addRules` write achieved. */
+export interface AddRulesResult {
+  /** The rules that are now stored, in order. */
+  written: Rule[];
+  /** Why the rest were not, or null. */
+  failure: unknown;
 }
 
 /** What one run did. */
@@ -189,7 +200,15 @@ async function storeDeps(): Promise<ActionButtonMigrationDeps> {
     // Steps made readable as the engine makes them (rule-steps.ts): this pass runs at boot,
     // before the engine, and one rule with no trigger stopped the server starting here.
     loadRules: async () => (await automationStore.loadRules()).map((r) => withSteps(r).rule),
-    addRules: async (rules) => automationStore.saveRules([...(await automationStore.loadRules()), ...rules]),
+    // One atomic write: all of them landed or none did.
+    addRules: async (rules) => {
+      try {
+        await automationStore.saveRules([...(await automationStore.loadRules()), ...rules]);
+        return { written: rules, failure: null };
+      } catch (failure) {
+        return { written: [], failure };
+      }
+    },
     refusal: () => automationStore.refusingSaves() ?? viewsStore.refusingSaves(),
     actionLabel: (id) => AUTOMATION_ACTIONS[id]?.label,
   };
@@ -207,8 +226,17 @@ export async function liveRulesDeps(): Promise<ActionButtonMigrationDeps> {
   return {
     ...(await storeDeps()),
     loadRules: async () => automationEngine.listRules(),
+    // One rule at a time through the engine, so a failure part-way leaves the earlier ones stored.
     addRules: async (rules) => {
-      for (const { id: _id, ...rule } of rules) await automationEngine.addRule(rule);
+      const written: Rule[] = [];
+      for (const { id: _id, ...rule } of rules) {
+        try {
+          written.push(await automationEngine.addRule(rule));
+        } catch (failure) {
+          return { written, failure };
+        }
+      }
+      return { written, failure: null };
     },
   };
 }
@@ -265,13 +293,21 @@ export async function runActionButtonMigration(
   }
   if (plan.count === 0) return left(null);
   if (plan.rules.length > 0) {
-    try {
-      await d.addRules(plan.rules);
-    } catch (err) {
-      return left(
-        `[automation] ${plural(plan.count, "Run an action button")} were not converted: the cues could not be saved (${errorMessage(err)}). ` +
-          "They show Needs converting and do nothing until the next start converts them.",
-      );
+    const { written, failure } = await d.addRules(plan.rules);
+    if (failure !== null) {
+      // The rules that landed stay: a retry binds each Button to the rule that carries its
+      // `ownedBy`, so nothing is written twice. Said, so the operator can see what is kept.
+      const kept = written.map((r) => String(r.trigger.params.name));
+      return {
+        views,
+        rulesWritten: written.length,
+        cuesWritten: kept,
+        line: null,
+        failure:
+          `[automation] ${plural(plan.count, "Run an action button")} were not converted: only ${written.length} of ${plan.rules.length} cues could be saved (${errorMessage(failure)})` +
+          (kept.length > 0 ? `; kept ${kept.join(", ")}, which the next start reuses` : "") +
+          ". They show Needs converting and do nothing until the next start converts them.",
+      };
     }
   }
   return { views: plan.views, rulesWritten: plan.rules.length, cuesWritten: plan.rules.map((r) => String(r.trigger.params.name)), line: migrationLine(plan, opts.onSave ? "save" : opts.onImport), failure: null };

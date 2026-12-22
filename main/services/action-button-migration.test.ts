@@ -5,7 +5,7 @@
 // save wrote the store back without it. These tests ask the engine.
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 
 import type { View } from "../types/stage.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
@@ -16,7 +16,7 @@ const { viewsStore } = await import("./views-store.js");
 const { automationStore } = await import("./automation-store.js");
 const { automationEngine } = await import("./automation-engine.js");
 const { applyViewBundle } = await import("./view-import.js");
-const { planActionButtonMigration } = await import("./action-button-migration.js");
+const { planActionButtonMigration, runActionButtonMigration, liveRulesDeps } = await import("./action-button-migration.js");
 const { stageController } = await import("./stage-controller.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
@@ -104,5 +104,35 @@ describe("deleting a command that Buttons still press", () => {
     assert.deepEqual(lines.filter((l) => l.includes("rule removed")), [
       `[automation] rule removed "Record" (${rule.id}) as cue "btn_record", 2 Buttons still name it`,
     ]);
+  });
+});
+
+describe("a rules write that fails on the Nth rule, with the engine running", () => {
+  const buttons = [1, 2, 3].map((n) => ({ ...actionButton({ actionId: "obs.record", params: {}, label: `Go ${n}` }), id: `o-${n}` }));
+
+  test("reports the rules that landed, and a retry leaves each Button's rule exactly once", async () => {
+    await automationStore.saveRules([]);
+    await viewsStore.save([] as never);
+    await automationEngine.init();
+    const real = automationEngine.addRule.bind(automationEngine);
+    let calls = 0;
+    const spy = mock.method(automationEngine, "addRule", async (rule: Parameters<typeof real>[0]) => {
+      if (++calls === 2) throw new Error("disk full");
+      return real(rule);
+    });
+    const first = await runActionButtonMigration([view(buttons)], { deps: await liveRulesDeps() });
+    spy.mock.restore();
+
+    assert.equal(first.rulesWritten, 1, "one rule landed before the failure, and the run reported none");
+    assert.equal(first.cuesWritten.length, 1);
+    assert.match(first.failure ?? "", /only 1 of 3 cues could be saved/);
+    assert.match(first.failure ?? "", new RegExp(first.cuesWritten[0]!));
+    assert.equal(automationEngine.listRules().length, 1);
+
+    const retry = await runActionButtonMigration([view(buttons)], { deps: await liveRulesDeps() });
+    assert.equal(retry.failure, null);
+    assert.equal(retry.rulesWritten, 2, "the retry writes only the two that are missing");
+    const owned = automationEngine.listRules().map((r) => `${r.ownedBy?.viewId}/${r.ownedBy?.objectId}`).sort();
+    assert.deepEqual(owned, ["view-1/o-1", "view-1/o-2", "view-1/o-3"]);
   });
 });
