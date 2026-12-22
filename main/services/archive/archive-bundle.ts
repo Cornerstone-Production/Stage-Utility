@@ -661,7 +661,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   );
 
   // Raw files. A null dir means the service predates the archive and has none.
-  // Merging unions rows by timestamp; replacing overwrites the file outright.
+  // Merging unions whole rows, counting copies; replacing overwrites the file outright.
   const rawFilesFailed: { file: string; reason: string }[] = [];
   for (const s of touched) {
     if (!s.dir) continue;
