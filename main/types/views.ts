@@ -318,6 +318,18 @@ export interface View {
 }
 
 /**
+ * A view's layout revision as the number a save counts up from and the
+ * stale-edit check compares: absent is 0, and a stored value that is not a whole
+ * number reads as the one it spells ("3" is 3), else 0. Counted on as stored, a
+ * revision of "3" became "31" on the next save.
+ */
+export function layoutRevOf(rev: unknown): number {
+  if (Number.isSafeInteger(rev) && (rev as number) >= 0) return rev as number;
+  if (typeof rev === "string" && /^\d{1,15}$/.test(rev)) return Number(rev);
+  return 0;
+}
+
+/**
  * Charger alignment as a screen draws it, in inches: the screen's own active
  * width and its board's column width. The server resolves one per slots screen
  * and slots widget into `StageState.slotsLayoutByView` / `slotsLayoutByLayoutObject`.

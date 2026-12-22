@@ -43,7 +43,7 @@ import { sidebarConfigStore } from "./sidebar-config-store.js";
 import { keepKnownConsoles, resolveSidebar, sidebarConsolesOf, type SidebarArrangement } from "./sidebar-arrangement.js";
 import { savedColorsStore } from "./saved-colors-store.js";
 import { historyMilestonesStore } from "./history-milestones-store.js";
-import { isDisplayKind, screenIsControlSurface, screenName, screensShowing, viewIsConsole, viewSurface, viewShownInSidebar, viewCanBeControlSurface, MAX_VIEW_NAME, type CreateScreenInput, type ViewSurface } from "../types/views.js";
+import { isDisplayKind, layoutRevOf, screenIsControlSurface, screenName, screensShowing, viewIsConsole, viewSurface, viewShownInSidebar, viewCanBeControlSurface, MAX_VIEW_NAME, type CreateScreenInput, type ViewSurface } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import {
   CAPTION_COLOR,
@@ -4691,7 +4691,7 @@ export class StageController {
 
   private async setViewLayoutNow(id: string, layout: LayoutDTO, expectedRev?: number): Promise<StageState> {
     const current = this.requireView(id, "views:setLayout");
-    const rev = current.layoutRev ?? 0;
+    const rev = layoutRevOf(current.layoutRev);
     if (expectedRev !== undefined && expectedRev !== rev) {
       console.log(`[stage-controller] setViewLayout id=${scrub(id)} refused: the editor opened rev=${scrub(expectedRev)}, it is at rev=${scrub(rev)}`);
       throw new LayoutConflictError(id, expectedRev, rev);
@@ -4751,7 +4751,7 @@ export class StageController {
           : o,
       );
       if (objects === view.layout.objects) return null;
-      const layoutRev = (view.layoutRev ?? 0) + 1;
+      const layoutRev = layoutRevOf(view.layoutRev) + 1;
       await this.commitViewPatch(
         view.id,
         { layout: { ...view.layout, objects }, layoutRev },

@@ -6,7 +6,7 @@
 
 import type { View } from "../types/stage.js";
 import { isSelectionList } from "../types/calendar.js";
-import { isDisplayKind, isLayoutShape, isSlotsLayoutValue, MAX_NDI_SOURCE } from "../types/views.js";
+import { isDisplayKind, isLayoutShape, isSlotsLayoutValue, layoutRevOf, MAX_NDI_SOURCE } from "../types/views.js";
 import { DataStore, type KeepAside } from "./data-store.js";
 import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
@@ -143,6 +143,13 @@ export function checkViewFields(raw: Record<string, unknown>, bad: ViewFieldProb
   for (const k of ["hideChrome", "showInSidebar"]) if (v[k] !== undefined && typeof v[k] !== "boolean") drop(k, "must be true or false");
   for (const k of ["calendarSources", "calendarTags"]) if (v[k] !== undefined && !isSelectionList(v[k])) drop(k, "must be a list of { id, name }");
   if (v.surface !== undefined && v.surface !== "display" && v.surface !== "console") drop("surface", "must be display or console");
+  // Fitted, not dropped: an unset revision is what marks Home as never edited,
+  // and dropping one would hand an operator's Home back to the default cards.
+  if (v.layoutRev != null && layoutRevOf(v.layoutRev) !== v.layoutRev) {
+    const held = v.layoutRev;
+    v.layoutRev = layoutRevOf(held);
+    bad("layoutRev", held, "must be a whole number of at least 0", `not a whole number of at least 0; restored as ${v.layoutRev}`);
+  }
   return v;
 }
 
