@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { rebuildBaptismSessions, type BaptismRow } from "./rebuild-baptism.js";
+import { sessionIdStartedAt } from "../../types/baptism.js";
 import { captureWarnings } from "../baptism-save-harness.js";
 
 const ID = {
@@ -589,5 +590,32 @@ describe("rebuildBaptismSessions: rows that are no press", () => {
       [startedAtId(0), 1],
       [startedAtId(100), 2],
     ]);
+  });
+});
+
+describe("rebuildBaptismSessions: two starts in one millisecond", () => {
+  // Every row is stamped t=0: rows sort by time (stably), so a session whose
+  // rows fall later would be interleaved with the second start and replaced by
+  // it. Same-stamp rows keep file order, which is the case being guarded.
+  const session = (finishAt: number, testimonyMs: string): BaptismRow[] => [
+    row(0, { event: "start", phase: "testimony", personNumber: "1" }),
+    row(finishAt, { event: "testimony-end", phase: "testimony", personNumber: "1", segmentMs: testimonyMs }),
+    row(finishAt, { event: "finish", phase: "idle" }),
+  ];
+
+  it("makes two sessions with distinct ids; the first keeps the plain id", () => {
+    const rows = [...session(0, "10000"), ...session(0, "20000")];
+    const out = rebuildBaptismSessions(rows, ID);
+    assert.equal(out.length, 2);
+    assert.equal(out[0]!.id, startedAtId(0), "the first start keeps today's id format");
+    assert.notEqual(out[1]!.id, out[0]!.id);
+    assert.equal(out[1]!.id, `${startedAtId(0)}-1`);
+    assert.equal(sessionIdStartedAt(out[1]!.id), new Date(Date.UTC(2026, 8, 27, 11, 0, 0)).toISOString(), "the suffix still names the start");
+    assert.equal(out[0]!.people[0]!.testimonyMs, 10000);
+    assert.equal(out[1]!.people[0]!.testimonyMs, 20000);
+  });
+
+  it("a lone start keeps the plain id", () => {
+    assert.equal(rebuildBaptismSessions(session(0, "10000"), ID)[0]!.id, startedAtId(0));
   });
 });

@@ -48,6 +48,21 @@ describe("parseReleases", () => {
 });
 
 describe("packagedUpdateStatus", () => {
+  it("an update spanning many releases still shows an old release's Breaking notes", () => {
+    const fixed = (n: number) => Array.from({ length: 25 }, (_, i) => `- fix ${n}-${i}`).join("\n");
+    const withBody = (tag: string, body: string) => ({ ...gh(tag), body });
+    const releases = parseReleases([
+      withBody("v2.3.0", `## Fixed\n${fixed(3)}\n`),
+      withBody("v2.2.0", `## Fixed\n${fixed(2)}\n`),
+      withBody("v2.1.0", `## Breaking\n- the old setting is gone\n\n## Fixed\n${fixed(1)}\n`),
+    ]);
+    const s = packagedUpdateStatus(releases, "main", "2.0.0");
+    const breaking = s.changelogSections.find((x) => x.section === "Breaking");
+    assert.deepEqual(breaking?.lines, ["the old setting is gone"]);
+    assert.equal(s.changelogSections[0].section, "Breaking");
+    assert.ok(s.changelog.length <= 20, "the flat list keeps its cap");
+  });
+
   it("reports how many releases a beta box is behind, and which tag an update lands on", () => {
     const s = packagedUpdateStatus(RELEASES, "beta", "1.10.0-beta.25");
     assert.equal(s.targetTag, "v1.10.0-beta.27");

@@ -275,6 +275,24 @@ describe("when the notes cannot be had", () => {
     assert.deepEqual(online.notes[0].lines, ["back online"]);
   });
 
+  test("a failure reason that carries a newline cannot forge a log line or reach the reply raw", async () => {
+    const forged = "boom\n[updater] forged line";
+    const r = await runningReleaseNotes(deps({ list: new Error(forged) }));
+    assert.equal(r.ok, false);
+    assert.ok(!r.ok && !r.reason.includes("\n"), `the reply carries a raw newline: ${JSON.stringify(!r.ok && r.reason)}`);
+    assert.ok(!logged[0].includes("\n"), `the log line carries a raw newline: ${JSON.stringify(logged[0])}`);
+    assert.match(logged[0], /boom\\n\[updater\] forged line/);
+  });
+
+  test("the line the app itself logs is scrubbed, not just the one a test seam sees", async (t) => {
+    const lines: unknown[][] = [];
+    t.mock.method(console, "warn", (...args: unknown[]) => void lines.push(args));
+    const { warn: _unused, ...noWarn } = deps({ list: new Error("boom\nforged") });
+    await runningReleaseNotes(noWarn);
+    assert.equal(lines.length, 1);
+    assert.ok(!String(lines[0][0]).includes("\n"), `console got a raw newline: ${JSON.stringify(lines[0][0])}`);
+  });
+
   test("a release GitHub does not have is a failure, not an empty dialog", async () => {
     const r = await runningReleaseNotes(deps({ list: [] }));
     assert.equal(r.ok, false);

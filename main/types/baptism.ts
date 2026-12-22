@@ -169,8 +169,12 @@ export interface BaptismSession {
  * re-finalizes the SAME session, and two rows sharing a start with different
  * ids had History counting one service's people twice.
  */
-export function baptismSessionId(startedAt: string): string {
-  return `bap-${Date.parse(startedAt)}`;
+export function baptismSessionId(startedAt: string, ordinal = 0): string {
+  const id = `bap-${Date.parse(startedAt)}`;
+  // Only the replay passes an ordinal, for a SECOND start stamped in the same
+  // millisecond (two servers recording one service). The first keeps the plain
+  // id, so every id already stored stays what it was.
+  return ordinal > 0 ? `${id}-${ordinal}` : id;
 }
 
 /**
@@ -186,7 +190,7 @@ export function baptismSessionId(startedAt: string): string {
  */
 export function sessionIdStartedAt(sessionId: string): string | null {
   if (!sessionId.startsWith("bap-")) return null;
-  const ms = Number(sessionId.slice("bap-".length));
+  const ms = Number(sessionId.slice("bap-".length).replace(/-\d+$/, ""));
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
