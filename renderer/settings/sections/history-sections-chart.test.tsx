@@ -11,7 +11,7 @@
 // or that the popover is positioned anywhere at all. Driven in a browser.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct, settle as sharedSettle } from "../../test-dom.js";
 
@@ -269,6 +269,34 @@ test("unticking a figure in Customize survives a reload", async () => {
   const strip = document.querySelector("[data-history-strip]") as HTMLElement;
   assert.ok(!strip.textContent?.includes("Samples"), `Samples came back: ${strip.textContent}`);
   assert.ok(strip.textContent?.includes("Peak"), "the other figures were lost too");
+});
+
+test("a browser that will not store a Customize tick says so, and the tick still takes effect", async (t) => {
+  const proto = Object.getPrototypeOf(localStorage) as Storage;
+  const realSet = proto.setItem;
+  t.after(() => {
+    proto.setItem = realSet;
+  });
+  const { toast } = await import("../../components/ui/toast.js");
+  const errors = mock.method(toast, "error");
+  t.after(() => errors.mock.restore());
+  await mountInAct(render, attendance());
+  proto.setItem = () => {
+    throw new Error("quota exceeded");
+  };
+  fireEvent.click(screen.getByLabelText("Customize attendance"));
+  const popover = within(screen.getByLabelText("Customize attendance", { selector: "[role='dialog']" }));
+  fireEvent.click(popover.getByText("Samples"));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  const strip = document.querySelector("[data-history-strip]") as HTMLElement;
+  assert.ok(!strip.textContent?.includes("Samples"), "the tick did not take effect for this visit");
+  assert.deepEqual(
+    errors.mock.calls.map((c) => c.arguments[0]),
+    ["Could not remember that choice: quota exceeded"],
+    "the refused save was not reported",
+  );
 });
 
 test("the sound section draws the chart and offers Plot and Table columns in Customize", async () => {
