@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // Motion is a system or it is noise. This checks the two ways it stops being one:
 // a hard-coded duration that quietly disagrees with the tokens, and a token that
@@ -10,7 +11,7 @@ import { join } from "node:path";
 // It matches on DECLARATIONS, never on prose. A comment saying "uses the motion
 // tokens" cannot satisfy any assertion here.
 
-const ROOT = new URL("./", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("./", import.meta.url));
 const CSS = readFileSync(join(ROOT, "styles.css"), "utf8");
 
 /** Every .ts/.tsx under renderer/, walked - not a hand-listed set of files. */
