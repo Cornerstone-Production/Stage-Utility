@@ -58,7 +58,7 @@ describe("the report skeleton, per driver", () => {
   it("an empty CHAN_NAME clears the name", () => {
     for (const p of [new ShurePsm(), new ShureAxient(), new ShureUlxd()]) {
       const s = last(drive(p, "< REP 1 CHAN_NAME {Lead} >", "< REP 1 CHAN_NAME {} >"), "1");
-      assert.equal(s.name, undefined, p.id);
+      assert.equal(s.name, null, p.id);
     }
   });
 
