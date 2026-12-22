@@ -307,7 +307,7 @@ export function integrationHealth(states: readonly IntegrationState[] | undefine
 }
 
 /**
- * One item's contents. NEVER null: see the loop above.
+ * One item's contents. Null only for an item with `canBeEmpty` (`scores`): see the loop above.
  *
  * Exported for the guard that holds that promise — the idle branches are easy
  * to drop, and dropping one brings back a bar that rearranges itself.
