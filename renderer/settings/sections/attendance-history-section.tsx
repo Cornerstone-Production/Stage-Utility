@@ -115,8 +115,7 @@ export function AttendanceDetail({ detail, timeline }: { detail: ServiceAttendan
   /** The toggle takes effect either way; a browser that refused to REMEMBER it
    *  says so rather than quietly forgetting the choice at the next reload. */
   function toggleMetric(key: string) {
-    const err = storeMetric(key);
-    toastStoreFailure(err);
+    toastStoreFailure(storeMetric(key));
   }
 
   const live = useRecordLive("attendance:history", detail);
