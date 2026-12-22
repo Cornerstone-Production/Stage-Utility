@@ -696,7 +696,6 @@ export function PlanAttachmentConfig({
   );
 }
 
-/** Object types fed by ProPresenter — they get the per-object instance picker. */
 /**
  * OBS's live state, under the OBS status settings. Its own subscription, so the
  * channel is open only while an OBS status object is selected, as the cue and
