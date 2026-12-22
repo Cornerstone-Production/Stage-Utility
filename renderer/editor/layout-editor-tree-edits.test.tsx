@@ -1,11 +1,13 @@
 // The tree edits the layout editor makes, driven through the real LayoutEditor and read
-// back from what Save sends: a starter replacing the layout, Move out of container,
-// Duplicate and Delete, the z order (the inspector's arrows and a drag in the Layers
-// panel), a drop onto a container, and Snap to grid on a nested object.
+// back from what Save sends: a starter replacing the layout (and clearing the selection),
+// Move out of container, Duplicate and Delete, a widget dropped from the shelf onto a
+// container, a widget added with a container selected, the inspector's size in its
+// parent's pixels, the z order (the inspector's arrows and a drag in the Layers panel),
+// Snap to grid on a nested object, and a pointer drag of one object on the canvas.
 //
 // These pin the behaviour before the code behind them was folded into shared helpers
-// (replaceLayout, inScope, absRectOf, dropTargets). NOT tested here: a pointer drag on
-// the canvas itself, which editor-touch-lifecycle.test.tsx drives.
+// (replaceLayout, inScope, absRectOf, dropTargets). NOT tested here: a drag that moves
+// an object into a container, and a finger drag of a shelf tile.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
@@ -24,6 +26,7 @@ const { TooltipProvider } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
 const { snapRectToGrid } = await import("../settings/sections/layout-geometry.js");
+const { nestedGeometry } = await import("./drag-to-place.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(async () => {
@@ -82,6 +85,7 @@ async function replaceWith(item: RegExp) {
   fireEvent.click(screen.getByRole("menuitem", { name: item }));
   await settle();
 }
+const shelfTile = (label: RegExp) => within(screen.getByRole("region", { name: "Widgets" })).getByRole("button", { name: label });
 const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
 
 describe("a starter replacing the layout", () => {
@@ -93,6 +97,20 @@ describe("a starter replacing the layout", () => {
       assert.equal(screen.queryByText("No objects yet — add one above.") !== null, true);
       await click(button(/Undo/));
       assert.deepEqual((await saveAndRead(saved)).objects.map((o) => o.id), ["a", "b"]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a replaced layout clears the selection", async () => {
+    const { f } = await mount([box("a", 0.1, 0.1, 0.2, 0.2, 1), box("b", 0.5, 0.5, 0.2, 0.2, 2)]);
+    try {
+      fireEvent.click(layerRow(/Container/)[0]!, { shiftKey: true });
+      await settle();
+      assert.ok(screen.queryByText("2 objects selected"), "the fixture did not select both objects");
+      await replaceWith(/Blank canvas/);
+      // assert.ok, not equal-to-null: a failed equal prints the DOM node it found, which never finishes.
+      assert.ok(!screen.queryByText("2 objects selected"), "the selection from before the replace survived it");
     } finally {
       f.restore();
     }
@@ -213,6 +231,65 @@ describe("z order", () => {
       fireEvent.drop(rows[1]!, { dataTransfer });
       await settle();
       assert.equal(screen.queryByRole("button", { name: /Undo/ })!.hasAttribute("disabled"), true, "a refused drop still pushed an undo step");
+    } finally {
+      f.restore();
+    }
+  });
+});
+
+describe("adding a widget", () => {
+  test("a widget dropped from the shelf nests into the container under the pointer, not onto open canvas", async () => {
+    // jsdom lays nothing out; the drop handler reads the canvas box's rect.
+    const realRect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () {
+      return { width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    };
+    const { f, saved } = await mount([box("p", 0.2, 0.2, 0.5, 0.5, 1)]);
+    try {
+      const dataTransfer = { data: {} as Record<string, string>, setData(k: string, v: string) { this.data[k] = v; }, getData(k: string) { return this.data[k] ?? ""; }, effectAllowed: "", dropEffect: "" };
+      const canvasBox = document.querySelector("[data-editor-canvas]") as HTMLElement;
+      const dropAt = async (x: number, y: number) => {
+        fireEvent.dragStart(shelfTile(/^Messages:/), { dataTransfer });
+        // fireEvent.drop drops clientX/clientY in jsdom, which has no DragEvent: build the event.
+        const drop = new window.MouseEvent("drop", { bubbles: true, cancelable: true, clientX: x, clientY: y });
+        Object.defineProperty(drop, "dataTransfer", { value: dataTransfer });
+        fireEvent(canvasBox, drop);
+        await settle();
+      };
+      await dropAt(450, 270); // (0.45, 0.45): inside p
+      await dropAt(900, 540); // (0.9, 0.9): open canvas
+      const l = await saveAndRead(saved);
+      assert.deepEqual(l.objects.map((o) => o.config.type), ["container", "messages"], "the open-canvas drop is the only top-level addition");
+      assert.deepEqual(l.objects[0]!.children!.map((o) => o.config.type), ["messages"], "the drop over the container did not nest into it");
+    } finally {
+      Element.prototype.getBoundingClientRect = realRect;
+      f.restore();
+    }
+  });
+
+  test("a widget added with a container selected is sized in that container's space", async () => {
+    const parentAbs = { x: 0.2, y: 0.2, w: 0.5, h: 0.5 };
+    const { f, saved } = await mount([box("p", parentAbs.x, parentAbs.y, parentAbs.w, parentAbs.h, 1)]);
+    try {
+      await click(layerRow(/Container/)[0]!);
+      await click(shelfTile(/^Messages:/));
+      const child = (await saveAndRead(saved)).objects[0]!.children![0]!;
+      const want = nestedGeometry("messages", parentAbs);
+      for (const key of ["x", "y", "w", "h"] as const) close(child[key], want[key]);
+      assert.notEqual(want.x, nestedGeometry("messages", { x: 0, y: 0, w: 1, h: 1 }).x, "the fixture cannot tell the container's space from the canvas's");
+    } finally {
+      f.restore();
+    }
+  });
+});
+
+describe("the inspector's parent size", () => {
+  test("a nested object reads its size in its container's pixels", async () => {
+    const { f } = await mount([box("p", 0.2, 0.2, 0.5, 0.5, 1, [box("k", 0.1, 0.1, 0.4, 0.4, 1)])]);
+    try {
+      assert.ok(screen.getByText(/^Position & size \(1920×1080\)$/), "a top-level object is sized against the canvas");
+      await click(layerRow(/Container/)[1]!);
+      assert.ok(screen.getByText(/^Position & size \(960×540 · in container\)$/), "a nested object is not sized against its container");
     } finally {
       f.restore();
     }
