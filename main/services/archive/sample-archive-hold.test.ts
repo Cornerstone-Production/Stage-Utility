@@ -1,7 +1,7 @@
 // The hold itself: what a folder held by a merge or an import does with the
 // rows recorded meanwhile. Real recorder entry points and the real withHold and
 // mergeInto; fs is wrapped only to keep a merge open, and holdLimits is set
-// small so the cap and the 30 s line run without waiting.
+// small so the limit and the 30 s line run without waiting.
 
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
@@ -13,7 +13,7 @@ import { captureConsole } from "../fixtures/capture-console.js";
 
 tempDataDir("sample-archive-hold-");
 
-const { sampleArchive, holdLimits } = await import("./sample-archive.js");
+const { sampleArchive, holdLimits, HoldStoppedError, MERGE_STOPPED } = await import("./sample-archive.js");
 const { serviceDirName, serviceDirPath } = await import("./archive-paths.js");
 const { parseRows } = await import("../csv.js");
 
@@ -123,21 +123,128 @@ test("a merge that throws lets go of its folders, and the rows it held are writt
   assert.deepEqual(await values(T), ["2", "22"]);
 });
 
-test("past the cap, rows are dropped and counted, never silently", async (t) => {
-  const lines = captureConsole(t, "log", "error");
+/** Set the limits for one test. */
+function limits(t: { after: (fn: () => void) => void }, set: Partial<typeof holdLimits>) {
   const saved = { ...holdLimits };
-  holdLimits.maxParkedRows = 3;
+  Object.assign(holdLimits, set);
   t.after(() => Object.assign(holdLimits, saved));
-  const K = "cap";
-  await seed(K, []);
-  await sampleArchive.withHold([folderOf(K)], async () => {
-    for (let n = 1; n <= 5; n++) att(K, n);
-  });
-  await sampleArchive.flush(folderOf(K));
-  assert.deepEqual(await values(K), ["1", "2", "3"], "the earliest rows up to the cap are the ones kept");
-  const text = lines.join("\n");
-  assert.equal(text.match(/dropping rows recorded for this service/g)?.length, 1, "the cap is said once");
-  assert.match(text, /writing 3 row\(s\) recorded while a merge or import held it.*2 more were dropped at the limit/);
+}
+
+test("a merge still reading when a folder fills is stopped at once, writes nothing, and the rows land where they were recorded", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  limits(t, { stopEditAt: 3 });
+  const A = "stop-src", T = "stop-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  const g = gate();
+  const paused = pauseAtRead(path.join(serviceDirPath(A, DATE), "attendance.csv"), g);
+  const merging = sampleArchive.mergeInto(ctxOf(A), ctxOf(T));
+  try {
+    await paused.arrived;
+    for (const n of [31, 32, 33]) att(A, n);
+    // Answered while the read is still stuck: the caller is not kept waiting on the disk.
+    const timedOut = Symbol("timed out");
+    const answer = await Promise.race([merging.then(() => "merged", (err: unknown) => err), wait(1_000).then(() => timedOut)]);
+    assert.ok(answer instanceof HoldStoppedError, "a merge still reading when a folder filled was not stopped");
+    assert.equal(answer.message, MERGE_STOPPED);
+    await sampleArchive.flush();
+    assert.deepEqual(await values(A), ["1", "31", "32", "33"], "the rows the merge held were lost or out of order");
+    // The stuck read answers; what was stopped writes nothing.
+    g.open();
+    await wait(50);
+  } finally {
+    g.open();
+    await merging.catch(() => undefined);
+    paused.undo();
+  }
+  assert.deepEqual(await values(T), ["2"], "a stopped merge wrote into the target");
+  assert.deepEqual(await values(A), ["1", "31", "32", "33"], "a stopped merge moved the source");
+  assert.match(lines.join("\n"), /stop-src.*3 row\(s\) recorded while a merge or import held it are written now\. The merge was stopped/);
+  // Nothing of it landed, so trying again works.
+  limits(t, { stopEditAt: 20_000 });
+  await sampleArchive.mergeInto(ctxOf(A), ctxOf(T));
+  await sampleArchive.flush();
+  assert.deepEqual(await values(T), ["2", "1", "31", "32", "33"]);
+});
+
+test("a merge stuck letting a writer finish is stopped too, and every row lands in order once the disk answers", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  limits(t, { stopEditAt: 2 });
+  const A = "stuck-src", T = "stuck-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  // A writer open on the source whose append does not come back.
+  const g = gate();
+  const real = fsp.appendFile;
+  let reached!: () => void;
+  const arrived = new Promise<void>((resolve) => (reached = resolve));
+  let fired = false;
+  (fsp as any).appendFile = async (p: unknown, ...rest: unknown[]) => {
+    if (!fired && String(p).startsWith(serviceDirPath(A, DATE))) {
+      fired = true;
+      reached();
+      await g.opened;
+    }
+    return (real as any)(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    att(A, 40);
+    await arrived;
+    const merging = sampleArchive.mergeInto(ctxOf(A), ctxOf(T));
+    att(A, 41);
+    att(A, 42);
+    const timedOut = Symbol("timed out");
+    const first = await Promise.race([merging.then(() => "merged", (err: unknown) => err), wait(1_000).then(() => timedOut)]);
+    assert.ok(first instanceof HoldStoppedError, "a merge stuck on a writer that does not finish was not stopped");
+    g.open();
+    await sampleArchive.flush();
+  } finally {
+    (fsp as any).appendFile = real;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await values(A), ["1", "40", "41", "42"]);
+  assert.deepEqual(await values(T), ["2"]);
+});
+
+test("a merge replacing a file is not stopped and drops nothing; the wait is said, at most once per warnAfterMs", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  limits(t, { stopEditAt: 3, warnAfterMs: 40 });
+  const A = "slow-src", T = "slow-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  const g = gate();
+  const realRename = fsp.rename;
+  let reached!: () => void;
+  const arrived = new Promise<void>((resolve) => (reached = resolve));
+  let fired = false;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    if (!fired && String(to) === path.join(serviceDirPath(T, DATE), "attendance.csv")) {
+      fired = true;
+      reached();
+      await g.opened;
+    }
+    return (realRename as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    const merging = sampleArchive.mergeInto(ctxOf(A), ctxOf(T));
+    await arrived;
+    for (let n = 50; n < 56; n++) att(T, n);
+    att(A, 56);
+    await wait(60);
+    att(T, 57);
+    assert.ok(await stillPending(merging), "a merge replacing a file was stopped");
+    g.open();
+    await merging;
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  await sampleArchive.flush();
+  assert.deepEqual(await values(T), ["2", "1", "50", "51", "52", "53", "54", "55", "56", "57"], "a row was dropped or reordered");
+  const said = lines.filter((l) => /slow-tgt: \d+ row\(s\) are waiting in memory .* None is dropped/.test(l));
+  assert.deepEqual(said.map((l) => l.match(/(\d+) row/)![1]), ["3", "7"], "the wait was not said once, then once more after warnAfterMs");
 });
 
 test("a hold still open after warnAfterMs says how many rows are waiting", async (t) => {

@@ -20,7 +20,9 @@ import { captureConsole } from "../fixtures/capture-console.js";
 
 tempDataDir("archive-hold-merge-", { home: true });
 
-const { sampleArchive } = await import("./sample-archive.js");
+const { sampleArchive, holdLimits, MERGE_STOPPED } = await import("./sample-archive.js");
+const { handlerErrorStatus } = await import("../remote-server.js");
+const { replyMessage } = await import("../reply-error.js");
 const { serviceDirPath } = await import("./archive-paths.js");
 const { readArchiveRows } = await import("./archive-rows.js");
 const { attendanceStore } = await import("../attendance-store.js");
@@ -252,4 +254,77 @@ test("a service that comes live during the merge's checks is refused before the 
   await assert.rejects(mergeServiceRecords(A, T), ServiceIsLiveError, "merged a service that came live during the checks");
   assert.equal(holds.mock.callCount(), 0);
   assert.equal(await count(aDir, "attendance"), 2);
+});
+
+test("once the raw rows have moved, a source row is written to the target at once, not held to the end of the merge", async (t) => {
+  captureConsole(t, "log", "warn");
+  const { A, T, tDir } = await pair("through");
+  const realUpsert = attendanceStore.upsert.bind(attendanceStore);
+  let onDisk = -1;
+  t.mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => {
+    if (onDisk < 0 && r.serviceKey === T) {
+      sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 95, occupancy: 95, rawAttendance: 95 });
+      await settle();
+      onDisk = await count(tDir, "attendance");
+    }
+    return realUpsert(r as never);
+  });
+  await mergeServiceRecords(A, T);
+  assert.equal(onDisk, 5, "the source row waited in memory for the record legs");
+});
+
+test("a merge a recording stopped answers 503 with the sentence the operator reads, and changed nothing", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const saved = { ...holdLimits };
+  holdLimits.stopEditAt = 1;
+  t.after(() => Object.assign(holdLimits, saved));
+  const { A, T, aDir, tDir } = await pair("stopped");
+  const undo = afterRead(path.join(aDir, "attendance.csv"), async () => {
+    sampleArchive.recordAttendance({ serviceKey: A, serviceDate: DATE }, { attendance: 94, occupancy: 94, rawAttendance: 94 });
+  });
+  let err: unknown = null;
+  try {
+    await mergeServiceRecords(A, T);
+  } catch (e) {
+    err = e;
+  } finally {
+    undo();
+  }
+  // What the dispatcher answers a thrown error with (remote-server.ts), and what the History panel shows.
+  assert.equal(handlerErrorStatus(err), 503);
+  assert.equal(replyMessage(err), MERGE_STOPPED);
+  await sampleArchive.flush();
+  assert.equal(await count(aDir, "attendance"), 3, "the source's rows, or the one recorded during the merge, were lost");
+  assert.equal(await count(tDir, "attendance"), 2, "a stopped merge wrote into the target");
+  assert.ok(await attendanceStore.get(A), "a stopped merge removed the source's record");
+  // Nothing landed, so the same merge goes through.
+  holdLimits.stopEditAt = saved.stopEditAt;
+  await mergeServiceRecords(A, T);
+  await sampleArchive.flush();
+  assert.equal(await count(tDir, "attendance"), 5);
+});
+
+test("a merge that has left the raw files behind is not stopped by a recording while it writes the records", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const saved = { ...holdLimits };
+  holdLimits.stopEditAt = 1;
+  t.after(() => Object.assign(holdLimits, saved));
+  const { A, T, tDir } = await pair("nodate");
+  // No service date on the source: the raw archive is left alone, and only the target's folder is held.
+  await attendanceStore.upsert({ ...(rec(A, 10) as object), serviceDate: "" } as never);
+  const realUpsert = attendanceStore.upsert.bind(attendanceStore);
+  let fired = false;
+  t.mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => {
+    if (!fired && r.serviceKey === T) {
+      fired = true;
+      sampleArchive.recordAttendance({ serviceKey: T, serviceDate: DATE }, { attendance: 93, occupancy: 93, rawAttendance: 93 });
+      await settle();
+    }
+    return realUpsert(r as never);
+  });
+  const outcome = await mergeServiceRecords(A, T);
+  assert.ok(fired, "the hook never fired");
+  assert.deepEqual(outcome.merged, ["attendance"], "a recording stopped a merge that was writing its records");
+  await sampleArchive.flush();
+  assert.equal(await count(tDir, "attendance"), 3);
 });

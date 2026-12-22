@@ -7,12 +7,13 @@
 // (withHold): rows recorded meanwhile wait in memory and are written when it
 // lets go. See docs/data-archive.md.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { BaptismRawFields } from "../../types/stage.js";
-import { isNotFound } from "../errors.js";
-import { scrub } from "../scrub.js";
+import { errorMessage, isNotFound } from "../errors.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { armTimeout, cleared } from "../timers.js";
 import { atomicWrite } from "../write-queue.js";
 import { serviceDirName, serviceDirPath } from "./archive-paths.js";
@@ -58,32 +59,85 @@ interface ParkedRow {
   at: number;
 }
 
+/**
+ * How far a merge or an import has got, which decides what a row recorded for
+ * a folder it holds may do:
+ *
+ * - `open`: it is reading, or between files. Nothing of it is on disk that a
+ *   released row could race, so it can be stopped here and its rows written.
+ * - `writing`: it is replacing a file it read, or removing a folder. A row
+ *   written now could be replaced by the pending rename or deleted with the
+ *   folder, so rows wait, however many.
+ * - `through`: the merge's files are in place. Rows are written at once, a
+ *   merged-away service's into the folder it was merged into.
+ */
+type HoldPhase = "open" | "writing" | "through";
+
+/** One merge or import, shared by every folder it holds and by a withHold nested in it. */
+interface HoldOp {
+  phase: HoldPhase;
+  /** What the operator is told if a recording outranks it (see HoldStoppedError). */
+  stoppedMessage: string;
+  /** Set once a recording stopped it: its folders are let go and it may write nothing more. */
+  stopped: HoldStoppedError | null;
+  /** Rejects with `stopped`, so the caller hears at once even when the work itself is stuck on the disk. */
+  stop: Promise<never>;
+  rejectStop: (err: HoldStoppedError) => void;
+  /** A folder reached the limit while this was writing: stop at the next `open`. */
+  stopWanted: boolean;
+  /** The outermost withHold has returned. */
+  done: boolean;
+}
+
 /** One folder a merge or an import is working on. */
 interface Hold {
+  folder: string;
+  op: HoldOp;
   /** How many withHold calls hold it: a merge holds the folders it hands mergeInto, which holds them again. */
   count: number;
   parked: ParkedRow[];
-  /** Rows refused at the cap (holdLimits.maxParkedRows). */
-  dropped: number;
   /** Where the parked rows go instead: the target of a merge that removed this folder. */
   movedTo: ServiceCtx | null;
   released: Promise<void>;
   release: () => void;
   timer: NodeJS.Timeout | null;
+  /** When the limit line was last said, so a long write says it every warnAfterMs, not every row. */
+  limitSaidAt: number;
 }
+
+/**
+ * A merge or an import that let a recording go first. The disk did not answer
+ * while it held a service that went on recording, so it stopped before it had
+ * written anything it could not stand behind, and the rows it held were written.
+ * 503: the server could not do it now, which is not the caller's mistake.
+ */
+export class HoldStoppedError extends Error {
+  readonly status = 503;
+  constructor(message: string) {
+    super(message);
+    this.name = "HoldStoppedError";
+  }
+}
+
+/** What a stopped merge says to the operator, and the [archive] line with it. */
+export const MERGE_STOPPED =
+  "The merge was stopped: the disk was not answering while a service it was working on went on recording. " +
+  "Nothing was changed and nothing recorded was lost; try again.";
 
 /**
  * Bounds on a hold. Exported so a test runs the real path with small numbers.
  *
- * The cap: a merge or an import holds a folder for seconds. One that has parked
- * this many rows (hours of a meter at once a second) is stuck on a disk that
- * does not answer. Past it, further rows for the folder are dropped, counted,
- * and said on an [archive] line, rather than written through: written through,
- * they race the very rewrite the hold is there for, and on a hung disk they
- * only pile up in the appender's chain instead. The rows kept are the earliest,
- * a run with one gap at its end rather than holes through it.
+ * A recording outranks an edit. A merge or an import holds a folder for
+ * seconds; one whose folder has this many rows waiting (hours of a meter at
+ * once a second) is stuck on a disk that is not answering. While it can still
+ * stop with nothing of its own written, it stops, and the rows are written.
+ * While it is replacing a file it cannot stop, and no row is dropped: they wait,
+ * a line says how many every warnAfterMs, and they are written when it ends.
  */
-export const holdLimits = { maxParkedRows: 20_000, warnAfterMs: 30_000 };
+export const holdLimits = { stopEditAt: 20_000, warnAfterMs: 30_000 };
+
+/** The merge or import whose work is running here, so a withHold nested in it joins it. */
+const opInHand = new AsyncLocalStorage<HoldOp>();
 
 class SampleArchive {
   private services = new Map<string, ServiceEntry>();
@@ -204,16 +258,26 @@ class SampleArchive {
       void this.appender(this.entry(ctx)!, base).append(headers, row);
       return;
     }
-    if (hold.parked.length >= holdLimits.maxParkedRows) {
-      if (hold.dropped++ === 0) {
-        console.error(
-          `[archive] ${scrub(folder)}: ${scrub(hold.parked.length)} rows are waiting for a merge or import that has not finished; ` +
-            "dropping rows recorded for this service until it does.",
-        );
-      }
+    if (hold.op.phase === "through") {
+      const into = hold.movedTo ?? ctx;
+      void this.appender(this.entry(into)!, base).append(headers, row);
       return;
     }
     hold.parked.push({ seq, ctx, base, headers, row, at });
+    if (hold.parked.length < holdLimits.stopEditAt) return;
+    if (hold.op.phase === "open") {
+      this.stopOp(hold.op, folder);
+      return;
+    }
+    hold.op.stopWanted = true;
+    const now = Date.now();
+    if (now - hold.limitSaidAt >= holdLimits.warnAfterMs) {
+      hold.limitSaidAt = now;
+      console.warn(
+        `[archive] ${scrub(folder)}: ${scrub(hold.parked.length)} row(s) are waiting in memory for a merge or import ` +
+          "that is replacing this service's files on a disk that is slow to answer. None is dropped; they are written when it finishes.",
+      );
+    }
   }
 
   /**
@@ -224,31 +288,118 @@ class SampleArchive {
    * `fn` rewrites is reopened by path rather than appended to under a stale
    * header.
    *
+   * A recording outranks the work: if a folder fills to holdLimits.stopEditAt
+   * while the work is `open` (see HoldPhase), it is stopped. Its folders are let
+   * go, their rows written, and this rejects with a HoldStoppedError carrying
+   * `stoppedMessage`, at once, even when `fn` is stuck on the disk; `fn` writes
+   * nothing after (beginWrite and a nested withHold throw).
+   *
    * Holds do not exclude each other: two operations on one folder are
-   * serialised by their caller (history-edit's queue). Holding a folder twice
-   * is counted, so mergeInto can hold what a merge already holds.
+   * serialised by their caller (history-edit's queue). A withHold inside `fn`
+   * joins this one, so mergeInto can hold what a merge already holds.
    */
-  async withHold<T>(folders: string[], fn: () => Promise<T>): Promise<T> {
+  async withHold<T>(folders: string[], fn: () => Promise<T>, stoppedMessage = MERGE_STOPPED): Promise<T> {
     const held = [...new Set(folders)].sort();
-    for (const folder of held) this.hold(folder);
-    try {
+    const parent = opInHand.getStore();
+    if (parent?.stopped) throw parent.stopped;
+    if (parent && !parent.done) {
+      const joined = held.map((folder) => this.hold(folder, parent));
+      try {
+        return await fn();
+      } finally {
+        this.release(joined);
+      }
+    }
+    let rejectStop!: (err: HoldStoppedError) => void;
+    const stop = new Promise<never>((_, reject) => (rejectStop = reject));
+    const op: HoldOp = { phase: "open", stoppedMessage, stopped: null, stop, rejectStop, stopWanted: false, done: false };
+    const holds = held.map((folder) => this.hold(folder, op));
+    const work = opInHand.run(op, async () => {
       const open = [...this.services.values()].filter((e) => held.includes(path.basename(e.dir)));
       await Promise.all(open.map((e) => this.closeService(e.ctx.serviceKey)));
-      return await fn();
+      if (op.stopped) throw op.stopped;
+      return fn();
+    });
+    // Once stopped, the caller has its answer; `fn` may still be waiting on the
+    // disk. What it ends with is said here, unless it is the stop itself.
+    work.catch((err: unknown) => {
+      if (op.stopped && err !== op.stopped) {
+        console.error(`[archive] a merge or import that was stopped then failed: ${scrubCause(errorMessage(err))}`);
+      }
+    });
+    try {
+      return await Promise.race([work, stop]);
     } finally {
-      this.release(held);
+      op.done = true;
+      this.release(holds);
     }
   }
 
-  private hold(folder: string): void {
+  /**
+   * The work in hand is about to replace a file it read, or remove a folder.
+   * From here until endWrite (or for a merge, letThrough) its folders cannot be
+   * let go early. Throws if it was stopped. Synchronous, and called right
+   * before the write, so a stop cannot land between the check and the write.
+   */
+  beginWrite(): void {
+    const op = this.heldOp();
+    op.phase = "writing";
+  }
+
+  /** The file is in place: the work is between files again, and stops now if a recording asked it to. */
+  endWrite(): void {
+    const op = this.heldOp();
+    if (op.phase !== "writing") return;
+    op.phase = "open";
+    if (op.stopWanted) this.stopOp(op, null);
+  }
+
+  /**
+   * A merge's files are in place: write what waited, in the order it was
+   * recorded, and from now on every row at once, a merged-away service's into
+   * the folder it was merged into. Throws if the merge was stopped.
+   */
+  letThrough(): void {
+    const op = this.heldOp();
+    op.phase = "through";
+    const mine = [...this.holds.values()].filter((h) => h.op === op);
+    const drained = mine.flatMap((h) => h.parked.splice(0).map((p) => (h.movedTo ? { ...p, ctx: h.movedTo } : p)));
+    drained.sort((a, b) => a.seq - b.seq);
+    for (const p of drained) this.submit(p.ctx, p.base, p.headers, p.row, p.seq, p.at);
+  }
+
+  /** The merge or import this code runs inside, unless it was stopped. */
+  private heldOp(): HoldOp {
+    const op = opInHand.getStore();
+    if (!op) throw new Error("not inside withHold");
+    if (op.stopped) throw op.stopped;
+    return op;
+  }
+
+  /** A recording outranks the work: let go of every folder it holds now and write their rows. */
+  private stopOp(op: HoldOp, folder: string | null): void {
+    if (op.stopped) return;
+    op.stopped = new HoldStoppedError(op.stoppedMessage);
+    const mine = [...this.holds.values()].filter((h) => h.op === op);
+    const waiting = mine.reduce((n, h) => n + h.parked.length, 0);
+    console.warn(
+      `[archive] ${scrub(folder ?? mine.map((h) => h.folder).join(", "))}: ${scrub(waiting)} row(s) recorded while a merge or import held it ` +
+        `are written now. ${scrub(op.stoppedMessage)}`,
+    );
+    for (const h of mine) h.count = 1;
+    this.release(mine);
+    op.rejectStop(op.stopped);
+  }
+
+  private hold(folder: string, op: HoldOp): Hold {
     const existing = this.holds.get(folder);
     if (existing) {
       existing.count++;
-      return;
+      return existing;
     }
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
-    const hold: Hold = { count: 1, parked: [], dropped: 0, movedTo: null, released, release, timer: null };
+    const hold: Hold = { folder, op, count: 1, parked: [], movedTo: null, released, release, timer: null, limitSaidAt: 0 };
     hold.timer = armTimeout(() => {
       console.warn(
         `[archive] ${scrub(folder)} has been held by a merge or import for ${scrub(Math.round(holdLimits.warnAfterMs / 1000))} s; ` +
@@ -257,28 +408,29 @@ class SampleArchive {
     }, holdLimits.warnAfterMs);
     hold.timer.unref();
     this.holds.set(folder, hold);
+    return hold;
   }
 
-  /** Let go of these folders, and write what waited for each one no longer held. No await: a row recorded after must not get ahead. */
-  private release(folders: string[]): void {
+  /** Let go of these holds, and write what waited for each one no longer held. No await: a row recorded after must not get ahead. */
+  private release(holds: Hold[]): void {
     const drained: ParkedRow[] = [];
     const done: Hold[] = [];
-    for (const folder of folders) {
-      const hold = this.holds.get(folder);
-      if (!hold || --hold.count > 0) continue;
-      this.holds.delete(folder);
+    for (const hold of holds) {
+      // Already let go: a stop released it early, and this is the work's own release after.
+      if (this.holds.get(hold.folder) !== hold || --hold.count > 0) continue;
+      this.holds.delete(hold.folder);
       hold.timer = cleared(hold.timer);
       const into = hold.movedTo;
       for (const p of hold.parked) drained.push(into ? { ...p, ctx: into } : p);
-      if (hold.parked.length > 0 || hold.dropped > 0) {
+      if (hold.parked.length > 0) {
         const waited = (Date.now() - hold.parked[0]!.at) / 1000;
         console.log(
-          `[archive] ${scrub(folder)}: writing ${scrub(hold.parked.length)} row(s) recorded while a merge or import held it` +
+          `[archive] ${scrub(hold.folder)}: writing ${scrub(hold.parked.length)} row(s) recorded while a merge or import held it` +
             (into ? ` into ${scrub(serviceDirName(into.serviceKey, into.serviceDate))}, where they were merged` : "") +
-            `, the oldest after ${scrub(waited.toFixed(1))} s` +
-            (hold.dropped > 0 ? `; ${scrub(hold.dropped)} more were dropped at the limit.` : "."),
+            `, the oldest after ${scrub(waited.toFixed(1))} s.`,
         );
       }
+      hold.parked = [];
       done.push(hold);
     }
     drained.sort((a, b) => a.seq - b.seq);
@@ -350,13 +502,17 @@ class SampleArchive {
         const header = unionHeader(all);
         await fs.mkdir(tgtDir, { recursive: true });
         const body = [encodeRow(header), ...all.map((r) => encodeRow(header.map((h) => r[h] ?? "")))].join("");
+        // The last point it can stop with nothing written (see HoldPhase).
+        this.beginWrite();
         await atomicWrite(path.join(tgtDir, `${base}.csv`), body);
         moved[base] = srcRows.length;
       }
 
+      this.beginWrite();
       await fs.rm(srcDir, { recursive: true, force: true });
       // Gone: what waits for it now belongs to the target, and must not recreate it.
-      this.holds.get(srcFolder)!.movedTo = target;
+      const src = this.holds.get(srcFolder);
+      if (src) src.movedTo = target;
       await this.rewriteManifest(target, tgtDir);
       return moved;
     });

@@ -1359,6 +1359,10 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
   outcome.archivesMoved = await mergeArchives(sourceKey, targetKey);
+  // The raw files are done with, moved or left alone: rows recorded from here
+  // on are written at once. Throws if a recording stopped the merge before it
+  // got here, so no record is touched.
+  sampleArchive.letThrough();
 
   // Each leg stops the merge where it fails, and the error names what already landed.
   const leg = (name: string, run: () => Promise<void>) => mergeLeg(name, sourceKey, targetKey, outcome, run);

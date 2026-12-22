@@ -65,11 +65,24 @@ until it finishes. Rows recorded for that service meanwhile wait in memory and a
 written, in the order they were recorded, the moment it lets go, whether it
 succeeded or failed; a merge writes those of the service it removed into the one
 it kept. An `[archive]` line says how many rows waited and for how long, and
-another says so when a hold is still open after 30 seconds. At most 20,000 rows
-wait per service, hours of readings: a hold that long is stuck on a disk that is
-not answering, and rows past that are dropped and counted on an `[archive]` line
-rather than written over the file being rewritten. Rows still waiting when the
-server stops are lost, with no line to say so.
+another says so when a hold is still open after 30 seconds. Once a merge's raw
+files are in place it holds nothing more: rows recorded while it writes the
+records go straight to disk.
+
+A recording outranks the edit. When 20,000 rows (hours of readings) are waiting
+for one service, the disk is not answering, and what happens depends on where
+the merge or import has got:
+
+- **Still reading, or between files**: it stops there, its rows are written, and
+  it answers that it was stopped because the disk was not answering and nothing
+  was lost. A stopped merge has changed nothing; run it again. A stopped import
+  lists each raw file it did not write with that reason; import the archive
+  again to bring them in. The `[archive]` line says the same.
+- **Replacing a file**: it cannot stop without leaving the file half-merged, so
+  no row is dropped. They keep waiting, an `[archive]` line says how many every
+  30 seconds, and they are written when it finishes.
+
+Rows still waiting when the server stops are lost, with no line to say so.
 
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.

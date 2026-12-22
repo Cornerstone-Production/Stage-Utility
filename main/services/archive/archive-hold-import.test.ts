@@ -16,9 +16,9 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { captureConsole } from "../fixtures/capture-console.js";
 
 tempDataDir("archive-hold-import-", { home: true });
-const { buildArchive, importArchive } = await import("./archive-bundle.js");
+const { buildArchive, importArchive, IMPORT_STOPPED } = await import("./archive-bundle.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
-const { sampleArchive } = await import("./sample-archive.js");
+const { sampleArchive, holdLimits } = await import("./sample-archive.js");
 const { serviceDirPath } = await import("./archive-paths.js");
 const { readArchiveRows } = await import("./archive-rows.js");
 
@@ -74,4 +74,55 @@ test("a row recorded between a merge-mode import's read of a file and its write 
   const rows = (await readArchiveRows(dir, "spl"))!;
   assert.ok(fired, "the hook never fired at the import's read");
   assert.deepEqual(rows.map((r) => r.dbA).sort(), ["80", "81", "82", "83", "84"], "row 84 was lost or a row doubled");
+});
+
+test("an import whose service fills its hold stops between files, says which it did not write, and imports them when run again", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const saved = { ...holdLimits };
+  holdLimits.stopEditAt = 2;
+  t.after(() => Object.assign(holdLimits, saved));
+  const K = "st1:pS:t1";
+  const kctx = { serviceKey: K, serviceDate: DATE };
+  const dir = serviceDirPath(K, DATE);
+  await splHistoryStore.upsert({ ...(record("Plan") as object), serviceKey: K } as never);
+  sampleArchive.recordSpl(kctx, "i1", "Song", { dbA: 70 });
+  sampleArchive.recordAttendance(kctx, { attendance: 7, occupancy: 7, rawAttendance: 7 });
+  await sampleArchive.flush();
+  const zip = await buildArchive();
+  await fsp.rm(dir, { recursive: true, force: true }); // this box lost its raw files
+  await splHistoryStore.upsert({ ...(record("Plan (edited)") as object), serviceKey: K } as never);
+
+  const realRename = fsp.rename;
+  let first: string | null = null;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    await (realRename as any)(from, to);
+    if (first === null && String(to).startsWith(dir)) {
+      first = path.basename(String(to));
+      sampleArchive.recordSpl(kctx, "i1", "Song", { dbA: 71 });
+      sampleArchive.recordSpl(kctx, "i1", "Song", { dbA: 72 });
+    }
+  };
+  syncBuiltinESMExports();
+  let result: Awaited<ReturnType<typeof importArchive>>;
+  try {
+    result = await importArchive(zip, { mode: "merge" });
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  await sampleArchive.flush();
+  assert.ok(first, "the hook never fired");
+  const notImported = result.rawFilesFailed.map((f) => path.basename(f.file)).sort();
+  assert.ok(notImported.length > 0 && !notImported.includes(first), `the files left out were not said: ${notImported.join(", ")}`);
+  for (const f of result.rawFilesFailed) assert.equal(f.reason, IMPORT_STOPPED);
+  const spl = ((await readArchiveRows(dir, "spl")) ?? []).map((r) => r.dbA).sort();
+  assert.ok(spl.includes("71") && spl.includes("72"), "the rows the import held were lost");
+
+  // Run again: what it left out comes in, and nothing doubles.
+  await splHistoryStore.upsert({ ...(record("Plan (edited twice)") as object), serviceKey: K } as never);
+  const again = await importArchive(zip, { mode: "merge" });
+  assert.deepEqual(again.rawFilesFailed, []);
+  await sampleArchive.flush();
+  assert.deepEqual(((await readArchiveRows(dir, "spl")) ?? []).map((r) => r.dbA).sort(), ["70", "71", "72"]);
+  assert.deepEqual(((await readArchiveRows(dir, "attendance")) ?? []).map((r) => r.attendance), ["7"]);
 });
