@@ -460,6 +460,15 @@ describe("a person who scrolled by hand is not pulled back", () => {
     other.remove();
   });
 
+  test("a text-size change resumes following after a hand scroll", async () => {
+    await mount();
+    wheel();
+    const n = calls.length;
+    env.extra = 300;
+    await rerender({ textScale: 1.5 });
+    assertCentredAfter(n, "text-size change after a hand scroll");
+  });
+
   test("a plan that fits at first and then grows is noticed once it scrolls: a wheel inside the rundown, not one outside", async () => {
     env.scrolls = false;
     await mount();
