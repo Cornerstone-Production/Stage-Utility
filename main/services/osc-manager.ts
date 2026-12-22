@@ -16,7 +16,7 @@ import { isIP } from "node:net";
 
 import type { OscArg, OscFeedbackDTO, OscTarget, OscTargetConfig } from "../types/osc.js";
 import { broadcast } from "./broadcaster.js";
-import { decodePacket, encodeMessage } from "./osc-codec.js";
+import { checkAddressLength, decodePacket, encodeMessage } from "./osc-codec.js";
 import { logSwitchedOn, oscStore, readSwitchedOnTargets } from "./osc-store.js";
 import { armInterval, trailing } from "./timers.js";
 import { settingsStore, type SettingsData } from "./settings-store.js";
@@ -388,6 +388,7 @@ class OscManager {
     const { host, port } = this.addrOf(t);
     if (!host || !port) throw new Error(`osc:send — target "${t.name}" has no host/port`);
     if (!address.startsWith("/")) throw new Error("OSC address must start with '/'");
+    checkAddressLength(address);
     return { host, port };
   }
 
@@ -427,11 +428,16 @@ class OscManager {
     const addr = t.config.subscribeAddress;
     if (!addr) return;
     const intervalMs = Math.max(1, Math.floor(t.config.subscribeIntervalSec ?? 9)) * 1000;
+    // Built inside the chain: an address the codec refuses (one stored before it
+    // did) is this target's keepalive failing, said once on its row, not a throw
+    // out of reapply() at boot or out of the timer.
     const fire = () =>
-      void this.sendRaw(host, port, encodeMessage(addr, [])).then(
-        () => this.keepaliveSucceeded(t.id),
-        (err: unknown) => this.keepaliveFailed(t.id, err),
-      );
+      void Promise.resolve()
+        .then(() => this.sendRaw(host, port, encodeMessage(addr, [])))
+        .then(
+          () => this.keepaliveSucceeded(t.id),
+          (err: unknown) => this.keepaliveFailed(t.id, err),
+        );
     fire();
     this.subTimers.set(t.id, armInterval(fire, intervalMs, { ...SUBSCRIBE_INTERVAL_MS, what: "[osc] subscribe" }));
   }

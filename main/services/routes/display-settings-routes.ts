@@ -7,8 +7,9 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { errorMessage } from "../errors.js";
-import { isNameList, storedOr } from "../../types/is-record.js";
-import { CAPTION_COLOR } from "../settings-rules.js";
+import { isNameList, isOneLine, storedOr } from "../../types/is-record.js";
+import { isSafeKey } from "../safe-key.js";
+import { CAPTION_COLOR, MAX_CAPTION_CHANNEL } from "../settings-rules.js";
 import { isColorText, MAX_COLOR_LENGTH } from "../../types/css-color.js";
 import { barConfigStore, MAX_BAR_ITEM_LENGTH, MAX_BAR_ITEMS } from "../bar-config-store.js";
 import { type RouteCtx, json, error, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
@@ -210,7 +211,14 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // ── Caption channel colors ──────────────────────────────────────────────
     if (method === "POST" && pathname === "/api/caption-colors") {
       const body = await readJsonObject(req);
-      const channel = typeof body.channel === "string" ? body.channel : "";
+      const channel = typeof body.channel === "string" ? body.channel.trim() : "";
+      // A name of one line the controller can key a map by. One already saved past the cap or
+      // holding a character the rule forbids can still be cleared: only a new pick is held to it.
+      const saved = Object.keys(stageController.getState().captionChannelColors);
+      if (!storedOr(channel, saved, (c) => c !== "" && isOneLine(c, MAX_CAPTION_CHANNEL) && isSafeKey(c))) {
+        error(res, `body.channel must be a channel name of one line, 1 to ${MAX_CAPTION_CHANNEL} characters`);
+        return;
+      }
       // null (or blank) clears the channel back to automatic. Any other value is a color the
       // channel will keep, so one that is not a hex color is refused rather than read as a clear:
       // it used to answer 200 and delete the color the channel had.

@@ -38,12 +38,14 @@ export function logUpdateEvent(msg: string): void {
   appendUpdateLog(`[updater] ${msg}`);
 }
 
-/** Append one timestamped line, then trim the file back under the cap. Never
- *  throws: a failed write is reported on the console (the line itself is already
- *  there, from logUpdateEvent) once per outage, and the line is not kept. */
+/** Append `line`, one timestamped file line for each line of it, then trim the file
+ *  back under the cap. Never throws: a failed write is reported on the console (the
+ *  line itself is already there, from logUpdateEvent) once per outage, and the line
+ *  is not kept. */
 function appendUpdateLog(line: string): void {
   try {
-    fs.appendFileSync(updateLogPath(), `${new Date().toISOString()} ${line}\n`);
+    const at = new Date().toISOString();
+    fs.appendFileSync(updateLogPath(), `${line.split(/\r?\n/).map((part) => `${at} ${part}`).join("\n")}\n`);
   } catch (err) {
     const failed = writeErrors.fail(`${scrubCause(errorMessage(err))} — the update will not be readable after the restart`, Date.now());
     if (failed.line) console.error(failed.line);
@@ -79,13 +81,14 @@ export function initUpdateLog(): void {
   const tail = readUpdateLogTail();
   if (!tail.length) return;
   addLogLine("info", "[last-update] ---- recent update activity (persisted across restart) ----");
+  let lastT: string | undefined;
   for (const raw of tail) {
     // Lines are "<ISO> <message>" — split the leading timestamp back out so the
-    // replayed line keeps its original time rather than "now".
-    const sp = raw.indexOf(" ");
-    const t = sp > 0 ? raw.slice(0, sp) : "";
-    const msg = sp > 0 ? raw.slice(sp + 1) : raw;
-    const validT = /^\d{4}-\d\d-\d\dT/.test(t) ? t : undefined;
-    addLogLine("info", `[last-update] ${msg}`, validT);
+    // replayed line keeps its original time rather than "now". A line with none
+    // (the update script appends its output's tail as it is) is all message, and
+    // takes the time of the line before it.
+    const m = /^(\d{4}-\d\d-\d\dT\S*) (.*)$/.exec(raw);
+    if (m) lastT = m[1];
+    addLogLine("info", `[last-update] ${m ? m[2] : raw}`, lastT);
   }
 }
