@@ -25,9 +25,11 @@ import { type UnzipLimits, ZipLimitError, unzipToMemory } from "./zip-bounded.js
 export const XLSX_MAX_BYTES = 5 * 1024 * 1024;
 /**
  * What the workbook's parts may inflate to, counted as they inflate. The XML parts
- * are held in memory and inflating costs about five times what comes out in
- * short-lived buffers, so this is the bound on a request's memory: about 75 MiB at
- * worst. A sheet at the cell limit is about 4 MB of XML. The ratio is above
+ * are held in memory, inflating costs about five times what comes out in short-lived
+ * buffers, and parsing a full part churns the young heap, so this is the bound on a
+ * request's memory: the peak resident size grew 98 to 121 MiB, measured, for a sheet
+ * at the cell limit (about 6 MB of XML with its shared strings) and for the worst
+ * floods a full part can hold (rich-text runs, numeric entities). The ratio is above
  * deflate's best (about 1032 to 1), so never refuses on its own: a sheet of
  * repeated cells honestly packs past 100 to 1, and the total already bounds it.
  */

@@ -9,7 +9,7 @@
 // PROBE_MS with the peak resident size grown by less than PROBE_MIB. Against the importer before
 // this reader (faa84661b), the far cell hidden by a comment, a processing instruction or a decoy r
 // ran out of heap, 3 KB of open tags blocked for 18.8 s, a far empty row grew 570 MiB and the
-// floods 118 to 377 MiB; the far cell in plain sight, the lying header and the unlisted entry were
+// floods up to 377 MiB; the far cell in plain sight, the lying header and the unlisted entry were
 // already refused there.
 
 import assert from "node:assert/strict";
@@ -330,17 +330,22 @@ const PROBES: Record<string, Probe> = {
     },
     status: 400,
   },
+  // What an accepted upload costs at most: a sheet at the cell limit, and the floods that cost the most per byte.
+  "sheet-at-the-cell-limit": { build: () => workbook(XLSX_MAX_CELLS / 20, 20), status: 200 },
+  "rich-text-runs": { build: async () => editSheet(await workbook(3, 3), (x) => x.replace(/<si><t>Head 1<\/t><\/si>/, `<si>${fill("<r><t>a</t></r>")}</si>`), "xl/sharedStrings.xml"), status: 200 },
+  "numeric-entities": { build: () => withTail(`<x>${fill("&#65;")}</x>`), status: 200 },
   "long-text": { build: () => withTail(`<row r="4"><c r="A4" t="inlineStr"><is><t>${fill("x")}</t></is></c></row>`), status: 400, says: /more than 4 MB of text/ },
 };
 
 /** How long a probe's request may take. A full part reads in well under a second. */
 const PROBE_MS = 5_000;
 /**
- * How far the peak resident size may grow. A part filled to the 8 MB cap measures about 75 MiB at
- * worst (inflating it costs about five times its size in short-lived buffers, and reading a million
- * tags grows the young heap); what this guards against measured 300 MiB to out of heap.
+ * How far the peak resident size may grow. Reading a part filled to the 8 MB cap is the cost of an
+ * accepted upload, and a legitimate one costs the same: the sheet at the cell limit measured 98 to
+ * 103 MiB and the worst flood (rich-text runs) 116 to 121 MiB, over three runs each on an idle Mac.
+ * What this guards against measured 300 MiB to out of heap.
  */
-const PROBE_MIB = 96;
+const PROBE_MIB = 144;
 
 describe("POST /api/patch/parse-xlsx with an upload crafted to cost memory or time", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "stage-xlsx-probes-"));
