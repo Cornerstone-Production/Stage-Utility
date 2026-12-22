@@ -44,7 +44,7 @@ import { isRecord } from "../types/is-record.js";
 import { atomicWrite, stageWrite, type StagedWrite } from "./write-queue.js";
 import { checkingStoredFile, heldText } from "./restore-check.js";
 import { restoreViews } from "./views-store.js";
-import type { CredentialClear } from "./restore-credentials.js";
+import type { ClearedCredential, CredentialClear } from "./restore-credentials.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
 import { errnoCode, errorMessage, isNotFound } from "./errors.js";
@@ -207,6 +207,23 @@ async function bytesAt(dest: string): Promise<Buffer | null> {
 
 const codeOf = (err: unknown) => errnoCode(err) ?? errorMessage(err);
 
+/**
+ * A live file a restore reads before it writes anything, as text, or undefined
+ * when there is none. One that is there and cannot be read fails the restore with
+ * nothing changed: a 503 naming the file and the error, said on [config-snapshot],
+ * as landAll says one it cannot read.
+ */
+async function liveText(file: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(file, "utf8");
+  } catch (err) {
+    if (isNotFound(err)) return undefined;
+    const said = `The restore failed and nothing was changed: ${path.basename(file)} could not be read before it was replaced (${codeOf(err)}).`;
+    console.error(`[config-snapshot] ${scrub(said, 800)}`);
+    throw new RestoreFailedError(said, { cause: err });
+  }
+}
+
 /** Whether `now` is `data`: null (no file) is only ever null. */
 const holds = (now: Buffer | null, data: Buffer | string | null) =>
   now === null || data === null ? now === data : now.equals(typeof data === "string" ? Buffer.from(data) : data);
@@ -262,7 +279,7 @@ async function landAll(writes: readonly PlannedWrite[], beforeCommit: () => Prom
     await beforeCommit();
   } catch (err) {
     await discardAll();
-    return failed(true, `The restore failed and no config file was changed: the stored credentials it would move could not be cleared (${codeOf(err)}).`, err);
+    return failed(true, `The restore failed and no config file was changed: the stored credentials it would move were not cleared: ${codeOf(err)}.`, err);
   }
   let i = 0;
   try {
@@ -498,16 +515,11 @@ function idsIn(value: unknown): string[] {
 
 /** The live floors and server id, from one read of the settings.json a restore replaces. */
 async function liveSettings(dest: string): Promise<LiveSettings> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(dest, "utf8");
-  } catch (err) {
-    // No live settings.json at all — a restore onto a fresh install. Not a
-    // failure: there are simply no spent ids to carry forward, and no id of its
-    // own to keep. Anything else is rethrown rather than treated as "nothing there".
-    if (isNotFound(err)) return { idFloors: null, serverId: null };
-    throw err;
-  }
+  // No live settings.json at all — a restore onto a fresh install. Not a
+  // failure: there are simply no spent ids to carry forward, and no id of its
+  // own to keep. One that cannot be read fails the restore (liveText).
+  const raw = await liveText(dest);
+  if (raw === undefined) return { idFloors: null, serverId: null };
   try {
     const parsed = JSON.parse(raw) as FloorsOnly;
     return { idFloors: parsed.idFloors ?? {}, serverId: serverIdIn(parsed) };
@@ -532,13 +544,8 @@ async function liveSettings(dest: string): Promise<LiveSettings> {
  * so nothing from the backup is revived over it (mergeRestoredStagePlots).
  */
 async function liveStagePlots(file: string): Promise<LiveStagePlots> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(file, "utf8");
-  } catch (err) {
-    if (isNotFound(err)) return undefined;
-    throw err;
-  }
+  const raw = await liveText(file);
+  if (raw === undefined) return undefined;
   let json: unknown;
   try {
     json = JSON.parse(raw);
@@ -619,6 +626,10 @@ export interface RestoreOptions {
   /** Filled, once the restore lands, with a sentence naming the entries it left
    *  out whole (views of a kind this build does not have), for the reply to show. */
   leftOut?: string[];
+  /** Filled, once the restore lands, with the name of each stored credential it
+   *  cleared that the operator can enter again, and why (credentialsToReenter).
+   *  Names and reasons only. */
+  credentialsCleared?: ClearedCredential[];
 }
 
 /** The default for every caller that does not ask: a second box that also runs
@@ -664,13 +675,8 @@ export function takesConfigId(configId: string | null, ownId: string | null, rep
  * writing over the file, and a file nobody can read is not one to overwrite.
  */
 async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>, onLanding: string[]): Promise<void> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(path.join(getUserDataPath(), BINDINGS_FILE), "utf8");
-  } catch (err) {
-    if (isNotFound(err)) return;
-    throw err;
-  }
+  const raw = await liveText(path.join(getUserDataPath(), BINDINGS_FILE));
+  if (raw === undefined) return;
   let bound: unknown;
   try {
     bound = JSON.parse(raw);
@@ -1282,8 +1288,17 @@ class ConfigSnapshotService {
       }
     }
     // Imported lazily for the reason pauseBackgroundWriters is.
-    const { clearCredentials, credentialsARestoreMoves, keepRememberedCertificates, putBackCredentials, sayCleared } = await import("./restore-credentials.js");
-    if (toRestore.has(WIRELESS_FILE)) toRestore.set(WIRELESS_FILE, (await keepRememberedCertificates(toRestore.get(WIRELESS_FILE))) as object);
+    const { clearCredentials, credentialsARestoreMoves, credentialsToReenter, keepRememberedCertificates, putBackCredentials, sayCleared } = await import("./restore-credentials.js");
+    if (toRestore.has(WIRELESS_FILE)) {
+      // A live file that cannot be read fails the restore here, as it would at the clear.
+      try {
+        toRestore.set(WIRELESS_FILE, (await keepRememberedCertificates(toRestore.get(WIRELESS_FILE))) as object);
+      } catch (err) {
+        const said = `The restore failed and nothing was changed: the certificates this server remembers were not read: ${codeOf(err)}.`;
+        console.error(`[config-snapshot] ${scrub(said, 800)}`);
+        throw new RestoreFailedError(said, { cause: err });
+      }
+    }
     // Every write, its final bytes decided before any is made. Atomic each, for the
     // reason data-store.ts spells out (a torn settings.json boots as defaults), and
     // all or none: see landAll.
@@ -1317,6 +1332,7 @@ class ConfigSnapshotService {
     }
     for (const line of onLanding) console.log(line);
     for (const c of clears) sayCleared(c);
+    opts.credentialsCleared?.push(...credentialsToReenter(clears));
     applied.push(...writes.map((w) => w.name));
     return applied;
   }

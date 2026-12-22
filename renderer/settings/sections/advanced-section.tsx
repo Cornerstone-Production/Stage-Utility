@@ -50,8 +50,9 @@ import { clockOptions, displayTimeZone, formatClock, formatDate, formatDateTime,
 import { appZoneOf } from "../../lib/app-zone";
 import { weekdayOf } from "@main/services/app-timezone";
 import type { BackupSchedule } from "../../../main/services/backup-scheduler";
+import type { ClearedCredential } from "@main/services/restore-credentials";
 import type { SectionProps } from "../types";
-import { restartConsequence, restartOutcome } from "../../lib/restart-warning";
+import { clearedCredentialsMessage, restartConsequence, restartOutcome } from "../../lib/restart-warning";
 import { useUpdateStatus } from "../../app/queries";
 import { plural } from "@main/services/plural";
 import { useRevealTarget } from "../../app/flash";
@@ -150,8 +151,9 @@ export type ShowRow = (id: AdvancedSettingId) => boolean;
 const SHOW_ALL: ShowRow = () => true;
 
 /** What a call that restarts the server answers: why it could not arrange its own relaunch, if it could not. */
-/** `leftOut`: a restore's sentence naming the views it left out whole (restartResponse). */
-type RestartAnswer = { relaunchFailure?: string; leftOut?: string[] };
+/** `leftOut`: a restore's sentence naming the views it left out whole; `credentialsCleared`:
+ *  the stored credentials it cleared that can be entered again, each with why (restartResponse). */
+type RestartAnswer = { relaunchFailure?: string; leftOut?: string[]; credentialsCleared?: ClearedCredential[] };
 
 const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ANY_DAY = "any";
@@ -955,13 +957,15 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["config:listSnapshots"] });
 
   /** Say a restore was accepted: as an error when the server could not arrange its own
-   *  relaunch. What it left out, if anything, on one error toast of its own that stays
-   *  until dismissed: the server restarts under it, and it must not be missed. */
+   *  relaunch. What it left out, and the credentials it cleared, each on an error toast
+   *  of its own that stays until dismissed: the server restarts under it, and it must
+   *  not be missed. */
   function toastRestored(answer: RestartAnswer | undefined) {
     const message = restartOutcome(selfRecovers, "Restored.", answer?.relaunchFailure);
     if (answer?.relaunchFailure) toast.error(message);
     else toast.success(message);
     if (answer?.leftOut?.length) toast.error(answer.leftOut.join(" "), { sticky: true });
+    if (answer?.credentialsCleared?.length) toast.error(clearedCredentialsMessage(answer.credentialsCleared), { sticky: true });
   }
 
   async function download() {
