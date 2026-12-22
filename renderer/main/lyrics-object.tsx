@@ -73,8 +73,7 @@ function tagDim(s: LyricsSettings, under: boolean): number {
   return s.underDim === "strong" ? 0.45 : 0.75;
 }
 
-function tagStyle(tag: LyricsTag, s: LyricsSettings, under: boolean): CSSProperties {
-  const { colour, ink } = tagColours(s, tag.colorHex);
+function tagStyle(colour: string, ink: string, s: LyricsSettings, under: boolean): CSSProperties {
   const base: CSSProperties = {
     display: "inline-block",
     fontWeight: 700,
@@ -94,13 +93,14 @@ function tagStyle(tag: LyricsTag, s: LyricsSettings, under: boolean): CSSPropert
 
 function Tag({ tag, s, under }: { tag: LyricsTag; s: LyricsSettings; under: boolean }) {
   const filled = s.tagStyle === "filled";
+  const { colour, ink } = tagColours(s, tag.colorHex);
   return (
-    <span data-lyrics-tag="" style={tagStyle(tag, s, under)}>
+    <span data-lyrics-tag="" style={tagStyle(colour, ink, s, under)}>
       {filled && (
         <span
           aria-hidden="true"
           data-lyrics-fill=""
-          style={{ position: "absolute", inset: 0, borderRadius: "inherit", background: tagColours(s, tag.colorHex).colour, opacity: tagDim(s, under) }}
+          style={{ position: "absolute", inset: 0, borderRadius: "inherit", background: colour, opacity: tagDim(s, under) }}
         />
       )}
       <span style={{ position: "relative" }}>{tag.text}</span>
