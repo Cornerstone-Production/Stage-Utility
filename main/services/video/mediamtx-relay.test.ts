@@ -269,11 +269,34 @@ describe("MediaMtxRelay.reconcile", () => {
       (err: Error) => {
         assert.ok(err instanceof RelayReconcileError, "the failure is the reconcile's own, not a bare Error");
         assert.match(err.message, /could not update relay users \(users refused\)/);
-        assert.deepEqual([...(err as RelayReconcileError).failedPaths].sort(), ["cam1", "obs1"], "no feed is given to the relay on users it never got");
+        assert.deepEqual([...(err as RelayReconcileError).failedPaths].sort(), ["cam1", "obs1"], "a relay with no reader user reads no feed");
         return true;
       },
     );
     assert.deepEqual([...configPaths.keys()].sort(), ["cam1", "obs1"], "paths added and the orphan removed despite the refused users patch");
+  });
+
+  it("a refused users patch fails only the paths it would have given a user, judged against the users the relay holds", async () => {
+    const PUSH2: RelayFeed = { id: "obs2", kind: "push", password: "new-one" };
+    const relay = new MediaMtxRelay(port, API_PASSWORD);
+    await relay.reconcile([PULL, PUSH]);
+    rejectUsersPatch = true;
+    // obs1's password rotates, obs2 is new, cam1 is a pull feed with no user of its own and gains a listen path.
+    const listening: RelayFeed = { ...PULL, listenCommand: "ffmpeg -i x" };
+    await assert.rejects(
+      () => relay.reconcile([listening, { ...PUSH, password: "rotated" }, PUSH2]),
+      (err: Error) => {
+        assert.ok(err instanceof RelayReconcileError);
+        assert.match(err.message, /could not update relay users \(users refused\)/);
+        assert.deepEqual(
+          [...(err as RelayReconcileError).failedPaths].sort(),
+          ["cam1-listen", "obs2"],
+          "only the new push feed and the new listen path lack a user: cam1 needs none, and obs1's old user still stands",
+        );
+        return true;
+      },
+    );
+    assert.equal(globalConfig.authInternalUsers.find((u) => u.permissions.some((p) => p.path === "obs1"))?.pass, "hunter2", "the refused patch changed nothing");
   });
 
   it("the same failing path reads as the same failure on a retry, so it is one outage", async () => {

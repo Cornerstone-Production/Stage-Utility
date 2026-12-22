@@ -32,10 +32,11 @@ export interface RelayPath {
   readers: number;
 }
 
-/** What `reconcile` throws when the relay took the user change and some
- *  paths but rejected others. `failedPaths` names the paths that were NOT
- *  set up (a feed's path is its id), so a caller can still treat every other
- *  feed as given to the relay. The message names each failure. */
+/** What `reconcile` throws when the relay refused a path write, the users
+ *  patch, or both; every other write was still attempted. `failedPaths` names
+ *  the paths left without their config or the user that publishes to them (a
+ *  feed's path is its id), so a caller can still treat every other feed as
+ *  given to the relay. The message names each failure. */
 export class RelayReconcileError extends Error {
   constructor(
     message: string,
@@ -48,7 +49,8 @@ export class RelayReconcileError extends Error {
 
 export interface VideoRelay {
   /** Make the relay's paths and publish users match `feeds` exactly. Throws
-   *  a RelayReconcileError when only some paths failed. */
+   *  a RelayReconcileError when the relay refused a path write or the users
+   *  patch, and anything else when it could not be read at all. */
   reconcile(feeds: RelayFeed[]): Promise<void>;
   /** Every path the relay has, or throws when the relay does not answer. */
   status(): Promise<RelayPath[]>;
