@@ -22,7 +22,8 @@
 
 import { escapeHtml } from "./html-escape.js";
 
-function columnName(index: number): string {
+/** A 1-based column number as its letters: 1 is A, 27 is AA, 16384 is XFD. */
+export function columnName(index: number): string {
   let out = "";
   let n = index;
   while (n > 0) {

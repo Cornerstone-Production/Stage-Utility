@@ -5,7 +5,7 @@
 // bundled ahead of time into a single ESM file that needs only a Node binary.
 //
 // Every third-party package the server imports is bundled in — fflate,
-// read-excel-file, write-excel-file, all pure JavaScript — except one. sharp
+// sax, write-excel-file, all pure JavaScript — except one. sharp
 // (stage-plot backgrounds) loads a compiled libvips build for the machine it runs
 // on, so it cannot be inlined: it stays an `import("sharp")`, and each archive
 // carries a node_modules/ beside server.mjs holding sharp, its JavaScript

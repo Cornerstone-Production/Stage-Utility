@@ -17,6 +17,7 @@ import { layoutsRefusal } from "../servicecue-layout-shape.js";
 import { serviceTypeIdsRefusal } from "../servicecue-config-store.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { errorMessage } from "../errors.js";
+import { Refused } from "../refused.js";
 import { slotsBodyProblem } from "../slots-target-body.js";
 
 /** Whether a patch save without a base has been said, so it is said once a run. */
@@ -167,6 +168,11 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await parseXlsx(b64));
       } catch (err) {
+        if (err instanceof Refused) {
+          console.warn(`[patch] .xlsx import refused: ${scrub(err.message)}`);
+          error(res, err.message);
+          return;
+        }
         // Still the caller's 400 (the cause is nearly always the file), but said, so a fault in the reader can be told from a bad file.
         console.warn(`[patch] .xlsx import failed: ${scrubCause(errorMessage(err))}`);
         error(res, "Couldn't parse that .xlsx file");
