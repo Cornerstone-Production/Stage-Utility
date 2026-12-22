@@ -255,3 +255,26 @@ describe("the baptism timer", () => {
     assert.equal(baptismTimerService.getState().phase, "idle", "a session was started, and named, under the plan switched to");
   });
 });
+
+// ensureRecord keys the record by the plan the reading was READ FOR, not by the plan followed when it runs.
+//
+// Both callers (ItemRecorder.onLiveTick and AttendanceRecorder.onLiveTick) refuse a reading of a plan no longer
+// followed in the same synchronous run as ensureRecord's first line, so through onLiveTick the stamp and the
+// followed plan are always equal there and the keying cannot be told apart from reading the state. This drives
+// ensureRecord itself, the seam a future caller with an await between its check and this call would reach: with the
+// stamp and the state disagreeing, the record is the stamp's plan's. Reverting the keying to
+// `const st = stageController.getState()` files it under the followed plan and fails here; nothing else does.
+describe("ensureRecord keys the record by the plan the reading was read for", () => {
+  type Establishes = Held & { ensureRecord(live: PcoLiveDTO, readFor: LiveReadFor, gapSinceLive?: number): Promise<void> };
+  for (const [name, rec] of RECORDERS) {
+    it(`${name}: a reading of the plan left, reaching ensureRecord, is never filed under the plan followed now`, async () => {
+      // Followed: B. The reading was read for A.
+      followed = { serviceTypeId: TYPE, planId: planB };
+      mock.timers.setTime(NINE);
+      await (rec as Establishes).ensureRecord(reading(NINE, "occ-9", "canary-left-plan-item"), planOf(planA));
+      assert.equal(rec.currentKey, `${TYPE}:${planA}:occ-9`, `${name}: keyed by the plan followed, not the plan read for`);
+      assert.equal(rec.current?.serviceKey, `${TYPE}:${planA}:occ-9`, name);
+      assert.equal(await rec.getRecord(`${TYPE}:${planB}:occ-9`), null, `${name}: the left plan's reading opened a record under the followed plan`);
+    });
+  }
+});
