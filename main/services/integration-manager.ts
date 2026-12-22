@@ -1179,9 +1179,12 @@ class IntegrationManager {
     message: string | null,
   ): void {
     const state = this.states.get(id);
-    if (state) {
-      this.states.set(id, { ...state, connection, message });
-    }
+    if (!state) return;
+    this.states.set(id, { ...state, connection, message });
+    // The instances payload says the primary's state as it says each extra's: every write to the
+    // row (the stream's listener, "Connecting to", switched off, a Test's answer or its throw)
+    // reaches it from here, so no caller can set one without the other.
+    if (id === "propresenter") propresenterManager.setPrimaryConnection(connection, message);
   }
 
   private getPcoRefreshIntervalMs(): number {
