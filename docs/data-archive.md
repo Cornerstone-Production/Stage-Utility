@@ -72,18 +72,35 @@ records go straight to disk. The Baptisms tab's timer lane does not wait on a
 hold: it waits at most 2 seconds for its own service's rows, draws what is on
 disk, and is drawn again when the presses held back are written.
 
-A recording outranks the edit. When 20,000 rows (hours of readings) are waiting
-for one service, the disk is not answering, and what happens depends on where
-the merge or import has got:
+A recording outranks the edit, so each has a deadline by which it must have
+begun writing, whether or not anything was recorded meanwhile. Past it, the disk
+is taken as not answering:
+
+- **A merge**: 8 seconds from when the server accepts it, the wait behind other
+  History edits included, so the answer comes before the browser gives up at 15
+  seconds. A merge of two 12-hour services takes well under a second on an SSD
+  and a few seconds on a Raspberry Pi's SD card. One that waited past it behind
+  another edit is refused before it starts.
+- **An import**: 60 seconds for each service's files, from when it takes that
+  service's folder, about ten times the slowest healthy service on an SD card.
+  Checked between files, so the files of that service already written stay.
+
+What happens then depends on where the merge or import has got:
 
 - **Still reading, or between files**: it stops there, its rows are written, and
-  it answers that it was stopped because the disk was not answering and nothing
-  was lost. A stopped merge has changed nothing; run it again. A stopped import
-  lists each raw file it did not write with that reason; import the archive
-  again to bring them in. The `[archive]` line says the same.
-- **Replacing a file**: it cannot stop without leaving the file half-merged, so
-  no row is dropped. They keep waiting, an `[archive]` line says how many every
-  30 seconds, and they are written when it finishes.
+  it answers `503`, that it was stopped because the disk was too slow to answer
+  and nothing recorded was lost. A stopped merge has changed nothing; run it
+  again. A stopped import lists each raw file it did not write, and the Data
+  archive panel says they were left out, not that they failed; import the
+  archive again to bring them in. The `[archive]` line says the same.
+- **Replacing a file, or removing the folder it merged away**: it cannot stop
+  without leaving the file half-merged, so no row is dropped. They keep waiting,
+  an `[archive]` line says how many every 30 seconds, and they are written when
+  it finishes. A service that comes live on either service a merge has held past
+  its deadline records from then on (an `[archive]` line says so); the merge
+  then leaves that service's records as they are and stops with an error naming
+  what had merged. The rows that service records while the folder is still held
+  go where that folder's rows were merged, and to its own folder after.
 
 On the way out (a stop, a restart for an update or a config restore, or a
 crash), the server writes every row still queued or waiting, giving each step a
@@ -91,8 +108,10 @@ few seconds. A merge or import that will not finish now is stopped and let go,
 and its rows written where they were recorded; one removing the folder it merged
 away sends that folder's rows into the service it was merged into; one in the
 middle of replacing a file writes them into a new rolled file beside it
-(`attendance.3.csv`), which every reader reads with the rest. An `[archive]` line
-says so, and another says when rows could not be written in time and may be lost.
+(`attendance.3.csv`), which every reader reads with the rest. Rows recorded after
+that, until the process exits, go the same way, so nothing the stopped work still
+has in flight can land over them. An `[archive]` line says so, and another says
+when rows could not be written in time and may be lost.
 
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.
@@ -121,8 +140,8 @@ decision, and it is one choice for the whole import:
 
 The choice applies only to services that actually differ, so the result matches the
 count shown. An import waits for a History edit or merge already in progress.
-While it runs, from the upload to the end, a History edit or merge, or a second
-import, is refused at once with `409` "An archive import is running. Try again
+While it runs, from the upload to the end, a History edit or merge, a Baptisms
+**Rebuild from raw**, or a second import, is refused at once with `409` "An archive import is running. Try again
 when it finishes." rather than waiting behind it.
 
 **Do not import an archive exported before a History merge.** The import does not
