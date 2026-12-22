@@ -64,7 +64,8 @@ const KINDS: Kind[] = [
     base: "/api/wireless/connections",
     add: async () => (await wirelessManager.addConnection({})).at(-1)!.id,
     read: (id) => wirelessManager.listConnections().find((t) => t.id === id),
-    // Deliberate: a connection's config is its provider's, and its secrets are folded by the manager.
+    // Deliberate: a connection's config is its provider's, and its secrets are folded by the manager,
+    // so an unknown key is taken; only the fields WIRELESS_CONFIG_RULES names are typed.
     badConfigs: null,
     wrap: (p) => ({ patch: p }),
   },
@@ -120,7 +121,7 @@ for (const k of KINDS) {
     const id = await k.add();
     const before = JSON.stringify(k.read(id));
     if (!k.badConfigs) {
-      assert.equal(await statusOf(k, `${k.base}/${id}`, "PATCH", k.wrap({ config: { host: 5 } })), 200);
+      assert.equal(await statusOf(k, `${k.base}/${id}`, "PATCH", k.wrap({ config: { host: "10.0.0.5", nope: 5 } })), 200);
       return;
     }
     for (const config of k.badConfigs) {
