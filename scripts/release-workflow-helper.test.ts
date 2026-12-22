@@ -594,8 +594,11 @@ describe("a draft left by an interrupted create counts as not published", () => 
 
   /**
    * The step's own shell with `gh` stood in for. `releases` is what GitHub holds for the
-   * tag, in the order `gh release view` finds them ("draft" or "published"); `delete`
-   * drops the first. Returns the step's outputs and every gh call made.
+   * tag ("draft" or "published"), in the order `gh release view` finds them, with ids from
+   * 100. The REST delete removes the release with that id. `gh release delete <tag>` looks
+   * the tag up again, and gh races a published and a draft lookup, so the stub resolves it
+   * to a published release whenever there is one. Returns the outputs, every gh call made
+   * and what is left.
    */
   function runExisting(releases: string[], viewError?: string) {
     assert.ok(existing?.run, "no step asks whether the release is published");
@@ -604,7 +607,7 @@ describe("a draft left by an interrupted create counts as not published", () => 
       const state = path.join(dir, "state");
       const log = path.join(dir, "gh.log");
       const output = path.join(dir, "output");
-      fs.writeFileSync(state, releases.map((r) => `${r}\n`).join(""));
+      fs.writeFileSync(state, releases.map((r, i) => `${r} ${100 + i}\n`).join(""));
       fs.writeFileSync(output, "");
       fs.writeFileSync(
         path.join(dir, "gh"),
@@ -612,15 +615,23 @@ describe("a draft left by an interrupted create counts as not published", () => 
           "#!/bin/bash",
           'echo "$*" >> "$GH_LOG"',
           'if [ -n "${VIEW_ERROR:-}" ]; then echo "$VIEW_ERROR" >&2; exit 1; fi',
+          'drop() { grep -v -x "$1" "$STATE" > "$STATE.n"; mv "$STATE.n" "$STATE"; }',
           'first=$(head -n 1 "$STATE")',
           'case "$1 $2" in',
           '  "release view")',
           '    if [ -z "$first" ]; then echo "release not found" >&2; exit 1; fi',
-          '    [ "$3 $4 $5 $6" = "v1.2.3 --json isDraft --jq" ] || { echo "unexpected: $*" >&2; exit 2; }',
-          '    if [ "$first" = draft ]; then echo true; else echo false; fi ;;',
+          `    [ "$3 $4 $5 $6 $7" = 'v1.2.3 --json isDraft,databaseId --jq "\\(.isDraft) \\(.databaseId)"' ] || { echo "unexpected: $*" >&2; exit 2; }`,
+          '    read -r kind id <<<"$first"',
+          '    if [ "$kind" = draft ]; then echo "true $id"; else echo "false $id"; fi ;;',
+          '  "api -X")',
+          '    id=${4##*/}',
+          '    [ "$3 ${4%/*}" = "DELETE repos/owner/repo/releases" ] || { echo "unexpected: $*" >&2; exit 2; }',
+          '    if grep -q -x "published $id" "$STATE"; then echo "deleted a published release" >&2; exit 3; fi',
+          '    grep -q -x "draft $id" "$STATE" || { echo "HTTP 404: Not Found" >&2; exit 1; }',
+          '    drop "draft $id" ;;',
           '  "release delete")',
-          '    if [ "$first" != draft ]; then echo "would delete a published release" >&2; exit 3; fi',
-          '    tail -n +2 "$STATE" > "$STATE.n" && mv "$STATE.n" "$STATE" ;;',
+          '    hit=$(grep -m 1 "^published " "$STATE" || head -n 1 "$STATE")',
+          '    drop "$hit" ;;',
           '  *) echo "unexpected: $*" >&2; exit 2 ;;',
           "esac",
           "",
@@ -629,7 +640,7 @@ describe("a draft left by an interrupted create counts as not published", () => 
       );
       const r = spawnSync("bash", ["-c", existing.run], {
         encoding: "utf8",
-        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, GH_LOG: log, STATE: state, GITHUB_OUTPUT: output, V: "1.2.3", ...(viewError ? { VIEW_ERROR: viewError } : {}) },
+        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, GH_LOG: log, STATE: state, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: "1.2.3", ...(viewError ? { VIEW_ERROR: viewError } : {}) },
       });
       const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
       return { status: r.status, out: r.stdout + r.stderr, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean), calls, left: fs.readFileSync(state, "utf8").split("\n").filter(Boolean) };
@@ -637,14 +648,14 @@ describe("a draft left by an interrupted create counts as not published", () => 
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
-  const VIEW = "release view v1.2.3 --json isDraft --jq .isDraft";
-  const DELETE = "release delete v1.2.3 --yes";
+  const VIEW = 'release view v1.2.3 --json isDraft,databaseId --jq "\\(.isDraft) \\(.databaseId)"';
+  const DELETE = (id: number) => `api -X DELETE repos/owner/repo/releases/${id}`;
 
-  it("deletes the draft, never its tag, and says the release is not published, so it is chosen, checked and created whole", () => {
+  it("deletes the draft by its id, never its tag, and says the release is not published, so it is chosen, checked and created whole", () => {
     const r = runExisting(["draft"]);
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.outputs, ["exists=false"]);
-    assert.deepEqual(r.calls, [VIEW, DELETE, VIEW]);
+    assert.deepEqual(r.calls, [VIEW, DELETE(100), VIEW]);
     assert.deepEqual(r.left, []);
     assert.match(r.out, /\[release\] v1\.2\.3 has a draft release, left by a create that stopped part way/);
   });
@@ -653,7 +664,9 @@ describe("a draft left by an interrupted create counts as not published", () => 
     const r = runExisting(["draft", "published"]);
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.outputs, ["exists=true"]);
-    assert.deepEqual(r.calls, [VIEW, DELETE, VIEW]);
+    // By the id seen to be a draft: `gh release delete <tag>` may find the published one.
+    assert.deepEqual(r.left, ["published 101"]);
+    assert.deepEqual(r.calls, [VIEW, DELETE(100), VIEW]);
   });
 
   it("leaves a published release alone", () => {

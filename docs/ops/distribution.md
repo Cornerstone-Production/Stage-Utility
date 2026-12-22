@@ -196,8 +196,8 @@ check names the gap again, from the release's own assets.
 
 A draft is not a published release. With assets, `gh release create` makes a draft,
 uploads to it and then publishes it; a run cancelled or killed part way leaves the
-draft. Its re-run deletes the draft (never the tag) and creates the release whole,
-through the same check, and says so on the run page:
+draft. Its re-run deletes the draft by its id (never the tag) and creates the release
+whole, through the same check, and says so on the run page:
 
 ```
 [release] v1.31.1 has a draft release, left by a create that stopped part way; deleting the draft (not the tag) to create the release whole
@@ -324,7 +324,9 @@ Nothing is published then: the tag stays pushed with no release, and a server on
 updates to a published release. Put the tag back and re-run the `artifacts` job from
 its own page on the run (not the failed jobs: when the release job failed too, that
 re-runs it, and it stands down). This
-catches a tag moved by mistake while the builds run. It is not a control against
+catches a tag moved by mistake while the builds run. The create also passes
+`--verify-tag`, so a tag deleted after the check stops it rather than letting `gh`
+make a new tag at the default branch's head. It is not a control against
 someone who can write to the repository, who can still move a tag in the seconds
 between the check and the create; tag rulesets are the control for that.
 

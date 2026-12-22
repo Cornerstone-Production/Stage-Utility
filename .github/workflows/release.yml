@@ -985,7 +985,7 @@ jobs:
       # uploads to it and then publishes it, in separate requests; it deletes the
       # draft itself when an upload fails, but a run cancelled or killed part way
       # leaves it, and `gh release view` finds a draft by its tag. So a draft is
-      # deleted here (its release, never the tag: no --cleanup-tag) and the release
+      # deleted here (by its id: the release, never the tag) and the release
       # is created whole below, through the same choice and check as a first run.
       # Finishing the draft instead would publish assets nobody re-verified, which
       # anyone with write access may change while it is a draft. The loop is for a
@@ -998,14 +998,17 @@ jobs:
         run: |
           set -euo pipefail
           for _ in 1 2 3; do
-            if out=$(gh release view "v$V" --json isDraft --jq .isDraft 2>&1); then
-              if [ "$out" = false ]; then
+            if out=$(gh release view "v$V" --json isDraft,databaseId --jq '"\(.isDraft) \(.databaseId)"' 2>&1); then
+              read -r draft id <<<"$out"
+              if [ "$draft" = false ]; then
                 echo "exists=true" >> "$GITHUB_OUTPUT"
                 echo "[release] v$V is published already and cannot be added to; not creating it again"
                 exit 0
-              elif [ "$out" = true ]; then
+              elif [ "$draft" = true ] && [[ "$id" =~ ^[0-9]+$ ]]; then
+                # By the id just seen to be a draft: gh release delete looks the tag up
+                # again, and may find a published release beside the draft.
                 echo "[release] v$V has a draft release, left by a create that stopped part way; deleting the draft (not the tag) to create the release whole"
-                gh release delete "v$V" --yes
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" >/dev/null
                 continue
               fi
             elif grep -q "release not found" <<<"$out"; then
