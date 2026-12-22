@@ -29,6 +29,10 @@ const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../test-fixtures/router.js");
 const { FORM_MASK, MASK } = await import("../../../main/services/mask.js");
+
+/** A secret field showing a stored secret: empty, with the mask as its placeholder, never as its value. */
+const STORED = { value: "", placeholder: FORM_MASK };
+const shown = (el: HTMLInputElement) => ({ value: el.value, placeholder: el.placeholder });
 const { checkPublishToken } = await import("../../../main/services/servicecue-publish-rules.js");
 import type { DeployStatus } from "../../../main/types/servicecue-publish-status.js";
 
@@ -229,6 +233,7 @@ const fire = {
   change: (el: Element, init: Parameters<typeof fireEvent.change>[1]) => act(async () => void fireEvent.change(el, init)),
   blur: (el: Element, init?: Parameters<typeof fireEvent.blur>[1]) => act(async () => void fireEvent.blur(el, init)),
   focus: (el: Element) => act(async () => void fireEvent.focus(el)),
+  keyDown: (el: Element, init: Parameters<typeof fireEvent.keyDown>[1]) => act(async () => void fireEvent.keyDown(el, init)),
 };
 
 const card = () => screen.getByRole("region", { name: "Public link" });
@@ -307,11 +312,11 @@ describe("Not set up", () => {
     server.dto = { ...off(), url: ORIGIN, token: MASK };
     await mount();
     assert.equal(sw().disabled, false);
-    await fire.change(input("Publishing token"), { target: { value: "" } });
+    await fire.keyDown(input("Publishing token"), { key: "Backspace" });
     assert.equal(sw().disabled, true, "an emptied field is not the stored token while it is being edited");
     await fire.blur(input("Publishing token"));
     await settle();
-    assert.equal(input("Publishing token").value, FORM_MASK, "the field stayed blank with the token still stored");
+    assert.deepEqual(shown(input("Publishing token")), STORED, "the field stayed blank with the token still stored");
     assert.equal(sw().disabled, false, "the switch stayed off with a token stored");
     assert.deepEqual(server.posts, []);
   });
@@ -447,8 +452,8 @@ describe("Not set up, making the token here", () => {
     ]);
     assert.equal(screen.queryByRole("alertdialog"), null);
     assert.ok(text().includes("Saved. The page takes it."), text());
-    assert.equal(input("Publishing token").value, FORM_MASK);
-    assert.equal((screen.getByLabelText("API token") as HTMLInputElement).value, FORM_MASK, "the API token saved still shows as typed, not as stored");
+    assert.deepEqual(shown(input("Publishing token")), STORED);
+    assert.deepEqual(shown((screen.getByLabelText("API token") as HTMLInputElement)), STORED, "the API token saved still shows as typed, not as stored");
     assert.equal(sw().disabled, false, "the switch cannot be turned on with the token made here");
     assert.equal(screen.queryByRole("button", { name: "Paste a token instead" }), null);
     assert.equal(text().includes(CF_TOKEN), false);
@@ -694,7 +699,7 @@ describe("Publishing", () => {
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
     assert.equal(input("Page address").value, ORIGIN);
     assert.equal(input("Publishing token").type, "password");
-    assert.equal(input("Publishing token").value, FORM_MASK);
+    assert.deepEqual(shown(input("Publishing token")), STORED);
   });
 
   test("saves a token typed over the mask, to the same address, when the field is left", async () => {
@@ -705,7 +710,7 @@ describe("Publishing", () => {
     await eventually(() => assert.equal(server.posts.length, 1));
     await settle();
     assert.deepEqual(server.posts[0], ["save", { token: "tok-new" }], "the address was sent with a token for the same address");
-    await eventually(() => assert.equal(input("Publishing token").value, FORM_MASK));
+    await eventually(() => assert.deepEqual(shown(input("Publishing token")), STORED));
   });
 
   test("says so when the server refuses a token typed in the connection fields, and stays publishing", async () => {
@@ -722,10 +727,10 @@ describe("Publishing", () => {
   test("puts the stored token back when its field is emptied and left, and sends nothing", async () => {
     await mount();
     await fire.click(screen.getByRole("button", { name: "Cloudflare connection" }));
-    await fire.change(input("Publishing token"), { target: { value: "" } });
+    await fire.keyDown(input("Publishing token"), { key: "Backspace" });
     await fire.blur(input("Publishing token"));
     await settle();
-    assert.equal(input("Publishing token").value, FORM_MASK, "the field stayed blank while the server still holds the token");
+    assert.deepEqual(shown(input("Publishing token")), STORED, "the field stayed blank while the server still holds the token");
     assert.deepEqual(server.posts, []);
   });
 
@@ -798,7 +803,7 @@ describe("Publishing", () => {
     await eventually(() => assert.ok(text().startsWith(head("Off")), text()));
     assert.deepEqual(server.posts, [["save", { enabled: false }]]);
     assert.equal(input("Page address").value, ORIGIN);
-    assert.equal(input("Publishing token").value, FORM_MASK);
+    assert.deepEqual(shown(input("Publishing token")), STORED);
     assert.equal(sw().disabled, false, "both fields are stored, so it can be switched straight back on");
     assert.ok(screen.queryByText(/may still show the last rundown/) === null, "a note about the page's copy with nothing to say");
   });

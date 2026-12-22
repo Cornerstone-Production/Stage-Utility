@@ -37,7 +37,7 @@ import { IpListField } from "./ip-list-field";
 import { isSecretField } from "./integration-number-fields";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
 import { logFailure } from "../lib/report-failure";
-import { selectMask, typedIntoMask } from "../lib/mask-field";
+import { secretInputProps } from "../lib/mask-field";
 import type { CertificateChange } from "@main/types/devices";
 import { CertificateNotice, CertificateValue, TrustCertificateDialog } from "./spectera-certificate";
 
@@ -159,10 +159,6 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const v = committed ?? shownValue(field);
     // Skip if password is still masked
     if (isSecretField(field) && typeof v === "string" && isMask(v)) return;
-    if (isSecretField(field) && typedIntoMask(v)) {
-      toast.error(`${field.label} not saved: type the new one over the hidden one, not after it.`);
-      return settled(key, v);
-    }
 
     // A blur on a field left as it was is saved all the same, and is no edit: only a
     // changed one takes down the answer of a Test that ran against the old value.
@@ -332,16 +328,15 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                 ) : (
                   <Input
                     type={field.type === "password" ? "password" : "text"}
-                    value={
-                      typeof value === "string" || typeof value === "number" ? String(value) : ""
-                    }
+                    // A stored password is the mask in the draft: shown as the placeholder of an empty field.
+                    {...(isSecretField(field)
+                      ? secretInputProps(value, field.placeholder ?? "", (v) => edit(field.key, v))
+                      : { value: typeof value === "string" || typeof value === "number" ? String(value) : "", placeholder: field.placeholder ?? "" })}
                     onChange={(e: ChangeEvent<HTMLInputElement>) =>
                       edit(field.key, e.target.value)
                     }
-                    onFocus={(e) => selectMask(e, value)}
                     onBlur={() => handleConfigFieldBlur(field.key)}
                     maxLength={WIRELESS_CONFIG_RULES[field.key] === "string" ? TARGET_TEXT_MAX : undefined}
-                    placeholder={field.placeholder ?? ""}
                     className="w-44"
                   />
                 )}
