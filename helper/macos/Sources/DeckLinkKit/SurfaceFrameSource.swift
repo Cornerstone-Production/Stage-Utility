@@ -275,6 +275,14 @@ public final class SurfaceFrameSource: CardFrameSource, @unchecked Sendable {
   /// bench tool, which present and then look.
   public func waitForConversions() { conversions.wait() }
 
+  /// For tests: whether `lock` is free on this thread now. Never waits: a lock this
+  /// thread holds reads as held (`NSLock.try` on a held lock fails, it does not block).
+  func lockIsFree() -> Bool {
+    guard lock.try() else { return false }
+    lock.unlock()
+    return true
+  }
+
   public func fill(_ request: CardFrameRequest, into target: CardFrameTarget) -> CardPicture? {
     let taken: (buffer: MTLBuffer, picture: CardPicture)? = lock.withLock {
       if _frameSize.map({ $0.width != target.width || $0.height != target.height }) ?? true {

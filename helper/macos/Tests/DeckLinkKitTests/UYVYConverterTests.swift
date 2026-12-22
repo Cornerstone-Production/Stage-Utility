@@ -217,33 +217,29 @@ extension SurfaceFrameSource {
   }
 
   /// The frame buffers a size change needs are made with the lock free, so the
-  /// card's fill is not held up for the allocation, and swapped in in one step. Here
-  /// the card changes size again while they are made: a probe from another thread
-  /// gets the lock at once (it would wait for all four, and time out, if they were
-  /// made under it), the buffers made for the old size are never put in, and the
-  /// next picture is made and sent at the new size.
+  /// card's fill is not held up for the allocation, and swapped in in one step. The
+  /// allocation hook asks, on the allocating thread, whether the lock is free as it
+  /// runs: an order, not a time, so a loaded runner cannot fail it. Here the card also
+  /// changes size again while they are made (from the same thread, only once the lock
+  /// is known free, so a regression fails rather than deadlocks): the buffers made for
+  /// the old size are never put in, and the next picture is made and sent at the new
+  /// size.
   @Test func frameBuffersAreMadeWithTheLockFree() throws {
     let sizes = Locked<[[Int]]>([])
-    let probeGotTheLock = Locked<Bool?>(nil)
+    let lockFree = Locked<[Bool]>([])
     var source: SurfaceFrameSource!
     source = SurfaceFrameSource(converter: converter, now: { DispatchTime.now().uptimeNanoseconds }) {
       [converter] rowBytes, height in
       sizes.value.append([rowBytes, height])
-      if sizes.value.count == 1 {
-        // Never from this thread: an NSLock held here would deadlock, not fail.
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-          source.learnSize(width: 4, height: 1)
-          done.signal()
-        }
-        probeGotTheLock.value = done.wait(timeout: .now() + 2) == .success
-      }
+      let free = source.lockIsFree()
+      lockFree.value.append(free)
+      if sizes.value.count == 1, free { source.learnSize(width: 4, height: 1) }
       return try converter.makeFrameBuffer(rowBytes: rowBytes, height: height)
     }
     source.learnSize(width: 2, height: 1)
     try source.present(bgraSurface(width: 2, height: 1, [.grey(255), .grey(255)]))
     source.waitForConversions()
-    #expect(probeGotTheLock.value == true, "the lock was held while the frame buffers were made")
+    #expect(lockFree.value == Array(repeating: true, count: 4), "the lock was held while the frame buffers were made")
     #expect(sizes.value == Array(repeating: [4, 1], count: 4))
     // Nothing went in at the old size, and nothing is sent until a picture is
     // converted at the new one.
@@ -254,6 +250,7 @@ extension SurfaceFrameSource {
     source.waitForConversions()
     #expect(sizes.value.count == 8)
     #expect(sizes.value.suffix(4) == Array(repeating: [8, 1], count: 4))
+    #expect(lockFree.value == Array(repeating: true, count: 8))
     let frame = FrameMemory(width: 4, height: 1)
     #expect(source.fill(request, into: frame.target) != nil)
     #expect(frame.pairs == [[128, 235, 128, 235], [128, 235, 128, 235]])
