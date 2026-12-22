@@ -59,16 +59,15 @@ const archBuilds = (j: Job): { step: Step; arch: string }[] =>
   (j.steps ?? []).filter((st) => st.uses?.startsWith(HELPER_ARCH)).map((step) => ({ step, arch: String(step.with?.["arch"]) }));
 const needsOf = (j: Job): string[] => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
 
-type Ctx = { published: string; present: string; helperResult?: string; cancelled?: boolean };
+type Ctx = { published: string; present: string; helperResult?: string };
 
 /** Evaluate the subset of the expression language these `if`s use: always(),
- *  !cancelled(), needs.<job>.outputs.<name> == '<literal>', needs.helper.result == or != '<literal>',
+ *  needs.<job>.outputs.<name> == '<literal>', needs.helper.result == or != '<literal>',
  *  &&, and ||. Anything else throws, so a new shape is noticed rather than read as true. */
 function evaluate(expr: string, ctx: Ctx): boolean {
   const body = expr.replace(/^\$\{\{\s*/, "").replace(/\s*\}\}$/, "");
   const clauseHolds = (clause: string): boolean => {
     if (clause === "always()") return true;
-    if (clause === "!cancelled()") return ctx.cancelled !== true;
     const result = /^needs\.helper\.result (==|!=) '([^']*)'$/.exec(clause);
     if (result) {
       if (ctx.helperResult === undefined) throw new Error("this evaluation has no helper result");
@@ -254,14 +253,15 @@ describe("the Intel fallback builds what the helper job did not", () => {
     assert.ok(typeof fallback["timeout-minutes"] === "number" && fallback["timeout-minutes"] <= 90);
   });
 
-  it("runs when the helper job did not succeed, for a published tag with the helper, and not on a cancelled run", () => {
+  it("runs when the helper job did not succeed, for a published tag with the helper", () => {
     assert.deepEqual(needsOf(fallback).sort(), ["helper", "helper-gate", "release"]);
-    const run = (helperResult: string, published = "true", present = "true", cancelled = false) => evaluate(fallback.if as string, { published, present, helperResult, cancelled });
+    // always(), not !cancelled(): a helper job GitHub cancelled for want of a runner is the case this job is for.
+    assert.ok((fallback.if as string).split("&&").map((c) => c.replace(/[${}\s]/g, "")).includes("always()"), "a starved helper job could skip the fallback with it");
+    const run = (helperResult: string, published = "true", present = "true") => evaluate(fallback.if as string, { published, present, helperResult });
     assert.equal(run("success"), false, "built again what the helper job built");
     for (const r of ["failure", "cancelled", "skipped"]) assert.equal(run(r), true, `the helper job ${r} and nothing builds`);
     assert.equal(run("failure", "false"), false, "a stand-down builds nothing");
     assert.equal(run("failure", "true", "false"), false, "a tree without the helper builds nothing");
-    assert.equal(run("failure", "true", "true", true), false, "a cancelled run starts a Mac build");
   });
 
   it("builds each architecture with no zip from the helper job, and only those", () => {

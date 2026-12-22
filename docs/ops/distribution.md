@@ -178,7 +178,10 @@ An architecture that neither job built is handled by the kind of release:
   their outputs, so the release job does not bump or tag again, and the archives are
   taken from the first attempt's artifact; every release artifact is kept for 7 days. Do
   not press **Re-run all jobs**: the release job runs again, finds the version already
-  tagged, and stands down, publishing nothing.
+  tagged, and stands down, publishing nothing. The same happens when the release job
+  itself failed after it tagged (its status write, say), since re-running the failed
+  jobs then includes it; in that case re-run the `helper` job from its own page instead,
+  which re-runs the jobs after it and leaves the release job's outputs as they were.
 
 The assets are made before the release is created, because releases in this
 repository are immutable: a published release cannot be added to, so a missing asset

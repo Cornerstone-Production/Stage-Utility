@@ -666,12 +666,14 @@ jobs:
   # runner after 15 minutes). Runs when the helper job did not succeed, whether it
   # failed, was cancelled with no runner, or timed out, and decides what to build
   # by the artifacts there are, not by that job's outputs, which a job that never
-  # ran does not have. Nothing it checks runs the built app, so an arm64 build is
+  # ran does not have. `always()`, as the helper, sign and artifacts jobs: whether
+  # `cancelled()` reads true after GitHub cancels a starved job is not documented,
+  # and that is the case this job is for. Nothing it checks runs the built app, so an arm64 build is
   # checked here as it is on Apple silicon.
   helper-fallback:
     name: helper fallback (Intel)
     needs: [release, helper-gate, helper]
-    if: ${{ !cancelled() && needs.release.outputs.published == 'true' && needs.helper-gate.outputs.present == 'true' && needs.helper.result != 'success' }}
+    if: ${{ always() && needs.release.outputs.published == 'true' && needs.helper-gate.outputs.present == 'true' && needs.helper.result != 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     permissions:
