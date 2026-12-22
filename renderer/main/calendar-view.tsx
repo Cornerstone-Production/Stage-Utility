@@ -366,7 +366,7 @@ function MonthHeader({
 /**
  * The sentence for a failed read.
  *
- * A PAGED month
+ * Three sentences, one decision, and it was written out twice. A PAGED month
  * that fails is "the thing you just asked for did not arrive"; the live month is
  * either "what you are looking at has stopped updating" (a grid is still up) or
  * "there is nothing here and there is not going to be".
