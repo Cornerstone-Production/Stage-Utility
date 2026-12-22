@@ -29,6 +29,7 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { FIRST_SIGNED } from "./update-gate.ts";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
@@ -52,7 +53,7 @@ const UNSIGNED_ERA = "v0.1.0";
 const TIP_INSTALL = "1.0.0";
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const DOWNLOAD = "https://github.com/Cornerstone-Production/Stage-Utility/releases/download/";
+const DOWNLOAD = `${GITHUB_RELEASE_DOWNLOAD}/`;
 
 const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" }).status === 0;
 const pwshRequired = process.env.UPDATE_REQUIRE_PWSH === "1";
@@ -97,6 +98,7 @@ function stubFetch(dir: string): string {
   fs.writeFileSync(
     file,
     `import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 const assets = ${JSON.stringify(assets)};
 const calls = ${JSON.stringify(path.join(dir, "fetch-calls"))};
 const DOWNLOAD = ${JSON.stringify(DOWNLOAD)};
@@ -107,6 +109,13 @@ globalThis.fetch = async (input, init) => {
   if (!url.startsWith("https://")) return real(input, init);
   fs.appendFileSync(calls, url + " redirect=" + init?.redirect + " signal=" + Boolean(init?.signal) + "\\n");
   if (url.startsWith(DOWNLOAD)) {
+    // What a concurrent \`git fetch --tags --force\` from an origin that moved the tag does
+    // while the signature downloads: the tag now names another commit.
+    if (fs.existsSync(assets + "/.move-tag")) {
+      const [repo, tag, to] = fs.readFileSync(assets + "/.move-tag", "utf8").trim().split(" ");
+      fs.rmSync(assets + "/.move-tag");
+      execFileSync("git", ["-C", repo, "update-ref", "refs/tags/" + tag, to]);
+    }
     if (fs.existsSync(assets + "/.unreachable")) throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) });
     const rest = url.slice(DOWNLOAD.length);
     if (!fs.existsSync(assets + "/" + rest)) return new Response("", { status: 404 });
@@ -272,6 +281,10 @@ interface Case {
   aheadOfOrigin?: boolean;
   /** The installed release check cannot decide: it exits with this status and says nothing, as a crash or a node too old to run it does. */
   brokenGate?: number;
+  /** What that broken release check prints before it exits. */
+  brokenGateSays?: string;
+  /** While the signature downloads, the release tag is moved to a commit nothing signed, which the checkout already has. */
+  tagMovedDuringVerify?: boolean;
   /** The installed signature check exits with this status and says nothing. */
   brokenVerifier?: number;
   /** The run is expected to fail: exit non-zero with ok:false. */
@@ -302,7 +315,7 @@ interface Release {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   c: Case,
-): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; head: string; before: string; second: string; log: string; readme: string; serverPid: number; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -326,9 +339,9 @@ function runUpdate(
   }
   // What the release check runs from the installed tree, and the key it trusts.
   for (const f of ["update-gate.ts", "update-log-text.ts", "verify-release.ts"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
-  write(repo, "main/services/release-tags.ts", fs.readFileSync(path.join(SCRIPTS, "..", "main", "services", "release-tags.ts"), "utf8"));
+  for (const f of ["release-tags.ts", "github-repo.ts"]) write(repo, `main/services/${f}`, fs.readFileSync(path.join(SCRIPTS, "..", "main", "services", f), "utf8"));
   write(repo, "scripts/kiosk/release-signing.pub.pem", KEY.publicPem);
-  if (c.brokenGate !== undefined) write(repo, "scripts/update-gate.ts", `process.exit(${c.brokenGate});\n`);
+  if (c.brokenGate !== undefined) write(repo, "scripts/update-gate.ts", `${c.brokenGateSays ? `console.log(${JSON.stringify(c.brokenGateSays)}); ` : ""}process.exit(${c.brokenGate});\n`);
   if (c.brokenVerifier !== undefined) write(repo, "scripts/verify-release.ts", `process.exit(${c.brokenVerifier});\n`);
   write(repo, "package.json", `{"name":"x","version":"${c.installed ?? (c.tag ? INSTALLED : TIP_INSTALL)}","scripts":{}}\n`);
   write(repo, "package-lock.json", '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0"}}}\n');
@@ -390,6 +403,16 @@ function runUpdate(
       fs.writeFileSync(path.join(assets, c.tag.name, "release-commit.txt.sig"), sig);
     }
     if (rel.unreachable) write(assets, ".unreachable", "");
+    if (c.tagMovedDuringVerify) {
+      // A commit nothing signed, already in the checkout (an earlier fetch brought it).
+      git(other, "checkout", "-q", "-b", "unsigned");
+      write(other, "README.md", "UNSIGNED\n");
+      git(other, "commit", "-q", "-am", "unsigned");
+      git(other, "push", "-q", "origin", "unsigned");
+      git(repo, "fetch", "-q", "origin", "unsigned");
+      write(assets, ".move-tag", `${repo} ${c.tag.name} ${git(other, "rev-parse", "HEAD").trim()}`);
+      git(other, "checkout", "-q", "main");
+    }
     if (rel.redirectTo) write(assets, ".redirect", rel.redirectTo);
   }
   const env = {
@@ -460,6 +483,7 @@ function runUpdate(
     before,
     second,
     log: result.log,
+    readme: fs.readFileSync(path.join(repo, "README.md"), "utf8"),
   };
 }
 
@@ -758,13 +782,34 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.match(r.log, new RegExp(`\\[update\\] following the tip of origin/main UNVERIFIED over the signed v${esc(INSTALLED)}, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`));
     });
 
-    test("a release check that cannot decide refuses, and says so, whatever it exits with", () => {
-      for (const status of [1, 2, 7]) {
-        refused({ ...next, brokenGate: status }, new RegExp(`\\[update\\] the release check \\(scripts/update-gate\\.ts\\) exited ${status} without deciding - refusing; nothing was changed`));
+    test("only a release check's explicit pass installs a pinned release: every other exit refuses, said or silent, 3 included", () => {
+      const said = "[update] something the release check printed";
+      for (const status of [1, 2, 3, 7, 42]) {
+        for (const says of [undefined, said]) {
+          const why =
+            status === 1 && says
+              ? /\[update\] something the release check printed/
+              : status === 3 && says
+                ? new RegExp(`\\[update\\] the release check \\(scripts/update-gate\\.ts\\) let ${esc(NEXT)} through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed`)
+                : new RegExp(`\\[update\\] the release check \\(scripts/update-gate\\.ts\\) exited ${status} without deciding - refusing; nothing was changed`);
+          const r = refused({ ...next, brokenGate: status, brokenGateSays: says }, why);
+          assert.deepEqual(r.fetchCalls, [], `exit ${status}${says ? " with output" : ""}: nothing is downloaded`);
+        }
       }
-      // A check that says go ahead still has the release verified.
-      const r = runUpdate(script, { ...next, brokenGate: 0 });
-      assert.match(r.log, /release-commit\.txt is signed by the installed release signing key/, "exit 0 still verifies the release");
+      // The pass: said or silent, it still has the release verified, and installs it.
+      for (const says of [undefined, said]) {
+        const r = runUpdate(script, { ...next, brokenGate: 0, brokenGateSays: says });
+        assert.equal(r.head, r.second);
+        assert.match(r.log, /release-commit\.txt is signed by the installed release signing key/, "exit 0 still verifies the release");
+      }
+    });
+
+    test("installs the commit it verified, even when the tag moves while the signature downloads", () => {
+      const r = runUpdate(script, { ...next, tagMovedDuringVerify: true });
+      assert.equal(r.head, r.second, "the checkout is on the signed commit");
+      assert.equal(r.readme, "first\n", "nothing of the unsigned commit is in the tree");
+      assert.match(r.log, new RegExp(`names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
+      assert.match(r.log, new RegExp(`\\[update\\] git merge --ff-only ${r.second} \\(${esc(NEXT)}\\)`));
     });
 
     test("a signature check that cannot decide refuses, and says so, whatever it exits with, a silent 0 included", () => {

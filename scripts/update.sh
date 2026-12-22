@@ -129,36 +129,63 @@ write_result() {
   echo "[update] git fetch --tags --force origin $BRANCH"
   git fetch --tags --force origin "$BRANCH" || { echo "[update] git fetch failed (offline?)"; write_result false; exit 1; }
 
-  # The server pinned this release; landing anywhere else is not this update. The
-  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # The one commit this run decides on: the release the server pinned, or the tip a
+  # track that has never released follows. Resolved once, here. Every check below (the
+  # commit GitHub names, the release check, the signature) is of this commit, and the
+  # move goes to it by sha, never by name: a name is read again at the move, and a
+  # concurrent `git fetch --tags --force` (the server's own update check, or a second
+  # run) can move a tag in between, which would install a commit nothing checked.
+  # The branch tip may still be in CI, so a missing tag fails the run rather than
   # quietly installing whatever merged last.
-  if [ -n "$TAG" ] && ! git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null; then
-    echo "[update] release tag $TAG is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed"
-    write_result false; exit 1
+  if [ -n "$TAG" ]; then
+    TARGET="$TAG"
+    WANT="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")" || {
+      echo "[update] release tag $TAG is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed"
+      write_result false; exit 1
+    }
+  else
+    TARGET="origin/$BRANCH"
+    WANT="$(git rev-parse -q --verify "refs/remotes/origin/$BRANCH^{commit}")" || {
+      echo "[update] $TARGET does not name a commit after the fetch - refusing; nothing was changed"
+      write_result false; exit 1
+    }
   fi
   # `fetch --tags --force` takes whatever origin says the tag is, so the commit
   # GitHub names for it (passed by the server when it could read it) has the
   # final say. A mismatch is a tag moved or served from somewhere else.
   TAG_COMMIT="${STAGE_UPDATE_TAG_COMMIT:-}"
-  if [ -n "$TAG" ] && [ -n "$TAG_COMMIT" ]; then
-    HAVE="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")"
-    if [ "$HAVE" != "$TAG_COMMIT" ]; then
-      echo "[update] release tag $TAG is at ${HAVE:0:12} after the fetch, but GitHub names ${TAG_COMMIT:0:12} for it - refusing; nothing was changed"
-      write_result false; exit 1
-    fi
+  if [ -n "$TAG" ] && [ -n "$TAG_COMMIT" ] && [ "$WANT" != "$TAG_COMMIT" ]; then
+    echo "[update] release tag $TAG is at ${WANT:0:12} after the fetch, but GitHub names ${TAG_COMMIT:0:12} for it - refusing; nothing was changed"
+    write_result false; exit 1
   fi
   # May this box move to $TAG at all (scripts/update-gate.ts: no older version, no
   # unsigned release, no unverified tip on a track that releases), and is it ours?
   # Any doubt refuses: there is no path past a check that could not be made.
   if GATE="$(node --no-warnings "$REPO/scripts/update-gate.ts" "$BRANCH" "$TAG" 2>&1)"; then GATE_RC=0; else GATE_RC=$?; fi
   [ -z "$GATE" ] || printf '%s\n' "$GATE"
+  # Only a decision goes ahead: 0 (verify the release) or 3 (unverified, saying why on a
+  # line of its own). A refusal (1) says why too. Anything else, either of those silent,
+  # or any other status (a node too old to run it, a crash), is a check that did not
+  # decide, and refuses on a line /log shows.
+  case "$GATE_RC" in
+    0) ;;
+    1 | 3) [[ $GATE == *"[update] "* ]] || GATE_RC="undecided $GATE_RC" ;;
+    *) GATE_RC="undecided $GATE_RC" ;;
+  esac
+  # Fail closed: an unverified go-ahead is only ever for a track that has never released
+  # or a hand run with the override. A pinned release on any other run is verified or not
+  # installed, whatever the release check said.
+  if [ "$GATE_RC" = 3 ] && [ -n "$TAG" ] && [ "${STAGE_UPDATE_ALLOW_UNSIGNED:-}" != 1 ]; then
+    echo "[update] the release check (scripts/update-gate.ts) let $TAG through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed"
+    write_result false; exit 1
+  fi
   case "$GATE_RC" in
     0)
       # Is it ours? Its signed manifest must verify against the release signing key
-      # of the tree installed now and name $TAG at the commit the fetched tag is at
+      # of the tree installed now and name $TAG at $WANT, the commit this run moves to
       # (scripts/verify-release.ts, run from this working tree, which the fetch has
       # not touched). Only its own exit 0 goes ahead.
-      if WHY="$(node --no-warnings "$REPO/scripts/verify-release.ts" "$TAG" 2>/dev/null)"; then VERIFY_RC=0; else VERIFY_RC=$?; fi
+      if WHY="$(node --no-warnings "$REPO/scripts/verify-release.ts" "$TAG" "$WANT" 2>/dev/null)"; then VERIFY_RC=0; else VERIFY_RC=$?; fi
       if [ "$VERIFY_RC" = 0 ] && [ -n "$WHY" ]; then
         echo "[update] $WHY"
       else
@@ -170,30 +197,22 @@ write_result() {
       fi
       ;;
     3) ;;
+    1) write_result false; exit 1 ;;
     *)
-      # Its own refusal says why. Anything else (a node too old to run it, a crash)
-      # still refuses, and says so on a line /log shows.
-      if [ "$GATE_RC" != 1 ] || [[ $GATE != *"[update] "* ]]; then
-        echo "[update] the release check (scripts/update-gate.ts) exited $GATE_RC without deciding - refusing; nothing was changed"
-      fi
+      echo "[update] the release check (scripts/update-gate.ts) exited ${GATE_RC#undecided } without deciding - refusing; nothing was changed"
       write_result false; exit 1
       ;;
   esac
-  TARGET="${TAG:-origin/$BRANCH}"
-  # The commit this run decided on (the verified release, or the tip it may follow),
-  # resolved before the move: after any move, HEAD must be exactly there.
-  if [ -n "$TAG" ]; then WANT_REF="refs/tags/$TAG^{commit}"; else WANT_REF="refs/remotes/origin/$BRANCH^{commit}"; fi
-  WANT="$(git rev-parse -q --verify "$WANT_REF")" || { echo "[update] $TARGET does not name a commit after the fetch - refusing; nothing was changed"; write_result false; exit 1; }
 
   if [ -n "${STAGE_UPDATE_CHECKOUT:-}" ]; then
     # Switching tracks: point the local branch at the target, wherever it was.
-    echo "[update] git checkout -B $BRANCH $TARGET"
-    git checkout -B "$BRANCH" "$TARGET" || { echo "[update] git checkout failed"; write_result false; exit 1; }
+    echo "[update] git checkout -B $BRANCH $WANT ($TARGET)"
+    git checkout -B "$BRANCH" "$WANT" || { echo "[update] git checkout failed"; write_result false; exit 1; }
   else
     # --ff-only so a box that has somehow diverged fails loudly instead of having
     # its history rewritten underneath it.
-    echo "[update] git merge --ff-only $TARGET"
-    git merge --ff-only "$TARGET" || { echo "[update] git merge failed (diverged or offline)"; write_result false; exit 1; }
+    echo "[update] git merge --ff-only $WANT ($TARGET)"
+    git merge --ff-only "$WANT" || { echo "[update] git merge failed (diverged or offline)"; write_result false; exit 1; }
   fi
   # A fast-forward to an ancestor (an older tag, or a tip the checkout is already
   # past) succeeds and moves nothing, so every move is judged by where HEAD is,

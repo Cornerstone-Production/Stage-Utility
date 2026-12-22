@@ -10,10 +10,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
-import { ASSET_CAP, checkManifest, downloadAsset, RELEASE_DOWNLOAD } from "./verify-release.ts";
+import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
+import { ASSET_CAP, checkManifest, downloadAsset } from "./verify-release.ts";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "verify-release.ts");
 const KEY = testSigningKey();
@@ -71,7 +72,7 @@ describe("verify-release downloadAsset", () => {
   it("follows GitHub's redirect to its asset host once, by hand, under a timeout", async () => {
     const f = fakeFetch(redirectTo(ASSET_URL), serve("the bytes"));
     assert.equal((await downloadAsset(TAG, "release-commit.txt", f.fetch)).toString(), "the bytes");
-    assert.deepEqual(f.calls.map((c) => c.url), [`${RELEASE_DOWNLOAD}/${TAG}/release-commit.txt`, ASSET_URL]);
+    assert.deepEqual(f.calls.map((c) => c.url), [`${GITHUB_RELEASE_DOWNLOAD}/${TAG}/release-commit.txt`, ASSET_URL]);
     for (const c of f.calls) {
       assert.equal(c.init.redirect, "manual");
       assert.ok(c.init.signal, "a timeout");
@@ -185,5 +186,70 @@ describe("verify-release check, as the dry run runs it", () => {
     assert.equal(bad.status, 1, bad.stderr);
     assert.equal(bad.stdout, "release-commit.txt.sig does not verify against the installed release signing key\n");
     assert.equal(spawnSync(process.execPath, ["--no-warnings", SCRIPT], { encoding: "utf8" }).status, 2);
+  });
+});
+
+// The update scripts resolve the release tag to a commit once, and move to that commit.
+// The check must be of the commit they pass, never of wherever the tag points when it
+// looks: a `git fetch --tags --force` running beside the update can move the tag
+// between the check and the move. So these checkouts carry the tag somewhere else, or
+// not at all, and only the commit passed decides.
+describe("verify-release <tag> <commit>, as the update scripts run it", () => {
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  /** A checkout whose installed tree holds the key, and GitHub serving the manifest for TAG at SHA. */
+  const checkout = (tagAt: "nowhere" | "its-own-commit") => {
+    const dir = fs.mkdtempSync(path.join(TMP, "checkout-"));
+    git(dir, "init", "-q", "-b", "main");
+    fs.mkdirSync(path.join(dir, "scripts/kiosk"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "scripts/kiosk/release-signing.pub.pem"), KEY.publicPem);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "installed");
+    if (tagAt === "its-own-commit") git(dir, "tag", TAG);
+    const assets = path.join(dir, ".assets");
+    fs.mkdirSync(assets);
+    fs.writeFileSync(path.join(assets, "release-commit.txt"), `${TAG} ${SHA}\n`);
+    fs.writeFileSync(path.join(assets, "release-commit.txt.sig"), KEY.sign(`${TAG} ${SHA}\n`));
+    const stub = path.join(dir, ".fetch-stub.mjs");
+    fs.writeFileSync(
+      stub,
+      `import fs from "node:fs";
+globalThis.fetch = async (input) => {
+  const url = String(input);
+  const name = url.split("/").pop().replace(/\\?.*/, "");
+  if (url.startsWith(${JSON.stringify(GITHUB_RELEASE_DOWNLOAD)})) return new Response(null, { status: 302, headers: { location: "https://release-assets.githubusercontent.com/x/" + name } });
+  return new Response(fs.readFileSync(${JSON.stringify(assets)} + "/" + name));
+};
+`,
+    );
+    return (...args: string[]) =>
+      spawnSync(process.execPath, ["--no-warnings", `--import=${pathToFileURL(stub).href}`, SCRIPT, ...args], { cwd: dir, encoding: "utf8" });
+  };
+
+  it("verifies the commit it is given, wherever the checkout's tag is, or with no tag at all", () => {
+    for (const tagAt of ["nowhere", "its-own-commit"] as const) {
+      const r = checkout(tagAt)(TAG, SHA);
+      assert.equal(r.status, 0, `${tagAt}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.stdout, `release-commit.txt is signed by the installed release signing key and names ${TAG} at ${SHA.slice(0, 12)}\n`);
+    }
+  });
+
+  it("refuses a commit the signed manifest does not name, even one the checkout's tag is at", () => {
+    const run = checkout("its-own-commit");
+    const other = "f".repeat(40);
+    const r = run(TAG, other);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stdout, new RegExp(`^the signed manifest names '${TAG} ${SHA}', not ${TAG.replace(/\./g, "\\.")} at ${other}\n$`));
+  });
+
+  it("refuses without a full commit, and is a usage error without one at all", () => {
+    const run = checkout("nowhere");
+    const short = run(TAG, SHA.slice(0, 12));
+    assert.equal(short.status, 1, short.stderr);
+    assert.match(short.stdout, /is not a full commit sha/);
+    assert.equal(run(TAG).status, 2);
   });
 });

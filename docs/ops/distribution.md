@@ -389,7 +389,7 @@ track, and how it gets there depends on how the server was installed:
 | | git checkout | packaged install |
 |---|---|---|
 | discover | tags reachable from the tracked branch | GitHub releases |
-| fetch | `git merge --ff-only <tag>` | download the archive, verify SHA256 |
+| fetch | verify the tag's signed manifest, then `git merge --ff-only <the tag's commit>` | download the archive, verify SHA256 |
 | install | `npm ci` + `npm run build`, only if needed | extract, move the pointer |
 
 Both compare versions with the same semver ordering. Ordering is not delegated to

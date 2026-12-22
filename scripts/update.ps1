@@ -117,27 +117,33 @@ try {
   "[update] git fetch --tags --force origin $branch" | Out-File -Append $log
   git fetch --tags --force origin $branch *>> $log; if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
 
-  # The server pinned this release; landing anywhere else is not this update. The
-  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # The one commit this run decides on, resolved once, as in update.sh: every check
+  # below is of this commit, and the move goes to it by sha, never by name, which a
+  # concurrent `git fetch --tags --force` could move between the check and the move.
+  # The branch tip may still be in CI, so a missing tag fails the run rather than
   # quietly installing whatever merged last.
   if ($tag) {
-    git rev-parse -q --verify "refs/tags/$tag^{commit}" *>> $log
-    if ($LASTEXITCODE -ne 0) {
+    $target = $tag
+    $want = [string](git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
+    if (-not $want) {
       "[update] release tag $tag is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed" | Out-File -Append $log
       throw "release tag $tag missing"
     }
-    # `fetch --tags --force` takes whatever origin says the tag is, so the commit
-    # GitHub names for it (passed by the server when it could read it) has the
-    # final say. A mismatch is a tag moved or served from somewhere else.
-    $tagCommit = $env:STAGE_UPDATE_TAG_COMMIT
-    if ($tagCommit) {
-      $have = (git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
-      if ($have -ne $tagCommit) {
-        $haveShort = if ($have) { $have.Substring(0, 12) } else { "" }
-        "[update] release tag $tag is at $haveShort after the fetch, but GitHub names $($tagCommit.Substring(0, [Math]::Min(12, $tagCommit.Length))) for it - refusing; nothing was changed" | Out-File -Append $log
-        throw "release tag $tag moved"
-      }
+  } else {
+    $target = "origin/$branch"
+    $want = [string](git rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>$null)
+    if (-not $want) {
+      "[update] $target does not name a commit after the fetch - refusing; nothing was changed" | Out-File -Append $log
+      throw "$target missing"
     }
+  }
+  # `fetch --tags --force` takes whatever origin says the tag is, so the commit
+  # GitHub names for it (passed by the server when it could read it) has the
+  # final say. A mismatch is a tag moved or served from somewhere else.
+  $tagCommit = $env:STAGE_UPDATE_TAG_COMMIT
+  if ($tag -and $tagCommit -and $want -ne $tagCommit) {
+    "[update] release tag $tag is at $($want.Substring(0, 12)) after the fetch, but GitHub names $($tagCommit.Substring(0, [Math]::Min(12, $tagCommit.Length))) for it - refusing; nothing was changed" | Out-File -Append $log
+    throw "release tag $tag moved"
   }
   # May this box move to $tag at all (scripts/update-gate.ts: no older version, no
   # unsigned release, no unverified tip on a track that releases), and is it ours?
@@ -146,10 +152,25 @@ try {
   $gate = @(node --no-warnings (Join-Path $repo "scripts/update-gate.ts") $branch $tag 2>&1)
   $gateRc = $LASTEXITCODE
   if ($gate.Count -gt 0) { ($gate | ForEach-Object { "$_" }) | Out-File -Append $log }
+  # Only a decision goes ahead, as in update.sh: 0 (verify the release) or 3 (unverified,
+  # saying why). Anything else, either silent, or any other status, refuses.
+  $said = [bool]($gate | Where-Object { "$_".StartsWith("[update] ") })
+  if ($gateRc -ne 0 -and -not (($gateRc -eq 1 -or $gateRc -eq 3) -and $said)) {
+    "[update] the release check (scripts/update-gate.ts) exited $gateRc without deciding - refusing; nothing was changed" | Out-File -Append $log
+    throw "release $tag refused"
+  }
+  if ($gateRc -eq 1) { throw "release $tag refused" }
+  # Fail closed, as in update.sh: unverified only for a track that has never released or
+  # a hand run with the override.
+  if ($gateRc -eq 3 -and $tag -and $env:STAGE_UPDATE_ALLOW_UNSIGNED -ne "1") {
+    "[update] the release check (scripts/update-gate.ts) let $tag through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed" | Out-File -Append $log
+    throw "release $tag refused"
+  }
   if ($gateRc -eq 0) {
     # Is it ours? As in update.sh: scripts/verify-release.ts, run from this working
-    # tree, which the fetch has not touched. Only its own exit 0 goes ahead.
-    $said = @(node --no-warnings (Join-Path $repo "scripts/verify-release.ts") $tag 2>$null)
+    # tree, which the fetch has not touched, checks $tag at $want, the commit this run
+    # moves to. Only its own exit 0 goes ahead.
+    $said = @(node --no-warnings (Join-Path $repo "scripts/verify-release.ts") $tag $want 2>$null)
     $verifyRc = $LASTEXITCODE
     $why = if ($said.Count -gt 0) { "$($said[0])" } else { "" }
     if ($verifyRc -eq 0 -and $why) {
@@ -159,33 +180,17 @@ try {
       "[update] $why - refusing $tag; nothing was changed" | Out-File -Append $log
       throw "release $tag refused"
     }
-  } elseif ($gateRc -ne 3) {
-    # Its own refusal says why. Anything else (a node too old to run it, a crash)
-    # still refuses, and says so on a line /log shows.
-    if ($gateRc -ne 1 -or -not ($gate | Where-Object { "$_".StartsWith("[update] ") })) {
-      "[update] the release check (scripts/update-gate.ts) exited $gateRc without deciding - refusing; nothing was changed" | Out-File -Append $log
-    }
-    throw "release $tag refused"
-  }
-  $target = if ($tag) { $tag } else { "origin/$branch" }
-  # The commit this run decided on (the verified release, or the tip it may follow),
-  # resolved before the move: after any move, HEAD must be exactly there.
-  $wantRef = if ($tag) { "refs/tags/$tag^{commit}" } else { "refs/remotes/origin/$branch^{commit}" }
-  $want = [string](git rev-parse -q --verify $wantRef 2>$null)
-  if (-not $want) {
-    "[update] $target does not name a commit after the fetch - refusing; nothing was changed" | Out-File -Append $log
-    throw "$target missing"
   }
 
   if ($env:STAGE_UPDATE_CHECKOUT) {
     # Switching tracks: point the local branch at the target, wherever it was.
-    "[update] git checkout -B $branch $target" | Out-File -Append $log
-    git checkout -B $branch $target *>> $log; if ($LASTEXITCODE -ne 0) { throw "git checkout failed" }
+    "[update] git checkout -B $branch $want ($target)" | Out-File -Append $log
+    git checkout -B $branch $want *>> $log; if ($LASTEXITCODE -ne 0) { throw "git checkout failed" }
   } else {
     # --ff-only so a box that has somehow diverged fails loudly instead of having
     # its history rewritten underneath it.
-    "[update] git merge --ff-only $target" | Out-File -Append $log
-    git merge --ff-only $target *>> $log; if ($LASTEXITCODE -ne 0) { throw "git merge failed" }
+    "[update] git merge --ff-only $want ($target)" | Out-File -Append $log
+    git merge --ff-only $want *>> $log; if ($LASTEXITCODE -ne 0) { throw "git merge failed" }
   }
   # A fast-forward to an ancestor (an older tag, or a tip the checkout is already
   # past) succeeds and moves nothing, so every move is judged by where HEAD is,

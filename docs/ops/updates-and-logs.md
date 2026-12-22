@@ -41,7 +41,13 @@ fetch and before it moves anything, the update script runs
 it). That downloads both from the release and verifies the signature with Node's
 crypto, which every git install already has, against the key in that tree (`git show HEAD:scripts/kiosk/release-signing.pub.pem`), never one that came
 with the fetch, and requires the line to name exactly the tag it is about to check
-out, at the commit the fetched tag is at:
+out, at the commit the script resolved the fetched tag to. The script resolves it once,
+right after the fetch, checks that one commit, and moves to it by its sha, never by the
+tag's name: a tag moved while the signature downloads (by a `git fetch --tags --force`
+running beside the update, such as the server's own update check) changes nothing the
+update installs. A tag missing after the fetch, or a branch that names no commit, refuses
+with nothing changed (`[update] origin/beta does not name a commit after the fetch -
+refusing`).
 
 ```
 [update] release-commit.txt is signed by the installed release signing key and names v1.32.0 at 0123456789ab
@@ -88,6 +94,20 @@ installed version from `HEAD:package.json`):
   what **Switch track** shows: `Cannot switch to main: no signed release on this track
   yet: …`, with the same on an `[updater]` line. It works again once that track
   publishes a signed release.
+- **A check that does not decide.** Only a decision the check says goes ahead: a pass
+  (then the signature decides) or an unverified go-ahead naming why. Every other exit,
+  or either of those silent, refuses: `[update] the release check
+  (scripts/update-gate.ts) exited N without deciding - refusing`. An unverified
+  go-ahead for a pinned release on a run without `STAGE_UPDATE_ALLOW_UNSIGNED=1`
+  refuses too, whatever the check said: `[update] the release check
+  (scripts/update-gate.ts) let v1.32.0 through unverified without
+  STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing`.
+- **Nothing to judge by.** `[update] the installed version could not be read from
+  HEAD:package.json, so a downgrade cannot be told from an update - refusing v1.32.0`;
+  with no release tag, `[update] no release tag was given and the installed version
+  could not be read from HEAD:package.json - refusing to follow the tip of beta
+  unverified`, or `[update] no release tag was given and the release tags on beta
+  could not be listed - refusing to follow its tip unverified`.
 - **No release to check.** A track that has never released follows its branch tip,
   which nothing signs: `[update] following the tip of origin/beta, which has never
   released: unverified, since no signed release exists to check it against`. A track
@@ -111,11 +131,12 @@ runs as, with the override set:
 STAGE_UPDATE_ALLOW_UNSIGNED=1 STAGE_UPDATE_CHECKOUT=1 STAGE_UPDATE_TAG=v1.31.0 STAGE_UPDATE_BRANCH=main scripts/update.sh
 ```
 
-`STAGE_UPDATE_CHECKOUT=1` points the branch at the tag; without it the script
-fast-forwards, which cannot go back. After any move the script checks that the checkout
-is at exactly the commit it decided on (the verified release, or the tip it may
-follow), and otherwise fails the run: `[update] the checkout is not at v1.31.0
-(<commit>) after the move`. On Windows, set the same four with `$env:` and run
+`STAGE_UPDATE_CHECKOUT=1` points the branch at the tag's commit; without it the script
+fast-forwards, which cannot go back. The move goes to the commit the script checked,
+by sha, so it cannot land anywhere else; a fast-forward to a commit the checkout is
+already past succeeds and moves nothing, so after the move the script also checks
+that the checkout is at that commit, and otherwise fails the run: `[update] the
+checkout is not at v1.31.0 (<commit>) after the move`. On Windows, set the same four with `$env:` and run
 `powershell -NoProfile -File scripts\update.ps1`. A hand run installs and builds but does not restart the server;
 restart it from Settings → Advanced → Updates.
 

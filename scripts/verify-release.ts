@@ -1,12 +1,15 @@
 // verify-release.ts — is this release ours? Its signed manifest, checked before a git install moves to it.
 //
-//   node --no-warnings scripts/verify-release.ts <tag>
+//   node --no-warnings scripts/verify-release.ts <tag> <commit>
 //       run in the checkout after the fetch and before it moves. Downloads the
 //       release's release-commit.txt and release-commit.txt.sig from GitHub, and
 //       checks them against the release signing key of the tree installed now
-//       (HEAD:scripts/kiosk/release-signing.pub.pem, never the fetched one) and the
-//       commit the fetched tag is at (refs/tags/<tag>^{commit}). scripts/update.sh
-//       and scripts/update.ps1 call this, from the working tree the box runs now.
+//       (HEAD:scripts/kiosk/release-signing.pub.pem, never the fetched one) and
+//       <commit>: the one the update script resolved the tag to once, and moves to.
+//       The tag is never resolved again here: a tag moved while this downloads (a
+//       concurrent `git fetch --tags --force`) would otherwise have its new commit
+//       installed under the old one's signature. scripts/update.sh and
+//       scripts/update.ps1 call this, from the working tree the box runs now.
 //
 //   node --no-warnings scripts/verify-release.ts check <manifest> <signature> <public-key> <tag> <commit>
 //       the same check over files on disk: scripts/release-signing-dry-run.sh.
@@ -19,16 +22,15 @@
 // as for every other payload a machine updates from. Plain node runs this, as it does
 // update-gate.ts: an install may not have fetched its dependencies yet, so nothing here
 // imports main/services/capped-download.ts, whose `.js` specifiers only tsx resolves.
+// main/services/github-repo.ts imports nothing, so plain node loads it.
 
 import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { isMain } from "./is-main.ts";
 import { shown } from "./update-log-text.ts";
 
-/** Where a release's assets download from. main/services/github-repo.ts spells the
- *  same place for the server. */
-export const RELEASE_DOWNLOAD = "https://github.com/Cornerstone-Production/Stage-Utility/releases/download";
 /** The hosts GitHub redirects a release download to. Nothing else is followed. */
 export const ASSET_HOSTS = ["objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 /** The manifest is one line and its signature a few hundred bytes. */
@@ -81,7 +83,7 @@ export async function downloadAsset(tag: string, name: string, fetchImpl: typeof
       throw new Refused(`could not download ${what}${from} (${failure(err, timeoutMs)})`);
     }
   };
-  let res = await get(`${RELEASE_DOWNLOAD}/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`, "");
+  let res = await get(`${GITHUB_RELEASE_DOWNLOAD}/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`, "");
   let from = "";
   if (REDIRECTS.has(res.status)) {
     const loc = res.headers.get("location") ?? "";
@@ -124,21 +126,15 @@ export function checkManifest(manifest: Buffer, signature: Buffer, keyPem: strin
   return null;
 }
 
-/** Release `tag`, checked from the checkout in the working directory. Throws Refused. */
-export async function verifyRelease(tag: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<string> {
+/** Release `tag` at `commit`, checked from the checkout in the working directory. Throws Refused. */
+export async function verifyRelease(tag: string, commit: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<string> {
   if (!TAG_RE.test(tag)) throw new Refused(`${shown(tag)} is not a release tag`);
-  const git = (args: string[]): string => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  if (!COMMIT_RE.test(commit)) throw new Refused(`'${shown(commit)}' is not a full commit sha, so there is nothing to check ${tag} against`);
   let keyPem: string;
   try {
-    keyPem = git(["show", "HEAD:scripts/kiosk/release-signing.pub.pem"]);
+    keyPem = execFileSync("git", ["show", "HEAD:scripts/kiosk/release-signing.pub.pem"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     throw new Refused(`the installed tree has no release signing key (scripts/kiosk/release-signing.pub.pem) to check ${tag} against`);
-  }
-  let commit: string;
-  try {
-    commit = git(["rev-parse", "-q", "--verify", `refs/tags/${tag}^{commit}`]).trim();
-  } catch {
-    throw new Refused(`release tag ${tag} is not in the checkout`);
   }
   const manifest = await downloadAsset(tag, "release-commit.txt", fetchImpl);
   const signature = await downloadAsset(tag, "release-commit.txt.sig", fetchImpl);
@@ -161,11 +157,11 @@ async function main(): Promise<void> {
       console.log(`release-commit.txt is signed by the given key and names ${tag} at ${commit.slice(0, 12)}`);
       return;
     }
-    if (args.length !== 1) {
-      console.error("usage: verify-release.ts <tag> | check <manifest> <signature> <public-key> <tag> <commit>");
+    if (args.length !== 2) {
+      console.error("usage: verify-release.ts <tag> <commit> | check <manifest> <signature> <public-key> <tag> <commit>");
       process.exit(2);
     }
-    console.log(await verifyRelease(args[0]));
+    console.log(await verifyRelease(args[0], args[1]));
   } catch (err) {
     if (err instanceof Refused) {
       console.log(err.message);
