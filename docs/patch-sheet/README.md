@@ -179,8 +179,9 @@ limit it hit. The usual cause is a stray value far below or to the right of the
 data: the refusal names where the sheet reaches, so delete the rows and columns
 past your data, save, and import again. A workbook is also refused for more than
 4 MB of text, 100,000 shared strings or 64,000 cell styles, and for XML no
-spreadsheet app writes (a tag with more than 64 attributes, or nested more than
-64 deep).
+spreadsheet app writes (a tag with more than 64 attributes, nested more than 64
+deep, more than 100,000 cells holding something whatever rows they claim, or one
+part named as both the sheet and its text or styles).
 
 ## Export and print
 
