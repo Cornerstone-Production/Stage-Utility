@@ -84,3 +84,46 @@ test("control: a plain confirm closes the dialog at once", async () => {
   await confirm();
   assert.equal(isOpen(), false);
 });
+
+test("a confirm that rejects says why inside the dialog, stays open, and the next attempt clears it", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  let attempt = 0;
+  try {
+    await open(async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error("name already taken");
+    });
+    await confirm();
+    assert.equal(isOpen(), true, "the dialog closed on a confirm that failed");
+    const note = screen.getByRole("alert");
+    assert.match(note.textContent ?? "", /name already taken/, "the operator was not told why");
+    assert.equal((screen.getByLabelText("Name") as HTMLInputElement).value, "Typed");
+    await confirm();
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(isOpen(), false, "the retry that worked left the dialog open");
+});
+
+test("the message is gone on the next attempt, before it settles", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  let attempt = 0;
+  let answer!: () => void;
+  try {
+    await open(() => {
+      attempt += 1;
+      if (attempt === 1) return Promise.reject(new Error("boom"));
+      return new Promise<void>((r) => (answer = r));
+    });
+    await confirm();
+    assert.equal(screen.queryByRole("alert") !== null, true);
+    await confirm();
+    assert.equal(screen.queryByRole("alert"), null, "the old message stayed up during the retry");
+    await act(async () => answer());
+    await settle();
+  } finally {
+    console.warn = warn;
+  }
+});

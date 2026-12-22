@@ -38,8 +38,8 @@ export function useElementSize(ref: RefObject<Element | null>): { w: number; h: 
  * THE place this renderer constructs a ResizeObserver: a browser without one (an
  * old WebKit, a kiosk's fallback engine) throws from `new ResizeObserver` the
  * moment a layout effect runs it, and that blanks the widget, or the layout,
- * that mounted it. fit-one-measurement.test.ts holds the list of files that
- * still construct one.
+ * that mounted it. fit-one-measurement.test.ts fails on a `new ResizeObserver`
+ * anywhere else, and no-resize-observer.test.tsx mounts a layout without one.
  *
  * Without a ResizeObserver, `onResize` runs once now, standing in for the
  * observer's first answer, and again on every resize of the element's window
