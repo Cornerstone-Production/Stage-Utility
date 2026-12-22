@@ -15,7 +15,8 @@ How it works is in [ServiceCue publishing protocol](../reference/servicecue-publ
   name, address, order, columns, row coloring and the column it follows, and show toggles), the category roles (each one's name and the
   Planning Center note categories it covers), the plans in
   the plan switcher (from the last 7 days through the next 60 days, so last week's
-  rundowns stay public for up to 7 days), the live item, whether the service has passed its
+  rundowns stay public for up to 7 days), the live item (while the plan the app follows is one
+  the switcher offers, and only from a live reading of that plan), whether the service has passed its
   SERVICE END header, the countdown and the clock, and the whole rundown
   of every plan that is published. A service type whose next plan is further out than
   60 days opens on no rundown until that plan comes into the switcher's window. After
