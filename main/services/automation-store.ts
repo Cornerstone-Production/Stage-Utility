@@ -3,12 +3,12 @@
 // simulate defaults TRUE and disarmed defaults FALSE: a fresh install evaluates
 // rules and logs what they would do, but cannot command anything.
 
-import type { AutomationSettings, Rule } from "../types/automation.js";
+import { MAX_RULE_NAME, ruleNameProblem, type AutomationSettings, type Rule } from "../types/automation.js";
 import { DataStore } from "./data-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { CALL_TRIGGER_ID } from "./cue-aliases.js";
-import { asArray, asObject, checked, optional, refuse, required, uniqueIds } from "./restore-check.js";
-import { isRecord } from "../types/is-record.js";
+import { asArray, asObject, checked, optional, refuse, required, restoredAround, uniqueIds } from "./restore-check.js";
+import { fitOneLine, isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
 import { isCooldown } from "./rule-steps.js";
 
@@ -39,6 +39,10 @@ const rulesRestoreCheck = checked(async (raw) => {
     if (!isSafeKey(rule.id as string)) refuse(`${what}'s id is not allowed`);
     required(rule.name, "string", `${what}'s name`);
     const label = typeof rule.name === "string" && rule.name ? `rule "${rule.name}"` : what;
+    // A name past what a save takes is read as one line, never a reason to refuse the file.
+    const nameFits = ruleNameProblem(rule.name) === null || (rule.name as string).trim() === "";
+    const fitted = nameFits ? rule : { ...rule, name: fitOneLine(rule.name as string, MAX_RULE_NAME) || (rule.id as string) };
+    if (!nameFits) restoredAround("automation", `${what}'s name`, rule.name, `not one line of at most ${MAX_RULE_NAME} characters; kept as "${String(fitted.name)}"`);
     for (const step of ["trigger", "action"] as const) {
       const s = asObject(rule[step], `${what}'s ${step}`);
       required(s.id, "string", `${what}'s ${step} id`);
@@ -56,16 +60,16 @@ const rulesRestoreCheck = checked(async (raw) => {
         if (c.params !== undefined) asObject(c.params, `${label}'s condition ${j + 1} params`);
       });
     }
-    return rule;
+    return fitted;
   });
   // addRule mints a fresh id, so two rules never share one; a cue's buttons and
   // the Activity log find a rule by it.
   uniqueIds(rules, "the rules");
   // Lazily: the engine imports this store.
   const { automationEngine } = await import("./automation-engine.js");
-  const [first] = automationEngine.cueProblemsIn(list as Rule[]);
+  const [first] = automationEngine.cueProblemsIn(rules as unknown as Rule[]);
   if (first) refuse(`rule "${first.rule}": ${first.problem}`);
-  return list;
+  return rules;
 });
 
 /** POST /api/automation/settings takes the two flags as booleans and nothing else. */

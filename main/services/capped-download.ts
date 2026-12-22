@@ -135,23 +135,30 @@ export interface HttpGetTextOptions {
   maxBytes?: number;
 }
 
+/** A device's answer inside 2xx: its status, headers and whole body. */
+export interface HttpAnswer {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}
+
 /**
- * One GET to a device on the LAN, resolving its body as text. Rejects with
+ * One GET to a device on the LAN, resolving its whole answer. Rejects with
  * HttpStatusError outside 2xx, and on a body past `maxBytes`, no complete answer
  * within `timeoutMs`, or a connection that breaks mid-body. The request is
  * destroyed on every failure, so nothing is left reading.
  */
-export function httpGetText({ host, port, path, headers, timeoutMs, maxBytes = LAN_ANSWER_BYTES }: HttpGetTextOptions): Promise<string> {
+export function httpGet({ host, port, path, headers, timeoutMs, maxBytes = LAN_ANSWER_BYTES }: HttpGetTextOptions): Promise<HttpAnswer> {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const settle = (err: Error | null, body = ""): void => {
+    const settle = (err: Error | null, answer?: HttpAnswer): void => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
       if (err) {
         req.destroy();
         reject(err);
-      } else resolve(body);
+      } else resolve(answer!);
     };
     const req = http.get({ host, port, path, headers }, (res) => {
       const code = res.statusCode ?? 0;
@@ -166,7 +173,7 @@ export function httpGetText({ host, port, path, headers, timeoutMs, maxBytes = L
         if (total > maxBytes) settle(new Error(`answer over ${formatBytes(maxBytes)}`));
         else chunks.push(chunk);
       });
-      res.on("end", () => settle(null, Buffer.concat(chunks, total).toString("utf8")));
+      res.on("end", () => settle(null, { status: code, headers: res.headers, body: Buffer.concat(chunks, total) }));
       res.on("error", (err) => settle(err));
       // A reset mid-body can close the answer without an error on some Node versions.
       res.on("close", () => settle(new Error("the connection closed mid-answer")));
@@ -174,6 +181,11 @@ export function httpGetText({ host, port, path, headers, timeoutMs, maxBytes = L
     const deadline = armTimeout(() => settle(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
     req.on("error", (err) => settle(err));
   });
+}
+
+/** httpGet, its body as text. */
+export async function httpGetText(opts: HttpGetTextOptions): Promise<string> {
+  return (await httpGet(opts)).body.toString("utf8");
 }
 
 // ── A large body, to a file ────────────────────────────────────────────────

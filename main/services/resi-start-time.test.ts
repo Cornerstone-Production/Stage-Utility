@@ -12,6 +12,8 @@
 // half passes.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -27,6 +29,19 @@ type Inner = {
   connect(): Promise<void>;
 };
 const inner = resiService as unknown as Inner;
+
+/** Fails, saying what it holds, unless stream-starts.json holds `start` for Resi. */
+async function persistedStart(start: string): Promise<void> {
+  const { getUserDataPath } = await import("./app-paths.js");
+  let held = "(no file)";
+  try {
+    held = readFileSync(path.join(getUserDataPath(), "stream-starts.json"), "utf8");
+    if ((JSON.parse(held) as Record<string, string>).resi === start) return;
+  } catch {
+    /* no file: said below */
+  }
+  assert.fail(`the observed start never reached stream-starts.json, which holds ${held}`);
+}
 
 const LIVE = [{ uuid: "enc-1", status: "started" }];
 const NONE: { uuid: string; status?: string | null }[] = [];
@@ -74,10 +89,17 @@ describe("a stream we watched begin", () => {
     assert.equal(inner.startedFor(LIVE), first, "the clock restarted mid-stream");
   });
 
-  test("which survives a restart, since that is when somebody is watching", () => {
+  test("which survives a restart, since that is when somebody is watching", async () => {
     inner.startedFor(NONE);
     const first = inner.startedFor(LIVE);
-    // A restart loses the in-memory sighting but not the persisted start.
+    assert.ok(first, "watched the stream go live and still got no start");
+    // A restart: the queued save lands, everything in memory goes (the store's own
+    // copy too, or init() answers from it and never reads the file), and the start
+    // is read back from stream-starts.json.
+    await streamStartStore._restart();
+    await persistedStart(first);
+    assert.equal(streamStartStore.known("resi"), null, "the restart left the start in memory, so this proves nothing about the file");
+    await streamStartStore.init();
     inner.sawOffAir = false;
     assert.equal(inner.startedFor(LIVE), first, "a restart mid-service reset the number on the wall");
   });

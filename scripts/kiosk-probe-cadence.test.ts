@@ -88,6 +88,10 @@ function bootWindows(): Boot {
   const from = launcher.findIndex((l) => l.startsWith("function Find-Server"));
   const to = launcher.findIndex((l, i) => i > from && l.startsWith("$target ="));
   assert.ok(from >= 0 && to > from, "kiosk-windows.ps1: no discovery loop found");
+  // The checks the loop holds a reply and a bound-to to, as they are.
+  const checksFrom = launcher.findIndex((l) => l.startsWith("function Get-CleanText"));
+  const checksTo = launcher.findIndex((l, i) => i > checksFrom && l.startsWith("$Port = "));
+  assert.ok(checksFrom >= 0 && checksTo > checksFrom, "kiosk-windows.ps1: no reply checks found");
   const stub = [
     `$boundFile = '${dir}/bound-to'; $serverFile = '${dir}/server'; $id = 'dev-1'`,
     "function Get-MacAddress { @() }",
@@ -103,7 +107,7 @@ function bootWindows(): Boot {
   ].join("\n");
   fs.writeFileSync(path.join(dir, "bound-to"), "srv-a");
   const script = path.join(dir, "loop.ps1");
-  fs.writeFileSync(script, `${stub}\n${launcher.slice(from, to).join("\n")}\n`);
+  fs.writeFileSync(script, `${launcher.slice(checksFrom, checksTo).join("\n")}\n${stub}\n${launcher.slice(from, to).join("\n")}\n`);
   const run = spawnSync("pwsh", ["-NoProfile", "-File", script], { encoding: "utf8", timeout: 60_000 });
   assert.equal(run.status, 0, run.stderr || run.stdout);
   const read = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf8").trim().split("\n") : []);

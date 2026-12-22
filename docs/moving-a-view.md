@@ -87,8 +87,8 @@ one of yours is never silent.
 | Slot boards | Every board the view and its widgets show, with its name and column width, and its layout for every service type, not just the active one. A board shown twice is carried once and shared on arrival, as it was. Each arrives as a new board (`<name> (imported)` when the name is taken) |
 | ServiceCue layouts | The layouts a ServiceCue view in the file uses. A layout whose id is already here is kept as yours; one whose name is taken arrives as `<name> 2` (the first free number), and the import report says so. One past a layout limit (a name, column or id too long, or past 200 layouts) is cut to fit or left out, and the report says which |
 | Notes and checklists | Keyed to their objects, so they follow them |
-| Images | Stored by content hash, so a logo you already have is shared, not duplicated |
-| OSC and RossTalk targets | Definition only. A target you already have with the same id is kept as yours. An OSC target exported switched off by a release that still sent to it arrives on ([OSC](integrations/osc.md#how-it-works)) |
+| Images | Stored by content hash, so a logo you already have is shared, not duplicated. A file holds at most what an import reads (64 MiB less a margin): images that would take it past are left out, largest first, and the import report names each (the server's `/log` has a `[view-export]` line when an export left any out) |
+| OSC and RossTalk targets | Name, port and settings, never the host address: it is the source's rig, so a target arrives with no host and the destination sets its own. A target you already have with the same id is kept as yours. An OSC target exported switched off by a release that still sent to it arrives on ([OSC](integrations/osc.md#how-it-works)) |
 
 ## What does not, and why
 
@@ -148,7 +148,17 @@ A file is checked whole before anything is written, and one with a section of
 the wrong shape is refused with the field named. An OSC or RossTalk target must
 carry an id, a name and a config, and the config is held to the rules the target's
 own edit form applies (a port is a whole number from 1 to 65535, a RossTalk family
-is `carbonite` or `ultrix`).
+is `carbonite` or `ultrix`). Each view is held to the check a config restore
+applies to a stored view (its kind, layout, slot board, ServiceCue layout, NDI
+source, flags, calendar lists and surface), so the file is refused naming the
+view and the field rather than storing a view a later restore would have to clean
+or leave out.
+
+Once the views have landed, a later write that fails (the notes, the ServiceCue
+layouts, the OSC or RossTalk targets, the patch variants, the presets) does not
+fail the import: it is named in the report's `skipped` and on a `[view-import]`
+line, and what did land stays. Importing the file again would add its views a
+second time.
 
 It contains no credentials. Passwords live in the encrypted secrets store, which
 nothing in an export reads.

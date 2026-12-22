@@ -206,6 +206,48 @@ describe("reverting and promoting", () => {
     assert.deepEqual(await slotsStore.getDefault(k, "st9"), [], "no other type's board is touched");
   });
 
+  // Each pair below is queued in one synchronous turn, the second call made while
+  // the first's write is still waiting in the store's queue: no timing, so the
+  // order is the same every run. Read before the queue, the second call answered
+  // for the file as it was before the first landed.
+  it("a revert queued behind a save of that plan clears what the save wrote", async () => {
+    const k = freshKey();
+    await slotsStore.setDefault(k, "st9", [slot("d", "01")]);
+    const saved = slotsStore.setOverride(k, "p7", "st9", [slot("o", "09")]);
+    const cleared = slotsStore.clearOverride(k, "p7");
+    await saved;
+    assert.equal(await cleared, true, "the revert answered for the file before the save landed");
+    assert.equal(await slotsStore.getOverride(k, "p7"), null, "the save outlived a revert made after it");
+  });
+
+  it("two reverts at once: one reverts, the other finds nothing", async () => {
+    const k = freshKey();
+    await slotsStore.setOverride(k, "p7", "st9", [slot("o", "09")]);
+    const both = await Promise.all([slotsStore.clearOverride(k, "p7"), slotsStore.clearOverride(k, "p7")]);
+    assert.deepEqual(both, [true, false]);
+  });
+
+  it("a promote queued behind a revert promotes nothing, and says so", async () => {
+    const k = freshKey();
+    await slotsStore.setDefault(k, "st9", [slot("d", "01")]);
+    await slotsStore.setOverride(k, "p7", "st9", [slot("o", "09")]);
+    const cleared = slotsStore.clearOverride(k, "p7");
+    const promoted = slotsStore.promoteOverride(k, "p7");
+    assert.equal(await cleared, true);
+    assert.equal(await promoted, null, "reported promoting an override already gone");
+    assert.equal((await slotsStore.getDefault(k, "st9"))[0]?.id, "d");
+  });
+
+  it("a promote queued behind a save answers with the slots it promoted", async () => {
+    const k = freshKey();
+    await slotsStore.setOverride(k, "p7", "st9", [slot("o", "09")]);
+    const saved = slotsStore.setOverride(k, "p7", "st9", [slot("n1", "01"), slot("n2", "02")]);
+    const promoted = slotsStore.promoteOverride(k, "p7");
+    await saved;
+    assert.deepEqual((await promoted)?.slots.map((s) => s.id), ["n1", "n2"], "answered with the slots the save replaced");
+    assert.deepEqual((await slotsStore.getDefault(k, "st9")).map((s) => s.id), ["n1", "n2"]);
+  });
+
   it("promote on a plan with no override is a no-op", async () => {
     const k = freshKey();
     await slotsStore.setDefault(k, "st9", [slot("d", "01")]);

@@ -203,12 +203,18 @@ describe("what a send tells the screens and /log", () => {
     assert.equal(long, `[messages] sent to Everyone by Operator: "${"y".repeat(120)}…"`);
   });
 
-  test("a newline in the text or sender cannot forge a log line", async () => {
+  test("a newline in the text cannot forge a log line", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
-    await svc.send({ to: [EVERYONE], text: "ok\n[messages] nightly clear removed 99 message(s)", from: "A\nB" });
+    await svc.send({ to: [EVERYONE], text: "ok\n[messages] nightly clear removed 99 message(s)", from: "A" });
     assert.equal(lines.length, 1, `the log took more than one record: ${JSON.stringify(lines)}`);
     assert.ok(lines[0].includes("ok\\n[messages]"));
-    assert.ok(lines[0].includes("by A\\nB"));
+  });
+
+  test("a sender with a newline is refused, and the refusal is one log record", async () => {
+    const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
+    await assert.rejects(svc.send({ to: [EVERYONE], text: "ok", from: "A\n[messages] nightly clear removed 99 message(s)" }), /from must be one line/);
+    assert.equal(svc.state().messages.length, 0);
+    assert.ok(lines.every((l) => !l.startsWith("[messages] nightly clear")), `a forged record: ${JSON.stringify(lines)}`);
   });
 
   test("a group is named in the log by its name, not its id", async () => {

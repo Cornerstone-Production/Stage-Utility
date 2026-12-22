@@ -169,13 +169,19 @@ describe("the three ServiceCue data files, on an install that has the old names"
   describe("a move that fails", () => {
     const fsp = createRequire(import.meta.url)("node:fs/promises") as Record<string, (...args: unknown[]) => Promise<unknown>>;
     const realRename = fsp.rename!;
+    const realLink = fsp.link!;
     afterEach(() => {
       fsp.rename = realRename;
+      fsp.link = realLink;
       syncBuiltinESMExports();
     });
+    // The move is a link then an unlink (never a rename over a file that landed meanwhile); refuse both.
     function refuseRenames() {
       fsp.rename = async () => {
         throw Object.assign(new Error("EACCES: permission denied, rename"), { code: "EACCES" });
+      };
+      fsp.link = async () => {
+        throw Object.assign(new Error("EACCES: permission denied, link"), { code: "EACCES" });
       };
       syncBuiltinESMExports();
     }
@@ -217,6 +223,7 @@ describe("the three ServiceCue data files, on an install that has the old names"
       await assert.rejects(() => store.load(), /EACCES/);
 
       fsp.rename = realRename;
+      fsp.link = realLink;
       syncBuiltinESMExports();
       assert.deepEqual(await store.load(), { keep: "me" }, "the retry did not move the file");
       assert.equal(await has("retry-old.json"), false);

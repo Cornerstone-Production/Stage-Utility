@@ -18,6 +18,7 @@ import { TargetBadge } from "./connection-badge";
 import { IntegrationRowList, ListSettingRow } from "./integration-row-list";
 import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { errorMessage } from "@main/services/errors";
+import { TARGET_NAME_MAX, TARGET_TEXT_MAX } from "@main/services/target-list";
 import { logFailure } from "../lib/report-failure";
 
 /** Where the server pushes the list each save also answers with. */
@@ -74,6 +75,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
           value={name.draft}
           onChange={(e: ChangeEvent<HTMLInputElement>) => name.setDraft(e.target.value)}
           onBlur={name.commit}
+          maxLength={TARGET_NAME_MAX}
           placeholder="Target name"
           className="w-40 min-w-0"
           aria-label="Target name"
@@ -91,6 +93,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
           value={host}
           onChange={(e: ChangeEvent<HTMLInputElement>) => setHost(e.target.value)}
           onBlur={() => patchConfig({ host: host.trim() })}
+          maxLength={TARGET_TEXT_MAX}
           placeholder="192.168.1.50"
           className="flex-1 min-w-0"
           aria-label="Host"
@@ -103,6 +106,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
           value={sub}
           onChange={(e: ChangeEvent<HTMLInputElement>) => setSub(e.target.value)}
           onBlur={() => patchConfig({ subscribeAddress: sub.trim() })}
+          maxLength={TARGET_TEXT_MAX}
           placeholder="Subscribe/keepalive address (optional, e.g. /xremote)"
           className="flex-1 min-w-0"
           aria-label="Subscribe address"

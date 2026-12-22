@@ -16,6 +16,7 @@
 
 import COMMIT_TYPE_FILE from "./commit-types.json" with { type: "json" };
 import { isShownInNotes, parseSubject } from "./commit-subject.js";
+import { scopeLabel } from "./scope-label.js";
 
 /** Types whose name tells an operator nothing the dialog has not already said. */
 const DROPPABLE = new Set<string>([...COMMIT_TYPE_FILE.minor, ...COMMIT_TYPE_FILE.patch]);
@@ -26,16 +27,6 @@ const MERGE = /^Merge (?:(?:pull request|branch|remote-tracking)\b|\S+ into \S+)
 
 /** Trailing CI directives — noise in a list meant for a person. */
 const CI_DIRECTIVE = /\s*\[(skip ci|ci skip|no ci)\]\s*$/i;
-
-import SCOPE_LABEL_FILE from "./scope-labels.json" with { type: "json" };
-import { externKeyed } from "../types/extern-keyed.js";
-
-/** Jargon scopes and what to call them. Shared with scripts/release-notes.ts. */
-const SCOPE_LABELS: Record<string, string> = externKeyed(
-  Object.fromEntries(
-    Object.entries(SCOPE_LABEL_FILE).filter(([k]) => !k.startsWith("_")),
-  ) as Record<string, string>,
-);
 
 /**
  * The user-facing subset of `subjects`, in the order given, deduplicated and
@@ -93,6 +84,5 @@ function presentable(subject: string): string {
   if (p.breaking || !DROPPABLE.has(type)) return subject;
 
   if (!scope) return text;
-  const key = scope.toLowerCase();
-  return `${SCOPE_LABELS[key] ?? scope} — ${text}`;
+  return `${scopeLabel(scope)} — ${text}`;
 }

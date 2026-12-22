@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, describe, test, beforeEach } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 
 // A real data directory, never the operator's.
 tempDataDir("su-import-");
@@ -134,6 +136,12 @@ describe("importing a bundle", () => {
     ["a rosstalk entry with a bad config", { targets: { osc: [], rosstalk: [{ ...RT, config: { family: "nope" } }] } }, /RossTalk target 1: .*config\.family/],
     ["a rosstalk config that is a string", { targets: { osc: [], rosstalk: [{ ...RT, config: "x" }] } }, /RossTalk target 1: .*config must be an object/],
   ];
+  // The image lists are read only after the targets and images are written.
+  for (const field of ["missingImages", "omittedImages"]) {
+    for (const value of [5, "layout-images/a.png", [1], { a: 1 }]) {
+      badTargets.push([`${field} of ${JSON.stringify(value)}`, { targets: { osc: [OSC], rosstalk: [] }, [field]: value }, new RegExp(`${field} is not a list of image names`)]);
+    }
+  }
   for (const [what, over, message] of badTargets) {
     test(`${what} is refused by name, and nothing is written`, async () => {
       await assert.rejects(() => applyViewBundle(bundle(over)), message);
@@ -274,6 +282,25 @@ describe("importing a bundle", () => {
     await oscManager.removeTarget({ id: made.id });
     await applyViewBundle(exported);
     assert.equal(oscManager.listTargets().find((x) => x.id === made.id)?.enabled, false, "a target exported switched off arrived on");
+  });
+
+  test("an OSC and a RossTalk target past a route's bounds import fitted, not refused, each change said", async (t) => {
+    // A file from a release before the bounds: fitted as a restore fits it, so the
+    // view still lands. Refused, the whole import is lost for one long name.
+    const logged = captureConsole(t, "log");
+    const longName = `Front\n${"x".repeat(300)}`;
+    await applyViewBundle(bundle({
+      targets: {
+        osc: [{ id: "osc-long", name: longName, enabled: false, config: { host: "192.168.1.50", port: 8000 } }],
+        rosstalk: [{ id: "rt-long", name: "Switcher", enabled: false, config: { host: "a\nb", port: 7788, family: "carbonite" } }],
+      },
+    }));
+    const osc = (await oscStore.load()).find((x) => x.id === "osc-long");
+    assert.ok(osc && osc.name.length <= 80 && !osc.name.includes("\n"), `the OSC name was not fitted: ${JSON.stringify(osc?.name)?.slice(0, 40)}`);
+    const rt = (await rosstalkTargets.load()).find((x) => x.id === "rt-long");
+    assert.deepEqual(rt?.config, { port: 7788, family: "carbonite" }, "the RossTalk target kept a multi-line host");
+    const lines = logged.filter((l) => l.startsWith("[view-import]") && /OSC target osc-long's name|RossTalk target rt-long's host/.test(l));
+    assert.equal(lines.length, 2, `one line per change: ${JSON.stringify(logged)}`);
   });
 
   test("a target that is not here is added", async () => {
@@ -1236,5 +1263,81 @@ describe("a bundle's view names", () => {
     }));
     assert.deepEqual(report.views[0], { id: report.views[0]!.id, name: "Left wall", renamedFrom: "Left\nwall" });
     assert.ok(stageController.getViews().some((v) => v.name === "Left wall"));
+  });
+});
+
+// A view stored with a field a save would refuse is one every later restore has
+// to clean or leave out, so the file is refused, naming the view and the field,
+// by the check the restore applies (checkViewFields), before anything is written.
+const { notesStore } = await import("./notes-store.js");
+const { restoreCheckFor } = await import("./stores.js");
+describe("a bundle a restore could not take back whole", () => {
+  const view = (over: Record<string, unknown>) => ({ id: "v", name: "Odd", kind: "custom", createdAt: 0, layout: null, ...over });
+
+  test("is refused, naming the view and the field, with nothing written", async () => {
+    const boards = (await slotsStore.listBoards()).size;
+    const cases: [Record<string, unknown>, RegExp][] = [
+      [{ views: [view({ kind: "wall" })] }, /view "Odd": its kind is not a kind this app has/],
+      [{ views: [view({ surface: 5 })] }, /view "Odd": its surface must be display or console/],
+      [{ views: [view({ hideChrome: "yes" })] }, /view "Odd": its hideChrome must be true or false/],
+      [{ views: [view({ slotsLayout: 3 })] }, /view "Odd": its slotsLayout must be an object or null/],
+      [{ views: [view({ kind: "slots", boardId: 7 })] }, /view "Odd": its boardId must be text or null/],
+      [{ views: [view({ calendarSources: "all" })] }, /view "Odd": its calendarSources must be a list/],
+      [{ views: [view({ ndiSource: "CAM\nB" })] }, /view "Odd": its NDI source must be one line/],
+      [{ views: [view({ layout: { version: 1, canvas: {}, objects: [] } })] }, /view "Odd": its layout is a layout the renderer cannot draw/],
+      [{ sideData: { slots: {}, notes: "a note" } }, /notes is not an object/],
+      [{ images: 5 }, /images is not an object/],
+      [{ missingImages: 5 }, /missingImages is not a list/],
+      [{ missingImages: [5] }, /missingImages is not a list/],
+    ];
+    for (const [over, refusal] of cases) {
+      await assert.rejects(() => applyViewBundle(bundle(over)), refusal, JSON.stringify(over));
+      assert.deepEqual(await viewsStore.load(), [], `a view was written despite refusing ${JSON.stringify(over)}`);
+      assert.equal((await slotsStore.listBoards()).size, boards, `a board was written despite refusing ${JSON.stringify(over)}`);
+    }
+  });
+
+  test("an accepted file leaves views and notes a restore takes back unchanged", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const objects = [{ id: "n1", x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "notes" } }];
+    await applyViewBundle(bundle({
+      views: [view({ surface: "console", layout: { version: 1, canvas: { width: 10, height: 10 }, objects } })],
+      // Content the notes reader cannot take whole is read as it reads a stored file.
+      sideData: { slots: {}, notes: { n1: { text: "kept", items: "not a list" } } },
+    }));
+    for (const file of ["views.json", "notes.json"]) {
+      const stored: unknown = JSON.parse(await fs.readFile(path.join(process.env.STAGE_UTILITY_DATA!, file), "utf8"));
+      const restored = await restoreCheckFor(file)!(stored);
+      assert.deepEqual(restored, { ok: true, value: stored }, `${file} would not restore as it was stored`);
+    }
+    assert.deepEqual(lines.filter((l) => l.startsWith("[config-snapshot]")), []);
+  });
+
+  test("a write that fails after the views landed is reported, so a retry does not store them twice", async (t) => {
+    // Once: the retry below is what an operator sends after a failure.
+    t.mock.method(notesStore, "set").mock.mockImplementationOnce(async () => {
+      throw new Error("disk full");
+    });
+    const lines = captureConsole(t, "error");
+    const file = bundle({
+      views: [view({ layout: { version: 1, canvas: { width: 10, height: 10 }, objects: [{ id: "n1", x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "notes" } }] } })],
+      sideData: { slots: {}, notes: { n1: { text: "lost" } } },
+    });
+    // What an operator does when an import says it failed: try again.
+    let report;
+    try {
+      report = await applyViewBundle(structuredClone(file));
+    } catch {
+      report = await applyViewBundle(structuredClone(file));
+    }
+    assert.equal((await viewsStore.load()).length, 1, "the retry stored the views a second time");
+    assert.match(report.skipped.join("\n"), /the notes in object n1 — could not be saved: disk full/);
+    assert.deepEqual(lines.filter((l) => l.startsWith("[view-import]")), ["[view-import] the notes in object n1 could not be saved: disk full"]);
+  });
+
+  test("a refused file imports once when it is fixed and sent again", async () => {
+    await assert.rejects(() => applyViewBundle(bundle({ missingImages: 5 })), /missingImages/);
+    await applyViewBundle(bundle({ missingImages: ["layout-images/gone.png"] }));
+    assert.equal((await viewsStore.load()).length, 1);
   });
 });

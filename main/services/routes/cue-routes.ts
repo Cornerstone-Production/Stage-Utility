@@ -64,7 +64,7 @@ import { cueUsage } from "../button-ownership.js";
 import { viewsStore } from "../views-store.js";
 import { takenCueNames } from "../cue-aliases.js";
 import { stageController } from "../stage-controller.js";
-import type { Rule } from "../../types/automation.js";
+import { ruleNameProblem, type Rule } from "../../types/automation.js";
 import { isOneLine } from "../../types/is-record.js";
 import { MAX_CUE_NAME } from "../cue-name.js";
 import { issuesFor } from "../rule-registry-issues.js";
@@ -546,7 +546,10 @@ function importProblem(rule: Omit<Rule, "id">): string | null {
   const cue = String(rule.trigger.params.name ?? "");
   if (cue.length > MAX_CUE_NAME) return `"${cue}" is longer than ${MAX_CUE_NAME} characters`;
   const [issue] = issuesFor(rule);
-  return issue ? `${issue.label}: ${issue.message}` : null;
+  if (issue) return `${issue.label}: ${issue.message}`;
+  // The name the rule is listed under is made from the button's label and page name, which
+  // issuesFor does not read: it is held to the same line a rule's own save holds it to.
+  return ruleNameProblem(rule.name);
 }
 
 /**

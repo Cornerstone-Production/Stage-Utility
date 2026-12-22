@@ -13,7 +13,7 @@ import { firstFree } from "./first-free.js";
 import { remapBundle } from "./view-remap.js";
 import { collectRefsFrom } from "./view-refs.js";
 import { runActionButtonMigration } from "./action-button-migration.js";
-import { viewsStore } from "./views-store.js";
+import { checkViewFields, viewsStore } from "./views-store.js";
 import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
 import { slotsStore, type NewBoard } from "./slots-store.js";
@@ -30,13 +30,13 @@ import { layoutProblem } from "./servicecue-layout-shape.js";
 import { oscManager } from "./osc-manager.js";
 import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
-import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
+import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, fitTargetEntry, parseTargetPatch, withoutHost, type ConfigFieldRule } from "./target-list.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
 import { walkLayoutObjects } from "./layout-walk.js";
-import { isLayoutShape, MAX_VIEW_NAME } from "../types/views.js";
+import { MAX_VIEW_NAME } from "../types/views.js";
 import type { PatchFile, Slot } from "../types/stage.js";
 import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
@@ -72,14 +72,27 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
     // stored under it and deleting either would remove both.
     if (seenIds.has(v.id)) throw new Error(`import — the file has two views with id ${v.id}`);
     seenIds.add(v.id);
-    // null is legitimate — only a custom view has a layout at all.
-    if (v.layout != null && !isLayoutShape(v.layout)) {
-      throw new Error(`import — view "${v.name}" has a layout the renderer cannot draw`);
-    }
+    // Every field, by the check a restore applies to views.json: a view stored
+    // with a field a save would refuse is one a restore has to clean or leave out.
+    // Read through the legacy-field adoption the import itself applies below.
+    const [adopted] = adoptLegacyViewFields([v]);
+    checkViewFields(adopted as Record<string, unknown>, (field, value, problem) => {
+      throw new Error(`import — view "${cutText(v.name as string, 80)}": its ${field} ${problem} (it is ${cutText(JSON.stringify(value) ?? String(value), 80)})`);
+    });
   }
 
   const sd = o.sideData as Record<string, unknown> | undefined;
   if (sd != null && typeof sd !== "object") throw new Error("import — sideData is not an object");
+  // Read after the views are written, so a wrong shape here threw with them
+  // already stored, and a retry stored them twice.
+  if (sd?.notes != null && !isRecord(sd.notes)) throw new Error("import — notes is not an object");
+  if (o.images != null && !isRecord(o.images)) throw new Error("import — images is not an object");
+  if (o.missingImages != null && !(Array.isArray(o.missingImages) && o.missingImages.every((m) => typeof m === "string"))) {
+    throw new Error("import — missingImages is not a list of image names");
+  }
+  if (o.omittedImages != null && !(Array.isArray(o.omittedImages) && o.omittedImages.every((m) => typeof m === "string"))) {
+    throw new Error("import — omittedImages is not a list of image names");
+  }
   for (const [key, byServiceType] of Object.entries((sd?.slots ?? {}) as Record<string, unknown>)) {
     for (const [st, rows] of Object.entries((byServiceType ?? {}) as Record<string, unknown>)) {
       const problem = slotListProblem(rows);
@@ -119,7 +132,8 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
   if (o.targets != null) {
     const targets = o.targets;
     if (!isRecord(targets)) throw new Error("import — targets is not an object");
-    if (Array.isArray(targets.osc)) targets.osc = targets.osc.map(holdSubscribeInterval);
+    if (Array.isArray(targets.osc)) targets.osc = targets.osc.map(holdSubscribeInterval).map((t) => fitImportedTarget(t, "OSC", OSC_CONFIG_RULES));
+    if (Array.isArray(targets.rosstalk)) targets.rosstalk = targets.rosstalk.map((t) => fitImportedTarget(t, "RossTalk", ROSSTALK_CONFIG_RULES));
     assertTargetList(targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
     assertTargetList(targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
   }
@@ -198,6 +212,14 @@ function holdSubscribeInterval(entry: unknown): unknown {
     }
   }
   return { ...entry, config };
+}
+
+/** A bundle's target made to fit what a target's own route takes (fitTargetEntry), one line saying each change. */
+function fitImportedTarget(entry: unknown, label: string, rules: Record<string, ConfigFieldRule>): unknown {
+  if (!isRecord(entry)) return entry;
+  return fitTargetEntry(entry, rules, (what, value, outcome) => {
+    console.log(`[view-import] ${scrub(`${label} ${what} was ${cutText(JSON.stringify(value) ?? "", 60)}; ${outcome}`)}`);
+  });
 }
 
 /**
@@ -487,6 +509,20 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // After the save: a conversion whose import was refused is not one to announce.
   if (actions.line) console.log(scrub(actions.line));
 
+  // From here the views are stored. A write that fails is returned in `skipped`
+  // and logged, never thrown: thrown, the import read as failed with its views
+  // already here, and the operator's retry stored every view a second time.
+  const afterViews = async <T>(what: string, write: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await write();
+    } catch (err) {
+      const msg = errorMessage(err);
+      skipped.push(`${what} — could not be saved: ${replyText(msg)}`);
+      console.error(`[view-import] ${scrubCause(`${what} could not be saved: ${msg}`)}`);
+      return null;
+    }
+  };
+
   // Every board this import made, rows or none: a screen the file carried with
   // an empty board is still a board the operator now has.
   const slotBoards = boardIdMap.size;
@@ -498,7 +534,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     if (!newId) continue;
     const notes = readNotes(content);
     if (notes.dropped.length > 0) skipped.push(`the notes in object ${oldId}: ${notes.dropped.join(" and ")} could not be read, and were left out`);
-    await notesStore.set(newId, notes.content);
+    await afterViews(`the notes in object ${oldId}`, () => notesStore.set(newId, notes.content));
   }
 
   const svIncoming = bundledServiceCueLayouts(bundle.sideData);
@@ -530,7 +566,11 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     }
     // Through the store's own rules for a name and an address, which rename rather than
     // refuse: a throw here would come after the views were written.
-    const { renamed, cut } = add.length ? await serviceCueLayoutsStore.importLayouts(add) : { renamed: [], cut: [] };
+    const none = { renamed: [], cut: [] };
+    const imported = add.length ? await afterViews("ServiceCue layouts", () => serviceCueLayoutsStore.importLayouts(add)) : none;
+    // Not stored, so not here for a view to point at: named below.
+    if (!imported) for (const l of add) svHave.delete(l.id);
+    const { renamed, cut } = imported ?? none;
     // Past a limit a save is held to: cut to fit, or left out, and then not here for a view to point at.
     for (const c of cut) {
       if (c.dropped) svHave.delete(c.id);
@@ -554,7 +594,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   }
 
   // Targets: add what is missing, never touch what is here. A local definition
-  // is the operator's, and an import is not a reason to lose it.
+  // is the operator's, and an import is not a reason to lose it. What is added has
+  // no host: an address in a file is the source's rig, never dialled from here.
   const targetsAdded: ImportReport["targetsAdded"] = [];
   const targetsKept: ImportReport["targetsKept"] = [];
 
@@ -568,12 +609,17 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // targets it saved off, which would go silent here. Named only once added.
   if (bundle.targets?.osc?.length) {
     const { list, switchedOn } = readAsSwitchedOn(bundle.targets.osc);
-    const r = await oscManager.importTargets(list);
-    note("osc", r);
-    const added = new Set(r.added.map((t) => t.id));
-    logSwitchedOn("view import", switchedOn.filter((t) => added.has(t.id)));
+    const r = await afterViews("OSC targets", () => oscManager.importTargets(list.map(withoutHost)));
+    if (r) {
+      note("osc", r);
+      const added = new Set(r.added.map((t) => t.id));
+      logSwitchedOn("view import", switchedOn.filter((t) => added.has(t.id)));
+    }
   }
-  if (bundle.targets?.rosstalk?.length) note("rosstalk", await rosstalkManager.importTargets(bundle.targets.rosstalk));
+  if (bundle.targets?.rosstalk?.length) {
+    const r = await afterViews("RossTalk targets", () => rosstalkManager.importTargets(bundle.targets!.rosstalk.map(withoutHost)));
+    if (r) note("rosstalk", r);
+  }
 
   // Images. Content-addressed, so a logo already here collapses to the same file
   // rather than duplicating.
@@ -600,6 +646,9 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
 
   for (const ref of bundle.missingImages ?? []) {
     skipped.push(`${ref} — the layout points at it, but it was missing when exported`);
+  }
+  for (const ref of bundle.omittedImages ?? []) {
+    skipped.push(`${ref} — the layout points at it, but it was left out of the file to keep it small enough to import`);
   }
 
   // ── Patch variants ────────────────────────────────────────────────────────

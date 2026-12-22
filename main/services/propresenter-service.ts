@@ -307,6 +307,8 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   // Preview target for the /api/propresenter/thumbnail proxy.
   private activeUuid: string | null = null;
   private slideIdxZero: number | null = null;
+  /** The slide's preview key as the status reports it (`slidePreviewKey`). */
+  private previewKey: string | null = null;
 
   // Macro-name cache, per instance. See listMacros.
   private macroCache: { at: number; names: string[] } | null = null;
@@ -411,6 +413,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   protected override teardown(): void {
     this.activeUuid = null;
     this.slideIdxZero = null;
+    this.previewKey = null;
     // Everything learned belongs to the machine being left.
     this.playlistUuid = null;
     this.playlistItems = [];
@@ -438,10 +441,12 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     req?.destroy();
   }
 
-  /** Current thumbnail source for the proxy route, or null when unavailable. */
-  getThumbnailTarget(): { host: string; port: number; uuid: string; index: number } | null {
-    if (!this.host || !this.port || !this.activeUuid || this.slideIdxZero == null) return null;
-    return { host: this.host, port: this.port, uuid: this.activeUuid, index: this.slideIdxZero };
+  /** Current thumbnail source for the proxy route, or null when unavailable.
+   *  `key` is the status's `slidePreviewKey`: it names the arrangement as well as
+   *  the slide, so a reorder is a different image to a cache keyed by it. */
+  getThumbnailTarget(): { host: string; port: number; uuid: string; index: number; key: string } | null {
+    if (!this.host || !this.port || !this.activeUuid || this.slideIdxZero == null || !this.previewKey) return null;
+    return { host: this.host, port: this.port, uuid: this.activeUuid, index: this.slideIdxZero, key: this.previewKey };
   }
 
   /** One-shot connectivity check for the Integrations "Test connection" button. */
@@ -1018,6 +1023,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       this.activeUuid && idxZeroRaw != null
         ? `${this.activeUuid}:${arrUuid ?? ""}:${idxZeroRaw}`
         : null;
+    this.previewKey = slidePreviewKey;
 
     return {
       connected: true,
@@ -1076,6 +1082,8 @@ class ProPresenterManager {
   private extras = new Map<string, ProPresenterService>();
   private names = new Map<string, string>(); // id → display name (incl. "default")
   private conn = new Map<string, PropInstanceConn>(); // id → reachability (extras only)
+  /** The primary's reachability as its integration card shows it; null until the integration has said. */
+  private primaryConn: PropInstanceConn | null = null;
   private defaultName = "Main";
 
   init(): void {
@@ -1136,6 +1144,12 @@ class ProPresenterManager {
     this.broadcastCombined();
   }
 
+  /** The primary's connection state, as the Integrations card holds it: the instances payload carries it the way it carries each extra's. */
+  setPrimaryConnection(state: PropInstanceConn["state"], message: string | null): void {
+    this.primaryConn = { state, message };
+    this.broadcastCombined();
+  }
+
   private broadcastCombined(): void {
     broadcast("propresenter:instances", this.getInstancesDto());
   }
@@ -1146,10 +1160,10 @@ class ProPresenterManager {
       default: propresenterService.getStatus(),
     };
     for (const [id, svc] of this.extras) status[id] = svc.getStatus();
-    // The primary's rich state lives on its integration card; here we derive it
-    // from the polled status so the map is complete. Extras carry their own state.
+    // The primary's state is the one its integration card shows (setPrimaryConnection); until the
+    // integration has said, the streamed status stands in for it so the map is complete.
     const conn: Record<string, PropInstanceConn> = {
-      default: {
+      default: this.primaryConn ?? {
         state: propresenterService.getStatus().connected ? "connected" : "disconnected",
         message: null,
       },
