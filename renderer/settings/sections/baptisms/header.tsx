@@ -98,15 +98,6 @@ export function BaptismHeader({
   const shown = useMemo(() => allFigures.filter((f) => figureKeys.includes(f.key)), [allFigures, figureKeys]);
   const displayed = hoverFigures ?? shown;
 
-  async function onCopyReport() {
-    await copyReport(baptismReportText(state, allFigures), "baptism");
-  }
-
-  function onExport() {
-    // The multi-sheet .xlsx export, scoped to the one sheet this page is about.
-    window.location.assign("/api/history/export?include=baptisms");
-  }
-
   // Rebuild targets the service this page shows (state.serviceKey survives past
   // Finish), else the newest past session's key; null when neither exists.
   const mostRecentSession = sessions[0] ?? null;
@@ -160,10 +151,10 @@ export function BaptismHeader({
         </div>
 
         <div data-testid="baptism-actions" className="flex flex-wrap items-center gap-2 sm:shrink-0">
-          <Button variant="filled" size="small" onClick={onCopyReport} tooltip="Copy a plain-text summary of this session">
+          <Button variant="filled" size="small" onClick={() => void copyReport(baptismReportText(state, allFigures), "baptism")} tooltip="Copy a plain-text summary of this session">
             <CopyIcon className="size-3.5 text-fg-muted" /> Copy report
           </Button>
-          <Button variant="filled" size="small" onClick={onExport} tooltip="Download every baptism ever recorded, as a spreadsheet">
+          <Button variant="filled" size="small" onClick={() => window.location.assign("/api/history/export?include=baptisms")} tooltip="Download every baptism ever recorded, as a spreadsheet">
             <DownloadIcon className="size-3.5 text-fg-muted" /> Export
           </Button>
           <Button
@@ -190,10 +181,7 @@ export function BaptismHeader({
               label="Customize the Baptisms figures"
               groups={[{ id: "figures", label: "Figures", options: BAPTISM_FIGURES.map((f) => ({ ...f })) }]}
               selected={figureKeys}
-              onToggle={(key) => {
-                const err = toggleFigure(key);
-                toastStoreFailure(err);
-              }}
+              onToggle={(key) => toastStoreFailure(toggleFigure(key))}
             />
           }
         />

@@ -55,8 +55,7 @@ import { toastStoreFailure } from "../../../lib/store-failure-toast";
 /** Customize's one choice: whether the plan lane draws. A per-browser view
  *  preference (see history-chart/prefs.ts), not a recording setting. */
 export const SESSION_LANES_STORAGE_KEY = "baptism:sessionLanes";
-export const SESSION_LANE_KEYS = ["planItems"];
-export const DEFAULT_SESSION_LANES = ["planItems"];
+const SESSION_LANE_KEYS = ["planItems"];
 
 const LANE_FONT = "500 11px \"IBM Plex Mono\", ui-monospace, monospace";
 const PAD_L = 46;
@@ -67,6 +66,53 @@ const ROW_GAP = 6;
 /** Air between the timer and plan lane groups: different kinds of thing on one axis. */
 const LANE_SPACING = 14;
 const AXIS_H = 18;
+const TESTIMONY_FILL = "color-mix(in srgb, var(--color-accent) 78%, transparent)";
+const BAPTISM_FILL = "color-mix(in srgb, var(--color-live-9) 72%, transparent)";
+
+/**
+ * Fetch `fetchFor(key)` once per `key` (again when `rev` changes), keyed by the key
+ * it was fetched FOR so a switch never shows the previous data. A failure is
+ * logged to /log and held in its own `error`, never folded into `empty`.
+ * `loaded` is false until the current key's answer arrives; a null key or
+ * inactive fetch is loaded with `empty`.
+ */
+function useKeyedFetch<T>(
+  key: string | null,
+  active: boolean,
+  rev: number,
+  fetchFor: (key: string) => Promise<T>,
+  failureLabel: string,
+  empty: T,
+): { data: T; loaded: boolean; error: boolean } {
+  const [fetched, setFetched] = useState<{ key: string; data: T; error: boolean } | null>(null);
+  useEffect(() => {
+    if (!active || !key) return;
+    let cancelled = false;
+    fetchFor(key)
+      .then((data) => {
+        if (!cancelled) setFetched({ key, data, error: false });
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        logToServer("baptism", `${failureLabel} for ${key}: ${errorMessage(err)}`);
+        setFetched({ key, data: empty, error: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // `rev` only retriggers the fetch.
+  }, [key, active, rev, fetchFor, failureLabel, empty]);
+  if (!active || !key) return { data: empty, loaded: true, error: false };
+  if (fetched?.key !== key) return { data: empty, loaded: false, error: false };
+  return { data: fetched.data, loaded: true, error: fetched.error };
+}
+
+const NO_SPANS: BaptismSpan[] = [];
+const NO_ITEMS: ServiceTimelineItem[] = [];
+const fetchLaneSpans = (serviceKey: string) =>
+  invoke<{ spans: BaptismSpan[] }>("baptism:lane", { serviceKey }).then((res) => res.spans);
+const fetchPlanItems = (serviceKey: string) =>
+  invoke<ServiceTimeline | null>("serviceTimeline:get", { serviceKey }).then((tl) => tl?.items ?? NO_ITEMS);
 
 /**
  * The session's timer lane, fetched once and refetched on every LIVE (not replayed)
@@ -79,8 +125,6 @@ const AXIS_H = 18;
 export function useSessionLane(
   serviceKey: string | null,
 ): { spans: BaptismSpan[]; loaded: boolean; error: boolean } {
-  // Keyed by the serviceKey it was fetched FOR, so a switch never shows the previous spans.
-  const [fetched, setFetched] = useState<{ key: string; spans: BaptismSpan[]; error: boolean } | null>(null);
   const [rev, setRev] = useState(0);
 
   useEffect(() => {
@@ -93,27 +137,8 @@ export function useSessionLane(
     });
   }, [serviceKey]);
 
-  useEffect(() => {
-    if (!serviceKey) return;
-    let cancelled = false;
-    invoke<{ spans: BaptismSpan[] }>("baptism:lane", { serviceKey })
-      .then((res) => {
-        if (!cancelled) setFetched({ key: serviceKey, spans: res.spans, error: false });
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        logToServer("baptism", `session lane fetch failed for ${serviceKey}: ${errorMessage(err)}`);
-        setFetched({ key: serviceKey, spans: [], error: true });
-      });
-    return () => {
-      cancelled = true;
-    };
-    // `rev` only retriggers this fetch on a push (first effect).
-  }, [serviceKey, rev]);
-
-  if (!serviceKey) return { spans: [], loaded: true, error: false };
-  if (fetched?.key !== serviceKey) return { spans: [], loaded: false, error: false };
-  return { spans: fetched.spans, loaded: true, error: fetched.error };
+  const { data, loaded, error } = useKeyedFetch(serviceKey, true, rev, fetchLaneSpans, "session lane fetch failed", NO_SPANS);
+  return { spans: data, loaded, error };
 }
 
 /**
@@ -126,26 +151,21 @@ function usePastPlanItems(
   serviceKey: string | null,
   active: boolean,
 ): { items: ServiceTimelineItem[]; error: boolean } {
-  const [fetched, setFetched] = useState<{ key: string; items: ServiceTimelineItem[]; error: boolean } | null>(null);
-  useEffect(() => {
-    if (!active || !serviceKey) return;
-    let cancelled = false;
-    invoke<ServiceTimeline | null>("serviceTimeline:get", { serviceKey })
-      .then((tl) => {
-        if (!cancelled) setFetched({ key: serviceKey, items: tl?.items ?? [], error: false });
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        logToServer("baptism", `plan timeline fetch failed for ${serviceKey}: ${errorMessage(err)}`);
-        setFetched({ key: serviceKey, items: [], error: true });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [serviceKey, active]);
-  if (!active || !serviceKey) return { items: [], error: false };
-  if (fetched?.key !== serviceKey) return { items: [], error: false };
-  return { items: fetched.items, error: fetched.error };
+  const { data, error } = useKeyedFetch(serviceKey, active, 0, fetchPlanItems, "plan timeline fetch failed", NO_ITEMS);
+  return { items: data, error };
+}
+
+/** Pointer position as an x in the SVG's own coordinates, for the lane hover. */
+function useLaneHover(svgRef: React.RefObject<SVGSVGElement | null>, width: number) {
+  const [hoverX, setHoverX] = useState<number | null>(null);
+  function onMove(e: React.PointerEvent<SVGSVGElement>) {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const r = svg.getBoundingClientRect();
+    if (r.width === 0) return;
+    setHoverX(((e.clientX - r.left) / r.width) * width);
+  }
+  return { hoverX, onMove, onLeave: () => setHoverX(null) };
 }
 
 /**
@@ -169,14 +189,7 @@ function PastSessionChart({
   measure: (s: string) => number;
 }) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const [hoverX, setHoverX] = useState<number | null>(null);
-  function onMove(e: React.PointerEvent<SVGSVGElement>) {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const r = svg.getBoundingClientRect();
-    if (r.width === 0) return;
-    setHoverX(((e.clientX - r.left) / r.width) * width);
-  }
+  const { hoverX, onMove, onLeave } = useLaneHover(svgRef, width);
   return (
     <SessionSvg
       svgRef={svgRef}
@@ -192,7 +205,7 @@ function PastSessionChart({
       showPlanLane
       hoverX={hoverX}
       onMove={onMove}
-      onLeave={() => setHoverX(null)}
+      onLeave={onLeave}
     />
   );
 }
@@ -295,7 +308,7 @@ export function SessionChart({ state, onHover }: SessionChartProps) {
   const now = useServerNow(1000, live);
   const reduced = prefersReducedMotion();
 
-  const [laneKeys, toggleLane] = useStoredKeys(SESSION_LANES_STORAGE_KEY, SESSION_LANE_KEYS, DEFAULT_SESSION_LANES);
+  const [laneKeys, toggleLane] = useStoredKeys(SESSION_LANES_STORAGE_KEY, SESSION_LANE_KEYS, SESSION_LANE_KEYS);
   const showPlanLane = laneKeys.includes("planItems");
 
   const hostRef = useRef<HTMLDivElement>(null);
@@ -317,19 +330,7 @@ export function SessionChart({ state, onHover }: SessionChartProps) {
   const timerItems = timerLaneItems(sessionOnlySpans);
   const planItems = win ? clipToSession(planLaneItems(rawPlanItems), win.startMs, win.endMs) : [];
 
-  const [hoverX, setHoverX] = useState<number | null>(null);
-
-  function onMove(e: React.PointerEvent<SVGSVGElement>) {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const r = svg.getBoundingClientRect();
-    if (r.width === 0) return;
-    const x = ((e.clientX - r.left) / r.width) * width;
-    setHoverX(x);
-  }
-  function onLeave() {
-    setHoverX(null);
-  }
+  const { hoverX, onMove, onLeave } = useLaneHover(svgRef, width);
 
   return (
     <div id="s-session" className="su-card flex flex-col">
@@ -340,10 +341,7 @@ export function SessionChart({ state, onHover }: SessionChartProps) {
           label="Customize the Session chart"
           groups={[{ id: "lanes", label: "Lanes", options: [{ key: "planItems", label: "Plan items" }] }]}
           selected={laneKeys}
-          onToggle={(key) => {
-            const err = toggleLane(key);
-            toastStoreFailure(err);
-          }}
+          onToggle={(key) => toastStoreFailure(toggleLane(key))}
         />
       </div>
       <div ref={hostRef} className="flex flex-col gap-3 p-4">
@@ -415,11 +413,11 @@ function Legend() {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption2 text-fg-muted">
       <span className="inline-flex items-center gap-1.5">
-        {swatch("color-mix(in srgb, var(--color-accent) 78%, transparent)")}
+        {swatch(TESTIMONY_FILL)}
         Testimony
       </span>
       <span className="inline-flex items-center gap-1.5">
-        {swatch("color-mix(in srgb, var(--color-live-9) 72%, transparent)")}
+        {swatch(BAPTISM_FILL)}
         Baptism
       </span>
       <span className="inline-flex items-center gap-1.5">
@@ -596,11 +594,7 @@ function SessionSvg({
                 width={w}
                 height={ROW_H}
                 rx={4}
-                fill={
-                  isTestimony
-                    ? "color-mix(in srgb, var(--color-accent) 78%, transparent)"
-                    : "color-mix(in srgb, var(--color-live-9) 72%, transparent)"
-                }
+                fill={isTestimony ? TESTIMONY_FILL : BAPTISM_FILL}
                 stroke={hovered ? "var(--color-accent)" : openLive ? "var(--color-fg)" : undefined}
                 strokeWidth={hovered ? 2 : openLive ? 1.5 : undefined}
                 vectorEffect="non-scaling-stroke"

@@ -9,6 +9,8 @@ import { fmtDate } from "../../../main/use-baptism-state";
 import type { LiveCheck, LiveStatus } from "./use-service-live";
 import { logFailure } from "../../../lib/report-failure";
 
+const STARTED_AGAIN = "This service started recording again — rebuild once it ends";
+
 /**
  * What a baptism-only rebuild did, in a sentence. `kept` and `newer` are distinct
  * on purpose: `kept` was never touched by these rows; `newer` matched, but the
@@ -90,7 +92,7 @@ export async function runBaptismRebuild(args: {
   // The confirm can sit open until the target starts recording. Only an outright
   // "live" refuses here; the server refuses on its own if it has to.
   if ((await args.liveCheck.recheck()) === "live") {
-    toast.error("This service started recording again — rebuild once it ends");
+    toast.error(STARTED_AGAIN);
     return;
   }
   try {
@@ -109,16 +111,11 @@ export async function runBaptismRebuild(args: {
     if (code === "live") {
       // The recheck narrows the race but cannot close it.
       args.liveCheck.markLive();
-      toast.error("This service started recording again — rebuild once it ends");
+      toast.error(STARTED_AGAIN);
       return;
     }
-    if (code === "no-raw-rows") {
-      // Not a liveness problem: leave the button as it was.
-      toast.error(errorMessage(e));
-      logFailure("baptism", "rebuild", e);
-      return;
-    }
-    toast.error(`Rebuild failed: ${errorMessage(e)}`);
+    // no-raw-rows is not a liveness problem: leave the button as it was.
+    toast.error(code === "no-raw-rows" ? errorMessage(e) : `Rebuild failed: ${errorMessage(e)}`);
     logFailure("baptism", "rebuild", e);
   }
 }
