@@ -30,6 +30,9 @@ export const ICON_GLYPH = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 /** A caption channel colour, with or without its `#`. */
 export const CAPTION_COLOR = /^#?[0-9a-f]{3,8}$/i;
 
+/** The longest caption channel name a pick may be saved under. One already saved past it can still be cleared. */
+export const MAX_CAPTION_CHANNEL = 64;
+
 /** A caption colour as setCaptionChannelColor stores it: trimmed, with its `#`. */
 export function normalizeCaptionColor(color: string): string {
   const c = color.trim();

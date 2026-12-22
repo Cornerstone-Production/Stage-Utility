@@ -1,6 +1,7 @@
 import { FORM_MASK, isMask } from "@main/services/mask";
 import { sameJson } from "@main/services/canonical-json";
 import { errorMessage } from "@main/services/errors";
+import { TARGET_NAME_MAX, TARGET_TEXT_MAX, WIRELESS_CONFIG_RULES } from "@main/services/target-list";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
 import type { ConfigField } from "@main/types/integrations";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
@@ -330,6 +331,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                     }
                     onFocus={(e) => selectMask(e, value)}
                     onBlur={() => handleConfigFieldBlur(field.key)}
+                    maxLength={WIRELESS_CONFIG_RULES[field.key] === "string" ? TARGET_TEXT_MAX : undefined}
                     placeholder={field.placeholder ?? ""}
                     className="w-44"
                   />
@@ -377,6 +379,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
           value={name.draft}
           onChange={(e: ChangeEvent<HTMLInputElement>) => name.setDraft(e.target.value)}
           onBlur={name.commit}
+          maxLength={TARGET_NAME_MAX}
           placeholder="Connection name"
           className="w-36 min-w-0"
           aria-label="Connection name"
