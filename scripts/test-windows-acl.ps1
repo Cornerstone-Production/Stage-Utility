@@ -1346,7 +1346,7 @@ Add-Content -LiteralPath $Out -Value 'stopped'
             Test-That ($run.Exit -ne 0 -and $run.Output -match 'made\s+by\s+something\s+else|something\s+was\s+created|already\s+exists') "M ${a}: the install refused the folder the racing process made, saying why (exit $($run.Exit))"
             Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'token'))) "M ${a}: no token was written into it"
           }
-          Test-That $judged "M a${i}: the racer never got in first in $tries tries; the race did not come up, the installer was not judged"
+          if (-not $judged) { Test-That $false "M a${i}: the racer never got in first in $tries tries; the race did not come up, the installer was not judged" }
 
           # b: the installer first.
           & $hold "b$i"
