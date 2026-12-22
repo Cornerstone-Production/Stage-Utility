@@ -207,6 +207,23 @@ async function bytesAt(dest: string): Promise<Buffer | null> {
 
 const codeOf = (err: unknown) => errnoCode(err) ?? errorMessage(err);
 
+/**
+ * A live file a restore reads before it writes anything, as text, or undefined
+ * when there is none. One that is there and cannot be read fails the restore with
+ * nothing changed: a 503 naming the file and the error, said on [config-snapshot],
+ * as landAll says one it cannot read.
+ */
+async function liveText(file: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(file, "utf8");
+  } catch (err) {
+    if (isNotFound(err)) return undefined;
+    const said = `The restore failed and nothing was changed: ${path.basename(file)} could not be read before it was replaced (${codeOf(err)}).`;
+    console.error(`[config-snapshot] ${scrub(said, 800)}`);
+    throw new RestoreFailedError(said, { cause: err });
+  }
+}
+
 /** Whether `now` is `data`: null (no file) is only ever null. */
 const holds = (now: Buffer | null, data: Buffer | string | null) =>
   now === null || data === null ? now === data : now.equals(typeof data === "string" ? Buffer.from(data) : data);
@@ -498,16 +515,11 @@ function idsIn(value: unknown): string[] {
 
 /** The live floors and server id, from one read of the settings.json a restore replaces. */
 async function liveSettings(dest: string): Promise<LiveSettings> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(dest, "utf8");
-  } catch (err) {
-    // No live settings.json at all — a restore onto a fresh install. Not a
-    // failure: there are simply no spent ids to carry forward, and no id of its
-    // own to keep. Anything else is rethrown rather than treated as "nothing there".
-    if (isNotFound(err)) return { idFloors: null, serverId: null };
-    throw err;
-  }
+  // No live settings.json at all — a restore onto a fresh install. Not a
+  // failure: there are simply no spent ids to carry forward, and no id of its
+  // own to keep. One that cannot be read fails the restore (liveText).
+  const raw = await liveText(dest);
+  if (raw === undefined) return { idFloors: null, serverId: null };
   try {
     const parsed = JSON.parse(raw) as FloorsOnly;
     return { idFloors: parsed.idFloors ?? {}, serverId: serverIdIn(parsed) };
@@ -532,13 +544,8 @@ async function liveSettings(dest: string): Promise<LiveSettings> {
  * so nothing from the backup is revived over it (mergeRestoredStagePlots).
  */
 async function liveStagePlots(file: string): Promise<LiveStagePlots> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(file, "utf8");
-  } catch (err) {
-    if (isNotFound(err)) return undefined;
-    throw err;
-  }
+  const raw = await liveText(file);
+  if (raw === undefined) return undefined;
   let json: unknown;
   try {
     json = JSON.parse(raw);
@@ -667,13 +674,8 @@ export function takesConfigId(configId: string | null, ownId: string | null, rep
  * writing over the file, and a file nobody can read is not one to overwrite.
  */
 async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>, onLanding: string[]): Promise<void> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(path.join(getUserDataPath(), BINDINGS_FILE), "utf8");
-  } catch (err) {
-    if (isNotFound(err)) return;
-    throw err;
-  }
+  const raw = await liveText(path.join(getUserDataPath(), BINDINGS_FILE));
+  if (raw === undefined) return;
   let bound: unknown;
   try {
     bound = JSON.parse(raw);

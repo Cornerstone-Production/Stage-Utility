@@ -525,6 +525,48 @@ describe("a restore that does not land", () => {
       });
     }
 
+    // The cases above fail readFile alone, which is the second wall: a file whose
+    // mode refuses this user is refused first, where landAll opens every file it
+    // replaces (bytesAt), or where the restore reads settings.json, stageplots.json
+    // and the screen bindings before that. Each answers 503 the same way.
+    const SETTINGS = { integrationConfigs: { obs: { host: "obs-a.example", port: 4455 }, prodcom: { host: "prodcom-a.example", port: 8000 } } };
+    const STAGEPLOTS = { venues: [], backgrounds: [], plots: [], overrides: [] };
+    const unreadable: [string, unknown, Record<string, unknown>][] = [
+      ["settings.json", undefined, { "settings.json": SETTINGS }],
+      ["stageplots.json", STAGEPLOTS, { "stageplots.json": STAGEPLOTS }],
+      ["kiosk-devices.json", [], { "settings.json": SETTINGS }],
+      ["video-feeds.json", undefined, {}],
+      ["wireless-connections.json", undefined, {}],
+    ];
+    for (const [name, seed, extra] of unreadable) {
+      test(
+        `answers 503 and changes nothing when ${name} on disk refuses to open`,
+        { skip: (process.platform === "win32" || process.getuid?.() === 0) && "a mode of 000 refuses no one here (Windows, or running as root)" },
+        async (t) => {
+          const errored = captureConsole(t, "error");
+          const file = path.join(getUserDataPath(), name);
+          if (seed !== undefined) await fs.writeFile(file, JSON.stringify(seed));
+          const before = await fs.readFile(secretsFile());
+          await fs.chmod(file, 0o000);
+          let err: (Error & { status?: number }) | null;
+          try {
+            err = await configSnapshot.apply(snapshotOf({ ...(SAME.files as Record<string, unknown>), ...extra })).then(() => null, (e: Error & { status?: number }) => e);
+          } finally {
+            await fs.chmod(file, 0o600);
+          }
+          assert.ok(err, "the restore landed");
+          assert.equal(err.status, 503, `${name}: ${err.message}`);
+          assert.ok(err.message.includes(`${name} could not be read`) && err.message.includes("(EACCES)"), err.message);
+          assert.match(err.message, /nothing was changed/);
+          assert.ok(!err.message.includes(getUserDataPath()), `the reply named where the data lives: ${err.message}`);
+          const said = errored.filter((l) => l.startsWith("[config-snapshot]") && l.includes(`${name} could not be read`));
+          assert.equal(said.length, 1, `the read that failed was not said once on [config-snapshot]:\n${errored.join("\n")}`);
+          assert.deepEqual(await fs.readFile(secretsFile()), before, "secrets.bin changed under a restore that could not read a live file");
+          await assert.rejects(fs.stat(path.join(getUserDataPath(), "saved-colors.json")), "a file of the refused restore was written");
+        },
+      );
+    }
+
     test("clears what a live file that does not parse names, and says which file, quoting none of it", async () => {
       // A restore over a broken file is how it gets fixed, so it lands.
       const feeds = path.join(getUserDataPath(), "video-feeds.json");
