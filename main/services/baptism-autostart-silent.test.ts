@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { readForState } from "./fixtures/live-dto.js";
 
 tempDataDir("stage-baptism-auto-", { home: true });
 
@@ -46,7 +47,7 @@ describe("auto-start in per-person mode", () => {
       mode: "item",
       currentItemId: "song-1",
       label: "Great Are You Lord",
-    } as never);
+    } as never, readForState(stageController.getState()));
 
     const s = baptismTimerService.getState();
     assert.equal(s.phase, "testimony", "per-person has no grouped baptism section to enter");
@@ -77,7 +78,7 @@ describe("auto-start in per-person mode", () => {
         mode: "item",
         currentItemId: "song-2",
         label: "Great Are You Lord",
-      } as never);
+      } as never, readForState(stageController.getState()));
 
     // PCO holds on this item for a while — two ticks before the operator acts.
     await tick();

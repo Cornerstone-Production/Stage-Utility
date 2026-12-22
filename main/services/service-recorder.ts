@@ -1,7 +1,8 @@
 // Shared lifecycle for SPL, attendance and timeline: choose the occurrence, open and close records, and debounce saves.
 // Each recorder owns its record shape, resume and sampling.
 
-import type { PcoLiveDTO, ServiceOccurrence, ServiceTimelineItem } from "../types/stage.js";
+import type { LiveReadFor, PcoLiveDTO, ServiceOccurrence, ServiceTimelineItem } from "../types/stage.js";
+import { isReadFor } from "../types/live.js";
 import { clockOf } from "./app-timezone.js";
 import { runLengthSec } from "./history-item-times.js";
 import { inLiveItem, serviceDateKey, serviceRunning, shouldRecordLive } from "./live-service-gate.js";
@@ -758,7 +759,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   protected placeTick(
     live: PcoLiveDTO,
     gapSinceLive: number,
-    st: ReturnType<typeof stageController.getState> = stageController.getState(),
+    st: { serviceTypeId: string | null; planId: string | null } = stageController.getState(),
     backKey: string | null = null,
   ): TickPlacement {
     const serviceTypeId = st.serviceTypeId;
@@ -805,7 +806,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    * cache blip mid-service. Callers test `this.current`, which is the question
    * they actually mean.
    */
-  protected async ensureRecord(live: PcoLiveDTO, gapSinceLive = Infinity): Promise<void> {
+  protected async ensureRecord(live: PcoLiveDTO, readFor: LiveReadFor, gapSinceLive = Infinity): Promise<void> {
     // Captured before the awaits below. forget() bumps it, so a delete landing
     // while this waits on the store abandons the work rather than re-assigning
     // this.current and writing the deleted record straight back.
@@ -813,10 +814,13 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     const priorAiring = this.lastAiring;
     this.lastAiring = live.currentItemId ? { itemId: live.currentItemId, liveStartAt: live.liveStartAt } : null;
 
-    // Captured, not re-read: the go-back lookup below awaits, and the operator
-    // could switch plans mid-tick — this record belongs to the plan that was
-    // selected when the tick began. placeTick is handed the same state.
-    const st = stageController.getState();
+    // Keyed by the plan the reading was READ FOR: a reading filed under whatever
+    // plan is followed when it arrives put one plan's live item in another's
+    // record. Each caller refuses a reading of a plan no longer followed in the
+    // same synchronous run as this line (see onLiveTick), so the state captured
+    // here, for the titles, is that plan's. Captured, not re-read: the go-back
+    // lookup below awaits. placeTick is handed the same plan.
+    const st = { ...stageController.getState(), serviceTypeId: readFor.serviceTypeId, planId: readFor.planId };
     const tickTypeId = st.serviceTypeId;
     const tickPlanId = st.planId;
     if (!tickTypeId || !tickPlanId) return; // can't key a record yet
@@ -1150,13 +1154,18 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
     return liveOccurrence(live);
   }
 
-  /** Called by the live-poller after each pco:live broadcast. */
-  async onLiveTick(live: PcoLiveDTO | null): Promise<void> {
+  /** Called by the live-poller after each read, with the plan it was read for. */
+  async onLiveTick(live: PcoLiveDTO | null, readFor: LiveReadFor): Promise<void> {
     if (!live || this.busy) return;
+    // A reading of a plan no longer followed (the operator switched after the
+    // read): this tick is skipped, and only this tick. Before anything below, so
+    // it neither files the left plan's item under this one nor closes, ends or
+    // splits the record open now; the next reading carries on as if it never came.
+    if (!isReadFor(readFor, stageController.getState())) return;
     this.busy = true;
     try {
       if (this.recordsLiveItem(live)) {
-        await this.ensureRecord(live, this.noteLiveTick(true));
+        await this.ensureRecord(live, readFor, this.noteLiveTick(true));
         if (!this.current) return;
         if (this.current.endedAt) this.current.endedAt = null; // resumed after a lull
         this.recordTick(live, this.current);

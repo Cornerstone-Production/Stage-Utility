@@ -14,8 +14,11 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { readForState } from "./fixtures/live-dto.js";
 
 tempDataDir("stage-timeline-carryover-", { home: true });
+
+const { stageController } = await import("./stage-controller.js");
 
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 
@@ -248,7 +251,7 @@ describe("service-timeline-recorder: what it broadcasts", () => {
 
     // The service ending: the branch that finalises the record and pushes it.
     await serviceTimelineRecorder.onLiveTick(
-      baseLive({ currentItemId: null, serviceEnded: true }) as never,
+      baseLive({ currentItemId: null, serviceEnded: true }) as never, readForState(stageController.getState()),
     );
 
     assert.ok(pushes.length > 0, "the recorder pushed nothing at all");
@@ -272,7 +275,7 @@ describe("service-timeline-recorder: a reading parked past SERVICE END", () => {
     rec.current = { serviceKey: "st1:plan:svc", startedAt: now, endedAt: null, items: [] };
     rec.lastItemId = "item-9";
     await serviceTimelineRecorder.onLiveTick(
-      baseLive({ currentItemId: "item-10", label: "Stream buffer", serviceEnded: true, serviceTimeStartsAt: now }) as never,
+      baseLive({ currentItemId: "item-10", label: "Stream buffer", serviceEnded: true, serviceTimeStartsAt: now }) as never, readForState(stageController.getState()),
     );
     assert.ok(rec.current?.endedAt, "a reading parked past SERVICE END kept the record open");
   });

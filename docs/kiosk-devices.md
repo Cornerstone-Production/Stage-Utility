@@ -929,8 +929,8 @@ video mode the port sends (a display shows the size it is driven at). Its
 [Screen settings](features/operator-app.md#adding-a-screen) Device section shows the port and
 card, whether the screen is online, **Format** (DeckLink ports only, from the
 modes the port reported that the server accepts, otherwise all of them),
-**Rotation**, the output's health and **Release**. Releasing returns the output
-to *Not set up yet*.
+**Rotation**, the output's health and **Release**. Releasing asks first and returns the
+output to *Not set up yet*.
 
 **The output's switch** turns the port on or off from Screens. It is on the screen's
 card and in the Device section as **Output on `<port>`**, one value shown twice. It belongs

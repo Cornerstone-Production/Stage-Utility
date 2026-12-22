@@ -142,6 +142,8 @@ export interface FixtureSource extends PublishSource {
     /** The zone the app's clocks run in, which is not the state's own `timezone` while that is null. */
     timeZone: string;
     live: PcoLiveDTO | null;
+    /** The plan `live` was read for: set apart from the state, so a test can leave a reading of one plan behind under another. */
+    liveFor: { serviceTypeId: string; planId: string };
     spl: ServiceSplHistory | null;
     plans: UpcomingPlan[];
     /** The types the plan list says it could not read in full. */
@@ -168,6 +170,7 @@ export function fixtureSource(): FixtureSource {
     state: fixtureState(),
     timeZone: "America/Chicago",
     live: LIVE,
+    liveFor: { serviceTypeId: "100", planId: "1001" },
     spl: SPL,
     plans: PLANS,
     incomplete: [],
@@ -186,7 +189,7 @@ export function fixtureSource(): FixtureSource {
     roles: async () => ROLES,
     state: () => data.state,
     timeZone: () => data.timeZone,
-    live: () => data.live,
+    live: () => (data.live ? { ...data.liveFor, live: data.live } : null),
     spl: () => data.spl,
     serviceTypes: async () => {
       calls.serviceTypes++;
