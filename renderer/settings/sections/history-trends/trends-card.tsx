@@ -531,7 +531,8 @@ export function TrendsCard({
   const series = useMemo<ChartSeries[]>(() => {
     const byType = groupByType(ranged);
     // Order decides only which line draws on top; the COLOUR no longer follows
-    // it — see colorIndexes.
+    // it — see colorIndexes. It used to, and that is how The Gathering was
+    // blue on Attendance and green on Sound.
     const order = tiles.map((t) => t.serviceTypeId ?? "").filter((k) => byType.has(k));
     for (const k of byType.keys()) if (!order.includes(k)) order.push(k);
     // A type with no reading AT ALL for the chosen sound metric keeps its LEGEND
