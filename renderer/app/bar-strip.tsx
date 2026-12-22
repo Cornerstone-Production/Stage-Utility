@@ -43,7 +43,7 @@ import {
   capsuleView,
   scoredSide,
 } from "./score-activity";
-import { prefersReducedMotion } from "../lib/use-slide-on-move";
+import { prefersReducedMotion } from "../lib/reduced-motion";
 
 /** Everything an item needs to render. Gathered by `useBarContext`.
  *
