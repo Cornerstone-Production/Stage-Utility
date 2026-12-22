@@ -1021,7 +1021,13 @@ describe("a republish the page did not take", () => {
     assert.equal((await h.venue()).publish!.lastError, null, "the card still shows the failure");
   });
 
-  test("while the page stays down it is tried once per wait, never in a loop through its own last error, and goes once the page is back", async () => {
+  // The retry wait is on a mocked clock: a real 250 ms sleep inside a 400 ms wait failed a correct
+  // publisher whenever a loaded runner stalled the test for over ~150 ms. Only setTimeout is mocked
+  // and it stays mocked while the page is being tried: the retry is armed when a try fails, and
+  // that is after the HTTP answer, so it cannot be reset first. The page is a local server, so its
+  // I/O is untouched by a mocked setTimeout. Nothing here sleeps: each step waits for the work it
+  // started (setImmediate polling for a request, settle() for a finished round).
+  test("while the page stays down it is tried once per wait, never in a loop through its own last error, and goes once the page is back", { timeout: 20_000 }, async (t) => {
     const h = await harness(venueDoc(), { echo: true, republishRetry: { firstMs: 400, maxMs: 400 } });
     assert.ok((await h.publisher.publish("v-1")).ok);
     await h.publisher.settle();
@@ -1029,26 +1035,46 @@ describe("a republish the page did not take", () => {
     page.down = true;
     const mark = h.page.requests.length;
     const tries = () => spRequests({ ...h.page, requests: h.page.requests.slice(mark) } as Receiver).filter((q) => q.method === "PUT" && q.key === "plot/p-0").length;
-    await quietly(async () => {
-      await rename(h, "Renamed");
-      await waitFor(() => tries() === 1, "the first try");
-      const saves = h.saved.length;
-      // Inside the wait: its own last error, broadcast back to it, sets off nothing.
-      await new Promise((r) => setTimeout(r, 250));
-      assert.equal(tries(), 1, "the page was tried again before the wait, through the publisher's own write");
-      assert.ok(h.saved.length <= saves + 1, "the publisher kept writing while the page was down");
-      // After the wait: tried again, once.
-      await waitFor(() => tries() === 2, "the try after the wait");
-      page.down = false;
-      await waitFor(() => tries() === 3, "the try once the page is back");
+    const until = async (check: () => boolean, what: string) => {
+      const deadline = performance.now() + 5000;
+      while (!check()) {
+        if (performance.now() > deadline) throw new Error(`still waiting after 5000 ms for ${what}`);
+        await new Promise((r) => setImmediate(r));
+      }
+    };
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      await quietly(async () => {
+        await rename(h, "Renamed");
+        t.mock.timers.tick(30); // the change wait
+        await until(() => tries() === 1, "the first try");
+        await h.publisher.settle(); // the round is over and the retry is armed, 400 ms out
+        const saves = h.saved.length;
+        // Inside the wait: its own last error, broadcast back to it, sets off nothing.
+        t.mock.timers.tick(399);
+        await h.publisher.settle();
+        assert.equal(tries(), 1, "the page was tried again before the wait, through the publisher's own write");
+        assert.ok(h.saved.length <= saves + 1, "the publisher kept writing while the page was down");
+        // After the wait: tried again, once.
+        t.mock.timers.tick(1);
+        await until(() => tries() === 2, "the try after the wait");
+        await h.publisher.settle();
+        assert.equal(tries(), 2, "the page was tried more than once after the wait");
+        page.down = false;
+        t.mock.timers.tick(400);
+        await until(() => tries() === 3, "the try once the page is back");
+        await h.publisher.settle();
+      });
+      assert.equal(await plotName(h), "Renamed");
+      assert.equal((await h.venue()).publish!.lastError, null);
+      // Gone: nothing more is tried, however long the clock runs on.
+      const after = h.page.requests.length;
+      t.mock.timers.tick(10_000);
       await h.publisher.settle();
-    });
-    assert.equal(await plotName(h), "Renamed");
-    assert.equal((await h.venue()).publish!.lastError, null);
-    // Gone: nothing more is tried.
-    const after = h.page.requests.length;
-    await new Promise((r) => setTimeout(r, 500));
-    assert.equal(h.page.requests.length, after, "the page was tried again after it took the send");
+      assert.equal(h.page.requests.length, after, "the page was tried again after it took the send");
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 
   test("a Public link saved for the same page (its token fixed) sends what the page did not take", async () => {
