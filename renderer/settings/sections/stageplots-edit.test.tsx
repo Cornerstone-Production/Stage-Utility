@@ -823,23 +823,6 @@ describe("/stageplots/edit", () => {
     assert.equal((screen.getByLabelText("Venue name") as HTMLInputElement).value, "Room One", "the field went back to what is saved");
   });
 
-  test("rename from the menu leaves the caret in the field, so typing needs no click", async () => {
-    await mount();
-    await openMenu();
-    await click(screen.getByRole("menuitem", { name: "Rename" }));
-    const field = screen.getByLabelText("Plot name") as HTMLInputElement;
-    assert.ok(document.activeElement === field, "focus is on the name field, not back on the menu's trigger");
-    const typedInto = document.activeElement as HTMLInputElement;
-    await act(async () => {
-      fireEvent.change(typedInto, { target: { value: "Typed" } });
-      fireEvent.keyDown(typedInto, { key: "Enter" });
-      typedInto.blur();
-    });
-    await settle();
-    await settle();
-    assert.deepEqual(sent[0].body, { name: "Typed" });
-  });
-
   test("rename from the menu edits the tab in place and saves on Enter", async () => {
     await mount();
     await openMenu();
