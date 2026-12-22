@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { isRecord } from "../main/types/is-record.ts";
 import { pushedTag } from "./release-tag-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -43,7 +44,7 @@ interface Job {
   "runs-on"?: string;
   "timeout-minutes"?: number;
   outputs?: Record<string, string>;
-  permissions?: Record<string, string>;
+  permissions?: Record<string, string> | string;
   environment?: string;
   env?: Record<string, string>;
   steps?: Step[];
@@ -935,8 +936,11 @@ describe("a re-run of failed jobs finds what the first attempt made", () => {
     ]);
     // GITHUB_TOKEN's writes, every job's, as an exact list. Only artifacts may write
     // contents (the release itself), and it is the one job here whose `contents: write`
-    // a re-run reaches.
+    // a re-run reaches. The list reads each job's permissions as a mapping, so a scalar
+    // (`write-all`, `read-all`) would list nothing and pass: every job's is a mapping or
+    // absent. The workflow's own is pinned whole, which a scalar already fails.
     assert.deepEqual((doc as { permissions?: unknown }).permissions, { contents: "read" });
+    assert.deepEqual(Object.entries(jobs).filter(([, j]) => j.permissions !== undefined && !isRecord(j.permissions)).map(([name, j]) => `${name}: ${JSON.stringify(j.permissions)}`), [], "a job's permissions are a scalar, which grants every scope at once");
     const writes = Object.entries(jobs).flatMap(([name, j]) => Object.entries(j.permissions ?? {}).filter(([, v]) => v === "write").map(([k]) => `${name}: ${k}`)).sort();
     assert.deepEqual(writes, [
       "artifacts: contents",
