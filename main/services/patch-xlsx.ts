@@ -387,8 +387,10 @@ interface Sheet {
  * The sheet's cells holding something, sparse. Positions are read as read-excel-file
  * read them: a row or cell with no `r` is the one after the last, a cell lands in the
  * row element it sits in, and rows and cells out of order throw. Each cell holding
- * something is checked against the reach limits as it closes, so what is kept never
- * passes XLSX_MAX_CELLS.
+ * something is checked against the reach limits as it closes, and counted: a row
+ * element may hold cells whose own references name later rows (`<row r="1">` holding
+ * A2 to A300000 reaches only row 1 and column A), so the reach alone does not bound
+ * what is kept. Nothing kept passes XLSX_MAX_CELLS.
  */
 function readSheet(bytes: Uint8Array, ctx: SheetContext, budget: TextBudget): Sheet {
   const rows: [number, CellValue][][] = [];
@@ -399,6 +401,7 @@ function readSheet(bytes: Uint8Array, ctx: SheetContext, budget: TextBudget): Sh
   let prev: [number, number] = [0, 0];
   let maxRow = 0;
   let maxCol = 0;
+  let kept = 0;
   let cell: CellXml | null = null;
   let v: string | null = null;
   let inline: StringReader | null = null;
@@ -425,6 +428,9 @@ function readSheet(bytes: Uint8Array, ctx: SheetContext, budget: TextBudget): Sh
         throw new Refused(
           `The import reads at most ${XLSX_MAX_ROWS.toLocaleString("en-US")} rows, ${XLSX_MAX_COLUMNS} columns and ${XLSX_MAX_CELLS.toLocaleString("en-US")} cells, and the sheet reaches column ${columnName(maxCol)}, row ${maxRow}. If that is a stray cell past your data, ${TRIM}.`,
         );
+      }
+      if (++kept > XLSX_MAX_CELLS) {
+        throw new Refused(`That sheet holds more than ${XLSX_MAX_CELLS.toLocaleString("en-US")} cells with something in them, the most the import reads. ${SAVE_AGAIN}.`);
       }
       row.push([at[1], value]);
     }

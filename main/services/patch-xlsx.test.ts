@@ -252,6 +252,12 @@ const PROBES: Record<string, Probe> = {
   "far-empty-cell": { build: () => withTail(`<row><c r="A9999999" s="0"/></row>`), status: 200 },
   "far-empty-styled-cell": { build: () => withTail(`<row r="200000"><c r="XFD200000" s="0"/></row>`), status: 200 },
   "many-empty-rows": { build: () => withTail(fill("<row/>")), status: 200 },
+  // One row element holding cells whose own references run down column A: the reach is row 4, column A.
+  "one-row-many-cells": {
+    build: () => withTail(`<row r="4">${Array.from({ length: XLSX_MAX_CELLS + 50_000 }, (_, i) => `<c r="A${i + 5}"><v>1</v></c>`).join("")}</row>`),
+    status: 400,
+    says: /more than 100,000 cells with something in them/,
+  },
   // Floods of what is kept while reading, and of what is not.
   "shared-strings-flood": { build: async () => editSheet(await workbook(3, 3), (x) => x.replace("</sst>", `${fill("<si><t>a</t></si>")}</sst>`), "xl/sharedStrings.xml"), status: 400, says: /different pieces of text/ },
   "styles-flood": { build: async () => editSheet(await workbook(3, 3), (x) => x.replace("</cellXfs>", `${fill("<xf/>")}</cellXfs>`), "xl/styles.xml"), status: 400, says: /cell styles/ },
