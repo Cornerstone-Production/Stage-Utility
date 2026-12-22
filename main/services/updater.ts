@@ -319,6 +319,22 @@ export class Updater {
     }
   }
 
+  /**
+   * Refuse an apply over uncommitted changes in a checkout, after putting back
+   * files that differ only in the line ends .gitattributes pins. Asked of the
+   * directory (isCheckout), not status.isGitRepo, which is false until a check
+   * succeeds: an apply right after boot, after a failed check, or a track switch
+   * (which runs none) skipped it. A packaged install has no working tree, and
+   * running git there read whatever repository was up the directory tree (on
+   * Homebrew, /opt/homebrew's own), so it is not asked.
+   */
+  private async refuseDirtyTree(before: string): Promise<void> {
+    if (!(await this.isCheckout())) return;
+    this.reportPinned(await this.restorePinned());
+    const dirty = await this.git(["status", "--porcelain"]).catch(() => "");
+    if (dirty) throw new Error(`Working tree has uncommitted changes; resolve them before ${before}.`);
+  }
+
   /** Refuse to start an apply while one runs: in the updating phase, or after a
    *  stall verdict while the script it gave up on has still not exited. */
   private refuseWhileApplying(): void {
@@ -336,14 +352,7 @@ export class Updater {
     const ready = this.ready();
     if (!ready.strategy) throw new Error(ready.reason);
 
-    // The dirty-tree check is a GIT concern. A packaged install has no working
-    // tree, and running git here read whatever repository happened to be up the
-    // directory tree — on Homebrew, /opt/homebrew's own.
-    if (this.status.isGitRepo) {
-      this.reportPinned(await this.restorePinned());
-      const dirty = await this.git(["status", "--porcelain"]).catch(() => "");
-      if (dirty) throw new Error("Working tree has uncommitted changes; resolve them before updating.");
-    }
+    await this.refuseDirtyTree("updating");
 
     // Resolve the track rather than assuming one. This was `this.status.branch ?? "main"`,
     // and the fallback is not harmless: launch() RECORDS the track it used, so a
@@ -416,7 +425,7 @@ export class Updater {
    * A packaged install has no repository to fetch them from, so the releases API
    * is its source of truth, exactly as in checkForUpdate. Decided by install
    * kind rather than status.isGitRepo, which is false on a checkout that has
-   * never run a check.
+   * never run a check (refuseDirtyTree asks the same way).
    */
   private async candidateTags(branch: string): Promise<string[]> {
     // The same predicate checkForUpdate uses, so the check and the pin cannot
@@ -446,12 +455,7 @@ export class Updater {
       // Already on this track — just run a normal update so it's not a no-op.
       return this.applyUpdate();
     }
-    // Git-only, for the same reason as applyUpdate.
-    if (this.status.isGitRepo) {
-      this.reportPinned(await this.restorePinned());
-      const dirty = await this.git(["status", "--porcelain"]).catch(() => "");
-      if (dirty) throw new Error("Working tree has uncommitted changes; resolve them before switching tracks.");
-    }
+    await this.refuseDirtyTree("switching tracks");
 
     const tag = await this.targetTagFor(branch);
     return this.launch(branch, true, false, tag, await this.tagCommitFor(tag));
