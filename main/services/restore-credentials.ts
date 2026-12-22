@@ -282,7 +282,7 @@ export async function clearCredentials(clears: readonly CredentialClear[]): Prom
   await secretsStore.setManySecrets(Object.fromEntries(clears.map((c) => [c.slot, {}])));
 }
 
-/** The credentials kept as saved, each with the fields kept: "obs (password)". */
+/** The credentials kept as saved, each with the fields kept: "OBS Studio (password)". */
 function keptNames(kept: readonly CredentialClear[], fields: ReadonlyMap<string, string[]>): string {
   return kept.map((c) => `${c.what} (${fields.get(c.slot)!.join(", ")})`).join(", ");
 }
