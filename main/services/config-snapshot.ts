@@ -4,7 +4,9 @@
 // presets, layout templates, integration configs incl. hosts/ports/names, wireless
 // + OSC targets, branding, display options). Secrets are DELIBERATELY excluded —
 // `secrets.bin`/`encryption.key` never leave the box, so a downloaded/saved
-// snapshot is safe to store; on recall the operator re-enters API keys/passwords.
+// snapshot carries no passwords or keys; on recall the operator re-enters API keys/passwords.
+// It does carry each published stage plot's secret link (stageplots.json), so the file is
+// as private as those links.
 // Recorded history (SPL/attendance/timeline, the automation log, baptism sessions) is
 // runtime data rather than config, so it is excluded — see runtimeFiles().
 //
