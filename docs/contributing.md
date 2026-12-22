@@ -742,7 +742,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |
 | `main/services/errors.ts` | An error as text | `errorMessage` |
 | `main/services/export-filename.ts` | A download's file name header | `attachmentDisposition` |
-| `main/services/field-rules.ts` | Is this field off the wire one the server takes? (a route lets the refusal throw; a restore check runs it inside `checked`) | `oneLine`, `optionalOneLine`, `oneOf`, `isPcoId`, `isWireId`, `isWireKey` (an id used as a property name) |
+| `main/services/field-rules.ts` | Is this field off the wire one the server takes? (a route lets the refusal throw; a restore check runs it inside `checked`) | `oneLine`, `optionalOneLine`, `oneOf`, `isPcoId`, `isWireId`, `isWireKey` (an id used as a property name), `canonicalInstant` (an ISO date and time as toISOString spells it, one with no zone read in the app time zone, or null) |
 | `main/services/file-exists.ts` | Is there a file at this path? | `fileExists` |
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
 | `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons) | `scanSource` |
@@ -774,6 +774,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store; `stageWrite` for a writer that must stage several files before replacing any | `WriteQueue`, `KeyedQueue`, `atomicWrite`, `stageWrite` |
 | `main/types/css-color.ts` | Is this text a color the app stores, and what is it as numbers? (the picker and the server read one grammar) | `parseColor`, `isColorText` |
 | `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
+| `main/types/views.ts` | A view's layout revision as the number a save counts on from (a stored `"3"` is 3), and whether a value already is one | `layoutRevOf`, `isLayoutRev` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
 | `renderer/lib/age-label.ts` | How long ago, in words | `ageLabel`, `formatAge` |
 | `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push; a fetch with its timeout armed and read, for a request whose reply is not JSON (`fetchWithin`) | `applyReplyUnlessPushed`, `fetchWithin` |

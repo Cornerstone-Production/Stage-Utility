@@ -135,6 +135,7 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
         presets = await stageController.overwritePreset(id, body.overwriteFromDisplayId);
       }
       if (named.name !== undefined) presets = await stageController.renamePreset(id, named.name);
+      else if (body.slots === undefined && typeof body.overwriteFromDisplayId !== "string") await stageController.requirePreset(id);
       json(res, readablePresets(presets));
       return;
     }

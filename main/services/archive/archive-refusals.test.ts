@@ -22,6 +22,7 @@ const { attendanceStore } = await import("../attendance-store.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
 const { baptismStore } = await import("../baptism-store.js");
 const { readArchiveRows } = await import("./archive-rows.js");
+const { appTimeZone, setAppTimeZone } = await import("../app-timezone.js");
 
 const MB = 1024 * 1024;
 
@@ -508,6 +509,49 @@ test("a record whose time does not parse is written as it came and flagged, besi
   await flagged(t, zip, "spl-history.json", KEY, /^startedAt is not a time$/);
   assert.ok(await splHistoryStore.get(other));
   assert.equal((await splHistoryStore.get(KEY))?.startedAt, "around nine");
+  await forget(other, KEY);
+});
+
+// An archive's times are stored as the routes that edit a record store one: as
+// toISOString spells the instant, flagged record or not, nested lists included.
+test("an imported record's times are stored as the instant, flagged or not", async (t) => {
+  // Neither this machine's zone nor CI's: an app-zone reading would move the stamp.
+  const was = appTimeZone();
+  setAppTimeZone("Asia/Tokyo");
+  t.after(() => setAppTimeZone(was));
+  const other = "st1:pCanon:t1";
+  // A stored stamp keeps the instant Date.parse reads, as every reader of one
+  // takes it, a spelling with no zone included (this machine's zone, here).
+  const local = new Date(`${DATE}T09:10:00.000Z`);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const noZone = `${local.getFullYear()}-${two(local.getMonth() + 1)}-${two(local.getDate())}T${two(local.getHours())}:${two(local.getMinutes())}`;
+  const item = { itemId: "i1", title: "Welcome", sequence: 0, startedAt: `${DATE}T03:05:00-06:00`, endedAt: noZone };
+  const zip = zipSync({
+    "manifest.json": manifest([
+      { serviceKey: other, serviceDate: DATE, dir: null },
+      { serviceKey: KEY, serviceDate: DATE, dir: null },
+    ]),
+    "stores/spl-history.json": strToU8(
+      JSON.stringify({
+        services: {
+          [other]: splRecord({ serviceKey: other, startedAt: `${DATE}T03:00:00-06:00`, items: [item] }),
+          [KEY]: splRecord({ startedAt: "around nine", endedAt: `${DATE}T04:00:00-06:00` }),
+        },
+      }),
+    ),
+    "stores/attendance-history.json": strToU8(
+      JSON.stringify({ services: { [other]: attendanceRecord({ serviceKey: other, samples: [{ t: new Date(`${DATE}T09:01:00.000Z`).toUTCString(), attendance: 10, occupancy: 9 }] }) } }),
+    ),
+  });
+  await flagged(t, zip, "spl-history.json", KEY, /^startedAt is not a time$/);
+  const good = (await splHistoryStore.get(other))!;
+  assert.deepEqual(
+    [good.startedAt, good.items[0]?.startedAt, good.items[0]?.endedAt, (await attendanceStore.get(other))?.samples[0]?.t],
+    [`${DATE}T09:00:00.000Z`, `${DATE}T09:05:00.000Z`, `${DATE}T09:10:00.000Z`, `${DATE}T09:01:00.000Z`],
+    "an imported time was stored as it came",
+  );
+  const odd = (await splHistoryStore.get(KEY))!;
+  assert.deepEqual([odd.startedAt, odd.endedAt], ["around nine", `${DATE}T10:00:00.000Z`], "a flagged record's good time was stored as it came");
   await forget(other, KEY);
 });
 

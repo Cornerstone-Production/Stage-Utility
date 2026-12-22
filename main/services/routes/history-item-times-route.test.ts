@@ -31,6 +31,7 @@ const { addBroadcastListener } = await import("../broadcaster.js");
 const { handlerErrorStatus } = await import("../remote-server.js");
 const { errorMessage } = await import("../errors.js");
 const { serviceDirPath } = await import("../archive/archive-paths.js");
+const { appTimeZone, setAppTimeZone } = await import("../app-timezone.js");
 
 const KEY = "st1:plan9:evening";
 const WINDOW_START = "2026-09-17T20:15:00.000Z";
@@ -90,9 +91,9 @@ async function seed(): Promise<void> {
  * the dispatcher's own exported handlerErrorStatus rather than a second copy of
  * the mapping, which is what that export is for.
  */
-async function post(body: unknown) {
+async function post(body: unknown, to = "/api/history/item-times") {
   try {
-    return await callRoute(historyRoutes, "/api/history/item-times", { method: "POST", body });
+    return await callRoute(historyRoutes, to, { method: "POST", body });
   } catch (err) {
     const message = errorMessage(err);
     return { status: handlerErrorStatus(err), body: message, json: { error: message } };
@@ -385,5 +386,130 @@ describe("the hello burst", () => {
     const payload = JSON.parse(frame!.serialized) as ServiceTimeline;
     assert.equal(payload.items[0].actualDurationSec, 120, "the hello burst hydrated the RECORDED 682s");
     assert.ok(payload.items[0].editedFrom, "and carried no editedFrom for the row's marker");
+  });
+});
+
+// Stamps are stored as toISOString spells them, so the records compare and sort as
+// instants: an override restating the recorded time in another spelling is no edit.
+describe("a time an edit stores", () => {
+  beforeEach(async () => {
+    idle();
+    await serviceTimelineStore.delete(KEY);
+    await seed();
+  });
+
+  it("an item time with an offset is stored as the instant, and restating the recording is no edit", async () => {
+    // FIXED_END and WINDOW_START, spelled in Central daylight time.
+    const out = await post({ serviceKey: KEY, itemId: "vid-1", sequence: 0, startedAt: "2026-09-17T15:15:00-05:00", endedAt: "2026-09-17T15:17:00-05:00" });
+    assert.equal(out.status, 200, out.body);
+    const stored = (await serviceTimelineStore.get(KEY))!;
+    assert.deepEqual(
+      stored.itemTimeEdits?.map((e) => [e.startedAt, e.endedAt]),
+      [[WINDOW_START, FIXED_END]],
+      "the stamps were stored as sent, not as the instant",
+    );
+    assert.equal((out.json as ServiceTimeline).items[0].editedFrom?.startedAt, WINDOW_START);
+  });
+
+  it("a window with an offset is stored as the instant", async () => {
+    const out = await post({ serviceKey: KEY, startedAt: "2026-09-17T15:10:00-05:00", endedAt: "2026-09-17T16:45:00-05:00" }, "/api/history/window");
+    assert.equal(out.status, 200, out.body);
+    const stored = (await serviceTimelineStore.get(KEY))!;
+    assert.deepEqual([stored.startedAt, stored.endedAt], ["2026-09-17T20:10:00.000Z", WINDOW_END], "the window was stored as sent, not as the instant");
+  });
+});
+
+// A stamp sent with no zone is a wall-clock reading in the app time zone, never
+// the host's: servers run UTC and the operator who typed it did not. Tokyo is
+// neither this machine's zone nor CI's, so a read in the host zone fails here.
+describe("a time sent with no zone", () => {
+  beforeEach(async () => {
+    idle();
+    await serviceTimelineStore.delete(KEY);
+    await seed();
+  });
+
+  it("is read in the app time zone, for the window and an item", async (t) => {
+    const was = appTimeZone();
+    setAppTimeZone("Asia/Tokyo");
+    t.after(() => setAppTimeZone(was));
+    // 05:17 on the 18th in Tokyo is FIXED_END.
+    const item = await post({ serviceKey: KEY, itemId: "vid-1", sequence: 0, endedAt: "2026-09-18T05:17:00" });
+    assert.equal(item.status, 200, item.body);
+    const window = await post({ serviceKey: KEY, endedAt: "2026-09-18 06:50" }, "/api/history/window");
+    assert.equal(window.status, 200, window.body);
+    const stored = (await serviceTimelineStore.get(KEY))!;
+    assert.deepEqual(
+      [stored.itemTimeEdits?.[0]?.endedAt, stored.endedAt],
+      [FIXED_END, "2026-09-17T21:50:00.000Z"],
+      "a stamp with no zone was not read in the app time zone",
+    );
+  });
+});
+
+/** `ms` as a wall-clock reading in this machine's zone, with no zone on it. */
+function hostWall(ms: number): string {
+  const d = new Date(ms);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+
+// Beta took any spelling Date.parse read, so an override stored then can be in
+// one canonicalInstant does not take. An edit of the other field keeps it, and
+// writes it back as the instant.
+describe("an override stored in an older spelling", () => {
+  beforeEach(async () => {
+    idle();
+    await serviceTimelineStore.delete(KEY);
+    await seed();
+  });
+
+  for (const [spelling, start] of [
+    ["a space for the T", "2026-09-17 20:16:00Z"],
+    ["a date as toUTCString writes it", "Thu, 17 Sep 2026 20:16:00 GMT"],
+    // No zone: every reader of a stored stamp takes Date.parse's reading, the
+    // host's, so that is the instant kept, whatever the app zone. Spelled in this
+    // machine's own zone so it names 20:16 UTC here and on CI alike.
+    ["no zone, kept as the instant its readers take", hostWall(Date.parse("2026-09-17T20:16:00.000Z"))],
+  ] as const) {
+    it(`does not block an end-only edit: ${spelling}`, async (t) => {
+      const was = appTimeZone();
+      setAppTimeZone("Asia/Tokyo");
+      t.after(() => setAppTimeZone(was));
+      const tl = (await serviceTimelineStore.get(KEY))!;
+      tl.itemTimeEdits = [{ itemId: "vid-1", sequence: 0, startedAt: start, editedAt: WINDOW_START }];
+      await serviceTimelineStore.upsert(tl);
+      const out = await post({ serviceKey: KEY, itemId: "vid-1", sequence: 0, endedAt: FIXED_END });
+      assert.equal(out.status, 200, out.body);
+      const stored = (await serviceTimelineStore.get(KEY))!;
+      assert.deepEqual(
+        stored.itemTimeEdits?.map((e) => [e.startedAt, e.endedAt]),
+        [["2026-09-17T20:16:00.000Z", FIXED_END]],
+        "the older start was not kept as the instant it names",
+      );
+    });
+  }
+});
+
+// An edit of a service nothing was recorded for answered 200 having changed
+// nothing, so the history page said "Attendance recalculated" over no record.
+describe("an edit of a service with no recording", () => {
+  beforeEach(async () => {
+    idle();
+    await serviceTimelineStore.delete(KEY);
+    await seed();
+  });
+
+  it("answers 404 for the window, a recalculation and an item's counting", async () => {
+    const unknown = "st1:plan404:never";
+    const answers = {
+      window: (await post({ serviceKey: unknown, startedAt: WINDOW_START }, "/api/history/window")).status,
+      recalc: (await post({ serviceKey: unknown }, "/api/history/recalc")).status,
+      counted: (await post({ serviceKey: unknown, itemId: "vid-1", counted: false }, "/api/history/item-counted")).status,
+      countedUnknownItem: (await post({ serviceKey: KEY, itemId: "no-such-item", counted: false }, "/api/history/item-counted")).status,
+      recalcNoAttendance: (await post({ serviceKey: KEY }, "/api/history/recalc")).status,
+    };
+    assert.deepEqual(answers, { window: 404, recalc: 404, counted: 404, countedUnknownItem: 404, recalcNoAttendance: 404 });
+    assert.equal((await post({ serviceKey: KEY, itemId: "vid-1", counted: false }, "/api/history/item-counted")).status, 200, "a known item's counting still saves");
   });
 });
