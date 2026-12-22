@@ -14,7 +14,9 @@ final class CEFWindowlessSurface: CEFPage, WebSurface {
   var onPicture: ((IOSurfaceRef) -> Void)?
 
   var hostView: NSView { offscreen }
+  /// Decided as the surface is made, so never changed after it.
   private(set) var problems: [String] = []
+  var onProblemsChange: (@MainActor () -> Void)?
 
   /// The browser is made at once, on about:blank, and freed in `stop`, after the
   /// frame clock has stopped calling `begin_frame` (see CardOutput).
