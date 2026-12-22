@@ -191,7 +191,8 @@ test("an empty raw body is a zero-length array, not a throw", async () => {
 // to four times that at its peak, on a Pi. A heap reading cannot show a peak that
 // lives for one synchronous step, so the seam is the calls themselves: every
 // buffer at least `size` bytes long that Buffer or a typed array allocates or
-// copies while the reader runs, by the call that made it. A call made inside
+// copies while the reader runs (the Uint8Array constructor included), by the
+// call that made it. A call made inside
 // another (Buffer.concat allocating its result) is the outer call's.
 type Made = { readonly list: string[]; restore(): void };
 function recordBigBuffers(size: number): Made {
@@ -227,7 +228,25 @@ function recordBigBuffers(size: number): Made {
       return out;
     });
   });
-  return { list, restore: () => mocks.forEach((m) => m.mock.restore()) };
+  // `new Uint8Array(body)` copies too, and a constructor cannot be mocked: the
+  // global is swapped for a proxy that records it. Buffer's own code holds its
+  // own reference, so only code naming the global goes through this.
+  const RealUint8Array = globalThis.Uint8Array;
+  globalThis.Uint8Array = new Proxy(RealUint8Array, {
+    construct(target, args, newTarget) {
+      const out = Reflect.construct(target, args, newTarget) as Uint8Array;
+      // Over an ArrayBuffer it is a view, not a copy.
+      if (depth === 0 && !(args[0] instanceof ArrayBuffer) && out.byteLength >= size) list.push(`new Uint8Array ${out.byteLength}`);
+      return out;
+    },
+  });
+  return {
+    list,
+    restore: () => {
+      globalThis.Uint8Array = RealUint8Array;
+      mocks.forEach((m) => m.mock.restore());
+    },
+  };
 }
 
 async function wholeBodyBuffers(body: string, headers: Record<string, string>, read: (req: http.IncomingMessage) => Promise<unknown>): Promise<string[]> {

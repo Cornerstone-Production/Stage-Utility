@@ -201,7 +201,7 @@ export function pcoReadFailed(res: http.ServerResponse, what: string, err: unkno
 
 /** Every body needs a ceiling because the server has no auth and curl sends no Origin. */
 export const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
-/** Held once in memory (readRawBody), so sized for a Pi. Larger uploads need streaming. */
+/** Held in memory (readRawBody: one buffer, about one and a half times the body at its peak), so sized for a Pi. Larger uploads need streaming. */
 export const MAX_UPLOAD_BODY_BYTES = 128 * 1024 * 1024;
 
 /** Raised per route to fit what the image store accepts (bodyLimits.test.ts). */
