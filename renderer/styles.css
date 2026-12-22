@@ -229,8 +229,6 @@
   /* Tier 1 — brand primitives */
   --live-9: #22c55e;   /* emerald — chosen live-accent fill (dots, tile tints) */
   --live-11: #86efac;  /* emerald — live-accent text (LIVE, on-pace countdown) */
-  --cyan-9: #22d3d3;   /* reserved palette color — saved for future use */
-  --cyan-11: #99f0f0;
 
   /* Tier 2 — semantic tokens. Settings LIGHT defaults are explicit neutral hex
      matching the approved mockup (a true neutral — NOT slate/tinted). `.dark`
@@ -367,8 +365,6 @@
      `font-title` to avoid churn across call sites. */
   .font-title { font-family: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif; }
 
-  .text-large-title  { font-size: 34px; line-height: 41px; }
-  .text-title1       { font-size: 28px; line-height: 34px; }
   .text-title2       { font-size: 22px; line-height: 28px; }
   .text-title3       { font-size: 20px; line-height: 25px; }
   .text-headline     { font-size: 17px; line-height: 22px; font-weight: 600; }

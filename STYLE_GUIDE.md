@@ -63,8 +63,6 @@ needs emphasis). There is no separate display/brand face.
 
 | Class | Size / LH | Notes |
 |---|---|---|
-| `text-large-title` | 34 / 41 | |
-| `text-title1` | 28 / 34 | |
 | `text-title2` | 22 / 28 | |
 | `text-title3` | 20 / 25 | section headings |
 | `text-headline` | 17 / 22, **600** | strong label |
@@ -390,7 +388,7 @@ repo generic while letting any deployment look like itself.
 
 | Area | File |
 |---|---|
-| Tokens, fonts, type scale, `.su-card` material, `.glass-*` legacy | `renderer/styles.css` |
+| Tokens, fonts, type scale, `.su-card` material | `renderer/styles.css` |
 | Theme boot (no-flash) | `index.html` (`.kiosk`), `settings-window.html` (`.dark`) |
 | UI primitives | `renderer/components/ui/*` |
 | Accent picker | `renderer/settings/sections/branding-section.tsx` |
@@ -408,9 +406,3 @@ repo generic while letting any deployment look like itself.
 - **Phase 4 — custom-layout editor polish.** The dense `layout-editor.tsx` still needs
   the material-ramp + accent + field-grouping treatment (group the ~17 flat style
   fields; surface presets on the new ramp; Layers-panel tidy). No behavior change planned.
-- **`.glass-*` holdouts.** The legacy `.glass-card` / `.glass-dark` / `.glass-sheen`
-  utilities remain defined in `renderer/styles.css` but are effectively unused now that
-  the kiosk cards migrated to `.su-card` (`slot-panel.tsx` even documents deliberately
-  skipping `.glass-card`). They're pending removal once confirmed dead. (The
-  `glass-green/red/amber` entries in `layout-editor.tsx` are preset *labels*, not the CSS
-  utility.)
