@@ -66,10 +66,10 @@ export async function collectBundleParts(
     ...refs.embeddedViewIds.map((id) => byId.get(id)).filter((v) => !!v),
   ];
 
-  await notesStore.init();
+  const stored = new Map(Object.entries(await notesStore.current()));
   const notes: Record<string, unknown> = {};
   for (const id of refs.objectIds) {
-    const n = notesStore.get(id);
+    const n = stored.get(id);
     if (n && Object.keys(n).length) notes[id] = n;
   }
 

@@ -3,7 +3,9 @@ import { SennheiserSscBase, buildQuery, clampBars, formatSscFrequency, numOrNull
 import { arr } from "../../types/json-read.js";
 
 type EwdxModel = "EM2" | "EM4" | "CHG70N";
-const SUBSCRIBE_LIFETIME_S = 15; // renewed each poll tick (default 3s) — well within lifetime
+const SUBSCRIBE_LIFETIME_S = 15;
+/** Renew this long before the lifetime lapses, so one lost datagram does not leave a gap. */
+const RENEW_MARGIN_MS = 5_000;
 
 export class SennheiserEwDx extends SennheiserSscBase {
   readonly id = "sennheiser-ewdx";
@@ -30,6 +32,10 @@ export class SennheiserEwDx extends SennheiserSscBase {
 
   protected onConnected(): void {
     this.subscribe();
+  }
+  /** The meter rate, or sooner: a subscription lives 15 s whatever the meter rate is set to. */
+  protected override pollIntervalMs(): number {
+    return Math.min(this.meterRateMs, SUBSCRIBE_LIFETIME_S * 1000 - RENEW_MARGIN_MS);
   }
   protected onPoll(): void {
     this.subscribe(); // renew before the lifetime lapses

@@ -69,6 +69,16 @@ export class ObsCloseError extends Error {
   }
 }
 
+/** A request OBS never answered. OBS answers a status read in milliseconds, so
+ *  this on an otherwise quiet link means the far end is gone (see the keepalive
+ *  in obs-service.ts); a refused request is an ordinary Error. */
+export class ObsTimeoutError extends Error {
+  constructor(requestType: string) {
+    super(`OBS request "${requestType}" timed out`);
+    this.name = "ObsTimeoutError";
+  }
+}
+
 /** The close code behind a failure, if it carried one. */
 export function closeCodeOf(err: unknown): number | null {
   return err instanceof ObsCloseError ? err.code : null;
@@ -251,7 +261,7 @@ export class ObsWebSocketAdapter implements ObsAdapter {
       const requestId = String(this.seq++);
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
-        reject(new Error(`OBS request "${requestType}" timed out`));
+        reject(new ObsTimeoutError(requestType));
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(requestId, { resolve, reject, timer });
       const d: Record<string, unknown> = { requestType, requestId };

@@ -13,6 +13,13 @@
 //   trailing newline on the last line — dropping it would lose the last channel
 //   of every imported patch sheet.
 //
+// A file a spreadsheet opens is written with `encodeForSpreadsheet`, which keeps a
+// cell from running as a formula; `parseTable` reads that back to the value. The
+// archive's own files are written with `encodeRow` and read with `parseRows`,
+// untouched: the app reads them back as data, and an apostrophe added there
+// would change what an older archive's rows read as. They do reach a person in
+// the Data archive download (a zip of the raw CSVs), unescaped.
+//
 // Shared with the renderer through the `@main` alias, which Vite derives from
 // tsconfig. Nothing here touches Node, so it bundles.
 
@@ -29,9 +36,28 @@ export function encodeRow(values: (string | number | null | undefined)[]): strin
   return values.map(encodeCell).join(",") + "\n";
 }
 
-/** A whole document. Every row terminated, so it can be appended to safely. */
-export function encodeRows(rows: (string | number | null | undefined)[][]): string {
-  return rows.map(encodeRow).join("");
+/**
+ * A text cell a spreadsheet would run as a formula: one starting with `=`, `+`,
+ * `-`, `@`, a tab or a carriage return (OWASP's list). Apostrophes before one
+ * count too, so a cell that already starts with the escape keeps it on the way
+ * back (see `parseTable`).
+ */
+const FORMULA_START = /^'*[=+\-@\t\r]/;
+
+/**
+ * A whole document for a person to open in Excel or Sheets. Every row
+ * terminated, the last too: importers read a missing final newline as truncation.
+ *
+ * A Planning Center label like `=HYPERLINK(...)` would otherwise run as a formula
+ * on the machine that opens the export. A text cell that starts like one goes out
+ * with a leading `'`, which a spreadsheet takes as "this is text". Numbers are
+ * left alone: a negative number is not a formula. Stored data never changes; this
+ * is only what the file says.
+ */
+export function encodeForSpreadsheet(rows: (string | number | null | undefined)[][]): string {
+  return rows
+    .map((row) => encodeRow(row.map((v) => (typeof v === "string" && FORMULA_START.test(v) ? `'${v}` : v))))
+    .join("");
 }
 
 /**
@@ -42,8 +68,10 @@ export function encodeRows(rows: (string | number | null | undefined)[][]): stri
  * taken verbatim, including CR and LF, so a cell holding a line break survives
  * exactly as written.
  */
-function scan(text: string): { rows: string[][]; partial: string[] | null } {
+function scan(text: string): { rows: string[][]; partial: string[] | null; end: number } {
   const rows: string[][] = [];
+  /** Where the last complete row ends: everything after it is the partial. */
+  let end = 0;
   let row: string[] = [];
   let cell = "";
   let quoted = false;
@@ -75,12 +103,13 @@ function scan(text: string): { rows: string[][]; partial: string[] | null } {
       row = [];
       cell = "";
       started = false;
+      end = i + 1;
     } else {
       cell += c;
       started = true;
     }
   }
-  return { rows, partial: started || row.length > 0 ? [...row, cell] : null };
+  return { rows, partial: started || row.length > 0 ? [...row, cell] : null, end };
 }
 
 /**
@@ -94,6 +123,15 @@ export function parseRows(text: string): string[][] {
   return scan(text).rows;
 }
 
+/**
+ * How much of `text` is complete rows: the index just past the last row's
+ * terminator, so `text.slice(end)` is the line parseRows drops. Equal to the
+ * length when the text ends on a terminator.
+ */
+export function completeRowsEnd(text: string): number {
+  return scan(text).end;
+}
+
 /** Is every cell in this row blank? A file's trailing blank lines are not data. */
 function isBlank(row: string[]): boolean {
   return !row.some((c) => c.trim() !== "");
@@ -105,10 +143,15 @@ function isBlank(row: string[]): boolean {
  * Headers are trimmed — a stray space around a column name should still
  * auto-map — but the data is not, because a leading space in a channel label is
  * the operator's and not ours to remove.
+ *
+ * The `'` that `encodeForSpreadsheet` puts before a formula-like cell is taken
+ * off again, so an exported sheet re-imports as the values it was made from.
  */
 export function parseTable(text: string): { headers: string[]; rows: string[][] } {
   const { rows, partial } = scan(text);
-  const all = (partial ? [...rows, partial] : rows).filter((r) => !isBlank(r));
+  const all = (partial ? [...rows, partial] : rows)
+    .filter((r) => !isBlank(r))
+    .map((r) => r.map((c) => (c.startsWith("'") && FORMULA_START.test(c) ? c.slice(1) : c)));
   const headers = (all.shift() ?? []).map((h) => h.trim());
   return { headers, rows: all };
 }

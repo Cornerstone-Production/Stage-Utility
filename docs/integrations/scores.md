@@ -101,7 +101,9 @@ One timer, and the cadence depends on what is actually happening:
 
 Only leagues with a followed team are asked at all, and one league failing does
 not blank the others: the Integrations row shows the failure while the board
-stays up, and reads connected again on the first poll every league answers. Broadcasts go out on change only, so a poll that found
+stays up, and reads connected again on the first poll every league answers. A
+league that answers with no followed games has answered: the board goes offline
+only when no league answered at all. Broadcasts go out on change only, so a poll that found
 nothing new is not an update to every display.
 
 The listed start is when the two-minute tier ends, not when it stops mattering.

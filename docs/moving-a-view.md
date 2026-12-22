@@ -148,7 +148,17 @@ A file is checked whole before anything is written, and one with a section of
 the wrong shape is refused with the field named. An OSC or RossTalk target must
 carry an id, a name and a config, and the config is held to the rules the target's
 own edit form applies (a port is a whole number from 1 to 65535, a RossTalk family
-is `carbonite` or `ultrix`).
+is `carbonite` or `ultrix`). Each view is held to the check a config restore
+applies to a stored view (its kind, layout, slot board, ServiceCue layout, NDI
+source, flags, calendar lists and surface), so the file is refused naming the
+view and the field rather than storing a view a later restore would have to clean
+or leave out.
+
+Once the views have landed, a later write that fails (the notes, the ServiceCue
+layouts, the OSC or RossTalk targets, the patch variants, the presets) does not
+fail the import: it is named in the report's `skipped` and on a `[view-import]`
+line, and what did land stays. Importing the file again would add its views a
+second time.
 
 It contains no credentials. Passwords live in the encrypted secrets store, which
 nothing in an export reads.
