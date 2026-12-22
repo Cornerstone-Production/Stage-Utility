@@ -746,6 +746,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/file-exists.ts` | Is there a file at this path? | `fileExists` |
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
 | `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons) | `scanSource` |
+| `main/services/fixtures/own-process.ts` | A process a test started: reading its pid file, signalling it, ending it at teardown | `readPidFile` (waits for the whole number, not the file), `pidOrThrow` around any pid a test signals itself, `ownProcess` with `killIfStillOurs` |
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/image-files.ts` | Raster dimensions declared in an image header | `imageDimensions` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
