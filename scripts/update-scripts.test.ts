@@ -830,6 +830,13 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.match(r.log, new RegExp(`\\[update\\] git merge --ff-only ${r.second} \\(${esc(NEXT)}\\)`));
     });
 
+    test("a track switch moves to the commit it verified, even when the tag moves while the signature downloads", () => {
+      const r = runUpdate(script, { ...next, trackSwitch: true, tagMovedDuringVerify: true });
+      assert.equal(r.head, r.second, "the checkout is on the signed commit");
+      assert.equal(r.readme, "first\n", "nothing of the unsigned commit is in the tree");
+      assert.match(r.log, new RegExp(`\\[update\\] git checkout -B main ${r.second} \\(${esc(NEXT)}\\)`));
+    });
+
     test("a checkout already past the newest release has nothing to install, and does not fail", () => {
       const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true }, installed: NEXT.slice(1), aheadOfOrigin: true });
       assert.notEqual(r.head, r.second, "the checkout stays on its own commit");
