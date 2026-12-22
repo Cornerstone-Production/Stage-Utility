@@ -25,9 +25,6 @@
 //                                    rule never reconciled, and names the status
 //   cue-access-download.test.tsx     that the Download YAML anchor carries an
 //                                    href and a `download` attribute at all
-//
-// This list said "the IMPORT dialog is the exception", singular, while three
-// more grew beside it.
 
 import { errorMessage } from "@main/services/errors";
 import { defaultStateVariable } from "@main/services/cue-pairs";
