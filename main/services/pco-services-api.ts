@@ -3,7 +3,7 @@
 // (pco-read-cache.ts); every request goes through pco-http.ts.
 
 import type { PcoAttachmentDTO, PcoItemTypeColor, PersonCardDTO, PlanDTO, PlanItemDTO, ServiceTypeDTO, TeamMemberDTO, TeamPositionDTO } from "../types/stage.js";
-import { setAvatarGeometry } from "./avatar-geometry.js";
+import { AVATAR_MAX_PX, setAvatarGeometry } from "./avatar-geometry.js";
 import { errorMessage } from "./errors.js";
 import type { PlanNoteDTO } from "./plan-note-checklist.js";
 import { PEOPLE_API_VERSION, PEOPLE_BASE, PcoNotFoundError, pcoHttp, readPcoPages, type PcoAccount, type PcoNode, type PcoPage, type PcoResponse } from "./pco-http.js";
@@ -113,15 +113,10 @@ function personPhoto(...attrSets: Array<Record<string, unknown> | undefined>): s
   return highResAvatar(url);
 }
 
-/** Near-native size to request from PCO. Source originals are ~1000px square, so
- *  this is the practical ceiling — bigger just upscales. PCO returns a 224×224
- *  thumbnail by default, far too small for the large kiosk cards. */
-const AVATAR_PX = 1000;
-
 /** Upgrade a PCO avatar URL to high resolution. PCO's `?g=WxH#` param controls
  *  geometry (# = centered crop); rewrite an existing geometry or append one. */
 function highResAvatar(url: string): string {
-  return setAvatarGeometry(url, `${AVATAR_PX}x${AVATAR_PX}%23`);
+  return setAvatarGeometry(url, `${AVATAR_MAX_PX}x${AVATAR_MAX_PX}%23`);
 }
 
 /** One PCO plan row → PlanDTO. Shared by the future and past listings. */

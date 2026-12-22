@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import { MAX_LOGO_BYTES, MAX_LOGO_DATA_URL_CHARS } from "../types/limits.js";
 import { iconInput, pngDataUrl } from "./app-icon-fixture.js";
 import { iconBackgrounds, iconToSettings, parseAppIcon, pngSize } from "./app-icon.js";
 
@@ -92,10 +93,15 @@ describe("parseAppIcon", () => {
     );
   });
 
-  test("an image over the 2,000,000 character cap is refused", () => {
-    const huge = `data:image/png;base64,${"A".repeat(2_000_001)}`;
+  test("an image over the data-URL cap is refused, and a file at the byte cap is not", () => {
+    const head = "data:image/png;base64,";
+    const huge = `${head}${"A".repeat(MAX_LOGO_DATA_URL_CHARS - head.length + 1)}`;
     assert.match(rejected({ ...iconInput({ art: huge }) }), /body\.icon\.art too large/);
     assert.match(rejected({ ...iconInput({ original: huge }) }), /body\.icon\.original too large/);
+    // What the browser sends for a logo file of exactly MAX_LOGO_BYTES: not refused for its size.
+    const atCap = `data:image/svg+xml;base64,${Buffer.alloc(MAX_LOGO_BYTES).toString("base64")}`;
+    const r = parseAppIcon({ ...iconInput({ original: atCap }) });
+    assert.ok(r.ok, "an original at the byte cap was refused");
   });
 
   test("the background must be #rrggbb", () => {

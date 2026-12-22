@@ -16,14 +16,11 @@
 // previous tag for a prerelease — the caller decides, because that is the same
 // anchor question the version calculation answers.
 
-import SCOPE_LABEL_FILE from "../main/services/scope-labels.json" with { type: "json" };
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
+import { scopeLabel } from "../main/services/scope-label.ts";
 import { BETA_ONLY_TRAILER, isShownInNotes, parseSubject } from "../main/services/commit-subject.ts";
 import { commits as rangeCommits, overridesFor, releaseNotesDir, retype, type Override } from "./release-overrides.ts";
 
-const SCOPE_LABELS = Object.fromEntries(
-  Object.entries(SCOPE_LABEL_FILE).filter(([k]) => !k.startsWith("_")),
-);
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
@@ -328,21 +325,6 @@ for (const entry of parsed) {
     if (isBuildOutFix(entry, oldScopes)) buildOutImprovements++;
     else improvements.push(line);
   }
-}
-
-/**
- * What to call a scope in something an operator reads.
- *
- * `a11y` is the one that prompted this: it went out in 1.13.0's notes eight
- * times, and it means nothing to anybody who has not written a commit message.
- * The map is shared with main/services/changelog.ts, which formats the same
- * lines for a checkout's update dialog, so the two cannot drift.
- *
- * A scope that is not listed is shown as written — scores, calendar, patch,
- * layout and the rest already say what they are.
- */
-function scopeLabel(scope: string): string {
-  return SCOPE_LABELS[scope.toLowerCase()] ?? scope;
 }
 
 /** A capped bullet list, saying plainly how much was left out. */

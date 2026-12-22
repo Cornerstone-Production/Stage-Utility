@@ -47,10 +47,22 @@
 #      download from), enables it again
 #   T. a token an administrator wrote, in a folder another account made, is not
 #      carried over: a new one is made, and the run says to release the screen
+#   V. the updater refuses a state folder holding a file another account owns
+#   U. the installer, run again as that refusal says, moves that folder aside
+#   O. a state folder made the moment the old one is moved aside is refused, and
+#      nothing is written into it
+#   J. the launcher uses a server file Administrators own, and ignores one another
+#      account owns, finding the server by discovery instead
+#   W. the installer follows no redirect from the server
+#   M. a standard user racing install after install (opening and creating files in
+#      the state folder the whole time) plants nothing and reads no token
 #
-# -InstallerPath runs another installer; -Mutation runs it with one guard cut out
-# (see $Mutations), to show the cases that guard it fail; -Only runs the cases
-# whose letters it names.
+# -InstallerPath runs another installer. -Only runs the cases whose letters it
+# names, and the cases they build on ($Needs: D works on the install C leaves, and
+# so on). -Mutation cuts one guard out of the installer, the updater or the
+# launcher (see $Mutations) and runs only the cases named for it: the run passes
+# when every one of them FAILS, and fails, naming the case, when one passes, so a
+# guard that stopped guarding, or a mutation that stopped matching, is seen.
 #
 # The release signing key is made here, in memory, for this run: only its public
 # half is written, for the installer to fetch. Every failure is collected and
@@ -58,7 +70,7 @@
 #
 # Plain ASCII with no byte-order mark, and it runs under Windows PowerShell 5.1, as
 # the installer does. See scripts/lint-powershell.ps1.
-param([int]$Port = 18788, [string]$InstallerPath = '', [string]$UpdaterPath = '', [string]$Mutation = '', [string[]]$Only = @())
+param([int]$Port = 18788, [string]$InstallerPath = '', [string]$UpdaterPath = '', [string]$LauncherPath = '', [string]$Mutation = '', [string[]]$Only = @())
 
 $ErrorActionPreference = 'Stop'
 
@@ -77,25 +89,68 @@ $Hostile   = 'stagehostile'
 $Served    = Join-Path ([IO.Path]::GetTempPath()) ('kiosk-acl-' + [guid]::NewGuid().ToString('N'))
 $Failures  = New-Object 'System.Collections.Generic.List[string]'
 if (-not $InstallerPath) { $InstallerPath = Join-Path $Kiosk 'install-windows.ps1' }
-$Cases = @($Only)
-# Each guard, and the lines that are it: cut out, the cases named after it fail.
-$Mutations = @{
-  'no-link-check'   = '(?m)^[ \t]*Assert-NotLink \$\w+\r?\n'                    # N
-  'no-owner-check'  = '(?m)^.*-notin \$Owners\) \{ return .* \}\r?\n'           # Q
-  'no-task-enable'  = '(?m)^[ \t]*Enable-KioskTask\r?\n'                          # N, R, S
-  'no-link-flag'    = "'/L', "                                                    # N
-  'no-dacl-restore' = '(?m)^[ \t]*Invoke-AclCommand -Arguments @\(\(Split-Path -Parent \$Dir\), ''/restore''.*\r?\n'   # C, F, P
-  'no-aside-lock'   = '(?m)^[ \t]*Lock-Folder -Dir \$aside .*\r?\n'              # C, F, P
+if (-not $UpdaterPath) { $UpdaterPath = Join-Path $Kiosk 'kiosk-update-windows.ps1' }
+if (-not $LauncherPath) { $LauncherPath = Join-Path $Kiosk 'kiosk-windows.ps1' }
+
+# The cases each case works on what they leave: run with -Only, a case brings these
+# with it. D updates the install C leaves, E opens the folder D's launcher is in, F
+# locks what E opened, I reinstalls over what F locked, G runs the launcher C
+# installed, and U reinstalls over the folder V found a planted file in.
+$Needs = @{ 'D' = @('C'); 'E' = @('C', 'D'); 'F' = @('C', 'D', 'E'); 'I' = @('C', 'D', 'E', 'F'); 'G' = @('C'); 'U' = @('V') }
+
+# The case letters to run for $Only: those, and every case they need, sorted.
+function Expand-Case([string[]]$Only, [hashtable]$Needs) {
+  $all = New-Object 'System.Collections.Generic.SortedSet[string]'
+  foreach ($letter in $Only) {
+    [void]$all.Add($letter)
+    if ($Needs.ContainsKey($letter)) { foreach ($need in $Needs[$letter]) { [void]$all.Add($need) } }
+  }
+  return @($all)
 }
+
+# Each guard: the file it is in, the lines that are it, and the cases that fail when
+# they are cut out.
+$Mutations = @{
+  'no-link-check'           = @('installer', '(?m)^[ \t]*Assert-NotLink \$\w+\r?\n', 'N')
+  'no-owner-check'          = @('installer', '(?m)^.*-notin \$Owners\) \{ return .* \}\r?\n', 'Q')
+  'no-task-enable'          = @('installer', '(?m)^[ \t]*Enable-KioskTask\r?\n', 'N', 'R', 'S')
+  'no-link-flag'            = @('installer', "'/L', ", 'N')
+  'no-setowner-link-flag'   = @('installer', '(?<=''/setowner'', "\*\$AdminsSid", )''/L'', ', 'N')
+  'no-dacl-restore'         = @('installer', '(?m)^[ \t]*Invoke-AclCommand -Arguments @\(\(Split-Path -Parent \$Dir\), ''/restore''.*\r?\n', 'C', 'F', 'P')
+  'no-aside-lock'           = @('installer', '(?m)^[ \t]*Lock-Folder -Dir \$aside .*\r?\n', 'C', 'F', 'P')
+  'no-child-owner-check'    = @('installer', '(?m)^[ \t]*if \(\(Get-Acl -LiteralPath \$child\.FullName\)\.GetOwner.*\r?\n', 'U')
+  'no-appeared-check'       = @('installer', '(?m)^[ \t]*if \(-not \$fresh -and \(-not \$existing -or \$aside\)\) \{\r?\n.*\r?\n[ \t]*\}\r?\n', 'O')
+  'no-redirect-refusal'     = @('installer', ' -MaximumRedirection 0(?= -TimeoutSec)', 'W')
+  'no-updater-child-owner'  = @('updater', '(?m)^[ \t]*if \(\$owner -notin @\(\$SystemSid, \$AdminsSid\)\) \{ return "\$\(\$child\.FullName\) is owned by \$owner" \}\r?\n', 'V')
+  'no-server-owner-check'   = @('launcher', '(?m)^[ \t]*if \(\$owner -and \$owner -notin .*\r?\n', 'J')
+}
+
+# $Path with the mutation's lines cut out, written to a new file whose path is
+# returned. A mutation that cuts nothing is an error: it would prove nothing.
+function Copy-Mutated([string]$Path, [string]$Pattern, [string]$Name) {
+  $text = [IO.File]::ReadAllText($Path)
+  $cut = [regex]::Replace($text, $Pattern, '')
+  if ($cut -eq $text) { throw "mutation $Name cut nothing from $Path" }
+  $copy = Join-Path ([IO.Path]::GetTempPath()) ("$Name-" + [guid]::NewGuid().ToString('N') + '-' + (Split-Path -Leaf $Path))
+  [IO.File]::WriteAllText($copy, $cut)
+  return $copy
+}
+
+$MustFail = @()
 if ($Mutation) {
   if (-not $Mutations.ContainsKey($Mutation)) { throw "no mutation $Mutation; one of $($Mutations.Keys -join ', ')" }
-  $text = [IO.File]::ReadAllText($InstallerPath)
-  $cut = [regex]::Replace($text, $Mutations[$Mutation], '')
-  if ($cut -eq $text) { throw "mutation $Mutation cut nothing from $InstallerPath" }
-  $InstallerPath = Join-Path ([IO.Path]::GetTempPath()) ("install-$Mutation-" + [guid]::NewGuid().ToString('N') + '.ps1')
-  [IO.File]::WriteAllText($InstallerPath, $cut)
+  $target, $pattern, $MustFail = $Mutations[$Mutation]
+  $MustFail = @($MustFail)
+  switch ($target) {
+    'installer' { $InstallerPath = Copy-Mutated -Path $InstallerPath -Pattern $pattern -Name $Mutation }
+    'updater'   { $UpdaterPath = Copy-Mutated -Path $UpdaterPath -Pattern $pattern -Name $Mutation }
+    'launcher'  { $LauncherPath = Copy-Mutated -Path $LauncherPath -Pattern $pattern -Name $Mutation }
+  }
+  if ($Only.Count -eq 0) { $Only = $MustFail }
 }
-if (-not $UpdaterPath) { $UpdaterPath = Join-Path $Kiosk 'kiosk-update-windows.ps1' }
+$Cases = @(Expand-Case $Only $Needs)
+# The cases in which a check failed, or that stopped.
+$FailedCases = New-Object 'System.Collections.Generic.SortedSet[string]'
 # A device id and token in the shapes the installer makes them, and a server id
 # in the shape a server's is.
 $ValidId    = '3f2b8c1e-4d5a-4e6f-8a7b-9c0d1e2f3a4b'
@@ -118,14 +173,17 @@ function Test-That([bool]$Condition, [string]$Text) {
 # One case. One that throws is a failure, and the next case still runs, so a red
 # run shows every check that fails rather than the first.
 function Invoke-Case([string]$Name, [scriptblock]$Body) {
-  if ($Cases.Count -gt 0 -and $Name.Substring(0, 1) -notin $Cases) { return }
+  $letter = $Name.Substring(0, 1)
+  if ($Cases.Count -gt 0 -and $letter -notin $Cases) { return }
   Write-Output "== $Name"
+  $before = $Failures.Count
   try {
     & $Body
   } catch {
     $Failures.Add("$Name stopped: $($_.Exception.Message)")
     Write-Output "FAIL: $Name stopped: $($_.Exception.Message)"
   }
+  if ($Failures.Count -gt $before) { [void]$FailedCases.Add($letter) }
 }
 
 # Every ACE on $Path as 'Allow|Deny <sid> <rights>', sorted, inherited or not.
@@ -159,9 +217,13 @@ function Invoke-AclCommand([string[]]$Arguments) {
 }
 
 # The real installer, in its own process so its exit code is what a person sees.
+# Its stderr lines arrive as error records; each is kept as its own text, since
+# Out-String on a record puts "At ...", "CategoryInfo" and the like inside a
+# message the child already wrapped, between any two of its words.
 function Invoke-Installer {
   $ErrorActionPreference = 'Continue'
-  $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $InstallerPath 2>&1 | Out-String
+  $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $InstallerPath 2>&1 |
+    ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { $_ } } | Out-String
   return [pscustomobject]@{ Exit = $LASTEXITCODE; Output = $out }
 }
 
@@ -181,7 +243,9 @@ function Invoke-UpdaterTask {
 }
 
 # The standard account the hostile cases plant things as, with a random password
-# made here and never written down.
+# made here and never written down. Its credential is kept in memory, for the case
+# that runs a process as it (M).
+$HostileCredential = $null
 function Add-HostileUser {
   $secret = New-Object Security.SecureString
   $random = New-Object byte[] 24
@@ -189,6 +253,77 @@ function Add-HostileUser {
   foreach ($b in $random) { $secret.AppendChar([char](33 + ($b % 94))) }
   foreach ($c in 'aA1!'.ToCharArray()) { $secret.AppendChar($c) }
   New-LocalUser -Name $Hostile -Password $secret -AccountNeverExpires | Out-Null
+  $script:HostileCredential = New-Object Management.Automation.PSCredential($Hostile, $secret)
+}
+
+# Grant $Account "Log on as a batch job", the logon a task with a stored password
+# uses. A fresh standard account does not hold it (Users is not in the default
+# list), and Task Scheduler does not add it when a task is registered from
+# PowerShell, so the task is accepted and then never starts (result 0x41303). It
+# is a logon right, not file access: the account stays a plain member of Users.
+function Grant-BatchLogon([string]$Account) {
+  if (-not ('KioskAclTest.Lsa' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace KioskAclTest {
+  public static class Lsa {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct LsaString { public ushort Length; public ushort MaximumLength; public string Buffer; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ObjectAttributes { public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes; public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService; }
+    [DllImport("advapi32.dll")]
+    static extern uint LsaOpenPolicy(IntPtr system, ref ObjectAttributes attributes, uint access, out IntPtr policy);
+    [DllImport("advapi32.dll")]
+    static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid, LsaString[] rights, uint count);
+    [DllImport("advapi32.dll")]
+    static extern uint LsaClose(IntPtr policy);
+    [DllImport("advapi32.dll")]
+    static extern uint LsaNtStatusToWinError(uint status);
+    public static void AddRight(byte[] sid, string right) {
+      ObjectAttributes attributes = new ObjectAttributes();
+      IntPtr policy;
+      // POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES
+      uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, 0x00000810, out policy);
+      if (status != 0) { throw new System.ComponentModel.Win32Exception((int)LsaNtStatusToWinError(status)); }
+      try {
+        LsaString[] rights = new LsaString[1];
+        rights[0].Buffer = right;
+        rights[0].Length = (ushort)(right.Length * 2);
+        rights[0].MaximumLength = (ushort)((right.Length + 1) * 2);
+        status = LsaAddAccountRights(policy, sid, rights, 1);
+        if (status != 0) { throw new System.ComponentModel.Win32Exception((int)LsaNtStatusToWinError(status)); }
+      } finally {
+        LsaClose(policy);
+      }
+    }
+  }
+}
+'@
+  }
+  $sid = (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier])
+  $bytes = New-Object byte[] $sid.BinaryLength
+  $sid.GetBinaryForm($bytes, 0)
+  [KioskAclTest.Lsa]::AddRight($bytes, 'SeBatchLogonRight')
+}
+
+# What Task Scheduler says about $Task: its state, last run and principal, and its
+# events. The operational channel is off on server images until a case turns it
+# on. Never throws, so a task that did not start still says why.
+function Get-TaskReport([string]$Task) {
+  $lines = New-Object 'System.Collections.Generic.List[string]'
+  try {
+    $t = Get-ScheduledTask -TaskName $Task
+    $info = Get-ScheduledTaskInfo -TaskName $Task
+    $lines.Add("state $($t.State), last run $($info.LastRunTime), result $($info.LastTaskResult), principal $($t.Principal.UserId) $($t.Principal.LogonType) $($t.Principal.RunLevel)")
+  } catch { $lines.Add("task: $($_.Exception.Message)") }
+  try {
+    $events = @(Get-WinEvent -LogName 'Microsoft-Windows-TaskScheduler/Operational' -MaxEvents 200 -ErrorAction Stop |
+      Where-Object { $_.Message -like "*$Task*" } | Select-Object -First 15)
+    foreach ($e in $events) { $lines.Add("event $($e.Id): $(($e.Message -replace '\s+', ' '))") }
+    if ($events.Count -eq 0) { $lines.Add('no Task Scheduler events name it') }
+  } catch { $lines.Add("events: $($_.Exception.Message)") }
+  return ($lines -join "`n")
 }
 
 # The state folders an installer moved aside.
@@ -290,9 +425,19 @@ function Test-AsideLocked([string]$Dir, [string]$Label) {
   Test-That (-not (Test-Path -LiteralPath (Join-Path $Dir 'token'))) "${Label}: no token is left in the folder moved aside"
 }
 
+# Shares the file with a process still writing it (case M's racer appends to its log
+# while this reads), and waits out the moment that process holds it alone.
 function Read-Text([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return '' }
-  return [IO.File]::ReadAllText($Path).Trim()
+  for ($try = 1; ; $try++) {
+    try {
+      $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+      try { return (New-Object IO.StreamReader($stream)).ReadToEnd().Trim() } finally { $stream.Dispose() }
+    } catch [IO.IOException] {
+      if ($try -ge 50) { throw }
+      Start-Sleep -Milliseconds 100
+    }
+  }
 }
 
 # The launcher's task fires every minute as this account; on a runner nobody needs
@@ -331,7 +476,7 @@ New-Item -ItemType Directory -Path $Served | Out-Null
 $Rsa = New-Object Security.Cryptography.RSACryptoServiceProvider 3072
 [IO.File]::WriteAllText((Join-Path $Served 'release-signing.pub.xml'), $Rsa.ToXmlString($false))
 Copy-Item -LiteralPath $UpdaterPath -Destination (Join-Path $Served 'kiosk-update-windows.ps1')
-$Original = [IO.File]::ReadAllBytes((Join-Path $Kiosk 'kiosk-windows.ps1'))
+$Original = [IO.File]::ReadAllBytes($LauncherPath)
 Publish-Launcher $Original
 # The two launchers the updater is offered in D and E, and where it puts them.
 $first = [byte[]]($Original + [Text.Encoding]::ASCII.GetBytes("# acl test: first update`n"))
@@ -350,6 +495,17 @@ $job = Start-Job -ScriptBlock {
     $path = $context.Request.Url.AbsolutePath
     $res = $context.Response
     $body = $null
+    Add-Content -LiteralPath (Join-Path $Dir 'requests.log') -Value $path
+    # With a `redirect` file here (case W), every download is moved to /moved/...,
+    # which serves the same file: an installer that follows it gets the file.
+    if ($path.StartsWith('/moved/')) { $path = $path.Substring(6) }
+    elseif ($path.StartsWith('/kiosk/') -and (Test-Path -LiteralPath (Join-Path $Dir 'redirect'))) {
+      $res.StatusCode = 302
+      $res.RedirectLocation = "http://127.0.0.1:$ListenPort/moved$path"
+      $res.ContentLength64 = 0
+      $res.Close()
+      continue
+    }
     if ($path -eq '/api/machine-updates/check') {
       # The server's answer: the launcher's digest, and update when the PC's differs.
       $bytes = [IO.File]::ReadAllBytes((Join-Path $Dir 'kiosk-windows.ps1'))
@@ -585,6 +741,8 @@ try {
       [IO.File]::WriteAllText($secretToken, $ValidToken)
       $ownerBefore = Get-OwnerSid $secretDir
       $aclBefore = (Get-AceList $secretDir) -join '; '
+      $tokenOwnerBefore = Get-OwnerSid $secretToken
+      $tokenAclBefore = (Get-AceList $secretToken) -join '; '
       New-Item -ItemType Directory -Path $StateDir | Out-Null
       [IO.File]::WriteAllText((Join-Path $StateDir 'device-id'), $ValidId)
       & cmd.exe /c mklink /J "$(Join-Path $StateDir 'browser')" "$secretDir" | Out-Null
@@ -599,6 +757,10 @@ try {
       Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'browser'))) 'the junction is not in the state folder'
       Test-That ((Get-OwnerSid $secretDir) -eq $ownerBefore -and ((Get-AceList $secretDir) -join '; ') -eq $aclBefore) 'the junction target keeps its owner and ACL'
       Test-That ((Read-Text (Join-Path $secretDir 'keep')) -eq 'untouched') 'the junction target keeps what is in it'
+      # What the symbolic link pointed to: neither written through, nor taken over.
+      Test-That ((Read-Text $secretToken) -eq $ValidToken) 'the symbolic link target keeps what is in it'
+      Test-That ((Get-OwnerSid $secretToken) -eq $tokenOwnerBefore) "the symbolic link target keeps its owner ($(Get-OwnerSid $secretToken), was $tokenOwnerBefore)"
+      Test-That (((Get-AceList $secretToken) -join '; ') -eq $tokenAclBefore) 'the symbolic link target keeps its ACL'
       Test-Locked $StateDir
     } finally {
       Clear-KioskInstall
@@ -618,6 +780,10 @@ try {
     $outside = Join-Path ([IO.Path]::GetTempPath()) ('kiosk-acl-outside-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $outside | Out-Null
     [IO.File]::WriteAllText((Join-Path $outside 'token'), $ValidToken)
+    # Owned by this account, not Administrators: an elevated account's folder is
+    # Administrators' already, so a /setowner Administrators that followed the link
+    # would change nothing to see (-Mutation no-setowner-link-flag).
+    Invoke-AclCommand -Arguments @($outside, '/setowner', "*$Me", '/Q')
     $ownerBefore = Get-OwnerSid $outside
     $aclBefore = (Get-AceList $outside) -join '; '
     # The whole installer, with its move made the moment an attacker swaps the moved
@@ -787,6 +953,280 @@ function Move-StateDirAside([string]$From, [string]$To) {
       Remove-LocalUser -Name $Hostile
     }
   }
+
+  # -- V. The updater and a file another account owns -------------------------------
+  Invoke-Case 'V. the updater refuses a state folder holding a file another account owns' {
+    Clear-KioskInstall
+    Publish-Launcher $Original
+    $run = Invoke-Installer
+    Disable-KioskTask
+    Test-That ($run.Exit -eq 0) "the installer succeeds (exit $($run.Exit))"
+    # The folder's own ACL as the installer left it; only the file is somebody
+    # else's. It stays theirs once the account is gone: the owner is a SID.
+    Add-HostileUser
+    try {
+      $planted = Join-Path $StateDir 'server'
+      [IO.File]::WriteAllText($planted, 'http://192.0.2.66:8788')
+      Invoke-AclCommand -Arguments @($planted, '/setowner', $Hostile, '/Q')
+    } finally {
+      Remove-LocalUser -Name $Hostile
+    }
+    Publish-Launcher $second
+    $result = Invoke-UpdaterTask
+    $status = Get-Content -LiteralPath (Join-Path $AppDir 'status.json') -Raw | ConvertFrom-Json
+    Write-Output "updater task result $result, status $($status | ConvertTo-Json -Compress)"
+    Test-That ($status.state -eq 'failed') "the updater refused (state $($status.state): $($status.detail))"
+    Test-That ($status.detail -match 'server is owned by') "the refusal names the file and its owner (detail: $($status.detail))"
+    Test-That ([Convert]::ToBase64String([IO.File]::ReadAllBytes($launcher)) -eq [Convert]::ToBase64String($Original)) 'kiosk.ps1 is unchanged'
+  }
+
+  # -- U. The installer, after V ---------------------------------------------------
+  Invoke-Case 'U. the installer, run again as that refusal says, moves the folder with the planted file aside' {
+    try {
+      $before = @(Get-AsideFolder | ForEach-Object { $_.FullName })
+      $token = Read-Text (Join-Path $StateDir 'token')
+      $run = Invoke-Installer
+      Disable-KioskTask
+      Write-Output $run.Output
+      Test-That ($run.Exit -eq 0) "the reinstall succeeds (exit $($run.Exit))"
+      $new = @(Get-NewAsideFolder $before)
+      Test-That ($new.Count -eq 1) 'the folder was not taken as locked, and was moved aside'
+      Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'server'))) 'the planted server file is not in the state folder'
+      Test-That ((Read-Text (Join-Path $StateDir 'token')) -eq $token) 'the token an administrator wrote is kept'
+      Test-Locked $StateDir
+      foreach ($item in @(Get-ChildItem -LiteralPath $StateDir -Force)) {
+        $owner = Get-OwnerSid $item.FullName
+        Test-That ($owner -in @($System, $Admins)) "$($item.FullName) is owned by SYSTEM or Administrators ($owner)"
+      }
+    } finally {
+      Clear-KioskInstall
+    }
+  }
+
+  # -- O. A folder made the moment the old one is moved aside -------------------------
+  Invoke-Case 'O. a state folder made the moment the old one is moved aside is refused, and nothing is written into it' {
+    Clear-KioskInstall
+    # An older installer's folder, so this run moves it aside.
+    New-Item -ItemType Directory -Path $StateDir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $StateDir 'device-id'), $ValidId)
+    [IO.File]::WriteAllText((Join-Path $StateDir 'token'), $ValidToken)
+    # The whole installer, with a new folder made at the old one's path the moment
+    # it is moved, as another account could (any user may make a folder in
+    # ProgramData), with a server address planted in it.
+    $lines = [IO.File]::ReadAllLines($InstallerPath)
+    $upTo = [Array]::FindIndex($lines, [Predicate[string]] { param($l) $l.StartsWith('$isAdmin = ') })
+    if ($upTo -lt 1) { throw "no `$isAdmin line in $InstallerPath to put the swap before" }
+    $probe = Join-Path ([IO.Path]::GetTempPath()) ('kiosk-acl-made-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $swap = @'
+function Move-StateDirAside([string]$From, [string]$To) {
+  [IO.Directory]::Move($From, $To)
+  New-Item -ItemType Directory -Path $From | Out-Null
+  [IO.File]::WriteAllText((Join-Path $From 'server'), 'http://192.0.2.66:8788')
+}
+'@
+    [IO.File]::WriteAllText($probe, (($lines[0..($upTo - 1)] -join "`n") + "`n" + $swap + "`n" + ($lines[$upTo..($lines.Count - 1)] -join "`n") + "`n"))
+    Register-ScheduledTask -TaskName 'StageUtilityKiosk' -Action (New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0') `
+      -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
+    try {
+      $ErrorActionPreference = 'Continue'
+      $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $probe 2>&1 | Out-String
+      $code = $LASTEXITCODE
+      $ErrorActionPreference = 'Stop'
+      Write-Output $out
+      Test-That ($code -ne 0 -and $out -match 'made\s+by\s+something\s+else') "the installer refuses a folder made while it ran (exit $code)"
+      Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'token'))) 'no token was written into it'
+      Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'kiosk.ps1'))) 'no launcher was written into it'
+      Test-That ((Get-ScheduledTask -TaskName 'StageUtilityKiosk').State -ne 'Disabled') 'the logon task is enabled again'
+    } finally {
+      Remove-Item -LiteralPath $probe -Force
+      Clear-KioskInstall
+    }
+  }
+
+  # -- J. The launcher and the server file's owner -----------------------------------
+  # The launcher runs as this account, as the logon task runs it, until it has
+  # written its start page, which says which server it chose; then it is stopped,
+  # and the browser it started, by process id.
+  function Invoke-LauncherUntil([int]$Seconds) {
+    foreach ($f in @('start.html', 'kiosk.log')) {
+      $file = Join-Path $LocalDir $f
+      if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+    }
+    $process = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden `
+      -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"")
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while (-not (Test-Path -LiteralPath (Join-Path $LocalDir 'start.html')) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    Start-Sleep -Seconds 1
+    if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+    $profileDir = Join-Path $LocalDir 'browser'
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 'msedge.exe'")) {
+      if ($p.CommandLine -and $p.CommandLine.Contains($profileDir)) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
+    return [pscustomobject]@{ Start = Read-Text (Join-Path $LocalDir 'start.html'); Log = Read-Text (Join-Path $LocalDir 'kiosk.log') }
+  }
+
+  Invoke-Case 'J. the launcher uses a server file Administrators own, and ignores one another account owns' {
+    Clear-KioskInstall
+    Publish-Launcher $Original
+    $run = Invoke-Installer
+    Disable-KioskTask
+    Test-That ($run.Exit -eq 0) "the installer succeeds (exit $($run.Exit))"
+    Add-HostileUser
+    try {
+      $serverFile = Join-Path $StateDir 'server'
+      [IO.File]::WriteAllText($serverFile, $env:STAGE_DOWNLOAD_FROM)
+      Invoke-AclCommand -Arguments @($serverFile, '/setowner', "*$Admins", '/Q')
+      $got = Invoke-LauncherUntil 60
+      Test-That ($got.Start -match ('var server = "' + [regex]::Escape($env:STAGE_DOWNLOAD_FROM) + '"')) "Administrators' server file is used (start page: $($got.Start.Length) characters, log: $($got.Log))"
+      Test-That ($got.Log -notmatch 'ignored') 'and nothing is ignored'
+
+      Invoke-AclCommand -Arguments @($serverFile, '/setowner', $Hostile, '/Q')
+      $got = Invoke-LauncherUntil 15
+      Test-That ($got.Log -match 'ignored .*server, as it is owned by S-1-5-21-[0-9-]+, not SYSTEM or Administrators; finding the server by discovery instead') "the other account's server file is ignored, and says so (log: $($got.Log))"
+      Test-That (-not $got.Start) 'no page is opened on the address it names (nothing answers discovery here)'
+    } finally {
+      Clear-KioskInstall
+      Remove-LocalUser -Name $Hostile
+    }
+  }
+
+  # -- W. A redirect from the server ---------------------------------------------------
+  Invoke-Case 'W. the installer follows no redirect from the server' {
+    Clear-KioskInstall
+    Publish-Launcher $Original
+    $flag = Join-Path $Served 'redirect'
+    $requests = Join-Path $Served 'requests.log'
+    [IO.File]::WriteAllText($flag, '')
+    if (Test-Path -LiteralPath $requests) { Remove-Item -LiteralPath $requests -Force }
+    try {
+      $run = Invoke-Installer
+      Disable-KioskTask
+      Write-Output $run.Output
+      Test-That ($run.Exit -ne 0) "the installer stops at a redirect (exit $($run.Exit))"
+      Test-That (-not (Test-Path -LiteralPath $launcher)) 'no launcher was installed'
+      $moved = @(Get-Content -LiteralPath $requests | Where-Object { $_ -like '/moved/*' })
+      Test-That ($moved.Count -eq 0) "the address it was moved to was never asked ($($moved -join ', '))"
+    } finally {
+      Remove-Item -LiteralPath $flag -Force
+      Clear-KioskInstall
+    }
+  }
+
+  # -- M. A standard user racing installs -----------------------------------------------
+  # A process running as a standard account, started before the installs and
+  # stopped after, loops on making the state folder, creating a file in it and
+  # opening its token. Whatever moment it lands in, each install either ends
+  # locked with nothing of that account's in it, or stops saying why; and the
+  # token, which that account never could read, it never reads.
+  Invoke-Case 'M. a standard user racing install after install plants nothing and reads no token' {
+    Clear-KioskInstall
+    Publish-Launcher $Original
+    Add-HostileUser
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $Hostile
+    $raceDir = Join-Path $env:SystemDrive ('kiosk-acl-race-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $raceDir | Out-Null
+    Invoke-AclCommand -Arguments @($raceDir, '/grant', "${Hostile}:(OI)(CI)M", '/Q')
+    $out = Join-Path $raceDir 'race.log'
+    $stop = Join-Path $raceDir 'stop'
+    # While this is here the racing process waits, so clearing an install between
+    # runs is not itself a race.
+    $pause = Join-Path $raceDir 'pause'
+    $racer = Join-Path $raceDir 'race.ps1'
+    [IO.File]::WriteAllText($racer, @'
+param([string]$StateDir, [string]$Out, [string]$Stop, [string]$Pause)
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Content -LiteralPath $Out -Value "started as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+$end = (Get-Date).AddMinutes(8)
+while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
+  if (Test-Path -LiteralPath $Pause) { Start-Sleep -Milliseconds 100; continue }
+  if (-not (Test-Path -LiteralPath $StateDir)) {
+    try { [void][IO.Directory]::CreateDirectory($StateDir); Add-Content -LiteralPath $Out -Value 'made the state folder' } catch { }
+  }
+  foreach ($name in @('server', 'planted', 'kiosk.ps1')) {
+    try {
+      $stream = [IO.File]::Open((Join-Path $StateDir $name), 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
+      $stream.Dispose()
+      Add-Content -LiteralPath $Out -Value "opened $name to write"
+    } catch { }
+  }
+  try {
+    [void][IO.File]::ReadAllText((Join-Path $StateDir 'token'))
+    Add-Content -LiteralPath $Out -Value 'read the token'
+  } catch { }
+}
+Add-Content -LiteralPath $Out -Value 'stopped'
+'@)
+    $task = 'StageUtilityAclRace'
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+      -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$racer`" -StateDir `"$StateDir`" -Out `"$out`" -Stop `"$stop`" -Pause `"$pause`""
+    $started = $false
+    try {
+      & wevtutil.exe sl 'Microsoft-Windows-TaskScheduler/Operational' /e:true
+      Grant-BatchLogon $Hostile
+      # The installer's own tasks allow a start on batteries; this one does too, so
+      # no power condition can hold it back.
+      $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+      Register-ScheduledTask -TaskName $task -Action $action -Settings $settings -User $Hostile `
+        -Password $HostileCredential.GetNetworkCredential().Password -Force | Out-Null
+      Start-ScheduledTask -TaskName $task
+      $deadline = (Get-Date).AddSeconds(60)
+      while (-not ((Read-Text $out) -match 'started') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+      $started = (Read-Text $out) -match "started as .*\\$Hostile"
+      if (-not $started) { Write-Output (Get-TaskReport $task) }
+      Test-That $started "the racing process runs as $Hostile ($(Read-Text $out); task result $((Get-ScheduledTaskInfo -TaskName $task).LastTaskResult))"
+      if ($started) {
+        # Each run's outcome: locked with nothing of that account's in it, or stopped
+        # saying why.
+        $check = {
+          param($run, [string]$label)
+          if ($run.Exit -ne 0) {
+            Write-Output $run.Output
+            Test-That ($run.Output -match 'made\s+by\s+something\s+else|something\s+was\s+created|already\s+exists') "${label}: the install stopped, saying why (exit $($run.Exit))"
+            return
+          }
+          Test-Locked $StateDir
+          foreach ($item in @(Get-ChildItem -LiteralPath $StateDir -Force)) {
+            $owner = Get-OwnerSid $item.FullName
+            Test-That ($owner -in @($System, $Admins)) "${label}: $($item.FullName) is owned by SYSTEM or Administrators ($owner)"
+          }
+          Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'planted'))) "${label}: nothing was planted in the state folder"
+        }
+        for ($i = 1; $i -le 3; $i++) {
+          [IO.File]::WriteAllText($pause, '')
+          Start-Sleep -Seconds 1
+          Clear-KioskInstall
+          Remove-Item -LiteralPath $pause -Force
+          $run = Invoke-Installer
+          Disable-KioskTask
+          & $check $run "M $i install"
+          if ($run.Exit -ne 0) { continue }
+          # Not locked (an ACE for LOCAL SERVICE), so it is moved aside and a new one
+          # made; and nothing in it the racing account could ever read.
+          Write-SddlDacl -Path $StateDir -Sddl (Get-LockedSddl '(A;OICI;0x1200a9;;;LS)')
+          $run = Invoke-Installer
+          Disable-KioskTask
+          & $check $run "M $i reinstall over a folder not locked"
+        }
+      }
+    } finally {
+      [IO.File]::WriteAllText($stop, '')
+      $deadline = (Get-Date).AddSeconds(20)
+      while ($started -and -not ((Read-Text $out) -match 'stopped') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+      if (Test-Path -LiteralPath $pause) { Remove-Item -LiteralPath $pause -Force }
+      if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $task -Confirm:$false
+      }
+      $log = Read-Text $out
+      Write-Output "the racing process: $(@($log -split "`n" | Sort-Object -Unique) -join '; ')"
+      # Only a racer that ran until told to stop proves anything by not reading it.
+      Test-That ($started -and $log -match 'stopped') 'M: the racing process ran until the installs were done'
+      Test-That ($log -notmatch 'read the token') 'M: the racing account never read the token'
+      Clear-KioskInstall
+      Remove-LocalUser -Name $Hostile
+      Remove-Item -LiteralPath $raceDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
 } finally {
   Clear-KioskInstall
   Stop-Job $job
@@ -797,8 +1237,19 @@ function Move-StateDirAside([string]$From, [string]$To) {
 
 Write-Output ''
 if ($Failures.Count -gt 0) {
-  Write-Output "$($Failures.Count) failed:"
+  Write-Output "$($Failures.Count) failed, in cases $(@($FailedCases) -join ', '):"
   $Failures | ForEach-Object { Write-Output "  $_" }
-  exit 1
 }
+# A mutation's run passes when every case named for it failed: the guard it cut
+# out is what made them pass.
+if ($Mutation) {
+  $passed = @($MustFail | Where-Object { -not $FailedCases.Contains($_) })
+  if ($passed.Count -gt 0) {
+    Write-Output "mutation ${Mutation}: case $($passed -join ', ') passed with the guard cut out, so it does not guard it"
+    exit 1
+  }
+  Write-Output "mutation ${Mutation}: case $($MustFail -join ', ') failed with the guard cut out, as it should"
+  exit 0
+}
+if ($Failures.Count -gt 0) { exit 1 }
 Write-Output 'every check passed'

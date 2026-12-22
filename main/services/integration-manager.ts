@@ -494,8 +494,13 @@ class IntegrationManager {
 
     // Start the ProPresenter poller if it's enabled + configured.
     this.applyPropresenter();
-    // Start the ProdCom transcript stream if enabled + configured.
-    void this.applyProdcom();
+    // Start the ProdCom transcript stream if enabled + configured. A failure is
+    // the ProdCom row's: init() rejecting would stop the server coming up.
+    await this.applyProdcom().catch((err: unknown) => {
+      const why = errorMessage(err);
+      console.error(`[integration-manager] ProdCom did not start: ${scrub(why)}`);
+      this.setConnectionState("prodcom", "error", why);
+    });
     // Start the Smaart SPL connection if enabled + configured.
     await this.applySmaart();
     // Start the OBS connection if enabled + configured.
@@ -1064,7 +1069,12 @@ class IntegrationManager {
           return { ok: false, message: "Host and Port are required" };
         }
         const secrets = await secretsStore.getSecrets("obs");
-        return this.reportTest("obs", await obsService.test(host, port, secrets.password ?? null));
+        const result = this.reportTest("obs", await obsService.test(host, port, secrets.password ?? null));
+        // A stand-down tells the operator to save or test to try again: a Test
+        // that passes starts the connection, or the row would read connected
+        // over a link nobody is holding.
+        if (result.ok && state.enabled) obsService.resume();
+        return result;
       }
 
       if (id === "reaper") {
@@ -1557,11 +1567,12 @@ class IntegrationManager {
    * through `setConfig`'s ordinary secret path — it is in SECRET_KEYS for
    * "youtube" — so it lands in secrets.bin exactly like a pasted one; the
    * channel title is plain config beside it. `test()` then runs so the card
-   * turns green without waiting for the next poll.
+   * shows the answer without waiting for the next poll, and its result is
+   * returned: a token Google issued can still fail the first check.
    */
-  async saveYouTubeConnection(refreshToken: string, channelTitle: string): Promise<void> {
+  async saveYouTubeConnection(refreshToken: string, channelTitle: string): Promise<{ ok: boolean; message?: string }> {
     await this.setConfig("youtube", { refreshToken, channelTitle });
-    await this.test("youtube");
+    return await this.test("youtube");
   }
 
   /** Resolve the SenSource config from non-secret state + the secrets store. */

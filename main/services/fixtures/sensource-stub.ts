@@ -160,7 +160,6 @@ interface SenSourcePrivates {
   running: boolean;
   last: PeopleCountDTO;
   emit: (dto: PeopleCountDTO) => void;
-  tokenGen: number;
   attendanceInFlight: boolean;
   mainPollInFlight: boolean;
   attendancePolledIdle: boolean;
@@ -206,7 +205,6 @@ export function resetService(service: object, cfg: SenSourceConfig): void {
   const svc = service as SenSourcePrivates;
   svc.configure({ ...cfg });
   svc.running = true;
-  svc.tokenGen = 0;
   svc.last = { ...OFFLINE, total: { ...OFFLINE.total }, zones: [] };
   svc.attendanceInFlight = false;
   svc.mainPollInFlight = false;
