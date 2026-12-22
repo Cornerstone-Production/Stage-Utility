@@ -55,7 +55,9 @@
 #      account owns, finding the server by discovery instead
 #   W. the installer follows no redirect from the server
 #   M. a standard user racing install after install (opening and creating files in
-#      the state folder the whole time) plants nothing and reads no token
+#      the state folder) plants nothing and reads no token, both ways round: in
+#      first, the install refuses its folder; let in once the installer has made
+#      the token, every create and every read it tries is refused
 #
 # -InstallerPath runs another installer. -Only runs the cases whose letters it
 # names, and the cases they build on ($Needs: D works on the install C leaves, and
@@ -122,6 +124,7 @@ $Mutations = @{
   'no-appeared-check'       = @('installer', '(?m)^[ \t]*if \(-not \$fresh -and \(-not \$existing -or \$aside\)\) \{\r?\n.*\r?\n[ \t]*\}\r?\n', 'O')
   'no-redirect-refusal'     = @('installer', ' -MaximumRedirection 0(?= -TimeoutSec)', 'W')
   'no-updater-child-owner'  = @('updater', '(?m)^[ \t]*if \(\$owner -notin @\(\$SystemSid, \$AdminsSid\)\) \{ return "\$\(\$child\.FullName\) is owned by \$owner" \}\r?\n', 'V')
+  'no-state-lock'           = @('installer', '(?m)^[ \t]*Lock-Folder -Dir \$StateDir -Aces \$aces\r?\n', 'M')
   'no-server-owner-check'   = @('launcher', '(?m)^[ \t]*if \(\$owner -and \$owner -notin .*\r?\n', 'J')
 }
 
@@ -1113,11 +1116,27 @@ function Move-StateDirAside([string]$From, [string]$To) {
   }
 
   # -- M. A standard user racing installs -----------------------------------------------
-  # A process running as a standard account, started before the installs and
-  # stopped after, loops on making the state folder, creating a file in it and
-  # opening its token. Whatever moment it lands in, each install either ends
-  # locked with nothing of that account's in it, or stops saying why; and the
-  # token, which that account never could read, it never reads.
+  # A process running as a standard account loops on making the state folder,
+  # creating files in it and opening its token. Left to chance it always gets there
+  # first, so each outcome is forced, three times over:
+  #
+  #   a. let in before the installer starts, it has made the folder by the time the
+  #      installer looks. The installer moves that aside, and the racing process has
+  #      a few milliseconds to make it again, or put a file in the new one, before it
+  #      is locked: the install refuses that, saying why. An attempt where it misses
+  #      them ends with the installer's own folder, locked and wholly its own, which
+  #      is no refusal to judge: it is a race lost, and is run again, up to five times
+  #      in all. Five lost is a failure that says the race never came up.
+  #   b. held back until the installer has made the token in its new folder (a
+  #      watcher here lets it in), it races the rest of the install and goes on
+  #      after: the install ends locked, and every create and every read of the
+  #      token it tries is refused
+  #   r. b again, as a reinstall over a folder that is not locked, which the
+  #      installer moves aside: let in only once the token is in the new one
+  #
+  # The racing process notes each thing it did, and each refusal by its exception,
+  # once per phase; a phase it never ran proves nothing, so b and r each require
+  # refusals, and rounds after the install ended.
   Invoke-Case 'M. a standard user racing install after install plants nothing and reads no token' {
     Clear-KioskInstall
     Publish-Launcher $Original
@@ -1128,37 +1147,157 @@ function Move-StateDirAside([string]$From, [string]$To) {
     Invoke-AclCommand -Arguments @($raceDir, '/grant', "${Hostile}:(OI)(CI)M", '/Q')
     $out = Join-Path $raceDir 'race.log'
     $stop = Join-Path $raceDir 'stop'
-    # While this is here the racing process waits, so clearing an install between
-    # runs is not itself a race.
+    # While pause is here the racing process waits, and says so with ack; it takes
+    # the phase's name from phase as it starts again, and counts its rounds in rounds.
     $pause = Join-Path $raceDir 'pause'
+    $ack = Join-Path $raceDir 'ack'
+    $phase = Join-Path $raceDir 'phase'
+    $rounds = Join-Path $raceDir 'rounds'
+    $ready = Join-Path $raceDir 'ready'
     $racer = Join-Path $raceDir 'race.ps1'
     [IO.File]::WriteAllText($racer, @'
-param([string]$StateDir, [string]$Out, [string]$Stop, [string]$Pause)
+param([string]$StateDir, [string]$Out, [string]$Stop, [string]$Pause, [string]$Ack, [string]$Phase, [string]$Rounds)
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Content -LiteralPath $Out -Value "started as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
-$end = (Get-Date).AddMinutes(8)
+$label = ''
+$seen = @{}
+$round = 0
+# Each thing once a phase: a line per attempt would slow the loop that must win a.
+function Note([string]$Text) {
+  if ($seen.ContainsKey($Text)) { return }
+  $seen[$Text] = $true
+  Add-Content -LiteralPath $Out -Value "${label}: $Text"
+}
+function Why($Err) {
+  $e = $Err.Exception
+  if ($e.InnerException) { $e = $e.InnerException }
+  return $e.GetType().Name
+}
+$end = (Get-Date).AddMinutes(10)
 while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
-  if (Test-Path -LiteralPath $Pause) { Start-Sleep -Milliseconds 100; continue }
+  if (Test-Path -LiteralPath $Pause) {
+    if (-not (Test-Path -LiteralPath $Ack)) { [IO.File]::WriteAllText($Ack, '') }
+    $label = ''
+    Start-Sleep -Milliseconds 50
+    continue
+  }
+  if (-not $label) { $label = [IO.File]::ReadAllText($Phase).Trim(); $seen = @{}; $round = 0 }
   if (-not (Test-Path -LiteralPath $StateDir)) {
-    try { [void][IO.Directory]::CreateDirectory($StateDir); Add-Content -LiteralPath $Out -Value 'made the state folder' } catch { }
+    try { [void][IO.Directory]::CreateDirectory($StateDir); Note 'made the state folder' } catch { Note "make the state folder: $(Why $_)" }
   }
   foreach ($name in @('server', 'planted', 'kiosk.ps1')) {
     try {
       $stream = [IO.File]::Open((Join-Path $StateDir $name), 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
       $stream.Dispose()
-      Add-Content -LiteralPath $Out -Value "opened $name to write"
-    } catch { }
+      Note "opened $name to write"
+    } catch { Note "open ${name}: $(Why $_)" }
   }
   try {
     [void][IO.File]::ReadAllText((Join-Path $StateDir 'token'))
-    Add-Content -LiteralPath $Out -Value 'read the token'
-  } catch { }
+    Note 'read the token'
+  } catch { Note "token: $(Why $_)" }
+  $round++
+  try { [IO.File]::WriteAllText($Rounds, "$label $round") } catch { }
 }
 Add-Content -LiteralPath $Out -Value 'stopped'
 '@)
+    # Lets the racing process in once the installer has written the token into a
+    # state folder it made: a new one, and with $Asides folders moved aside by then.
+    $watcher = {
+      param([string]$StateDir, [string]$Pause, [string]$Ready, [int]$Asides)
+      [IO.File]::WriteAllText($Ready, '')
+      $deadline = (Get-Date).AddMinutes(2)
+      while ((Get-Date) -lt $deadline) {
+        $moved = @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -Filter 'StageUtility.old-*' -ErrorAction SilentlyContinue).Count
+        if ($moved -ge $Asides -and (Test-Path -LiteralPath (Join-Path $StateDir 'token'))) {
+          Remove-Item -LiteralPath $Pause -Force
+          return 'let in'
+        }
+        Start-Sleep -Milliseconds 20
+      }
+      return 'never let in: no token appeared'
+    }
     $task = 'StageUtilityAclRace'
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-      -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$racer`" -StateDir `"$StateDir`" -Out `"$out`" -Stop `"$stop`" -Pause `"$pause`""
+      -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$racer`" -StateDir `"$StateDir`" -Out `"$out`" -Stop `"$stop`" -Pause `"$pause`" -Ack `"$ack`" -Phase `"$phase`" -Rounds `"$rounds`""
+    # Hold the racing process, wait until it says it is held, and name its next phase.
+    $hold = {
+      param([string]$label)
+      if (Test-Path -LiteralPath $ack) { Remove-Item -LiteralPath $ack -Force }
+      [IO.File]::WriteAllText($pause, '')
+      $deadline = (Get-Date).AddSeconds(30)
+      while (-not (Test-Path -LiteralPath $ack) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+      if (-not (Test-Path -LiteralPath $ack)) { throw "the racing process did not stop for phase $label" }
+      [IO.File]::WriteAllText($phase, $label)
+    }
+    # What the racing process noted in a phase.
+    $noted = {
+      param([string]$label)
+      return @((Read-Text $out) -split "\r?\n" | Where-Object { $_.StartsWith("${label}: ") } | ForEach-Object { $_.Substring($label.Length + 2) })
+    }
+    $roundsIn = {
+      param([string]$label)
+      if ((Read-Text $rounds) -match ('^' + [regex]::Escape($label) + ' (\d+)$')) { return [int]$Matches[1] }
+      return 0
+    }
+    # Whether the state folder is wholly the installer's, as it is when the racing
+    # process got back in too late to matter: it and its token locked, it and
+    # everything in it owned by SYSTEM or Administrators, nothing planted. Asserts
+    # nothing; an in-first attempt that ends this way was a race lost, not judged.
+    $installerOnly = {
+      if (-not (Test-Path -LiteralPath $StateDir)) { return $false }
+      if (Test-Path -LiteralPath (Join-Path $StateDir 'planted')) { return $false }
+      foreach ($path in @($StateDir, (Join-Path $StateDir 'token'))) {
+        if (-not (Test-Path -LiteralPath $path)) { return $false }
+        if (((Get-AceList $path) -join '; ') -ne ($Locked -join '; ')) { return $false }
+      }
+      foreach ($path in @($StateDir) + @(Get-ChildItem -LiteralPath $StateDir -Force | ForEach-Object { $_.FullName })) {
+        if ((Get-OwnerSid $path) -notin @($System, $Admins)) { return $false }
+      }
+      return $true
+    }
+    # b and r: the racing process held until the installer has made the token, then
+    # racing the rest of the install and three rounds past it. Its exit goes in $last,
+    # as what it writes is the checks' output.
+    $last = @{ Exit = 0 }
+    $installFirst = {
+      param([string]$label, [int]$asides)
+      if (Test-Path -LiteralPath $ready) { Remove-Item -LiteralPath $ready -Force }
+      $watch = Start-Job -ScriptBlock $watcher -ArgumentList $StateDir, $pause, $ready, $asides
+      try {
+        $deadline = (Get-Date).AddSeconds(60)
+        while (-not (Test-Path -LiteralPath $ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        if (-not (Test-Path -LiteralPath $ready)) { throw "the watcher for phase $label did not start" }
+        $run = Invoke-Installer
+        Disable-KioskTask
+        $how = if (Wait-Job -Job $watch -Timeout 5) { (Receive-Job -Job $watch) -join ' ' } else { 'never let in: still watching' }
+      } finally {
+        Remove-Job -Job $watch -Force
+      }
+      $last.Exit = $run.Exit
+      $after = & $roundsIn $label
+      $deadline = (Get-Date).AddSeconds(30)
+      while ((& $roundsIn $label) -lt $after + 3 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+      if ($run.Exit -ne 0) { Write-Output $run.Output }
+      Test-That ($run.Exit -eq 0) "M ${label}: the install, with the racing process held back, ended (exit $($run.Exit))"
+      Test-That ($how -eq 'let in') "M ${label}: the racing process was let in once the installer had made the token ($how)"
+      if ($run.Exit -eq 0) {
+        Test-Locked $StateDir
+        Test-Locked (Join-Path $StateDir 'token')
+        foreach ($item in @(Get-ChildItem -LiteralPath $StateDir -Force)) {
+          $owner = Get-OwnerSid $item.FullName
+          Test-That ($owner -in @($System, $Admins)) "M ${label}: $($item.FullName) is owned by SYSTEM or Administrators ($owner)"
+        }
+        Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'planted'))) "M ${label}: nothing was planted in the state folder"
+      }
+      $log = & $noted $label
+      Write-Output "M ${label}: the racing process: $($log -join '; ')"
+      Test-That ((& $roundsIn $label) -ge $after + 3) "M ${label}: the racing process went on for three rounds after the install ended ($after, then $(& $roundsIn $label))"
+      Test-That ($log -contains 'token: UnauthorizedAccessException') "M ${label}: the racing process tried the token and was refused"
+      Test-That ($log -contains 'open planted: UnauthorizedAccessException') "M ${label}: the racing process tried to create a file in the state folder and was refused"
+      $got = @($log | Where-Object { $_ -in @('made the state folder', 'read the token') -or $_ -like 'opened *' })
+      Test-That ($got.Count -eq 0) "M ${label}: the racing process made, opened and read nothing in the state folder ($($got -join '; '))"
+    }
     $started = $false
     try {
       & wevtutil.exe sl 'Microsoft-Windows-TaskScheduler/Operational' /e:true
@@ -1168,6 +1307,8 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
       Register-ScheduledTask -TaskName $task -Action $action -Settings $settings -User $Hostile `
         -Password $HostileCredential.GetNetworkCredential().Password -Force | Out-Null
+      # Held from the start: nothing has been cleared for it to race yet.
+      [IO.File]::WriteAllText($pause, '')
       Start-ScheduledTask -TaskName $task
       $deadline = (Get-Date).AddSeconds(60)
       while (-not ((Read-Text $out) -match 'started') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
@@ -1175,37 +1316,49 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       if (-not $started) { Write-Output (Get-TaskReport $task) }
       Test-That $started "the racing process runs as $Hostile ($(Read-Text $out); task result $((Get-ScheduledTaskInfo -TaskName $task).LastTaskResult))"
       if ($started) {
-        # Each run's outcome: locked with nothing of that account's in it, or stopped
-        # saying why.
-        $check = {
-          param($run, [string]$label)
-          if ($run.Exit -ne 0) {
-            Write-Output $run.Output
-            Test-That ($run.Output -match 'made\s+by\s+something\s+else|something\s+was\s+created|already\s+exists') "${label}: the install stopped, saying why (exit $($run.Exit))"
-            return
-          }
-          Test-Locked $StateDir
-          foreach ($item in @(Get-ChildItem -LiteralPath $StateDir -Force)) {
-            $owner = Get-OwnerSid $item.FullName
-            Test-That ($owner -in @($System, $Admins)) "${label}: $($item.FullName) is owned by SYSTEM or Administrators ($owner)"
-          }
-          Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'planted'))) "${label}: nothing was planted in the state folder"
-        }
         for ($i = 1; $i -le 3; $i++) {
-          [IO.File]::WriteAllText($pause, '')
-          Start-Sleep -Seconds 1
+          # a: in first. It makes the folder before the installer is started.
+          $tries = 5
+          $judged = $false
+          for ($try = 1; $try -le $tries -and -not $judged; $try++) {
+            $a = "a$i.$try"
+            & $hold $a
+            Clear-KioskInstall
+            Remove-Item -LiteralPath $pause -Force
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((& $noted $a) -notcontains 'made the state folder' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            $made = (& $noted $a) -contains 'made the state folder'
+            Test-That $made "M ${a}: the racing process made the state folder before the install"
+            if (-not $made) { $judged = $true; continue }
+            $run = Invoke-Installer
+            Disable-KioskTask
+            Write-Output $run.Output
+            if ($run.Exit -eq 0 -and (& $installerOnly)) {
+              $next = if ($try -lt $tries) { 'retrying' } else { 'no tries left' }
+              Write-Output "M ${a}: race lost, ${next}: the installer made and locked the state folder before the racing process got back in"
+              continue
+            }
+            $judged = $true
+            # Refused at whichever step the racing process reached first: the folder made
+            # again after the move, made between the check and New-Item, or a file put
+            # in the new one before it was locked. An install that ended with something
+            # of the racing account's in its folder fails here too, as exit 0.
+            Test-That ($run.Exit -ne 0 -and $run.Output -match 'made\s+by\s+something\s+else|something\s+was\s+created|already\s+exists') "M ${a}: the install refused the folder the racing process made, saying why (exit $($run.Exit))"
+            Test-That (-not (Test-Path -LiteralPath (Join-Path $StateDir 'token'))) "M ${a}: no token was written into it"
+          }
+          if (-not $judged) { Test-That $false "M a${i}: the racer never got in first in $tries tries; the race did not come up, the installer was not judged" }
+
+          # b: the installer first.
+          & $hold "b$i"
           Clear-KioskInstall
-          Remove-Item -LiteralPath $pause -Force
-          $run = Invoke-Installer
-          Disable-KioskTask
-          & $check $run "M $i install"
-          if ($run.Exit -ne 0) { continue }
-          # Not locked (an ACE for LOCAL SERVICE), so it is moved aside and a new one
-          # made; and nothing in it the racing account could ever read.
+          & $installFirst "b$i" 0
+          if ($last.Exit -ne 0) { continue }
+
+          # r: not locked (an ACE for LOCAL SERVICE), so it is moved aside and a new
+          # one made; nothing in it the racing account could ever read.
+          & $hold "r$i"
           Write-SddlDacl -Path $StateDir -Sddl (Get-LockedSddl '(A;OICI;0x1200a9;;;LS)')
-          $run = Invoke-Installer
-          Disable-KioskTask
-          & $check $run "M $i reinstall over a folder not locked"
+          & $installFirst "r$i" (@(Get-AsideFolder).Count + 1)
         }
       }
     } finally {
@@ -1218,7 +1371,6 @@ Add-Content -LiteralPath $Out -Value 'stopped'
         Unregister-ScheduledTask -TaskName $task -Confirm:$false
       }
       $log = Read-Text $out
-      Write-Output "the racing process: $(@($log -split "`n" | Sort-Object -Unique) -join '; ')"
       # Only a racer that ran until told to stop proves anything by not reading it.
       Test-That ($started -and $log -match 'stopped') 'M: the racing process ran until the installs were done'
       Test-That ($log -notmatch 'read the token') 'M: the racing account never read the token'
