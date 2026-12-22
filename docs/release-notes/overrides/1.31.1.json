@@ -1,0 +1,17 @@
+[
+  {
+    "commit": "0c7ca8f53",
+    "betaOnly": true,
+    "reason": "Part of the one fix listed for this bug, bbc06a40e (fix(servicecue): publish a live reading only under the plan it was read for): the poll delay after a reading of a plan no longer followed, a reading 73bb5dac5 first refused in this release."
+  },
+  {
+    "commit": "73bb5dac5",
+    "betaOnly": true,
+    "reason": "The same bug as bbc06a40e (fix(servicecue): publish a live reading only under the plan it was read for), listed once there: a plan switch during a live read let the left plan's live item reach the public page, here by way of the SPL record."
+  },
+  {
+    "commit": "7b0dc75a9",
+    "betaOnly": true,
+    "reason": "Corrects code first written after v1.31.0, in bbc06a40e: the dropped live reading log line that commit added."
+  }
+]
