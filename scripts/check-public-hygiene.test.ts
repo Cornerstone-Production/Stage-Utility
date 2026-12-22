@@ -308,6 +308,7 @@ function run(repo: string, env: Record<string, string> = {}, script = SCRIPT, ar
   const clean = { ...process.env };
   delete clean.PRIVATE_TERMS;
   delete clean.REQUIRE_TERMS;
+  delete clean.PR_TITLE;
   const r = spawnSync(process.execPath, [script, repo, ...args], { encoding: "utf8", env: { ...clean, ...env } });
   return { status: r.status, lines: r.stdout.split("\n").filter(Boolean), stderr: r.stderr };
 }
@@ -518,6 +519,31 @@ describe("commit messages", () => {
     const r = run(repo, { PRIVATE_TERMS: "quokka" }, SCRIPT, ["--commits", "origin/no-such-branch"]);
     assert.equal(r.status, 1);
     assert.match(r.stderr, /\[hygiene\] cannot read the commits/);
+  });
+});
+
+describe("the pull request title", () => {
+  it("with --pr-title, scans $PR_TITLE like a commit subject, and names where it was found", () => {
+    const repo = makeRepo({ "a.md": "fine\n" });
+    const r = run(repo, { PRIVATE_TERMS: "quokka", PR_TITLE: `fix: the Quokka hall at ${ip(192, 168, 16, 61)}` }, SCRIPT, ["--pr-title"]);
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.lines, [`pull request title:1: private IPv4 ${ip(192, 168, 16, 61)}`, "pull request title:1: private term #1"]);
+    assert.ok(!(r.lines.join("") + r.stderr).toLowerCase().includes("quokka"), "the term leaked into the output");
+  });
+
+  it("does not read the title unless asked, and a clean title passes", () => {
+    const repo = makeRepo({ "a.md": "fine\n" });
+    assert.equal(run(repo, { PR_TITLE: `fix: ${ip(192, 168, 16, 61)}` }).status, 0);
+    assert.equal(run(repo, { PR_TITLE: "fix: a plain title" }, SCRIPT, ["--pr-title"]).status, 0);
+  });
+
+  it("fails, rather than passing a title it did not read, when $PR_TITLE is empty or unset", () => {
+    const repo = makeRepo({ "a.md": "fine\n" });
+    for (const env of [{}, { PR_TITLE: "" }, { PR_TITLE: "  " }]) {
+      const r = run(repo, env, SCRIPT, ["--pr-title"]);
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /--pr-title needs the title in \$PR_TITLE/);
+    }
   });
 });
 

@@ -941,10 +941,11 @@ because they are believed.
 This repository is public, so tracked files and commit messages carry no real
 addresses, people or places. `node scripts/check-public-hygiene.ts` reads every
 file `git ls-files` lists and exits 1 on any of the rules below. In CI it runs as
-`node scripts/check-public-hygiene.ts --commits origin/<base>`, which also reads
-the subject and body of every commit in the PR: subjects become the public
-release notes. A base that cannot be read fails the check rather than reading no
-commits.
+`node scripts/check-public-hygiene.ts --commits origin/<base> --pr-title`, which also reads
+the subject and body of every commit in the PR (subjects become the public
+release notes) and the PR's title, which it takes from `$PR_TITLE`. A base that
+cannot be read fails the check rather than reading no commits, and an empty
+`$PR_TITLE` fails it rather than passing a title it did not read.
 
 Lockfiles are skipped, and so is a file whose extension and first bytes both
 name one binary format (PNG, JPEG, GIF, ZIP, fonts and the others listed in the
@@ -970,7 +971,8 @@ only `private term #N`, the entry's 1-based position in the list, never the term
 A term found in a file's name reports line `0`, with the term in the path replaced
 by `***`, or the whole path withheld when the term is there only in a folded form
 (`FooBar`). A term over several lines is reported on the line where it starts. A
-finding in a commit message reads `commit <sha>:line: rule`.
+finding in a commit message reads `commit <sha>:line: rule`, and one in the PR's
+title `pull request title:1: rule`.
 
 A home path whose user is a variable (`$USER`, `${ME}`, `$(id -un)`,
 `%USERNAME%`) names nobody and is not flagged.

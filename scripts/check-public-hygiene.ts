@@ -5,11 +5,13 @@
 // directory, the name of the room or the ministry. This script reads every
 // tracked file and fails on the ones that name something real.
 //
-//   node scripts/check-public-hygiene.ts [repo-root] [--commits <base>]
+//   node scripts/check-public-hygiene.ts [repo-root] [--commits <base>] [--pr-title]
 //
 // `--commits <base>` also reads every commit message in `<base>..HEAD`, subject
 // and body: subjects become the public release notes. A base that does not
-// resolve is an error, never an empty range.
+// resolve is an error, never an empty range. `--pr-title` also reads the pull
+// request's title from $PR_TITLE: it is as public as a commit subject, and git
+// has no copy of it to scan. An empty $PR_TITLE is an error, never a clean title.
 //
 // Five rules. The first four name nothing private, so they can be published:
 //
@@ -648,13 +650,25 @@ export function findCommitViolations(root: string, base: string, terms: string[]
   return sortFindings(findings);
 }
 
+/** Every finding in a pull request's title, reported as `pull request title`. */
+export function findTitleViolations(title: string, terms: string[], skipped: SkippedLine[] = []): Finding[] {
+  return sortFindings(scanContent("pull request title", title, prepareTerms(terms), skipped));
+}
+
 /** `path:line: message`, the one line printed per finding. */
 export function formatFinding(f: Finding): string {
   return `${f.file}:${f.line}: ${f.message}`;
 }
 
 function main() {
-  const args = process.argv.slice(2);
+  const withTitle = process.argv.slice(2).includes("--pr-title");
+  const args = process.argv.slice(2).filter((a) => a !== "--pr-title");
+  const title = process.env.PR_TITLE ?? "";
+  if (withTitle && title.trim() === "") {
+    console.error("[hygiene] --pr-title needs the title in $PR_TITLE, and it is empty or unset");
+    process.exitCode = 1;
+    return;
+  }
   const at = args.indexOf("--commits");
   const base = at === -1 ? undefined : args[at + 1];
   if (at !== -1 && !base) {
@@ -688,13 +702,14 @@ function main() {
       return;
     }
   }
+  if (withTitle) findings.push(...findTitleViolations(title, terms, skipped));
   for (const f of findings) console.log(formatFinding(f));
   if (skipped.length > 0) {
     console.log(`[hygiene] ${skipped.length} line(s) skipped by ${ALLOW_MARKER}`);
     for (const s of skipped) console.log(`${s.file}:${s.line}`);
   }
   if (findings.length > 0) {
-    const where = base === undefined ? "" : ` and the commits in ${base}..HEAD`;
+    const where = `${base === undefined ? "" : ` and the commits in ${base}..HEAD`}${withTitle ? " and the pull request title" : ""}`;
     console.error(`[hygiene] ${findings.length} finding(s) in ${files.length} tracked files${where}. See docs/contributing.md, "Public hygiene".`);
     process.exitCode = 1;
   }
