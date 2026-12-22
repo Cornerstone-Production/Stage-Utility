@@ -627,6 +627,21 @@ describe("the scripts signal only the server they started beside", () => {
     assert.equal(psFns(path.join(ROOT, "install.ps1")), psFns(path.join(SCRIPTS, "update.ps1")));
   });
 
+  // An operator who changes the system time zone mid-update must not make the server
+  // fail its own match. Linux reads /proc, which has no time zone, so this can only go
+  // red where the ps branch runs (macOS); there ps prints lstart in local time unless
+  // the script pins TZ.
+  for (const file of [path.join(ROOT, "install.sh"), path.join(SCRIPTS, "update.sh")]) {
+    test(`${path.relative(ROOT, file)} reads the same identity in any time zone`, async () => {
+      const pid = standInServer();
+      const read = (tz: string) =>
+        runAsync("bash", ["-c", `set -euo pipefail; ${bashFns(file)}\nserver_identity`], { ...process.env, TZ: tz, STAGE_UPDATE_SERVER_PID: String(pid) });
+      const [utc, tokyo] = await Promise.all([read("UTC"), read("Asia/Tokyo")]);
+      assert.notEqual(utc, "", "the identity is read");
+      assert.equal(tokyo, utc);
+    });
+  }
+
   type Between = "nothing" | "it becomes another program" | "it was not identified";
   /** Reads the identity, lets `between` happen, then stops: "<signalled|kept>|<what it said>". */
   const bashIn = (file: string) => (pid: number, between: Between, trigger: string, marker: string) =>

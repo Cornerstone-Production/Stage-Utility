@@ -114,7 +114,9 @@ may_restart() {
 # runs, and again just before it is signalled. Empty when no such process runs. On
 # Linux the start time is /proc's count of clock ticks since boot (field 22 of stat,
 # counted after the command name, which may hold spaces), which no change of the
-# clock moves; elsewhere it is ps's, which macOS reads from the kernel.
+# clock moves; elsewhere it is ps's, which macOS reads from the kernel and prints in
+# local time, so it is printed in UTC: a change of the system time zone mid-update
+# would otherwise make the server fail its own match.
 server_identity() {
   local pid="${STAGE_UPDATE_SERVER_PID:-}" stat rest
   local -a fields
@@ -125,7 +127,7 @@ server_identity() {
     read -r -a fields <<<"$rest"
     printf '%s %s\n' "${fields[19]:-}" "$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline")"
   else
-    ps -o lstart=,command= -p "$pid" 2>/dev/null || true
+    TZ=UTC ps -o lstart=,command= -p "$pid" 2>/dev/null || true
   fi
 }
 
