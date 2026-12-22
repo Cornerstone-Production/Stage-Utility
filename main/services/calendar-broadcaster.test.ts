@@ -251,6 +251,41 @@ describe("a view that could not be read", () => {
   });
 });
 
+describe("a view that keeps failing", () => {
+  /** One background tick: its read, then the report that follows it. */
+  async function tick(): Promise<void> {
+    calendarBroadcaster.refreshInBackground("timer");
+    await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  it("says so once per outage and again when it reads, not on every tick", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    // Its own view id: the broadcaster is a singleton and earlier tests failed v-cal.
+    (stageController as unknown as { state: { views: View[] } }).state = {
+      ...stageController.getState(),
+      views: [{ id: "v-flaky", name: "Flaky", kind: "calendar", createdAt: "" }] as View[],
+    };
+    answer = () => {
+      throw new Error("planning center unreachable");
+    };
+    for (let i = 0; i < 5; i++) await tick();
+    const said = lines.filter((l) => l.includes("could not be refreshed"));
+    assert.equal(said.length, 1, `five failing ticks wrote ${said.length} lines: ${JSON.stringify(said)}`);
+
+    // The outage settles over two ticks, so move the clock past that before the view reads again.
+    answer = () => grid([]);
+    t.mock.method(Date, "now", (() => {
+      const real = Date.now();
+      return () => real + 10 * 60_000;
+    })());
+    await tick();
+    const back = lines.filter((l) => l.includes("refreshes again"));
+    assert.equal(back.length, 1, `recovery lines: ${JSON.stringify(back)}`);
+    assert.match(back[0], /after 5 failed attempts/);
+  });
+});
+
 describe("two refreshes at once", () => {
   it("THE GUARD: the wall does not revert to what the slower read saw", async () => {
     // The settings picker fires a forced refresh per toggle and does not wait
