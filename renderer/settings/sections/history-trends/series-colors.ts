@@ -15,15 +15,19 @@
 import { isRecord } from "@main/types/is-record";
 import { readStored, storeFailure } from "../../../lib/safe-storage";
 
-/** The palette, in the order it is handed out. Theme tokens only: a literal would
- *  not follow a theme override. */
+/**
+ * The palette, in the order it is handed out. Theme tokens only — a literal
+ * would not follow a theme override, and this file has no way to know which
+ * theme is on.
+ */
 export const TREND_COLORS = [
-  // The mockup's order. Green leads because the weekend service leads and green is what attendance
-  // is drawn in everywhere else in this tab.
+  // Green, blue, orange — the mockup's order, and the order the busiest service
+  // type down gets them. Green leads because the weekend service leads and
+  // green is what attendance is drawn in everywhere else in this tab.
   "var(--color-green-9)",
   "var(--color-accent)",
   "var(--color-warn-11)",
-  // The neutral is the fourth type's; anything past that cycles.
+  // Then the neutral, for a fourth type. Anything past that cycles.
   "var(--color-fg-muted)",
 ] as const;
 
@@ -31,8 +35,9 @@ export const TREND_COLORS = [
  *  this module. */
 export const TREND_COLOR_KEY = "history:trendColors";
 
-/** A service type id to its palette INDEX, not its colour: a palette that gains a
- *  token needs no migration, and a stored value validates as a number. */
+/** A service type id to its palette INDEX. The index rather than the colour, so
+ *  a palette that gains a token does not have to migrate anybody's store, and a
+ *  stored value can be validated as a number. */
 export type ColorAssignment = Record<string, number>;
 
 /**
@@ -59,16 +64,16 @@ export function assignColorIndexes(existing: ColorAssignment, ids: readonly stri
     if (typeof next[id] === "number") continue;
     const taken = new Set(Object.values(next));
     let index = TREND_COLORS.findIndex((_, i) => !taken.has(i));
-    // Rule 3. `taken.size`, not the count of ids: an id assigned on an earlier
-    // pass and no longer present still holds its index.
+    // Rule 3. `taken.size` rather than the count of ids, because an id assigned
+    // on an earlier pass and no longer present still holds its index.
     if (index < 0) index = taken.size % TREND_COLORS.length;
     next[id] = index;
   }
   return next;
 }
 
-/** The colour for an assigned index. Out-of-range wraps, so a store hand-edited to
- *  `{"x": 99}` draws a line, not a crash. */
+/** The colour for an assigned index. Out-of-range wraps rather than returning
+ *  undefined — a store hand-edited to `{"x": 99}` draws a line, not a crash. */
 export function colorForIndex(index: number): string {
   const n = TREND_COLORS.length;
   return TREND_COLORS[((Math.trunc(index) % n) + n) % n];
@@ -99,8 +104,9 @@ export function readColorAssignment(): ColorAssignment {
   );
 }
 
-/** Persist an assignment. Returns the failure so the caller can log it: colours
- *  that move every reload then have a `[history]` line saying why. */
+/** Persist an assignment. Returns the failure rather than swallowing it: the
+ *  caller logs it, so an operator whose colours move every reload has a
+ *  `[history]` line saying why. */
 export function writeColorAssignment(map: ColorAssignment): Error | null {
   return storeFailure(TREND_COLOR_KEY, JSON.stringify(map));
 }

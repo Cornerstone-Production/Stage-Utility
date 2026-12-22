@@ -29,14 +29,14 @@ import { useStatusChannel } from "../../../main/use-status-channel";
 import { TRENDS_PREFS_CHANNEL, type TrendsPrefsState } from "@main/types/trends-prefs";
 
 export interface TrendsPrefsHandle {
-  /** The saved sound metric, or null when nobody has chosen; this browser's own
-   *  newest pick shows at once. */
+  /** The saved sound metric, or null when nobody has chosen. Shows this
+   *  browser's own newest pick the moment it is made. */
   soundMetric: string | null;
-  /** Whether the saved choice has been heard (a read or a push, success or
-   *  failure). Until then a null `soundMetric` means "not known", not "unset". */
+  /** Whether the saved choice has been heard yet (a read or a push, success or
+   *  failure). Until then `soundMetric` null means "not known", not "unset". */
   known: boolean;
-  /** Save a choice. Rejects with the server's reason, and the select goes back to
-   *  the server's value; the caller says so. */
+  /** Save a choice. Rejects with the server's reason, and the select goes back
+   *  to the server's value; the caller says it. */
   chooseSoundMetric: (metric: string) => Promise<void>;
 }
 
@@ -57,7 +57,8 @@ export function useTrendsPrefs(): TrendsPrefsHandle {
   const [held, setHeld] = useState<Held | null>(null);
   const turns = useRef(0);
 
-  // Let go in render, so a settling frame never paints the held value once more.
+  // Let go in render, so a frame that settles it never paints the held value
+  // once more on its way out.
   const frame = channel.value;
   if (held?.base === undefined) {
     if (held) setHeld({ ...held, base: frame });

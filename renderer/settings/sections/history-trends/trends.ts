@@ -1,16 +1,18 @@
 // trends.ts — the arithmetic behind the Trends card, with no React and no DOM.
 //
-// Separate from the components so the parts that can be wrong — what a day is
-// worth, which day a tile leads with, what it compares against, where a milestone
-// lands — are tested as arithmetic, not through a render jsdom cannot lay out.
+// Kept separate from the components for the same reason geometry.ts is: the
+// parts that can be WRONG — what a day is worth, which day a tile leads with,
+// what it compares that against, where a milestone lands — are tested as
+// arithmetic rather than through a render jsdom cannot lay out.
 
 import { isCalendarDate } from "@main/services/calendar-date";
 import { addDays, startOfZonedDay, zonedDateKey, type TimeZone } from "@main/services/app-timezone";
 import { displayTimeZone } from "../../../lib/clock-format";
 import { maxOf } from "../../../lib/extent";
 
-/** One recording, reduced to what a trend is drawn from. Built from the rows the
- *  day list and the calendar are built from. */
+/** One recording, reduced to what a trend is drawn from. Built from the same
+ *  `rows` the day list and the calendar are built from; nothing here is fetched
+ *  that the All services page was not already holding. */
 export interface TrendRecording {
   serviceKey: string;
   serviceTypeId: string | null;
@@ -21,18 +23,28 @@ export interface TrendRecording {
   t: number;
   seriesTitle: string | null;
   /** Peak people in the room. Null when no attendance record exists, and those
-   *  recordings are not plotted: no counter is not zero people. */
+   *  recordings are not plotted: a service with no counter is not a service of
+   *  zero people. */
   peakOccupancy: number | null;
-  /** The loudest reading on the Trends sound metric, one for the whole card (see
-   *  sound-metric.ts). Null when nothing was recorded or the recording carries no
-   *  reading on that metric: no point, rather than another metric's figure. */
+  /** The loudest reading of this recording on the Trends sound metric, one for
+   *  the whole card (see sound-metric.ts). Null when nothing was recorded, or
+   *  when the recording carries no reading on that metric: no point, rather
+   *  than another metric's figure. */
   peakDb: number | null;
   /**
-   * The recording has ENDED. It does NOT decide whether a recording counts: a
-   * service on air counts from its first reading, so the day builds all morning.
-   * It decides N, the number of services STARTED that a first-N basis compares
-   * against (one finished plus one on air is a first-TWO comparison), and,
-   * through `stateOf`, WHICH basis.
+   * The recording has ENDED.
+   *
+   * A service on air is counted from its first reading whatever position it
+   * holds — the day builds all morning rather than holding flat and stepping
+   * each time one ends. So this does NOT decide whether a recording counts. It
+   * decides two other things:
+   *
+   *   N, the number of services STARTED, which is what a first-N basis compares
+   *   against — one finished plus one on air is a first-TWO comparison;
+   *
+   *   and, through `stateOf`, WHICH basis: prior days' first N while a service
+   *   is still to come, prior days' whole totals once the day's last one is
+   *   running and after it ends.
    */
   complete: boolean;
 }
@@ -41,13 +53,15 @@ export interface TrendRecording {
 export type TrendMeasure = "attendance" | "sound";
 
 /**
- * The reading a measure takes from a recording. MODULE-PRIVATE: every export
- * takes the measure itself, so a caller cannot pair one measure's reading with
- * another's day rule (see DAY_FIGURE).
+ * The reading a measure takes from a recording.
  *
- * A TABLE, not a ternary: a ternary gave a third measure attendance's reading by
- * default and compiled clean; keyed by `TrendMeasure` it is a compile error until
- * the new measure says what it reads.
+ * MODULE-PRIVATE: every export here takes the measure itself, so a caller cannot
+ * pair one measure's reading with another's day rule — see DAY_FIGURE.
+ *
+ * A TABLE, not a ternary. `measure === "sound" ? peakDb : peakOccupancy` gave a
+ * third measure attendance's reading by default and compiled clean; keyed by
+ * `TrendMeasure` it is a compile error until the new measure says what it reads,
+ * which is the same rule DAY_FIGURE and COMPARABLE_ABOVE are under.
  */
 const MEASURE_READING: Record<TrendMeasure, (r: TrendRecording) => number | null> = {
   attendance: (r) => r.peakOccupancy,
@@ -90,12 +104,19 @@ export const DAY_FIGURE: Record<TrendMeasure, "sum" | "loudest"> = {
 
 /**
  * The value a comparison basis must EXCEED for the change to be worth printing.
- * A separate table from DAY_FIGURE because it is a separate assumption, and keyed
- * by `TrendMeasure` so a third measure has to decide it.
  *
- * Zero for both: an empty room is a counter that was off, not a congregation of
- * none, and a meter reads 60 to 110 dB, so 0 dB is a broken capture. A signed
- * metric would set its own floor here.
+ * A separate table from DAY_FIGURE because it is a separate assumption, and it
+ * was hidden in a bare `> 0` in `typeTrends`: fine for the two measures that
+ * exist, and silently wrong for a signed one. Keyed by `TrendMeasure` so a third
+ * measure cannot be added without deciding it, the same way DAY_FIGURE makes it
+ * decide sum-or-loudest.
+ *
+ * Zero for both today. Nobody in the room is not a week to measure this one
+ * against — it is a counter that was off, not a congregation of none — and a
+ * meter reads 60 to 110 dB, so 0 dB is a broken capture rather than a quiet
+ * room. A metric that can legitimately sit at or below zero (anything signed —
+ * a dB difference, a delta against a target) would set its own floor here and
+ * get a comparison the other two correctly refuse.
  */
 export const COMPARABLE_ABOVE: Record<TrendMeasure, number> = {
   attendance: 0,
@@ -103,10 +124,14 @@ export const COMPARABLE_ABOVE: Record<TrendMeasure, number> = {
 };
 
 /**
- * How many decimals a measure prints, and so the precision its tile's figures are
- * ROUNDED to: whole people, tenths of a decibel. Read by `typeTrends` when it
- * rounds and by the card when it prints, so what is printed is what was rounded
- * (rounding to units and printing tenths is how 113.91 dB read "114.0 dB").
+ * How many decimals a measure prints, and so the precision its tile's figures
+ * are ROUNDED to. Whole people; tenths of a decibel.
+ *
+ * ONE definition, read by `typeTrends` when it rounds the headline and the prior
+ * average AND by the card when it prints them, so what is printed is exactly
+ * what was rounded. Rounding to whole units here and printing tenths there is how
+ * a 113.91 dB peak read "114.0 dB": a figure that cannot carry the precision it
+ * is printed at.
  */
 export const DECIMALS: Record<TrendMeasure, number> = {
   attendance: 0,
@@ -128,49 +153,60 @@ export const TREND_WINDOW = 8;
 /**
  * The fewest prior days a comparison may rest on.
  *
- * Three, because the tile says how many services it compared against, so a thin
- * comparison is transparent and the reader can discount it. Below three one or
- * two readings are not an average, and a change off them is noise wearing a
- * direction. A full prior window was once required, which left a church with no
- * change figure for four months.
+ * The prior window used to have to be FULL, which meant a church saw no change
+ * figure until it had recorded sixteen Sundays, four months in. The tile was
+ * right and useless for a season.
  *
- * The days counted are the ones that QUALIFY: prior days of this type that ran at
- * least as many services as the day being compared. A church with a long history
- * can still fall under this floor the first Sunday it runs a fourth service, and
- * the tile says "no prior window yet" rather than comparing four against three.
+ * Three, because the tile says how many services it actually compared against — "vs
+ * 22 prior services" — so a thin comparison is transparent rather than
+ * passed off as a solid one, and the reader can discount it themselves. Below
+ * three there is nothing to discount: one or two readings are not an average,
+ * and a change off them is noise wearing a direction.
+ *
+ * The days it counts are the ones that QUALIFY: prior days of this type that ran
+ * at least as many services as the day being compared. A church with a long
+ * history can still fall under this floor the first Sunday it runs a fourth
+ * service, and the tile says "no prior window yet" rather than comparing four
+ * services against three.
  */
 export const MIN_PRIOR_DAYS = 3;
 
 /**
- * Which of three things a tile is showing, across one Sunday morning. A partial
- * day compares like for like, by how many services have completed, never against
- * a full-day average.
+ * Which of three things a tile is showing, across one Sunday morning.
  *
- * `earlier-services` — a service is running, or the room is between services, and
- * MORE are still to come. The figure is what has finished; the basis is prior
- * days' FIRST N, counting only days that ran N or more. A full-day basis would
- * show a deficit that cannot close, because the services that would close it have
- * not run: every Sunday would read as the church halving until the evening ended.
+ * `earlier-services` — a service is running, or the room is between services,
+ * and MORE are still to come. The figure is what has finished; the basis is
+ * prior days' FIRST N, counting only days that ran N or more. A full-day basis
+ * here shows a deficit that cannot close, because the services that would close
+ * it have not run: every Sunday would read as the church halving until the
+ * evening service ended.
  *
- * `last-service-live` — the LAST service of the day is running. The figure counts
- * it live, climbing as the room fills, against prior completed days' FULL totals:
- * a "how are we tracking" number, red for much of it on purpose.
+ * `last-service-live` — the LAST service of the day is running. The figure
+ * counts it live, climbing as the room fills, and the basis switches to prior
+ * completed days' FULL totals. It reads as a deficit that closes through the
+ * hour — a "how are we tracking" number, red for much of it on purpose.
  *
- * `finished` — the day is over. The full total against prior completed days' full
- * totals, DELIBERATELY THE SAME BASIS as the step before, so the number does not
- * jump when the last service ends; only the dash and the provisional node go.
+ * `finished` — the day is over. The full total against prior completed days'
+ * full totals. DELIBERATELY THE SAME BASIS as the step before it, so the number
+ * does not jump when the last service ends; only the dash and the provisional
+ * node go away.
  *
- * `finished` compares whole days whatever they ran, because a completed
- * two-service summer Sunday IS a two-service Sunday: comparing first-twos would
- * hide the seasonal change an operator is looking for.
+ * A completed two-service summer Sunday IS a two-service Sunday, which is why
+ * `finished` compares whole days whatever they ran: comparing its first two
+ * against other days' first two would hide exactly the seasonal change an
+ * operator is looking for.
  */
 export type TrendState = "earlier-services" | "last-service-live" | "finished";
 
 /**
- * What the card knows about NOW, the only input not derived from the recordings.
- * Passed in because "what day is it" belongs to the APP's time zone, a server
- * setting the browser cannot ask for; a `new Date().getDate()` near this decision
- * is the bug (a UTC box rolls its date at 19:00 in Chicago). Build it with
+ * What the card knows about NOW — the only thing in this module that is not
+ * derived from the recordings.
+ *
+ * It is passed in rather than read, because the answer to "what day is it"
+ * belongs to the APP's time zone and the browser cannot ask for that: the zone
+ * is a server setting. A UTC box rolls its calendar date at 19:00 in Chicago,
+ * which once stopped every recorder mid-service, so a `new Date().getDate()`
+ * anywhere near this decision is the bug and not a shortcut. Build it with
  * `trendClock`.
  */
 export interface TrendClock {
@@ -178,20 +214,22 @@ export interface TrendClock {
   now: number;
   /** Today's calendar date in the app's zone, `YYYY-MM-DD`. */
   today: string;
-  /** Epoch ms of every service time Planning Center lists for TODAY, started or
-   *  not. Empty when Planning Center has nothing to say. */
+  /** Epoch ms of every service time Planning Center lists for TODAY, whether or
+   *  not it has started. Empty when Planning Center has nothing to say. */
   serviceTimesToday: number[];
 }
 
 /**
  * The clock, built in the APP's zone rather than the host's.
  *
- * `zone` comes from the server (`state.timezone`) and is passed explicitly, as the
- * calendar grid does: `appTimeZone()` in a browser answers the BROWSER's zone,
- * and a kiosk running UTC would decide Sunday ended at 7pm.
+ * `zone` comes from the server (`state.timezone`, the operator's setting) and is
+ * passed explicitly, exactly as the calendar grid does it: `appTimeZone()` in a
+ * browser answers the BROWSER's zone, which is the wrong question. A kiosk
+ * running UTC would otherwise decide Sunday ended at 7pm.
  *
- * Only `time_type: "service"` counts: a rehearsal at 8am is not a service still
- * to come, and would hold the tile in its partial-day mode all day.
+ * Only `time_type: "service"` counts. A rehearsal at 8am is not a service still
+ * to come, and treating it as one would hold the tile in its partial-day mode
+ * all day.
  */
 export function trendClock(
   now: number,
@@ -207,18 +245,24 @@ export function trendClock(
 }
 
 /**
- * Is this day over? In the order applied, because an operator will ask why today
+ * Is this day over?
+ *
+ * THE RULE, in the order it is applied, because an operator will ask why today
  * is or is not being compared:
  *
- *   1. Anything still RECORDING means no (the one evidence that needs no clock).
- *   2. With no clock, yes: the data is all there is to go on.
- *   3. Any date that is not today in the app's zone, yes.
+ *   1. Anything still RECORDING means no. A running service is the one piece of
+ *      evidence that needs no clock at all.
+ *   2. With no clock, yes. The arithmetic tests pass none, and the data is then
+ *      all there is to go on.
+ *   3. Any date that is not today in the app's zone, yes. Yesterday is over.
  *   4. Today: yes only once no service time Planning Center lists for today is
  *      still to start.
  *
- * Step 4 is also the fallback: with Planning Center off or no plan selected the
- * list is empty, and today is judged finished the moment its last recording
- * ends. The docs say so.
+ * Step 4 is the fallback as well as the rule: when Planning Center has nothing
+ * to say — the integration is off, or no plan is selected — the list is empty,
+ * nothing is "still to start", and today is judged finished the moment its last
+ * recording ends. That is the honest answer from the evidence available, and it
+ * is what the docs say.
  */
 function dayIsOver(date: string, clock: TrendClock | null): boolean {
   if (!clock) return true;
@@ -229,15 +273,18 @@ function dayIsOver(date: string, clock: TrendClock | null): boolean {
 /**
  * Which of the three states a day is in.
  *
- * NOTHING RUNNING: `dayIsOver` decides between over and waiting for a service
- * that has not started.
+ * NOTHING RUNNING is the easy half: the day is either over or waiting for a
+ * service that has not started, and `dayIsOver` decides which.
  *
- * SOMETHING RUNNING turns on whether it is the day's LAST service, which is what
- * makes its figure worth counting live. Planning Center's service times answer
- * it; where they are unavailable, or the day is not today, a running service IS
- * the last one. With three services and no Planning Center the first one running
- * is treated as the last: the figure counts live against whole days, which reads
- * as a deficit until the day catches up. The docs say so.
+ * SOMETHING RUNNING turns on whether it is the day's LAST service, because that
+ * is what makes its figure worth counting live — nothing else is coming to close
+ * the gap. Planning Center's service times for the day answer it; where they are
+ * unavailable, or the day is not today and so those times are about some other
+ * day, a running service IS the last one. With three services and no Planning
+ * Center, that means the first one running is treated as the last: the figure
+ * counts live and the basis is whole days, which reads as a deficit until the
+ * day catches up. Said plainly in the docs, because it is what an operator with
+ * the integration off will see.
  */
 function stateOf(day: DayServices, clock: TrendClock | null): TrendState {
   const running = day.running;
@@ -249,14 +296,19 @@ function stateOf(day: DayServices, clock: TrendClock | null): TrendState {
   return moreToCome ? "earlier-services" : "last-service-live";
 }
 
-/** One day of one service type, reduced to its figure under the current measure. */
+/** One day of one service type, reduced to the figure that day is worth under
+ *  the current measure, and when the day's first recording started. */
 export interface TrendDay {
   /** `YYYY-MM-DD`. */
   date: string;
-  /** Epoch ms of the day's FIRST recording — where the line's node sits. Not local
-   *  midnight, which would sit left of every dot the line runs through. */
+  /** Epoch ms of the day's FIRST recording — where the line's node sits.
+   *
+   *  Not local midnight: a node at 00:00 would sit to the left of every dot it
+   *  is supposed to run through, which reads as the line leading the services
+   *  rather than summarising them. */
   t: number;
-  /** The day's figure: added up for attendance, the loudest for sound (DAY_FIGURE). */
+  /** The day's figure: every recording ADDED UP for attendance, the LOUDEST
+   *  single one for sound. See DAY_FIGURE for why the two differ. */
   v: number;
   /** How many recordings that day fed it. */
   count: number;
@@ -274,7 +326,8 @@ export interface TypeTrend {
   serviceTypeId: string | null;
   name: string;
   /** The last `TREND_WINDOW` DAYS this type has a figure for, oldest first — the
-   *  sparkline's points. The CHANGE runs over the chosen range instead. */
+   *  sparkline's points. The CHANGE is not taken inside this window: it runs
+   *  over the operator's chosen range. See `priorAverage`. */
   recent: TrendDay[];
   /**
    * The latest day that has COMPLETED a recording, reduced by this measure.
@@ -291,81 +344,118 @@ export interface TypeTrend {
    * yet, rather than a service that has not finished.
    */
   latest: number | null;
-  /** The `YYYY-MM-DD` that `latest` belongs to, null when none completed. On the
-   *  tile because "latest day" is relative: a type silent for three weeks would
-   *  otherwise show a stale number with nothing saying so. */
+  /**
+   * The `YYYY-MM-DD` that `latest` belongs to. Null when the type has completed
+   * no recording.
+   *
+   * On the tile beside the figure, because "latest day" is a relative phrase: a
+   * type that has not recorded for three weeks shows a three-week-old number and
+   * nothing on screen says so. It is also the honest answer when a Sunday
+   * morning has finished nothing yet and the tile has fallen back to last week.
+   */
   latestDate: string | null;
   /**
-   * How many services `latest` counts, zero when there is nothing to show. Includes
-   * the one still recording while `state` is `last-service-live`. From the data,
-   * never a literal: a church running five works unchanged, and one adding a fourth
-   * gets it counted the first Sunday it finishes.
+   * How many services `latest` counts. Zero when there is nothing to show.
    *
-   * The tile prints it while `state` is `earlier-services`: "+40" against a Sunday
-   * with more services to come means something different from "+40" against a
-   * whole one.
+   * Includes the one still recording while `state` is `last-service-live`.
+   *
+   * Taken from the data, never a literal: a church running five services works
+   * with no change, and one that adds a fourth gets it counted the first Sunday
+   * it finishes.
+   *
+   * The tile prints it while `state` is `earlier-services`, because "+40"
+   * against a Sunday with more services still to come means something different
+   * from "+40" against a whole one, and the reader cannot tell which without it.
    */
   serviceCount: number;
-  /** Which of the three things the tile is showing (TrendState): read for the
-   *  LABEL, and for the CHART's dashed provisional segment. */
+  /**
+   * Which of the three things the tile is showing. See TrendState.
+   *
+   * Read twice by the card: for the LABEL, which must never leave a reader
+   * guessing whether the figure beside it compares slices or whole days; and for
+   * the CHART, which draws the segment into a `last-service-live` day dashed
+   * with its node marked provisional.
+   */
   state: TrendState;
   /**
    * What `latest` is measured against: the mean over the prior days of this type
-   * INSIDE THE CHOSEN RANGE, rounded; null below `MIN_PRIOR_DAYS` of them. The
-   * range is the operator's (8, 16, 52 weeks or All), the control that also bounds
-   * the chart, so a tile is compared against exactly the days drawn under it.
+   * that are INSIDE THE CHOSEN RANGE, rounded. Null below `MIN_PRIOR_DAYS` of
+   * them.
    *
-   * What each prior day contributes follows `state`:
+   * THE RANGE IS THE OPERATOR'S — 8, 16 or 52 weeks, or All. The card's own
+   * control, the same one that bounds the chart below the tiles, so a tile is
+   * compared against exactly the days drawn under it. One control, and the
+   * relationship is visible rather than documented.
    *
-   *   whole days, while the last service runs and after it ends. A two-service
-   *   summer Sunday belongs in the average beside three-service ones: that IS the
-   *   seasonal change.
+   * WHAT each prior day contributes follows `state`:
+   *
+   *   whole days, while the last service runs and after it ends. A completed
+   *   two-service summer Sunday belongs in the same average as a three-service
+   *   one — that IS the seasonal change, and hiding it was the point of asking.
    *
    *   each day's first `serviceCount`, and only days that ran that many, while
-   *   earlier services are still to come. One of three done compares against
-   *   other Sundays' FIRST service, or every Sunday reads as a collapse until the
-   *   evening ends; a day that only ever ran two is left out rather than dragging
-   *   the average down for a reason that has nothing to do with attendance.
+   *   earlier services are still to come. A Sunday with one of three done is
+   *   compared against other Sundays' FIRST service, or every Sunday reads as a
+   *   collapse until the evening ends; and a day that only ever ran two is left
+   *   out of a three-service comparison rather than dragging the average down
+   *   for a reason that is nothing to do with attendance.
    *
-   * Above the floor the tile compares against whatever it HAS and says how many:
-   * a thin comparison is labelled, not hidden.
+   * Below the floor the "average" is one or two readings and a change off it is
+   * noise wearing a direction; above it the tile compares against whatever it
+   * HAS and says how many — a thin comparison is labelled, not hidden and not
+   * dressed up as a solid one. That matters more now the range can be narrowed
+   * to eight weeks.
    */
   priorAverage: number | null;
   /**
-   * The same two figures, UNROUNDED. The tile rounds them to the precision it
-   * prints and takes the change as a PERCENTAGE of the rounded pair, so two
-   * figures that read identically on screen give exactly 0%; from the raw values
-   * it would print a residual off two numbers a reader cannot tell apart. Null on
-   * exactly the same condition as their rounded pair.
+   * The same two figures, UNROUNDED.
+   *
+   * The tile rounds them to the precision it prints — whole people, tenths of a
+   * decibel — and takes the change as a PERCENTAGE of those two rounded
+   * numbers, so a change taken from two figures that read identically on
+   * screen is always exactly 0%. A percentage taken from the raw values instead
+   * prints a residual off two numbers a reader cannot tell apart, which is the
+   * bug the card's percentage had before this figure was added and the card
+   * printed an absolute difference instead for a while.
+   *
+   * Null on exactly the same condition as their rounded pair.
    */
   latestRaw: number | null;
   priorAverageRaw: number | null;
   /**
-   * How many prior SERVICES actually fed `priorAverage` — never days. The same
-   * prior days are worth a different count under a first-N basis than a whole-day
-   * one, so counting services carries the basis and the label needs no word for it
-   * (see `basisLabel` in trends-card.tsx).
+   * How many prior SERVICES actually fed `priorAverage` — never days.
    *
-   * Never days times N: summed from what each basis day contributed to `priorMean`,
-   * the same slice `combineFirst` took, so the count cannot drift from the average
-   * it describes. Zero when there is no comparison.
+   * A whole-day basis and a first-N basis can both rest on the SAME prior
+   * days and still be worth a different number: eleven prior days is 11×N
+   * services under a first-N basis, and whatever those eleven days actually
+   * ran under a whole-day one — a completed two-service summer Sunday beside
+   * three-service ones does not contribute the same count as either
+   * neighbour. Counting services rather than days carries that distinction on
+   * its own, so the label needs no separate word for which basis produced it
+   * — see `basisLabel` in trends-card.tsx.
+   *
+   * Never days times N: taken by summing what each basis day actually
+   * contributed to `priorMean`, the same slice `combineFirst` itself took, so
+   * the count cannot drift from the average it is claiming to describe.
+   *
+   * Zero when there is no comparison — see `priorAverage`.
    */
   priorServiceCount: number;
 }
 
-/** `null` for an empty array, never NaN. Shared with baptisms/trends.ts's tile(). */
+/** `null` for an empty array, never NaN. Exported for baptisms/trends.ts's
+ *  own tile(), which shares this same average-with-no-data rule. */
 export function mean(values: number[]): number | null {
   if (!values.length) return null;
   return values.reduce((a, b) => a + b, 0) / values.length;
 }
 
-/** Oldest first: every derivation here walks time forwards, and `rows` arrives
- *  newest-first. */
+/** Oldest first. Every derivation here walks time forwards; `rows` arrives
+ *  newest-first, and sorting once here is cheaper than remembering not to. */
 function byTime(a: TrendRecording, b: TrendRecording): number {
   return a.t - b.t;
 }
 
-/** Recordings by service type id (`""` for none), types in first-seen order. */
 export function groupByType(recordings: TrendRecording[]): Map<string, TrendRecording[]> {
   const byType = new Map<string, TrendRecording[]>();
   for (const r of recordings) {
@@ -401,8 +491,9 @@ export function dailyValues(
   clock: TrendClock | null = null,
 ): TrendDay[] {
   const days = dayServices(recordings, measure);
-  // ONE derivation with the tile's, so the last node on the line and the tile's
-  // number are the same figure in every state, including while one is on air.
+  // ONE derivation with the tile's, so the last node on the line and the number
+  // on the tile above it are the same figure in every one of the three states,
+  // including while a service is on air and the figure is climbing.
   return days
     .map((d) => {
       const counted = countedFor(d, stateOf(d, clock));
@@ -414,35 +505,45 @@ export function dailyValues(
         provisional: counted.provisional,
       };
     })
-    // A day with no reading at all is a day the line has not reached, not zero people.
+    // A day with no reading at all — a counter that has not reported, not a
+    // service that has not finished. It is not a day of zero people; it is a
+    // day the line has not reached.
     .filter((d) => d.count > 0);
 }
 
-/** One day of one service type, with what each COMPLETED recording was worth. */
+/** One day of one service type, with what each COMPLETED recording on it was
+ *  worth under this measure, in start order. */
 interface DayServices {
   date: string;
   /** Epoch ms of the day's first recording, finished or not. */
   t: number;
   /** COMPLETED services, oldest first, so `values[0]` is the day's first. */
   values: number[];
-  /** Services still recording, oldest first. Kept so the day's LAST can be counted live. */
+  /** Services still recording, oldest first. Carried rather than dropped so the
+   *  day's LAST one can be counted live — see TrendState. */
   running: { t: number; v: number }[];
 }
 
 /**
  * What a day is worth in the state it is in, and whether that figure is still
- * moving. ONE function, read by the tile and the chart's line, so a state cannot
- * mean one thing on each.
+ * moving.
+ *
+ * ONE function, read by the tile and by the chart's line, so a state cannot mean
+ * one thing on the tile and another on the node under it.
  */
 function countedFor(day: DayServices, state: TrendState): { values: number[]; provisional: boolean } {
   const live = day.running[day.running.length - 1];
-  // PROVISIONAL is true of ANY day not over: the one climbing now, and the one that
-  // will step when its next service ends. Both need the line into them dashed, or
-  // a solid line into a Sunday with one of three done draws a cliff the tile's
-  // label denies.
+  // PROVISIONAL is "this figure is not final", which is true of ANY day that is
+  // not over — the one climbing right now, and equally the one that will step
+  // when its next service ends. Only the first of those counts a live value;
+  // both need the line into them drawn dashed, because a solid line into a
+  // Sunday with one of three services done draws a cliff the tile beside it
+  // spends its whole label denying.
   const provisional = state !== "finished";
-  // FROM ANY POSITION: the running service counts whether first or last, so the
-  // figure climbs all morning instead of stepping when a service ends.
+  // FROM ANY POSITION. The running service is counted whether it is the day's
+  // first or its last, so the figure climbs all morning instead of sitting flat
+  // at the completed sum and stepping when a service ends — a staircase, not a
+  // day building.
   return live != null
     ? { values: [...day.values, live.v], provisional }
     : { values: day.values, provisional };
@@ -489,9 +590,12 @@ function dayServices(recordings: TrendRecording[], measure: TrendMeasure): DaySe
 }
 
 /**
- * The first `n` of a day's services, brought together the way this measure allows
- * (DAY_FIGURE). ONE function for the headline and every day in its basis, so a
- * partial Sunday and the days it is measured against are reduced identically.
+ * The first `n` of a day's services, brought together the way this measure
+ * allows — see DAY_FIGURE.
+ *
+ * ONE function for the tile's headline and for every day in its comparison
+ * basis, so a partial Sunday and the days it is measured against are reduced
+ * identically. Sound takes the loudest of the first n; it never adds them.
  */
 function combineFirst(values: number[], n: number, measure: TrendMeasure): number {
   const take = values.slice(0, n);
@@ -513,13 +617,19 @@ export function typeTrends(
 ): TypeTrend[] {
   const measure = opts.measure ?? "attendance";
   const clock = opts.clock ?? null;
-  /** The first day of the comparison: `rangeEdge`, the chart's own. Omitted (the
-   *  arithmetic tests) means no bound; the card always passes the operator's choice. */
+  /** The first day of the comparison: `rangeEdge`, the chart's own, so a tile
+   *  is compared against exactly the days drawn under it. Omitted (the
+   *  arithmetic tests) means no bound; the card always passes the operator's
+   *  choice. */
   const edge = rangeEdge(recordings, opts.weeks ?? Infinity, measure);
   const out: TypeTrend[] = [];
   for (const [key, all] of groupByType(recordings)) {
-    // ONE derivation, shared by `everyDay` (headline and basis) and `days`
-    // (sparkline and chart line), so the headline and the last node are one number.
+    // ONE derivation, shared by `everyDay` (the headline and its comparison
+    // basis, below) and `days` (the sparkline and the chart's line), so the
+    // tile's headline and the last node on the line are the same number. They
+    // were not: the headline was a mean over every recording and the line was
+    // too, and once the line became per-day the tile would have been quoting a
+    // different statistic under it.
     const sorted = all.slice().sort(byTime);
     const everyDay = dayServices(sorted, measure);
     const days = dailyValues(sorted, measure, clock);
@@ -552,11 +662,22 @@ export function typeTrends(
     const serviceCount = counted.values.length;
     const latest = latestDay ? combineFirst(counted.values, serviceCount, measure) : null;
 
-    // WHOLE DAYS once the last service is running and after it ends; FIRST N while
-    // earlier services are still to come (see TrendState). A prior day counts
-    // toward a first-N basis only if it ran N or more. Against WHOLE days that bar
-    // is deliberately absent: a two-service summer Sunday belongs in the average
-    // as it is. N is the data's, never a literal.
+    // ── What it is measured against ──
+    //
+    // WHOLE DAYS once the last service is running and after it ends, so the
+    // number does not jump when it ends. FIRST N while earlier services are
+    // still to come, because a whole-day basis then shows a deficit that cannot
+    // close — the services that would close it have not run.
+    //
+    // A prior day only counts toward a first-N basis if it ran N or more: a day
+    // that only ever held two has no third service to offer and would drag the
+    // average down for a reason that is nothing to do with attendance. Against
+    // WHOLE days that bar is deliberately absent, because a completed
+    // two-service summer Sunday belongs in the average exactly as it is.
+    //
+    // N is the data's, never a literal: a church running five works with no
+    // change here, and one that adds a fourth gets it the first Sunday it
+    // finishes.
     const wholeDay = state !== "earlier-services";
     const before = latestDay == null ? [] : everyDay.slice(0, everyDay.indexOf(latestDay));
     const inRange = before.filter((d) => inRangeFrom(edge, d.date) && d.values.length > 0);
@@ -575,7 +696,8 @@ export function typeTrends(
       ? mean(basisDays.map((d) => combineFirst(d.values, basisSlice(d), measure)))
       : null;
 
-    // To the measure's OWN precision (see DECIMALS), never whole units.
+    // To the measure's OWN precision, never whole units: see DECIMALS. Whole
+    // units are right for a head count and wrong for a level read to a tenth.
     const rounded = latest == null ? null : atPrecision(latest, DECIMALS[measure]);
     const priorRounded = priorMean == null ? null : atPrecision(priorMean, DECIMALS[measure]);
     /** Both figures are there, and the prior one is something to compare
@@ -590,26 +712,37 @@ export function typeTrends(
       serviceCount,
       state,
       priorAverage: priorRounded,
-      // One condition for all three, so a tile cannot read "no prior window yet"
-      // beside a count of 11.
+      // A prior average of ZERO is not something to claim a comparison
+      // against. One condition, read by all three, so a tile cannot read "no
+      // prior window yet" beside a count of 11 — a label for a comparison that
+      // was not made.
       latestRaw: comparable ? latest : null,
       priorAverageRaw: comparable ? priorMean : null,
-      // SUMMED, not days times N: whole-day basis days do not all run the same
-      // count (a two-service summer Sunday beside three-service ones).
+      // SUMMED, not days times N: a whole-day basis's prior days do not all
+      // run the same count, so only adding up each day's own contribution to
+      // `priorMean` — never a multiplication — stays correct when the mix is
+      // uneven, e.g. a two-service summer Sunday beside three-service ones.
       priorServiceCount: comparable ? basisDays.reduce((sum, d) => sum + basisSlice(d), 0) : 0,
     });
   }
-  // BY THE NUMBER ON THE TILE, so the order is the order of the figures read: any
-  // other sort (a window average) puts a tile showing 380 above one showing 3,541
-  // with no account of why, and a once-a-year type would take the left tile
-  // because its name sorts early. It also seeds the COLOUR assignment once, on a browser that has never drawn this
-  // card (see assignColorIndexes); after that colours are frozen. A type with
-  // nothing to show under this measure sorts last.
+  // BY THE NUMBER ON THE TILE, so the order a reader sees is the order of the
+  // figures they are reading. Sorting by anything else — an average across the
+  // window, say — puts a tile showing 380 above one showing 3,541 and gives no
+  // account of why. The weekend service still leads, and a once-a-year type
+  // still does not take the left-hand tile because its name sorts early.
+  //
+  // This order also seeds the COLOUR assignment, once, on a browser that has
+  // never drawn this card — see assignColorIndexes. After that it is frozen, so
+  // two types crossing over on one day re-orders the tiles and leaves every
+  // colour where it was.
+  //
+  // A type with nothing to show under this measure sorts last, not into the
+  // middle.
   return out.sort((a, b) => (b.latest ?? -Infinity) - (a.latest ?? -Infinity));
 }
 
-/** A mark under the Trends chart. `kind` does not change how it draws, only what
- *  the hover label says it is. */
+/** A mark under the Trends chart. `kind` decides nothing about how it draws —
+ *  a milestone is a milestone — but it is what the hover label says it is. */
 export interface TrendMilestone {
   id: string;
   /** Epoch ms of the day it falls on. */
@@ -624,11 +757,13 @@ export interface TrendMilestone {
  * Midnight of a `YYYY-MM-DD` in the app's zone, as epoch ms, or NaN for anything
  * that is not a real day.
  *
- * The app's zone, because a milestone is a calendar day where the church is: UTC
- * midnight is the previous evening in Chicago, and the BROWSER's midnight is
- * wherever the laptop is (a UTC kiosk drew marks five or six hours off the
- * services they sit under). `isCalendarDate` is the SERVER'S rule imported, not a
- * bare parse: "2026-02-31" parses and lands on 2 March.
+ * The app's zone, because a milestone is a calendar day where the church is: a
+ * UTC midnight lands on the previous evening in Chicago, and the BROWSER's
+ * midnight is wherever the laptop is (a UTC kiosk drew the marks five or six
+ * hours off the services they sit under). `isCalendarDate` rather than a bare
+ * parse, and it is the SERVER'S rule imported rather than a second copy:
+ * "2026-02-31" parses and lands on the 2nd of March, which would draw a mark
+ * under a date nothing happened on.
  */
 export function dayStartMs(date: string, tz: TimeZone = displayTimeZone()): number {
   if (!isCalendarDate(date)) return NaN;
@@ -636,10 +771,15 @@ export function dayStartMs(date: string, tz: TimeZone = displayTimeZone()): numb
 }
 
 /**
- * A mark wherever a plan's series title changes between consecutive recordings of
- * one type. The FIRST series a type records is not a change, and a recording with
- * no title is stepped over (compared against the last titled one), or one plan
- * without a series would produce two marks.
+ * A mark wherever a plan's series title changes between consecutive recordings
+ * of one type.
+ *
+ * The FIRST series a type ever records is not a change — there is nothing it
+ * changed from — and a recording with no series title is an absence rather than
+ * a change, so it is stepped over and the next titled recording is compared
+ * against the last titled one. Without that, a single plan that happened not to
+ * carry a series would produce two marks: one leaving the series and one
+ * arriving back at it.
  */
 export function seriesChangeMilestones(recordings: TrendRecording[]): TrendMilestone[] {
   const out: TrendMilestone[] = [];
@@ -709,7 +849,7 @@ export type RangeWeeks = (typeof RANGE_WEEKS)[number];
 export const DEFAULT_RANGE_WEEKS: RangeWeeks = 16;
 
 /** A range choice as a number of weeks. All is `Infinity`, which every cutoff
- *  reads as "no bound". */
+ *  here already reads as "no bound". */
 export function weeksOf(range: RangeWeeks): number {
   return range === "all" ? Infinity : range;
 }
@@ -719,8 +859,14 @@ export function rangeLabel(range: RangeWeeks): string {
   return range === "all" ? "All" : `${range}w`;
 }
 
-/** What a range choice reads as in a SENTENCE, the card's subtitle: "last all
- *  weeks" is not a thing, so All is a different phrase. */
+/**
+ * What a range choice reads as in a SENTENCE — the card's subtitle.
+ *
+ * "8w" is a button and "last 8 weeks" is prose, and All needs a different shape
+ * of phrase entirely: "last all weeks" is not a thing, and "last 0 weeks" is
+ * worse. The subtitle used to name a fixed eight-day window, which was true when
+ * the tile averaged one and is now three numbers on one card that disagree.
+ */
 export function rangeSpan(range: RangeWeeks): string {
   return range === "all" ? "every recorded day" : `last ${range} weeks`;
 }
@@ -734,20 +880,23 @@ function plottedOf(recordings: TrendRecording[], measure: TrendMeasure): TrendRe
 /**
  * The first DAY of a range: `weeks` of civil days back from the day of the newest
  * recording rather than from the clock, so a history that stops in June still draws
- * when opened in September. `null` for All, or with nothing to draw.
+ * when it is opened in September. `null` for All, or with nothing to draw.
  *
- * A day, not an instant. An instant edge falls BETWEEN a Sunday's services: the
- * chart (testing each recording) drew the later ones as a partial node while the
- * tile (testing a day by its first service) dropped the whole day, so 22 services
- * were compared where 21 and a partial were drawn. Every recording of a day is in
- * or out together, by its `serviceDate` (the app-zone local date), and the edge
- * day is whole: 8 weeks from a Sunday reaches the whole Sunday 8 weeks back.
+ * A day, not an instant. The edge was once a point in time (the newest start less
+ * `weeks` of milliseconds), and on a Sunday of three services it falls between them:
+ * the chart, which tests each recording, drew the services after it as a one-service
+ * partial node, while the tile, which tests a day by its first service, dropped the
+ * whole day, so 22 services were compared where 21 and a partial were drawn. Every
+ * recording of a day is in or out together, by its `serviceDate` (the local date in
+ * the app's zone, which is how a day is grouped everywhere here), so the chart and the
+ * tile count the same days. The edge day is whole: a range of 8 weeks from a Sunday
+ * reaches the whole Sunday 8 weeks back.
  *
  * ONE edge for the chart (`withinRange`) and the tiles' comparison (`typeTrends`).
  *
- * THE EDGE IS FROM THE NEWEST FINISHED RECORDING WITH A READING: a service that
- * started this morning, or one nobody counted, contributes no finished node, and
- * measuring from it pushes a real week off the left of the range.
+ * THE EDGE IS FROM THE NEWEST FINISHED RECORDING WITH A READING. A service that
+ * started this morning, or a recording nobody counted, contributes no finished
+ * node, and measuring from it pushes a real week off the left of the range.
  */
 export function rangeEdge(recordings: TrendRecording[], weeks: number, measure: TrendMeasure = "attendance"): string | null {
   if (!Number.isFinite(weeks)) return null;

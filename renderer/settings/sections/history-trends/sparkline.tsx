@@ -8,21 +8,22 @@
 
 import { maxOf, minOf } from "../../../lib/extent";
 
-/** A line through `values`, filling the box. A single value draws a flat rule at
- *  the middle: one recording is a fact worth showing. */
+/** A line through `values`, filling the box. A single value draws a flat rule
+ *  at the middle rather than nothing — one recording is a fact worth showing. */
 export function Sparkline({
   values,
   width = 120,
   height = 28,
   label,
-  /** The service type's own colour: the same one its line, legend entry and
-   *  milestones take. */
+  /** The service type's own colour — the SAME one its line, its legend entry
+   *  and its milestones take. A tile drawn in a colour its line does not use is
+   *  a tile that belongs to nothing. */
   color = "var(--color-green-9)",
 }: {
   values: number[];
   width?: number;
   height?: number;
-  /** For a screen reader, which cannot read a line. */
+  /** Named for a screen reader, which cannot read a line. */
   label: string;
   color?: string;
 }) {
@@ -61,7 +62,8 @@ export function Sparkline({
         strokeLinecap="round"
         vectorEffect="non-scaling-stroke"
       />
-      {/* The newest recording, marked: which end is "now" is otherwise a guess. */}
+      {/* The newest recording, marked: a tile is read right-to-left, and which
+          end is "now" is otherwise a guess. */}
       <circle cx={x(last)} cy={y(finite[last])} r={2} fill={color} />
     </svg>
   );

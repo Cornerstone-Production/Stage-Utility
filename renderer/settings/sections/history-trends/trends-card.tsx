@@ -2,8 +2,8 @@
 //
 // One tile per service type (a sparkline of the last eight recorded days, the
 // latest of those days, the change against the chosen range), then one
-// full-width chart across the range with every type on it and milestones under
-// the axis.
+// full-width chart across the chosen range with every type on it and milestones
+// under the axis.
 //
 // A DAY, not a recording, is the unit everywhere here — and what a day is worth
 // differs by measure: attendance adds that day's services up, sound takes the
@@ -72,8 +72,9 @@ import { plural } from "@main/services/plural";
 import { toastStoreFailure } from "../../../lib/store-failure-toast";
 import { maxOf, minOf } from "../../../lib/extent";
 
-/** The range choice, per browser. A stored value that is not one of the offered
- *  ranges is ignored: the control could not represent it. */
+/** The range choice, per browser — a view preference, like every other one in
+ *  this module. A stored value that is not one of the offered ranges is
+ *  ignored rather than trusted: the control could not represent it. */
 const RANGE_KEY = "history:trendRangeWeeks";
 
 /** Which service types are drawn, per browser — the same kind of preference the
@@ -105,8 +106,10 @@ function storedRange(): RangeWeeks {
   );
 }
 
-/** Every drawn line is a PEER, none the subject, so they share a weight: a weight
- *  by role would say the busiest type is the measurement. */
+/** Every drawn line on this chart is a PEER — one service type against
+ *  another, none of them the subject — so they share a weight. 1.8/1.2 by role
+ *  said the busiest type was the measurement and the rest were reference lines
+ *  against it. */
 const TREND_LINE_WIDTH = 2;
 
 /**
@@ -130,14 +133,21 @@ const TREND_LINE_WIDTH = 2;
  */
 const PCT_DECIMALS: Record<TrendMeasure, number> = { attendance: 0, sound: 1 };
 
-/** "Sep 20" from a `YYYY-MM-DD`, as the chart's date axis words it. Parsed at local
- *  midnight: `new Date("2026-09-20")` is UTC and lands on the 19th west of Greenwich. */
+/**
+ * "Sep 20" from a `YYYY-MM-DD`.
+ *
+ * The same words and the same order the chart's date axis uses under it, so the
+ * date on a tile and the date under the node it names read alike. Parsed at
+ * local midnight, not as a bare ISO date: `new Date("2026-09-20")` is UTC and
+ * lands on the 19th west of Greenwich.
+ */
 function fmtDayShort(day: string): string {
   const d = new Date(`${day}T00:00:00`);
   return Number.isNaN(d.getTime()) ? day : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-/** What the card says where Sound has nothing to show (tile, legend, empty chart). */
+/** What the card says where the Sound measure has nothing to show: the tile's
+ *  note, the legend's, and the empty chart's. One wording, so the three agree. */
 function noSound(metric: string | null): string {
   return metric ? `no ${metric} reading` : "no sound recorded";
 }
@@ -198,8 +208,13 @@ export function pctChange(rawLatest: number, rawBasis: number, dp: number): numb
   return ((latest - basis) / basis) * 100;
 }
 
-/** "+8%" / "−8%" / "0%" — `pct` at `dp` decimal places, unsigned at exactly zero:
- *  a sign in front of zero claims a direction the number denies. */
+/**
+ * "+8%" / "−8%" / "0%" — `pct` printed at `dp` decimal places.
+ *
+ * Signed the way this card's absolute change used to be, and unsigned at
+ * exactly zero for the same reason: a sign in front of zero claims a
+ * direction the number denies.
+ */
 export function pctLabel(pct: number, dp: number): string {
   const v = atPrecision(pct, dp);
   const body = Math.abs(v).toFixed(dp);
@@ -222,7 +237,6 @@ export function noPriorCaption(hasPrior: boolean): string {
   return hasPrior ? "prior window averaged 0" : "no prior window yet";
 }
 
-/** One service type's tile: the sparkline, the latest day's figure and its change. */
 function TrendTile({
   t,
   measure,
@@ -251,8 +265,8 @@ function TrendTile({
       onOpenMenu={onOpenMenu}
       className="flex items-center gap-3 rounded-lg border border-line bg-fill/40 px-3 py-2.5"
     >
-      {/* Sparkline LEFT, figures RIGHT: stacked, the tile was three rows of equal
-          weight and the figure did not lead. */}
+      {/* Sparkline LEFT, figures RIGHT. Stacked, the tile was three
+          rows of equal weight and the average did not lead. */}
       <Sparkline
         values={t.recent.map((d) => d.v)}
         color={color}
@@ -261,8 +275,17 @@ function TrendTile({
         label={`${t.name}: ${sound ? `the loudest recording${soundMetric ? `, ${soundMetric}` : ""}` : "every service added up"} on each of the last ${t.recent.length} days it recorded`}
       />
       <div className="flex min-w-0 flex-col gap-0.5">
-        {/* WHICH day: "latest day" is relative, so the date is pinned and the
-            NAME truncates, and on a narrow tile the date is lost last. */}
+        {/* WHAT THE NUMBER IS, not what it averages. "avg peak" named a
+            mean over the whole window; the figure under it is now ONE
+            day — the latest this type recorded — so the label says which
+            day, and how that day's recordings came to one number. Under
+            sound they cannot be added, so it says "peak" there and
+            "total" for attendance. */}
+        {/* WHICH day, on the tile. "latest day" is a relative phrase and
+            a type that has not recorded for three weeks shows a
+            three-week-old figure under it with nothing on screen saying
+            so. The date is pinned and the NAME truncates, so on a narrow
+            tile the date is the last thing lost rather than the first. */}
         <span className="flex items-baseline gap-1.5 text-caption2 text-fg-subtle">
           <span data-trend-name className="truncate">{t.name}</span>
           {t.latestDate && (
@@ -271,9 +294,9 @@ function TrendTile({
             </span>
           )}
         </span>
-        {/* WHAT the figure is, on its own line so neither the date nor the
-            name pushes it off the tile. One day's recordings cannot be added
-            under Sound, so it says "peak" there and "total" for attendance. */}
+        {/* WHAT the figure is, on its own line: the date and the name
+            keep the first line to themselves, so neither pushes this
+            off the tile. Under Sound it names the metric. */}
         <span data-trend-what className="truncate text-caption2 text-fg-subtle">
           {sound ? `latest day ${soundMetric ? `peak ${soundMetric}` : "peak"}` : "latest day total"}
         </span>
@@ -281,9 +304,11 @@ function TrendTile({
           <span data-trend-latest className="font-mono text-[20px] font-medium leading-[24px] tabular-nums text-fg">
             {t.latest == null ? "—" : fmtValue(t.latest, measure)}
           </span>
-          {/* Green or red rather than the series colour, which the sparkline
-              already carries: spent twice, the direction (the thing being read)
-              would have no colour. */}
+          {/* UP is good and DOWN is not, so the change is green or red
+              rather than the series colour — the series colour is
+              already carried by the sparkline beside it, and spending
+              it twice on one tile leaves the direction, which is the
+              thing being read, with no colour at all. */}
           {pct != null ? (
             <span data-trend-change className={cn("text-caption1", pct >= 0 ? "text-ok-11" : "text-danger-11")}>
               {pctLabel(pct, PCT_DECIMALS[measure])}{" "}
@@ -307,8 +332,9 @@ function TrendTile({
                   the two Trends cards cannot drift apart. */}
               {t.latest != null
                 ? noPriorCaption(t.priorAverage != null)
-                // A tile with no level because the SUMMARY would not load is not
-                // a type that recorded no sound.
+                // A tile with no level because the SUMMARY would not
+                // load is not a service type that recorded no sound.
+                // Same lie as the empty plot's, one level down.
                 : sound
                   ? soundUnavailable
                     ? "sound unavailable"
@@ -324,18 +350,28 @@ function TrendTile({
 
 export function TrendsCard({
   recordings,
-  /** What the card knows about NOW (TrendClock). Omitted (a test, or a surface
-   *  with no live state) means every day is judged by its recordings alone. */
+  /**
+   * What the card knows about NOW — see TrendClock.
+   *
+   * Passed in rather than read here, because "what day is it" belongs to the
+   * APP's zone and a browser cannot ask for that: the zone is a server setting.
+   * Omitted (a test, or a surface with no live state) means the card judges every
+   * day by its recordings alone.
+   */
   clock = null,
-  /** The page's SPL summary load failed, so `peakDb` is null everywhere. Without
-   *  this Sound reads "No sound recorded yet" at a church that records weekly. */
+  /** The page's SPL summary load failed, so `peakDb` is null everywhere for a
+   *  reason that has nothing to do with what was recorded. Without this the
+   *  sound measure reads "No sound recorded yet" at a church that records it
+   *  every week. */
   soundUnavailable = false,
-  /** The page's lists have not all arrived yet. Without this the card answers "No
-   *  recordings in this range" before it has read one. */
+  /** The page's lists have not all arrived yet. Without this the card answers
+   *  "No recordings in this range" before it has read a single recording,
+   *  which on a slow link is most of the wait. */
   loading = false,
-  /** The Smaart metric Sound plots, already resolved by the page (saved choice,
-   *  else the default); null means nothing to plot. Every wording that names the
-   *  reading says this, so the figure and its name cannot come apart. */
+  /** The Smaart metric the Sound measure plots, already resolved by the page
+   *  (saved choice, else the default). Null: nothing to plot. Every wording that
+   *  names the reading — subtitle, tiles, chart label — says this, so the
+   *  figure and its name cannot come apart. */
   soundMetric = null,
   /** Every metric the select offers: what the summaries carry that the server
    *  would accept as a choice, in one stable order. */
@@ -345,8 +381,8 @@ export function TrendsCard({
    *  no metric: the default drawn and then swapped for the saved one is a
    *  wrong figure on screen, seen whenever the read lands after the summaries. */
   soundMetricKnown = true,
-  /** Choose a metric for the whole organisation. Omitted, the select is not offered.
-   *  May reject; the card says so. */
+  /** Choose a metric for the whole organisation. Omitted, the select is not
+   *  offered (a surface with no settings to write). May reject; the card says so. */
   onSoundMetric,
 }: {
   recordings: TrendRecording[];
@@ -373,9 +409,15 @@ export function TrendsCard({
    */
   const [hidden, toggleHidden, replaceHidden] = useStoredKeys(SERIES_KEY, null, []);
   const [stored, setStored] = useState<StoredMilestone[]>([]);
-  /** Set when the milestone list could not be read: said on the card AND logged,
-   *  since a chart lacking the operator's own marks is otherwise indistinguishable
-   *  from having none. */
+  /**
+   * Set when the milestone list could not be read.
+   *
+   * The failure used to be swallowed: the chart drew the derived series-change
+   * marks and simply lacked the operator's own, which is indistinguishable from
+   * having none — somebody who had just added one would be looking at a chart
+   * that silently disagreed with Settings. Said on the card AND logged, because
+   * the reason is in the console and the fact is on screen.
+   */
   const [milestonesFailed, setMilestonesFailed] = useState(false);
   /**
    * What the pointer is on, taken OUT of the chart — see HistoryChart.onHover.
@@ -405,7 +447,7 @@ export function TrendsCard({
   function pickRange(next: RangeWeeks) {
     setWeeks(next);
     // Private mode and a full quota both refuse: the choice then holds for this
-    // visit and reverts next time.
+    // visit and reverts next time, which is the state the operator was already in.
     writeStored(RANGE_KEY, String(next));
   }
 
@@ -415,9 +457,10 @@ export function TrendsCard({
   }
 
   const sound = measure === "sound";
-  /** Sound, before the saved metric is known (`soundMetricKnown`). */
+  /** Sound, before the saved metric is known — see `soundMetricKnown`. */
   const soundHeld = sound && !soundMetricKnown;
-  /** "over the last 16 weeks", or for All "over every recorded day". */
+  /** "over the last 16 weeks", or for All "over every recorded day" — the chart's
+   *  label said "the last all weeks". */
   const overSpan = weeks === "all" ? "over every recorded day" : `over the last ${weeks} weeks`;
   /** What the figure is a figure OF, for every sentence that names it. */
   const peakWhat = sound && soundMetric && !soundHeld ? `Peak ${soundMetric}` : "Peak level";
@@ -433,8 +476,9 @@ export function TrendsCard({
     }
   }
 
-  // THE RANGE GOVERNS BOTH the tile's comparison basis and the chart's domain, so a
-  // tile is measured against exactly the days drawn under it.
+  // THE RANGE GOVERNS BOTH. The tile's comparison basis and the chart's domain
+  // come from one control, so a tile is measured against exactly the days drawn
+  // under it and the relationship needs no explaining.
   const tiles = useMemo(
     () => typeTrends(recordings, { measure, weeks: weeksOf(weeks), clock: clock ?? undefined }),
     [recordings, measure, weeks, clock],
@@ -445,13 +489,21 @@ export function TrendsCard({
   );
 
   /**
-   * One colour per service type, stable across measure, range and sort. The order
-   * a type is FIRST seen in decides its colour, and that order is the tiles' (by
-   * the figure shown, highest first), so the weekend service leads in the lead
-   * colour; sorting by id gave a church its midweek service in green. After the
-   * first sighting the assignment is frozen and persisted, so a measure switch, a
-   * quiet type's loud week or a type missing a range leave it alone. Types with no
-   * tile under the current measure are appended, so a sound-only type still gets one.
+   * One colour per service type, stable across measure, range and sort.
+   *
+   * The ORDER a type is first seen in decides its colour, and that order is the
+   * tiles' — by the figure each tile shows, highest first — so the weekend
+   * service leads in the palette's lead colour and a once-a-year type does not
+   * take the green because its id sorts early. Sorting by id gave a church its
+   * midweek service in green and its weekend in the third colour.
+   *
+   * Only the FIRST sighting uses this order; after that the assignment is
+   * frozen and persisted, so re-sorting on a measure switch, a quiet type
+   * having a loud week, or a type missing a range all leave it alone. Types
+   * with no tile under the current measure are appended, so a type that has
+   * only ever recorded sound still gets a colour.
+   *
+   * The derivation is pure and tested in series-colors.test.ts.
    */
   const typeIds = useMemo(() => {
     const ordered = tiles.map((t) => t.serviceTypeId ?? "");
@@ -478,16 +530,18 @@ export function TrendsCard({
 
   const series = useMemo<ChartSeries[]>(() => {
     const byType = groupByType(ranged);
-    // Order decides only which line draws on top; the COLOUR does not follow it
-    // (see colorIndexes).
+    // Order decides only which line draws on top; the COLOUR no longer follows
+    // it — see colorIndexes. It used to, and that is how The Gathering was
+    // blue on Attendance and green on Sound.
     const order = tiles.map((t) => t.serviceTypeId ?? "").filter((k) => byType.has(k));
     for (const k of byType.keys()) if (!order.includes(k)) order.push(k);
     // A type with no reading AT ALL for the chosen sound metric keeps its LEGEND
-    // entry, noted, and draws nothing: otherwise nothing says why the line is
-    // missing. The test is the tile's own, `latest == null`: a type whose readings
-    // are merely older than the range has a figure on its tile and no note here,
-    // and with the summary unread no type is noted (the tiles say "sound
-    // unavailable"). Never a type that already draws a line.
+    // entry, noted, and draws nothing: without it the line simply is not there
+    // and nothing on the chart says why. Its tile says the same, so the test is
+    // the tile's own: `latest == null`. A type whose readings are merely older
+    // than the range has a figure on its tile and no note here, and with the
+    // summary unread no type is noted, because the tiles say "sound unavailable".
+    // Never a type that already draws a line: one legend entry per series.
     const unread = sound && soundMetric && !soundUnavailable
       ? tiles.filter((t) => t.latest == null && !byType.has(t.serviceTypeId ?? "")).map((t) => t.serviceTypeId ?? "")
       : [];
@@ -504,11 +558,14 @@ export function TrendsCard({
       // has neither.
       width: TREND_LINE_WIDTH,
       role: i === 0 ? "primary" : "secondary",
-      // The legend IS the toggle, as on the attendance and sound charts: without
-      // it a milestone scoped to one type could never be seen scoping anything.
+      // The legend IS the toggle — the same arrangement the attendance and
+      // sound charts use. Without it a milestone scoped to one service type had
+      // no way to be seen scoping anything: the rule that hides it with its
+      // series was correct and unreachable.
       on: !hidden.includes(key || "all"),
-      // A trend has no sampling interval to have a gap in; without this every
-      // point would be its own run.
+      // A trend has no sampling interval to have a gap in: two recordings are a
+      // fortnight apart because a service was a fortnight apart, not because
+      // anything went unmeasured. Without this every point would be its own run.
       gapMs: Infinity,
       // One node per DAY, at the figure that day is worth — see DAY_FIGURE.
       // Three Sunday services plotted as three points drew a sawtooth — 9am
@@ -532,8 +589,9 @@ export function TrendsCard({
     });
   }, [ranged, tiles, hidden, measure, colorOf, clock, sound, soundMetric, soundUnavailable]);
 
-  /** The tiles that are DRAWN. `hidden` keys a type by its series id (the type id,
-   *  or "all" for the no-type bucket), the key the series filter uses too. */
+  /** The tiles that are DRAWN. `hidden` keys a type by its series id, which is
+   *  the type id or "all" for the no-type bucket — the same key the series
+   *  filters on. */
   const shownTiles = useMemo(
     () => tiles.filter((t) => !hidden.includes(t.serviceTypeId ?? "all")),
     [tiles, hidden],
@@ -545,8 +603,14 @@ export function TrendsCard({
     setMenu({ x: at.x, y: at.y, id });
   }
 
-  /** The menu: hide the clicked one, a tick per type, Show all. The whole list is
-   *  offered whichever surface was clicked, since a 2px line is not reliably hit. */
+  /**
+   * The menu: hide the one that was clicked, then a tick per service type, then
+   * Show all.
+   *
+   * The whole list is offered whichever surface was right-clicked, because a
+   * 2px line is not something a pointer lands on reliably — so the plot's menu
+   * has to be able to reach every type rather than guessing which was aimed at.
+   */
   const menuItems = useMemo<ContextMenuItem[]>(() => {
     if (!menu) return [];
     const setHidden = (id: string, hide: boolean) => {
@@ -578,9 +642,12 @@ export function TrendsCard({
     if (!ranged.length) return [];
     const startMs = minOf(ranged.map((r) => r.t));
     const endMs = maxOf(ranged.map((r) => r.t));
-    // `seriesId` is the chart's name for `serviceTypeId`, and it is what scopes the
-    // mark: a milestone against one type draws only while that type's line does,
-    // in that line's colour.
+    // `seriesId` is the chart's name for the same thing `serviceTypeId` names
+    // here, and it is what scopes the mark: a milestone against one type draws
+    // only while that type's line does, in that line's colour. The field was
+    // stored and documented and then dropped on the way to the chart, so a
+    // milestone somebody had scoped to the Youth service drew across the
+    // Weekend line in the neutral grey of one that belonged to everything.
     return trendMilestones(stored, ranged, { startMs, endMs }).map((m) => ({
       ...m,
       seriesId: m.serviceTypeId ?? undefined,
@@ -698,9 +765,11 @@ export function TrendsCard({
         {hover != null ? (
           <span data-trends-readout>
             <span className="font-mono tabular-nums text-fg">{hover.time}</span>
-            {/* Each type in its OWN colour (line, tile, legend swatch). Keyed by
-                POSITION, not label: two types can share a name, and a duplicate
-                key drops one. */}
+            {/* Each visible type in its OWN colour — the same colour as its
+                line, its tile and its legend swatch, which is what tells you
+                which of three lines you are reading. */}
+            {/* Keyed by POSITION, not by label: two service types can carry the
+                same name, and a duplicate key drops one of them. */}
             {hover.values.map((v, i) => (
               <span key={i} data-readout-series={v.label} style={{ color: v.color }}>
                 {" · "}
@@ -723,7 +792,8 @@ export function TrendsCard({
       </p>
 
       {loading || soundHeld ? (
-        // The shape of what is coming, at its size, so the card does not jump.
+        // The shape of what is coming, at its size, so the card does not jump
+        // when the tiles and the plot arrive.
         <div data-trends-loading aria-busy="true" className="flex flex-col gap-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <Skeleton className="h-[72px]" />
@@ -741,8 +811,10 @@ export function TrendsCard({
         </p>
       ) : (
         <>
-          {/* The SHOWN types only: a hidden type leaves the tiles as well as the
-              plot. The legend below keeps a dimmed entry, which is how it comes back. */}
+          {/* The SHOWN types only. A hidden type disappearing from the tiles as
+              well as from the plot is the point — the tiles were the one place
+              it stayed, so "hide" hid half of it. The legend below keeps a
+              dimmed entry, which is how it comes back. */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {shownTiles.map((t) => (
               <TrendTile
@@ -769,10 +841,13 @@ export function TrendsCard({
             yScale={sound ? { kind: "db" } : { kind: "count", banded: true }}
             xAxis="date"
             milestones={milestones}
-            // NO at-rest figures: a strip would blend across types, the statistic
-            // the tiles exist to avoid. With no strip, the hover comes back here to
-            // be drawn on the subtitle row (`hover` above).
+            // NO at-rest figures. The strip carried Services / Average peak /
+            // Busiest, which is a fourth summary of the same recordings the
+            // tiles above it already summarise per service type — and a blend
+            // across types, which is the statistic the tiles exist to avoid.
             figures={[]}
+            // So there is no strip at all, and the hover comes back here to be
+            // drawn on the subtitle row. See `hover` above.
             onHover={setHover}
             onToggleSeries={(id) => toastStoreFailure(toggleHidden(id))}
             onSeriesMenu={openMenu}
