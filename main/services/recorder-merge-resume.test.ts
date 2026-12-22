@@ -28,6 +28,7 @@ await loadLiveConsumers();
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { sampleArchive } = await import("./archive/sample-archive.js");
 const { mergeServiceRecords } = await import("./history-edit.js");
+const { mergingKeys } = await import("./service-recorder.js");
 
 type Rec = { serviceKey: string; startedAt: string; endedAt: string | null };
 type Recorder = {
@@ -102,7 +103,7 @@ describe("a recorder tick while a History merge is running", () => {
 
   /** Two services recorded and saved, and a merge of the first into the
    *  second held open after it has forgotten both and before anything moved. */
-  async function mergeHeldOpen(t: TestContext, rec: Recorder) {
+  async function mergeHeldOpen(t: TestContext, rec: Recorder, opts: { sourceOpen?: boolean } = {}) {
     const keyA = `75953:${planId}:occ-a`;
     const keyB = `75953:${planId}:occ-b`;
     await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
@@ -110,6 +111,11 @@ describe("a recorder tick while a History merge is running", () => {
     await tick("2026-10-18T18:10:00.000Z", "occ-c", "other"); // and B
     for (let i = 0; i < 100 && !((await rec.store.get(keyA)) && (await rec.store.get(keyB))); i++) await settle();
     assert.ok((await rec.store.get(keyA)) && (await rec.store.get(keyB)), "setup: the two services were never saved");
+    // The source open again in the recorders, then quiet past the service gap: held, not live.
+    if (opts.sourceOpen) {
+      await tick("2026-10-18T20:00:00.000Z", "occ-a", "doors");
+      assert.equal(rec.getCurrent()?.serviceKey, keyA, "setup: the source is not this recorder's record");
+    }
     // Long enough after that occ-c is no longer live.
     mock.timers.setTime(Date.parse("2026-10-18T22:00:00.000Z"));
 
@@ -170,6 +176,48 @@ describe("a recorder tick while a History merge is running", () => {
       assert.equal(rec.getCurrent()?.serviceKey, keyA, `${name}: a merge that failed left the source unrecordable`);
       await tick("2026-10-18T22:30:00.000Z", "occ-b", "welcome");
       assert.equal(rec.getCurrent()?.serviceKey, keyB, `${name}: a merge that failed left the target unrecordable`);
+    });
+
+    // The recorder guard drops an establish of a marked key, and an establish
+    // with a marked key as its outgoing record would not retry that record's
+    // failed save or publish it. Both are reachable only if a recorder holds a
+    // marked key as its record while the merge runs. A merge refuses a live
+    // service, and forgets both keys in every recorder in the same synchronous
+    // step that marks them, so none does: an open record of the source that is
+    // no longer live is dropped there, and the next tick's key change has no
+    // outgoing record of a marked key.
+    it(`${name}: while a merge runs, no recorder holds a key it marked, and no key change saves one`, { timeout: 20_000 }, async (t) => {
+      // The first moment the keys are marked: the hold is taken inside the mark.
+      const atMark: string[] = [];
+      const realWithHold = sampleArchive.withHold.bind(sampleArchive);
+      t.mock.method(sampleArchive, "withHold", (...args: Parameters<typeof realWithHold>) => {
+        if (atMark.length === 0 && mergingKeys().length > 0) {
+          for (const { rec: r } of RECORDERS) {
+            const held = r.getCurrent()?.serviceKey;
+            atMark.push(held && mergingKeys().includes(held) ? `holds ${held}` : "clear");
+          }
+        }
+        return realWithHold(...args);
+      });
+      const { finish, keyA, keyB } = await mergeHeldOpen(t, rec, { sourceOpen: true });
+      assert.deepEqual(atMark, ["clear", "clear", "clear"], "a recorder held a key when the merge marked it");
+      assert.deepEqual(mergingKeys(), [keyA, keyB].sort(), "setup: the merge has not marked its keys");
+      for (const { name: other, rec: r } of RECORDERS) {
+        const held = r.getCurrent()?.serviceKey ?? null;
+        assert.ok(held === null || !mergingKeys().includes(held), `${other} holds ${held}, which the merge marked`);
+        assert.equal(mergingKeys().some((k) => (r as unknown as { isRecording(k: string): boolean }).isRecording(k)), false, `${other} is recording a marked key`);
+      }
+      const saves: string[] = [];
+      const store = rec.store as unknown as { upsert(r: Rec): Promise<void> };
+      const realUpsert = store.upsert.bind(store);
+      t.mock.method(store, "upsert", async (r: Rec) => {
+        saves.push(r.serviceKey);
+        return realUpsert(r);
+      });
+      // A key change while the merge runs.
+      await tick("2026-10-18T22:00:00.000Z", "occ-c", "other");
+      assert.ok(!saves.some((k) => mergingKeys().includes(k)), `${name}: a key change saved a marked record: ${saves.join(", ")}`);
+      await finish();
     });
 
     it(`${name}: does not resume the merged-away source mid-merge, and records the occurrence afresh after`, { timeout: 20_000 }, async (t) => {
