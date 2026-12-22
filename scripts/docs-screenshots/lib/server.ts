@@ -79,7 +79,30 @@ async function waitFor<T>(fn: () => T | Promise<T>, what: string, ms = 60_000): 
   throw new Error(`timed out waiting for ${what}${last ? `: ${(last as Error).message}` : ""}`);
 }
 
-export async function startServer(opts: { dataDir: string; port: number; now: Date; stateFile: string; logFile: string; preload?: boolean }) {
+/** What startServer calls out to. A test replaces them: no real server, and a record of what was guarded. */
+export interface StartDeps {
+  spawnServer: (opts: { dataDir: string; port: number; now: Date; stateFile: string; log: number }) => ChildProcess;
+  guard: typeof guardChild;
+}
+
+const spawnRealServer: StartDeps["spawnServer"] = ({ dataDir, port, now, stateFile, log }) =>
+  spawn(process.execPath, ["--import", "tsx", "--import", path.join(here, "../preload.ts"), path.join(REPO_ROOT, "server.ts")], {
+    cwd: REPO_ROOT,
+    stdio: ["ignore", log, log],
+    env: {
+      ...process.env,
+      STAGE_UTILITY_DATA: dataDir,
+      STAGE_UTILITY_PORT: String(port),
+      STAGE_UTILITY_FRIENDLY_PORT: "0",
+      DOCS_SHOT_NOW: now.toISOString(),
+      DOCS_SHOT_STATE_FILE: stateFile,
+    },
+  });
+
+export async function startServer(
+  opts: { dataDir: string; port: number; now: Date; stateFile: string; logFile: string; preload?: boolean },
+  deps: StartDeps = { spawnServer: spawnRealServer, guard: guardChild },
+) {
   const { dataDir, port, now, stateFile, logFile } = opts;
   if (portHolder(port).length > 0) {
     throw new Error(`port ${port} is already in use; stop whatever holds it (by port) or pass --port`);
@@ -96,22 +119,7 @@ export async function startServer(opts: { dataDir: string; port: number; now: Da
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
   }
   const log = fs.openSync(logFile, "a");
-  const child = spawn(
-    process.execPath,
-    ["--import", "tsx", "--import", path.join(here, "../preload.ts"), path.join(REPO_ROOT, "server.ts")],
-    {
-      cwd: REPO_ROOT,
-      stdio: ["ignore", log, log],
-      env: {
-        ...process.env,
-        STAGE_UTILITY_DATA: dataDir,
-        STAGE_UTILITY_PORT: String(port),
-        STAGE_UTILITY_FRIENDLY_PORT: "0",
-        DOCS_SHOT_NOW: now.toISOString(),
-        DOCS_SHOT_STATE_FILE: stateFile,
-      },
-    },
-  );
+  const child = deps.spawnServer({ dataDir, port, now, stateFile, log });
   let exited = false;
   child.on("exit", () => {
     exited = true;
@@ -123,7 +131,7 @@ export async function startServer(opts: { dataDir: string; port: number; now: Da
     await waitFor(() => exited, "the server to exit", 15_000).catch(() => child.kill("SIGKILL"));
   };
   // From here on the server cannot outlive this process, whatever happens next.
-  guardChild(child, stop);
+  deps.guard(child, stop);
 
   const base = `http://127.0.0.1:${port}`;
   const version = await waitFor(async () => {

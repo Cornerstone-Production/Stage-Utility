@@ -4,14 +4,16 @@
 //   - a build older than the source it is made from is named stale
 //   - the seeded patch sheet is stamped with the run's anchor, not the wall clock
 //   - the server a run started dies with the run on SIGTERM and SIGINT, by its own pid
+//   - run() refuses a stale build before it starts a server, and startServer hands
+//     the server it spawned to guardChild (the two calls, not only the functions)
 //
 // Each was proved red against the code before the fix: parseArgs(["--only"])
 // threw "Cannot read properties of undefined"; staleBuild had no equivalent, so a
 // build older than renderer/ passed; seedPatch posted new Date(); and a SIGTERM to
 // the run left its child running (the test then killed it by pid).
 //
-// Not covered here: that run.ts wires these together, which is driven by hand with
-// `npm run docs:screenshots` on an empty data dir and a free port.
+// Not covered here: a real screenshot run (a built app, a real server, a browser), which
+// is driven by hand with `npm run docs:screenshots` on an empty data dir and a free port.
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -21,7 +23,12 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { EventEmitter } from "node:events";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { parseArgs, staleBuild } from "./lib/preflight.ts";
+import { run, type RunDeps } from "./run.ts";
+import { startServer, type StartDeps } from "./lib/server.ts";
 import { seedPatch } from "./seed/patch.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -133,4 +140,71 @@ describe("guardChild", () => {
       }
     });
   }
+});
+
+describe("run", () => {
+  /** Every call run() makes out, recorded; the server it is given is a stub that says when it was stopped. */
+  function stubs(stale: string[]) {
+    const calls: string[] = [];
+    const deps: RunDeps = {
+      builtApp: () => true,
+      staleBuild: () => stale,
+      startServer: async () => {
+        calls.push("startServer");
+        return { base: "http://127.0.0.1:1", port: 1, child: {} as never, stop: async () => void calls.push("stop") };
+      },
+      seedApp: async () => void calls.push("seedApp") as never,
+      capture: async () => void calls.push("capture"),
+    };
+    return { calls, deps };
+  }
+  const argv = () => ["--data", path.join(mkdtemp("docs-shots-run-"), "scratch"), "--out", mkdtemp("docs-shots-out-")];
+
+  it("refuses a stale build, naming the files, before it starts a server", async () => {
+    const { calls, deps } = stubs(["renderer/app.tsx"]);
+    await assert.rejects(run(argv(), deps), /older than the source it is made from \(renderer\/app\.tsx\)/);
+    assert.deepEqual(calls, []);
+  });
+
+  it("refuses a missing build before it starts a server", async () => {
+    const { calls, deps } = stubs([]);
+    await assert.rejects(run(argv(), { ...deps, builtApp: () => false }), /the app is not built/);
+    assert.deepEqual(calls, []);
+  });
+
+  it("starts the server, seeds, captures and stops the server for a fresh build", async () => {
+    const { calls, deps } = stubs([]);
+    await run(argv(), deps);
+    assert.deepEqual(calls, ["startServer", "seedApp", "capture", "stop"]);
+  });
+});
+
+describe("startServer", () => {
+  it("hands the server it spawned to the guard that stops it with the run", async () => {
+    const dir = mkdtemp("docs-shots-start-");
+    const dataDir = path.join(dir, "data");
+    fs.mkdirSync(dataDir);
+    const free = http.createServer();
+    await new Promise<void>((r) => free.listen(0, "127.0.0.1", r));
+    const port = (free.address() as AddressInfo).port;
+    await new Promise((r) => free.close(r));
+
+    const version = http.createServer((_req, res) => res.end(JSON.stringify({ dataDir })));
+    const fake = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: () => (fake.emit("exit"), true) });
+    const guarded: unknown[] = [];
+    const deps: StartDeps = {
+      spawnServer: () => {
+        version.listen(port, "127.0.0.1");
+        return fake as never;
+      },
+      guard: (child) => void guarded.push(child),
+    };
+    try {
+      const server = await startServer({ dataDir, port, now: new Date(), stateFile: path.join(dir, "state.json"), logFile: path.join(dir, "server.log") }, deps);
+      assert.deepEqual(guarded, [fake]);
+      await server.stop();
+    } finally {
+      version.close();
+    }
+  });
 });
