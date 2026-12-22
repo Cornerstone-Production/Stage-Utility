@@ -152,6 +152,11 @@ stamps or an in-service people count show the service running, never at the time
 of the import. A service a recorder on this server is writing is left open. Each
 close is a `[history]` line.
 
+History lists a service by its timeline or its attendance record, so a service that
+arrives with sound-level readings and neither is kept but does not appear there. The
+import says how many, in its result, and on an `[archive]` line; it says nothing when
+there are none.
+
 Importing the same archive twice changes nothing. Every file is read and validated
 before anything is written, so a corrupt archive cannot leave a half-imported year.
 
