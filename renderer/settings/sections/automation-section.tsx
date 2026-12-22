@@ -471,7 +471,7 @@ function RuleRow({
             a thing an operator does down a list, and it writes at once — except
             turning ON a rule that still needs setup, which this refuses without
             a round trip: the server would refuse it anyway (automation-routes.ts),
-            and the toast says the same thing either way. */}
+            and the toast says the same thing either way. See List.dc.html. */}
         <Switch
           checked={rule.enabled}
           aria-label={needsSetup && !rule.enabled ? `${rule.name} needs setup before it can turn on` : "Enable rule"}

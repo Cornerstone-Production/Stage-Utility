@@ -5,6 +5,17 @@
 // Action rows. The registry holds about a hundred definitions, so they are listed
 // under headings and can be searched.
 //
+// Two shapes of the same panel:
+//
+//  - AutomationPicker is the panel itself: a search field, the headings down the
+//    left with how many each holds, and the choices beside them, each with the
+//    definition's own one-line `help`. A dialog step draws it open.
+//  - PickerField is a button showing the current choice that opens the panel
+//    beneath it. The editor draws that, so a one-field change is still one click.
+//
+// Typing in the search field filters across every heading at once and names the
+// heading beside each match.
+//
 // The headings are not here: automation-groups.ts maps a trigger's channel, an
 // action's integration and a condition's id to one. A definition nothing claims
 // is drawn under Other rather than dropped, so a mapping that is missing is a
