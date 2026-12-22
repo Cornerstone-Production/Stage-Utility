@@ -47,11 +47,20 @@ describe("background timers do not hold the process open", () => {
     }
   });
 
-  it("the auto-refresh and the roster timers", () => {
-    const ctl = stageController as unknown as { autoRefreshTimer: Handle; rosterRefreshTimer: Handle };
+  it("the PCO auto-refresh timer", () => {
+    const ctl = stageController as unknown as { autoRefreshTimer: Handle };
     try {
       stageController.startAutoRefresh();
       assertUnref(ctl.autoRefreshTimer, "the PCO auto-refresh");
+    } finally {
+      stageController.stopAutoRefresh();
+    }
+  });
+
+  it("the roster refresh timer", () => {
+    const ctl = stageController as unknown as { rosterRefreshTimer: Handle };
+    try {
+      stageController.startAutoRefresh();
       assertUnref(ctl.rosterRefreshTimer, "the roster refresh");
     } finally {
       stageController.stopAutoRefresh();

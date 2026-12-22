@@ -113,4 +113,17 @@ describe("service-timeline-recorder: a start time that does not parse", () => {
     assert.equal(rec.current?.items[0]?.startedAt, spelled);
     assert.equal(lines.filter((l) => l.includes("could not be read")).length, 0, "said something about a good stamp");
   });
+
+  it("treats an empty string as a missing stamp: stamps now, measures the item, and says nothing", async () => {
+    // "" is falsy, so the unreadable-start log line (guarded by `pcoStart &&`) is not written for it:
+    // an empty stamp reads as absent rather than as a value that failed to parse.
+    await tick(NOW, "welcome", "");
+    await tick(NOW + 60_000, "song", iso(NOW + 60_000));
+
+    const [welcome, song] = rec.current?.items as [Item, Item];
+    assert.equal(welcome.startedAt, iso(NOW), `the empty stamp was stored as the start: ${JSON.stringify(welcome.startedAt)}`);
+    assert.equal(welcome.actualDurationSec, 60, "the item that started with an empty stamp has no length when it closed");
+    assert.equal(song.actualDurationSec, null);
+    assert.equal(lines.filter((l) => l.includes("could not be read")).length, 0, "said something about an empty stamp");
+  });
 });
