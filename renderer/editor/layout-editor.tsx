@@ -30,8 +30,7 @@ import {
   FilePlusIcon,
   EllipsisIcon,
 } from "lucide-react";
-import { DropdownMenu, Popover } from "radix-ui";
-import { Dialog as DialogPrimitive } from "radix-ui";
+import { DropdownMenu, Popover, Dialog as DialogPrimitive } from "radix-ui";
 import {
   Button,
   Input,
@@ -105,21 +104,18 @@ import { rectFrom } from "./draw-to-create";
 import { ShapePreview, PREVIEW_SHAPES, type PreviewShape } from "./preview-shape";
 import { AlignmentGuides } from "./alignment-guides";
 
-/** How close an edge must come before it snaps, in rendered pixels. Small enough
- *  that deliberate placement is never fought, large enough to catch a hand. */
-const ALIGN_TOLERANCE_PX = 8;
-
 import { uid, dashboardTemplate, confidenceMonitorTemplate, ultritouchTemplate, ultritouchCanvas, type UltritouchModel, CANVAS_PRESETS, isUltritouchCanvas, canvasAfterPreset } from "./layout-templates";
 import { PressSettles } from "./button-presses";
 import { VisualScale } from "../lib/visual-scale";
 import { Inspector } from "./inspector";
 import { SavedGroupsLibrary, useSavedGroups } from "./saved-groups";
-import {
-  NumberField, 
-} from "./inspector-rows";
-export { dashboardTemplate, confidenceMonitorTemplate, ultritouchTemplate, ultritouchCanvas, type UltritouchModel };
+import { NumberField } from "./inspector-rows";
 import { readHideUnconfigured, writeHideUnconfigured } from "./hide-unconfigured";
 import { observeResize } from "../lib/use-element-size";
+
+/** How close an edge must come before it snaps, in rendered pixels. Small enough
+ *  that deliberate placement is never fought, large enough to catch a hand. */
+const ALIGN_TOLERANCE_PX = 8;
 
 // ── object metadata ──────────────────────────────────────────────────────────
 
@@ -216,6 +212,11 @@ export function reorderLayerScope(
   return display.map((o, i) => ({ ...o, z: n - i }));
 }
 
+function inScope(tree: LayoutObject[], id: string, fn: (list: LayoutObject[]) => LayoutObject[]): LayoutObject[] {
+  const parent = getParentOf(tree, id);
+  return parent ? mapById(tree, parent.id, (p) => ({ ...p, children: fn(p.children ?? []) })) : fn(tree);
+}
+
 // Flatten the tree (parents before children, each scope by z desc) into rows with
 // a depth, for the indented Layers panel.
 function flattenLayers(nodes: LayoutObject[], depth = 0): { o: LayoutObject; depth: number }[] {
@@ -249,6 +250,20 @@ function findDropContainer(targets: DropTarget[], draggedIsContainer: boolean, c
   return hits[0]?.id ?? null;
 }
 
+function absRectOf(objects: LayoutObject[], id: string): FracRect | null {
+  let abs: FracRect | null = null;
+  forEachWithRect(objects, (n) => { if (n.o.id === id) abs = n.abs; });
+  return abs;
+}
+
+function dropTargets(objects: LayoutObject[], excluded?: Set<string>): DropTarget[] {
+  const targets: DropTarget[] = [];
+  forEachWithRect(objects, (n) => {
+    if (n.o.config.type === "container" && !excluded?.has(n.o.id) && !isLockedInTree(objects, n.o.id)) targets.push({ id: n.o.id, abs: n.abs, depth: n.depth });
+  });
+  return targets;
+}
+
 // ── canvas with interactive overlay ──────────────────────────────────────────
 
 interface DragState {
@@ -270,8 +285,6 @@ interface DragState {
   parentH: number;
   /** Absolute (canvas-space) rect of the parent — for snapping in canvas space. */
   parentAbs: FracRect;
-  /** Nesting depth of the dragged object (top-level = 0). */
-  depth: number;
   /** Only top-level objects can be dropped into a container. */
   canReparent: boolean;
   /** Container drop targets captured at drag start. */
@@ -920,10 +933,7 @@ export function EditorCanvas({
     const excluded = new Set<string>();
     const dragged = findById(objects, o.id);
     if (dragged) walkLayoutObjects([dragged], (n) => excluded.add(n.id));
-    const targets: DropTarget[] = [];
-    forEachWithRect(objects, (n) => {
-      if (n.o.config.type === "container" && !excluded.has(n.o.id) && !isLockedInTree(objects, n.o.id)) targets.push({ id: n.o.id, abs: n.abs, depth: n.depth });
-    });
+    const targets = dropTargets(objects, excluded);
     dragGeom.current = { x: o.x, y: o.y, w: o.w, h: o.h };
     const group = mode === "move" && depth === 0 && inGroup
       ? objects
@@ -955,7 +965,7 @@ export function EditorCanvas({
       id: o.id, mode, start: o, px: e.clientX, py: e.clientY,
       pointerId: e.pointerId, slop: e.pointerType === "mouse" ? 0 : TOUCH_SLOP_PX,
       parentW: parentAbs.w * boxW, parentH: parentAbs.h * boxH,
-      parentAbs, depth, canReparent: depth === 0, targets, siblings, group, cancelPress,
+      parentAbs, canReparent: depth === 0, targets, siblings, group, cancelPress,
     });
   }
 
@@ -1542,45 +1552,35 @@ export function LayoutEditor({
     if (dirty) setConfirmLeave(true);
     else exitEditing();
   }
-  function loadTemplate(t: LayoutTemplate) {
+  function replaceLayout(next: LayoutObject[], nextCanvas?: LayoutCanvas) {
     pushHistory();
-    setObjects(t.layout.objects.map((o) => cloneWithFreshIds(o, uid)));
+    if (nextCanvas) setCanvas(nextCanvas);
+    setObjects(next);
     setSelectedIds(new Set());
-    setDirty(true);
+  }
+  function loadTemplate(t: LayoutTemplate) {
+    replaceLayout(t.layout.objects.map((o) => cloneWithFreshIds(o, uid)));
   }
   // Clear to an empty canvas. Blank is the default for a new custom view; this is
   // the explicit way back to it (templates are optional, not a required start).
   function startFromBlank() {
-    pushHistory();
-    setObjects([]);
-    setSelectedIds(new Set());
-    setDirty(true);
+    replaceLayout([]);
   }
   // Replace the layout with the built-in dashboard starter (editable nested tiles).
   function startFromDashboard() {
-    pushHistory();
-    setObjects(dashboardTemplate());
-    setSelectedIds(new Set());
-    setDirty(true);
+    replaceLayout(dashboardTemplate());
   }
   // Replace the layout with the built-in "Confidence Monitor" starter (the stage
   // mockup: CURRENT hero + huge countdown on the left, NEXT card + 2×2 tiles right).
   function startFromConfidenceMonitor() {
-    pushHistory();
-    setObjects(confidenceMonitorTemplate());
-    setSelectedIds(new Set());
-    setDirty(true);
+    replaceLayout(confidenceMonitorTemplate());
   }
   // Replace the layout and canvas with one of the three Ultritouch strip
   // starters: unlike the other starters, the panel's canvas is part of what
   // "starting from" this template means — a strip laid out on the wrong
   // canvas is not this starter, it is a stack of unreadable labels.
   function startFromUltritouch(model: UltritouchModel) {
-    pushHistory();
-    setCanvas(ultritouchCanvas(model));
-    setObjects(ultritouchTemplate(model));
-    setSelectedIds(new Set());
-    setDirty(true);
+    replaceLayout(ultritouchTemplate(model), ultritouchCanvas(model));
   }
 
   // Snap EVERY object (position + size, recursively) onto the grid in one click —
@@ -1657,7 +1657,7 @@ export function LayoutEditor({
   const selDepth = selected ? depthOf(objects, selected.id) : 0;
   if (selected && selDepth > 0) {
     const parent = getParentOf(objects, selected.id);
-    if (parent) forEachWithRect(objects, (n) => { if (n.o.id === parent.id) selParentAbs = n.abs; });
+    if (parent) selParentAbs = absRectOf(objects, parent.id) ?? selParentAbs;
   }
 
   // The snapshot is read when pushHistory is CALLED, not when the callback was made: an
@@ -1724,16 +1724,13 @@ export function LayoutEditor({
     // A retired timer is written as a Timer, with the Home slot it held pinned.
     setObjects((prev) => mapById(prev, id, (o) => ({ ...readTimerObject(o, view.id === HOME_VIEW_ID), config })));
   }
-  // Geometry updates during a drag don't each push history (startDrag already did).
-  const onGeom = useCallback((id: string, geom: Pick<LayoutObject, "x" | "y" | "w" | "h">) => {
-    setObjects((prev) => mapById(prev, id, (o) => ({ ...o, ...geom })));
-    setDirty(true);
-  }, []);
   // Geometry for several objects at once (group move) — one state update.
   const onGeomMany = useCallback((updates: { id: string; geom: Pick<LayoutObject, "x" | "y" | "w" | "h"> }[]) => {
     setObjects((prev) => updates.reduce((tree, u) => mapById(tree, u.id, (o) => ({ ...o, ...u.geom })), prev));
     setDirty(true);
   }, []);
+  // Geometry updates during a drag don't each push history (startDrag already did).
+  const onGeom = useCallback((id: string, geom: Pick<LayoutObject, "x" | "y" | "w" | "h">) => onGeomMany([{ id, geom }]), [onGeomMany]);
 
   /**
    * A widget dropped from the palette, at a point in canvas fractions.
@@ -1750,12 +1747,7 @@ export function LayoutEditor({
 
     // Which container, if any, is under the drop point. Same rule the drag path
     // uses, so dropping and dragging agree about where things land.
-    const targets: { id: string; abs: FracRect; depth: number }[] = [];
-    forEachWithRect(objects, (n) => {
-      if (n.o.config.type === "container" && !isLockedInTree(objects, n.o.id)) {
-        targets.push({ id: n.o.id, abs: n.abs, depth: n.depth });
-      }
-    });
+    const targets = dropTargets(objects);
     const intoId = findDropContainer(targets, isContainer, point.x, point.y);
     const into = intoId ? targets.find((t) => t.id === intoId) : null;
 
@@ -1800,9 +1792,7 @@ export function LayoutEditor({
     if (canNest && intoId) {
       const siblingMaxZ = (selected?.children ?? []).reduce((m, o) => Math.max(m, o.z), 0);
       // Default a new child inside the container's local space (see nestedGeometry).
-      let parentAbs: FracRect = CANVAS_FRAC;
-      forEachWithRect(objects, (n) => { if (n.o.id === intoId) parentAbs = n.abs; });
-      const geom = nestedGeometry(type, parentAbs);
+      const geom = nestedGeometry(type, absRectOf(objects, intoId) ?? CANVAS_FRAC);
       const child = makeObject(type, siblingMaxZ + 1, geom, view.id === HOME_VIEW_ID);
       setObjects((prev) => insertChild(prev, intoId, child));
       setSelectedIds(new Set([child.id]));
@@ -1818,12 +1808,8 @@ export function LayoutEditor({
   function snapObjectToGrid(id: string) {
     const o = findById(objects, id);
     if (!o) return;
-    const depth = depthOf(objects, id);
-    let pAbs: FracRect = CANVAS_FRAC;
-    if (depth > 0) {
-      const p = getParentOf(objects, id);
-      if (p) forEachWithRect(objects, (n) => { if (n.o.id === p.id) pAbs = n.abs; });
-    }
+    const p = getParentOf(objects, id);
+    const pAbs = (p && absRectOf(objects, p.id)) ?? CANVAS_FRAC;
     const sn = snapRectToGrid({ x: o.x, y: o.y, w: o.w, h: o.h }, pAbs, editorBox.w || canvas.width, editorBox.h || canvas.height, true);
     pushHistory();
     update(id, sn);
@@ -1851,9 +1837,7 @@ export function LayoutEditor({
   // Bulk actions. The *Ids forms take the selection explicitly, because the
   // right-click menu decides what it is acting on BEFORE setSelectedIds has
   // landed — reading state there would act on the previous selection.
-  function removeSelected() {
-    removeIds(selectedIds);
-  }
+  const pick = (selection: Set<string>) => [...selection].map((id) => findById(objects, id)).filter((o): o is LayoutObject => !!o);
   function removeIds(selection: Set<string>) {
     const ids = [...selection].filter((id) => !isLockedInTree(objects, id));
     if (ids.length === 0) return;
@@ -1862,11 +1846,8 @@ export function LayoutEditor({
     setSelectedIds(new Set());
     setDirty(true);
   }
-  function duplicateSelected() {
-    duplicateIds(selectedIds);
-  }
   function duplicateIds(selection: Set<string>) {
-    const srcs = [...selection].map((id) => findById(objects, id)).filter((o): o is LayoutObject => !!o);
+    const srcs = pick(selection);
     if (srcs.length === 0) return;
     pushHistory();
     const { tree, ids } = cloneInto(objects, srcs, true);
@@ -1880,7 +1861,7 @@ export function LayoutEditor({
     copyIds(selectedIds);
   }
   function copyIds(selection: Set<string>) {
-    const srcs = [...selection].map((id) => findById(objects, id)).filter((o): o is LayoutObject => !!o);
+    const srcs = pick(selection);
     if (srcs.length) clipboard.current = srcs.map((o) => cloneWithFreshIds(o, uid));
   }
   function pasteClipboard() {
@@ -1955,8 +1936,8 @@ export function LayoutEditor({
       }
       if (isTypingTarget(e.target)) return;
       const mod = isMod(e);
-      if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.size > 0) { e.preventDefault(); removeSelected(); }
-      else if (mod && (e.key === "d" || e.key === "D")) { e.preventDefault(); duplicateSelected(); }
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.size > 0) { e.preventDefault(); removeIds(selectedIds); }
+      else if (mod && (e.key === "d" || e.key === "D")) { e.preventDefault(); duplicateIds(selectedIds); }
       else if (mod && (e.key === "c" || e.key === "C") && selectedIds.size > 0) { e.preventDefault(); copySelected(); }
       else if (mod && (e.key === "v" || e.key === "V") && clipboard.current.length > 0) { e.preventDefault(); pasteClipboard(); }
     };
@@ -1968,16 +1949,14 @@ export function LayoutEditor({
   // Move a nested object out to the top level, keeping its on-screen position by
   // converting its parent-local rect to an absolute canvas rect.
   function reparentToRoot(id: string) {
-    let abs: FracRect | null = null;
-    forEachWithRect(objects, (n) => { if (n.o.id === id) abs = n.abs; });
+    const abs = absRectOf(objects, id);
     if (!abs) return;
-    const placed: FracRect = abs;
     pushHistory();
     setObjects((prev) => {
       const { tree, removed } = removeById(prev, id);
       if (!removed) return prev;
       const z = tree.reduce((m, o) => Math.max(m, o.z), 0) + 1;
-      return [...tree, { ...removed, x: placed.x, y: placed.y, w: placed.w, h: placed.h, z }];
+      return [...tree, { ...removed, x: abs.x, y: abs.y, w: abs.w, h: abs.h, z }];
     });
   }
   // Drop a top-level object into a container, converting its absolute canvas rect
@@ -2010,12 +1989,7 @@ export function LayoutEditor({
       else if (dir === "down" && idx > 0) [sorted[idx], sorted[idx - 1]] = [sorted[idx - 1], sorted[idx]];
       return sorted.map((o, i) => ({ ...o, z: i + 1 }));
     };
-    setObjects((prev) => {
-      const parent = getParentOf(prev, id);
-      return parent
-        ? mapById(prev, parent.id, (p) => ({ ...p, children: reorderScope(p.children ?? []) }))
-        : reorderScope(prev);
-    });
+    setObjects((prev) => inScope(prev, id, reorderScope));
   }
 
   // Drag-to-reorder in the Layers panel: drop `id` above or below `targetId`,
@@ -2026,12 +2000,7 @@ export function LayoutEditor({
     const pb = getParentOf(objects, targetId);
     if ((pa?.id ?? null) !== (pb?.id ?? null)) return; // different scopes — no-op
     pushHistory();
-    setObjects((prev) => {
-      const parent = getParentOf(prev, id);
-      return parent
-        ? mapById(prev, parent.id, (p) => ({ ...p, children: reorderLayerScope(p.children ?? [], id, targetId, edge) }))
-        : reorderLayerScope(prev, id, targetId, edge);
-    });
+    setObjects((prev) => inScope(prev, id, (list) => reorderLayerScope(list, id, targetId, edge)));
   }
   function undo() {
     const prev = history.at(-1);
@@ -2630,10 +2599,10 @@ export function LayoutEditor({
                 <span className="text-caption1 font-medium text-fg">{selectedIds.size} objects selected</span>
                 <span className="text-caption2 text-fg-subtle">Shift-click to add or remove · drag a marquee on the canvas to select.</span>
                 <div className="flex gap-2">
-                  <Button variant="filled" size="small" onClick={duplicateSelected}>
+                  <Button variant="filled" size="small" onClick={() => duplicateIds(selectedIds)}>
                     <CopyIcon className="size-3.5" /> Duplicate
                   </Button>
-                  <Button variant="filled" size="small" onClick={removeSelected}>
+                  <Button variant="filled" size="small" onClick={() => removeIds(selectedIds)}>
                     <Trash2Icon className="size-3.5 text-red-10" /> Delete
                   </Button>
                 </div>
