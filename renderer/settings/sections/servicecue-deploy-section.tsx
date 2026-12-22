@@ -22,7 +22,8 @@ import { useState, type FocusEvent, type ReactNode } from "react";
 import { ErrorNote, Input, confirm } from "../../components/ui";
 import { ConnectionField } from "./connection-field";
 import { GuardedButton } from "./guarded-button";
-import { selectMask, typedTokenOf } from "./servicecue-token";
+import { secretInputProps } from "@renderer/lib/mask-field";
+import { typedTokenOf } from "./servicecue-token";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { invoke, isTimeoutError, type ApiError } from "../../lib/api";
 import { cn } from "../../lib/cn";
@@ -318,11 +319,10 @@ export function CloudflareCredentialFields({
             id={TOKEN_FIELD}
             className="font-mono"
             type="password"
-            placeholder="Paste a token to turn updating on"
-            value={tok}
+            // A stored token is the mask: shown as the placeholder of an empty field.
+            {...secretInputProps(tok, "Paste a token to turn updating on", onTok)}
             disabled={disabled}
             autoComplete="new-password"
-            onFocus={(e) => selectMask(e, tok)}
             onChange={(e) => onTok(e.target.value)}
             onBlur={onBlur}
           />

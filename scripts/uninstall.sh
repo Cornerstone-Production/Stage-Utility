@@ -174,8 +174,26 @@ remove_brew() {
       FOUND=1
       log "Homebrew: removing ${formula}"
       note_data "$(brew --prefix)/var/stage-utility"
-      run brew services stop "$formula" || warn "could not stop ${formula} (continuing)"
-      run brew uninstall "$formula" || warn "could not uninstall ${formula}"
+      local stopped=1
+      run brew services stop "$formula" || stopped=""
+      # Judged by what launchd holds afterwards where there is a launchd, like the daemon
+      # below: a service that was not loaded fails to stop and is still stopped. Elsewhere
+      # brew's own exit status is all there is.
+      if [ -z "$DRY_RUN" ]; then
+        if [ "$(uname -s)" = "Darwin" ]; then
+          launchd_gone "gui/$(id -u)/${label}" && stopped=1 || stopped=""
+        fi
+        if [ -z "$stopped" ]; then
+          refuse_removal "brew services stop ${formula}" "the ${formula} install and ${agent}"
+          continue
+        fi
+      fi
+      # A formula still installed is a failed run: "Done." over it sends the operator to
+      # reinstall on top of one that was never removed.
+      run brew uninstall "$formula" || {
+        warn "brew uninstall ${formula} failed, so ${formula} is still installed. Run it by hand to see why, then run this again."
+        FAILED=1
+      }
     fi
 
     # Orphan cleanup, INDEPENDENT of whether the formula is installed.
@@ -214,6 +232,16 @@ systemd_stopped() {
   local state
   state="$(systemctl is-active "$SERVICE_NAME" 2>/dev/null)" || true
   case "$state" in inactive | failed) return 0 ;; *) return 1 ;; esac
+}
+
+# Whether the agent $1 is gone from every session it was loaded in, allowing a few seconds.
+agents_gone() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    agent_loaded "$1" || return 0
+    if [ "$i" -lt 10 ]; then sleep 0.5; fi
+  done
+  return 1
 }
 
 # Whether launchd has let go of $1 (system/<label>), allowing a few seconds for it.
@@ -371,7 +399,7 @@ boot_out_agent() {
   for uid in ${GUI_UIDS[@]+"${GUI_UIDS[@]}"}; do
     launchctl print "gui/${uid}/$1" >/dev/null 2>&1 || continue
     log "launchd: stopping ${1} for uid ${uid}"
-    run launchctl bootout "gui/${uid}/$1" || warn "could not stop ${1} for uid ${uid}"
+    run launchctl bootout "gui/${uid}/$1" || warn "could not stop ${1} for uid ${uid}; checking whether it stopped"
   done
 }
 
@@ -403,13 +431,21 @@ remove_output_helper() {
   # operator data, only its copy of the installer and what it last did.
   if launchctl print "system/${UPDATER_LABEL}" >/dev/null 2>&1; then
     log "launchd: stopping ${UPDATER_LABEL}"
-    run launchctl bootout "system/${UPDATER_LABEL}" || warn "could not stop ${UPDATER_LABEL}"
+    run launchctl bootout "system/${UPDATER_LABEL}" || warn "could not stop ${UPDATER_LABEL}; checking whether it stopped"
+    if [ -z "$DRY_RUN" ] && ! launchd_gone "system/${UPDATER_LABEL}"; then
+      refuse_removal "launchctl bootout system/${UPDATER_LABEL}" "the updater, the helper agent and ${app}"
+      return 0
+    fi
   fi
   remove_path "output helper updater" "$updater" -f
   remove_path "output helper updater" "$UPDATER_DIR" -rf
 
   # Stopped first: removing the plist only keeps it from returning at the next login.
   boot_out_agent "$HELPER_LABEL"
+  if [ -z "$DRY_RUN" ] && ! agents_gone "$HELPER_LABEL"; then
+    refuse_removal "launchctl bootout of ${HELPER_LABEL}" "its agent file and ${app}"
+    return 0
+  fi
   remove_path "output helper" "$plist" -f
   remove_path "output helper" "$app" -rf
   # A copy opened by hand is not launchd's and stays up until it is quit. It is
@@ -434,6 +470,10 @@ remove_chrome_kiosk() {
   need_root "Removing the Chrome kiosk"
 
   boot_out_agent "$KIOSK_LABEL"
+  if [ -z "$DRY_RUN" ] && ! agents_gone "$KIOSK_LABEL"; then
+    refuse_removal "launchctl bootout of ${KIOSK_LABEL}" "its agent file and ${KIOSK_BIN}"
+    return 0
+  fi
   remove_path "Chrome kiosk" "$plist" -f
   remove_path "Chrome kiosk" "$KIOSK_BIN" -f
   # Its Chrome profile and the server address it found are in the state directory.

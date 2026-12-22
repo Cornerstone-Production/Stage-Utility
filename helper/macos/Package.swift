@@ -23,6 +23,12 @@ let package = Package(
       name: "StageUtilityOutputCoreTests",
       dependencies: ["StageUtilityOutputCore"]
     ),
+    // The app's own types over a fake browser host: the C table with Swift closures
+    // in it, so nothing here needs CEF.
+    .testTarget(
+      name: "StageUtilityOutputTests",
+      dependencies: ["StageUtilityOutput", "StageUtilityCEFHostAPI", "StageUtilityOutputCore"]
+    ),
     // Blackmagic's DeckLink SDK, vendored: the headers, and the dispatch that loads
     // the user's Desktop Video driver at run time. See Vendor/DeckLink/README.md.
     .target(

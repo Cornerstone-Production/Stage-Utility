@@ -38,6 +38,17 @@ describe("a line from the browser", () => {
     assert.equal(hit[0].level, "warn");
   });
 
+  it("keeps up to 300 characters of the message and cuts the rest", async () => {
+    // scrub() cuts to 200 unless told otherwise, which silently undid the 300 cap.
+    const whole = "a".repeat(250);
+    await post({ tag: "history", message: whole });
+    assert.equal(lines(whole)[0]?.msg, `[history] ${whole}`, "a 250-character message was not logged whole");
+
+    const long = "b".repeat(300) + "c".repeat(100);
+    await post({ tag: "history", message: long });
+    assert.equal(lines("bbbb")[0]?.msg, `[history] ${"b".repeat(300)}`, "a 400-character message was not cut to 300");
+  });
+
   it("cannot forge a second line with a newline", async () => {
     // `/log` is one record per line. Unscrubbed, this would write an entry
     // indistinguishable from one the server wrote — precisely when the log

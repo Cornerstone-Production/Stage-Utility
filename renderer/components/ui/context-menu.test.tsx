@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, test, describe } from "node:test";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { installDom } from "../../test-dom.js";
 
@@ -66,7 +67,7 @@ describe("nothing else confuses the two", () => {
   }
 
   test("no warn token is used on a delete or remove control", () => {
-    const ROOT = new URL("../../", import.meta.url).pathname;
+    const ROOT = fileURLToPath(new URL("../../", import.meta.url));
     const offenders: string[] = [];
     for (const f of sources(ROOT)) {
       for (const line of readFileSync(f, "utf8").split("\n")) {

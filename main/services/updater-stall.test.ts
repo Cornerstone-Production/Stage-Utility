@@ -17,7 +17,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { APP_ROOT } from "./app-root.js";
 import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
-import { killIfStillOurs, ownProcess, type OwnedProcess } from "./fixtures/own-process.js";
+import { killIfStillOurs, ownProcess, pidOrThrow, readPidFile, type OwnedProcess } from "./fixtures/own-process.js";
 
 const TMP = tempDataDir("stage-stall-", { home: true });
 
@@ -134,9 +134,8 @@ describe("a stalled apply's script", () => {
     await u.applyUpdate();
     const parentFile = path.join(pidDir, "parent.pid");
     const childFile = path.join(pidDir, "child.pid");
-    await until(() => fs.existsSync(parentFile) && fs.existsSync(childFile), "the stand-in script to start", 15_000);
-    const parent = Number(fs.readFileSync(parentFile, "utf8"));
-    const child = Number(fs.readFileSync(childFile, "utf8"));
+    const parent = await readPidFile(parentFile);
+    const child = await readPidFile(childFile);
     started.push(ownProcess(parent), ownProcess(child));
     return { u, parent, child };
   }
@@ -193,7 +192,7 @@ describe("a stalled apply's script", () => {
     assert.match(u.getStatus().lastResult?.log ?? "", way, "the update's result says it, for the panel");
     await assert.rejects(u.applyUpdate(), way, "and so does the refusal");
 
-    process.kill(-parent, "SIGKILL"); // the manual fix
+    process.kill(-pidOrThrow(parent), "SIGKILL"); // the manual fix
     await until(() => !alive(parent) && !alive(child), "the script to be ended by hand", 10_000);
     await u.applyUpdate();
     const again = JSON.parse(fs.readFileSync(path.join(TMP, "update-script.json"), "utf8")).pid as number;
@@ -201,7 +200,7 @@ describe("a stalled apply's script", () => {
     assert.equal(u.getStatus().phase, "updating", "updates start again");
     // End the second run too, and wait for this updater to stop watching, so
     // its lines cannot reach the next test.
-    process.kill(-again, "SIGKILL");
+    process.kill(-pidOrThrow(again), "SIGKILL");
     await until(() => u.getStatus().phase === "idle" && !fs.existsSync(path.join(TMP, "update-script.json")), "the second run to end", 15_000);
   });
 
@@ -385,7 +384,7 @@ describe("an update script from before a restart", () => {
     await u.checkForUpdate();
     await assert.rejects(u.applyUpdate(), /earlier update is still running/);
 
-    process.kill(pid, "SIGKILL");
+    process.kill(pidOrThrow(pid), "SIGKILL");
     await exited;
     await u.applyUpdate();
     assert.ok(lines.some((l) => /has exited; updates may start again/.test(l)), lines.join("\n"));

@@ -14,7 +14,16 @@
 // line-end restore and the spawn are all stubs, and the data dir is a temp dir.
 // "docker" stands in for any install that is none of the three (it is not a
 // kind; it detects as unknown), and "dev" declares nothing, so the kind comes
-// from this checkout's own .git.
+// from the .git of the app root.
+//
+// The app root is a synthetic one, never the real checkout. A Homebrew install
+// reads its track from a path segment of the app root (detect-track.ts reads
+// "stage-utility-beta" as beta, "stage-utility" as main), so the checkout's own
+// path would decide the "homebrew packaged" cells: a clone in a folder named
+// stage-utility reads as main, and beta/behind-1 turns into main/behind-0. The
+// synthetic root names no formula, so the track comes from the version, as it
+// does in any clone CI makes, and has the .git and the update script the git
+// cells look for.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
@@ -24,9 +33,25 @@ import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { until } from "./fixtures/within.js";
-import { APP_ROOT } from "./app-root.js";
+import { FORMULA } from "./update/homebrew-strategy.js";
 
 const TMP = tempDataDir("stage-install-kinds-", { home: true });
+
+// app-root.ts honours STAGE_UTILITY_ROOT when the directory holds a marker file,
+// and reads it once, on first import: set it before anything imports app-root.
+const ROOT = path.join(TMP, "app");
+assert.ok(
+  !ROOT.split(/[\\/]+/).some((seg) => Object.values(FORMULA).includes(seg as never)),
+  `the app root ${ROOT} has a segment named for a formula, which decides the homebrew track`,
+);
+fs.mkdirSync(path.join(ROOT, ".git"), { recursive: true });
+fs.mkdirSync(path.join(ROOT, "scripts"), { recursive: true });
+fs.writeFileSync(path.join(ROOT, "package.json"), "{}");
+for (const script of ["update.sh", "update.ps1"]) fs.writeFileSync(path.join(ROOT, "scripts", script), "");
+process.env.STAGE_UTILITY_ROOT = ROOT;
+
+const { APP_ROOT } = await import("./app-root.js");
+assert.equal(APP_ROOT, ROOT, "app-root.ts was loaded before the synthetic root was set");
 
 const { Updater } = await import("./updater.js");
 const { parseReleases } = await import("./update/release-check.js");

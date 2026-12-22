@@ -515,34 +515,54 @@ let softwareMode = DeckLinkOutputPort.State.running(mode: "16x4 at 59.94 on a so
     #expect(!log.lines.contains { $0.contains("falling behind") }, "\(log.lines)")
   }
 
-  /// A source with no new picture for five polls in a row is reported once, so its
-  /// owner reloads the page once, not every second after.
-  @Test func aSourceThatStopsDrawingIsReportedOnce() {
+  /// A source with no new picture for five polls in a row is reported, so its owner
+  /// reloads the page, and reported again on `CardWatch`'s backoff while it stays
+  /// silent: not every second, and not only once. A new picture ends it.
+  @Test func aSourceThatStopsDrawingIsReportedUntilItDrawsAgain() {
     let source = NumberedSource()
     let port = softwarePort(source)
     defer { port.close() }
-    let stalls = Locked(0)
-    port.onSourceStalled = { stalls.value += 1 }
+    let stalls = Locked<[[Int]]>([])
+    port.onSourceSilent = { why, seconds, attempt, retryIn in
+      #expect(why == .stopped)
+      stalls.value.append([seconds, attempt, retryIn])
+    }
     port.open(videoMode: nil)
     port.fakeTick(10)
     port.pollForTest()
     source.missingNow = true
-    for _ in 0..<(CardWatch.stallSeconds * 3) {
+    for _ in 0..<40 {
       port.fakeTick(10)
       port.pollForTest()
     }
-    #expect(stalls.value == 1)
+    #expect(stalls.value == [[5, 1, 5], [10, 2, 5], [15, 3, 8], [23, 4, 16], [39, 5, 30]])
+    source.missingNow = false
+    port.fakeTick(10)
+    port.pollForTest()
+    #expect(port.status.silence == nil)
+    for _ in 0..<40 {
+      port.fakeTick(10)
+      port.pollForTest()
+    }
+    #expect(stalls.value.count == 5)
   }
 
   /// A running port whose page has never drawn sends its black pre-roll at the full
-  /// rate: it says so in the log and its status, and health reports every frame
-  /// repeated. It says so again when the page draws.
-  @Test func aRunningPortWhosePageNeverDrawsSaysSo() {
+  /// rate: it says so in the log and its status, health reports every frame repeated,
+  /// and the owner is told to reload it on the stall's backoff while it stays undrawn
+  /// (its loader saw a page that loaded, so nothing else would). It says so again
+  /// when the page draws, and the reloads stop.
+  @Test func aRunningPortWhosePageNeverDrawsSaysSoAndIsReloaded() {
     let log = LogLines()
     let source = NumberedSource()
     source.missingNow = true
     let port = softwarePort(source, log: log)
     defer { port.close() }
+    let reloads = Locked<[[Int]]>([])
+    port.onSourceSilent = { why, seconds, attempt, retryIn in
+      #expect(why == .neverDrawn)
+      reloads.value.append([seconds, attempt, retryIn])
+    }
     port.open(videoMode: nil)
     for _ in 0..<CardWatch.noPictureSeconds {
       port.fakeTick(60)
@@ -550,10 +570,20 @@ let softwareMode = DeckLinkOutputPort.State.running(mode: "16x4 at 59.94 on a so
     }
     #expect(port.status.silence == .neverDrawn)
     #expect(port.takeHealthSample().repeated == 100)
+    for _ in CardWatch.noPictureSeconds..<45 {
+      port.fakeTick(60)
+      port.pollForTest()
+    }
+    #expect(reloads.value == [[10, 1, 5], [15, 2, 5], [20, 3, 8], [28, 4, 16], [44, 5, 30]])
     source.missingNow = false
     port.fakeTick(60)
     port.pollForTest()
     #expect(port.status.silence == nil)
+    for _ in 0..<10 {
+      port.fakeTick(60)
+      port.pollForTest()
+    }
+    #expect(reloads.value.count == 5)
     #expect(
       log.lines == [
         "SDI test: opened in 16x4 at 59.94 on a software clock",

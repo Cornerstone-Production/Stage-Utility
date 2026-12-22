@@ -58,6 +58,17 @@ public enum StatusText {
     }
   }
 
+  /// The log line for each reload of a card output's silent page (`CardWatch`): how
+  /// long it has been silent, and when the next comes.
+  public static func silentLine(label: String, _ why: CardWatch.Silence, seconds: Int, attempt: Int, retryIn: Int) -> String {
+    let silent =
+      switch why {
+      case .stopped: "the page has drawn no new picture for \(seconds) s"
+      case .neverDrawn: "the page has drawn no picture in \(seconds) s of sending"
+      }
+    return "\(label): \(silent); reloading it (attempt \(attempt)), again in \(retryIn) s if it stays silent, backing off to every \(Int(Backoff.reloadCap)) s"
+  }
+
   public static func outputLine(_ i: Input) -> String {
     if !i.enabled {
       return i.isMain ? "The Mac's desktop. Off, so the menu bar stays here." : "Turned off here"

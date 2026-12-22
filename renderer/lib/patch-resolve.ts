@@ -6,5 +6,6 @@ export {
   mergeOverrides,
   diffEndpoints,
   resolvePatch,
+  withoutDevice,
   type ResolvedPatch,
 } from "../../main/services/patch-resolve.js";

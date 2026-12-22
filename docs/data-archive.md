@@ -88,6 +88,14 @@ decision, and it is one choice for the whole import:
 The choice applies only to services that actually differ, so the result matches the
 count shown.
 
+**Do not import an archive exported before a History merge.** The import does not
+know about merges, so the service that was merged away arrives as new and comes
+back as its own recording, while its rows also live in the service it was merged
+into; with **Merge**, that service's raw rows are added again. Deleting the
+returned service in History removes it from History and trends, but its raw
+samples stay in the archive and nothing in the app removes them. Export a fresh
+archive after merging.
+
 Merge is for one service recorded on two machines, neither with the whole thing. It
 unions plan items, attendance samples and raw rows, keeping the local entry on any
 clash. Each machine counts attendance from its own start, so the two attendance
@@ -122,7 +130,11 @@ existed are left as they are.
 Merge deliberately does not combine per-item sound levels where both sides recorded
 the same item — those combine correctly only across disjoint time, and two machines
 watching one service overlap almost entirely. The raw samples are merged, so the
-figures can be recomputed properly.
+figures can be recomputed properly. Raw rows are merged by whole row, counting
+copies: each distinct row ends up with as many copies as the larger of the two
+files holds, so importing an archive twice adds nothing, two different rows with
+the same timestamp are both kept, and a row that is genuinely there twice is
+never collapsed to one. Rows are kept in time order.
 
 Each machine numbers its own plan items, so merged items are put in order of
 when they started and numbered again, as History's **Merge** does; an item whose
@@ -209,6 +221,8 @@ Correcting a recording — trimming its window, recalculating attendance, mergin
 two same-day recordings, deleting one — is a different operation from importing
 an archive, and it treats the raw layer differently in each direction:
 
+- **An archive exported before a merge still holds the source.** Importing it
+  brings the source back; see [Export and import](#export-and-import).
 - **Merging two recordings moves the raw rows.** The source's CSVs are rewritten
   into the target's directory, chronologically and widened to the union of both
   column sets, and the source directory is removed. Not optional: SPL rebuilds

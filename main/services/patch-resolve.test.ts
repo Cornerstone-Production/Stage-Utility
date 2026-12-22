@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { PatchEndpoint, PatchSheet } from "../types/patch.js";
-import { CONTENT_FIELDS, diffEndpoints, endpointKey, endpointsEqual, mergeOverrides, resolvePatch } from "./patch-resolve.js";
+import { CONTENT_FIELDS, diffEndpoints, endpointKey, endpointsEqual, mergeOverrides, resolvePatch, withoutDevice } from "./patch-resolve.js";
 
 /** What identifies an endpoint rather than describing it. Never diffed. */
 type IdentityField = "rackId" | "dir" | "index";
@@ -97,5 +97,58 @@ describe("a malformed override", () => {
       assignments: { byServiceType: { st: "v" }, byPlan: { p: { variantId: "v", tweaks: { "r1:in:9": null } } } },
     } as unknown as PatchSheet;
     assert.deepEqual(resolvePatch(sheet, { serviceTypeId: "st", planId: "p" }).endpoints, base);
+  });
+});
+
+describe("withoutDevice", () => {
+  const hop = (deviceId: string) => ({ deviceId, connector: "1" });
+  const sheet = (): PatchSheet => ({
+    id: "s", name: "S", kind: "analog",
+    devices: [],
+    endpoints: [
+      { rackId: "r1", dir: "in", index: 1, path: [hop("sn"), hop("pk")] },
+      { rackId: "r1", dir: "in", index: 2, path: [hop("pk")] },
+      { rackId: "r2", dir: "in", index: 1, label: "Other rack" },
+    ],
+    variants: [{ id: "v", name: "V", overrides: { "r1:in:1": { rackId: "r1", dir: "in", index: 1, path: [hop("sn")] }, "r2:in:1": { rackId: "r2", dir: "in", index: 1, path: [hop("sn"), hop("pk")] } } }],
+    assignments: {
+      byServiceType: {},
+      byPlan: {
+        p1: { variantId: "v", tweaks: { "r1:in:2": { rackId: "r1", dir: "in", index: 2, label: "Tweak" }, "r2:in:1": { rackId: "r2", dir: "in", index: 1, path: [hop("sn")] } } },
+        p2: { tweaks: { "r1:in:1": { rackId: "r1", dir: "in", index: 1, label: "Gone with the rack" } } },
+      },
+    },
+  });
+  const hopsOf = (s: PatchSheet): string[] => [
+    ...s.endpoints.flatMap((e) => e.path ?? []),
+    ...s.variants.flatMap((v) => Object.values(v.overrides).flatMap((o) => o.path ?? [])),
+    ...Object.values(s.assignments.byPlan).flatMap((p) => Object.values(p.tweaks ?? {}).flatMap((o) => o.path ?? [])),
+  ].map((h) => h.deviceId);
+
+  it("a stage device: every hop through it goes, from the default patch, the variants and the weeks, and no endpoint does", () => {
+    const out = withoutDevice(sheet(), "sn");
+    assert.deepEqual(hopsOf(out.sheet).filter((d) => d === "sn"), []);
+    assert.equal(out.endpoints, 0);
+    assert.equal(out.hops, 4);
+    assert.deepEqual([out.variants, out.plans], [1, 1], "the variant and the one plan whose tweaks held a hop through it");
+    assert.equal(out.sheet.endpoints.length, 3);
+    assert.deepEqual(hopsOf(out.sheet), ["pk", "pk", "pk"], "the hops through the other device stay");
+  });
+
+  it("a rack: its endpoints go from the default patch, every variant and every week, and the other rack is untouched", () => {
+    const out = withoutDevice(sheet(), "r1");
+    assert.deepEqual(out.sheet.endpoints.map(endpointKey), ["r2:in:1"]);
+    assert.equal(out.endpoints, 2);
+    assert.deepEqual([out.variants, out.plans], [1, 2], "each changed variant and plan counted once, not each override");
+    assert.deepEqual(Object.keys(out.sheet.variants[0]!.overrides), ["r2:in:1"]);
+    assert.deepEqual(Object.keys(out.sheet.assignments.byPlan.p1!.tweaks!), ["r2:in:1"]);
+    assert.equal(out.sheet.assignments.byPlan.p1!.variantId, "v", "a plan's variant stays");
+    assert.equal("p2" in out.sheet.assignments.byPlan, false, "a plan left with nothing is dropped");
+  });
+
+  it("a device nothing refers to changes nothing", () => {
+    const out = withoutDevice(sheet(), "nobody");
+    assert.deepEqual(out.sheet, sheet());
+    assert.deepEqual([out.endpoints, out.hops, out.variants, out.plans], [0, 0, 0, 0]);
   });
 });

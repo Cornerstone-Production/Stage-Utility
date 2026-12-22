@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { killIfStillOurs, ownProcess, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
+import { killIfStillOurs, ownProcess, pidOrThrow, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "update-scripts-"));
@@ -132,7 +132,7 @@ function exited(pid: number): boolean {
 /** The pid of a process that has exited: the server is gone. */
 function gonePid(): number {
   const pid = standInServer();
-  process.kill(pid, "SIGKILL");
+  process.kill(pidOrThrow(pid), "SIGKILL");
   assert.equal(exited(pid), true, `pid ${pid} did not exit`);
   return pid;
 }

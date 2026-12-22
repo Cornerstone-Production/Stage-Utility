@@ -26,6 +26,7 @@ import { initialConfig, isSecretField, numberFieldValue } from "./integration-nu
 import { useUpdateStatus } from "../app/queries";
 import { docsUrl } from "@main/services/docs-url";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
+import { secretInputProps } from "../lib/mask-field";
 import { logFailure, reportFailure } from "../lib/report-failure";
 import { useLogLoadFailure } from "./integration-row-list";
 import { UnsavedChangesDialog } from "../editor/unsaved-changes-dialog";
@@ -659,9 +660,11 @@ export function IntegrationDialog({
       ) : (
         <Input
           type={field.type === "password" ? "password" : "text"}
-          value={typeof value === "string" || typeof value === "number" ? String(value) : ""}
+          // A stored secret is the mask in the form: shown as the placeholder of an empty field.
+          {...(field.type === "password"
+            ? secretInputProps(value, field.placeholder ?? "", (v) => setField(field.key, v))
+            : { value: typeof value === "string" || typeof value === "number" ? String(value) : "", placeholder: field.placeholder ?? "" })}
           onChange={(e: ChangeEvent<HTMLInputElement>) => setField(field.key, e.target.value)}
-          placeholder={field.placeholder ?? ""}
           // A password manager fills its saved login into a password field and the
           // text field before it; "new-password" keeps it out of a secret.
           autoComplete={field.type === "password" ? "new-password" : "off"}

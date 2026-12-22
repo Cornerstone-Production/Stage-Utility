@@ -45,3 +45,9 @@ test("a request through node:https is refused the same way", () => {
 test("a request to anywhere else is not reported", () => {
   assert.deepEqual(reportOf(`fetch("http://127.0.0.1:9/").catch(() => {});`), []);
 });
+
+test("fs.openAsBlob reads a file, and a docs file read through it is reported like any other read", () => {
+  const reports = reportOf(`require("node:fs").openAsBlob(require("node:path").join(process.cwd(), "README.md"));`);
+  assert.equal(reports.length, 1);
+  assert.match(reports[0], /^main\/services\/example\.test\.ts reads README\.md, which scripts\/ci-scope\.ts calls documentation/);
+});

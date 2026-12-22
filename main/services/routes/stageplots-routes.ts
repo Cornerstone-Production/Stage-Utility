@@ -701,18 +701,16 @@ function uploadName(url: URL): string {
 }
 
 /**
- * The upload's bytes, at most `cap`, viewed without a copy. One over the cap is
+ * The upload's bytes, at most `cap`. One over the cap is
  * said on [stageplots] and answered 413 by the server.
  */
 async function uploadBytes(c: RouteCtx, name: string, cap: number): Promise<Buffer> {
-  let raw: Uint8Array;
   try {
-    raw = await readRawBody(c.req, cap);
+    return await readRawBody(c.req, cap);
   } catch (err) {
     if (err instanceof BodyTooLargeError) console.warn(`[stageplots] upload refused: "${scrub(name)}" is over the ${scrub(formatBytes(cap))} cap`);
     throw err;
   }
-  return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
 }
 
 /** sniffUpload, saying so on [stageplots] when sharp itself will not load (a 500). */
@@ -767,7 +765,7 @@ async function uploadPdf(c: RouteCtx): Promise<void> {
 
 function pageParam(name: string, url: URL, key: string): number {
   const n = queryNumber(url, key);
-  if (n === null || !Number.isInteger(n) || n < 1 || n > 10_000) refuseUpload(name, null, `?${key}= must be a page number`);
+  if (n === null || !Number.isInteger(n) || n < 1 || n > STAGEPLOT_LIMITS.pdfPages) refuseUpload(name, null, `?${key}= must be a page number`);
   return n;
 }
 

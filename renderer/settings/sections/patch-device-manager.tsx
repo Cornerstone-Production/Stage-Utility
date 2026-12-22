@@ -148,7 +148,16 @@ function DeviceEditor({ device: d, focusName, onUpdate, onRemove }: { device: Pa
  * (snakes, pockets, drops, RF) are referenced by each endpoint's From/To path.
  * A click opens that device's editor under its row; one is open at a time.
  */
-export function PatchDeviceManager({ devices, onChange }: { devices: PatchDevice[]; onChange: (change: (prev: PatchDevice[]) => PatchDevice[]) => void }) {
+export function PatchDeviceManager({
+  devices,
+  onChange,
+  onRemove,
+}: {
+  devices: PatchDevice[];
+  onChange: (change: (prev: PatchDevice[]) => PatchDevice[]) => void;
+  /** Asks, then removes the device with what refers to it. Resolves whether it did. */
+  onRemove: (id: string) => Promise<boolean>;
+}) {
   const [openId, setOpenId] = useState<string | null>(null);
   // Set by Add device, so the new device's name is selected for typing.
   const [addedId, setAddedId] = useState<string | null>(null);
@@ -162,9 +171,8 @@ export function PatchDeviceManager({ devices, onChange }: { devices: PatchDevice
     setOpenId(id);
     setAddedId(id);
   }
-  function remove(id: string) {
-    onChange((prev) => prev.filter((d) => d.id !== id));
-    if (openId === id) setOpenId(null);
+  async function remove(id: string) {
+    if (await onRemove(id) && openId === id) setOpenId(null);
   }
 
   return (
@@ -197,7 +205,7 @@ export function PatchDeviceManager({ devices, onChange }: { devices: PatchDevice
                 <ChevronRightIcon className={cn("size-3 text-fg-subtle transition-transform", open && "rotate-90")} />
               </span>
             </button>
-            {open && <DeviceEditor device={d} focusName={addedId === d.id} onUpdate={(patch) => update(d.id, patch)} onRemove={() => remove(d.id)} />}
+            {open && <DeviceEditor device={d} focusName={addedId === d.id} onUpdate={(patch) => update(d.id, patch)} onRemove={() => void remove(d.id)} />}
           </div>
         );
       })}

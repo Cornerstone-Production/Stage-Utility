@@ -91,6 +91,36 @@ describe("a restore that rolls back", () => {
   });
 });
 
+describe("a recall of a saved snapshot whose file cannot be read", () => {
+  it(
+    "POST /api/config/snapshots/:id/recall answers 503 naming the file, changes nothing and says so once",
+    { skip: process.getuid?.() === 0 && "running as root, which reads a mode-000 file" },
+    async () => {
+      const live = path.join(TMP, "rosstalk-settings.json");
+      const prior = '{ "simulate":false }\n';
+      await fsp.writeFile(live, prior, "utf8");
+      const meta = await configSnapshot.save("Unreadable");
+      assert.ok(meta, "no snapshot saved");
+      await fsp.writeFile(live, '{ "simulate":true }\n', "utf8");
+      const file = path.join(TMP, "snapshots", `${meta.id}.json`);
+      const lines: string[] = [];
+      console.error = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+      await fsp.chmod(file, 0o000);
+      try {
+        const r = await server.send("POST", `/api/config/snapshots/${meta.id}/recall`, { headers: { "Content-Type": "application/json" }, body: "{}" });
+        assert.equal(r.status, 503, r.body);
+        assert.match(errorOf(r.body), new RegExp(`nothing was changed: snapshot ${meta.id}\\.json could not be read \\(EACCES\\)`));
+        assert.equal(await fsp.readFile(live, "utf8"), '{ "simulate":true }\n', "the live file changed");
+        assert.equal(lines.filter((l) => l.startsWith("[config-snapshot]") && l.includes(`${meta.id}.json`)).length, 1, lines.join(" / "));
+      } finally {
+        console.error = () => {};
+        await fsp.chmod(file, 0o600);
+        await configSnapshot.delete(meta.id);
+      }
+    },
+  );
+});
+
 describe("while a restore is landing", () => {
   it("a second restore, a download, a saved snapshot and Back up now each answer 409, changing nothing", async (t) => {
     const { secretsStore } = await import("./secrets.js");

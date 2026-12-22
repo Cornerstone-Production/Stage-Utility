@@ -36,7 +36,7 @@ const { render, screen, cleanup, fireEvent, act } = await import("@testing-libra
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider, Toaster } = await import("./ui/index.js");
-const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
+const { WirelessConnectionsPanel, draftOr, settleDraft } = await import("./wireless-connections-panel.js");
 
 after(async () => {
   await unmountAndTeardown(cleanup, teardown);
@@ -232,32 +232,49 @@ describe("a stored password in the panel", () => {
     return { id, field };
   }
 
-  test("is selected whole when focused, so typing replaces the mask rather than adding to it", async () => {
-    const { field } = await storedPassword("Masked focus");
-    assert.equal(field.value, FORM_MASK);
+  const storedNow = async (id: string) => (await secretsStore.getSecrets(wirelessSecretSlot(id))).password;
+  const patches = (from: number) => bridge.writes.slice(from).filter((w) => w.method === "PATCH");
+
+  test("starts empty with the mask as its placeholder, and left alone sends nothing", async () => {
+    const { id, field } = await storedPassword("Masked untouched");
+    assert.equal(field.value, "", "the stored mask is the field's value, so typing appends to it");
+    assert.equal(field.placeholder, FORM_MASK);
+    const before = bridge.writes.length;
     fireEvent.focus(field);
-    assert.deepEqual(
-      { start: field.selectionStart, end: field.selectionEnd },
-      { start: 0, end: FORM_MASK.length },
-      "focusing the mask left the caret in it: typing appends to the bullets",
-    );
+    fireEvent.blur(field);
+    await settle({ turns: 3 });
+    assert.deepEqual(patches(before), [], "an untouched password field sent something");
+    assert.equal(await storedNow(id), "working-secret");
   });
 
-  test("is not overwritten by text typed into the mask", async () => {
-    // After the mask, and over part of it: a click that deselects, a few backspaces, then typing.
-    for (const typed of [`${FORM_MASK}typed`, "•••typed"]) {
-      const { id, field } = await storedPassword(`Masked ${typed}`);
-      const before = bridge.writes.length;
-      fireEvent.focus(field);
-      fireEvent.change(field, { target: { value: typed } });
-      fireEvent.blur(field);
-      await settle({ turns: 3 });
-      const sent = bridge.writes.slice(before).filter((w) => w.method === "PATCH");
-      assert.equal(sent.length, 0, `"${typed}" was sent as the password`);
-      assert.equal((await secretsStore.getSecrets(wirelessSecretSlot(id))).password, "working-secret");
-      assert.equal(field.value, FORM_MASK, "the refused draft stayed in the field");
-      cleanup();
-    }
+  test("typed into, replaces the stored password with exactly what was typed", async () => {
+    const { id, field } = await storedPassword("Masked typed");
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "new-secret" } });
+    fireEvent.blur(field);
+    await eventually(async () => assert.equal(await storedNow(id), "new-secret"));
+  });
+
+  test("Backspace over the mask, then leaving, clears the stored password", async () => {
+    const { id, field } = await storedPassword("Masked cleared");
+    fireEvent.focus(field);
+    fireEvent.keyDown(field, { key: "Backspace" });
+    fireEvent.blur(field);
+    await eventually(async () => assert.equal(await storedNow(id), undefined, "the stored password could not be cleared"));
+  });
+
+  test("a value holding the mask's bullets is refused by the server, and the stored one kept", async () => {
+    // Pasted from somewhere that copied the bullets: the server's refusal is what stops it now.
+    const { id, field } = await storedPassword("Masked pasted");
+    const before = bridge.writes.length;
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: `${FORM_MASK}typed` } });
+    fireEvent.blur(field);
+    await settle({ turns: 3 });
+    assert.equal(patches(before).length, 1);
+    assert.equal(await storedNow(id), "working-secret", "the mask with text replaced the stored password");
+    await eventually(() => assert.equal(field.value, "", "the refused draft stayed in the field"));
+    assert.equal(field.placeholder, FORM_MASK);
   });
 });
 
@@ -298,6 +315,48 @@ describe("a wireless number field stepped once", () => {
   });
 });
 
+describe("a wireless connection's number fields while unset", () => {
+  async function openUlxd(name: string) {
+    const list = await wirelessManager.addConnection({ name, providerId: "shure-ulxd" });
+    const id = list[list.length - 1]!.id;
+    await mount();
+    const row = (await eventually(() => screen.getByDisplayValue(name))) as HTMLInputElement;
+    const expand = row.parentElement?.querySelector<HTMLButtonElement>('button[aria-label="Expand"]');
+    if (expand) fireEvent.click(expand);
+    const port = (await eventually(() => screen.getByRole("textbox", { name: "TCP Port" }))) as HTMLInputElement;
+    const channels = screen.getByRole("textbox", { name: "Number of Channels" }) as HTMLInputElement;
+    return { id, port, channels };
+  }
+
+  test("are empty and show the placeholder, not 0; touching them without typing saves nothing; clearing a set one saves it unset, not 0", async () => {
+    const { id, port, channels } = await openUlxd("Unset numbers");
+    assert.deepEqual([port.value, channels.value], ["", ""], "an unset number showed a value");
+    assert.deepEqual([port.placeholder, channels.placeholder], ["2202", "4"]);
+
+    const before = bridge.writes.length;
+    for (const input of [port, channels]) {
+      fireEvent.focus(input);
+      fireEvent.blur(input);
+    }
+    // Typed into and emptied again without leaving: still unset, so still nothing to save.
+    fireEvent.focus(port);
+    fireEvent.change(port, { target: { value: "5" } });
+    fireEvent.change(port, { target: { value: "" } });
+    fireEvent.blur(port);
+    await settle();
+    assert.equal(bridge.writes.slice(before).filter((w) => w.method === "PATCH").length, 0, "an unset field left unset was saved");
+    const config = () => wirelessManager.listConnections().find((c) => c.id === id)!.config;
+    assert.ok(config().port == null || config().port === "", `port stored as ${String(config().port)}`);
+
+    commit(port, "2300");
+    await eventually(() => assert.equal(config().port, 2300));
+    commit(port, "");
+    await eventually(() => assert.ok(config().port == null || config().port === "", `clearing stored ${String(config().port)}`));
+    assert.notEqual(config().port, 0);
+    assert.equal(port.value, "", "the cleared field did not stay empty");
+  });
+});
+
 // maxLength is the browser's to enforce, which jsdom does not do for typed text;
 // what is checked is that each field carries the bound the server refuses past.
 describe("a wireless connection's text fields", () => {
@@ -315,5 +374,19 @@ describe("a wireless connection's text fields", () => {
     assert.equal(host.maxLength, 253, "the host has no bound");
     assert.equal(password?.maxLength, -1, "the password was held to the host's bound");
     await wirelessManager.removeConnection({ id });
+  });
+});
+
+describe("a field's draft is looked up by its own key", () => {
+  test("a key that is on every object's prototype has no draft", () => {
+    for (const key of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      assert.equal(draftOr({}, key, "saved"), "saved", `"${key}" was read as a draft of the field`);
+      const drafts = {};
+      assert.equal(settleDraft(drafts, key, "x"), drafts, `"${key}" was settled though nothing was typed`);
+    }
+    assert.equal(draftOr({ host: "typed" }, "host", "saved"), "typed");
+    assert.deepEqual(settleDraft({ host: "typed", port: 1 }, "host", "typed"), { port: 1 });
+    const typedAgain = { host: "typed again" };
+    assert.equal(settleDraft(typedAgain, "host", "typed"), typedAgain, "a draft typed since the save was dropped");
   });
 });

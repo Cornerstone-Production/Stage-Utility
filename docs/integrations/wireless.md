@@ -57,10 +57,14 @@ also in the shared stage state.
 Where a driver needs a password — Spectera's base-station API password — it is
 kept in the encrypted `secrets.bin`, not in `wireless-connections.json`, so it is
 excluded from config snapshots like every other credential. The API and the SSE
-channel report it as `••••` when set and `""` when not; saving the mask back
-leaves it unchanged, and saving an empty value clears it, which `/log` records
+channel report it as `••••` when set and `""` when not; the panel shows a stored
+one as bullets in an empty field, as a placeholder. Saving the mask back (or
+leaving the field alone) leaves it unchanged, and saving an empty value
+(Backspace or Delete in the field, then leave it) clears it, which `/log` records
 as `[wireless] cleared the stored password on <connection>`. A value that is not
-a string is ignored, with a line saying so. It is only sent to the
+a string is ignored, with a line saying so. A value holding the bullets with other
+text is refused with `400`, changing nothing, and `/log` records `[wireless]
+refused a save on <connection>`. It is only sent to the
 address it was entered for: changing the connection's host, port or provider
 clears it unless the same change types it again, the panel says so, and `/log`
 records `[wireless] cleared the stored password on <connection>: its address

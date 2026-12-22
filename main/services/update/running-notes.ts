@@ -6,6 +6,7 @@ import { errorMessage, fetchFailureMessage } from "../errors.js";
 import { releasePageUrl } from "../github-repo.js";
 import { replyMessage } from "../reply-error.js";
 import { releaseTagOf } from "../release-tags.js";
+import { scrubCause } from "../scrub.js";
 import { updateNoticesStore, type KeptReleaseNotes } from "../update-notices-store.js";
 import { pkgVersion } from "../updater.js";
 import { NOTES_CAP, fetchReleaseByTag, fetchReleases, type ReleaseInfo } from "./release-check.js";
@@ -63,7 +64,7 @@ export async function runningReleaseNotes(deps: RunningNotesDeps = {}): Promise<
   const version = (deps.version ?? pkgVersion)();
   const tag = releaseTagOf(version);
   const releaseUrl = releasePageUrl(tag);
-  const warn = deps.warn ?? ((line: string) => console.warn(line));
+  const warn = deps.warn ?? ((line: string) => console.warn(scrubCause(line)));
 
   const stored = await updateNoticesStore.load();
   const ok = (n: StoredNotes, source: "kept" | "notice" | "fetched"): RunningNotes & { ok: true } =>
@@ -73,7 +74,9 @@ export async function runningReleaseNotes(deps: RunningNotesDeps = {}): Promise<
   const notice = stored.justUpdated;
   if (notice && sameVersion(notice.version, version) && hasContent(notice)) return ok(notice, "notice");
 
-  const fail = (why: string): RunningNotes => {
+  const fail = (raw: string): RunningNotes => {
+    // The reason can quote GitHub's or the network's own words; one scrub serves the log and the reply.
+    const why = scrubCause(raw);
     warn(`[updater] could not load the release notes for ${tag ?? `version ${version}`}: ${why}`);
     return { ok: false, version, releaseUrl, reason: why };
   };
@@ -97,7 +100,7 @@ export async function runningReleaseNotes(deps: RunningNotesDeps = {}): Promise<
     await updateNoticesStore.update((cur) => ({ ...cur, releaseNotes: keep }));
     return answer;
   } catch (err) {
-    const why = errorMessage(err);
+    const why = scrubCause(errorMessage(err));
     warn(`[updater] fetched the release notes for ${tag} but could not keep them: ${why}`);
     return { ...answer, keepFailed: replyMessage(err) };
   }

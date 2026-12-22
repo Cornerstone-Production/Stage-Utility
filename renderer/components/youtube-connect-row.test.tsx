@@ -24,6 +24,7 @@ const teardown = installDom();
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { YouTubeConnectRow } = await import("./youtube-connect-row.js");
+const React = await import("react");
 
 type Handler = (method: string, body: unknown) => unknown;
 
@@ -225,6 +226,56 @@ describe("the paste-a-token disclosure", () => {
 
     fireEvent.change(input!, { target: { value: "pasted-refresh-token" } });
     assert.equal(changedTo, "pasted-refresh-token", "typing into the disclosure must reach the config setter");
+  });
+});
+
+describe("the paste-a-token field over a stored token", () => {
+  // Controlled, as the integrations panel holds it: the form state is the parent's, and a save
+  // re-seeds it with the mask.
+  async function controlled() {
+    installFetch(() => ({ status: "idle" }));
+    const sent: string[] = [];
+    let set: (v: string) => void = () => {};
+    function Parent() {
+      const [raw, setRaw] = React.useState<string>("••••••••");
+      set = setRaw;
+      return <YouTubeConnectRow disabled={false} disabledHint="" rawValue={raw} onRawChange={(v) => { sent.push(v); setRaw(v); }} pollMs={10} />;
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const { container } = render(<QueryClientProvider client={client}><Parent /></QueryClientProvider>);
+    const toggle = await eventually(() => {
+      const found = [...container.querySelectorAll("button")].find((b) => /Paste a token instead/.test(b.textContent ?? ""));
+      assert.ok(found, "no disclosure toggle");
+      return found;
+    });
+    fireEvent.click(toggle);
+    await act(async () => {});
+    const input = container.querySelector('input[type="password"]') as HTMLInputElement;
+    return { input, sent, reseed: (v: string) => act(async () => set(v)) };
+  }
+
+  test("starts empty with the mask as its placeholder, and sends only what was typed", async () => {
+    const { input, sent, reseed } = await controlled();
+    assert.equal(input.value, "", "the stored mask is the field's value, so typing appends to it");
+    assert.equal(input.placeholder, "••••••••");
+    assert.deepEqual(sent, [], "an untouched field sent something");
+
+    fireEvent.change(input, { target: { value: "new-token" } });
+    assert.deepEqual(sent, ["new-token"]);
+    assert.equal(input.value, "new-token");
+
+    // A save re-seeds the form with the mask: the field is empty again, not the token typed before it.
+    await reseed("••••••••");
+    assert.equal(input.value, "", "the token typed before the save is still in the field");
+    assert.equal(input.placeholder, "••••••••");
+  });
+
+  test("Backspace in the field over a stored token clears it", async () => {
+    const { input, sent } = await controlled();
+    fireEvent.keyDown(input, { key: "Backspace" });
+    assert.deepEqual(sent, [""], "the stored token cannot be cleared from the field");
+    assert.equal(input.value, "");
+    assert.equal(input.placeholder, "Refresh Token");
   });
 });
 

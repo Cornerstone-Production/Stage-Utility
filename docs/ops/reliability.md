@@ -653,7 +653,26 @@ backup has for it is left alone, so recalling a snapshot needs disk only for wha
 changes. Every other one is written beside its place first, and only once all of
 them are does any replace what is there. A write that fails before that point (a
 full disk, a directory where a file belongs) changes nothing. Stored credentials
-the restore would move are then cleared, in one write. One that fails while the
+the restore would move are then cleared, in one write. Where they would go is read
+from the config files on disk: one that is not there, or does not parse (named on
+`[config-snapshot]`), places none, so each credential the backup names in it is
+cleared. One that is there and cannot be read (its permissions, a failing disk)
+fails the restore with `503` and changes nothing, no credential included, naming
+the file and the error. A restore that lands names each credential it cleared that
+can be entered again, and **Settings → Advanced → Data** shows them after Restore or
+Recall on a toast that stays until dismissed, one sentence for each reason present,
+each naming only its own. One whose address moved, or whose slot a new pull feed
+took: `Enter the password or key for OBS Studio again. The restore cleared it so it
+could not be sent to a different address.`, or for several `Enter the passwords or
+keys for OBS Studio, Smaart (SPL) and Sennheiser Spectera connection "Base 1" again.
+…`. One cleared because its live file did not parse: `The saved settings for OBS
+Studio could not be read, so its password or key was cleared; enter it again.` One
+whose base station's certificate changed at the same address: `The certificate for
+Sennheiser Spectera connection "Base" changed, so its password was cleared; enter it
+again.` Each sentence names the first five and counts the rest (`and 2 more`). One whose connection or feed the restore removed,
+or turned into another kind (another receiver model, a pull feed into a push feed),
+has nowhere to be entered again and is said on `[config-snapshot]` only, as every
+clear is. One that fails while the
 files are put in place puts back the exact bytes of every file already replaced,
 removes every file the restore created, and puts back every credential it cleared;
 the restore answers `503` saying so, and the server keeps running on the config
@@ -773,7 +792,9 @@ edit or an older build's file is reported, never taken out of service.
 
 **Settings → Advanced → Data → Automatic backups.** Writes a config snapshot, and
 optionally the data archive, on an interval you choose — keeping the most recent
-few and deleting the rest.
+few and deleting the rest. Switching the schedule on writes the first backup
+straight away, with the options and destination set at that moment, so set the
+destination before switching it on.
 
 Leaving the destination blank keeps them in the data directory, which does not
 survive a disk failure. Point it at a mounted network share and the copies land

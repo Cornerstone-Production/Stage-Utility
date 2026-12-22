@@ -99,7 +99,7 @@ function report(test: string, out: string): void {
 }
 
 /** The calls that read a file or ask whether it is there, on fs and fs/promises. */
-const READS = ["readFile", "readFileSync", "open", "openSync", "createReadStream", "exists", "existsSync", "access", "accessSync", "copyFile", "copyFileSync", "cp", "cpSync"];
+const READS = ["readFile", "readFileSync", "open", "openSync", "openAsBlob", "createReadStream", "exists", "existsSync", "access", "accessSync", "copyFile", "copyFileSync", "cp", "cpSync"];
 
 /** Hosts no test may reach: the real Planning Center API. */
 const FORBIDDEN_HOST = /(?:^|\.)planningcenteronline\.com$/i;
