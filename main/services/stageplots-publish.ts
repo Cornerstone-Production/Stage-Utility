@@ -309,7 +309,6 @@ const ADDRESS_CHAIN = "\u0000address";
 /** The chain the landing list is sent on. */
 const LANDING_CHAIN = "\u0000landing";
 
-
 /** What the landing page on `origin` lists: the venues published there and marked listed, home ones first. Names, plot counts and links only. */
 export function landingList(doc: StagePlotsDoc, origin: string): LandingList {
   const listed = doc.venues.filter((v) => v.publish?.listed && v.publish.origin === origin);

@@ -241,7 +241,6 @@ function failureOfStatus(status: number, scope: "page" | "item"): PushFailure {
   return said("refused", status === 413 ? "The page refused it as too large (413)." : `The page refused it (${status}).`);
 }
 
-
 /** The status answer, if it has the shape the protocol promises. */
 function parsePageStatus(raw: unknown): (PageStatus & { protocol: number }) | null {
   if (raw === null || typeof raw !== "object") return null;

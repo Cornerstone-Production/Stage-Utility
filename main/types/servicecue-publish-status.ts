@@ -70,7 +70,6 @@ export interface PublisherStatus {
   now: number;
 }
 
-
 // ── Keeping the page up to date ──────────────────────────────────────────────
 
 /**

@@ -9,7 +9,6 @@
 // LAN address, every screen and view, and the live position carries every item's title
 // and due time. A field that is not named here cannot leave by being forgotten.
 
-
 import { startOfZonedDay, zonedDateKey } from "./app-timezone.js";
 import { sortUpcoming } from "./upcoming-plans.js";
 import type { PcoLiveDTO, ServiceCueConfig, ServiceCueLayout, ServiceSplHistory, ServiceTypeDTO, StageState, UpcomingPlan, UpcomingPlansDTO } from "../types/stage.js";
