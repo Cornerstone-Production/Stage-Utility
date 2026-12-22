@@ -460,17 +460,15 @@ export function ParamField({
   if (spec.type === "number") {
     return (
       <Row label={spec.label} hint={spec.help}>
-        <>
-          <NumberInput
-            aria-label={spec.label}
-            value={Number(value ?? numberParamDefault(spec))}
-            min={spec.min}
-            max={spec.max}
-            onChange={(n) => onChange(n)}
-            className={invalidClass("h-7 text-footnote", invalid)}
-          />
-          {fieldIssue}
-        </>
+        <NumberInput
+          aria-label={spec.label}
+          value={Number(value ?? numberParamDefault(spec))}
+          min={spec.min}
+          max={spec.max}
+          onChange={(n) => onChange(n)}
+          className={invalidClass("h-7 text-footnote", invalid)}
+        />
+        {fieldIssue}
       </Row>
     );
   }
@@ -484,27 +482,25 @@ export function ParamField({
     const stale = spec.optionsFrom && options.length > 0 && selected.some((v) => !offers(v));
     return (
       <Row label={spec.label} hint={spec.help}>
-        <>
-          <MultiSelect
-            label={spec.label}
-            options={options}
-            selected={selected}
-            // Options' order, unknown values last: the stored string does not
-            // depend on the order the boxes were ticked in.
-            onChange={(next) => {
-              const kept = withExclusiveChoice(next, selected, spec.exclusiveChoice?.value);
-              onChange(
-                [...options.filter((o) => kept.includes(o.value)).map((o) => o.value), ...kept.filter((v) => !offers(v))].join(","),
-              );
-            }}
-            // "All" would tick the exclusive choice beside everything else, or
-            // mean "every group", which is not what Everyone is.
-            allowAll={!spec.exclusiveChoice}
-            placeholder={spec.optional ? "Any" : "Pick…"}
-            className={invalidClass("w-full", invalid)}
-          />
-          {fieldIssue ?? (stale ? staleNote("A saved choice is no longer offered: kept as it is.") : notice)}
-        </>
+        <MultiSelect
+          label={spec.label}
+          options={options}
+          selected={selected}
+          // Options' order, unknown values last: the stored string does not
+          // depend on the order the boxes were ticked in.
+          onChange={(next) => {
+            const kept = withExclusiveChoice(next, selected, spec.exclusiveChoice?.value);
+            onChange(
+              [...options.filter((o) => kept.includes(o.value)).map((o) => o.value), ...kept.filter((v) => !offers(v))].join(","),
+            );
+          }}
+          // "All" would tick the exclusive choice beside everything else, or
+          // mean "every group", which is not what Everyone is.
+          allowAll={!spec.exclusiveChoice}
+          placeholder={spec.optional ? "Any" : "Pick…"}
+          className={invalidClass("w-full", invalid)}
+        />
+        {fieldIssue ?? (stale ? staleNote("A saved choice is no longer offered: kept as it is.") : notice)}
       </Row>
     );
   }
@@ -519,18 +515,16 @@ export function ParamField({
             written is gone from the list while the rule still names it. Select
             carries a stored value with no matching option as its own option
             rather than rendering blank — see missingValue in select.tsx. */}
-        <>
-          <Select value={current} onValueChange={onChange}>
-            <SelectTrigger aria-label={spec.label} className={invalidClass("w-full", invalid)}><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {!spec.default && <SelectItem value="">{spec.optional ? "(any)" : "Pick one…"}</SelectItem>}
-              {options.map((o) => (
-                <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {fieldIssue ?? (staleValue ? staleNote(staleValue) : notice)}
-        </>
+        <Select value={current} onValueChange={onChange}>
+          <SelectTrigger aria-label={spec.label} className={invalidClass("w-full", invalid)}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {!spec.default && <SelectItem value="">{spec.optional ? "(any)" : "Pick one…"}</SelectItem>}
+            {options.map((o) => (
+              <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {fieldIssue ?? (staleValue ? staleNote(staleValue) : notice)}
       </Row>
     );
   }
@@ -544,38 +538,34 @@ export function ParamField({
     const hasList = options.length > 0;
     return (
       <Row label={spec.label} hint={spec.help}>
-        <>
-          <Input
-            aria-label={spec.label}
-            value={String(value ?? "")}
-            list={hasList ? listId : undefined}
-            onChange={(e) => onChange(e.target.value)}
-            className={invalidClass("h-7 text-footnote", invalid)}
-          />
-          {hasList && (
-            <datalist id={listId}>
-              {options.map((o) => (
-                <option key={o.value} value={o.value}>{o.label}</option>
-              ))}
-            </datalist>
-          )}
-          {fieldIssue ?? notice}
-        </>
+        <Input
+          aria-label={spec.label}
+          value={String(value ?? "")}
+          list={hasList ? listId : undefined}
+          onChange={(e) => onChange(e.target.value)}
+          className={invalidClass("h-7 text-footnote", invalid)}
+        />
+        {hasList && (
+          <datalist id={listId}>
+            {options.map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </datalist>
+        )}
+        {fieldIssue ?? notice}
       </Row>
     );
   }
 
   return (
     <Row label={spec.label} hint={spec.help}>
-      <>
-        <Input
-          aria-label={spec.label}
-          value={String(value ?? "")}
-          onChange={(e) => onChange(e.target.value)}
-          className={invalidClass("h-7 text-footnote", invalid)}
-        />
-        {fieldIssue}
-      </>
+      <Input
+        aria-label={spec.label}
+        value={String(value ?? "")}
+        onChange={(e) => onChange(e.target.value)}
+        className={invalidClass("h-7 text-footnote", invalid)}
+      />
+      {fieldIssue}
     </Row>
   );
 }
@@ -1570,8 +1560,6 @@ const roomOf = (params: Record<string, string | number>): string => String(param
 /** One trigger or action, as a rule stores it. */
 type RuleStep = Rule["trigger"];
 
-const same = sameJson;
-
 /**
  * One trigger or action as it should be SAVED, or null when this dialog changed
  * nothing about it.
@@ -1584,7 +1572,7 @@ const same = sameJson;
  * fields nobody has on screen, and both lost if Save sent the whole step.
  */
 function mergedStep(seed: RuleStep, draft: RuleStep, live: RuleStep): RuleStep | null {
-  if (same(draft, seed)) return null;
+  if (sameJson(draft, seed)) return null;
   // A DIFFERENT trigger or action. Its params are a fresh set — the Select that
   // swaps one clears them — so merging the old ones in would carry settings over
   // from a step that is gone.
@@ -1632,7 +1620,7 @@ function changesOnly(seed: Rule, draft: Rule, live: Rule): Partial<Omit<Rule, "i
   if (draft.cooldownSec !== seed.cooldownSec) patch.cooldownSec = draft.cooldownSec;
   if (draft.oncePerService !== seed.oncePerService) patch.oncePerService = draft.oncePerService;
   if (draft.confirmRequired !== seed.confirmRequired) patch.confirmRequired = draft.confirmRequired;
-  if (!same(draft.conditions, seed.conditions)) patch.conditions = draft.conditions;
+  if (!sameJson(draft.conditions, seed.conditions)) patch.conditions = draft.conditions;
   const trigger = mergedStep(seed.trigger, draft.trigger, live.trigger);
   if (trigger) patch.trigger = trigger;
   const action = mergedStep(seed.action, draft.action, live.action);
@@ -2211,7 +2199,7 @@ export function RuleEditorDialog({
               // KeyValueField rows would save them onto the wrong cue.
               key={selected.id}
               draft={selected}
-              setDraft={(next) => setSelected(next)}
+              setDraft={setSelected}
               registry={registry}
               optionSources={optionSources}
               customVariables={customVariables}
