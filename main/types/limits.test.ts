@@ -7,6 +7,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import { MAX_IMAGE_BYTES as IMAGE_FILES_CAP, storedImageProblem } from "../services/image-files.js";
+import { brandingImageProblem } from "../services/branding-image-store.js";
 import { MAX_STAGEPLOT_PDF_BYTES, storedOriginalProblem } from "../services/stageplots-files.js";
 import { LOGO_LIMIT_LABEL, MAX_IMAGE_BYTES, MAX_LOGO_BYTES, MAX_LOGO_DATA_URL_CHARS, MAX_PDF_BYTES, megabytes } from "./limits.js";
 import { STAGEPLOT_LIMITS } from "./stageplots.js";
@@ -33,8 +34,13 @@ test("the refusals name the cap they enforce", () => {
   assert.equal(storedOriginalProblem(pdf, Buffer.alloc(MAX_PDF_BYTES + 1)), "is too large (max 25 MB)");
 });
 
-test("the logo's data-URL cap is the base64 of its byte cap, and the label says the same number", () => {
-  assert.equal(MAX_LOGO_DATA_URL_CHARS, 2_000_000);
-  assert.equal(Buffer.alloc(MAX_LOGO_BYTES).toString("base64").length, MAX_LOGO_DATA_URL_CHARS);
+test("the logo's data-URL cap holds a file at the byte cap in every type the Branding settings take, head included", () => {
+  const base64 = Buffer.alloc(MAX_LOGO_BYTES).toString("base64");
+  for (const mime of ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]) {
+    const dataUrl = `data:${mime};base64,${base64}`;
+    assert.ok(dataUrl.length <= MAX_LOGO_DATA_URL_CHARS, `a ${MAX_LOGO_BYTES}-byte ${mime} is ${dataUrl.length} characters as a data URL, past the cap ${MAX_LOGO_DATA_URL_CHARS}`);
+    assert.equal(brandingImageProblem(dataUrl, false), null, `${mime} at the byte cap is refused by the server`);
+  }
+  assert.match(brandingImageProblem(`data:image/svg+xml;base64,${base64}A`, false) ?? "", /too large/);
   assert.equal(LOGO_LIMIT_LABEL, `${MAX_LOGO_BYTES / 1_000_000} MB`);
 });
