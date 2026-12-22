@@ -1,23 +1,33 @@
 // trends-card.tsx — the card that leads All services.
 //
 // One tile per service type (a sparkline of the last eight recorded days, the
-// latest of those days, the change against the chosen range), then one full-width
-// chart across the range with every type on it and milestones under the axis.
+// latest of those days, the change against the chosen range), then one
+// full-width chart across the range with every type on it and milestones under
+// the axis.
 //
-// A DAY, not a recording, is the unit everywhere here; attendance adds a day's
-// services up, sound takes the loudest, because decibels do not add (DAY_FIGURE
-// in trends.ts).
+// A DAY, not a recording, is the unit everywhere here — and what a day is worth
+// differs by measure: attendance adds that day's services up, sound takes the
+// loudest of them, because decibels do not add. See DAY_FIGURE in trends.ts.
 //
-// Everything is computed from records the page already holds; the one thing
-// fetched is the operator's milestone list.
+// EVERYTHING HERE IS COMPUTED FROM RECORDS THE PAGE ALREADY HOLDS. The list
+// loads `serviceTimeline:list` and `attendance:listSummaries` to draw the calendar
+// and the day rows; a trend is those same records grouped differently. The one
+// thing fetched is the operator's milestone list, which is not a recording and
+// which nothing else on the page reads.
 //
 // WHAT IS NOT UNIT-TESTED HERE, AND WHY. jsdom lays nothing out and loads no
-// stylesheet: the tile grid's wrap, the chart's measured width (every offsetWidth
-// is 0, so the chart draws at its 640px default), whether a milestone label
-// collides with its neighbour, and the accent on a hovered mark are all invisible
-// to it. Those were driven in Chrome at 1280 and 600, light and dark. The change
-// label's WIDTH is the same blind spot: the tests assert its TEXT ("+13% vs 12
-// prior services"), never whether it fits the tile without wrapping.
+// stylesheet: the tile grid's wrap, the chart's measured width (every
+// offsetWidth is 0, so the chart draws at its 640px default), whether a
+// milestone label collides with its neighbour, and the accent on a hovered mark
+// are all invisible to it. Those were driven in Chrome at 1280 and 600, light
+// and dark, against a real three-month archive. The arithmetic is tested in
+// trends.test.ts and the mark geometry in the chart module's own tests.
+//
+// THE CHANGE LABEL'S OWN WIDTH IS THE SAME BLIND SPOT: the tests below assert
+// its TEXT ("+13% vs 12 prior services"), never whether it fits the tile
+// without wrapping — jsdom cannot measure that. It is one clause shorter than
+// the label it replaced, but that is an expectation, not something this
+// session drove in a browser to confirm.
 
 import { useEffect, useMemo, useState } from "react";
 
@@ -66,7 +76,8 @@ import { maxOf, minOf } from "../../../lib/extent";
  *  ranges is ignored: the control could not represent it. */
 const RANGE_KEY = "history:trendRangeWeeks";
 
-/** Which service types are drawn, per browser. */
+/** Which service types are drawn, per browser — the same kind of preference the
+ *  attendance and sound sections keep, and stored the same way. */
 const SERIES_KEY = "history:trendSeries";
 
 /** Which reading the card plots, per browser. */
@@ -85,7 +96,8 @@ function storedRange(): RangeWeeks {
   return readStored<RangeWeeks>(
     RANGE_KEY,
     (stored) => {
-      // The stored value is the choice's own spelling ("8" or "all").
+      // The stored value is the choice's own spelling — "8" or "all" — so a
+      // browser that kept "16" from before All existed still reads as 16.
       const hit = (RANGE_WEEKS as readonly (number | string)[]).find((w) => String(w) === (stored ?? ""));
       return (hit as RangeWeeks | undefined) ?? DEFAULT_RANGE_WEEKS;
     },
@@ -98,13 +110,23 @@ function storedRange(): RangeWeeks {
 const TREND_LINE_WIDTH = 2;
 
 /**
- * Decimal places a tile's CHANGE PERCENTAGE prints at. A SEPARATE decision from
- * DECIMALS (trends.ts) though today's values match: reusing it would let a third
- * measure inherit a precision nobody chose for it.
+ * Decimal places a tile's CHANGE PERCENTAGE prints at.
  *
- * Attendance: whole points, since a point is already a handful of people. Sound:
- * tenths, since decibels live in a narrow band and whole-percent rounding would
- * print "0%" for a quarter of a decibel against a 90 dB basis (0.3%).
+ * A SEPARATE decision from DECIMALS (trends.ts), even though today's values match it:
+ * DECIMALS answers "how precisely does this measure's own unit print," and
+ * reusing it here would let a third measure inherit a percentage precision
+ * nobody actually chose for it. Keyed by TrendMeasure for the same reason
+ * DECIMALS is, and the same reason DAY_FIGURE and COMPARABLE_ABOVE are in
+ * trends.ts: a third measure cannot be added without deciding it.
+ *
+ * Attendance: whole points. A congregation runs from dozens to thousands, so
+ * a point of percentage is already a handful of people — finer than that is
+ * false precision on a figure nobody can act on to that resolution.
+ *
+ * Sound: tenths. Decibels live in a narrow band, roughly 60 to 110, so most
+ * real swings across a service are a few percent or less. Whole-percent
+ * rounding would print "0%" for a change the absolute figure used to show as
+ * real movement — a quarter of a decibel against a 90 dB basis is 0.3%.
  */
 const PCT_DECIMALS: Record<TrendMeasure, number> = { attendance: 0, sound: 1 };
 
@@ -120,7 +142,8 @@ function noSound(metric: string | null): string {
   return metric ? `no ${metric} reading` : "no sound recorded";
 }
 
-/** Counts with separators; levels to a tenth of a decibel. */
+/** Counts read with separators; levels read to a tenth of a decibel, which is
+ *  the precision the change beside them is worth quoting to. */
 function fmtValue(v: number, measure: TrendMeasure): string {
   const dp = DECIMALS[measure];
   return measure === "sound" ? `${atPrecision(v, dp).toFixed(dp)} dB` : atPrecision(v, dp).toLocaleString();
@@ -129,28 +152,44 @@ function fmtValue(v: number, measure: TrendMeasure): string {
 /**
  * "22 prior services" — what a tile's percentage change was measured against.
  *
- * ONE shape for both comparison modes: counting in SERVICES carries the basis
- * (eleven prior days is 22 services under a first-two basis, however many they ran
- * under a whole-day one), so the sentence never says which produced it. See
- * `priorServiceCount` in trends.ts. Singular only at exactly one, which
- * MIN_PRIOR_DAYS keeps out of reach today. Exported for its own test.
+ * ONE shape for both comparison modes. The two-clause label this replaced —
+ * "first 2 services, 11 days" beside "11 full days" — spelled out in words
+ * which basis was in use, because the day count alone could not tell them
+ * apart: eleven prior days reads the same whether the tile is comparing
+ * first-twos or whole totals. Counting the basis in SERVICES instead carries
+ * that distinction on its own — the same eleven prior days is 22 services
+ * under a first-two basis, and however many those eleven days actually ran
+ * under a whole-day one — so the number differs correctly between the two
+ * modes and the sentence around it never has to say which produced it. See
+ * `priorServiceCount` in trends.ts for how the count itself is taken.
+ *
+ * "prior service" rather than "prior services" only at exactly one, which
+ * MIN_PRIOR_DAYS keeps out of reach today but costs nothing to spell right.
+ *
+ * Exported for its own test: the number has to stay honest about a thin
+ * comparison, and the sentence around it is what a browser will not always
+ * show in full.
  */
 export function basisLabel(priorServices: number): string {
   return plural(priorServices, "prior service");
 }
 
 /**
- * The signed percentage `rawLatest` differs from `rawBasis`, taking BOTH to `dp`
- * (the rounding the tile's figures print at) before dividing. Null when the basis,
- * at that rounding, is zero or negative.
+ * The signed percentage `rawLatest` differs from `rawBasis`, taking BOTH to
+ * `dp` — the same rounding the tile's two figures print at — before dividing.
+ * Null when the basis, at that rounding, is zero or negative.
  *
- * ROUNDED FIRST is not optional: from the raw figures a residual prints off two
- * numbers that read identically on screen (see `latestRaw` in trends.ts); two
- * displayed-equal numbers must come out at exactly 0%.
+ * ROUNDED FIRST is not optional. A percentage taken from the raw figures
+ * prints a residual off two numbers that read identically on screen — see
+ * `latestRaw` in trends.ts, which names this as the bug the card's
+ * percentage had before it was dropped for an absolute figure for a while.
+ * Two displayed-equal numbers must come out at exactly 0%.
  *
- * The null case does not fire today (every basis here cleared COMPARABLE_ABOVE),
- * but a future signed measure with a floor at or below zero must not have a
- * percentage printed against it.
+ * The null case does not fire for attendance or sound today — every basis
+ * that reaches here already cleared COMPARABLE_ABOVE in trends.ts — but a
+ * division is a new failure mode a subtraction never had, and a future
+ * signed measure that sets its own floor at or below zero must not have a
+ * percentage printed against it anyway.
  */
 export function pctChange(rawLatest: number, rawBasis: number, dp: number): number | null {
   const basis = atPrecision(rawBasis, dp);
@@ -169,11 +208,15 @@ export function pctLabel(pct: number, dp: number): string {
 }
 
 /**
- * "prior window averaged 0" when a real prior value exists but the change came out
- * null (pctChange's basis rounded to zero or below), "no prior window yet" when
- * there is none at all: two facts a null-change fallback must not collapse into one
- * caption. Shared with baptisms/trends-card.tsx; each caller words its own "no
- * LATEST value either".
+ * "prior window averaged 0" when a real prior value exists but the change
+ * figure still came out null (pctChange's basis rounded to zero or below),
+ * "no prior window yet" when there is no prior value at all — two different
+ * facts a caller's own null-change fallback must not collapse into one
+ * caption. Shared because the SAME shape lives in two Trends cards: this
+ * one's own tiles below, and baptisms/trends-card.tsx's four. Each caller
+ * still decides its own wording for "no LATEST value either" — that part is
+ * not the same shape (this card names which measure is missing; the
+ * Baptisms one has only one measure to be missing).
  */
 export function noPriorCaption(hasPrior: boolean): string {
   return hasPrior ? "prior window averaged 0" : "no prior window yet";
@@ -196,6 +239,9 @@ function TrendTile({
   onOpenMenu: (at: { x: number; y: number }) => void;
 }) {
   const sound = measure === "sound";
+  // No change until there is something to compare against. A tile with one
+  // window of recordings says so rather than printing a figure derived from
+  // nothing.
   const pct = t.latestRaw != null && t.priorAverageRaw != null
     ? pctChange(t.latestRaw, t.priorAverageRaw, DECIMALS[measure])
     : null;
@@ -241,16 +287,24 @@ function TrendTile({
           {pct != null ? (
             <span data-trend-change className={cn("text-caption1", pct >= 0 ? "text-ok-11" : "text-danger-11")}>
               {pctLabel(pct, PCT_DECIMALS[measure])}{" "}
-              {/* THE REAL number of prior SERVICES that fed the average
-                  (`priorServiceCount` in trends.ts). */}
+              {/* THE REAL number of prior SERVICES that fed the
+                  average, never the count it would like to have had
+                  — a comparison resting on 12 services says 12. See
+                  `priorServiceCount` in trends.ts. */}
               <span className="text-fg-subtle">vs {basisLabel(t.priorServiceCount)}</span>
             </span>
           ) : (
             <span data-trend-change className="text-caption1 text-fg-subtle">
-              {/* A type with nothing under THIS measure keeps its tile and says so.
-                  noPriorCaption splits the OTHER reason pct can be null (a prior
-                  window pctChange refused to divide by); unreachable here today,
-                  kept so the two Trends cards cannot drift apart. */}
+              {/* A type with nothing under THIS measure keeps its tile
+                  and says so, rather than vanishing when you switch —
+                  which reads as the service type having disappeared.
+                  noPriorCaption splits the OTHER reason pct can be
+                  null: a real prior window that pctChange refused to
+                  divide by is not the same fact as no prior window
+                  existing at all — currently unreachable here (every
+                  basis that reaches this tile already cleared
+                  COMPARABLE_ABOVE in trends.ts), landed anyway so
+                  the two Trends cards cannot drift apart. */}
               {t.latest != null
                 ? noPriorCaption(t.priorAverage != null)
                 // A tile with no level because the SUMMARY would not load is not
@@ -283,12 +337,13 @@ export function TrendsCard({
    *  else the default); null means nothing to plot. Every wording that names the
    *  reading says this, so the figure and its name cannot come apart. */
   soundMetric = null,
-  /** Every metric the select offers, in one stable order. */
+  /** Every metric the select offers: what the summaries carry that the server
+   *  would accept as a choice, in one stable order. */
   soundMetrics = [],
   /** Whether the organisation's saved choice has been heard (a read or a push,
-   *  success or failure). Until then Sound holds its loading state and names no
-   *  metric: the default drawn and then swapped for the saved one is a wrong figure
-   *  on screen whenever the read lands after the summaries. */
+   *  success or failure). Until it has, Sound holds its loading state and names
+   *  no metric: the default drawn and then swapped for the saved one is a
+   *  wrong figure on screen, seen whenever the read lands after the summaries. */
   soundMetricKnown = true,
   /** Choose a metric for the whole organisation. Omitted, the select is not offered.
    *  May reject; the card says so. */
@@ -304,20 +359,33 @@ export function TrendsCard({
   onSoundMetric?: (metric: string) => Promise<void> | void;
 }) {
   const [weeks, setWeeks] = useState<RangeWeeks>(storedRange);
+  /** Attendance or sound. Attendance by default: it is the question the tab is
+   *  opened to answer, and sound is the one asked afterwards. */
   const [measure, setMeasure] = useState<TrendMeasure>(storedMeasure);
-  /** The series the operator has switched OFF, by id. Off rather than on, so a
-   *  service type that starts recording next month appears by itself. `null` for
-   *  "anything stored": filtering against today's types would drop one that had not
-   *  recorded in the chosen range. */
+  /**
+   * The series the operator has switched OFF, by id.
+   *
+   * Off rather than on, so a service type that starts recording next month
+   * appears by itself instead of being absent until somebody finds a control
+   * they had no reason to look for. `null` for "anything the operator stored" —
+   * the offering is per-history and filtering against today's would quietly
+   * drop a type that had not recorded in the chosen range.
+   */
   const [hidden, toggleHidden, replaceHidden] = useStoredKeys(SERIES_KEY, null, []);
   const [stored, setStored] = useState<StoredMilestone[]>([]);
   /** Set when the milestone list could not be read: said on the card AND logged,
    *  since a chart lacking the operator's own marks is otherwise indistinguishable
    *  from having none. */
   const [milestonesFailed, setMilestonesFailed] = useState(false);
-  /** What the pointer is on, taken OUT of the chart (HistoryChart.onHover) onto the
-   *  subtitle row: laid over the plot it covered the top-left, where a rising line
-   *  ends up. */
+  /**
+   * What the pointer is on, taken OUT of the chart — see HistoryChart.onHover.
+   *
+   * The chart used to print this itself, in a box laid over the top-left of the
+   * plot. Narrowed to its text and made see-through it was still in front of the
+   * line, and the top-left is where a rising line ends up. It goes on the card's
+   * subtitle row instead: a line that is already there, already one line high,
+   * and already the place the card explains itself.
+   */
   const [hover, setHover] = useState<StripHover | null>(null);
 
   useEffect(() => {
@@ -400,8 +468,9 @@ export function TrendsCard({
   const colorIndexes = useMemo(() => assignColorIndexes(readColorAssignment(), typeIds), [typeIds]);
   const colorOf = (key: string) => colorForIndex(colorIndexes[key] ?? 0);
 
-  // Persist it, so the assignment survives a reload. A browser that refuses to
-  // write says so on a [history] line.
+  // Persist it, so the assignment survives a reload and next week's chart is
+  // the same picture. A browser that refuses to write says so on a [history]
+  // line rather than silently re-deriving a different assignment every visit.
   useEffect(() => {
     const err = writeColorAssignment(colorIndexes);
     if (err) logToServer("history", `could not remember the trend colors: ${err.message}`);
@@ -430,6 +499,9 @@ export function TrendsCard({
       id: key || "all",
       label: `${tiles.find((t) => (t.serviceTypeId ?? "") === key)?.name ?? "Services"}${noReading ? ` · ${noSound(soundMetric)}` : ""}`,
       color: colorForIndex(colorIndexes[key] ?? 0),
+      // Every line the same weight — see TREND_LINE_WIDTH. `role` still picks
+      // which one the gradient and the live edge would belong to; this chart
+      // has neither.
       width: TREND_LINE_WIDTH,
       role: i === 0 ? "primary" : "secondary",
       // The legend IS the toggle, as on the attendance and sound charts: without
@@ -438,14 +510,22 @@ export function TrendsCard({
       // A trend has no sampling interval to have a gap in; without this every
       // point would be its own run.
       gapMs: Infinity,
-      // One node per DAY, at the figure that day is worth (DAY_FIGURE): three
-      // services as three points drew a sawtooth that hid the trend. The SAME call
-      // the tiles make, so the last node and the tile's number cannot differ.
+      // One node per DAY, at the figure that day is worth — see DAY_FIGURE.
+      // Three Sunday services plotted as three points drew a sawtooth — 9am
+      // 1,400, 11am 700, 6pm 1,100 and back again, every week — in which a real
+      // week-to-week trend was invisible. The individual recordings were also
+      // drawn, as scatter dots; they read as noise nobody could name and are
+      // gone. The SAME call the tiles make, so the last node on a line and the
+      // number on the tile above it cannot differ.
       points: days.map((d) => ({ t: d.t, v: d.v })),
-      // The final segment draws dashed, its node marked, while the day it runs
-      // into is still going (TrendState). Off the LAST PLOTTED DAY, not the tile's
-      // state: the tile falls back to an older day when today has nothing finished,
-      // and reading its state here would dash a day that ended weeks ago.
+      // The final segment draws dashed with its node marked while the day it
+      // runs into is still going — see TrendState. A glance then reads "not done
+      // yet" rather than "collapsed", which is what a solid line into a Sunday
+      // with one of three services done actually draws.
+      //
+      // Off the LAST PLOTTED DAY, not off the tile's state: the tile falls back
+      // to an older day when today has nothing finished yet, and reading its
+      // state here would dash a day that ended weeks ago.
       provisional: days[days.length - 1]?.provisional === true,
       format: (v: number) => fmtValue(v, measure),
       };
@@ -512,6 +592,8 @@ export function TrendsCard({
     <section data-testid="history-trends" className="su-card flex flex-col gap-4 px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-baseline gap-2">
+          {/* A card TITLE, not a label. The mockup leads the page with it and
+              every other card on the page now titles itself the same way. */}
           <h3 className="text-body font-semibold text-fg">Trends</h3>
           {milestonesFailed && (
             <span data-milestones-failed className="text-caption2 text-warn-11">milestones unavailable</span>
@@ -521,6 +603,8 @@ export function TrendsCard({
           )}
         </span>
         <div className="flex flex-wrap items-center gap-2">
+        {/* What is plotted. Two options, so buttons rather than a menu that has
+            to be opened to see them — the same shape as the range beside it. */}
         <div role="group" aria-label="Trend measure" className="flex items-center gap-1 rounded-lg border border-line p-0.5">
           {MEASURES.map((m) => (
             <button
@@ -538,11 +622,14 @@ export function TrendsCard({
             </button>
           ))}
         </div>
-        {/* WHICH sound reading, only under Sound and where the choice can be saved.
-            The organisation's choice, not this browser's. `Select` renders a NATIVE
-            <select>; `appearance-none` strips the browser's own arrow so every
-            browser draws the same one, the span after it. A saved metric nothing
-            carries still shows, marked by Select. */}
+        {/* WHICH sound reading, only under Sound, and only where the choice can
+            be saved. The organisation's choice, not this browser's: the booth
+            and the tablet by the desk read one number. Offered whenever the
+            recordings carry any metric, so there is always a way to pick.
+            `Select` renders a NATIVE <select>; `appearance-none` strips the
+            browser's own arrow so every browser draws the same one, the span
+            after it. A saved metric nothing carries still shows, marked by
+            Select. */}
         {sound && onSoundMetric && !soundHeld && soundMetrics.length > 0 && (
           <span data-metric-wrap className="relative inline-block">
             <Select value={soundMetric ?? ""} onValueChange={pickMetric}>
@@ -563,6 +650,9 @@ export function TrendsCard({
             />
           </span>
         )}
+        {/* The range control. A segmented set of three rather than a Select:
+            three options that are always the same three read faster as buttons
+            than behind a menu that has to be opened to see them. */}
         <div role="group" aria-label="Trend range" className="flex items-center gap-1 rounded-lg border border-line p-0.5">
           {RANGE_WEEKS.map((w) => (
             <button
@@ -582,17 +672,25 @@ export function TrendsCard({
         </div>
       </div>
 
-      {/* ONE ROW, TWO JOBS. At rest it says what a DAY is worth under this measure
-          ("added up" against "the loudest" is the whole difference between them).
-          Under the pointer it becomes the chart's readout, so nothing is laid over
-          the plot. `truncate`, so it is one line in both states: a wrapped readout
-          would push the plot down under the cursor. On its own row because the
-          controls beside the title take that space. */}
+      {/* ONE ROW, TWO JOBS. At rest it says what the card is: what a DAY is
+          worth under this measure, and how many days a tile draws — without it
+          the figure on a tile is a number with no window, and "added up"
+          against "the loudest" is the whole difference between the two
+          measures. Under the pointer the same row becomes the chart's readout,
+          so nothing is laid over the plot and the whole line stays visible.
+          `truncate`, so it is one line in both states: a readout that wrapped
+          would push the plot down under the cursor, which is the motion the old
+          overlay existed to avoid. On its own row rather than beside the title —
+          the measure and range controls take that space, and a readout up there
+          would push them. */}
       <p
         data-trends-subtitle
-        // A POLITE LIVE REGION: in the second state its job is to answer "what is
-        // under the pointer", and a screen reader never told the row changed hears
-        // the at-rest sentence forever. `polite`, so announcements queue.
+        // A POLITE LIVE REGION, as the strip this replaced was. Its whole job in
+        // the second state is to answer "what is under the pointer", and a
+        // screen reader that is never told the row changed hears the at-rest
+        // sentence forever. `polite`, so the announcement queues behind whatever
+        // is being read rather than interrupting it, and the at-rest sentence is
+        // not announced on arrival because a live region only reports CHANGES.
         role="status"
         aria-live="polite"
         className="-mt-3 truncate text-caption2 text-fg-subtle"
@@ -615,6 +713,10 @@ export function TrendsCard({
             {sound
               ? `${peakWhat} per service type, each day's loudest recording`
               : "Attendance per service type, each day's services added up"}
+            {/* THE RANGE, not a fixed window. The sentence used to say "last 8
+                days" — the sparkline's window — while the tile beside it
+                compared 11 and the chart drew everything: three numbers on one
+                card describing one thing, no two agreeing. */}
             {` · ${rangeSpan(weeks)}, drawn and compared · milestones from your list and series changes`}
           </>
         )}
@@ -658,10 +760,12 @@ export function TrendsCard({
           <HistoryChart
             series={series}
             items={[]}
-            // A trend has no service window, so nothing is hatched.
+            // A trend has no service window, so nothing is hatched: every point
+            // on it is a whole service, and there is no "before the service".
             window={{ startedAt: null, endedAt: null }}
-            // A dB axis is banded as the sound chart's is: a multiple of ten wide,
-            // never anchored at zero, which is not a floor a sound chart has.
+            // A dB axis is banded the way the sound chart's is — a multiple of
+            // ten wide, never anchored at zero, because 0 dB is not a floor a
+            // sound chart has.
             yScale={sound ? { kind: "db" } : { kind: "count", banded: true }}
             xAxis="date"
             milestones={milestones}

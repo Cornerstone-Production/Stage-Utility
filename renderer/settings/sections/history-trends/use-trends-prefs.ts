@@ -1,21 +1,26 @@
 // The Trends card's organisation setting, shared by every browser: one read to
-// hydrate, then `trends:prefs` pushes. The channel is the truth; this browser adds
-// only its own newest choice, shown from the moment it is made until the channel
-// has caught up.
+// hydrate, then `trends:prefs` pushes. The channel is the truth; the only thing
+// this browser adds is its own newest choice, shown from the moment it is made
+// until the channel has caught up with it.
 //
-// When the held choice lets go. The server saves, broadcasts, THEN answers, on two
-// connections, so either can land first, and A's echo can arrive while B is out:
+// ── When the held choice lets go ─────────────────────────────────────────────
+// The server saves, broadcasts, THEN answers, and the frame and the answer come
+// back on two different connections, so either can land first. Two quick choices
+// make it worse: A's echo arrives while B is still out. So:
+//
 //   - only the newest choice is held; an answer to an older one is ignored
-//   - no frame lets go while its request is out
+//   - no frame lets go of it while its request is out: A's echo is not B's
 //   - a refusal lets go at once, and the select shows the server's value
-//   - once answered, it lets go when the channel reaches the answer's rev, or when
-//     a frame that arrived after the choice carries the held metric
+//   - once answered, it lets go when the channel reaches the answer's rev (the
+//     echo, or another browser's later change), or when a frame that arrived
+//     after the choice carries the held metric
 //
-// The server's rev restarts at 0 with every process, so a rev compared across a
-// restart would hold the choice until the counter climbed back; a restarted
-// server's first frame carries the saved choice, which lets go. It must be a NEW
-// frame: pick B then A over a saved A, and the A already on screen is not the echo
-// of the second pick.
+// The second test is for a restart. The server's rev starts again at 0 with
+// every process, so a rev compared across one would hold the choice until the
+// counter climbed back; a restarted server's first frame carries the saved
+// choice, which is this one, and that lets go. It must be a NEW frame: pick B
+// and then A again over a saved A, and the A already on screen is not the echo
+// of the second pick; letting go on it shows B's echo when it lands.
 
 import { useCallback, useRef, useState } from "react";
 
@@ -59,9 +64,9 @@ export function useTrendsPrefs(): TrendsPrefsHandle {
   } else if (
     held.answeredRev !== null &&
     frame &&
-    // A new frame from the same process always carries a higher rev than the one
-    // on screen when the choice was made; one at or below it is a restarted
-    // server's, so the echo is not coming.
+    // A new frame from the same process always carries a higher rev than the
+    // one on screen when the choice was made. One at or below it comes from a
+    // restarted server, whatever value it holds, so the echo is not coming.
     (frame.rev >= held.answeredRev || (held.base != null && frame !== held.base && frame.rev <= held.base.rev))
   ) {
     setHeld(null);

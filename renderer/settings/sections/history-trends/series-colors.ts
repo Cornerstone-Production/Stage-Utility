@@ -1,9 +1,16 @@
 // series-colors.ts — one colour per service type, and it does not move.
 //
-// Assigned by service type id, first come, and persisted. The tile order
-// re-sorts with the measure and the week, so a colour taken from it would change
-// what it means between two glances (one type was blue on Attendance and green
-// on Sound); a colour that moves is worse than none.
+// The colours used to be `SERIES_COLORS[i]` over the tile order, and the tile
+// order is busiest-first. So The Gathering was blue on Attendance and green
+// on Sound, because switching measure re-sorts the tiles; a quiet type that had
+// a loud week swapped colours with its neighbour; and a week where one type did
+// not record shuffled everything below it. A colour that means a different
+// service type between two glances is worse than no colour at all.
+//
+// So the assignment is by service type id, FIRST COME, and persisted. The
+// arithmetic is pure and lives here so it can be tested without a browser; the
+// localStorage read and write are the two thin functions at the bottom, and the
+// write RETURNS its failure rather than swallowing it.
 
 import { isRecord } from "@main/types/is-record";
 import { readStored, storeFailure } from "../../../lib/safe-storage";
@@ -20,7 +27,8 @@ export const TREND_COLORS = [
   "var(--color-fg-muted)",
 ] as const;
 
-/** Where the assignment lives, per browser. */
+/** Where the assignment lives. Per browser, like every other view preference in
+ *  this module. */
 export const TREND_COLOR_KEY = "history:trendColors";
 
 /** A service type id to its palette INDEX, not its colour: a palette that gains a
@@ -28,15 +36,22 @@ export const TREND_COLOR_KEY = "history:trendColors";
 export type ColorAssignment = Record<string, number>;
 
 /**
- * `existing` plus an index for every id in `ids` that has none. Pure: the caller
- * decides whether it changed and whether to write it.
+ * `existing` plus an index for every id in `ids` that has none.
  *
- *  1. An id that already has an index KEEPS it, whatever the measure, sort or
- *     gap in recording.
- *  2. A new id takes the lowest palette index nothing holds, so two types get the
- *     two most distinct colours.
- *  3. Once every index is taken they cycle: two types sharing a colour is a
- *     legibility problem, a type drawn in `undefined` is a bug.
+ * Three rules, and the whole point is the first:
+ *
+ *  1. An id that already has an index KEEPS it. Never reassigned — not when the
+ *     measure changes, not when the sort changes, not when a type stops
+ *     recording and comes back.
+ *  2. A new id takes the lowest palette index nothing already holds, so a
+ *     church with two service types gets the two most distinct colours rather
+ *     than whatever the insertion order happened to land on.
+ *  3. Once every index is taken, they cycle — a fifth service type repeats the
+ *     first colour rather than getting no colour at all. Two types sharing a
+ *     colour is a legibility problem; a type drawn in `undefined` is a bug.
+ *
+ * Pure: takes the stored map, returns a new one. The caller decides whether it
+ * changed and whether to write it.
  */
 export function assignColorIndexes(existing: ColorAssignment, ids: readonly string[]): ColorAssignment {
   const next: ColorAssignment = { ...existing };
@@ -59,9 +74,14 @@ export function colorForIndex(index: number): string {
   return TREND_COLORS[((Math.trunc(index) % n) + n) % n];
 }
 
-/** The stored assignment, with anything that is not a number dropped. An
- *  unreadable store gives an empty map: the assignment is derived from the ids on
- *  screen, not operator data, so nothing is lost. */
+/**
+ * The stored assignment, with anything that is not a number dropped.
+ *
+ * Falls back to an empty map on an unreadable store: a browser in private mode
+ * simply gets a fresh assignment for this visit, which is the state it was
+ * already in. Nothing is lost — the assignment is derived from the ids on
+ * screen, not operator data.
+ */
 export function readColorAssignment(): ColorAssignment {
   return readStored<ColorAssignment>(
     TREND_COLOR_KEY,
