@@ -331,6 +331,25 @@ describe("a view's outage record", () => {
   });
 });
 
+describe("an outage that spans folded passes", () => {
+  it("is written at least once, not swallowed by the pass that is not returned", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    (stageController as unknown as { state: { views: View[] } }).state = {
+      ...stageController.getState(),
+      views: [{ id: "v-always", name: "Always", kind: "calendar", createdAt: "" }] as View[],
+    };
+    answer = () => {
+      throw new Error("planning center unreachable");
+    };
+    calendarBroadcaster.refreshInBackground("one");
+    calendarBroadcaster.refreshInBackground("two");
+    await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    await new Promise((resolve) => setImmediate(resolve));
+    const said = lines.filter((l) => l.includes("v-always") && l.includes("could not be refreshed"));
+    assert.ok(said.length >= 1, "a view failing on both folded passes wrote nothing");
+  });
+});
+
 describe("two refreshes at once", () => {
   it("THE GUARD: the wall does not revert to what the slower read saw", async () => {
     // The settings picker fires a forced refresh per toggle and does not wait
