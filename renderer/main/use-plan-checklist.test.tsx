@@ -172,6 +172,29 @@ describe("one list behind every widget", () => {
     );
   });
 
+  test("THE GUARD: a row keyed like an Object.prototype member is not read as ticked", async () => {
+    // `r.key in pending` walked the prototype, so with ANY tick in flight a row
+    // keyed "constructor" took Object's constructor function as its `done`.
+    checklistRowsOnServer = [
+      { key: "constructor", text: "Row with a hostile key", done: false },
+      { key: "__proto__", text: "Row with a hostile key too", done: false },
+      { key: "prod:co2", text: "CO2 tank hooked up", done: false },
+    ];
+    let releaseTick: () => void = () => {};
+    holdTick = new Promise<void>((r) => { releaseTick = r; });
+    render(React.createElement(Widget, { name: "home" }));
+    await settled();
+
+    fireEvent.click(row("home", "prod:co2") as HTMLElement);
+    await settled();
+
+    assert.equal(row("home", "prod:co2")?.textContent, "done", "the tick in flight is not showing");
+    assert.equal(row("home", "constructor")?.textContent, "todo", "an inherited member was read as a pending tick");
+    assert.equal(row("home", "__proto__")?.textContent, "todo", "an inherited member was read as a pending tick");
+    releaseTick();
+    await settled();
+  });
+
   test("THE GUARD: a failed tick snaps its row back, even with another tick in flight", async () => {
     // The optimistic value is keyed per ROW; the sequence that decides which
     // answer wins must be too. With one counter for the whole store, ticking a
