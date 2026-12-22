@@ -82,12 +82,18 @@ const PAGE_KEYS: Record<number, { name: string; cols: number; rows: number; keys
 };
 
 let fetched: string[] = [];
+/** Every line the page sent to /api/log/client. */
+let logged: { tag: string; message: string }[] = [];
 let REPLY: "ok" | "unreachable" | "page-fails" = "ok";
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
+(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: unknown) => {
   const url = String(input);
   const path = url.split("?")[0]!;
   if (url.includes("/api/events/subscribe")) return reply(200, {});
+  if (path === "/api/log/client") {
+    logged.push(JSON.parse(String((init as { body?: string } | undefined)?.body ?? "{}")));
+    return reply(200, {});
+  }
   fetched.push(path);
   if (path === "/api/companion/buttons") {
     return REPLY === "unreachable" ? reply(200, { ok: false, reason: "Companion host is not configured" }) : reply(200, { ok: true, buttons: [], pages: PAGES, cachedAt: 1 });
@@ -121,6 +127,7 @@ const keyAt = (where: string) => document.querySelector(`[data-companion-key="${
 
 beforeEach(() => {
   fetched = [];
+  logged = [];
   REPLY = "ok";
 });
 afterEach(async () => {
@@ -156,12 +163,17 @@ describe("Browse buttons", () => {
     mount(<CompanionBrowser />);
     await eventually(() => assert.match(document.body.textContent ?? "", /Companion host is not configured/));
     assert.equal(document.querySelector("[data-companion-key]") === null, true);
+    assert.deepEqual(logged, [{ tag: "companion", message: "could not read Companion's pages: Companion host is not configured" }]);
   });
 
   test("a page that cannot be read says so, with the reason", async () => {
     REPLY = "page-fails";
     mount(<CompanionBrowser />);
     await eventually(() => assert.match(document.body.textContent ?? "", /Could not read page 1: Companion went away/));
+    assert.ok(
+      logged.some((l) => l.tag === "companion" && /could not read page 1: .*Companion went away/.test(l.message)),
+      `the page failure never reached /log: ${JSON.stringify(logged)}`,
+    );
   });
 
   test("opens on the first page that has buttons", async () => {
