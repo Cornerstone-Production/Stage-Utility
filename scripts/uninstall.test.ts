@@ -478,7 +478,6 @@ describe("uninstall.sh removes the other agents' files only once they have stopp
     });
     return { status: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), calls: fs.readFileSync(log, "utf8").split("\n").filter(Boolean) };
   }
-  const exists = (...parts: string[]) => fs.existsSync(path.join(scratch, ...parts));
 
   it("helper: an agent still loaded after bootout leaves its plist and the app, and exits 1", () => {
     const p = installHelper();

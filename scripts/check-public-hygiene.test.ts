@@ -539,7 +539,7 @@ describe("the pull request title", () => {
 
   it("fails, rather than passing a title it did not read, when $PR_TITLE is empty or unset", () => {
     const repo = makeRepo({ "a.md": "fine\n" });
-    for (const env of [{}, { PR_TITLE: "" }, { PR_TITLE: "  " }]) {
+    for (const env of [{}, { PR_TITLE: "" }, { PR_TITLE: "  " }] as Record<string, string>[]) {
       const r = run(repo, env, SCRIPT, ["--pr-title"]);
       assert.equal(r.status, 1);
       assert.match(r.stderr, /--pr-title needs the title in \$PR_TITLE/);
