@@ -190,6 +190,7 @@ export function OptionGrid<T extends string>({ label, options, value, onChange }
   );
 }
 
+/** A small rounded label: "panel", "Control surface", "wall". */
 export function Pill({ tone, children }: { tone: "accent" | "muted"; children: ReactNode }) {
   return (
     <span
@@ -302,6 +303,7 @@ export function ViewPicker({
   );
 }
 
+/** The strip under a panel body: what to expect, and the buttons that act. */
 export function PanelFooter({ hint, children }: { hint: string; children?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-[18px] py-3">
