@@ -60,3 +60,30 @@ export function isShownInNotes(p: ParsedSubject): boolean {
   if (INVISIBLE_TYPES.has(p.type)) return false;
   return !(p.scopeKey !== null && INTERNAL_SCOPES.has(p.scopeKey));
 }
+
+const MINOR_TYPES: ReadonlySet<string> = new Set(COMMIT_TYPE_FILE.minor);
+const PATCH_TYPES: ReadonlySet<string> = new Set(COMMIT_TYPE_FILE.patch);
+/** The types that may carry a `!`: all but revert, which has no breaking form. */
+const BREAKABLE_TYPES: ReadonlySet<string> = new Set([...COMMIT_TYPE_FILE.minor, ...COMMIT_TYPE_FILE.patch, ...COMMIT_TYPE_FILE.invisible]);
+/** A Conventional Commits footer: a body line that starts `BREAKING CHANGE:` or `BREAKING-CHANGE:`. The phrase in prose is not one. */
+const BREAKING_FOOTER = /^BREAKING[ -]CHANGE:/m;
+
+export type ReleaseLevel = "major" | "minor" | "patch" | "none";
+
+/**
+ * The highest release level among commits, read through `parseSubject` like the notes and
+ * the update dialog, so the three cannot disagree about what a subject says. A minor or
+ * patch type scoped to the project's own machinery releases nothing; a breaking change
+ * counts whatever its scope. scripts/release-level.sh is a wrapper around this.
+ */
+export function releaseLevel(commits: readonly { subject: string; body: string }[]): ReleaseLevel {
+  let level: ReleaseLevel = "none";
+  for (const { subject, body } of commits) {
+    const p = parseSubject(subject);
+    if ((p?.breaking && BREAKABLE_TYPES.has(p.type)) || BREAKING_FOOTER.test(body)) return "major";
+    if (!p || (p.scopeKey !== null && INTERNAL_SCOPES.has(p.scopeKey))) continue;
+    if (MINOR_TYPES.has(p.type)) level = "minor";
+    else if (PATCH_TYPES.has(p.type) && level === "none") level = "patch";
+  }
+  return level;
+}

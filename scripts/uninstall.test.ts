@@ -450,6 +450,103 @@ describe("uninstall.sh removes a server's files only once the server has stopped
   });
 });
 
+describe("uninstall.sh removes the other agents' files only once they have stopped", () => {
+  /**
+   * Run for real on a pretend Mac. `id` is root's (or, as the Homebrew case needs, an ordinary
+   * account's) and knows the account "op" as uid 501; every launchctl, brew and systemctl
+   * call lands in SHIM_LOG. `loaded` names what `launchctl print` still finds after a bootout.
+   */
+  function real(root: boolean, loaded: string[], brew = SHIMS.brew, args: string[] = []) {
+    const all: Record<string, string> = {
+      ...SHIMS,
+      brew,
+      id: `#!/bin/sh\ncase "$*" in "-u") echo ${root ? 0 : 501} ;; "-un") echo ${root ? "root" : "op"} ;; "-u op") echo 501 ;; *) exit 1 ;; esac\n`,
+    };
+    for (const [name, body] of Object.entries(all)) fs.writeFileSync(path.join(shimDir, name), body, { mode: 0o755 });
+    const log = path.join(shimDir, "calls.log");
+    fs.writeFileSync(log, "");
+    const r = spawnSync("bash", [SCRIPT, ...args], {
+      encoding: "utf8",
+      env: {
+        PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+        HOME: path.join(scratch, "home"),
+        STAGE_UNINSTALL_TEST_ROOT: scratch,
+        STAGE_UNINSTALL_TEST_CONSOLE_USER: "op",
+        SHIM_LOG: log,
+        SHIM_LOADED: loaded.join(" "),
+      },
+    });
+    return { status: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), calls: fs.readFileSync(log, "utf8").split("\n").filter(Boolean) };
+  }
+
+  it("helper: an agent still loaded after bootout leaves its plist and the app, and exits 1", () => {
+    const p = installHelper();
+    const r = real(true, ["com.stageutility.output"]);
+    assert.equal(r.status, 1, r.out);
+    assert.equal(fs.existsSync(p.HELPER_PLIST), true, "the agent file is still there");
+    assert.equal(fs.existsSync(path.join(p.APPS_DIR, p.APP_NAME)), true, "the app is still there");
+    assert.match(r.out, /launchctl bootout of com\.stageutility\.output did not stop it, so .* is left in place/);
+    assert.match(r.out, /Done, with problems above\./);
+  });
+
+  it("helper: an updater still loaded after bootout leaves everything of the helper, and exits 1", () => {
+    const p = installHelper();
+    fs.mkdirSync(p.UPDATER_DIR, { recursive: true });
+    const r = real(true, ["com.stageutility.output-updater"]);
+    assert.equal(r.status, 1, r.out);
+    assert.equal(fs.existsSync(p.UPDATER_DIR), true, "the updater folder is still there");
+    assert.equal(fs.existsSync(p.HELPER_PLIST), true);
+    assert.equal(fs.existsSync(path.join(p.APPS_DIR, p.APP_NAME)), true);
+    assert.match(r.out, /launchctl bootout system\/com\.stageutility\.output-updater did not stop it/);
+  });
+
+  it("helper: an agent gone after bootout has its plist and the app removed", () => {
+    const p = installHelper();
+    const r = real(true, []);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(fs.existsSync(p.HELPER_PLIST), false);
+    assert.equal(fs.existsSync(path.join(p.APPS_DIR, p.APP_NAME)), false);
+  });
+
+  it("kiosk: an agent still loaded after bootout leaves its plist and launcher, and exits 1", () => {
+    const p = installerPaths(scratch);
+    put(p.AGENT, "<plist/>");
+    put(p.BIN, "#!/bin/sh\n");
+    const r = real(true, ["com.stageutility.kiosk"]);
+    assert.equal(r.status, 1, r.out);
+    assert.equal(fs.existsSync(p.AGENT), true, "the agent file is still there");
+    assert.equal(fs.existsSync(p.BIN), true, "the launcher is still there");
+    assert.match(r.out, /launchctl bootout of com\.stageutility\.kiosk did not stop it/);
+  });
+
+  it("kiosk: an agent gone after bootout has its plist and launcher removed", () => {
+    const p = installerPaths(scratch);
+    put(p.AGENT, "<plist/>");
+    put(p.BIN, "#!/bin/sh\n");
+    const r = real(true, []);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(fs.existsSync(p.AGENT), false);
+    assert.equal(fs.existsSync(p.BIN), false);
+  });
+
+  // brew: not run as root. A formula brew lists, whose agent launchd still holds.
+  const brewShim = (stop: number) =>
+    `#!/bin/sh\necho "brew $*" >>"$SHIM_LOG"\ncase "$1 $2" in\n  "list --versions") [ "$3" = stage-utility ] || exit 1; echo "stage-utility 1.0.0" ;;\n  "--prefix "*|"--prefix ") echo "${"$"}{SHIM_PREFIX:-/nonexistent}" ;;\n  "services stop") exit ${stop} ;;\n  *) exit 0 ;;\nesac\n`;
+
+  it("brew: a service still loaded after brew services stop is not uninstalled, and exits 1", () => {
+    const r = real(false, ["homebrew.mxcl.stage-utility"], brewShim(1), ["--brew"]);
+    assert.equal(r.status, 1, r.out);
+    assert.ok(!r.calls.some((c) => c.startsWith("brew uninstall")), r.calls.join("\n"));
+    assert.match(r.out, /brew services stop stage-utility did not stop it, so .* is left in place/);
+  });
+
+  it("brew: a service gone after brew services stop is uninstalled, even when brew's exit status said it failed", () => {
+    const r = real(false, [], brewShim(1), ["--brew"]);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(r.calls.includes("brew uninstall stage-utility"), r.calls.join("\n"));
+  });
+});
+
 // STAGE_PREFIX is removed as root with rm -rf. A value that is empty, `/` or a top-level
 // folder (or a link to one) would take the machine with it, so the script refuses it
 // before it stops or removes anything.

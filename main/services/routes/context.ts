@@ -126,8 +126,8 @@ export function replyFailure(res: http.ServerResponse, err: unknown, fallback = 
   error(res, replyMessage(err), replyStatus(err, fallback));
 }
 
-type FieldKind = "boolean" | "number" | "string" | "number|null";
-type FieldValue<K extends FieldKind> = K extends "boolean" ? boolean : K extends "number" ? number : K extends "string" ? string : number | null;
+type FieldKind = "boolean" | "number" | "string" | "number|null" | "string|null";
+type FieldValue<K extends FieldKind> = K extends "boolean" ? boolean : K extends "number" ? number : K extends "string" ? string : K extends "string|null" ? string | null : number | null;
 
 /**
  * The fields `spec` names that `body` carries, each of its kind: a partial update's
@@ -143,11 +143,11 @@ export function typedFields<const S extends Record<string, FieldKind>>(
   for (const [key, kind] of Object.entries(spec)) {
     const v = body[key];
     if (v === undefined || !Object.hasOwn(body, key)) continue;
-    const ok = kind === "number" || kind === "number|null"
-      ? (typeof v === "number" && Number.isFinite(v)) || (kind === "number|null" && v === null)
-      : typeof v === kind;
+    const nullable = kind === "number|null" || kind === "string|null";
+    const base = kind === "number|null" ? "number" : kind === "string|null" ? "string" : kind;
+    const ok = (nullable && v === null) || (base === "number" ? typeof v === "number" && Number.isFinite(v) : typeof v === base);
     if (!ok) {
-      error(res, `body.${key} must be ${kind === "number|null" ? `${typeName("number")} or null` : typeName(kind)}`);
+      error(res, `body.${key} must be ${nullable ? `${typeName(base)} or null` : typeName(base)}`);
       return null;
     }
     out.set(key, v);

@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 /** Run a copy of install.sh over an active service; returns its exit and the service's state after. */
-function install({ npmCi = 0, root = false }: { npmCi?: number; root?: boolean }) {
+function install({ npmCi = 0, root = false, flags = [] }: { npmCi?: number; root?: boolean; flags?: string[] }) {
   const bin = path.join(dir, "bin");
   const state = path.join(dir, "service-state");
   fs.mkdirSync(path.join(dir, "repo", "scripts"), { recursive: true });
@@ -30,16 +30,19 @@ function install({ npmCi = 0, root = false }: { npmCi?: number; root?: boolean }
   fs.mkdirSync(bin);
   fs.writeFileSync(state, "active\n");
   const stub = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  stub("systemctl", `case "$1" in\n  is-active) [ "$(cat "${state}")" = active ] ;;\n  stop) echo inactive > "${state}" ;;\n  start|restart) echo active > "${state}" ;;\n  *) exit 0 ;;\nesac`);
+  fs.writeFileSync(path.join(dir, "calls"), "");
+  // Every systemctl and lsof call is recorded, for a test of what a run left alone.
+  stub("lsof", `echo "lsof $*" >> "${path.join(dir, "calls")}"`);
+  stub("systemctl", `echo "systemctl $*" >> "${path.join(dir, "calls")}"\ncase "$1" in\n  is-active) [ "$(cat "${state}")" = active ] ;;\n  stop) echo inactive > "${state}" ;;\n  start|restart) echo active > "${state}" ;;\n  *) exit 0 ;;\nesac`);
   stub("npm", `[ "$1" = ci ] && exit ${npmCi}\nexit 0`);
   stub("node", `case "$1" in -p) echo 24 ;; -v) echo v24.0.0 ;; esac`);
   stub("id", root ? `[ "$1" = -u ] && { echo 0; exit 0; }\n[ "$1" = -un ] && { echo op; exit 0; }\nexit 0` : `[ "$1" = -u ] && { echo 1000; exit 0; }\n[ "$1" = -un ] && { echo op; exit 0; }\nexit 0`);
-  for (const name of ["lsof", "chown", "ffmpeg", "sleep"]) stub(name, "exit 0");
-  const r = spawnSync("bash", [path.join(dir, "repo", "scripts", "install.sh"), "--data-dir", path.join(dir, "data"), "--user", "op"], {
+  for (const name of ["chown", "ffmpeg", "sleep"]) stub(name, "exit 0");
+  const r = spawnSync("bash", [path.join(dir, "repo", "scripts", "install.sh"), "--data-dir", path.join(dir, "data"), "--user", "op", ...flags], {
     encoding: "utf8",
     env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir },
   });
-  return { status: r.status, out: r.stdout + r.stderr, service: fs.readFileSync(state, "utf8").trim() };
+  return { status: r.status, out: r.stdout + r.stderr, service: fs.readFileSync(state, "utf8").trim(), calls: fs.readFileSync(path.join(dir, "calls"), "utf8").split("\n").filter(Boolean) };
 }
 
 describe("install.sh over a running service", () => {
@@ -47,6 +50,13 @@ describe("install.sh over a running service", () => {
     const r = install({ npmCi: 1 });
     assert.notEqual(r.status, 0, r.out);
     assert.equal(r.service, "active", r.out);
+  });
+
+  it("--no-service builds and leaves a running service alone: no stop, no restart", () => {
+    const r = install({ flags: ["--no-service"] });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.service, "active", r.out);
+    assert.deepEqual(r.calls.filter((c) => !c.startsWith("systemctl is-")), [], "it stopped or started the service, or looked for a process to kill");
   });
 
   // The unit file is written to /etc/systemd/system, which a non-root test cannot

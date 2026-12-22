@@ -40,7 +40,7 @@ export const SUBJECT_PATTERN = new RegExp(
  * to rewrite the branch, and beta and main are never force-pushed. The generated
  * form is unambiguous.
  */
-export const REVERT_PATTERN = /^Revert ".+"/;
+export const REVERT_PATTERN = /^Revert ".+"$/;
 
 export function subjectIsValid(subject: string): boolean {
   return SUBJECT_PATTERN.test(subject) || REVERT_PATTERN.test(subject);

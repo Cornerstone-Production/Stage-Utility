@@ -5,17 +5,19 @@
 // (release-level.sh runs it).
 //
 //   node scripts/release-overrides.ts subjects [range]
+//   node scripts/release-overrides.ts level [range]
 //
-// prints the subject of every non-merge commit in `range`, newest first, as
-// `git log --format=%s` would, with each `as` override applied, so the level
-// script reads a re-typed commit at the level it was re-typed to.
+// `subjects` prints the subject of every non-merge commit in `range`, newest first, as
+// `git log --format=%s` would, with each `as` override applied. `level` prints the
+// highest release level among them (major, minor, patch or none), counting a re-typed
+// commit at the level it was re-typed to; release-level.sh runs it.
 
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
-import { parseSubject } from "../main/services/commit-subject.ts";
+import { parseSubject, releaseLevel } from "../main/services/commit-subject.ts";
 import { isMain } from "./is-main.ts";
 
 /**
@@ -232,28 +234,38 @@ export function retypesIn(range: string | undefined, inRange: readonly string[])
   return out;
 }
 
-/** `git log --format=%s` over `range`, with every `as` override applied. */
-function subjectsCommand(range: string | undefined): void {
+/** The commits in `range` with every `as` override applied to their subjects. */
+function retypedCommits(range: string | undefined): { subject: string; body: string }[] {
   const list = commits(range);
   const retypes = retypesIn(range, list.map((c) => c.sha));
-  const lines = list.map(({ sha, subject }) => {
+  return list.map(({ sha, subject, body }) => {
     const o = retypes.get(sha);
-    if (!o) return subject;
+    if (!o) return { subject, body };
     const next = retype(subject, o.as, o.at);
     console.error(`[release-level] ${sha.slice(0, 9)} counted as ${o.as}: — ${o.reason}`);
-    return next;
+    return { subject: next, body };
   });
+}
+
+/** `git log --format=%s` over `range`, with every `as` override applied. */
+function subjectsCommand(range: string | undefined): void {
+  const lines = retypedCommits(range).map((c) => c.subject);
   if (lines.length) process.stdout.write(lines.join("\n") + "\n");
+}
+
+/** The release level of `range`, with every `as` override applied. */
+function levelCommand(range: string | undefined): void {
+  process.stdout.write(`${releaseLevel(retypedCommits(range))}\n`);
 }
 
 if (isMain(import.meta.url, process.argv[1])) {
   const [, , command, range] = process.argv;
-  if (command !== "subjects") {
-    console.error("usage: release-overrides.ts subjects [range]");
+  if (command !== "subjects" && command !== "level") {
+    console.error("usage: release-overrides.ts subjects|level [range]");
     process.exit(1);
   }
   try {
-    subjectsCommand(range);
+    (command === "level" ? levelCommand : subjectsCommand)(range);
   } catch (err) {
     console.error((err as Error).message);
     process.exit(1);
