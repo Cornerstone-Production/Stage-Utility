@@ -1,7 +1,8 @@
 // Proxy media so kiosks need no credentials or network route to PCO, ProPresenter or ProdCom.
 
-import { isNotFound } from "../errors.js";
+import { errorMessage, isNotFound } from "../errors.js";
 import { replyMessage } from "../reply-error.js";
+import { scrub } from "../scrub.js";
 import * as fs from "fs/promises";
 
 import { HttpStatusError, httpGet } from "../capped-download.js";
@@ -19,6 +20,11 @@ import { photoSizeFor } from "../avatar-geometry.js";
 // Lets multiple displays showing the same slide share one upstream fetch
 // instead of each hitting ProPresenter.
 const thumbnailCache = new Map<string, { buf: Buffer; contentType: string }>();
+
+/** The one line a failed proxy request leaves on /log, so a blank photo or slide has a cause to read. */
+function logProxyFailure(what: string, err: unknown): void {
+  console.warn(`[proxy] ${scrub(what)} failed: ${scrub(errorMessage(err))}`);
+}
 
 /** The whole thumbnail request, connect to last byte. */
 const THUMBNAIL_TIMEOUT_MS = 5000;
@@ -100,6 +106,7 @@ export async function proxyRoutes(c: RouteCtx): Promise<void> {
           return;
         }
       } catch (err) {
+        logProxyFailure("a plan attachment", err);
         error(res, `Attachment error: ${replyMessage(err)}`, 500);
       }
       return;
@@ -134,6 +141,7 @@ export async function proxyRoutes(c: RouteCtx): Promise<void> {
         });
         res.end(data);
       } catch (err) {
+        logProxyFailure("a person photo", err);
         error(res, `Photo error: ${replyMessage(err)}`, 500);
       }
       return;
@@ -163,6 +171,7 @@ export async function proxyRoutes(c: RouteCtx): Promise<void> {
       try {
         fetched = await fetchThumbnail(target.host, target.port, path);
       } catch (err) {
+        logProxyFailure("a ProPresenter slide thumbnail", err);
         res.writeHead(502);
         res.end(`ProPresenter thumbnail error: ${replyMessage(err)}`);
         return;
