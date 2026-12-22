@@ -62,6 +62,57 @@ function standInServer(): number {
   return pid;
 }
 
+/** A busy stand-in, as the real server is: a node process run as `node <dir>/server.mjs`
+ *  that burns CPU and allocates on a timer, so its CPU time and memory move between
+ *  any two reads (a `sleep` stand-in's never do, so a field that moves on a live
+ *  server would pass every test that uses one). With `portFile` it also answers
+ *  /api/version with the version package.json held when it started (read from its
+ *  working directory) and /api/update/may-restart with a yes, and appends
+ *  "<pid> <port>" to `portFile`; a restarted copy takes the port the first one did.
+ *  It exits on its own after two minutes, so a leak cannot burn a core for long. */
+function busyServerScript(dir: string): string {
+  const file = path.join(dir, "server.mjs");
+  fs.writeFileSync(
+    file,
+    `import fs from "node:fs";
+import http from "node:http";
+let junk = [];
+setInterval(() => {
+  const end = Date.now() + 20;
+  while (Date.now() < end) junk.push(Math.random());
+  if (junk.length > 1e6) junk = [];
+}, 25);
+setTimeout(() => process.exit(0), 120_000);
+const portFile = process.env.STANDIN_PORT_FILE;
+if (portFile) {
+  const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+  const taken = fs.existsSync(portFile) ? fs.readFileSync(portFile, "utf8").split("\\n")[0].split(" ")[1] : "0";
+  http
+    .createServer((q, r) => {
+      r.setHeader("content-type", "application/json");
+      if (q.url === "/api/update/may-restart") r.end('{"mayRestart":true,"reasons":[]}');
+      else if (q.url === "/api/version") r.end(JSON.stringify({ version }));
+      else { r.statusCode = 404; r.end(); }
+    })
+    .listen(Number(taken), "127.0.0.1", function () {
+      fs.appendFileSync(portFile, process.pid + " " + this.address().port + "\\n");
+    });
+}
+`,
+  );
+  return file;
+}
+
+/** One busy stand-in (busyServerScript), not this process's child, so it is reaped when it dies. */
+function busyServer(dir: string): number {
+  const script = busyServerScript(dir);
+  const pid = Number(
+    spawnSync("sh", ["-c", `"${process.execPath}" "${script}" >/dev/null 2>&1 & echo $!`], { cwd: dir, encoding: "utf8" }).stdout.trim(),
+  );
+  standIns.push(ownProcess(pid));
+  return pid;
+}
+
 /** A stand-in for a server whose pid another program holds by the restart: once
  *  `trigger` exists it execs `sleep`, keeping its pid under a new command line.
  *  The kernel will not hand a pid on to order; this is the same thing as the
@@ -642,7 +693,7 @@ describe("the scripts signal only the server they started beside", () => {
     });
   }
 
-  type Between = "nothing" | "it becomes another program" | "it was not identified";
+  type Between = "nothing" | "it becomes another program" | "it was not identified" | "a second passes";
   /** Reads the identity, lets `between` happen, then stops: "<signalled|kept>|<what it said>". */
   const bashIn = (file: string) => (pid: number, between: Between, trigger: string, marker: string) =>
     runAsync(
@@ -650,7 +701,7 @@ describe("the scripts signal only the server they started beside", () => {
       [
         "-c",
         `set -euo pipefail; ${bashFns(file)}\nSERVER_ID="$(server_identity)"\n` +
-          (between === "it becomes another program" ? `: >"${trigger}"; sleep 0.5\n` : between === "it was not identified" ? `SERVER_ID=""\n` : "") +
+          (between === "it becomes another program" ? `: >"${trigger}"; sleep 0.5\n` : between === "it was not identified" ? `SERVER_ID=""\n` : between === "a second passes" ? "sleep 1\n" : "") +
           `if out="$(stop_server)"; then echo "signalled|"; else echo "kept|$out"; fi`,
       ],
       { ...process.env, STAGE_UPDATE_SERVER_PID: String(pid), STAGE_UPDATE_RESTART_PENDING: marker },
@@ -662,7 +713,13 @@ describe("the scripts signal only the server they started beside", () => {
         "-NoProfile",
         "-Command",
         `${psFns(file)}\n$script:ServerId = Get-ServerIdentity\n` +
-          (between === "it becomes another program" ? `New-Item -ItemType File -Path '${trigger}' | Out-Null; Start-Sleep -Milliseconds 500\n` : between === "it was not identified" ? `$script:ServerId = ""\n` : "") +
+          (between === "it becomes another program"
+            ? `New-Item -ItemType File -Path '${trigger}' | Out-Null; Start-Sleep -Milliseconds 500\n`
+            : between === "it was not identified"
+              ? `$script:ServerId = ""\n`
+              : between === "a second passes"
+                ? "Start-Sleep -Seconds 1\n"
+                : "") +
           `$s = Stop-Server; "$(if ($s[0]) { 'signalled' } else { 'kept' })|$($s[1])"`,
       ],
       { ...process.env, STAGE_UPDATE_SERVER_PID: String(pid), STAGE_UPDATE_RESTART_PENDING: marker },
@@ -699,6 +756,16 @@ describe("the scripts signal only the server they started beside", () => {
       } finally {
         for (const p of [same, becomes, unknown]) p.end();
       }
+    });
+
+    // Every other stand-in here is an idle sleep, whose every stat holds still; a
+    // server is busy for the second between the two reads.
+    test(`${name} signals a busy server it started beside`, { skip: available === true ? false : String(available) }, async () => {
+      const dir = fs.mkdtempSync(path.join(SCRATCH, "busy-"));
+      const pid = busyServer(dir);
+      assert.equal(await run(pid, "a second passes", path.join(dir, "never"), path.join(dir, "pending")), "signalled|");
+      assert.equal(exited(pid), true, "the busy server is signalled");
+      assert.equal(fs.existsSync(path.join(dir, "pending")), false);
     });
   }
 });
