@@ -24,5 +24,3 @@ export function tokenReason(token: string): string | null {
 export function typedTokenOf(draft: string | null): string | null {
   return draft !== null && draft.trim() !== "" && !isMask(draft) ? draft.trim() : null;
 }
-
-export { selectMask } from "@renderer/lib/mask-field";

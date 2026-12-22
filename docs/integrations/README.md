@@ -62,19 +62,25 @@ SafeSpace space ID — is stored in the encrypted secret store, never in
 `settings.json`, and is therefore **not carried in a config snapshot**. Restore a
 snapshot onto another box and those fields come back empty for you to re-enter.
 
-In the dialog a stored credential shows as bullets. Three things you can do with
-it, and they mean different things:
+In the dialog a stored credential shows as grey bullets in an empty field: the
+bullets are a placeholder, never the value, so what you type is the whole new
+value. Three things you can do with it, and they mean different things:
 
 | You do | What happens |
 | --- | --- |
-| Leave the bullets alone | The stored value is untouched, unless the save changes where it is sent (below) |
+| Leave the field empty | The stored value is untouched, unless the save changes where it is sent (below) |
 | Type a new value | It replaces the stored one |
-| Clear the field and save | The stored value is **deleted** |
+| Press Backspace or Delete in the field (the bullets go), then save | The stored value is **deleted** |
 
 Clearing is how you take a credential back off the box — there is no separate
 button for it. It is recorded on `/log` as
 `[integration-manager] cleared N stored credential(s) on <id>`, naming the fields
 and never the values.
+
+A save whose credential holds bullets with other text (`••••••••abc`) is refused
+with `400` and changes nothing; the dialog says to clear the field and type the whole value, and
+`/log` records `[integration-manager] refused a save on <id>: <field> held the
+hidden placeholder with text added`.
 
 A box upgrading from a build that kept a credential in `settings.json` moves it
 into the secret store on the next start, and says how many it moved on `/log`.

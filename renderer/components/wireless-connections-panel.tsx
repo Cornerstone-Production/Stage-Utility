@@ -34,10 +34,10 @@ import { ConnectionBadge } from "./connection-badge";
 import { IntegrationRowList, ListSettingRow } from "./integration-row-list";
 import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { IpListField } from "./ip-list-field";
-import { isSecretField, numberFieldValue } from "./integration-number-fields";
+import { isSecretField } from "./integration-number-fields";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
 import { logFailure } from "../lib/report-failure";
-import { selectMask, typedIntoMask } from "../lib/mask-field";
+import { secretInputProps } from "../lib/mask-field";
 import type { CertificateChange } from "@main/types/devices";
 import { CertificateNotice, CertificateValue, TrustCertificateDialog } from "./spectera-certificate";
 
@@ -53,6 +53,18 @@ interface ConnectionCardProps {
   onRemove: (connections: WirelessConnection[]) => void;
 }
 
+/** A field's draft when it has its own, else `saved`. `in` would find "constructor" on the prototype of a plain object. */
+export function draftOr(drafts: Record<string, unknown>, key: string, saved: unknown): unknown {
+  return Object.hasOwn(drafts, key) ? drafts[key] : saved;
+}
+
+/** `drafts` without `key`'s draft once `sent` is what it holds; the same object when there is nothing to settle. */
+export function settleDraft(drafts: Record<string, unknown>, key: string, sent: unknown): Record<string, unknown> {
+  if (!Object.hasOwn(drafts, key) || !sameJson(drafts[key], sent)) return drafts;
+  const { [key]: _sent, ...rest } = drafts;
+  return rest;
+}
+
 function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardProps) {
   const provider = providers.find((p) => p.id === conn.providerId) ?? null;
 
@@ -65,15 +77,11 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const raw = conn.config[field.key];
     return isSecretField(field) && typeof raw === "string" && raw !== "" ? FORM_MASK : (raw ?? "");
   };
-  const shownValue = (field: ConfigField) => (field.key in drafts ? drafts[field.key] : savedValue(field));
+  const shownValue = (field: ConfigField) => draftOr(drafts, field.key, savedValue(field));
   const edit = (key: string, value: unknown) => setDrafts((prev) => ({ ...prev, [key]: value }));
   /** Once a field's save has answered, or failed, show the saved value again, unless more was typed meanwhile. */
   const settled = (key: string, sent: unknown) =>
-    setDrafts((prev) => {
-      if (!(key in prev) || !sameJson(prev[key], sent)) return prev;
-      const { [key]: _sent, ...rest } = prev;
-      return rest;
-    });
+    setDrafts((prev) => settleDraft(prev, key, sent));
 
   // A refused rename puts the saved name back, and so does an emptied field (useNameDraft).
   const name = useNameDraft(conn.name, renameConnection);
@@ -151,10 +159,6 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const v = committed ?? shownValue(field);
     // Skip if password is still masked
     if (isSecretField(field) && typeof v === "string" && isMask(v)) return;
-    if (isSecretField(field) && typedIntoMask(v)) {
-      toast.error(`${field.label} not saved: type the new one over the hidden one, not after it.`);
-      return settled(key, v);
-    }
 
     // A blur on a field left as it was is saved all the same, and is no edit: only a
     // changed one takes down the answer of a Test that ran against the old value.
@@ -174,6 +178,23 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
     } finally {
       settled(key, v);
+    }
+  }
+
+  /** A number field emptied, or left empty. Saved as "" (the server and the drivers read it as absent and use the
+   *  provider's default), and only when the saved value is not already absent: a click in and out of an untouched
+   *  field sends nothing. NumberInput reports it on the keystroke and again on blur, hence the guard. */
+  async function handleConfigFieldUnset(key: string) {
+    edit(key, "");
+    if (conn.config[key] == null || conn.config[key] === "") return settled(key, "");
+    test.invalidate();
+    try {
+      await save({ config: { [key]: "" } });
+    } catch (err) {
+      toast.error(`Failed to save: ${errorMessage(err)}`);
+      logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
+    } finally {
+      settled(key, "");
     }
   }
 
@@ -285,31 +306,15 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                   />
                 ) : field.type === "number" ? (
                   <NumberInput
-                    // The SAME function the integrations panel's form uses.
-                    // This was a second copy of the expression it replaced, left
-                    // alone on the argument that no wireless field means "unset"
-                    // — true today, and not a reason to keep a copy:
-                    // `numberFieldValue` returns that expression to the
-                    // character for a field with no `unsetHint`, so importing it
-                    // is behaviour-identical now and correct by itself the day a
-                    // provider field declares one.
+                    // An unset field is EMPTY and shows its placeholder (2202, 4): every number a provider asks
+                    // for here falls back to its own default when absent, so blank is a real answer, and a 0 in
+                    // the box read as a setting and hid the default. NumberInput renders `null` as empty only
+                    // for a caller that passes `onUnset`.
                     //
-                    // What is still true here: an ABSENT value renders 0, and
-                    // that 0 looks like a setting. What used to make it worse
-                    // was the blur — NumberInput clamped and committed whatever
-                    // the box held on the way out, and `onCommit` below writes
-                    // straight to the server with no Save button in front of it.
-                    // That is fixed in NumberInput itself (see the `edited` ref:
-                    // only a value typed in this edit is clamped), not here, so
-                    // adding a `min` to a provider field no longer turns a click
-                    // in and a click out into a stored number.
-                    //
-                    // One thing to know before adding one anyway. A stepper
-                    // press from the displayed 0 DOES commit `min` in one click,
-                    // because a stepper is a real gesture and 0 is a real value
-                    // to step from. Give the field an `unsetHint` path instead if
-                    // blank ever needs to be a real answer here.
-                    value={numberFieldValue(field, value)}
+                    // A stepper press from the empty box still commits a real number (NumberInput's own rule).
+                    value={typeof value === "number" && Number.isFinite(value) ? value : null}
+                    placeholder={field.placeholder}
+                    onUnset={() => handleConfigFieldUnset(field.key)}
                     // The number, not String(n): the next blur writes this
                     // straight into the connection's config, and a stringified
                     // port is not what the provider is typed to read.
@@ -323,16 +328,15 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                 ) : (
                   <Input
                     type={field.type === "password" ? "password" : "text"}
-                    value={
-                      typeof value === "string" || typeof value === "number" ? String(value) : ""
-                    }
+                    // A stored password is the mask in the draft: shown as the placeholder of an empty field.
+                    {...(isSecretField(field)
+                      ? secretInputProps(value, field.placeholder ?? "", (v) => edit(field.key, v))
+                      : { value: typeof value === "string" || typeof value === "number" ? String(value) : "", placeholder: field.placeholder ?? "" })}
                     onChange={(e: ChangeEvent<HTMLInputElement>) =>
                       edit(field.key, e.target.value)
                     }
-                    onFocus={(e) => selectMask(e, value)}
                     onBlur={() => handleConfigFieldBlur(field.key)}
                     maxLength={WIRELESS_CONFIG_RULES[field.key] === "string" ? TARGET_TEXT_MAX : undefined}
-                    placeholder={field.placeholder ?? ""}
                     className="w-44"
                   />
                 )}

@@ -84,6 +84,8 @@ export function withSecrets(
 export interface SecretFold {
   next: Record<string, string>;
   cleared: string[];
+  /** The mask with text in it: the caller refuses the whole save (see credential-fold.ts). */
+  refused: string[];
   ignored: { key: string; type: string }[];
 }
 
@@ -94,6 +96,7 @@ export function foldSecrets(
 ): SecretFold {
   const next = { ...stored };
   const cleared: string[] = [];
+  const refused: string[] = [];
   const ignored: { key: string; type: string }[] = [];
   for (const key of credentialKeys(providerId)) {
     if (!(key in incoming)) continue;
@@ -102,9 +105,10 @@ export function foldSecrets(
       if (hasSecretValue(next[key])) cleared.push(key);
       delete next[key];
     } else if (edit.kind === "set") next[key] = edit.value;
+    else if (edit.kind === "refuse") refused.push(key);
     else if (edit.kind === "ignore") ignored.push({ key, type: edit.type });
   }
-  return { next, cleared, ignored };
+  return { next, cleared, refused, ignored };
 }
 
 /** The credentials {@link foldSecrets} would store, for a caller with nothing to report. */

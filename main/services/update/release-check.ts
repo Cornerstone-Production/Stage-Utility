@@ -100,11 +100,14 @@ export function packagedUpdateStatus(
   const byTag = new Map(releases.map((r) => [r.tag, r]));
   const changelog: string[] = [];
   const sectionLists: ReleaseSection[][] = [];
+  // Every release is read: the flat list below stops growing at its cap, but the
+  // sections do not, or a Breaking note in an older release is dropped for the
+  // Fixed lines of a newer one. mergeReleaseSections spends its own cap Breaking-first.
   for (const t of newer) {
-    if (changelog.length >= CHANGELOG_CAP) break;
     const rel = byTag.get(t.tag);
     const sections = parseReleaseSections(rel?.body ?? null, NOTES_CAP);
     if (sections.length) sectionLists.push(sections);
+    if (changelog.length >= CHANGELOG_CAP) continue;
     const lines = changeLinesFrom(rel?.body ?? null);
     if (lines.length) changelog.push(...lines);
     else changelog.push(rel?.name && rel.name !== t.tag ? `${t.tag} — ${rel.name}` : t.tag);

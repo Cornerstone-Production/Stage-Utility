@@ -15,6 +15,9 @@ protocol WebSurface: AnyObject {
   /// What the engine could not set up, each worded for the log and the window. Empty
   /// when everything took.
   var problems: [String] { get }
+  /// `problems` changed after the surface was made: a windowed browser is made on
+  /// the first load, not with the surface, and may fail then or take on a later one.
+  var onProblemsChange: (@MainActor () -> Void)? { get set }
   /// How a load ended. `failures` is the run of consecutive failures (0 on success).
   var onLoadResult: (@MainActor (_ failures: Int) -> Void)? { get set }
   /// A page committed: the URL now on the screen, after the server's redirect from
@@ -152,6 +155,7 @@ final class SurfaceLoader {
 final class DeadSurface: WebSurface {
   let hostView: NSView
   let problems: [String] = []
+  var onProblemsChange: (@MainActor () -> Void)?
   var onLoadResult: (@MainActor (Int) -> Void)?
   var onCommitted: (@MainActor (URL) -> Void)?
   var onProcessGone: (@MainActor (String) -> Void)?

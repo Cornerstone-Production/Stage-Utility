@@ -786,12 +786,13 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/download.ts` | Saving a file from the browser; a file the server answers as an attachment, fetched so a refusal is a toast (`fetchDownload` in `renderer/lib/api.ts`) | `downloadBlob`, `downloadJson`, `fileSlug` |
 | `renderer/lib/keyboard-target.ts` | Should a key press run a shortcut? | `isTypingTarget`, `modalOpen`, `isMod` |
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
+| `renderer/lib/mask-field.ts` | A secret input over a stored credential: empty, the mask as its placeholder, Backspace to clear | `secretInputProps` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
 | `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry; spreading out clients that failed together | `nextRetryDelay`, `withJitter` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
-| `renderer/lib/use-element-size.ts` | An element's measured size | `useElementSize` |
+| `renderer/lib/use-element-size.ts` | An element's measured size; the one place a `ResizeObserver` is made | `useElementSize`, `observeResize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |
 | `renderer/lib/use-name-draft.ts` | A name field that saves when it is left | `useNameDraft` |
 | `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
@@ -864,6 +865,11 @@ of a dynamic unit sits behind `supports-[height:100dvh]:` with a `vh` value
 before it. Not two declarations in one rule: the build's minifier keeps only the
 last. `scripts/check-display-bundle.ts` fails CI on a lookbehind in the build, and
 on a dynamic unit with no fallback in a stylesheet or inline style the pages load.
+It may have no `ResizeObserver` either, and `new ResizeObserver` in a layout
+effect throws at mount and blanks the layout around it: observe a box through
+`observeResize` (`renderer/lib/use-element-size.ts`), which falls back to window
+resizes. `fit-one-measurement.test.ts` fails on a `new ResizeObserver` anywhere
+else.
 
 ## React state
 

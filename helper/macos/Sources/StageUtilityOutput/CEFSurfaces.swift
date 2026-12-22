@@ -161,7 +161,12 @@ final class CEFWindowedSurface: CEFPage, WebSurface {
   private let container: NSView
 
   var hostView: NSView { container }
-  var problems: [String] { [] }
+  /// Whether the browser could be made, which is known only once a load has tried:
+  /// a windowed browser is a child of a view already in its window.
+  private(set) var problems: [String] = [] {
+    didSet { if problems != oldValue { onProblemsChange?() } }
+  }
+  var onProblemsChange: (@MainActor () -> Void)?
 
   init(api: UnsafePointer<su_cef_api>, label: String, size: CGSize) {
     container = NSView(frame: NSRect(origin: .zero, size: size))
@@ -182,8 +187,10 @@ final class CEFWindowedSurface: CEFPage, WebSurface {
     browser = api.pointee.create_windowed!(Unmanaged.passUnretained(container).toOpaque(), url.absoluteString, &table)
     guard browser != nil else {
       Log.error(.cef, "\(label): Chromium could not make a browser in the window")
+      problems = ["Chromium could not make a browser in the window for \(label)."]
       return
     }
+    problems = []
     // Chromium's view fills the container and follows it, so a turn of the
     // container (see TurnedSurfaceView) turns the page with it.
     for view in container.subviews {

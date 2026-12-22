@@ -24,7 +24,7 @@ How it works is in [ServiceCue publishing protocol](../reference/servicecue-publ
   every column: audio and band notes, lighting and video cues, and whatever else is
   written in a plan's item notes. Do not publish a plan whose notes you would not put
   on a poster in the lobby.
-- A [published stage plots venue](../features/stageplots.md#publishing) is the exception to the open link: it is at `/stageplots/<secret>`, seen only by whoever was sent that link, and nothing lists the links.
+- A [published stage plots venue](../features/stageplots.md#publishing) is the exception to the open link: it is at `/stageplots/<secret>`, seen only by whoever was sent that link. Nothing lists the links unless you opt a venue in with **Show on the landing page**, which is off for every venue until you turn it on; a listed venue's link is then in front of anyone who opens the page's address (see [the landing page](#the-landing-page)).
 - The address is `servicecue.<your-subdomain>.workers.dev`, a name that can be
   guessed. The page tells search engines to leave it out (`noindex`), which asks them
   and hides nothing from a person or a script that finds or guesses the address.
@@ -133,7 +133,7 @@ the LAN.
 |---|---|
 | `/servicecue` | the ServiceCue index, as a stage tablet sees it, without the **Edit layouts** link |
 | `/servicecue/<service type>/<layout>` | a rundown. The same links as the app's: `weekend/audio`, a layout by id, `all-columns`, `?plan=`, `?text=` |
-| `/` | the [landing page](#the-landing-page) while a stage plots venue is listed on it; otherwise sends the visitor on to `/servicecue` |
+| `/` | the [landing page](#the-landing-page) while at least one stage plots venue has been opted in to it (off by default, per venue); otherwise sends the visitor on to `/servicecue` |
 | `/stageplots/<secret>` | a published [stage plots venue](../features/stageplots.md#publishing), for whoever was sent its link; nothing lists the secrets |
 | anything else | `404`. There is no `/servicecue/presets` and no settings of any kind |
 
@@ -244,13 +244,13 @@ find **Keep the page up to date**:
 
 1. Paste the account ID into **Cloudflare account ID**.
 2. Paste the token into **API token**, and leave the field. Both are saved together, and
-   the status line below them says where the page stands. The field shows dots from then
-   on, and the token is never shown again.
+   the status line below them says where the page stands. From then on the field is
+   empty with grey dots as its placeholder, and the token is never shown again.
 
-There is no switch: pasting a token turns updating on. Emptying the token field, or the
-account ID field, turns it off, after the card asks to be sure (the token is deleted from the
+There is no switch: pasting a token turns updating on. Emptying the token field (Backspace or
+Delete over the dots, then leave it), or the account ID field, turns it off, after the card asks to be sure (the token is deleted from the
 server, and turning updating on again needs a new token from Cloudflare). A token pasted with
-no account ID (or the reverse) is not saved until the other is filled in. To replace a token, paste the new one over the dots. The same two writes are
+no account ID (or the reverse) is not saved until the other is filled in. To replace a token, paste the new one into the field. The same two writes are
 `POST /api/servicecue/publish/deploy-credentials` ([API](../reference/api.md)), which needs
 only the address saved and not publishing on, for a script or `curl`.
 

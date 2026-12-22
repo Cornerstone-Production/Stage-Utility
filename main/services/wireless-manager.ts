@@ -29,6 +29,7 @@ import {
   wirelessSecretSlot,
   withSecrets,
 } from "./wireless-credentials.js";
+import { MaskWithTextRefused } from "./credential-fold.js";
 import { credentialTargetMoved, describeTarget } from "./credential-target.js";
 import { hasSecretValue, isTypedSecret } from "./mask.js";
 import { wirelessStore } from "./wireless-store.js";
@@ -250,6 +251,15 @@ class WirelessManager {
         // against what is stored: mask keeps, "" clears, anything else replaces.
         const stored = await secretsStore.getSecrets(wirelessSecretSlot(conn.id));
         const fold = foldSecrets(conn.providerId, patch.config, stored);
+        // Thrown inside the edit, so nothing is saved: the operator retypes the field.
+        if (fold.refused.length > 0) {
+          console.warn(
+            `[wireless] refused a save on ${scrub(conn.name)}: ${scrub(fold.refused.join(", "))} held the hidden ` +
+              "placeholder with text added. Nothing was changed.",
+          );
+          const fields = providerRegistry.getDescriptor(conn.providerId)?.configSchema ?? [];
+          throw new MaskWithTextRefused(fold.refused.map((k) => fields.find((f) => f.key === k)?.label ?? k));
+        }
         const merged = fold.next;
         if (fold.cleared.length > 0) {
           clearedLines.push({ level: "log", line: `[wireless] cleared the stored ${scrub(fold.cleared.join(", "))} on ${scrub(conn.name)}` });

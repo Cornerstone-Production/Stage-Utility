@@ -1,39 +1,73 @@
 // A stage display on a browser WITHOUT ResizeObserver still draws, and still
 // follows its box.
 //
-// The Ross Ultritouch panels run DashBoard's fallback browser, an engine old
-// enough that `new ResizeObserver` throws a ReferenceError. A layout effect that
-// does it unguarded throws at mount, and the widget (or the layout around it)
-// blanks. Every observer in the renderer goes through observeResize
-// (lib/use-element-size.ts), which measures on mount and on window resize when
-// there is no ResizeObserver; this renders three of the objects that used to
-// construct one themselves, with the global deleted, and reads what they drew.
+// The Ross Ultritouch panels run DashBoard's fallback browser, an old engine that
+// may have no ResizeObserver; there `new ResizeObserver` throws a ReferenceError.
+// A layout effect that does it unguarded throws at mount, and the widget, or the
+// whole layout around it, blanks. So every observer in the renderer goes through
+// observeResize (lib/use-element-size.ts), which measures on mount and on window
+// resize when there is no ResizeObserver. That it is the ONLY place one is
+// constructed is held by fit-one-measurement.test.ts, which reads the syntax tree
+// for every `new ResizeObserver` and lists where each one is.
+//
+// This file mounts the real things with the global deleted and reads what they
+// drew: a whole layout through LayoutRenderer (its canvas scale, and a service
+// order, which measures its own rundown), and three objects that measure their box.
 //
 // jsdom does no layout, so the box sizes are stubbed on HTMLElement.prototype
 // and each test restores them in t.after(). WHAT IS NOT HERE: that the fallback
-// looks right on a real WebKit. That is driven in a browser with the global
-// deleted, not in jsdom.
+// looks right on a real WebKit. jsdom loads no stylesheet and lays nothing out,
+// so that is driven in a browser with the global deleted, not here.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { installDom } from "../test-dom.js";
+import { eventually, installDom, settle } from "../test-dom.js";
 
 const teardown = installDom();
+
+const ITEMS = {
+  planId: "plan-1",
+  items: [
+    { id: "i1", title: "Welcome", itemType: "item", lengthSec: 120, sequence: 1, notesByCategory: {}, description: null },
+    { id: "i2", title: "Opening song", itemType: "song", lengthSec: 240, sequence: 2, notesByCategory: {}, description: null },
+  ],
+  noteCategories: [],
+};
+const STATE = {
+  hourCycle: "24h", timezone: null, barItems: [], barMobileItems: [],
+  sidebar: { sections: [], hidden: [] }, outputs: [], views: [], devices: [], pcoConfigured: true,
+};
+// Installed before anything imports api.ts. Every read but the state and the
+// rundown answers "nothing", which is all the other hooks a layout mounts need.
+(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
+  const p = String(url).split("?")[0];
+  const body = p === "/api/state" ? STATE : p === "/api/pco/plan-items" ? ITEMS : null;
+  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+};
+(globalThis as unknown as { EventSource: unknown }).EventSource = class {
+  static readonly CONNECTING = 0;
+  readyState = 0;
+  addEventListener() {}
+  removeEventListener() {}
+  close() {}
+};
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const { Readout } = await import("./readout.js");
 const { PvpObject } = await import("./pvp-object.js");
 const { ScoresObject } = await import("./scores-object.js");
+const { LayoutRenderer } = await import("./layout-renderer.js");
 import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
 import type { LayoutObjectConfig } from "@main/types/stage";
 
 const g = globalThis as unknown as { ResizeObserver?: unknown; HTMLElement: { prototype: object }; window: Window };
 const RealRO = g.ResizeObserver;
 
-after(() => {
+after(async () => {
   g.ResizeObserver = RealRO;
   cleanup();
+  await settle();
   teardown();
 });
 afterEach(cleanup);
@@ -79,7 +113,51 @@ const valueFontPx = (c: HTMLElement): number => {
   return parseFloat(el.style.fontSize);
 };
 
+/** The canvas's `scale(…)`, the one the layout measured from its box. */
+function canvasScale(c: HTMLElement): number | null {
+  for (const el of c.querySelectorAll<HTMLElement>("[style]")) {
+    const m = /scale\(([\d.]+)\)/.exec(el.style.transform);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
 describe("with no ResizeObserver", () => {
+  test("a layout mounts, scales its canvas to its box, follows the window, and draws a service order", async (t) => {
+    stubLayout(t);
+    withoutResizeObserver(t);
+    box.w = 960;
+    box.h = 540;
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(
+        <LayoutRenderer
+          {...({
+            layout: {
+              canvas: { width: 1920, height: 1080 },
+              objects: [
+                { id: "t1", x: 0, y: 0, w: 0.5, h: 0.2, z: 1, config: { type: "text", text: "STAGE BODY" }, style: { fontSize: 0.1 } },
+                { id: "so", x: 0, y: 0.25, w: 0.5, h: 0.7, z: 1, config: { type: "service-order" } },
+              ],
+            },
+            viewId: "view-1",
+          } as unknown as Parameters<typeof LayoutRenderer>[0])}
+        />,
+      ));
+      await settle();
+    });
+    await eventually(() => assert.match(container.textContent ?? "", /STAGE BODY/, "the layout drew nothing"));
+    await eventually(() => assert.match(container.textContent ?? "", /Opening song/, "the service order drew no rundown"));
+    assert.equal(canvasScale(container), 0.5, "a 960x540 box should draw the 1920x1080 canvas at 0.5");
+
+    box.w = 1920;
+    box.h = 1080;
+    act(() => {
+      g.window.dispatchEvent(new Event("resize"));
+    });
+    assert.equal(canvasScale(container), 1, "the canvas did not follow a window resize");
+  });
+
   test("a readout renders with a size from its box, and follows the window", (t) => {
     stubLayout(t);
     withoutResizeObserver(t);

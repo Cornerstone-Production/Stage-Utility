@@ -17,6 +17,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
 import { formatHms } from "@main/services/duration-format";
+import { secretInputProps } from "../lib/mask-field";
 import { Button, Input } from "./ui";
 
 type ConnectStatus =
@@ -183,9 +184,10 @@ export function YouTubeConnectRow({
         <Input
           type="password"
           autoComplete="new-password"
-          value={typeof rawValue === "string" ? rawValue : ""}
+          // A stored token arrives as the mask: an empty field with the mask as its placeholder,
+          // so only what the operator typed is sent.
+          {...secretInputProps(rawValue, "Refresh Token", onRawChange)}
           onChange={(e) => onRawChange(e.target.value)}
-          placeholder="Refresh Token"
           aria-label="Refresh Token"
           className="w-80 max-sm:w-full"
         />

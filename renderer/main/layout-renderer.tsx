@@ -12,6 +12,7 @@ import { useState, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperti
 import { Tooltip } from "../components/ui/tooltip";
 import { advancePeakHold, type PeakHold } from "./peak-hold.js";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
+import { observeResize } from "@renderer/lib/use-element-size";
 import { VisualScale } from "@renderer/lib/visual-scale";
 import { useResyncOn, useSavedState } from "@renderer/lib/use-resync-on";
 import { useServerClock } from "@renderer/lib/server-clock";
@@ -3039,9 +3040,7 @@ function ServiceOrderObject({
       if (Math.abs(desired - cur) > 0.005) setFitScale(desired);
     };
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeResize(el, measure);
   }, [autoFit, contentKey, H, fitScale, fitRef]);
 
   // Auto-hide scrollbar: only show the thin bar while actively scrolling.
@@ -3478,9 +3477,7 @@ export function LayoutRenderer({
       setMeasured(true);
     };
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(box);
-    return () => ro.disconnect();
+    return observeResize(box, measure);
   }, [box, layout.canvas.width, layout.canvas.height]);
 
   if (isLoading) {

@@ -18,8 +18,15 @@ test("blank or whitespace clears", () => {
 test("any other string is set as it came, spaces included", () => {
   assert.deepEqual(foldSecret("hunter2"), { kind: "set", value: "hunter2" });
   assert.deepEqual(foldSecret(" pass "), { kind: "set", value: " pass " });
-  // A mask with something else in it is a string somebody typed.
-  assert.deepEqual(foldSecret(`${MASK}x`), { kind: "set", value: `${MASK}x` });
+});
+
+test("the mask with text typed into it is refused, wherever the text landed", () => {
+  // What a field seeded with the mask sent when the typing went after the
+  // bullets, or over some of them: never a credential. This was pinned as a
+  // set, which is how such a save replaced a working credential.
+  for (const v of [`${MASK}x`, `${FORM_MASK}abc`, "•••abc", "a•b", `x${MASK}`]) {
+    assert.deepEqual(foldSecret(v), { kind: "refuse" }, v);
+  }
 });
 
 test("a non-string is ignored, and names its type, never its value", () => {

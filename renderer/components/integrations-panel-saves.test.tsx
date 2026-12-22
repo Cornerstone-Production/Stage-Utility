@@ -181,6 +181,48 @@ describe("a password field", () => {
   });
 });
 
+describe("a stored password", () => {
+  // The server sends a stored secret as the mask. The field once held it as its value, so typing
+  // after the bullets saved "••••••••abc" as the credential.
+  const STORED_SMAART = { smaart: { config: { host: "smaart.example", password: "••••" }, configured: true } };
+  const saved = () => server.posts.filter((p) => p.path === "/api/integrations/smaart/config").map((p) => (p.body as { config: Record<string, unknown> }).config);
+  async function open() {
+    fresh(STORED_SMAART);
+    await mountAndOpen("smaart");
+    return dialog().querySelector('input[type="password"]') as HTMLInputElement;
+  }
+  async function save() {
+    await settleFor(20);
+    fireEvent.click(button("Save"));
+    await eventually(() => assert.equal(saved().length, 1, "Save sent nothing"));
+  }
+
+  test("starts empty with the mask as its placeholder, and a save that leaves it alone sends no password", async () => {
+    const password = await open();
+    assert.equal(password.value, "", "the stored mask is the field's value, so typing appends to it");
+    assert.equal(password.placeholder, "••••••••");
+    const host = dialog().querySelector('[data-config-field="host"] input') as HTMLInputElement;
+    fireEvent.change(host, { target: { value: "smaart-b.example" } });
+    await save();
+    assert.equal(Object.hasOwn(saved()[0]!, "password"), false, `an untouched password was sent: ${JSON.stringify(saved()[0])}`);
+  });
+
+  test("typed into, sends exactly what was typed", async () => {
+    const password = await open();
+    fireEvent.change(password, { target: { value: "new-secret" } });
+    await save();
+    assert.equal(saved()[0]!.password, "new-secret");
+  });
+
+  test("Backspace over the mask, then Save, sends the clear", async () => {
+    const password = await open();
+    fireEvent.keyDown(password, { key: "Backspace" });
+    assert.notEqual(password.placeholder, "••••••••", "the field still shows a password stored after it was cleared");
+    await save();
+    assert.equal(saved()[0]!.password, "");
+  });
+});
+
 describe("integrationFlashId", () => {
   test("Planning Center is its credentials, every other id is its card, and a prototype key is a card", () => {
     assert.equal(integrationFlashId("planning-center"), "pco-credentials");

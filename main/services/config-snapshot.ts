@@ -1425,7 +1425,10 @@ class ConfigSnapshotService {
     } catch (err) {
       // An id nothing was saved under is the caller's mistake (a 400), not a disk failure (a 500).
       if (isNotFound(err)) throw new Error(`There is no saved snapshot "${id}".`, { cause: err });
-      throw err;
+      // One there that cannot be read fails the recall with nothing changed, as a live file does (liveText): 503.
+      const said = `The restore failed and nothing was changed: snapshot ${id}.json could not be read (${codeOf(err)}).`;
+      console.error(`[config-snapshot] ${scrub(said, 800)}`);
+      throw new RestoreFailedError(said, { cause: err });
     }
     try {
       return parseJson(raw, `snapshot ${id}.json`) as ConfigSnapshot;

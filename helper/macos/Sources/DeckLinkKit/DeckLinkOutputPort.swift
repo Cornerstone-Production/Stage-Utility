@@ -91,7 +91,7 @@ public final class DeckLinkOutputPort: CardSink, @unchecked Sendable {
   private var current: State = .closed
   private var videoMode: String?
   private var watch = CardWatch()
-  private var stalled: (() -> Void)?
+  private var silent: ((_ why: CardWatch.Silence, _ seconds: Int, _ attempt: Int, _ retryIn: Int) -> Void)?
   /// Polls in a row in which a running port sent nothing.
   private var stalledPolls = 0
   /// The counts at the last poll, or at the open that came after it.
@@ -215,11 +215,13 @@ public final class DeckLinkOutputPort: CardSink, @unchecked Sendable {
   public var counters: CardCounters { queue.sync { countsNow() } }
 
   /// Called on the port's own queue when the source has had no new picture for
-  /// `CardWatch.stallSeconds`, once per stall: for a browser, the cue to reload
-  /// its page. Hop to the owner's thread to act on it.
-  public var onSourceStalled: (() -> Void)? {
-    get { queue.sync { stalled } }
-    set { queue.sync { stalled = newValue } }
+  /// `CardWatch.stallSeconds`, or none at all `CardWatch.noPictureSeconds` after it
+  /// started sending, and again on `CardWatch`'s backoff while it stays silent: for a
+  /// browser, the cue to reload its page. Gets the `.silent` event's reason, seconds,
+  /// attempt and wait to the next. Hop to the owner's thread to act on it.
+  public var onSourceSilent: ((_ why: CardWatch.Silence, _ seconds: Int, _ attempt: Int, _ retryIn: Int) -> Void)? {
+    get { queue.sync { silent } }
+    set { queue.sync { silent = newValue } }
   }
 
   /// Every slot's timing as the port collects them, once a second, on the port's
@@ -514,11 +516,12 @@ public final class DeckLinkOutputPort: CardSink, @unchecked Sendable {
         log(.error, "\(label): falling behind: \(r) repeated and \(d) dropped in the last second")
       case .caughtUp(let seconds):
         log(.info, "\(label): keeping up again after \(seconds) s")
-      case .stalled:
-        // The owner says what it does about it.
-        stalled?()
-      case .noPicture(let seconds):
-        log(.error, "\(label): no picture from the page in \(seconds) s of sending, so the card is sending black")
+      case .silent(let why, let seconds, let attempt, let retryIn):
+        if why == .neverDrawn, attempt == 1 {
+          log(.error, "\(label): no picture from the page in \(seconds) s of sending, so the card is sending black")
+        }
+        // The owner says what it does about it, every attempt.
+        silent?(why, seconds, attempt, retryIn)
       case .drawingAgain:
         log(.info, "\(label): pictures from the page again")
       }
