@@ -64,7 +64,8 @@ function Install-Ffmpeg {
 function Write-UpdateProgress ($Step) {
   if (-not $env:STAGE_UPDATE_PROGRESS) { return }
   $at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-  "{`"step`":`"$Step`",`"at`":`"$at`"}" | Set-Content -Path $env:STAGE_UPDATE_PROGRESS -Encoding utf8
+  # No byte-order mark (5.1's -Encoding utf8 writes one; the server's JSON.parse rejects it).
+  [IO.File]::WriteAllText($env:STAGE_UPDATE_PROGRESS, "{`"step`":`"$Step`",`"at`":`"$at`"}", (New-Object System.Text.UTF8Encoding $false))
 }
 # Error text goes into a JSON string, and these messages are multi-line and
 # contain quotes. Left raw they produce a file JSON.parse rejects - and the
@@ -84,7 +85,7 @@ function Write-UpdateResult ($Ok, $ErrorText) {
   $finishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
   $b = if ($Ok) { "true" } else { "false" }
   $e = ConvertTo-JsonString $ErrorText
-  "{`"ok`":$b,`"finishedAt`":`"$finishedAt`",`"log`":`"$e`"}" | Set-Content -Path $env:STAGE_UPDATE_RESULT -Encoding utf8
+  [IO.File]::WriteAllText($env:STAGE_UPDATE_RESULT, "{`"ok`":$b,`"finishedAt`":`"$finishedAt`",`"log`":`"$e`"}", (New-Object System.Text.UTF8Encoding $false))
 }
 
 # ── Where this script's output goes ───────────────────────────────────────────

@@ -10,8 +10,8 @@
 // Either every image is present or none is. Five optional keys would let a request
 // set a 180 icon and leave a stale 512 one behind, which a phone then shows.
 
-import { LOGO_LIMIT_LABEL } from "../types/limits.js";
-import { MAX_BRANDING_DATA_URL_CHARS, looksLikeStoredRef } from "./branding-image-store.js";
+import { LOGO_LIMIT_LABEL, MAX_LOGO_DATA_URL_CHARS } from "../types/limits.js";
+import { looksLikeStoredRef } from "./branding-image-store.js";
 import { imageDimensions, imageKind, isDataUrl } from "./image-files.js";
 import { isHex6 } from "./settings-rules.js";
 import { DEFAULT_ICON_BACKGROUND, ICON_SIZES, NO_TAB_BACKGROUND, type IconField } from "./install-metadata.js";
@@ -133,7 +133,7 @@ const IMAGE_SIZES: Record<"art" | IconField, number | null> = { art: null, ...IC
  *  `label` names it in the reason: the request field, or the settings key. */
 export function iconPngProblem(key: IconImageField, value: unknown, label = `body.icon.${key}`): string | null {
   if (typeof value !== "string" || !value.startsWith(PNG_PREFIX)) return `${label} must be a PNG data URL`;
-  if (value.length > MAX_BRANDING_DATA_URL_CHARS) return `${label} too large (max ~${LOGO_LIMIT_LABEL})`;
+  if (value.length > MAX_LOGO_DATA_URL_CHARS) return `${label} too large (max ~${LOGO_LIMIT_LABEL})`;
   const dims = pngSize(value);
   if (!dims) {
     const signature = Buffer.from(value.slice(PNG_PREFIX.length, PNG_PREFIX.length + 12), "base64");
@@ -194,7 +194,7 @@ export function parseAppIcon(v: unknown): IconParse {
     if (!isDataUrl(body.original) && !looksLikeStoredRef(body.original)) {
       return { ok: false, error: "body.icon.original must be an image data URL, a stored image or null" };
     }
-    if (body.original.length > MAX_BRANDING_DATA_URL_CHARS) {
+    if (body.original.length > MAX_LOGO_DATA_URL_CHARS) {
       return { ok: false, error: `body.icon.original too large (max ~${LOGO_LIMIT_LABEL})` };
     }
     original = body.original;

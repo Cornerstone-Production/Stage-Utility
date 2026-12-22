@@ -43,6 +43,35 @@ export function mergeItemRuns<T extends { itemId: string }>(mine: T[], theirs: T
   return [...mine, ...theirs.filter((_, i) => !mineKeys.has(theirKeys[i]!))];
 }
 
+/**
+ * Union two recordings' runs (mergeItemRuns) and number them in time order.
+ * The one merge for item runs: History's merge and an archive import's.
+ *
+ * Each recording numbers its own items, so the two sides' sequences are two
+ * schemes: sorted by them and kept, items came out of order and two runs of
+ * one item could both be numbered 2. A run whose start cannot be read sorts
+ * after every run whose start can, in the order given, so the order is total.
+ *
+ * Renumbers the run objects in place: a timeline merge finds each item time
+ * correction by the object it was bound to before (bindItemTimeEdits, and the
+ * import's own binding), so they must be the same objects.
+ */
+export function mergeRunsInTimeOrder<T extends { itemId: string; startedAt?: unknown; sequence?: number }>(
+  mine: T[],
+  theirs: T[],
+): T[] {
+  const keyed = mergeItemRuns(mine, theirs).map((run) => {
+    const t = typeof run.startedAt === "string" ? Date.parse(run.startedAt) : Number.NaN;
+    return { run, t: Number.isFinite(t) ? t : Infinity };
+  });
+  // Compared, not subtracted: two unreadable starts are both Infinity.
+  keyed.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
+  return keyed.map(({ run }, i) => {
+    run.sequence = i;
+    return run;
+  });
+}
+
 /** Fill fields that are null/undefined locally from the incoming record. Never
  *  replaces a value this box actually has. */
 export function fillMissingFields<T extends Record<string, unknown>>(mine: T, theirs: T, skip: string[] = []): T {
@@ -58,22 +87,93 @@ export function fillMissingFields<T extends Record<string, unknown>>(mine: T, th
   return out;
 }
 
-interface SplItem {
+interface SplStat {
+  max?: number | null;
+  leq?: number | null;
+  count?: number;
+}
+/** What carryPrimaryReading reads and sets on a run. */
+interface PrimaryReading {
+  metrics?: Record<string, SplStat>;
+  maxSpl?: number | null;
+  leqSpl?: number | null;
+  sampleCount?: number;
+}
+interface SplItem extends PrimaryReading {
   itemId: string;
   sequence?: number;
+  startedAt?: unknown;
 }
 interface SplRecord {
   items?: SplItem[];
+  metricKey?: string | null;
   [k: string]: unknown;
 }
 
-/** Runs this box never recorded are taken; runs it has are left untouched. */
-export function mergeSplRecord(mine: SplRecord, theirs: SplRecord): SplRecord {
-  const merged = mergeItemRuns(mine.items ?? [], theirs.items ?? []);
-  return {
-    ...fillMissingFields(mine, theirs, ["items"]),
-    items: merged.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0)),
-  };
+/**
+ * Put runs recorded under one primary metric (`from`) into a record whose
+ * primary metric is `to`. An item's maxSpl, leqSpl and sampleCount are the
+ * reading of its record's metricKey, and History reads them as that metric
+ * wherever the item's `metrics` lacks it: two machines set to different
+ * primary readings (LAeq on one, Peak on the other) would show the other
+ * machine's Peak as this record's LAeq.
+ *
+ * So the reading is carried by name: an item that holds `from` only in the
+ * single-metric fields (a record older than per-metric stats) gets it in
+ * `metrics` under its own name, and the single-metric fields are set from
+ * `metrics[to]`, or emptied when the item never read `to`. Changes the items
+ * in place; returns how many have no reading of `to`.
+ */
+export function carryPrimaryReading(items: PrimaryReading[], from: string | null | undefined, to: string | null | undefined): number {
+  if (!to || from === to) return 0;
+  let without = 0;
+  for (const item of items) {
+    const metrics: Record<string, SplStat> =
+      item.metrics && typeof item.metrics === "object" ? item.metrics : (Object.create(null) as Record<string, SplStat>);
+    if (from && !Object.hasOwn(metrics, from) && item.maxSpl != null) {
+      Object.defineProperty(metrics, from, {
+        value: { max: item.maxSpl, avg: null, leq: item.leqSpl ?? null, count: item.sampleCount ?? 0 },
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    item.metrics = metrics;
+    const stat = Object.hasOwn(metrics, to) ? metrics[to] : undefined;
+    item.maxSpl = stat?.max ?? null;
+    item.leqSpl = stat?.leq ?? null;
+    item.sampleCount = stat?.count ?? 0;
+    if (!stat) without += 1;
+  }
+  return without;
+}
+
+/** What an SPL merge produced. */
+export interface MergedSplRecord {
+  record: SplRecord;
+  /** Runs taken from a recording with another primary metric that never read
+   *  this record's: no single reading, theirs kept by name (carryPrimaryReading). */
+  withoutPrimaryReading: number;
+}
+
+/**
+ * Runs this box never recorded are taken; runs it has are left untouched. The
+ * record's primary metric is this box's, or the archive's when this box has
+ * none, and every run is put in it (carryPrimaryReading).
+ */
+export function mergeSplRecord(mine: SplRecord, theirs: SplRecord): MergedSplRecord {
+  // Copies: the import compares the archive's records against this box's after
+  // this returns, and the runs are renumbered and re-read in place.
+  const a = structuredClone(mine);
+  const b = structuredClone(theirs);
+  const record: SplRecord = fillMissingFields(a, b, ["items"]);
+  const items = mergeRunsInTimeOrder(a.items ?? [], b.items ?? []);
+  const fromMine = new Set(a.items ?? []);
+  const withoutPrimaryReading =
+    carryPrimaryReading(items.filter((i) => fromMine.has(i)), a.metricKey, record.metricKey) +
+    carryPrimaryReading(items.filter((i) => !fromMine.has(i)), b.metricKey, record.metricKey);
+  record.items = items;
+  return { record, withoutPrimaryReading };
 }
 
 /** An attendance record as a bundle carries it: unvalidated, so every field
@@ -307,6 +407,7 @@ export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: Attendance
 interface TimelineItem {
   itemId: string;
   sequence?: number;
+  startedAt?: unknown;
 }
 interface TimelineItemTimeEdit {
   itemId: string;
@@ -334,7 +435,10 @@ export interface MergedTimelineRecord {
  * Corrections are bound to item objects before the run union and re-keyed after
  * it; a correction whose run lost the clash is returned, not dropped.
  */
-export function mergeTimelineRecord(mine: TimelineRecord, theirs: TimelineRecord): MergedTimelineRecord {
+export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: TimelineRecord): MergedTimelineRecord {
+  // Copies, as mergeSplRecord: the runs are renumbered in place.
+  const mine = structuredClone(theMine);
+  const theirs = structuredClone(theTheirs);
   const bound = new Map<TimelineItem, TimelineItemTimeEdit>();
   const bind = (rec: TimelineRecord) => {
     for (const edit of rec.itemTimeEdits ?? []) {
@@ -347,9 +451,7 @@ export function mergeTimelineRecord(mine: TimelineRecord, theirs: TimelineRecord
   bind(mine);
   bind(theirs);
 
-  const merged = mergeItemRuns(mine.items ?? [], theirs.items ?? []).sort(
-    (a, b) => (a.sequence ?? 0) - (b.sequence ?? 0),
-  );
+  const merged = mergeRunsInTimeOrder(mine.items ?? [], theirs.items ?? []);
 
   const kept: TimelineItemTimeEdit[] = [];
   const carried = new Set<TimelineItemTimeEdit>();
@@ -377,8 +479,9 @@ export function mergeTimelineRecord(mine: TimelineRecord, theirs: TimelineRecord
 /**
  * Union two CSV texts on the first column (the timestamp), keeping the local row
  * where both have one. Returns null when the headers disagree, since rows written
- * against different column sets cannot be interleaved — the caller keeps both files
- * rather than producing a ragged one.
+ * against different column sets cannot be interleaved: the import refuses the
+ * archive before writing anything (see csvMergeFault in archive-bundle.ts) rather
+ * than keep one side's file.
  */
 export function mergeCsv(mine: string, theirs: string, parse: (t: string) => string[][], encode: (r: (string | number | null)[]) => string): string | null {
   const a = parse(mine);

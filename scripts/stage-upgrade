@@ -7,36 +7,71 @@
 # while nothing is listening. This does the restart, and then confirms the server
 # is actually answering rather than trusting either of them.
 #
-#   stage-upgrade                     # beta track
+#   stage-upgrade                     # the formula installed here; stable if neither is
 #   stage-upgrade stage-utility       # stable track
+#   stage-upgrade stage-utility-beta  # beta track
 
 set -uo pipefail
 
-FORMULA="${1:-stage-utility-beta}"
+BREW="$(command -v brew || echo /opt/homebrew/bin/brew)"
+
+# Only these two formulas exist; anything else is refused before brew sees it.
+case "${1:-}" in
+  "" | stage-utility | stage-utility-beta) ;;
+  *)
+    echo "stage-upgrade: unknown formula '${1}'; use stage-utility (stable) or stage-utility-beta (beta)" >&2
+    exit 2
+    ;;
+esac
+if [ -n "${1:-}" ]; then
+  FORMULA="$1"
+elif prefix="$("$BREW" --prefix 2>/dev/null)" \
+  && [ -L "${prefix}/opt/stage-utility-beta" ] && [ ! -L "${prefix}/opt/stage-utility" ]; then
+  # Follow the track this machine is on: only the beta formula is installed.
+  FORMULA="stage-utility-beta"
+else
+  FORMULA="stage-utility"
+fi
 LABEL="homebrew.mxcl.${FORMULA}"
 DOMAIN="gui/$(id -u)"
 PORT="${STAGE_UTILITY_PORT:-8788}"
 URL="http://127.0.0.1:${PORT}/api/version"
-BREW="$(command -v brew || echo /opt/homebrew/bin/brew)"
 
 alive() { curl -fsS --max-time 2 "$URL" 2>/dev/null; }
-# The version brew links the service to, from the opt symlink
-# (../Cellar/<formula>/<version>[_<revision>]): what the server must report.
-installed_version() {
+# The keg brew links the service to, from the opt symlink
+# (../Cellar/<formula>/<version>[_<revision>]), revision included: a revision
+# bump is a real change. installed_version is what the server must report.
+installed_keg() {
   local keg
   keg="$(readlink "$("$BREW" --prefix)/opt/${FORMULA}")" || return 1
-  keg="${keg##*/}"
+  printf '%s\n' "${keg##*/}"
+}
+installed_version() {
+  local keg
+  keg="$(installed_keg)" || return 1
   printf '%s\n' "${keg%_*}"
 }
 
 was_up=""
 alive >/dev/null && was_up=1
 
+before="$(installed_keg)" || before=""
+
 echo "==> Upgrading ${FORMULA}"
 "$BREW" upgrade "$FORMULA" || {
   echo "stage-upgrade: brew upgrade failed; leaving the service alone" >&2
   exit 1
 }
+
+# brew exits 0 when there was nothing to upgrade, and then it never stopped the
+# service: restarting would bounce a healthy server for no reason.
+after="$(installed_keg)" || after=""
+if [ -n "$before" ] && [ "$before" = "$after" ]; then
+  echo "==> ${FORMULA} is already at ${after}; nothing changed, not restarting"
+  [ -z "$was_up" ] && echo "  (it is not answering on ${URL}; start it with: brew services restart ${FORMULA})" >&2
+  exit 0
+fi
+echo "==> Upgraded ${FORMULA}: ${before:-not installed} -> ${after:-unknown}; restarting"
 
 # Only touch the service if brew knows about one here. Ask brew, not the
 # filesystem: `brew services stop` DELETES the plist, so a plist check reports
