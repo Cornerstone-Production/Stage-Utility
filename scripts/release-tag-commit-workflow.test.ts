@@ -169,6 +169,8 @@ describe("the create step publishes only a tag still where the release job pushe
     fs.mkdirSync(path.join(tree, "dist"), { recursive: true });
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(tree, "dist", "stage-utility-1.2.3-linux-x64.tar.gz"), "x");
+    // What the choose step hands the create step.
+    fs.writeFileSync(path.join(dir, "release-assets"), "dist/stage-utility-1.2.3-linux-x64.tar.gz\n");
     const log = path.join(dir, "gh.log");
     fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >>"$GH_LOG"; done\n', { mode: 0o755 });
     fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });

@@ -396,8 +396,9 @@ describe("the release itself is unchanged by the helper", () => {
 
   it("attaches the helper's files to the one release-create call", () => {
     const create = artifacts.steps?.find((s) => s.run?.includes("gh release create"));
+    const choose = artifacts.steps?.find((s) => s.name === "Choose the release's assets");
     assert.ok(create?.run);
-    assert.match(create.run, /if \[ -d helper-dist \]; then assets\+=\(helper-dist\/StageUtilityOutput-\*\.zip\); fi/);
+    assert.match(choose?.run ?? "", /if \[ -d helper-dist \]; then assets\+=\(helper-dist\/StageUtilityOutput-\*\.zip\); fi/);
     assert.match(create.run, /gh release create "v\$V"[\s\S]*"\$\{assets\[@\]\}"/);
     assert.equal(create.run.match(/gh release create/g)?.length, 1);
     assert.equal(create.run.includes("gh release upload"), false, "a published release cannot be added to");
@@ -408,10 +409,12 @@ describe("the helper's download reaches the release", () => {
   const artifacts = jobs["artifacts"];
   const download = artifacts.steps?.find((st) => st.name === "Fetch the Mac output helper");
   const create = artifacts.steps?.find((st) => st.run?.includes("gh release create"));
+  const choose = artifacts.steps?.find((st) => st.name === "Choose the release's assets");
 
-  /** The create step's own shell, run for real on a temp tree with `gh` and `node` stood in for. */
+  /** The choose and create steps' own shells, run for real on a temp tree with `gh` and `node` stood in for. */
   function runCreate(populate: (tree: string) => void): { status: number | null; err: string; attached: string[] } {
     assert.ok(create?.run, "no create step");
+    assert.ok(choose?.run, "no step chooses the assets");
     const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-create-"));
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-create-bin-"));
     try {
@@ -425,13 +428,12 @@ describe("the helper's download reaches the release", () => {
       const { commit } = pushedTag(tree);
       // The step writes its notes to /tmp/notes.md; keep that inside the temp tree.
       const script = create.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md"));
-      const r = spawnSync("bash", ["-c", script], {
-        cwd: tree,
-        encoding: "utf8",
-        // No signatures here (scripts/release-signing-workflow.test.ts covers them):
-        // the release is still created, which is what these test.
-        env: { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tree, COMMIT: commit },
-      });
+      // No signatures here (scripts/release-signing-workflow.test.ts covers them):
+      // the release is still created, which is what these test.
+      const env = { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tree, COMMIT: commit };
+      const chosen = spawnSync("bash", ["-c", choose.run!], { cwd: tree, encoding: "utf8", env });
+      assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
+      const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env });
       const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
       return { status: r.status, err: r.stderr, attached: args.filter((a) => !a.startsWith("-") && /\.(tar\.gz|zip|sha256)$/.test(a)).sort() };
     } finally {
@@ -463,66 +465,113 @@ describe("the helper's download reaches the release", () => {
     assert.deepEqual(r.attached, TARBALLS);
   });
 
-  const check = artifacts.steps?.find((st) => st.name === "Check the Mac output helper");
+  const check = artifacts.steps?.find((st) => st.name === "Check the release is complete");
+  const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `dist/stage-utility-1.2.3-${p}.tar.gz`);
+  const ZIPS = ["helper-dist/StageUtilityOutput-arm64.zip", "helper-dist/StageUtilityOutput-x86_64.zip"];
+  const SIGS = ["sig-dist/kiosk-windows.ps1.sig", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/StageUtilityOutput-x86_64.zip.sig"];
+  const COMPLETE = [...ARCHIVES, ...ZIPS, ...SIGS];
 
-  /** The check step's own shell, run on a temp tree: the zips that were downloaded, a tagged tree with or without the build script. */
-  function runCheck({ pre, zips, script = true }: { pre: string; zips: string[]; script?: boolean }) {
-    assert.ok(check?.run, "no step checks the helper builds before the release is created");
-    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-check-"));
+  /**
+   * The check step's own shell, run on a temp tree: the assets the choose step wrote, a
+   * tagged tree with or without the build script, and the release job's prerelease and result.
+   */
+  function runCheck({ pre, assets, script = true, result = "success" }: { pre: string; assets: string[]; script?: boolean; result?: string }) {
+    assert.ok(check?.run, "no step checks the release is complete before it is created");
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-release-check-"));
     try {
       if (script) {
         fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
         fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), "#!/bin/sh\n");
       }
-      const dir = path.join(tree, String(download?.with?.["path"]));
-      fs.mkdirSync(dir, { recursive: true });
-      for (const z of zips) fs.writeFileSync(path.join(dir, z), "x");
-      // The step's env as the runner hands it over: the job's ARCHES, the release job's outputs.
+      fs.symlinkSync(HERE, path.join(tree, "scripts"));
+      fs.writeFileSync(path.join(tree, "release-assets"), assets.map((a) => `${a}\n`).join(""));
+      // The step's env as the runner hands it over: the job's ARCHES, the release job's outputs and result.
       assert.equal(check.env?.["PRE"], "${{ needs.release.outputs.prerelease }}");
       assert.equal(check.env?.["V"], "${{ needs.release.outputs.version }}");
-      const r = spawnSync("bash", ["-c", check.run], { cwd: tree, encoding: "utf8", env: { PATH: process.env.PATH ?? "", ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre } });
+      assert.equal(check.env?.["RELEASE_RESULT"], "${{ needs.release.result }}");
+      assert.equal(check.env?.["PUBLISHED"], "${{ steps.existing.outputs.exists }}");
+      const r = spawnSync("bash", ["-c", check.run], {
+        cwd: tree,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre, RELEASE_RESULT: result, PUBLISHED: "false", RUNNER_TEMP: tree },
+      });
       return { status: r.status, out: r.stdout + r.stderr };
     } finally {
       fs.rmSync(tree, { recursive: true, force: true });
     }
   }
+  const without = (...gone: string[]) => COMPLETE.filter((a) => !gone.includes(a));
 
-  it("stops a stable release that is missing a helper build, before it is published, naming the architecture and the re-run", () => {
-    // v1.31.0: arm64 never got a runner and the stable release went out without it.
-    const r = runCheck({ pre: "false", zips: ["StageUtilityOutput-x86_64.zip"] });
-    assert.equal(r.status, 1, "a stable release missing arm64 was not stopped");
-    assert.match(r.out, /::error title=Mac output helper::no helper build for arm64, so v1\.2\.3 is not published.*Re-run failed jobs/);
-    assert.doesNotMatch(r.out, /x86_64/, "names an architecture that built");
-    const both = runCheck({ pre: "false", zips: [] });
-    assert.equal(both.status, 1);
-    assert.match(both.out, /no helper build for arm64 x86_64/);
-    // The stop is a failed step, so every later step, the create among them, is skipped:
-    // none of them may carry a status function that runs it anyway.
+  it("comes after every fetch and the asset choice, before the create, and nothing after it runs once it stops", () => {
     const steps = artifacts.steps ?? [];
     const at = steps.indexOf(check!);
     assert.ok(at >= 0 && at < steps.indexOf(create as Step), "the check does not come before the release is created");
-    assert.ok(steps.indexOf(download as Step) < at, "the check does not come after the zips are downloaded");
+    assert.ok(steps.indexOf(choose as Step) < at, "the check does not come after the assets are chosen");
+    for (const fetch of steps.filter((st) => st.uses?.startsWith("actions/download-artifact@"))) assert.ok(steps.indexOf(fetch) < at, `${fetch.name} comes after the check`);
+    // The stop is a failed step, so every later step, the create among them, is skipped:
+    // none of them may carry a status function that runs it anyway.
     for (const st of steps.slice(at + 1)) assert.doesNotMatch(st.if ?? "", /always\(\)|failure\(\)|cancelled\(\)/, `${st.name} runs after a stopped release`);
     assert.equal(check?.if, undefined, "the check is conditional");
     assert.equal(check?.["continue-on-error" as keyof Step], undefined, "the check cannot stop anything");
+    // The create attaches exactly the list the check was given.
+    assert.match(create?.run ?? "", /done < "\$RUNNER_TEMP\/release-assets"/);
   });
 
-  it("still publishes a beta that is missing a helper build, with an error annotation", () => {
-    const r = runCheck({ pre: "true", zips: ["StageUtilityOutput-x86_64.zip"] });
+  // v1.31.0: arm64 never got a runner and the stable release went out without it.
+  for (const [label, gone] of [
+    ["a helper zip", ["helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig"]],
+    ["an archive", ["dist/stage-utility-1.2.3-linux-arm64.tar.gz"]],
+    ["a signature", ["sig-dist/StageUtilityOutput-x86_64.zip.sig"]],
+    ["every signature, as after a sign job that failed", SIGS],
+  ] as const) {
+    it(`stops a stable release missing ${label}, before it is published, naming every missing file`, () => {
+      const r = runCheck({ pre: "false", assets: without(...gone) });
+      assert.equal(r.status, 1, `a stable release missing ${label} was not stopped`);
+      const named = /::error title=Release assets::\[release\] v1\.2\.3 is not published: it is missing (.+?), and a stable release cannot be added to/.exec(r.out);
+      assert.ok(named, r.out);
+      assert.deepEqual(named[1]!.split(", "), gone.map((g) => g.replace(/.*\//, "")).sort());
+    });
+  }
+
+  it("names the jobs that make the missing files", () => {
+    const r = runCheck({ pre: "false", assets: without("dist/stage-utility-1.2.3-win-x64.tar.gz", "sig-dist/kiosk-windows.ps1.sig") });
+    assert.match(r.out, /`archives`, `sign` make these files/);
+  });
+
+  it("says Re-run failed jobs when the release job succeeded, and that nothing is tagged again", () => {
+    const r = runCheck({ pre: "false", assets: without(...SIGS), result: "success" });
+    assert.equal(r.status, 1);
+    assert.match(r.out, /Re-run failed jobs on this run/);
+    assert.match(r.out, /The release job succeeded, so it is not re-run, and nothing is tagged or bumped again/);
+  });
+
+  for (const result of ["failure", "cancelled", ""]) {
+    it(`never says Re-run failed jobs when the release job's result is '${result}': it names the jobs to re-run from their own pages`, () => {
+      const r = runCheck({ pre: "false", assets: without(ZIPS[0]!, ...SIGS), result });
+      assert.equal(r.status, 1);
+      assert.doesNotMatch(r.out, /re-run failed jobs/i, "that button re-runs the release job, which stands down and strands the tag");
+      assert.match(r.out, /re-run `helper`, `sign` from their own pages on this run/);
+      assert.match(r.out, /a re-run of the release job stands the run down and leaves v1\.2\.3 unpublished/);
+    });
+  }
+
+  it("still publishes a beta missing a file, with an error annotation naming it", () => {
+    const r = runCheck({ pre: "true", assets: without(ZIPS[0]!, "sig-dist/StageUtilityOutput-arm64.zip.sig") });
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /::error title=Mac output helper::no helper build for arm64, so v1\.2\.3 is released without StageUtilityOutput/);
+    assert.match(r.out, /::error title=Release assets::\[release\] v1\.2\.3 published without: StageUtilityOutput-arm64\.zip, StageUtilityOutput-arm64\.zip\.sig/);
   });
 
-  it("lets a release through when every architecture built, or when the tree has no helper", () => {
-    const all = ["StageUtilityOutput-arm64.zip", "StageUtilityOutput-x86_64.zip"];
+  it("lets a complete release through, and a tree with no helper needs no zips", () => {
     for (const pre of ["true", "false"]) {
-      const r = runCheck({ pre, zips: all });
+      const r = runCheck({ pre, assets: COMPLETE });
       assert.equal(r.status, 0, r.out);
       assert.doesNotMatch(r.out, /::error/);
     }
-    const none = runCheck({ pre: "false", zips: [], script: false });
+    const none = runCheck({ pre: "false", assets: [...ARCHIVES, SIGS[0]!], script: false });
     assert.equal(none.status, 0, none.out);
     assert.doesNotMatch(none.out, /::error/);
+    // With the script in the tree, the same set is short both zips.
+    assert.equal(runCheck({ pre: "false", assets: [...ARCHIVES, SIGS[0]!] }).status, 1);
     // The create step is not itself conditional on the helper: only an existing release skips it.
     assert.equal(create?.if, "steps.existing.outputs.exists == 'false'");
     assert.ok((artifacts.if as string).includes("always()"));

@@ -754,8 +754,9 @@ jobs:
   # helper job's artifact, verifies each against the committed public key
   # (scripts/sign-release-assets.sh), and hands the .sig files on as an
   # artifact. Only its signing step is given RELEASE_SIGNING_KEY. A failure here
-  # does not stop the release: the artifacts job publishes without signatures,
-  # and says so, since a tag with no release is a deployment that cannot update.
+  # leaves every signature missing: the artifacts job's completeness check stops
+  # a stable release for it, and publishes a beta without them, saying so, since
+  # a tag with no release is a deployment that cannot update.
   sign:
     needs: [release, helper, helper-fallback]
     if: ${{ always() && needs.release.outputs.published == 'true' }}
@@ -882,9 +883,9 @@ jobs:
           name: archives
           path: dist/
           if-no-files-found: error
-          # A week, not a day: "Re-run failed jobs" after a stable release stopped for
-          # a missing helper does not re-run this job, and publishes this artifact.
-          # Every artifact a re-run may read is kept as long.
+          # A week, not a day: a re-run after a stable release stopped for a
+          # missing helper or signature does not re-run this job, and publishes this
+          # artifact. Every artifact a re-run may read is kept as long.
           retention-days: 7
 
   # Downloadable installs, attached to the release the job above just published.
@@ -899,8 +900,9 @@ jobs:
     # failed, cancelled or passed, and the archives wait for the helper job and
     # its fallback to finish, up to their 90 minute timeouts plus any wait for a
     # macOS runner. A
-    # missing helper build stops a stable release before it is published, and is
-    # announced on a beta: the "Check the Mac output helper" step below.
+    # missing asset (archive, helper zip or signature) stops a stable release before
+    # it is published, and is announced on a beta: the "Check the release is
+    # complete" step below.
     needs: [release, archives, helper-gate, helper, helper-fallback, sign]
     # `always()`, not the default success(): once the tag is pushed the
     # archives must follow whatever happens to the release job afterwards — a
@@ -916,8 +918,8 @@ jobs:
     permissions:
       contents: write
     env:
-      # The helper job's architectures, for the helper check and the missing-asset
-      # step (scripts/release-assets.test.ts holds them equal).
+      # The helper job's architectures, for the completeness check
+      # (scripts/release-assets.test.ts holds them equal).
       ARCHES: arm64 x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -945,7 +947,7 @@ jobs:
         # fallback, whether or not the other did. Gating on a job's result once
         # dropped arm64's good zip because x86_64 never got a runner (v1.29.1-beta.5).
         # A missing architecture stops a stable release and leaves a beta without
-        # it (the next step), and the installer does NOT recover from a release
+        # it (the completeness check), and the installer does NOT recover from a release
         # without it: a Mac on that architecture whose server runs that version
         # cannot install the helper until the server updates to one that has it.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -954,45 +956,9 @@ jobs:
           merge-multiple: true
           path: helper-dist
 
-      # By the zips that are here, not by `needs.helper.result`: an architecture is
-      # present when a job built and uploaded it, whichever job that was. And by the
-      # tagged tree, not the helper-gate's answer, so a gate that failed cannot read
-      # as "no helper".
-      #
-      # A beta is published without the missing architecture: a tag with no release
-      # is a deployment that cannot update, and the next hour's beta carries it. A
-      # stable release is not. It cannot be added to once it is out, and the next
-      # stable can be weeks away (v1.31.0 went out without arm64), so the run stops
-      # here, before anything is published, and "Re-run failed jobs" builds what is
-      # missing and publishes the whole set. The tag stays pushed with no release
-      # meanwhile, which no updater installs, and the re-run does not tag again: the
-      # release job succeeded, so it is not re-run.
-      - name: Check the Mac output helper
-        env:
-          V: ${{ needs.release.outputs.version }}
-          PRE: ${{ needs.release.outputs.prerelease }}
-        run: |
-          set -euo pipefail
-          if [ ! -f helper/macos/build-app.sh ]; then exit 0; fi
-          missing=()
-          for arch in $ARCHES; do
-            if [ ! -f "helper-dist/StageUtilityOutput-$arch.zip" ]; then missing+=("$arch"); fi
-          done
-          if [ "${#missing[@]}" -eq 0 ]; then
-            echo "[release] v$V has a Mac output helper build for each of: $ARCHES"
-            exit 0
-          fi
-          list="${missing[*]}"
-          if [ "$PRE" = true ]; then
-            echo "::error title=Mac output helper::no helper build for $list, so v$V is released without StageUtilityOutput for it (the last step names each missing file). Those Macs cannot install the helper until their server updates to a release that has it."
-          else
-            echo "::error title=Mac output helper::no helper build for $list, so v$V is not published: a stable release cannot be added to once it is out. Re-run failed jobs on this run to build $list and publish v$V with every asset; nothing is tagged or bumped again."
-            exit 1
-          fi
-
       - name: Fetch the release signatures
-        # Only from a sign job that succeeded. Without them the release is still
-        # created, and the create step says machines will hold the update.
+        # Only from a sign job that succeeded. Without them no signature is
+        # attached, and the check below names each one missing.
         if: ${{ needs.sign.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1009,9 +975,9 @@ jobs:
       # A rerun of this job after it published (a beta whose helper never got a
       # runner, say) finds the release already published. Releases here are
       # immutable once published, so there is nothing to add to and nothing to
-      # create: the run skips the create rather than failing on it, and the last
-      # step names what the release is missing. A stable release stopped by the
-      # helper check above is not published yet, so its rerun creates it.
+      # create: the run skips the create rather than failing on it, and the check
+      # below names what the release is missing. A stable release the check
+      # stopped is not published yet, so its rerun creates it.
       - name: Is the release published already
         id: existing
         env:
@@ -1030,32 +996,20 @@ jobs:
             exit 1
           fi
 
-      - name: Create the release with its archives
+      # What the create step attaches, one path per line in $RUNNER_TEMP/release-assets:
+      # the archives, the helper's zips by pattern (so nothing else that lands in
+      # helper-dist is published), and the sign job's signatures, exactly one per
+      # payload a machine updates from, each verifying against the committed public
+      # key, or none at all. A set that is missing one or does not verify is not
+      # attached; the check below then finds every signature missing.
+      - name: Choose the release's assets
         if: steps.existing.outputs.exists == 'false'
         env:
-          GH_TOKEN: ${{ github.token }}
           V: ${{ needs.release.outputs.version }}
-          LAST: ${{ needs.release.outputs.last }}
-          STABLE: ${{ needs.release.outputs.stable }}
-          PRE: ${{ needs.release.outputs.prerelease }}
-          COMMIT: ${{ needs.release.outputs.commit }}
         run: |
           set -euo pipefail
-          # Scope the notes the way the version is scoped: a stable release spans
-          # everything since the last stable one, a prerelease only what is new
-          # since the previous tag. Reading from the last tag on main is what made
-          # v1.9.3 ship two lines, one of them its own release-bump commit.
-          if [ "$PRE" = true ]; then FROM="$LAST"; else FROM="$STABLE"; fi
-          node --no-warnings scripts/release-notes.ts "$V" "$FROM" > /tmp/notes.md
           assets=(dist/*.tar.gz)
-          # The Mac output helper's two zips, when the helper job made them. Named by
-          # pattern, so nothing else that lands in helper-dist is published.
           if [ -d helper-dist ]; then assets+=(helper-dist/StageUtilityOutput-*.zip); fi
-          # The sign job's signatures: exactly one per payload a machine updates
-          # from, each verifying against the committed public key, or none at all.
-          # A set that is missing one or does not verify is not attached, and
-          # neither is no set: the release is still published, since the tag is
-          # out, and machines hold the update until a signed release.
           want=("kiosk-windows.ps1")
           if [ -d helper-dist ]; then
             for zip in helper-dist/StageUtilityOutput-*.zip; do want+=("$(basename "$zip")"); done
@@ -1088,8 +1042,63 @@ jobs:
           if [ "$signed" = true ]; then
             assets+=("${sigs[@]}")
           else
-            echo "::error title=Release signing::v$V is published WITHOUT signatures: $why. Every Mac helper and Windows kiosk refuses an unsigned update, so they stay on the version they have until a signed release."
+            echo "::error title=Release signing::no signature is attached to v$V: $why. Every Mac helper and Windows kiosk refuses an unsigned update, so they stay on the version they have until a signed release."
           fi
+          printf '%s\n' "${assets[@]}" > "$RUNNER_TEMP/release-assets"
+
+      # The one completeness check, before anything is published: every file a
+      # release of this tree must carry (scripts/release-assets.ts, from the
+      # platforms build-artifacts.sh builds and this job's ARCHES), against what the
+      # create step would attach, or what the release has when it is published
+      # already. Whether the tree has the helper is read from the tagged tree, not
+      # the helper-gate's answer, so a gate that failed cannot read as "no helper".
+      #
+      # A beta is published with the gap named on the run page: a tag with no
+      # release is a deployment that cannot update, and the next hour's beta
+      # carries it. A stable release is not. It cannot be added to once it is out,
+      # and the next stable can be weeks away (v1.31.0 went out without arm64), so
+      # the run stops here, naming every missing file, and the tag stays pushed
+      # with no release, which no updater installs. How to recover depends on the
+      # release job's result (RELEASE_RESULT): see docs/ops/distribution.md.
+      - name: Check the release is complete
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.release.outputs.version }}
+          PRE: ${{ needs.release.outputs.prerelease }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          PUBLISHED: ${{ steps.existing.outputs.exists }}
+        run: |
+          set -euo pipefail
+          HELPER=false
+          if [ -f helper/macos/build-app.sh ]; then HELPER=true; fi
+          if [ "$PUBLISHED" = true ]; then
+            PRESENT=$(gh release view "v$V" --json assets --jq '.assets[].name')
+          else
+            PRESENT=$(sed 's#.*/##' "$RUNNER_TEMP/release-assets")
+          fi
+          export HELPER PRESENT
+          node --no-warnings scripts/release-assets.ts
+
+      - name: Create the release with its assets
+        if: steps.existing.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.release.outputs.version }}
+          LAST: ${{ needs.release.outputs.last }}
+          STABLE: ${{ needs.release.outputs.stable }}
+          PRE: ${{ needs.release.outputs.prerelease }}
+          COMMIT: ${{ needs.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # Scope the notes the way the version is scoped: a stable release spans
+          # everything since the last stable one, a prerelease only what is new
+          # since the previous tag. Reading from the last tag on main is what made
+          # v1.9.3 ship two lines, one of them its own release-bump commit.
+          if [ "$PRE" = true ]; then FROM="$LAST"; else FROM="$STABLE"; fi
+          node --no-warnings scripts/release-notes.ts "$V" "$FROM" > /tmp/notes.md
+          # Exactly what the check above was given.
+          assets=()
+          while IFS= read -r a; do assets+=("$a"); done < "$RUNNER_TEMP/release-assets"
           # Releases here are immutable: whatever commit the tag is at when the
           # release is created, the release is locked to for good. So the tag is
           # read from GitHub, not this checkout, and must still be where the
@@ -1116,19 +1125,6 @@ jobs:
             "$kind" \
             "${assets[@]}"
           echo "published v$V with ${#assets[@]} assets"
-
-      # Every asset a release of this tree should carry, against what it has, on a
-      # [release] line and the run page (scripts/release-assets.ts).
-      - name: Name what the release is missing
-        env:
-          GH_TOKEN: ${{ github.token }}
-          V: ${{ needs.release.outputs.version }}
-          HELPER: ${{ needs.helper-gate.outputs.present }}
-        run: |
-          set -euo pipefail
-          PRESENT=$(gh release view "v$V" --json assets --jq '.assets[].name')
-          export PRESENT
-          node --no-warnings scripts/release-assets.ts
 
       - name: Update the Homebrew tap
         # Skipped until STAGE_TAP_TOKEN exists, so this cannot fail a release
