@@ -25,9 +25,11 @@ import { pushedTag } from "./release-tag-test-helpers.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
 const SCRIPT = path.join(HERE, "sign-release-assets.sh");
+/** Where the script finds its public key, relative to the script's own folder. */
+const PUB_BESIDE_SCRIPT = path.join("kiosk", "release-signing.pub.pem");
+const WORKFLOW = path.join(REPO, ".github", "workflows", "release.yml");
 const MANIFEST = path.join(HERE, "release-manifest.sh");
 const DRY_RUN = path.join(HERE, "release-signing-dry-run.sh");
-const WORKFLOW = path.join(REPO, ".github", "workflows", "release.yml");
 
 interface Step {
   name?: string;
@@ -68,15 +70,22 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** Run `script` (a file or a step's shell) in `tree`, as a runner would. */
-function run(args: string[], env: Record<string, string>, cmd = "bash") {
-  return spawnSync(cmd, args, {
-    cwd: tree,
-    encoding: "utf8",
-    env: { PATH: process.env.PATH ?? "", TMPDIR: tmp, SIGN_TEST_PUBLIC_KEY: KEY.publicFile(), ...env },
-  });
+/** The signing script as a checkout has it, in `tree`, with `publicPem` as the committed public key. Returns the script's path. */
+function installSigner(publicPem: string | Buffer = KEY.publicPem): string {
+  const scripts = path.join(tree, "scripts");
+  fs.mkdirSync(path.join(scripts, "kiosk"), { recursive: true });
+  const installed = path.join(scripts, "sign-release-assets.sh");
+  fs.copyFileSync(SCRIPT, installed);
+  fs.chmodSync(installed, 0o755);
+  fs.writeFileSync(path.join(scripts, PUB_BESIDE_SCRIPT), publicPem);
+  return installed;
 }
-const sign = (args: string[], env: Record<string, string> = { RELEASE_SIGNING_KEY: KEY.privatePem }) => run([SCRIPT, ...args], env);
+
+/** Run `script` (a file or a step's shell) in `cwd` (the tree, by default), as a runner would. */
+function run(args: string[], env: Record<string, string>, cmd = "bash", cwd = tree) {
+  return spawnSync(cmd, args, { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", TMPDIR: tmp, ...env } });
+}
+const sign = (args: string[], env: Record<string, string> = { RELEASE_SIGNING_KEY: KEY.privatePem }) => run([installSigner(), ...args], env);
 
 function payload(name: string, bytes: Buffer | string): string {
   const file = path.join(tree, name);
@@ -135,8 +144,8 @@ describe("sign-release-assets.sh", () => {
   });
 
   it("fails when the committed public key is the placeholder", () => {
-    const placeholder = payload("release-signing.pub.pem", "PLACEHOLDER: the production release signing public key goes here.\n");
-    const r = run([SCRIPT, "--check"], { RELEASE_SIGNING_KEY: KEY.privatePem, SIGN_TEST_PUBLIC_KEY: placeholder });
+    const installed = installSigner("PLACEHOLDER: the production release signing public key goes here.\n");
+    const r = run([installed, "--check"], { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /is not a public key openssl can read \(is it still the placeholder\?\)/);
   });
@@ -144,7 +153,7 @@ describe("sign-release-assets.sh", () => {
   it("--check proves the key and writes nothing", () => {
     const r = sign(["--check"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(fs.readdirSync(tree), []);
+    assert.deepEqual(fs.readdirSync(tree), ["scripts"], "only the installed script, no probe or signature");
     assert.deepEqual(fs.readdirSync(tmp), []);
   });
 
@@ -248,22 +257,26 @@ describe("release.yml", () => {
     for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "v"], ["tag", "v1.2.3"]]) assert.equal(g(args).status, 0, args.join(" "));
   }
 
-  /** The signing and manifest scripts where the checkout has them. */
-  function scriptsInTree(): void {
-    fs.mkdirSync(path.join(tree, "scripts"), { recursive: true });
-    for (const [from, name] of [[SCRIPT, "sign-release-assets.sh"], [MANIFEST, "release-manifest.sh"]]) {
-      fs.copyFileSync(from, path.join(tree, "scripts", name));
-      fs.chmodSync(path.join(tree, "scripts", name), 0o755);
-    }
-  }
-
   /** The commit v1.2.3 is at in `tree`. */
   const taggedCommit = () => spawnSync("git", ["rev-parse", "v1.2.3^{commit}"], { cwd: tree, encoding: "utf8" }).stdout.trim();
 
   /** A step's shell, run in `tree` with the signing script where the checkout has it. */
   function runStep(step: Step, env: Record<string, string>) {
-    scriptsInTree();
-    return run(["-c", step.run!], { V: "1.2.3", RUNNER_TEMP: tmp, COMMIT: taggedCommit(), ...env });
+    installSigner();
+    return run(["-c", step.run!], { V: "1.2.3", RUNNER_TEMP: tmp, ...env });
+  }
+
+  /** The manifest script where the checkout has it. */
+  function installManifest(): void {
+    fs.mkdirSync(path.join(tree, "scripts"), { recursive: true });
+    fs.copyFileSync(MANIFEST, path.join(tree, "scripts", "release-manifest.sh"));
+    fs.chmodSync(path.join(tree, "scripts", "release-manifest.sh"), 0o755);
+  }
+
+  /** The signing step, which also runs the manifest script and is told the tagged commit. */
+  function runSign(step: Step, env: Record<string, string>) {
+    installManifest();
+    return runStep(step, { COMMIT: taggedCommit(), ...env });
   }
 
   const signStep = sign.find((s) => s.name === "Sign the update payloads");
@@ -280,7 +293,7 @@ describe("release.yml", () => {
     fs.writeFileSync(path.join(tree, "scripts", "kiosk", "kiosk-windows.ps1"), "Write-Output 'changed after the tag'\r\n");
     payload("helper-dist/StageUtilityOutput-arm64.zip", "arm");
     payload("helper-dist/StageUtilityOutput-x86_64.zip", "x86");
-    const r = runStep(signStep, { RELEASE_SIGNING_KEY: KEY.privatePem });
+    const r = runSign(signStep, { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["StageUtilityOutput-arm64.zip.sig", "StageUtilityOutput-x86_64.zip.sig", "kiosk-windows.ps1.sig", "release-commit.txt.sig"]);
     assert.ok(crypto.verify("sha256", LAUNCHER, KEY.publicPem, fs.readFileSync(path.join(tree, "sig-dist", "kiosk-windows.ps1.sig"))), "the tagged launcher's signature");
@@ -289,18 +302,18 @@ describe("release.yml", () => {
 
   it("signs the launcher alone when no helper was built, and fails without the secret", () => {
     tagged(LAUNCHER);
-    const r = runStep(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
+    const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["kiosk-windows.ps1.sig", "release-commit.txt.sig"]);
     fs.rmSync(path.join(tree, "sig-dist"), { recursive: true });
-    const missing = runStep(signStep!, {});
+    const missing = runSign(signStep!, {});
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /the RELEASE_SIGNING_KEY secret is not set/);
   });
 
   it("signs a manifest naming the tag and the commit the release job tagged, which a git install checks byte for byte", () => {
     tagged(LAUNCHER);
-    const r = runStep(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
+    const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const manifest = fs.readFileSync(path.join(tree, "payloads", "release-commit.txt"), "utf8");
     assert.equal(manifest, `v1.2.3 ${taggedCommit()}\n`);
@@ -313,7 +326,7 @@ describe("release.yml", () => {
 
   it("signs no manifest for a tag that moved since the release job pushed it", () => {
     tagged(LAUNCHER);
-    const r = runStep(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem, COMMIT: "b".repeat(40) });
+    const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem, COMMIT: "b".repeat(40) });
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stderr + r.stdout, /::error title=Release signing::v1\.2\.3 is not at b{40}, the commit the release job tagged, so its manifest is not signed\./);
     assert.ok(!fs.existsSync(path.join(tree, "sig-dist")), "nothing is signed");
@@ -356,7 +369,8 @@ describe("release.yml", () => {
       fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >>"$GH_LOG"; done\n', { mode: 0o755 });
       fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
       tagged(LAUNCHER);
-      scriptsInTree();
+      installSigner();
+      installManifest();
       // The workspace differs from the tag: the set must verify against the tag's.
       fs.writeFileSync(path.join(tree, "scripts", "kiosk", "kiosk-windows.ps1"), "Write-Output 'changed after the tag'\r\n");
       payload("dist/stage-utility-1.2.3-linux-x64.tar.gz", "x");
