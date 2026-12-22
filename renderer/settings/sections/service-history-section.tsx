@@ -325,7 +325,7 @@ export function buildReport(tl: ServiceTimeline, att: ServiceAttendance | null, 
   if (o.avg != null) L.push(`Avg item overrun ${fmtDelta(o.avg)} (${o.over} of ${o.total} over)`);
   L.push("", "RUNDOWN");
   tl.items.forEach((it, i) => {
-    const d = it.plannedLengthSec != null && it.actualDurationSec != null ? (it.actualDurationSec as number) - (it.plannedLengthSec as number) : null;
+    const d = it.plannedLengthSec != null && it.actualDurationSec != null ? it.actualDurationSec - it.plannedLengthSec : null;
     L.push(`${i + 1}. ${it.title || "—"}  plan ${fmtDur(it.plannedLengthSec)}  actual ${it.endedAt == null ? "(live)" : fmtDur(it.actualDurationSec)}${d != null ? `  ${fmtDelta(d)}` : ""}`);
   });
   if (att) {
@@ -1021,13 +1021,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
 
   // The calendar and the day list are GLOBAL — every service type, so you can
   // navigate to any of them.
-  const filtered = rows;
-
   const days = useMemo(() => {
     const set = new Set<string>();
-    for (const s of filtered) set.add(s.serviceDate);
+    for (const s of rows) set.add(s.serviceDate);
     return Array.from(set).sort((a, b) => (a < b ? 1 : -1));
-  }, [filtered]);
+  }, [rows]);
 
   // Follow the newest day until the operator picks one; also re-select when the
   // filter drops the current day. FOLLOW, not select-once: the timeline list and
@@ -1071,14 +1069,14 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
    * the unit an operator actually reads. Picking a day now scrolls to its
    * group and rings it rather than hiding the other fifteen services.
    *
-   * `filtered` is already newest-first, so the groups come out newest-first and
+   * `rows` is already newest-first, so the groups come out newest-first and
    * so do the services within each one.
    */
   const monthGroups = useMemo(() => {
     const month = viewMonth ?? day?.slice(0, 7) ?? null;
     if (!month) return [];
     const byDay = new Map<string, HistoryRow[]>();
-    for (const s of filtered) {
+    for (const s of rows) {
       if (!s.serviceDate.startsWith(`${month}-`)) continue;
       const list = byDay.get(s.serviceDate);
       if (list) list.push(s);
@@ -1087,7 +1085,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     return [...byDay.entries()]
       .sort(([a], [b]) => (a < b ? 1 : -1))
       .map(([date, services]) => ({ date, services }));
-  }, [filtered, viewMonth, day]);
+  }, [rows, viewMonth, day]);
 
   /** Every service in the visible month, flat — the header's count, and what
    *  the per-row SPL fetch below asks for. */
@@ -1144,9 +1142,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // Per-day service counts for the calendar.
   const dateCounts = useMemo(() => {
     const m = new Map<string, number>();
-    for (const s of filtered) m.set(s.serviceDate, (m.get(s.serviceDate) ?? 0) + 1);
+    for (const s of rows) m.set(s.serviceDate, (m.get(s.serviceDate) ?? 0) + 1);
     return m;
-  }, [filtered]);
+  }, [rows]);
 
 
   async function deleteService(key: string, title: string) {
@@ -1660,11 +1658,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-fill/40 p-3">
             <label className="flex flex-col gap-1 text-caption2 text-fg-muted">
               Start
-              <input type="time" value={editStart} onChange={(e) => setEditStart(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
+              <TimeField value={editStart} onChange={(e) => setEditStart(e.target.value)} />
             </label>
             <label className="flex flex-col gap-1 text-caption2 text-fg-muted">
               End
-              <input type="time" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
+              <TimeField value={editEnd} onChange={(e) => setEditEnd(e.target.value)} />
             </label>
             <Button variant="accent" size="small" disabled={busy} onClick={() => void oneAtATime(saveTimes)}>Save</Button>
             <Button variant="transparent" size="small" onClick={() => void cancelEditTimes()}>Cancel</Button>
@@ -1718,7 +1716,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               // Keyed by sequence too: a plan item can run twice in one record
               // (reprised, or a second service caught before the split), and a
               // duplicate React key drops the second row's state onto the first.
-              <div key={`${it.itemId}:${it.sequence}`} className={`grid ${gridCols} items-center gap-2 px-3 py-1.5 text-footnote ${i % 2 ? "bg-fill/40" : ""} ${counted ? "" : "opacity-55"}`}>
+              <div key={rowKey(it)} className={`grid ${gridCols} items-center gap-2 px-3 py-1.5 text-footnote ${i % 2 ? "bg-fill/40" : ""} ${counted ? "" : "opacity-55"}`}>
                 {editingTimes && (
                   <Tooltip
                     label={counted ? "Counted in the service timers — click to exclude" : "Excluded from the service timers — click to include"}
@@ -1778,25 +1776,25 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                         the hover text is the one an operator actually reads.
                         Clearing ONE field is how a single override is dropped
                         without touching the other — Reset drops both. */}
-                    <input
-                      type="time"
+                    <TimeField
+                      compact
                       step="1"
                       aria-label={`Started — ${it.title || "item"}`}
                       placeholder="clear to use the recorded start"
                       title="Clear this field to go back to the recorded start"
                       value={draft.start}
                       onChange={(e) => setDraft(it, { start: e.target.value })}
-                      className={cn("rounded-md border border-line-strong bg-field px-1.5 py-0.5 font-mono tabular-nums text-caption2 text-fg", wideOnly)}
+                      className={wideOnly}
                     />
-                    <input
-                      type="time"
+                    <TimeField
+                      compact
                       step="1"
                       aria-label={`Ended — ${it.title || "item"}`}
                       placeholder="clear to use the recorded end"
                       title="Clear this field to go back to the recorded end"
                       value={draft.end}
                       onChange={(e) => setDraft(it, { end: e.target.value })}
-                      className={cn("rounded-md border border-line-strong bg-field px-1.5 py-0.5 font-mono tabular-nums text-caption2 text-fg", wideOnly)}
+                      className={wideOnly}
                     />
                   </>
                 ) : (
@@ -2416,6 +2414,21 @@ function ServiceLoading({ onBack }: { onBack: () => void }) {
       <Skeleton className="h-[320px] w-full" />
       <span className="sr-only">Loading this service</span>
     </div>
+  );
+}
+
+/** A time-of-day field. `compact` is the per-item size in the rundown table. */
+function TimeField({ compact, className, ...rest }: React.ComponentProps<"input"> & { compact?: boolean }) {
+  return (
+    <input
+      type="time"
+      className={cn(
+        "rounded-md border border-line-strong bg-field font-mono tabular-nums text-fg",
+        compact ? "px-1.5 py-0.5 text-caption2" : "px-2 py-1 text-caption1",
+        className,
+      )}
+      {...rest}
+    />
   );
 }
 
