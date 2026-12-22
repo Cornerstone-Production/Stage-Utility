@@ -74,12 +74,14 @@ export interface ServiceOccurrence {
    * The item this record OPENED with — the first live item id any of the three
    * recorders saw for this occurrence. Set once, by ServiceRecorder's
    * captureOpeningItem, and never overwritten. It travels on the record because
-   * SPL and attendance keep no ordered item list to derive it from (the
-   * timeline also has it as `items[0].itemId`). Persisted, so a restart
+   * SPL and attendance cannot derive it: attendance keeps no item list at all,
+   * and SPL's is per-metric, not ordered by arrival (the timeline also has it
+   * as `items[0].itemId`). Persisted, so a restart
    * mid-hold still knows it. Null while an attendance record holds only
    * pre-service samples (the arrival ramp can open a record before Doors
    * does). Absent on a record made before this existed, read as null:
-   * shouldHoldThroughServiceTimeChange then falls back to the gap rule alone.
+   * shouldHoldThroughServiceTimeChange then falls back to the ten-minute gap
+   * rule (SERVICE_GAP_MS) alone.
    */
   openingItemId?: string | null;
   /** When recording began. Attendance may begin BEFORE the service (the
