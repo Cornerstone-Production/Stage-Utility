@@ -12,6 +12,6 @@ test("hash16 is the first 16 hex digits of the SHA-256, for text and for bytes",
   assert.equal(hash16(Buffer.from("abc")), "ba7816bf8f01cfea");
 });
 
-test("a stored file's name and a published document's fingerprint are that same hash", () => {
+test("a stored file's name is that same hash", () => {
   assert.equal(contentName(Buffer.from("abc"), "png"), "ba7816bf8f01cfea.png");
 });
