@@ -2,7 +2,7 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { isRecord } from "../../types/is-record.js";
+import { isRecord, storedOr } from "../../types/is-record.js";
 import { type RouteCtx, error, json, readObjectBody, replyFailure, typedFields, requiredField } from "./context.js";
 import { replyMessage } from "../reply-error.js";
 import { Refused } from "../refused.js";
@@ -25,7 +25,7 @@ import { cueUsage, ownerHolds } from "../button-ownership.js";
 import { viewsStore } from "../views-store.js";
 import { cueManifest } from "../cue-manifest.js";
 import { planOwnedPress, rewriteOf, type DraftButton, type OwnedPressRequest } from "../owned-press-plan.js";
-import type { OwnedBy, Rule } from "../../types/automation.js";
+import { ruleNameProblem, type OwnedBy, type Rule } from "../../types/automation.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
 import { propresenterManager } from "../propresenter-service.js";
 import { isCooldown } from "../rule-steps.js";
@@ -87,6 +87,11 @@ function normalizeSteps(
   // Required on a create. A name of only spaces lists as an empty row in Automation.
   if ((forCreate || "name" in body) && (typeof body.name !== "string" || !body.name.trim())) {
     return { problem: "body.name must be text that is not blank" };
+  }
+  // A create holds the name to one short line. A PATCH is judged where the stored rule is at hand.
+  if (forCreate) {
+    const named = ruleNameProblem(body.name);
+    if (named) return { problem: `body.name: ${named}` };
   }
   const unknown = Object.keys(body).filter((key) => !RULE_FIELDS.has(key) && !REPLY_FIELDS.has(key));
   if (unknown.length > 0) return { problem: `body.${unknown[0]} is not a field of a rule` };
@@ -440,6 +445,11 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     const existing = automationEngine.listRules().find((r) => r.id === idMatch[1]);
     if (!existing) {
       error(res, `Automation: unknown rule ${idMatch[1]}`, 400);
+      return;
+    }
+    // A name the rule already holds saves back with the rest of an edit, whatever a rule needed when it was made.
+    if ("name" in body && !storedOr(body.name, existing.name, (n) => ruleNameProblem(n) === null)) {
+      error(res, `body.name: ${ruleNameProblem(body.name)}`);
       return;
     }
     const candidate = { ...existing, ...body } as unknown as RuleStepsLike;

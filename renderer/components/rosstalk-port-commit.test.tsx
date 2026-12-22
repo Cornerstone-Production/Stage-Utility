@@ -51,3 +51,25 @@ describe("the RossTalk Port", () => {
   });
 });
 
+
+// maxLength is the browser's to enforce, which jsdom does not do for typed text;
+// what is checked is that each field carries the bound the server refuses past.
+describe("a RossTalk target's text fields", () => {
+  test("stop at the length the server takes, so a long one is prevented rather than refused", async () => {
+    server.restore();
+    server = installFakeServer(
+      {},
+      {
+        "/api/rosstalk/targets": {
+          targets: [{ id: "r1", name: "Switcher", enabled: true, config: { host: "192.0.2.3", port: 7000, family: "carbonite" }, connection: "disconnected", message: null }],
+          simulate: false,
+        },
+        "/api/rosstalk/commands": [],
+      },
+    );
+    render(withQueryClient(<RossTalkTargetsPanel />));
+    const host = (await eventually(() => screen.getByText("Host").closest("label")!.querySelector("input"))) as HTMLInputElement;
+    const name = screen.getByLabelText("Target name") as HTMLInputElement;
+    assert.deepEqual([name.maxLength, host.maxLength], [80, 253]);
+  });
+});

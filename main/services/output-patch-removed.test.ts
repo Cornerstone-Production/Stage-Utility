@@ -42,7 +42,7 @@ async function outputsOnDisk(): Promise<{ id: string; name: string }[]> {
   return raw.outputs ?? [];
 }
 
-// Every setter that ends in commitOutputPatch, so a new one added the same way is
+// Every setter that ends in patchOutput, so a new one added the same way is
 // caught by the same shape. Each value differs from what the screen holds, so a
 // setter's own "already so" shortcut cannot answer before the write.
 const SETTERS: [name: string, call: (id: string) => Promise<unknown>][] = [
