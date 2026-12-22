@@ -24,7 +24,7 @@ const teardown = installRenderDom();
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");
-const { RecordingCard, SplCard, ScreensCard, ScoresCard } = await import("./cards.js");
+const { RecordingCard, StreamingCard, SplCard, ScreensCard, ScoresCard } = await import("./cards.js");
 const { RouterContextProvider, createRootRoute, createRouter, createMemoryHistory } = await import("@tanstack/react-router");
 
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -84,6 +84,73 @@ test("RecordingCard: once both reads answer disconnected, it correctly says Offl
     f.restore();
   }
 });
+
+/** Every status read answers "not connected" except the one named, which never settles. */
+function allAnswerExcept(pendingRoute: string) {
+  return stubFetchWithLog((url) => {
+    if (url.includes(pendingRoute)) return pending();
+    return ok({ connected: false, recording: false, live: false });
+  });
+}
+
+// A card named for one source waits for that source only; "any" waits for them all, and the
+// caption is the source's name, or "Recording" / "Streaming" for "any".
+const WAITS: { card: "RecordingCard" | "StreamingCard"; prop: "recorder" | "platform"; named: string; other: string; anyCaption: string; allRoutes: string[] }[] = [
+  { card: "RecordingCard", prop: "recorder", named: "OBS", other: "/api/reaper/status", anyCaption: "Recording", allRoutes: ["/api/obs/status", "/api/reaper/status"] },
+  { card: "RecordingCard", prop: "recorder", named: "REAPER", other: "/api/obs/status", anyCaption: "Recording", allRoutes: ["/api/obs/status", "/api/reaper/status"] },
+  { card: "StreamingCard", prop: "platform", named: "Resi", other: "/api/youtube/status", anyCaption: "Streaming", allRoutes: ["/api/resi/status", "/api/youtube/status", "/api/obs/status"] },
+  { card: "StreamingCard", prop: "platform", named: "YouTube", other: "/api/obs/status", anyCaption: "Streaming", allRoutes: ["/api/resi/status", "/api/youtube/status", "/api/obs/status"] },
+  { card: "StreamingCard", prop: "platform", named: "OBS", other: "/api/resi/status", anyCaption: "Streaming", allRoutes: ["/api/resi/status", "/api/youtube/status", "/api/obs/status"] },
+];
+const ROUTE_OF: Record<string, string> = { OBS: "/api/obs/status", REAPER: "/api/reaper/status", Resi: "/api/resi/status", YouTube: "/api/youtube/status" };
+
+for (const w of WAITS) {
+  const Card = (c: string) => (c === "RecordingCard" ? RecordingCard : StreamingCard);
+  test(`${w.card} for ${w.named}: answers once ${w.named} has, whatever the other sources are doing`, async () => {
+    const f = allAnswerExcept(w.other);
+    try {
+      const { container } = await mount(React.createElement(Card(w.card) as never, { [w.prop]: w.named, now: Date.now() }));
+      await eventually(() => {
+        const text = container.textContent ?? "";
+        assert.match(text, /Offline/);
+        assert.ok(text.includes(w.named), `caption should name ${w.named}: ${JSON.stringify(text)}`);
+      });
+    } finally {
+      f.restore();
+    }
+  });
+
+  test(`${w.card} for ${w.named}: shows the placeholder, captioned ${w.named}, while ${w.named} has not answered`, async () => {
+    const f = allAnswerExcept(ROUTE_OF[w.named]);
+    try {
+      const { container } = await mount(React.createElement(Card(w.card) as never, { [w.prop]: w.named, now: Date.now() }));
+      await settle({ turns: 3 });
+      const text = container.textContent ?? "";
+      assert.match(text, /—/);
+      assert.ok(text.includes(w.named), `caption should name ${w.named}: ${JSON.stringify(text)}`);
+      assert.ok(!/Offline/.test(text), `must not claim Offline before ${w.named} answers: ${JSON.stringify(text)}`);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test(`${w.card} for any: waits for every source, captioned ${w.anyCaption}, while one has not answered`, async () => {
+    for (const route of w.allRoutes) {
+      const f = allAnswerExcept(route);
+      try {
+        const { container } = await mount(React.createElement(Card(w.card) as never, { now: Date.now() }));
+        await settle({ turns: 3 });
+        const text = container.textContent ?? "";
+        assert.match(text, /—/, `${route} pending: ${JSON.stringify(text)}`);
+        assert.ok(text.includes(w.anyCaption), `caption should read ${w.anyCaption}: ${JSON.stringify(text)}`);
+        assert.ok(!/Offline/.test(text), `${route} pending, must not claim Offline: ${JSON.stringify(text)}`);
+      } finally {
+        cleanup();
+        f.restore();
+      }
+    }
+  });
+}
 
 test("SplCard: an unresolved read renders the placeholder, not Smaart offline", async () => {
   const f = stubFetchWithLog(() => pending());
