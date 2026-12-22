@@ -1087,13 +1087,15 @@ jobs:
       # and the next stable can be weeks away (v1.31.0 went out without arm64), so
       # the run stops here, naming every missing file, and the tag stays pushed
       # with no release, which no updater installs. How to recover depends on the
-      # release job's result (RELEASE_RESULT): see docs/ops/distribution.md.
+      # release job's result (RELEASE_RESULT), and the helper-gate's (GATE_RESULT):
+      # see docs/ops/distribution.md.
       - name: Check the release is complete
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.release.outputs.version }}
           PRE: ${{ needs.release.outputs.prerelease }}
           RELEASE_RESULT: ${{ needs.release.result }}
+          GATE_RESULT: ${{ needs.helper-gate.result }}
           PUBLISHED: ${{ steps.existing.outputs.exists }}
         run: |
           set -euo pipefail

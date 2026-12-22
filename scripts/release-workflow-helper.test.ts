@@ -484,7 +484,7 @@ describe("the helper's download reaches the release", () => {
    * The check step's own shell, run on a temp tree: the assets the choose step wrote, a
    * tagged tree with or without the build script, and the release job's prerelease and result.
    */
-  function runCheck({ pre, assets, script = true, result = "success" }: { pre: string; assets: string[]; script?: boolean; result?: string }) {
+  function runCheck({ pre, assets, script = true, result = "success", gate = "success" }: { pre: string; assets: string[]; script?: boolean; result?: string; gate?: string }) {
     assert.ok(check?.run, "no step checks the release is complete before it is created");
     const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-release-check-"));
     try {
@@ -498,11 +498,12 @@ describe("the helper's download reaches the release", () => {
       assert.equal(check.env?.["PRE"], "${{ needs.release.outputs.prerelease }}");
       assert.equal(check.env?.["V"], "${{ needs.release.outputs.version }}");
       assert.equal(check.env?.["RELEASE_RESULT"], "${{ needs.release.result }}");
+      assert.equal(check.env?.["GATE_RESULT"], "${{ needs.helper-gate.result }}");
       assert.equal(check.env?.["PUBLISHED"], "${{ steps.existing.outputs.exists }}");
       const r = spawnSync("bash", ["-c", check.run], {
         cwd: tree,
         encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre, RELEASE_RESULT: result, PUBLISHED: "false", RUNNER_TEMP: tree },
+        env: { PATH: process.env.PATH ?? "", ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre, RELEASE_RESULT: result, GATE_RESULT: gate, PUBLISHED: "false", RUNNER_TEMP: tree },
       });
       return { status: r.status, out: r.stdout + r.stderr };
     } finally {
@@ -563,6 +564,15 @@ describe("the helper's download reaches the release", () => {
       assert.match(r.out, /a re-run of the release job stands the run down and leaves v1\.2\.3 unpublished/);
     });
   }
+
+  // The helper job runs only on the gate's answer, and a re-run of `helper` from its page
+  // does not ask the gate again: a failed gate leaves it skipped.
+  it("names helper-gate, not helper, to re-run when the gate failed as well as the release job", () => {
+    const r = runCheck({ pre: "false", assets: without(...ZIPS, ...SIGS), result: "failure", gate: "failure" });
+    assert.equal(r.status, 1);
+    assert.match(r.out, /re-run `helper-gate`, `sign` from their own pages on this run/);
+    assert.doesNotMatch(r.out, /re-run `helper`/);
+  });
 
   it("still publishes a beta missing a file, with an error annotation naming it", () => {
     const r = runCheck({ pre: "true", assets: without(ZIPS[0]!, "sig-dist/StageUtilityOutput-arm64.zip.sig") });

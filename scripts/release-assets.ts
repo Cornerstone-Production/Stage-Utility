@@ -19,6 +19,8 @@
 //   PUBLISHED       "true" when the release exists already
 //   RELEASE_RESULT  the release job's result; anything but "success" means it failed after it
 //                   tagged, and re-running it would stand the run down with the tag unpublished
+//   GATE_RESULT     the helper-gate job's result; when it did not succeed, a re-run of `helper`
+//                   alone skips again, so the gate is the job to re-run
 
 import * as fs from "node:fs";
 import { isMain } from "./is-main.ts";
@@ -71,15 +73,18 @@ export function jobsFor(missing: string[]): string[] {
  * Why a stable release missing these files is not published, and how to recover it. Which
  * re-run is safe depends on the release job: when it succeeded, "Re-run failed jobs" leaves it
  * and its outputs alone; when it failed after it tagged, that button runs it again, it finds
- * the version already tagged and stands down, and every job after it is skipped.
+ * the version already tagged and stands down, and every job after it is skipped. The jobs to
+ * re-run by hand then start at `helper-gate` in place of `helper` when the gate did not
+ * succeed: `helper` builds only on the gate's answer, which a re-run of `helper` does not redo.
  */
-export function stableStop(version: string, missing: string[], releaseResult: string): string {
+export function stableStop(version: string, missing: string[], releaseResult: string, gateResult: string): string {
   const jobs = jobsFor(missing).map((j) => `\`${j}\``).join(", ");
   const why = `[release] v${version} is not published: it is missing ${missing.join(", ")}, and a stable release cannot be added to once it is out.`;
   if (releaseResult === "success") {
     return `${why} Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; ${jobs} make these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.`;
   }
-  return `${why} The release job ended ${releaseResult || "without a result"} after it tagged, so re-run ${jobs} from ${jobsFor(missing).length > 1 ? "their own pages" : "its own page"} on this run (each also re-runs the jobs after it, this one included), and nothing else: a re-run of the release job stands the run down and leaves v${version} unpublished.`;
+  const rerun = jobsFor(missing).map((j) => (j === "helper" && gateResult !== "success" ? "helper-gate" : j));
+  return `${why} The release job ended ${releaseResult || "without a result"} after it tagged, so re-run ${rerun.map((j) => `\`${j}\``).join(", ")} from ${rerun.length > 1 ? "their own pages" : "its own page"} on this run (each also re-runs the jobs after it, this one included), and nothing else: a re-run of the release job stands the run down and leaves v${version} unpublished.`;
 }
 
 function main() {
@@ -97,7 +102,7 @@ function main() {
     return;
   }
   const stop = env.PUBLISHED !== "true" && env.PRE !== "true";
-  const line = stop ? stableStop(version, missing, env.RELEASE_RESULT ?? "") : missingLine(version, missing)!;
+  const line = stop ? stableStop(version, missing, env.RELEASE_RESULT ?? "", env.GATE_RESULT ?? "") : missingLine(version, missing)!;
   console.log(line);
   console.log(`::error title=Release assets::${line}`);
   if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `\n${line}\n`);

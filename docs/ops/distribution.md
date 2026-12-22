@@ -224,8 +224,8 @@ nothing.
 GitHub documents re-running *failed* jobs and does not say whether a *cancelled* job (a
 helper job that never got a runner, say) counts as one. If the re-run leaves a cancelled
 job as it was, re-run each cancelled one by hand from its own page on the run, in this
-order, skipping any that succeeded: `helper`, `helper-fallback`, `sign`, then
-`artifacts`. Re-running a job from its page also re-runs the jobs after it, so starting
+order, skipping any that succeeded: `helper-gate`, `helper`, `helper-fallback`, `sign`,
+then `artifacts`. Re-running a job from its page also re-runs the jobs after it, so starting
 at the first cancelled one is usually enough.
 
 **The release job failed after it tagged** (its status write, say):
@@ -239,6 +239,11 @@ release job, which finds the version tagged and stands down, and every job after
 skipped. Re-run the named jobs from their own pages instead: a job re-run that way
 re-runs the jobs that depend on it, and the release job keeps its outputs from the
 attempt that tagged.
+
+When `helper-gate` did not succeed either, the message names it in place of `helper`.
+The helper job builds only on the gate's answer, and a re-run of `helper` from its page
+does not ask the gate again, so it would skip again; re-running the gate re-runs the
+helper after it.
 
 **If the release job was re-run anyway**, the run can no longer publish that tag: its
 newest attempt says nothing was tagged, so every job after the release job skips, in a
