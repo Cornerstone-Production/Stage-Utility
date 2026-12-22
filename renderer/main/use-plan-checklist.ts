@@ -264,7 +264,7 @@ export function usePlanChecklist(): PlanChecklist {
     const withPending =
       Object.keys(pending).length === 0
         ? rows
-        : rows.map((r) => (r.key in pending ? { ...r, done: pending[r.key] } : r));
+        : rows.map((r) => (Object.hasOwn(pending, r.key) ? { ...r, done: pending[r.key] } : r));
     return { rows: withPending, error, toggle };
   }, [data, pending, planId, error, toggle]);
 }
