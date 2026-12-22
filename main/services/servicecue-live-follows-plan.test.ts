@@ -86,8 +86,9 @@ async function publisherOnTheApp() {
 
 const liveLabels = (h: Awaited<ReturnType<typeof harness>>) =>
   framesOf(h, "pco:live").map((f) => (f.data as { label?: string } | null)?.label ?? null);
+// Matched as fields, not bare numbers: a heartbeat's epoch milliseconds can hold any four digits.
 const leaked = (h: Awaited<ReturnType<typeof harness>>) =>
-  h.page.requests.filter((r) => /canary-secret|Canary secret|4321/.test(`${r.path}${r.body}`)).map((r) => `${r.method} ${r.path} ${r.body}`);
+  h.page.requests.filter((r) => /canary-secret|Canary secret|"lengthSec":4321/.test(`${r.path}${r.body}`)).map((r) => `${r.method} ${r.path} ${r.body}`);
 
 /** Read Live for the followed plan the way the poller does, and let the publisher hear what it broadcasts. */
 async function poll(): Promise<void> {
@@ -149,38 +150,62 @@ describe("the live position on the public page, through the real controller", ()
     assert.equal(appSource.live(), null, "a late read for the left plan was kept as the followed plan's");
     assert.ok(lines.some((l) => l.includes("[pco]") && l.includes("dropped a live reading")), JSON.stringify(lines));
   });
+
+  it("reads the newly followed plan in place of the late read it dropped, so the poller is not left a tick behind", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    let land!: (v: unknown) => void;
+    liveByPlan.set(`${UNOFFERED.typeId}:${UNOFFERED.planId}`, () => new Promise((resolve) => (land = resolve)));
+    liveByPlan.set("100:1001", async () => OFFERED);
+    await follow(UNOFFERED.typeId, UNOFFERED.planId);
+
+    const inFlight = stageController.fetchLive();
+    await follow("100", "1001");
+    land(SECRET);
+    assert.deepEqual(await inFlight, OFFERED, "the dropped read was not followed by a read of the plan followed now");
+    assert.deepEqual(appSource.live(), { serviceTypeId: "100", planId: "1001", live: OFFERED });
+  });
 });
 
 describe("the reading the controller keeps", () => {
-  it("is let go when the plan moves (applyPlan), when the service type does (applyServiceType) and when no plan is left (clearPlan), and kept when the same plan is applied again", async (t) => {
-    captureConsole(t, "log", "warn", "error");
-    liveByPlan.set("100:1001", async () => OFFERED);
-    liveByPlan.set("100:1002", async () => ({ ...OFFERED, label: "Welcome to 1002" }));
-
-    await follow("100", "1001");
+  /** Follow a plan and hold its reading. */
+  async function holding(typeId: string, planId: string): Promise<void> {
+    liveByPlan.set(`${typeId}:${planId}`, async () => ({ ...OFFERED, label: `Welcome to ${planId}` }));
+    await follow(typeId, planId);
     await stageController.fetchLive();
-    assert.equal(stageController.getLastLive()?.label, "Welcome to 1001");
-    // A refresh of the plan already followed (auto mode re-choosing it every tick) is no switch: mid-service the reading stays.
+    assert.equal(stageController.getLastLive()?.label, `Welcome to ${planId}`);
+  }
+
+  it("is kept when the plan already followed is applied again (auto mode re-choosing it, mid-service included)", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await holding("100", "1001");
     await stageController.setPlan("1001");
     assert.equal(stageController.getLastLive()?.label, "Welcome to 1001", "re-applying the followed plan dropped its reading");
+    assert.equal(appSource.live()?.planId, "1001");
+  });
 
+  it("is let go when the plan moves (applyPlan)", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await holding("100", "1001");
     await stageController.setPlan("1002");
     assert.equal(stageController.getLastLive(), null, "applyPlan kept the reading of the plan it left");
     assert.equal(appSource.live(), null);
+  });
 
-    await stageController.fetchLive();
-    assert.equal(stageController.getLastLive()?.label, "Welcome to 1002");
+  it("is let go when the service type moves (applyServiceType)", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await holding("100", "1001");
     await stageController.setServiceType("200");
     assert.equal(stageController.getLastLive(), null, "applyServiceType kept the reading of the plan it left");
     assert.equal(appSource.live(), null);
+  });
 
-    liveByPlan.set("200:2001", async () => ({ ...OFFERED, label: "Welcome to 2001" }));
-    await stageController.setPlan("2001");
-    await stageController.fetchLive();
-    assert.equal(stageController.getLastLive()?.label, "Welcome to 2001");
+  it("is let go when no plan is left to follow (clearPlan)", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await holding("200", "2001");
     svc.listUpcomingPlans = async () => [];
     await stageController.selectNextPlan();
     assert.equal(ctl.state.planId, null);
     assert.equal(stageController.getLastLive(), null, "clearPlan kept the reading of the plan it left");
+    assert.equal(appSource.live(), null);
   });
 });
