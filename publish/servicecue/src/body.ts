@@ -4,6 +4,7 @@
 // can be absent (chunked) or wrong, so it is only the quick refusal, and the count
 // of bytes actually received is what decides.
 
+/** The body was over the cap. */
 export class BodyTooLarge extends Error {
   constructor(readonly limit: number) {
     super(`The body is over ${limit} bytes`);
