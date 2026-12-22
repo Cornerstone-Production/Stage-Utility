@@ -152,6 +152,26 @@ describe("a recorder tick while a History merge is running", () => {
   }
 
   for (const { name, rec } of RECORDERS) {
+    it(`${name}: a merge that fails leaves both services recordable`, { timeout: 20_000 }, async (t) => {
+      const keyA = `75953:${planId}:occ-a`;
+      const keyB = `75953:${planId}:occ-b`;
+      await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
+      await tick("2026-10-18T16:05:00.000Z", "occ-b", "welcome");
+      await tick("2026-10-18T18:10:00.000Z", "occ-c", "other");
+      for (let i = 0; i < 100 && !((await rec.store.get(keyA)) && (await rec.store.get(keyB))); i++) await settle();
+      assert.ok((await rec.store.get(keyA)) && (await rec.store.get(keyB)), "setup: the two services were never saved");
+      mock.timers.setTime(Date.parse("2026-10-18T22:00:00.000Z"));
+      // It fails after the keys are marked: inside the merge, at the raw step.
+      t.mock.method(sampleArchive, "mergeInto", async () => {
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      });
+      await assert.rejects(mergeServiceRecords(keyA, keyB), /EIO|could not be read|input\/output/i);
+      await tick("2026-10-18T22:00:00.000Z", "occ-a", "doors");
+      assert.equal(rec.getCurrent()?.serviceKey, keyA, `${name}: a merge that failed left the source unrecordable`);
+      await tick("2026-10-18T22:30:00.000Z", "occ-b", "welcome");
+      assert.equal(rec.getCurrent()?.serviceKey, keyB, `${name}: a merge that failed left the target unrecordable`);
+    });
+
     it(`${name}: does not resume the merged-away source mid-merge, and records the occurrence afresh after`, { timeout: 20_000 }, async (t) => {
       const { keyA, finish } = await mergeHeldOpen(t, rec);
 

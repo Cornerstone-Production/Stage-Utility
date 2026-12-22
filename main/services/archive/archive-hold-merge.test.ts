@@ -331,3 +331,31 @@ test("a merge that has left the raw files behind is not stopped by a recording w
   await sampleArchive.flush();
   assert.equal(await count(tDir, "attendance"), 3);
 });
+
+test("a baptism rebuild reads rows still on their way to disk", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const { rebuildServiceBaptisms } = await import("../history-edit.js");
+  const K = "rebuild-queued";
+  await attendanceStore.upsert(rec(K, 0));
+  // An append the disk is slow to finish: without the flush the rebuild reads the folder before it lands.
+  const realAppend = fsp.appendFile;
+  (fsp as any).appendFile = async (...args: unknown[]) => {
+    await wait(100);
+    return (realAppend as any)(...args);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    (fsp as any).appendFile = realAppend;
+    syncBuiltinESMExports();
+  });
+  const press = (event: "start" | "finish", at: string) =>
+    sampleArchive.recordBaptism(
+      { serviceKey: K, serviceDate: DATE },
+      { event, mode: "grouped", phase: "testimony", personNumber: 1, baptismIndex: 0, segmentMs: 0, itemId: null, item: null, detail: "" } as never,
+      at,
+    );
+  press("start", `${DATE}T14:05:00.000Z`);
+  press("finish", `${DATE}T14:06:00.000Z`);
+  const out = await rebuildServiceBaptisms(K);
+  assert.equal(out.rows, 2, "the rebuild read the folder before the queued rows landed");
+});

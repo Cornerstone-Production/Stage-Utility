@@ -790,6 +790,19 @@ describe("after a service ends, before the next one", () => {
     assert.notEqual(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-a"), "went back to a record deleted in History");
   });
 
+  it("does not go back to a record a History merge is working on", async () => {
+    await tick(NINE, "occ-a", "welcome");
+    const songLive = NINE + 2 * MIN;
+    await airs(songLive, NINE + 74 * MIN, rolling, "song");
+    for (let at = NINE + 76 * MIN; at <= NINE + 88 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-b");
+    // The go-back lands while a merge has the stopped service marked (history-edit's
+    // merge marks both keys for as long as it runs).
+    const { whileMerging } = await import("./service-recorder.js");
+    await whileMerging([keyFor("occ-a")], () => tick(NINE + 90 * MIN, "occ-b", "song", { since: songLive }));
+    assert.notEqual(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-a"), "went back to a record a merge was working on");
+    assert.ok(lines.some((l) => l.includes(keyFor("occ-a")) && l.includes("read again on the next tick")), lines.join("\n"));
+  });
+
   it("does not make up the stopped service's record when it is gone by the time it is resumed", async (t) => {
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
