@@ -418,7 +418,7 @@ describe("Switch track refused because the chosen track has no signed release", 
     window.alert = (m?: unknown) => void said.push(String(m));
     try {
       await mount({ restartPending: false });
-      const why = "Cannot switch to main: no signed release on this track yet: the newest release on main is v1.0.0, older than v1.31.0-beta.12, the first with a signed manifest";
+      const why = "Cannot switch to main: no signed release on this track yet: the newest release on main is v1.0.0, older than v1.32.0-beta.1, the first with a signed manifest";
       trackReplies = [{ status: 409, json: { error: why } }];
       pickOtherTrack();
       await settle();

@@ -84,7 +84,7 @@ installed version from `HEAD:package.json`):
   refusing a downgrade; nothing was changed`.
 - **A release from before signing began** (older than `FIRST_SIGNED` in
   `main/services/release-tags.ts`, the first release that publishes a manifest): `[update] v1.30.0 is older
-  than v1.31.0-beta.12, the first release with a signed manifest - refusing a
+  than v1.32.0-beta.1, the first release with a signed manifest - refusing a
   rollback to code that cannot be verified`.
 - **A track switch to a lower version.** Moving from beta to stable can lower the
   version (`1.32.0-beta.4` to `1.31.2`). The **Switch track** button's own run, and
