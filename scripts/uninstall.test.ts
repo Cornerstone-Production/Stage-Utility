@@ -530,8 +530,8 @@ describe("uninstall.sh removes the other agents' files only once they have stopp
   });
 
   // brew: not run as root. A formula brew lists, whose agent launchd still holds.
-  const brewShim = (stop: number) =>
-    `#!/bin/sh\necho "brew $*" >>"$SHIM_LOG"\ncase "$1 $2" in\n  "list --versions") [ "$3" = stage-utility ] || exit 1; echo "stage-utility 1.0.0" ;;\n  "--prefix "*|"--prefix ") echo "${"$"}{SHIM_PREFIX:-/nonexistent}" ;;\n  "services stop") exit ${stop} ;;\n  *) exit 0 ;;\nesac\n`;
+  const brewShim = (stop: number, uninstall = 0) =>
+    `#!/bin/sh\necho "brew $*" >>"$SHIM_LOG"\ncase "$1 $2" in\n  "list --versions") [ "$3" = stage-utility ] || exit 1; echo "stage-utility 1.0.0" ;;\n  "--prefix "*|"--prefix ") echo "${"$"}{SHIM_PREFIX:-/nonexistent}" ;;\n  "services stop") exit ${stop} ;;\n  "uninstall "*) exit ${uninstall} ;;\n  *) exit 0 ;;\nesac\n`;
 
   it("brew: a service still loaded after brew services stop is not uninstalled, and exits 1", () => {
     const r = real(false, ["homebrew.mxcl.stage-utility"], brewShim(1), ["--brew"]);
@@ -544,6 +544,15 @@ describe("uninstall.sh removes the other agents' files only once they have stopp
     const r = real(false, [], brewShim(1), ["--brew"]);
     assert.equal(r.status, 0, r.out);
     assert.ok(r.calls.includes("brew uninstall stage-utility"), r.calls.join("\n"));
+  });
+
+  it("brew: a brew uninstall that fails is a failed run, not a Done", () => {
+    const r = real(false, [], brewShim(0, 1), ["--brew"]);
+    assert.ok(r.calls.includes("brew uninstall stage-utility"), r.calls.join("\n"));
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /brew uninstall stage-utility failed, so stage-utility is still installed/);
+    assert.match(r.out, /Done, with problems above/);
+    assert.doesNotMatch(r.out, /\bDone\.$/m);
   });
 });
 

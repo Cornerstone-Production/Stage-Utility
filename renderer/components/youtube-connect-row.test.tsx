@@ -228,6 +228,28 @@ describe("the paste-a-token disclosure", () => {
   });
 });
 
+describe("the paste-a-token field over a stored token", () => {
+  test("starts empty with the mask as its placeholder, and sends only what was typed", async () => {
+    installFetch(() => ({ status: "idle" }));
+    const sent: string[] = [];
+    const { container } = await mount({ rawValue: "••••", onRawChange: (v: string) => sent.push(v) });
+    const toggle = await eventually(() => {
+      const found = [...container.querySelectorAll("button")].find((b) => /Paste a token instead/.test(b.textContent ?? ""));
+      assert.ok(found, "no disclosure toggle");
+      return found;
+    });
+    fireEvent.click(toggle);
+    await act(async () => {});
+    const input = container.querySelector('input[type="password"]') as HTMLInputElement;
+    assert.equal(input.value, "", "the stored mask is the field's value, so typing appends to it");
+    assert.equal(input.placeholder, "••••");
+
+    fireEvent.change(input, { target: { value: "new-token" } });
+    assert.deepEqual(sent, ["new-token"]);
+    assert.equal(input.value, "new-token");
+  });
+});
+
 describe("polling", () => {
   test("starts once pending and keeps asking the status route", async () => {
     installFetch(() => ({

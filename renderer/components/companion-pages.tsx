@@ -37,6 +37,7 @@ import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
 
 import { invoke } from "../lib/api";
+import { readCompanion } from "../lib/companion-buttons";
 import { cn } from "../lib/cn";
 import { ErrorNote } from "./ui";
 
@@ -527,7 +528,7 @@ export function CompanionPageBody({
 }) {
   const query = useQuery({
     queryKey: ["companion:page", page],
-    queryFn: () => invoke<PageReply>("companion:page", { page }),
+    queryFn: () => readCompanion(`page ${page}`, () => invoke<PageReply>("companion:page", { page })),
     enabled: page !== null && !reading,
   });
   const quiet = "py-3 text-center text-caption1 text-fg-muted";
