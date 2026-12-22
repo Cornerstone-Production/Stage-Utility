@@ -6,6 +6,8 @@
 //
 // Apply SERVICE_START_WINDOW_MS to stale readings and their open records when a
 // service start is known. Without any live reading, an open record cannot hold an update.
+// After a plan switch the reading of the plan left is that reading until the plan
+// switched to is read (stageController.getLiveForActivity): its records are still open.
 //
 // The recorders decide whether to record independently in live-service-gate.ts.
 
@@ -53,7 +55,7 @@ export function serviceActivityOf(r: ActivityReadings): ServiceActivity {
 /** The rule, over what this server holds now. */
 export function serviceActivity(): ServiceActivity {
   return serviceActivityOf({
-    live: stageController.getLastLive(),
+    live: stageController.getLiveForActivity(),
     stale: !stageController.liveKnown(),
     nowMs: Date.now(),
     spl: splRecorder.getCurrent(),

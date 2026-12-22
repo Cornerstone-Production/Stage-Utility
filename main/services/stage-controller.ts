@@ -673,6 +673,11 @@ export class StageController {
    *  reading is only ever the live state of the plan it was read for, and the
    *  public page is sent it only while that plan is the one followed. */
   private lastLiveFor: LiveReadFor | null = null;
+  /** The reading of a plan just left, kept for the update guard alone until the
+   *  next read of the plan followed now (setLastLive). Its recorders' open records
+   *  close on that read; until it, an update or restart must still be held for
+   *  them, as it was before the switch. Never shown, recorded or published. */
+  private leftLive: PcoLiveDTO | null = null;
   /** A live read has failed since the last one that succeeded. lastLive is
    *  kept for the displays, but no longer says whether a service is live now:
    *  serviceTimesKnown() answers false until a read succeeds. */
@@ -1757,6 +1762,7 @@ export class StageController {
   private setLastLive(reading: PlanLive | null): void {
     this.lastLive = reading?.live ?? null;
     this.lastLiveFor = reading ? { serviceTypeId: reading.serviceTypeId, planId: reading.planId } : null;
+    this.leftLive = null;
   }
 
   /** After the followed plan or service type moved: the reading of the plan left
@@ -1764,7 +1770,9 @@ export class StageController {
    *  (auto mode re-choosing it, a refresh) keeps it, mid-service included. */
   private dropLiveOfLeftPlan(): void {
     if (this.lastLiveFor && isReadFor(this.lastLiveFor, this.state)) return;
+    const left = this.lastLive ?? this.leftLive;
     this.setLastLive(null);
+    this.leftLive = left;
   }
 
   /** Whether Planning Center's live reading is current: always without Planning
@@ -1805,6 +1813,13 @@ export class StageController {
   /** Latest PCO live snapshot (null if none fetched yet) — for the update-lock guard. */
   getLastLive(): PcoLiveDTO | null {
     return this.lastLive;
+  }
+
+  /** The update guard's reading (service-activity.ts): getLastLive, or after a
+   *  plan switch with no read of the new plan yet, the reading of the plan left,
+   *  which the open records still belong to. Not current: liveKnown() is false. */
+  getLiveForActivity(): PcoLiveDTO | null {
+    return this.lastLive ?? this.leftLive;
   }
 
   /** The latest PCO live snapshot with the plan it was read for, or null: for the

@@ -36,6 +36,8 @@ const { kioskDeviceRoutes } = await import("./routes/kiosk-device-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
 const { pkgVersion } = await import("./updater.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
+const { pcoLive } = await import("./pco-live.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 
 type Ctl = { lastLive: unknown; liveStale: boolean; state: Record<string, unknown> };
 const ctl = stageController as unknown as Ctl;
@@ -216,6 +218,91 @@ describe("whether a service is under way, as every restart and deploy asks it", 
     ctl.lastLive = COUNTDOWN_DAYS_AHEAD;
     const r = await callRoute(kioskDeviceRoutes, `/api/machine-updates/check?machine=mac-2&platform=macos&have=0.0.1`);
     assert.deepEqual(r.json, { version: pkgVersion(), update: true, reason: "Helper 0.0.1. Updating to " + pkgVersion() });
+  });
+});
+
+// A plan switch drops the reading of the plan left: it is not the new plan's live
+// state, so nothing shows, records or publishes it. The recorders' records of that
+// plan stay open until a read of the new plan closes them. While the reads fail,
+// nothing closes them, and past the unknown hold the update guard must still see the
+// reading they belong to, or an update or restart cuts the recording.
+describe("a plan switch while Planning Center's reads fail, a record of the plan left still open", () => {
+  const MIN = 60_000;
+  const svc = pcoServicesApi as unknown as Record<string, unknown>;
+  const liveSvc = pcoLive as unknown as Record<string, unknown>;
+  const planDto = (id: string) => ({ id, title: `Plan ${id}`, seriesTitle: null, sortDate: "2099-11-01T15:00:00Z", dates: "November 1, 2099" });
+  /** Planning Center has left its item; the record of the service is still open, its last samples not saved. */
+  const AFTER_THE_ITEM = { ...IN_AN_ITEM, mode: "none", currentItemId: null, label: null, liveStartAt: null };
+
+  /** Followed plan-a, read it, switch to plan-b, every read of it failing, the clock past the unknown hold. */
+  async function switchedAndFailing(t: TestContext): Promise<number> {
+    captureConsole(t, "log", "warn", "error");
+    const real = { ...svc, getLive: liveSvc.getLive };
+    // The good read below moves the hold's clock; the lapse line is said once per hold, so it goes back.
+    const { lastKnownAt } = ctl as unknown as { lastKnownAt: number };
+    t.after(() => {
+      Object.assign(svc, real);
+      liveSvc.getLive = real.getLive;
+      Object.assign(ctl, { leftLive: null, lastLiveFor: null, lastKnownAt });
+    });
+    svc.listUpcomingPlans = async () => [planDto("plan-a"), planDto("plan-b")];
+    svc.listRecentPlans = async () => [];
+    svc.listTeamMembers = async () => [];
+    svc.listPersonPrepTags = async () => [];
+    setPcoAccount(pcoHttp, "app", "secret");
+    t.mock.timers.enable({ apis: ["Date"], now: NOW.getTime() });
+    ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "plan-a", planMode: "manual" };
+    liveSvc.getLive = async () => AFTER_THE_ITEM;
+    await stageController.fetchLive();
+    await stageController.setPlan("plan-b");
+    assert.equal(stageController.getLastLive(), null, "the switch kept the reading of the plan left, for the displays and the page");
+    liveSvc.getLive = async () => {
+      throw new Error("Planning Center is down");
+    };
+    await assert.rejects(stageController.fetchLive());
+    const now = stageController.unknownHoldEndsAt() + MIN;
+    t.mock.timers.setTime(now);
+    ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now).hour } };
+    return now;
+  }
+
+  /** Each update and restart, as it would go now. */
+  async function held(now: number): Promise<Record<string, boolean>> {
+    const lock = (await callRoute(systemRoutes, "/api/update/lock")).json as { active: boolean };
+    const restart = (await callRoute(systemRoutes, "/api/update/may-restart")).json as { mayRestart: boolean };
+    const auto = stageController.shouldAutoApply(1, new Date(now));
+    return {
+      "update lock (Update now, Restart)": lock.active,
+      "update script restart": !restart.mayRestart,
+      "auto-update": !auto.apply,
+      "page deploy": deployerDeps.serviceActivity().active,
+    };
+  }
+
+  it("holds every update and restart while the record is open", async (t) => {
+    const now = await switchedAndFailing(t);
+    for (const r of recorders) r.current = OPEN_RECORD;
+    assert.deepEqual(serviceActivity(), { active: true, reasons: ["SPL is recording", "Attendance is recording", "Service history is recording"] });
+    assert.deepEqual(await held(now), {
+      "update lock (Update now, Restart)": true,
+      "update script restart": true,
+      "auto-update": true,
+      "page deploy": true,
+    });
+    const apply = await callRoute(systemRoutes, "/api/update/apply", { method: "POST", body: {} });
+    assert.equal(apply.status, 409, "Update now went ahead with a recording open");
+  });
+
+  it("holds none of them for that reason once the record has closed", async (t) => {
+    const now = await switchedAndFailing(t);
+    for (const r of recorders) r.current = CLOSED_RECORD;
+    assert.deepEqual(serviceActivity(), { active: false, reasons: [] });
+    assert.deepEqual(await held(now), {
+      "update lock (Update now, Restart)": false,
+      "update script restart": false,
+      "auto-update": false,
+      "page deploy": false,
+    });
   });
 });
 
