@@ -113,6 +113,60 @@ function busyServer(dir: string): number {
   return pid;
 }
 
+/** Wait, blocking, up to ten seconds for `get` to return something; throws naming `what`.
+ *  Blocking, as runUpdate is, so it can run inside a Case's start(). */
+function waitFor<T>(get: () => T | undefined, what: string): T {
+  for (let i = 0; i < 200; i++) {
+    const v = get();
+    if (v !== undefined) return v;
+    spawnSync("sleep", ["0.05"]);
+  }
+  throw new Error(`no ${what} after ten seconds`);
+}
+
+/** What the server at `url` says its version is, or undefined while nothing answers. */
+function versionAt(url: string): string | undefined {
+  const r = spawnSync("curl", ["-fsS", "--max-time", "2", `${url}/api/version`], { encoding: "utf8" });
+  return r.status === 0 ? (JSON.parse(r.stdout) as { version: string }).version : undefined;
+}
+
+/**
+ * A busy stand-in server (busyServerScript) run from `repo` under a supervisor that
+ * starts it again when it exits, as systemd's Restart=always and launchd's KeepAlive
+ * do for the real one: the update scripts restart the server only by signalling it,
+ * and the relaunch is the service manager's. Bounded to three runs and a stop file.
+ * Returns the first server's URL and pid, every "<pid> <port>" it and its successors
+ * wrote, and an end() that stops the supervisor and ends only processes still running
+ * this file's server.mjs.
+ */
+function supervisedServer(repo: string): { url: string; serverPid: number; started: () => number[]; end: () => void } {
+  const dir = fs.mkdtempSync(path.join(SCRATCH, "supervised-"));
+  const script = busyServerScript(dir);
+  const ports = path.join(dir, "ports");
+  const stop = path.join(dir, "stop");
+  const loop = `i=0; while [ $i -lt 3 ] && [ ! -e "${stop}" ]; do "${process.execPath}" "${script}"; i=$((i+1)); done`;
+  const supervisor = ownProcess(
+    Number(spawnSync("sh", ["-c", `sh -c '${loop}' >/dev/null 2>&1 & echo $!`], { cwd: repo, env: { ...process.env, STANDIN_PORT_FILE: ports }, encoding: "utf8" }).stdout.trim()),
+  );
+  const lines = () => (fs.existsSync(ports) ? fs.readFileSync(ports, "utf8").split("\n").filter((l) => /^\d+ \d+$/.test(l)) : []);
+  const [pid, port] = waitFor(() => lines()[0], "first stand-in server").split(" ").map(Number);
+  const url = `http://127.0.0.1:${port}`;
+  waitFor(() => versionAt(url), `answer from the stand-in at ${url}`);
+  return {
+    url,
+    serverPid: pidOrThrow(pid),
+    started: () => lines().map((l) => Number(l.split(" ")[0])),
+    end: () => {
+      fs.writeFileSync(stop, "");
+      for (const l of lines()) {
+        const owned = ownProcess(pidOrThrow(Number(l.split(" ")[0])));
+        if (owned.identity?.includes(script)) killIfStillOurs(owned);
+      }
+      if (supervisor.identity?.includes(stop)) killIfStillOurs(supervisor);
+    },
+  };
+}
+
 /** A stand-in for a server whose pid another program holds by the restart: once
  *  `trigger` exists it execs `sleep`, keeping its pid under a new command line.
  *  The kernel will not hand a pid on to order; this is the same thing as the
@@ -250,7 +304,9 @@ interface Case {
   fails?: boolean;
   /** Restart for real: no auto-install deferral, a stand-in server pid to signal,
    *  and the URL the script asks whether it may restart. */
-  restart?: { url: string; serverPid?: number };
+  restart?: { url: string; serverPid?: number } | { start: (repo: string) => { url: string; serverPid: number } };
+  /** The version the update commit sets in package.json. */
+  bump?: string;
 }
 
 /** One update, whole: what npm was asked to do, and the run's log as the result file carries it. */
@@ -289,6 +345,7 @@ function runUpdate(
   const other = path.join(dir, "other");
   git(dir, "clone", "-q", origin, other);
   for (const f of c.changes) write(other, f, `changed ${f}\n`);
+  if (c.bump) write(other, "package.json", `{"name":"x","version":"${c.bump}","scripts":{}}\n`);
   git(other, "add", "-A");
   git(other, "commit", "-q", "-m", "second");
   git(other, "push", "-q", "origin", "main");
@@ -299,6 +356,7 @@ function runUpdate(
   }
 
   const bin = stubBin(dir);
+  const server = !c.restart ? undefined : "start" in c.restart ? c.restart.start(repo) : { url: c.restart.url, serverPid: c.restart.serverPid ?? standInServer() };
   const env = {
     ...process.env,
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
@@ -311,7 +369,7 @@ function runUpdate(
     STAGE_UPDATE_CHECKOUT: c.trackSwitch ? "1" : "",
     STAGE_UPDATE_DEFER_RESTART: c.restart ? "" : "1",
     STAGE_UPDATE_RESTART_PENDING: path.join(dir, "restart-pending"),
-    ...(c.restart ? { STAGE_UPDATE_SERVER_URL: c.restart.url, STAGE_UPDATE_SERVER_PID: String(c.restart.serverPid ?? standInServer()) } : {}),
+    ...(server ? { STAGE_UPDATE_SERVER_URL: server.url, STAGE_UPDATE_SERVER_PID: String(server.serverPid) } : {}),
     STAGE_UPDATE_TAG: c.tag?.name ?? "",
     // What the server read from GitHub for the tag: the commit origin tagged, or another one.
     STAGE_UPDATE_TAG_COMMIT: c.tag?.commit === "the-tagged-one" ? second : c.tag?.commit === "another" ? before : "",
@@ -505,6 +563,38 @@ for (const [script, available] of SCRIPT_LIST) {
       } finally {
         g.close();
         stranger.end();
+      }
+    });
+
+    // The whole restart: the script signals the server it started beside, a busy node
+    // process as the real one is, and the service manager's stand-in brings it back
+    // on the commit the update installed.
+    test("a restart the server allows brings it back on the new version", () => {
+      let sup: ReturnType<typeof supervisedServer> | undefined;
+      try {
+        const r = runUpdate(script, {
+          changes: ["README.md"],
+          bump: "1.0.1",
+          tag: { name: "v1.0.1", pushed: true, commit: "the-tagged-one" },
+          restart: {
+            start: (repo) => {
+              sup = supervisedServer(repo);
+              assert.equal(versionAt(sup.url), "1.0.0", "the server answers with the version it started on");
+              return sup;
+            },
+          },
+        });
+        assert.ok(sup);
+        const s = sup;
+        assert.equal(r.head, r.second, "the update is installed");
+        assert.equal(exited(r.serverPid), true, "the old server is signalled and gone");
+        const next = waitFor(() => s.started()[1], "restarted server");
+        assert.notEqual(next, r.serverPid);
+        assert.equal(alive(next), true, "the restarted server runs");
+        assert.equal(waitFor(() => versionAt(s.url), "answer from the restarted server"), "1.0.1", "and answers with the new version");
+        assert.equal(r.restartPending, false, "nothing is left pending");
+      } finally {
+        sup?.end();
       }
     });
 
