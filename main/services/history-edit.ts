@@ -133,12 +133,42 @@ function forgetAll(...serviceKeys: string[]): void {
  */
 const edits = new WriteQueue();
 function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
-  return (...args) => edits.enqueue(() => edit(...args));
+  return async (...args) => {
+    refuseWhileImporting();
+    return edits.enqueue(() => edit(...args));
+  };
 }
 
-/** Run `fn` on the edits' queue. For an archive import, which rewrites the
- *  records and the raw folders a merge reads and rewrites: run beside one, it
- *  wrote rows into a source folder the merge then deleted. */
+/** What a History edit, or a second import, is told while an archive import runs. */
+export const IMPORT_RUNNING = "An archive import is running. Try again when it finishes.";
+
+/** An archive import is running, from its upload being unpacked to its end. */
+let importRunning = false;
+
+/**
+ * Refused at once rather than queued: an import takes minutes, the browser
+ * gives up on an edit after 15 s, and an edit queued behind the import applied
+ * long after the operator was told it had timed out.
+ */
+function refuseWhileImporting(): void {
+  if (importRunning) throw new Refused(IMPORT_RUNNING, 409);
+}
+
+/** Run an archive import. While it runs, History edits and a second import are refused (IMPORT_RUNNING). */
+export async function asArchiveImport<R>(fn: () => Promise<R>): Promise<R> {
+  refuseWhileImporting();
+  importRunning = true;
+  try {
+    return await fn();
+  } finally {
+    importRunning = false;
+  }
+}
+
+/** Run `fn` on the edits' queue, behind any edit already in it. For an archive
+ *  import, which rewrites the records and the raw folders a merge reads and
+ *  rewrites: run beside one, it wrote rows into a source folder the merge then
+ *  deleted. */
 export function oneArchiveWriteAtATime<R>(fn: () => Promise<R>): Promise<R> {
   return edits.enqueue(fn);
 }

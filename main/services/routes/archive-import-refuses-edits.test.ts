@@ -1,0 +1,108 @@
+// While an archive import runs, a History edit was queued behind it with no
+// deadline: the browser gave up at 15 s with a message that did not mention the
+// import, and the edit applied minutes later anyway. It is now refused at once,
+// 409, saying an import is running; so is a second import. Driven through the
+// real routes, with the import held at a file write by wrapping fs.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import fsp from "node:fs/promises";
+import * as path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { captureConsole } from "../fixtures/capture-console.js";
+
+tempDataDir("archive-import-refuses-edits-", { home: true });
+
+const { historyRoutes } = await import("./history-routes.js");
+const { archiveRoutes } = await import("./archive-routes.js");
+const { callRoute } = await import("./route-harness.js");
+const { IMPORT_RUNNING } = await import("../history-edit.js");
+const { splHistoryStore } = await import("../spl-history-store.js");
+const { attendanceStore } = await import("../attendance-store.js");
+const { sampleArchive } = await import("../archive/sample-archive.js");
+const { serviceDirPath } = await import("../archive/archive-paths.js");
+const { buildArchive } = await import("../archive/archive-bundle.js");
+
+const DATE = "2026-11-01";
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const timedOut = Symbol("timed out");
+
+function spl(serviceKey: string, planTitle: string) {
+  return { serviceKey, serviceTypeId: "st1", serviceTypeName: "Sunday", planId: "p1", planTitle, seriesTitle: null,
+    serviceDate: DATE, serviceTimeId: "t1", serviceTimeStartsAt: null, meterId: null, metricKey: null,
+    startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z`, items: [] } as never;
+}
+function att(serviceKey: string, startMin: number) {
+  const t = (m: number) => new Date(Date.parse(`${DATE}T14:00:00.000Z`) + m * 60_000).toISOString();
+  return {
+    serviceKey, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday", seriesTitle: null,
+    serviceDate: DATE, serviceTimeId: serviceKey, serviceTimeStartsAt: t(0), startedAt: t(startMin), serviceStartedAt: t(startMin),
+    endedAt: t(startMin + 2), samples: [0, 1].map((i) => ({ t: t(startMin + i), attendance: 10 * i, occupancy: 10 * i })),
+    attendanceBaseline: 0, totalAttendance: 10, peakAttendance: 10, peakOccupancy: 10, minOccupancy: 0, lastAttendance: 10, lastOccupancy: 10,
+  } as never;
+}
+
+test("a History edit, or a second import, sent while an import runs is refused at once and never applied", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const K = "st1:pI:t1";
+  await splHistoryStore.upsert(spl(K, "Plan"));
+  sampleArchive.recordSpl({ serviceKey: K, serviceDate: DATE }, "i1", "Song", { dbA: 70 });
+  await sampleArchive.flush();
+  const zip = await buildArchive();
+  await splHistoryStore.upsert(spl(K, "Plan (edited)"));
+  const A = "st1:pI:a", T = "st1:pI:b";
+  await attendanceStore.upsert(att(T, 0));
+  await attendanceStore.upsert(att(A, 10));
+
+  // Hold the import at its write into K's folder.
+  const dir = serviceDirPath(K, DATE);
+  const realRename = fsp.rename;
+  let arrive!: () => void;
+  const arrived = new Promise<void>((resolve) => (arrive = resolve));
+  let go!: () => void;
+  const going = new Promise<void>((resolve) => (go = resolve));
+  let fired = false;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    if (!fired && String(to).startsWith(dir + path.sep)) {
+      fired = true;
+      arrive();
+      await going;
+    }
+    return (realRename as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    go();
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  });
+  const importing = callRoute(archiveRoutes, "/api/archive/import", { method: "POST", raw: zip, headers: { "x-archive-mode": "merge" } });
+  assert.equal(await Promise.race([arrived.then(() => null), importing.then(() => "the import never reached the folder")]), null);
+
+  const merge = await Promise.race([
+    callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: A, targetKey: T } }),
+    wait(1_000).then(() => timedOut),
+  ]);
+  assert.notEqual(merge, timedOut, "the merge was queued behind the import, not refused");
+  assert.equal((merge as { status: number }).status, 409);
+  assert.deepEqual((merge as { json: unknown }).json, { error: IMPORT_RUNNING });
+
+  const second = await Promise.race([
+    callRoute(archiveRoutes, "/api/archive/import", { method: "POST", raw: zip, headers: { "x-archive-mode": "merge" } }),
+    wait(1_000).then(() => timedOut),
+  ]);
+  assert.notEqual(second, timedOut, "a second import waited behind the first");
+  assert.equal((second as { status: number }).status, 409);
+  assert.deepEqual((second as { json: unknown }).json, { error: IMPORT_RUNNING });
+
+  go();
+  const done = await importing;
+  assert.equal(done.status, 200, done.body);
+  await wait(50);
+  assert.ok(await attendanceStore.get(A), "the refused merge applied after the import ended");
+
+  // Once it has ended, edits go through again.
+  const after = await callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: A, targetKey: T } });
+  assert.equal(after.status, 200, after.body);
+});

@@ -113,8 +113,10 @@ decision, and it is one choice for the whole import:
 | **Replace mine** | discard the local copy of each and take the archive's |
 
 The choice applies only to services that actually differ, so the result matches the
-count shown. An import waits for a History edit or merge in progress, and one
-started during an import waits for it.
+count shown. An import waits for a History edit or merge already in progress.
+While it runs, from the upload to the end, a History edit or merge, or a second
+import, is refused at once with `409` "An archive import is running. Try again
+when it finishes." rather than waiting behind it.
 
 **Do not import an archive exported before a History merge.** The import does not
 know about merges, so the service that was merged away arrives as new and comes

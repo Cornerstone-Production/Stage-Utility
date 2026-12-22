@@ -52,7 +52,7 @@ import {
 } from "./archive-check.js";
 import { atomicWrite } from "../write-queue.js";
 import { HoldStoppedError, sampleArchive } from "./sample-archive.js";
-import { assertSaved, heldByRecorder, oneArchiveWriteAtATime } from "../history-edit.js";
+import { asArchiveImport, assertSaved, heldByRecorder, oneArchiveWriteAtATime } from "../history-edit.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
 import {
@@ -525,7 +525,8 @@ export async function importArchive(
   opts: { mode?: ServiceDisposition } = {},
 ): Promise<ImportResult> {
   // On the History edits' queue: a merge running beside it deleted what it wrote.
-  return withBundle(zip, (bundle) => oneArchiveWriteAtATime(() => importBundle(bundle, opts.mode ?? "skip")));
+  // Edits arriving while it runs are refused, not queued behind it.
+  return asArchiveImport(() => withBundle(zip, (bundle) => oneArchiveWriteAtATime(() => importBundle(bundle, opts.mode ?? "skip"))));
 }
 
 /** What an import stopped by a recording says of each raw file it did not write. */
