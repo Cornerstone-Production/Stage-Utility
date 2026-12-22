@@ -76,18 +76,28 @@ describe("process exit paths", () => {
   });
 });
 
-// Every call that restarts this server, or starts an update or restore that ends in
-// a restart, found by the type checker (an `as` import or a method read off any
-// instance is still the call). The exitForRestart entries are what holds each
-// restart path to going through it. The update lock is the question each must answer
-// first (service-activity.ts restartLock); a route answers it with lockAllows,
-// which update-lock-route.test.ts drives for each. A call not in this list fails
-// here until it is listed with how the lock holds it, or why it need not.
+// Every reference to a member or function that restarts this server, or starts an
+// update or restore that ends in one, found by the type checker, which binds a
+// name to its declaration: an `as` import, a method read off any instance, a
+// string key (`updater["restart"]()`) and a destructured name
+// (`const { restart } = updater`) are all seen. A reference that is not itself a
+// call (`const go = updater.restart`, `.bind`, that destructuring) is listed as
+// "(not called)" and so needs a line here too. The exitForRestart entries are what
+// holds each restart path to going through it. The update lock is the question each
+// must answer first (service-activity.ts restartLock); a route answers it with
+// lockAllows, which update-lock-route.test.ts drives for each. A reference not in
+// this list fails here until it is listed with how the lock holds it, or why it
+// need not.
 //
-// Proven red: deleting `lockAllows(...)` from the restart route, or keeping the call
-// and dropping its answer, fails the second test; a new `updater.restart()`
-// anywhere, or a config restore's exitForRestart swapped for a bare timed exit,
-// fails the first.
+// Not seen, whatever is written: the updater handed to a parameter typed
+// structurally (`{ restart(): unknown }`) and called there, which names no
+// reference to the member; and an element access by a key that is not one string.
+//
+// Proven red: deleting `lockAllows(...)` from the restart route, keeping the call
+// and dropping its answer, or moving `if (!lockAllows(...)) return` into a nested
+// block, fails the second test; a new `updater.restart()` anywhere, a config
+// restore's exitForRestart swapped for a bare timed exit, and a new route calling
+// `updater["restart"]()` or a destructured `restart`, fail the first.
 const RESTART_CALLS = [
   // Restoring a recall goes through apply; reached only from the recall route below.
   "main/services/config-snapshot.ts:recall ConfigSnapshotService.apply",
@@ -136,28 +146,28 @@ describe("calls that restart the server", () => {
     );
   });
 
-  it("each one in a route comes after `if (!lockAllows(...)) return` in the same route", () => {
+  it("each one in a route comes after `if (!lockAllows(...)) return`, a statement of the block that holds it", () => {
     const lockAllows = program.topLevel("main/services/routes/system-routes.ts", "lockAllows");
     const inRoutes = found.filter((r) => r.at.startsWith("main/services/routes/"));
     assert.ok(inRoutes.length > 0);
+    // Asked AND obeyed: a lockAllows whose answer is dropped gates nothing.
+    const refuses = (statement: ts.Statement): boolean => {
+      if (!ts.isIfStatement(statement) || !ts.isReturnStatement(statement.thenStatement)) return false;
+      const not = statement.expression;
+      return ts.isPrefixUnaryExpression(not) && not.operator === ts.SyntaxKind.ExclamationToken && ts.isCallExpression(not.operand) && program.checker.getSymbolAtLocation(not.operand.expression) === lockAllows;
+    };
+    // A check inside another block (`if (x) { if (!lockAllows(...)) return; }`) runs
+    // only sometimes, so only a statement that comes before the one holding the call,
+    // in a block around it and no further out than its function, gates it.
+    const gated = (node: ts.Node): boolean => {
+      for (let child = node; !ts.isFunctionLike(child.parent); child = child.parent) {
+        const parent = child.parent;
+        if (ts.isBlock(parent) && parent.statements.slice(0, parent.statements.indexOf(child as ts.Statement)).some(refuses)) return true;
+      }
+      return false;
+    };
     for (const r of inRoutes) {
-      // The route's block: the then-branch of the nearest `if` holding the call.
-      let block: ts.Node | undefined = r.node;
-      while (block && !(ts.isIfStatement(block.parent) && block.parent.thenStatement === block)) block = block.parent;
-      assert.ok(block, `${r.at} ${r.name} is not inside a route's if block`);
-      // Asked AND obeyed: a lockAllows whose answer is dropped gates nothing.
-      const refuses = (call: ts.CallExpression): boolean => {
-        const not = call.parent;
-        const branch = not.parent;
-        return ts.isPrefixUnaryExpression(not) && not.operator === ts.SyntaxKind.ExclamationToken && ts.isIfStatement(branch) && branch.expression === not && ts.isReturnStatement(branch.thenStatement);
-      };
-      let gated = false;
-      const visit = (n: ts.Node): void => {
-        if (ts.isCallExpression(n) && n.end <= r.node.pos && program.checker.getSymbolAtLocation(n.expression) === lockAllows && refuses(n)) gated = true;
-        ts.forEachChild(n, visit);
-      };
-      visit(block);
-      assert.ok(gated, `${r.at} ${r.name} (line ${r.node.getSourceFile().getLineAndCharacterOfPosition(r.node.pos).line + 1}) runs without "if (!lockAllows(...)) return" before it`);
+      assert.ok(gated(r.node), `${r.at} ${r.name} (line ${r.node.getSourceFile().getLineAndCharacterOfPosition(r.node.pos).line + 1}) runs without "if (!lockAllows(...)) return" as a statement before it in its own block`);
     }
   });
 });
