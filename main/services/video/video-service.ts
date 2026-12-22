@@ -486,6 +486,10 @@ class VideoService {
    *  with relayAnswered. */
   private reconciledFeedIds = new Set<string>();
 
+  /** The `<id>-listen` paths the last reconcile named as failed: the feed keeps its picture, and only that path's
+   *  WHEP is refused until a retry sets it up. Emptied with reconciledFeedIds. */
+  private failedListenPaths = new Set<string>();
+
   private pollTimer: NodeJS.Timeout | null = null;
 
   allowedKinds(): ReadonlySet<VideoSourceKind> {
@@ -879,6 +883,7 @@ class VideoService {
     this.polledSinceRunning = false;
     this.relayAnswered = false;
     this.reconciledFeedIds = new Set();
+    this.failedListenPaths = new Set();
     this.requestedAt.clear();
     this.unansweredSince.clear();
     this.versionAnnounced = false;
@@ -929,6 +934,7 @@ class VideoService {
     this.polledSinceRunning = false;
     this.relayAnswered = false;
     this.reconciledFeedIds = new Set();
+    this.failedListenPaths = new Set();
     // A request made to the previous process says nothing about whether
     // this one could dial the source.
     this.requestedAt.clear();
@@ -1426,7 +1432,7 @@ class VideoService {
     }
     if (kind === "whip" && !(feed.source.kind === "push" && feed.source.protocol === "whip")) return { refuse: 404 };
     if (this.snapshot.relay.state !== "running") return { refuse: 503, error: RELAY_NOT_RUNNING };
-    if (!this.reconciledFeedIds.has(owner)) return { refuse: 503, error: RELAY_NOT_GIVEN_FEED };
+    if (!this.reconciledFeedIds.has(owner) || (isListen && this.failedListenPaths.has(feedId))) return { refuse: 503, error: RELAY_NOT_GIVEN_FEED };
     const { ports } = this.snapshot.relay;
     return kind === "hls"
       ? { host: "127.0.0.1", port: ports.hls, owner, path: `/${feedId}` }
@@ -1689,6 +1695,7 @@ class VideoService {
       // readiness poll.
       if (generation === this.relayGeneration) {
         this.reconciledFeedIds = new Set(feeds.map((f) => f.id));
+        this.failedListenPaths = new Set();
         this.relayAnswered = true;
       }
       const decision = this.sparseOutage.ok("reconcile", Date.now());
@@ -1708,6 +1715,7 @@ class VideoService {
       if (err instanceof RelayReconcileError && generation === this.relayGeneration) {
         const failed = new Set(err.failedPaths);
         this.reconciledFeedIds = new Set(feeds.filter((f) => !failed.has(f.id)).map((f) => f.id));
+        this.failedListenPaths = new Set(err.failedPaths.filter(isReservedFeedId));
         this.relayAnswered = true;
         void this.pollOnce();
       }

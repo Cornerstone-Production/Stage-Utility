@@ -307,6 +307,8 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   // Preview target for the /api/propresenter/thumbnail proxy.
   private activeUuid: string | null = null;
   private slideIdxZero: number | null = null;
+  /** The slide's preview key as the status reports it (`slidePreviewKey`). */
+  private previewKey: string | null = null;
 
   // Macro-name cache, per instance. See listMacros.
   private macroCache: { at: number; names: string[] } | null = null;
@@ -411,6 +413,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   protected override teardown(): void {
     this.activeUuid = null;
     this.slideIdxZero = null;
+    this.previewKey = null;
     // Everything learned belongs to the machine being left.
     this.playlistUuid = null;
     this.playlistItems = [];
@@ -438,10 +441,12 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     req?.destroy();
   }
 
-  /** Current thumbnail source for the proxy route, or null when unavailable. */
-  getThumbnailTarget(): { host: string; port: number; uuid: string; index: number } | null {
-    if (!this.host || !this.port || !this.activeUuid || this.slideIdxZero == null) return null;
-    return { host: this.host, port: this.port, uuid: this.activeUuid, index: this.slideIdxZero };
+  /** Current thumbnail source for the proxy route, or null when unavailable.
+   *  `key` is the status's `slidePreviewKey`: it names the arrangement as well as
+   *  the slide, so a reorder is a different image to a cache keyed by it. */
+  getThumbnailTarget(): { host: string; port: number; uuid: string; index: number; key: string } | null {
+    if (!this.host || !this.port || !this.activeUuid || this.slideIdxZero == null || !this.previewKey) return null;
+    return { host: this.host, port: this.port, uuid: this.activeUuid, index: this.slideIdxZero, key: this.previewKey };
   }
 
   /** One-shot connectivity check for the Integrations "Test connection" button. */
@@ -1018,6 +1023,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       this.activeUuid && idxZeroRaw != null
         ? `${this.activeUuid}:${arrUuid ?? ""}:${idxZeroRaw}`
         : null;
+    this.previewKey = slidePreviewKey;
 
     return {
       connected: true,
