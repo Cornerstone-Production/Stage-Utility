@@ -29,6 +29,7 @@ import { afterEach, beforeEach, describe, it, mock, type TestContext } from "nod
 
 import type { PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { readForState } from "./fixtures/live-dto.js";
 
 tempDataDir("stage-mode-drop-ramp-", { home: true });
 
@@ -87,16 +88,16 @@ function live(atMs: number, occ: string, startsAt: number, itemId: string | null
 
 async function tick(atMs: number, occ: string, startsAt: number, itemId: string | null) {
   mock.timers.setTime(atMs);
-  await attendanceRecorder.onLiveTick(live(atMs, occ, startsAt, itemId));
+  await attendanceRecorder.onLiveTick(live(atMs, occ, startsAt, itemId), readForState(stageController.getState()));
 }
 
 /** One tick to all three recorders, in live-poller.ts order. */
 async function tickAll(atMs: number, occ: string, startsAt: number, itemId: string | null) {
   mock.timers.setTime(atMs);
   const dto = live(atMs, occ, startsAt, itemId);
-  await splRecorder.onLiveTick(dto);
-  await attendanceRecorder.onLiveTick(dto);
-  await serviceTimelineRecorder.onLiveTick(dto);
+  await splRecorder.onLiveTick(dto, readForState(stageController.getState()));
+  await attendanceRecorder.onLiveTick(dto, readForState(stageController.getState()));
+  await serviceTimelineRecorder.onLiveTick(dto, readForState(stageController.getState()));
 }
 
 describe("a mode drop straight into the next occurrence's arrival ramp", () => {
@@ -174,9 +175,9 @@ describe("a mode drop straight into the next occurrence's arrival ramp", () => {
     // The 9am's ticks carry no occurrence (a cache miss), so its record is keyed by the date.
     const noOcc = (atMs: number, itemId: string) => ({ ...live(atMs, "9am", NINE, itemId), serviceTimeId: null, serviceTimeStartsAt: null }) as PcoLiveDTO;
     mock.timers.setTime(NINE);
-    await attendanceRecorder.onLiveTick(noOcc(NINE, "welcome"));
+    await attendanceRecorder.onLiveTick(noOcc(NINE, "welcome"), readForState(stageController.getState()));
     mock.timers.setTime(NINE + 59 * MIN);
-    await attendanceRecorder.onLiveTick(noOcc(NINE + 59 * MIN, "message"));
+    await attendanceRecorder.onLiveTick(noOcc(NINE + 59 * MIN, "message"), readForState(stageController.getState()));
     assert.equal(rec.currentKey, keyFor("2026-11-22"));
 
     for (const m of [0, 4, 8, 12, 20]) await tick(DROP + m * MIN, "11am", ELEVEN, null);

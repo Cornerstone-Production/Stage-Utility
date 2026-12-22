@@ -172,7 +172,9 @@ be edited into shape through the editor is visible rather than silent.
 
 Automation → Access → **Calling commands** mints one token per caller. The token is
 shown **once** — only a SHA-256 of it is stored — so a lost one is replaced, not
-recovered. Revoke them individually, which is why each has a label.
+recovered. Revoke them individually, which is why each has a label. Revoking asks
+first, and says that whatever calls with that token, Home Assistant included, stops
+working.
 
 The same token is required by `POST /api/action/invoke`, and by minting or revoking
 a token, for anything that is not a browser request from this server's own pages —

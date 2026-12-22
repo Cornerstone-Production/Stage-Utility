@@ -234,7 +234,7 @@ describe("release.yml", () => {
 
   it("signs in a job of its own that installs and runs nothing it does not list", () => {
     assert.ok(jobs["sign"], "no sign job");
-    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["helper", "release"]);
+    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["helper", "helper-fallback", "release"]);
     assert.ok((jobs["sign"].if ?? "").includes("always()") && (jobs["sign"].if ?? "").includes("needs.release.outputs.published == 'true'"));
     // Exactly these steps, and the signing step runs exactly these commands.
     assert.deepEqual(sign.map(stepId), [
@@ -270,6 +270,7 @@ describe("release.yml", () => {
 
   const signStep = sign.find((s) => s.name === "Sign the update payloads");
   const create = artifacts.find((s) => s.run?.includes("gh release create"));
+  const choose = artifacts.find((s) => s.name === "Choose the release's assets");
   const LAUNCHER = Buffer.from("Write-Output 'launcher'\n");
 
   it("signs the tagged launcher, not the workspace's, and the helper's zips after they are fetched", () => {
@@ -308,10 +309,10 @@ describe("release.yml", () => {
     assert.equal(fetchSigs.with?.["path"], "sig-dist");
     assert.equal(fetchSigs.if, "${{ needs.sign.result == 'success' }}");
     assert.ok(needsOf(jobs["artifacts"]).includes("sign"));
-    assert.ok(artifacts.indexOf(fetchSigs) < artifacts.indexOf(create!));
+    assert.ok(artifacts.indexOf(fetchSigs) < artifacts.indexOf(choose!));
   });
 
-  /** The create step's shell with `gh` stood in for; the files it attached and what it said. */
+  /** The choose and create steps' shells with `gh` stood in for; the files attached and what they said. */
   function runCreate(populate: () => void): { status: number | null; err: string; attached: string[] } {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-sign-bin-"));
     try {
@@ -326,19 +327,18 @@ describe("release.yml", () => {
       // The create step checks the tag on GitHub; here it is where the release job pushed it.
       const { commit } = pushedTag(tree);
       const script = create!.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md"));
-      const r = spawnSync("bash", ["-c", script], {
-        cwd: tree,
-        encoding: "utf8",
-        env: { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tmp, COMMIT: commit },
-      });
+      const env = { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tmp, COMMIT: commit };
+      const chosen = spawnSync("bash", ["-c", choose!.run!], { cwd: tree, encoding: "utf8", env });
+      assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
+      const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env });
       const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-      return { status: r.status, err: r.stderr + r.stdout, attached: args.filter((a) => /^(dist|helper-dist|sig-dist)\//.test(a)).sort() };
+      return { status: r.status, err: chosen.stderr + chosen.stdout + r.stderr + r.stdout, attached: args.filter((a) => /^(dist|helper-dist|sig-dist)\//.test(a)).sort() };
     } finally {
       fs.rmSync(bin, { recursive: true, force: true });
     }
   }
   const sigOf = (name: string, bytes: Buffer | string, key = KEY) => payload(`sig-dist/${name}.sig`, key.sign(bytes));
-  const UNSIGNED = /::error title=Release signing::v1\.2\.3 is published WITHOUT signatures: (.+)\. Every Mac helper and Windows kiosk refuses an unsigned update/;
+  const UNSIGNED = /::error title=Release signing::no signature is attached to v1\.2\.3: (.+)\. Every Mac helper and Windows kiosk refuses an unsigned update/;
 
   it("attaches a whole set that verifies to the one release-create call", () => {
     const r = runCreate(() => {
@@ -347,7 +347,7 @@ describe("release.yml", () => {
       sigOf("kiosk-windows.ps1", LAUNCHER);
     });
     assert.equal(r.status, 0, r.err);
-    assert.doesNotMatch(r.err, /WITHOUT signatures/);
+    assert.doesNotMatch(r.err, /no signature is attached/);
     assert.deepEqual(r.attached, ["dist/stage-utility-1.2.3-linux-x64.tar.gz", "helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/kiosk-windows.ps1.sig"]);
   });
 
@@ -360,7 +360,9 @@ describe("release.yml", () => {
     ["a signature by another key", () => sigOf("kiosk-windows.ps1", LAUNCHER, OTHER_KEY), /sig-dist\/kiosk-windows\.ps1\.sig is missing or does not verify/],
     ["a signature of other bytes", () => sigOf("kiosk-windows.ps1", "Write-Output 'not the tagged one'\n"), /does not verify/],
   ] as const) {
-    it(`still publishes the archives, with no signature attached and an error, for ${label}`, () => {
+    // A beta (PRE=true); a stable release missing them is stopped by the completeness
+    // check (scripts/release-workflow-helper.test.ts).
+    it(`still publishes a beta's archives, with no signature attached and an error, for ${label}`, () => {
       const r = runCreate(populate);
       assert.equal(r.status, 0, r.err);
       assert.match(r.err, UNSIGNED);

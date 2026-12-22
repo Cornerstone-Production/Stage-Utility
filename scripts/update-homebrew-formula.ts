@@ -9,22 +9,31 @@
 // Reads the checksums scripts/build-artifacts.sh wrote rather than re-hashing
 // anything, so the formula can only ever agree with what was actually built.
 //
-//   node scripts/update-homebrew-formula.ts <version> --sums path/to/SHA256SUMS
+//   node scripts/update-homebrew-formula.ts <version> --sums path/to/SHA256SUMS [--into <dir>]
 //
 // SHA256SUMS is local to the build (scripts/build-artifacts.sh writes it beside the
 // archives), not a release asset, and is always a path, never fetched here.
+//
+// The formula is written into <dir> (the tap's Formula/ in release.yml), as
+// stage-utility.rb for a release or stage-utility-beta.rb for a prerelease; without
+// --into, into packaging/homebrew/. A stable formula already at a higher stable version is
+// left as it is: a stopped stable release re-run after a newer one shipped must not
+// move every Homebrew install back.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { compareTags, parseTag } from "../main/services/release-tags.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FORMULA = path.join(ROOT, "packaging", "homebrew", "stage-utility.rb");
 
 const version = process.argv[2];
 const sumsArg = process.argv.indexOf("--sums");
-if (!version || sumsArg === -1 || !process.argv[sumsArg + 1]) {
-  console.error("usage: update-homebrew-formula.ts <version> --sums <SHA256SUMS>");
+const intoArg = process.argv.indexOf("--into");
+if (!version || sumsArg === -1 || !process.argv[sumsArg + 1] || (intoArg !== -1 && !process.argv[intoArg + 1])) {
+  console.error("usage: update-homebrew-formula.ts <version> --sums <SHA256SUMS> [--into <dir>]");
   console.error("  the file is written by scripts/build-artifacts.sh, beside the archives it built");
   process.exit(1);
 }
@@ -65,8 +74,16 @@ if (missing.length) {
 // when someone on the beta track tried to update. The only differences are the
 // class name and the conflict declaration.
 const isPrerelease = version.includes("-");
-const BETA_FORMULA = path.join(ROOT, "packaging", "homebrew", "stage-utility-beta.rb");
-const target = isPrerelease ? BETA_FORMULA : FORMULA;
+
+/**
+ * The formula's top-level `version "…"` line: what precedes the quoted version, the
+ * version, and the line's end. The one reader of that line, for writing it, anchoring
+ * beside it and reading what a formula already holds.
+ */
+const VERSION_LINE = /^(\s*version\s+)"([^"]+)"(\n)/m;
+const versionIn = (formula: string): string | undefined => VERSION_LINE.exec(formula)?.[2];
+const outDir = intoArg === -1 ? path.dirname(FORMULA) : path.resolve(process.argv[intoArg + 1]!);
+const target = path.join(outDir, isPrerelease ? "stage-utility-beta.rb" : "stage-utility.rb");
 
 let src = fs.readFileSync(FORMULA, "utf8");
 if (isPrerelease) {
@@ -80,19 +97,15 @@ if (isPrerelease) {
     // Anchored on the top-level `version` line, NOT on the first `url` - the
     // first url sits inside a per-platform block, and conflicts_with is only
     // valid at formula scope.
-    const anchor = /^(\s*version\s+"[^"]+"\n)/m;
-    if (!anchor.test(src)) {
+    if (versionIn(src) === undefined) {
       console.error("[homebrew] could not find the version line to anchor conflicts_with");
       process.exit(1);
     }
-    src = src.replace(
-      anchor,
-      '$1  conflicts_with "stage-utility", because: "both install a stage-utility binary"\n',
-    );
+    src = src.replace(VERSION_LINE, (line) => `${line}  conflicts_with "stage-utility", because: "both install a stage-utility binary"\n`);
   }
 }
 // A replacer function: in a replacement string `$&` and `$1` are substitution patterns.
-src = src.replace(/^(\s*version\s+)"[^"]+"/m, (_full, before: string) => `${before}"${version}"`);
+src = src.replace(VERSION_LINE, (_line, lead: string, _held: string, end: string) => `${lead}"${version}"${end}`);
 
 // Each sha256 sits directly under the url naming its platform, so anchor on that
 // rather than on ordering — a reordered formula must not silently mis-assign a
@@ -136,10 +149,20 @@ try {
   // No formula yet is the create case. Anything else is a real failure.
   if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
 }
-if (existing === src) {
+const held = existing === null ? undefined : versionIn(existing);
+const heldTag = held ? parseTag(`v${held}`) : null;
+const newTag = parseTag(`v${version}`);
+// Only a stable version blocks: a prerelease version in the stable formula (the
+// template's own placeholder is one) is no release to protect, and is written over.
+const heldStable = heldTag !== null && heldTag.pre.length === 0;
+if (!isPrerelease && heldTag && heldStable && newTag && compareTags(heldTag, newTag) > 0) {
+  console.log(`[homebrew] ${path.basename(target)} is at ${held}, newer than ${version}; leaving it there rather than moving every Homebrew install back`);
+} else if (existing === src) {
   console.log(`[homebrew] ${path.basename(target)} already at ${version}`);
 } else {
+  fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(target, src);
+  if (!isPrerelease && heldTag && !heldStable) console.log(`[homebrew] ${path.basename(target)} held the prerelease version ${held}, which is not a stable release to keep; writing ${version} over it`);
   const what = isPrerelease ? "beta formula" : "formula";
   console.log(`[homebrew] ${what} updated to ${version} (${PLATFORMS.length} platforms)`);
 }

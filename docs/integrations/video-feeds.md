@@ -164,7 +164,9 @@ actually change.
 ## Ports and the firewall
 
 The relay listens on seven ports, all editable on that same card in
-**Advanced**:
+**Advanced**. A running relay restarts on changed ports and drops every publisher, so
+**Save** asks first, naming how many live feeds drop and that they reconnect. It does
+not ask when no feed is live or nothing changed:
 
 | Port | Default | Protocol | Reaches | Carries |
 |---|---|---|---|---|

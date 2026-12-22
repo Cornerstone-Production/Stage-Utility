@@ -23,6 +23,7 @@ import * as path from "node:path";
 
 import type { PcoLiveDTO } from "../types/stage.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { readForState } from "./fixtures/live-dto.js";
 
 const TMP = tempDataDir("stage-early-item-", { home: true });
 
@@ -81,9 +82,9 @@ async function tickNoItem(atMs: number, occ: string) {
     serviceTimeId: occ,
     serviceTimeStartsAt: START.has(occ) ? iso(START.get(occ)!) : null,
   } as PcoLiveDTO;
-  await splRecorder.onLiveTick(live);
-  await attendanceRecorder.onLiveTick(live);
-  await serviceTimelineRecorder.onLiveTick(live);
+  await splRecorder.onLiveTick(live, readForState(stageController.getState()));
+  await attendanceRecorder.onLiveTick(live, readForState(stageController.getState()));
+  await serviceTimelineRecorder.onLiveTick(live, readForState(stageController.getState()));
 }
 
 async function tick(atMs: number, occ: string, itemId: string, opts: { since?: number; serviceEnded?: boolean } = {}) {
@@ -104,9 +105,9 @@ async function tick(atMs: number, occ: string, itemId: string, opts: { since?: n
     serviceEnded: opts.serviceEnded ?? false,
     beforeServiceStart: false,
   };
-  await splRecorder.onLiveTick(live);
-  await attendanceRecorder.onLiveTick(live);
-  await serviceTimelineRecorder.onLiveTick(live);
+  await splRecorder.onLiveTick(live, readForState(stageController.getState()));
+  await attendanceRecorder.onLiveTick(live, readForState(stageController.getState()));
+  await serviceTimelineRecorder.onLiveTick(live, readForState(stageController.getState()));
 }
 
 /** Planning Center on one airing from `fromMs` until `toMs`, polled every two
