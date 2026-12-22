@@ -8,6 +8,7 @@
 // stay: two boxes on one service overlap, so combining them would count the same
 // sound twice. (The raw CSVs merge by whole row, so a rebuild can recompute it.)
 
+import { cellsUnder } from "../csv.js";
 import type { AttendanceSample } from "../../types/history.js";
 import { alignAttendance, attendanceStats, finiteOrNull, frameOffset, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
 
@@ -496,7 +497,10 @@ export function mergeCsv(mine: string, theirs: string, parse: (t: string) => str
   const header = a[0];
   if (header.length !== b[0].length || !header.every((h, i) => h === b[0][i])) return null;
 
-  const rowKey = (r: string[]) => JSON.stringify(r);
+  // Keyed on the cells under the header (a torn row's glued tail cut, as
+  // History Merge's rewrite cuts it), so a row an earlier merge trimmed still
+  // matches the untrimmed copy in an older archive.
+  const rowKey = (r: string[]) => JSON.stringify(cellsUnder(header, r));
   // Copies of each row this box holds that an incoming copy has not yet matched.
   const unmatched = new Map<string, number>();
   for (const r of a.slice(1)) unmatched.set(rowKey(r), (unmatched.get(rowKey(r)) ?? 0) + 1);

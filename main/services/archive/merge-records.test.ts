@@ -865,3 +865,12 @@ test("a run taken from a machine with another primary reading is read in this re
   assert.equal(c!.metrics.Peak!.max, 112, "C's Peak is kept, under its own name");
   assert.equal(withoutPrimaryReading, 1);
 });
+
+test("CSV merge matches a row an earlier merge cut to the header's width against its glued original", () => {
+  const head = encodeRow(["at", "id", "item", "db"]);
+  // An old torn write glued the next row onto this one: six cells under four.
+  const glued = head + "2026-10-02T09:00:01.000Z,i1,So2026-10-02T09:00:02.000Z,i1,Song,81\n";
+  const cut = head + encodeRow(["2026-10-02T09:00:01.000Z", "i1", "So2026-10-02T09:00:02.000Z", "i1"]);
+  assert.equal(parseRows(mergeCsv(cut, glued, parseRows, encodeRow) as string).length, 2, "re-importing the pre-merge archive adds no row");
+  assert.equal(parseRows(mergeCsv(glued, cut, parseRows, encodeRow) as string).length, 2, "and the other way round");
+});
