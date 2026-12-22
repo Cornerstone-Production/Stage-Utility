@@ -50,6 +50,48 @@ const FILES = allStores()
   .map((s) => s.filename)
   .sort();
 
+/** The kinds each store reads, by the registry: a seeded file of one of them
+ *  is never moved aside, whatever it holds. A keyed store declares none; its
+ *  old single file is split or set aside as `.migrated`, never `.corrupt-*`. */
+const kindOf = (v: unknown) => (Array.isArray(v) ? "list" : v !== null && typeof v === "object" ? "object" : "other");
+const registered = new Map(allStores().map((s) => [s.filename, s]));
+const keeps = (file: string, json: string) => (registered.get(file)!.jsonKinds ?? []).some((k) => k === "other" || k === kindOf(JSON.parse(json)));
+
+/**
+ * DataStore files no plain boot reads: a file of the wrong kind in one is moved
+ * aside on its first read, which an empty install never makes. Every other
+ * DataStore file of the wrong kind must be moved aside at boot, and the wait
+ * below holds the server up until its copy and the line naming it are both in.
+ * Sorted, one per line, with what reads it.
+ */
+const NOT_READ_AT_BOOT = [
+  "baptism-triggers.json", // a baptism moment in a live plan
+  "kiosk-devices.json", // a kiosk's discovery probe or its routes
+  "layout-groups.json", // the layout library's routes
+  "layout-templates.json", // the layout library's routes
+  "presets.json", // a slot preset applied, listed or saved
+  "servicecue-config.json", // the ServiceCue routes and a publish
+  "servicecue-layouts.json", // the ServiceCue routes, a view export or import
+  "servicecue-roles.json", // the ServiceCue routes, a layout migration
+  "stageplot-drafts.json", // the stage plot editor's routes
+  "update-notices.json", // an update applied or announced
+  "video-ffmpeg.json", // the video routes
+];
+
+/** Of those, the ones something outside the test can read during a boot: a
+ *  kiosk on the LAN probing for a server, an update check finding a release.
+ *  Either may move the file aside, so these are never held to "not moved".
+ *  Sorted, one per line. */
+const READ_FROM_OUTSIDE = [
+  "kiosk-devices.json",
+  "update-notices.json",
+];
+
+/** The registry says a boot moves this file aside: a DataStore that does not
+ *  keep its kind, read at boot. A per-service file of a keyed store is not a
+ *  registered file, and is never expected to move. */
+const movesAside = (c: Case) => registered.get(c.file)?.kind === "file" && !keeps(c.file, c.json) && !NOT_READ_AT_BOOT.includes(c.file);
+
 /**
  * The right-kind cases a start-up migration rewrites, as observed. Each is a
  * store's own reading of junk of the kind it keeps, not a crash, and is listed
@@ -126,14 +168,23 @@ async function run(c: Case, into?: string): Promise<Outcome> {
   writeFileSync(target, c.json);
   const before = bytesOf(target);
   // A copy aside is set by the line that names it, in the same read: wait for
-  // that line, since a store read after the server listens says it late.
+  // that line, since a store read after the server listens says it late. Where
+  // the file must be moved aside, wait for the copy too: before the store reads
+  // there is no copy, and "every copy is named" holds over none of them.
   const base = path.basename(c.file);
-  const named = (output: string) => copiesOf(dir, c.file).filter((f) => f.includes(".corrupt-")).every((f) => output.includes(`Moved aside to ${f}`));
+  const mustMove = movesAside(c);
+  const named = (output: string) => {
+    const corrupt = copiesOf(dir, c.file).filter((f) => f.includes(".corrupt-"));
+    return (corrupt.length > 0 || !mustMove) && corrupt.every((f) => output.includes(`Moved aside to ${f}`));
+  };
   const booted = await bootServer(dir, 120_000, named);
   const added = copiesOf(dir, c.file);
   let addedAgain: string[] = [];
   // Boot again only where the first boot set a copy aside: a copy made on
-  // every start fills the data dir on a box that restarts nightly.
+  // every start fills the data dir on a box that restarts nightly. Not
+  // settled: a store finding its file gone says nothing, so there is no line to
+  // wait on, and a second copy set by a store read after the server listens can
+  // land after this kill.
   if (booted.ended === "listening" && added.length > 0) {
     await bootServer(dir, 120_000);
     addedAgain = copiesOf(dir, c.file).filter((f) => !added.includes(f));
@@ -202,6 +253,7 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
   it("the registry is read: this is not an empty table", () => {
     // Floor only: the registry test owns the exact list of stores.
     assert.ok(FILES.length >= 30, `only ${FILES.length} store files: ${FILES.join(", ")}`);
+    assert.deepEqual(READ_FROM_OUTSIDE.filter((f) => !NOT_READ_AT_BOOT.includes(f)), [], "READ_FROM_OUTSIDE names a store not in NOT_READ_AT_BOOT");
   });
 
   // Its own limit: the runner's per-test default (two minutes) is shorter than
@@ -209,11 +261,6 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
   it("starts, serves /api/state, moves a wrong-kind file aside whole, and sets at most one copy aside, once", { timeout: 900_000 }, async () => {
     const cases: Case[] = FILES.flatMap((file) => VALUES.map(([what, json]) => ({ file, what, json })));
     const outcomes = await pool(cases, 2, (c) => run(c));
-    // The kinds each store reads, by the registry: a seeded file of one of them
-    // is never moved aside, whatever it holds.
-    const kindOf = (v: unknown) => (Array.isArray(v) ? "list" : v !== null && typeof v === "object" ? "object" : "other");
-    const readKinds = new Map(allStores().map((s) => [s.filename, s.jsonKinds ?? []]));
-    const keeps = (file: string, json: string) => readKinds.get(file)!.some((k) => k === "other" || k === kindOf(JSON.parse(json)));
     const failures: string[] = [];
     const rewritten: string[] = [];
     outcomes.forEach((o, i) => {
@@ -228,12 +275,21 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
       if (o.booted.stateStatus !== 200) failures.push(`${name}: /api/state answered ${o.booted.stateStatus}`);
       if (o.wrongKind && !o.keptAside) failures.push(`${name}: read as the wrong kind, and its bytes not kept in a .corrupt- copy: ${o.added.join(", ")}`);
       if (o.corrupt.length > 0 && keeps(c.file, c.json)) failures.push(`${name}: a file of the kind its store keeps was moved aside`);
+      if (o.corrupt.length === 0 && movesAside(c)) failures.push(`${name}: not moved aside, though its store does not keep that kind and is read at boot (or list it in NOT_READ_AT_BOOT, saying what reads it)`);
       if (o.corrupt.length > 0 && !o.keptAside) failures.push(`${name}: moved aside to ${o.corrupt.join(", ")} without the line that says it held the wrong kind and names the copy`);
       if (o.changed && !o.wrongKind) rewritten.push(name);
       if (o.added.length > 1) failures.push(`${name}: set aside ${o.added.length} copies: ${o.added.join(", ")}`);
       if (o.addedAgain.length > 0) failures.push(`${name}: the next start set aside another: ${o.addedAgain.join(", ")}`);
     });
+    // A listed store a plain boot does read after all moves every wrong-kind
+    // file aside: it comes off the list, so the wait covers it. So does a name
+    // with no wrong-kind case here, a store renamed or gone.
+    const readAfterAll = NOT_READ_AT_BOOT.filter((file) => !READ_FROM_OUTSIDE.includes(file)).filter((file) => {
+      const wrongKind = outcomes.filter((_, i) => cases[i]!.file === file && !keeps(file, cases[i]!.json));
+      return wrongKind.every((o) => o.corrupt.length > 0);
+    });
     assert.deepEqual(failures, []);
+    assert.deepEqual(readAfterAll, [], "read at boot after all, or no longer a store: take these off NOT_READ_AT_BOOT");
     assert.deepEqual(rewritten.sort(), REWRITTEN, "the right-kind files a start rewrote are not the ones listed");
   });
 });

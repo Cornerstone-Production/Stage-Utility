@@ -18,7 +18,7 @@ export interface Booted {
   ended: number | "listening" | "timeout";
   /** The status /api/state answered with, or null when it was never asked. */
   stateStatus: number | null;
-  /** Everything it printed, stdout and stderr together. */
+  /** Everything it printed, stdout and stderr together, over every attempt. */
   output: string;
 }
 
@@ -29,17 +29,22 @@ export interface Booted {
 export async function bootServer(dir: string, timeoutMs = 60_000, settled?: (output: string) => boolean): Promise<Booted> {
   // A free port is free when asked, not when the server binds it: under a full
   // suite another boot can take it in between. Only that is tried again; any
-  // other way a start ends is the test's answer.
+  // other way a start ends is the test's answer. An attempt that lost its port
+  // still read the stores (the server retries the port for a minute first), so
+  // a file it moved aside is on disk with its line in that attempt's output:
+  // the output is carried into the next attempt, not dropped.
+  let earlier = "";
   for (let attempt = 1; ; attempt++) {
-    const booted = await bootOnce(dir, timeoutMs, settled);
-    if (attempt === 3 || booted.ended === "listening" || !booted.output.includes("EADDRINUSE")) return booted;
+    const booted = await bootOnce(dir, timeoutMs, settled, earlier);
+    if (attempt === 3 || booted.ended === "listening" || !booted.output.slice(earlier.length).includes("EADDRINUSE")) return booted;
+    earlier = booted.output;
   }
 }
 
 const SETTLE_MS = 15_000;
 const QUIET_MS = 1_000;
 
-async function bootOnce(dir: string, timeoutMs: number, settled?: (output: string) => boolean): Promise<Booted> {
+async function bootOnce(dir: string, timeoutMs: number, settled: ((output: string) => boolean) | undefined, earlier: string): Promise<Booted> {
   const port = await tcpPort();
   const child = spawn(process.execPath, ["--import", "tsx", path.join(ROOT, "server.ts")], {
     cwd: ROOT,
@@ -56,7 +61,7 @@ async function bootOnce(dir: string, timeoutMs: number, settled?: (output: strin
   // just before it is not lost. Listened for from the start: a process that
   // ended on its own may have closed before the kill.
   const closed = new Promise((r) => child.once("close", r));
-  let output = "";
+  let output = earlier;
   let stateStatus: number | null = null;
   const ended = await new Promise<Booted["ended"]>((resolve) => {
     let asked = false;
