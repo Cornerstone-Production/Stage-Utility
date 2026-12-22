@@ -12,7 +12,8 @@ import { FIXED_DOC_KEYS } from "../types/servicecue-publish.js";
 import { FakeReceiver, waitFor } from "./fixtures/publish-receiver.js";
 import { fixtureSource, fixtureState, PLANS } from "./fixtures/publish-source.js";
 import { framesOf, freezeClock, harness, installPublisherHooks, lastPut, logs, MANUAL, passTime, publishAll, sleep, TOKEN } from "./fixtures/publisher-harness.js";
-import { backoffMs, ServiceCuePublisher } from "./servicecue-publisher.js";
+import { ServiceCuePublisher } from "./servicecue-publisher.js";
+import { backoffMs } from "./timers.js";
 import type { ServiceCueConfig, ServiceCueLayout } from "../types/stage.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
 

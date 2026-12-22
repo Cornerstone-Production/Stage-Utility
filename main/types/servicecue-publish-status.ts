@@ -136,6 +136,9 @@ export interface DeployStatus {
   now: number;
 }
 
+/** Whether the old page was asked to forget its copy, and said it would. */
+export type DropResult = { ok: true } | { ok: false; message: string };
+
 /** What GET and POST /api/servicecue/publish answer. */
 export interface PublishSettingsDTO {
   enabled: boolean;
@@ -151,7 +154,7 @@ export interface PublishSettingsDTO {
    * address: whether the old page was asked to drop its copy and agreed. A failure here means
    * that page may still show the last rundown it was sent.
    */
-  dropped?: { ok: true } | { ok: false; message: string };
+  dropped?: DropResult;
   /** On the answer to a change of address that removed the Cloudflare account ID and API token saved for the old one. */
   deployRemoved?: true;
   /** "Generate new token" while it runs, null otherwise. */

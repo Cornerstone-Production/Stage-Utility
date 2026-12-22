@@ -81,7 +81,7 @@ import type {
   UpcomingPlansDTO,
 } from "../types/stage.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
-import type { PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
+import type { DropResult, PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
 import { WriteQueue } from "./write-queue.js";
 import { armTimeout, backoffMs, cleared, clearedInterval } from "./timers.js";
 import { FIXED_DOC_KEYS, FRAME_DOCS, PUBLISH_UPCOMING_DAYS, assetContentType, isFrameChannel, rundownKey, type FrameChannel, type PublicState } from "../types/servicecue-publish.js";
@@ -140,10 +140,6 @@ export const DEFAULT_TIMINGS: PublisherTimings = {
   requestTimeoutMs: PUBLISH_REQUEST_TIMEOUT_MS,
 };
 
-// Re-exported for servicecue-deployer.ts, which still imports it from here; the
-// formula itself is timers.ts's.
-export { backoffMs };
-
 // ── What the publisher reads ─────────────────────────────────────────────────
 
 /**
@@ -191,9 +187,6 @@ interface Target {
   origin: PublishOrigin;
   token: string;
 }
-
-/** Whether the old page was asked to forget its copy, and said it would. */
-export type DropResult = { ok: true } | { ok: false; message: string };
 
 type CycleOutcome = "done" | "skip";
 
