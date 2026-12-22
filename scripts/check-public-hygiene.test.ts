@@ -23,7 +23,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { BINARY_FORMATS, findViolations, formatFinding, listTrackedFiles, loadPrivateTerms } from "./check-public-hygiene.ts";
+import { ALLOWED_IPV4, BINARY_FORMATS, findViolations, formatFinding, listTrackedFiles, loadPrivateTerms } from "./check-public-hygiene.ts";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "check-public-hygiene.ts");
 
@@ -169,7 +169,15 @@ describe("the address, email and path rules at their edges", () => {
     /* 16 */ `fine: ${host("stage", "local")} ${host("Stage", "local")} .env.local settings.local.json \${name}.local -ax::${host("fe801", "home.arpa")}`,
     /* 17 */ `windows: ${["c:", "users", "jdoe", "x"].join("\\")} and ${["C:", "Users", "jdoe", "x"].join("\\\\\\\\")}`,
     /* 18 */ `credentials, not an address: https://x-access-token:${"t".repeat(8)}@github.com/o/r but ${email("jane", "corp.com")}`,
+    /* 19 */ `192.168.0 is no placeholder net: ${ip(192, 168, 0, 50)} and ${ip(192, 168, 0, 1)} fail; ${ip(192, 168, 0, 0)}/16 and ${ip(192, 168, 0, 123)} are named`,
   ].join("\n");
+
+  it("allows exactly these whole addresses, sorted, one per line", () => {
+    assert.deepEqual(
+      [...ALLOWED_IPV4],
+      [ip(169, 254, 169, 254), ip(192, 168, 0, 0), ip(192, 168, 0, 123)],
+    );
+  });
 
   it("reports exactly these findings", () => {
     const repo = makeRepo({ "rules.md": RULES });
@@ -193,6 +201,8 @@ describe("the address, email and path rules at their edges", () => {
       `rules.md:17: home path ${["C:", "Users", "jdoe"].join("\\\\\\\\")}`,
       `rules.md:17: home path ${["c:", "users", "jdoe"].join("\\")}`,
       `rules.md:18: email address ${email("jane", "corp.com")}`,
+      `rules.md:19: private IPv4 ${ip(192, 168, 0, 1)}`,
+      `rules.md:19: private IPv4 ${ip(192, 168, 0, 50)}`,
     ]);
   });
 });

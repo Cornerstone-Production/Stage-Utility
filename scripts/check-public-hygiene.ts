@@ -82,18 +82,26 @@ export const ALLOW_MARKER = "hygiene-allow";
  *
  *   192.168.1   the placeholder for "a machine on the LAN" in fixtures and docs
  *   10.0.0      the placeholder for "some other network" (tests that need two)
- *   192.168.0   RossTalk's documented default device address (192.168.0.123) and
- *               the `192.168.0.0/16` firewall rule in INSTALL.md
+ *
+ * 192.168.0 is not a placeholder net: only the two addresses in ALLOWED_IPV4 are.
  */
-export const PLACEHOLDER_NETS = ["10.0.0", "192.168.0", "192.168.1"];
+export const PLACEHOLDER_NETS = ["10.0.0", "192.168.1"];
 
 /**
- * Whole addresses that name no machine of anyone's. Each needs a reason.
+ * Whole addresses that name no machine of anyone's, sorted, one per line. Each
+ * needs a reason.
  *
  *   169.254.169.254   the cloud-metadata endpoint every provider serves; the same
  *                     everywhere, and what an SSRF test has to name
+ *   192.168.0.0       the network address in the `192.168.0.0/16` firewall rule in
+ *                     INSTALL.md
+ *   192.168.0.123     RossTalk's documented default device address
  */
-const ALLOWED_IPV4 = new Set(["169.254.169.254"]);
+export const ALLOWED_IPV4: readonly string[] = [
+  "169.254.169.254",
+  "192.168.0.0",
+  "192.168.0.123",
+];
 
 const PRIVATE_IPV4 = new RegExp(
   "(?<![\\d.])(?:" +
@@ -480,7 +488,7 @@ function lineFindings(line: string, prepared: PreparedTerms): { message: string;
   const out: { message: string; term?: number }[] = [];
   for (const m of line.matchAll(PRIVATE_IPV4)) {
     const net = m[0].split(".").slice(0, 3).join(".");
-    if (!PLACEHOLDER_NETS.includes(net) && !ALLOWED_IPV4.has(m[0])) out.push({ message: `private IPv4 ${m[0]}` });
+    if (!PLACEHOLDER_NETS.includes(net) && !ALLOWED_IPV4.includes(m[0])) out.push({ message: `private IPv4 ${m[0]}` });
   }
   for (const m of line.matchAll(IPV6_CANDIDATE)) {
     if (net.isIPv6(m[0]) && ipv6Fails(m[0])) out.push({ message: `IPv6 address ${m[0]}` });

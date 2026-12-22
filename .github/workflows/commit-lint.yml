@@ -53,6 +53,7 @@ jobs:
           # A heuristic reminder, not a gate: warns when a fix, perf or polish
           # shares a file with a feat commit from this release cycle. See
           # scripts/check-beta-only.ts for what it catches and what it
-          # cannot. Always exits 0.
+          # cannot. Exits 0 whatever it finds; a missing base ref exits 2 and
+          # a git failure exits 1, so a broken step is red rather than silent.
           git fetch -q origin "$BASE_REF"
           node scripts/check-beta-only.ts "origin/$BASE_REF"

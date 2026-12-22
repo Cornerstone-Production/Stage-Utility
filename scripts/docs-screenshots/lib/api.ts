@@ -10,6 +10,7 @@ export type Api = ReturnType<typeof makeApi>;
 export function makeApi(base: string) {
   async function call(method: string, path: string, body?: unknown): Promise<any> {
     const res = await fetch(`${base}${path}`, {
+      signal: AbortSignal.timeout(30_000),
       method,
       headers: body === undefined ? {} : { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),

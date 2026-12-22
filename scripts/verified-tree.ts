@@ -33,6 +33,18 @@ export function trustedRun(run: { head_sha?: unknown; html_url?: unknown }): { s
   return sha && url ? { sha, url } : null;
 }
 
+/**
+ * The jobs link of a run, or null. It is fetched with the token, so it is not taken from the
+ * API's answer: it is `${api}/repos/${repo}/actions/runs/<id>/jobs` and nothing else, where <id>
+ * is the run's own id from its trusted link. A `jobs_url` that says anything different (another
+ * host, another repository, another path) is refused, never followed.
+ */
+export function jobsUrlOf(run: { jobs_url?: unknown }, runUrl: string, api: string, repo: string): string | null {
+  const id = /\/actions\/runs\/(\d+)$/.exec(runUrl)?.[1];
+  const expected = `${api}/repos/${repo}/actions/runs/${id}/jobs`;
+  return id && run.jobs_url === expected ? expected : null;
+}
+
 /** The release.yml jobs that make up the gate (every job a verified tree skips), as the Actions API names them. verified-tree.test.ts derives the list from the workflow. */
 export const GATE_JOBS = ["verify lint, type-check, build", "verify tests (1/4)", "verify tests (2/4)", "verify tests (3/4)", "verify tests (4/4)"];
 
@@ -74,8 +86,11 @@ export function sameButVersion(from: string, cwd = process.cwd()): boolean {
   return true;
 }
 
+/** How long one Actions API read may take; this script only ever saves the gate a run, so it gives up rather than hold the release. */
+const API_TIMEOUT_MS = 30_000;
+
 async function getJson(url: string, token: string | undefined): Promise<any> {
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
+  const res = await fetch(url, { signal: AbortSignal.timeout(API_TIMEOUT_MS), headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
   if (!res.ok) throw new Error(`${url} answered ${res.status}`);
   return res.json();
 }
@@ -100,7 +115,12 @@ export async function findVerified({
   for (const run of list.workflow_runs ?? []) {
     const trusted = trustedRun(run);
     if (!trusted || !sameButVersion(trusted.sha, cwd)) continue;
-    const { jobs } = await getJson(`${run.jobs_url}?per_page=100`, token);
+    const jobsUrl = jobsUrlOf(run, trusted.url, api, repo ?? "");
+    if (!jobsUrl) {
+      console.log(`::warning title=Gate::run ${trusted.url} names a jobs link that is not ${api}'s, so it is not trusted.`);
+      continue;
+    }
+    const { jobs } = await getJson(`${jobsUrl}?per_page=100`, token);
     if (gatePassed(jobs ?? [])) return trusted;
   }
   return null;

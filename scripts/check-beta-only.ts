@@ -18,10 +18,10 @@
 // the bug ever reached a released version — see docs/contributing.md,
 // "Beta-only: true".
 //
-// This is a heuristic and a warning, not a gate: it ALWAYS exits 0. Flagged
-// commits are still printed loudly, and get a GitHub Actions `::warning::`
+// This is a heuristic and a warning, not a gate: a flagged commit never fails it.
+// Flagged commits are still printed loudly, and get a GitHub Actions `::warning::`
 // annotation when running in Actions, so they are hard to miss without ever
-// failing the job.
+// failing the job. Only a usage error (no base ref) exits non-zero, with 2.
 //
 //   node scripts/check-beta-only.ts <base-ref>
 
@@ -36,7 +36,8 @@ const PATCH_TYPES = new Set<string>(COMMIT_TYPE_FILE.patch.filter((t) => !FEAT_T
 const typeOf = (subject: string) => parseSubject(subject)?.type ?? "";
 
 function git(args: string[]): string {
-  return execFileSync("git", args, { encoding: "utf8" });
+  // No output cap: Node's default (1 MiB) is smaller than one release cycle's log, and a cycle only grows.
+  return execFileSync("git", args, { encoding: "utf8", maxBuffer: Infinity });
 }
 
 function lastStableTag(): string | null {
@@ -50,29 +51,28 @@ function lastStableTag(): string | null {
   return tags.find((t) => !t.includes("-")) ?? null;
 }
 
-function commitFiles(sha: string): string[] {
-  // -z: git quotes a non-ASCII or special file name unless the list is NUL-separated.
-  return git(["show", "--name-only", "-z", "--format=", sha])
-    .split("\0")
-    .filter(Boolean);
+interface CommitRecord {
+  sha: string;
+  subject: string;
+  body: string;
+  files: string[];
 }
 
 /**
- * feat: commits since the stable tag, each with the files they touched, so a
- * fix's files can be checked against them for overlap.
+ * Every non-merge commit in `range`, with its subject, body and files, in ONE git
+ * read: a release cycle is hundreds of commits, and a process per commit per field
+ * took minutes. Records start at RS and the fields are NUL-separated; `-z` also
+ * keeps git from quoting a non-ASCII or special file name.
  */
-function featCommitsSince(stableTag: string): { sha: string; subject: string; files: string[] }[] {
-  const shas = git(["log", "--no-merges", "--format=%H", `${stableTag}..HEAD`])
-    .split("\n")
-    .filter(Boolean);
-
-  const feats: { sha: string; subject: string; files: string[] }[] = [];
-  for (const sha of shas) {
-    const subject = git(["log", "-1", "--format=%s", sha]).trim();
-    if (!FEAT_TYPES.has(typeOf(subject))) continue;
-    feats.push({ sha, subject, files: commitFiles(sha) });
-  }
-  return feats;
+function readCommits(range: string): CommitRecord[] {
+  return git(["log", "--no-merges", "--name-only", "-z", "--format=%x1e%H%x00%s%x00%b%x00", range])
+    .split("\x1e")
+    .filter(Boolean)
+    .map((record) => {
+      const [sha = "", subject = "", body = "", , first = "", ...rest] = record.split("\0");
+      // The format's last NUL is followed by an empty field and a newline before the first name, whatever -z says.
+      return { sha: sha.trim(), subject: subject.trim(), body, files: [first.replace(/^\n/, ""), ...rest].filter(Boolean) };
+    });
 }
 
 export interface BetaOnlyCandidate {
@@ -82,21 +82,12 @@ export interface BetaOnlyCandidate {
 }
 
 export function findBetaOnlyCandidates(base: string, stableTag: string): BetaOnlyCandidate[] {
-  const feats = featCommitsSince(stableTag);
-
-  const shas = git(["log", "--no-merges", "--format=%H", `${base}..HEAD`])
-    .split("\n")
-    .filter(Boolean);
+  const feats = readCommits(`${stableTag}..HEAD`).filter((c) => FEAT_TYPES.has(typeOf(c.subject)));
 
   const flagged: BetaOnlyCandidate[] = [];
-  for (const sha of shas) {
-    const subject = git(["log", "-1", "--format=%s", sha]).trim();
+  for (const { sha, subject, body, files } of readCommits(`${base}..HEAD`)) {
     if (!PATCH_TYPES.has(typeOf(subject))) continue;
-
-    const body = git(["log", "-1", "--format=%b", sha]);
     if (BETA_ONLY_TRAILER.test(body)) continue;
-
-    const files = commitFiles(sha);
     if (files.length === 0) continue;
 
     const sharedWith: BetaOnlyCandidate["sharedWith"] = [];
@@ -117,8 +108,10 @@ export function findBetaOnlyCandidates(base: string, stableTag: string): BetaOnl
 function main() {
   const base = process.argv[2];
   if (!base) {
+    // A usage error is not a finding: a workflow that lost its base ref would otherwise
+    // pass having checked nothing.
     console.error("Usage: node scripts/check-beta-only.ts <base-ref>");
-    process.exitCode = 0;
+    process.exitCode = 2;
     return;
   }
 
