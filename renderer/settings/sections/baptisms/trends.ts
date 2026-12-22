@@ -1,12 +1,18 @@
 // The arithmetic behind the Baptisms Trends card, with no React or DOM, like
 // history-trends/trends.ts. By the time a BaptismTrendPoint arrives it is one point
 // per SERVICE (trends-card.tsx groups sessions by `serviceKey`), so there is no
-// day-grouping. TREND_WINDOW and MIN_PRIOR_DAYS are history's.
+// day-grouping. TREND_WINDOW and MIN_PRIOR_DAYS carry over UNCHANGED:
+// the last eight services against the eight before, and fewer than three
+// prior services means no change figure rather than a misleading one.
 //
-// COMPARABLE_ABOVE is not reused: it is typed by TrendMeasure (attendance/sound),
-// and three of these four tiles compare an absolute clock delta, which has no
-// zero-basis floor. Only the count tile divides, and pctChange already refuses a
-// basis at or below zero.
+// COMPARABLE_ABOVE does NOT carry over. It is typed Record<TrendMeasure,
+// number>, and TrendMeasure is "attendance" | "sound" — neither is a baptism.
+// Widening that union for one more caller would make a future attendance/sound
+// change think about baptisms too. It also does not fit here: three of these
+// four tiles compare an ABSOLUTE clock delta ("+4s"), which never divides and
+// so has no zero-basis floor to set; only the count tile divides, and
+// pctChange (reused from trends-card.tsx) already refuses to divide by a basis
+// at or below zero on its own.
 
 import { MIN_PRIOR_DAYS, TREND_WINDOW, mean } from "../history-trends/trends";
 
