@@ -118,7 +118,7 @@ test("an import that is refused leaves History edits and imports accepted", asyn
     raw: new TextEncoder().encode("this is not a zip"),
     headers: { "x-archive-mode": "merge" },
   });
-  assert.ok(refused.status >= 400, `a corrupt archive was not refused: ${refused.status} ${refused.body}`);
+  assert.ok((refused.status ?? 0) >= 400, `a corrupt archive was not refused: ${refused.status} ${refused.body}`);
 
   const A = "st1:pR:a", T = "st1:pR:b";
   await attendanceStore.upsert(att(T, 0));
