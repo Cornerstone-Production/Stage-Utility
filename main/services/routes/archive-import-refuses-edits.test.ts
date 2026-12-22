@@ -88,6 +88,18 @@ test("a History edit, or a second import, sent while an import runs is refused a
   assert.equal((merge as { status: number }).status, 409);
   assert.deepEqual((merge as { json: unknown }).json, { error: IMPORT_RUNNING });
 
+  // The baptism-only rebuild is not on the edits' queue. Run beside an import
+  // it planned from the store before the import's sessions landed and applied
+  // after, by id, so a session the import added could be replaced by the
+  // rebuilt one that the rebuild's own rules (newer, disagreeing) would keep.
+  const rebuild = await Promise.race([
+    callRoute(historyRoutes, "/api/baptism/rebuild", { method: "POST", body: { serviceKey: K } }),
+    wait(1_000).then(() => timedOut),
+  ]);
+  assert.notEqual(rebuild, timedOut, "the baptism rebuild waited behind the import");
+  assert.equal((rebuild as { status: number }).status, 409);
+  assert.deepEqual((rebuild as { json: unknown }).json, { error: IMPORT_RUNNING });
+
   const second = await Promise.race([
     callRoute(archiveRoutes, "/api/archive/import", { method: "POST", raw: zip, headers: { "x-archive-mode": "merge" } }),
     wait(1_000).then(() => timedOut),

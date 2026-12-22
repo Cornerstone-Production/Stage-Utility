@@ -1168,6 +1168,9 @@ export interface BaptismRebuildOutcome {
 
 /** Baptism-only Rebuild from raw shares planning and applying with rebuildServiceRecords. The merge can re-add a deleted session, as the confirmation says. */
 export async function rebuildServiceBaptisms(serviceKey: string): Promise<BaptismRebuildOutcome> {
+  // Not on the edits' queue, so refused here: beside an import it planned from
+  // the sessions before the import's landed and applied after, by id.
+  refuseWhileImporting();
   await assertEditable("rebuilt", serviceKey);
 
   const serviceDate = await serviceDateOf(serviceKey);
