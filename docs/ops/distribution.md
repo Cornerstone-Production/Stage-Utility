@@ -194,6 +194,15 @@ Re-running the failed jobs of a beta published short builds what failed but cann
 attach it: the artifacts job finds the release published, skips creating it, and the
 check names the gap again, from the release's own assets.
 
+A draft is not a published release. With assets, `gh release create` makes a draft,
+uploads to it and then publishes it; a run cancelled or killed part way leaves the
+draft. Its re-run deletes the draft (never the tag) and creates the release whole,
+through the same check, and says so on the run page:
+
+```
+[release] v1.31.1 has a draft release, left by a create that stopped part way; deleting the draft (not the tag) to create the release whole
+```
+
 #### Recovering a stopped stable release
 
 **The release job succeeded** (the usual case, a helper build or the signing that

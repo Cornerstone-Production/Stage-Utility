@@ -578,6 +578,109 @@ describe("the helper's download reaches the release", () => {
   });
 });
 
+// `gh release create` with assets makes a draft, uploads, then publishes. A run killed part
+// way leaves the draft, and `gh release view` finds a draft by its tag: read as published,
+// the create and the check were skipped and the job went green with nothing published.
+describe("a draft left by an interrupted create counts as not published", () => {
+  const existing = jobs["artifacts"].steps?.find((st) => st.id === "existing");
+
+  /**
+   * The step's own shell with `gh` stood in for. `releases` is what GitHub holds for the
+   * tag, in the order `gh release view` finds them ("draft" or "published"); `delete`
+   * drops the first. Returns the step's outputs and every gh call made.
+   */
+  function runExisting(releases: string[], viewError?: string) {
+    assert.ok(existing?.run, "no step asks whether the release is published");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-existing-"));
+    try {
+      const state = path.join(dir, "state");
+      const log = path.join(dir, "gh.log");
+      const output = path.join(dir, "output");
+      fs.writeFileSync(state, releases.map((r) => `${r}\n`).join(""));
+      fs.writeFileSync(output, "");
+      fs.writeFileSync(
+        path.join(dir, "gh"),
+        [
+          "#!/bin/bash",
+          'echo "$*" >> "$GH_LOG"',
+          'if [ -n "${VIEW_ERROR:-}" ]; then echo "$VIEW_ERROR" >&2; exit 1; fi',
+          'first=$(head -n 1 "$STATE")',
+          'case "$1 $2" in',
+          '  "release view")',
+          '    if [ -z "$first" ]; then echo "release not found" >&2; exit 1; fi',
+          '    [ "$3 $4 $5 $6" = "v1.2.3 --json isDraft --jq" ] || { echo "unexpected: $*" >&2; exit 2; }',
+          '    if [ "$first" = draft ]; then echo true; else echo false; fi ;;',
+          '  "release delete")',
+          '    if [ "$first" != draft ]; then echo "would delete a published release" >&2; exit 3; fi',
+          '    tail -n +2 "$STATE" > "$STATE.n" && mv "$STATE.n" "$STATE" ;;',
+          '  *) echo "unexpected: $*" >&2; exit 2 ;;',
+          "esac",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const r = spawnSync("bash", ["-c", existing.run], {
+        encoding: "utf8",
+        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, GH_LOG: log, STATE: state, GITHUB_OUTPUT: output, V: "1.2.3", ...(viewError ? { VIEW_ERROR: viewError } : {}) },
+      });
+      const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+      return { status: r.status, out: r.stdout + r.stderr, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean), calls, left: fs.readFileSync(state, "utf8").split("\n").filter(Boolean) };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const VIEW = "release view v1.2.3 --json isDraft --jq .isDraft";
+  const DELETE = "release delete v1.2.3 --yes";
+
+  it("deletes the draft, never its tag, and says the release is not published, so it is chosen, checked and created whole", () => {
+    const r = runExisting(["draft"]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=false"]);
+    assert.deepEqual(r.calls, [VIEW, DELETE, VIEW]);
+    assert.deepEqual(r.left, []);
+    assert.match(r.out, /\[release\] v1\.2\.3 has a draft release, left by a create that stopped part way/);
+  });
+
+  it("finds a published release beside a stale draft, and does not create it again", () => {
+    const r = runExisting(["draft", "published"]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=true"]);
+    assert.deepEqual(r.calls, [VIEW, DELETE, VIEW]);
+  });
+
+  it("leaves a published release alone", () => {
+    const r = runExisting(["published"]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=true"]);
+    assert.deepEqual(r.calls, [VIEW]);
+  });
+
+  it("creates a release that is not there", () => {
+    const r = runExisting([]);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(r.outputs, ["exists=false"]);
+    assert.deepEqual(r.calls, [VIEW]);
+  });
+
+  it("stops, deciding nothing, when GitHub cannot be read or the drafts do not go", () => {
+    const unread = runExisting([], "HTTP 502: Bad Gateway");
+    assert.equal(unread.status, 1, unread.out);
+    assert.deepEqual(unread.outputs, []);
+    assert.match(unread.out, /::error::could not tell whether v1\.2\.3 is published/);
+    const stuck = runExisting(["draft", "draft", "draft", "draft"]);
+    assert.equal(stuck.status, 1, stuck.out);
+    assert.deepEqual(stuck.outputs, []);
+    assert.match(stuck.out, /::error::v1\.2\.3 still has a draft release after deleting three/);
+  });
+
+  it("gates the choice, the create and the check's source on that answer", () => {
+    const steps = jobs["artifacts"].steps ?? [];
+    assert.equal(steps.find((st) => st.name === "Choose the release's assets")?.if, "steps.existing.outputs.exists == 'false'");
+    assert.equal(steps.find((st) => st.run?.includes("gh release create"))?.if, "steps.existing.outputs.exists == 'false'");
+    assert.equal(steps.find((st) => st.name === "Check the release is complete")?.env?.["PUBLISHED"], "${{ steps.existing.outputs.exists }}");
+  });
+});
+
 describe("the helper jobs hold only the permissions they use", () => {
   it("the gate and the build read the repository and nothing else", () => {
     // The workflow's default is contents: read; these say so themselves.

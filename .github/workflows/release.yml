@@ -980,6 +980,16 @@ jobs:
       # create: the run skips the create rather than failing on it, and the check
       # below names what the release is missing. A stable release the check
       # stopped is not published yet, so its rerun creates it.
+      #
+      # A draft is not published. With assets, `gh release create` makes a draft,
+      # uploads to it and then publishes it, in separate requests; it deletes the
+      # draft itself when an upload fails, but a run cancelled or killed part way
+      # leaves it, and `gh release view` finds a draft by its tag. So a draft is
+      # deleted here (its release, never the tag: no --cleanup-tag) and the release
+      # is created whole below, through the same choice and check as a first run.
+      # Finishing the draft instead would publish assets nobody re-verified, which
+      # anyone with write access may change while it is a draft. The loop is for a
+      # second draft, or a published release beside a draft.
       - name: Is the release published already
         id: existing
         env:
@@ -987,16 +997,27 @@ jobs:
           V: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
-          if out=$(gh release view "v$V" --json name 2>&1); then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "[release] v$V is published already and cannot be added to; not creating it again"
-          elif grep -q "release not found" <<<"$out"; then
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          else
+          for _ in 1 2 3; do
+            if out=$(gh release view "v$V" --json isDraft --jq .isDraft 2>&1); then
+              if [ "$out" = false ]; then
+                echo "exists=true" >> "$GITHUB_OUTPUT"
+                echo "[release] v$V is published already and cannot be added to; not creating it again"
+                exit 0
+              elif [ "$out" = true ]; then
+                echo "[release] v$V has a draft release, left by a create that stopped part way; deleting the draft (not the tag) to create the release whole"
+                gh release delete "v$V" --yes
+                continue
+              fi
+            elif grep -q "release not found" <<<"$out"; then
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "$out"
             echo "::error::could not tell whether v$V is published"
             exit 1
-          fi
+          done
+          echo "::error::v$V still has a draft release after deleting three; delete its drafts by hand (never the tag) and rerun this job"
+          exit 1
 
       # What the create step attaches, one path per line in $RUNNER_TEMP/release-assets:
       # the archives, the helper's zips by pattern (so nothing else that lands in
