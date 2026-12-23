@@ -529,3 +529,19 @@ describe("while GitHub's releases cannot be read", () => {
     assert.doesNotMatch(document.body.textContent ?? "", /not yet released/, "unconfirmed releases read as unreleased commits");
   });
 });
+
+// A newer tag GitHub lists no release for is not something to install, and not
+// "Up to date" either.
+describe("a newer tag with no published release", () => {
+  test("says so plainly instead of Up to date", async () => {
+    await mount({ restartPending: false, releasesBehind: 0, behind: 0, targetTag: "v9.9.9", unpublishedTag: "v9.9.10" });
+    const text = document.body.textContent ?? "";
+    assert.match(text, /v9\.9\.10 is tagged but GitHub lists no published release for it yet; nothing to install\./);
+    assert.doesNotMatch(text, /Up to date|You're on the latest release/);
+  });
+
+  test("a checkout on the newest release still reads Up to date", async () => {
+    await mount({ restartPending: false, releasesBehind: 0, behind: 0, targetTag: "v9.9.9" });
+    assert.match(document.body.textContent ?? "", /Up to date/);
+  });
+});

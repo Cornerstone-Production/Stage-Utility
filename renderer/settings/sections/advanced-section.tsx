@@ -506,7 +506,9 @@ export function UpdatesPanel({
                       : `${plural(available, "update")} available`
                     : unread
                       ? "Can't check for updates"
-                      : "Up to date"}
+                      : s.unpublishedTag
+                        ? "Nothing to install yet"
+                        : "Up to date"}
               </FieldLabel>
               {s ? (
                 // The status line, and What's new at its end: the notes of the
@@ -604,7 +606,12 @@ export function UpdatesPanel({
                   )}
                 </p>
               ) : null}
-              {!justUpdated && s && available === 0 && !unread && !awaiting && !updating && (!s.lastResult || s.lastResult.ok) ? (
+              {s?.unpublishedTag && !offered && !unread && !updating ? (
+                <p className="mt-1 text-caption2 text-gray-9">
+                  <span className="font-mono">{s.unpublishedTag}</span> is tagged but GitHub lists no published release for it yet; nothing to install.
+                </p>
+              ) : null}
+              {!justUpdated && s && available === 0 && !unread && !s.unpublishedTag && !awaiting && !updating && (!s.lastResult || s.lastResult.ok) ? (
                 s.aheadOfRelease && s.targetTag ? (
                   <p className="mt-1 text-caption2 text-gray-9">
                     This install is newer than <span className="font-mono">{s.targetTag}</span>, the latest release. It will update at the next one.
@@ -1495,7 +1502,7 @@ export function AdvancedSection({
       ? updateStatus.tagBased && updateStatus.targetTag
         ? `${updateStatus.targetTag} available`
         : `${plural(available, "update")} available`
-      : `${updateStatus.releasesUnreadable ? "Can't check for updates" : "Up to date"} · ${updateStatus.currentTag ?? `v${updateStatus.version}`}`;
+      : `${updateStatus.releasesUnreadable ? "Can't check for updates" : updateStatus.unpublishedTag ? "Nothing to install yet" : "Up to date"} · ${updateStatus.currentTag ?? `v${updateStatus.version}`}`;
 
   /** What each card draws, given the rows it is asked to show. Every card on the page is here. */
   const bodies: Record<AdvancedCardKey, (show: ShowRow, title: ReactNode, flashId?: string) => ReactNode> = {

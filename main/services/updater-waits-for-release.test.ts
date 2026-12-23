@@ -123,6 +123,58 @@ describe("a checkout waits for a tag's release to be published", () => {
   });
 });
 
+// A track whose releases are not on the list's one page: a release/qsys checkout on
+// v1.30.0-beta.3 while thirty newer betas fill the page. Its newer tag is looked up
+// by tag, once per check, and the panel never reads "Up to date" while a newer tag
+// is there that GitHub lists no release for.
+describe("a newer tag the releases page cannot show", () => {
+  const page = Array.from({ length: 30 }, (_, i) => release(`v1.32.0-beta.${i + 1}`));
+  const probe = (byTag: (tag: string) => Promise<ReleaseInfo | null>, lookups: string[] = []) =>
+    new Updater({
+      git: fakeGit(["v1.30.0-beta.4", "v1.30.0-beta.3"], "release/qsys", "v1.30.0-beta.3"),
+      fetchReleases: async () => page,
+      fetchReleaseByTag: async (tag) => {
+        lookups.push(tag);
+        return byTag(tag);
+      },
+      version: () => "1.30.0-beta.3",
+    });
+
+  it("is offered once a lookup by its tag finds its release", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const lookups: string[] = [];
+    const s = await probe(async (tag) => release(tag), lookups).checkForUpdate();
+    assert.equal(s.targetTag, "v1.30.0-beta.4", "a published release off the page read as nothing to install");
+    assert.equal(s.unpublishedTag, undefined);
+    assert.deepEqual(lookups, ["v1.30.0-beta.4"], "one lookup, for the newest tag only");
+  });
+
+  it("with no release for it, is not offered and is named, said once on [updater]", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const u = probe(async () => null);
+    const s = await u.checkForUpdate();
+    await u.checkForUpdate();
+    assert.equal(s.releasesBehind, 0);
+    assert.equal(s.unpublishedTag, "v1.30.0-beta.4", "a newer tag with no release read as up to date");
+    assert.equal(lines.filter((l) => /v1\.30\.0-beta\.4 is tagged but its release is not published yet/.test(l)).length, 1, JSON.stringify(lines));
+  });
+
+  it("a checkout on its newest tag, which the list names, is up to date and looks nothing up", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const lookups: string[] = [];
+    const u = new Updater({
+      git: fakeGit(["v1.30.0-beta.3"], "release/qsys", "v1.30.0-beta.3"),
+      fetchReleases: async () => [release("v1.30.0-beta.3")],
+      fetchReleaseByTag: async (tag) => (lookups.push(tag), null),
+      version: () => "1.30.0-beta.3",
+    });
+    const s = await u.checkForUpdate();
+    assert.equal(s.releasesBehind, 0);
+    assert.equal(s.unpublishedTag, undefined);
+    assert.deepEqual(lookups, []);
+  });
+});
+
 // Switch track is the operator's own choice of release, made at a shell or in Settings,
 // and it goes ahead while GitHub cannot be read, pinning the newest tag on the chosen
 // track as it always has: its signed manifest is still checked before anything moves.

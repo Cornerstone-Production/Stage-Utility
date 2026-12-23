@@ -382,6 +382,10 @@ export interface UpdateStatus {
    *  dismissed the notice. The schedule does not apply that release again; only the
    *  operator does. Absent otherwise. */
   failedUpdate?: { tag: string; failedAt: string; dismissed: boolean };
+  /** The newest tag on the track, newer than what runs, that GitHub lists no
+   *  published release for (looked up by its tag when the list's page does not
+   *  show it). Not offered; the panel names it. Absent otherwise. */
+  unpublishedTag?: string;
   /** While GitHub's releases list cannot be read: nothing it has not confirmed is
    *  offered, and the schedule applies nothing. `lastReadAt` is the last time it
    *  answered, null when it has not since the server started. Absent otherwise. */

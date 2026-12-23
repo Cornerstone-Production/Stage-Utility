@@ -36,7 +36,7 @@ import type { UpdateStatus } from "../types/stage.js";
 import { getUserDataPath } from "./app-paths.js";
 import { serverPort } from "./server-port.js";
 import { detectInstallKind, type InstallKind } from "./update/install-kind.js";
-import { fetchReleases, fetchTagCommit, readFailureOf, type ReleaseInfo } from "./update/release-check.js";
+import { fetchReleaseByTag, fetchReleases, fetchTagCommit, readFailureOf, type ReleaseInfo } from "./update/release-check.js";
 import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
 import { CheckoutCheck } from "./update/git-strategy.js";
 import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
@@ -71,6 +71,8 @@ export { pkgVersion };
 interface UpdaterDeps extends RunDeps {
   git?: (args: string[], timeoutMs?: number) => Promise<string>;
   fetchReleases?: typeof fetchReleases;
+  /** One release by its tag. Tests only; with only fetchReleases given, it answers from that list. */
+  fetchReleaseByTag?: (tag: string) => Promise<ReleaseInfo | null>;
   /** The Homebrew tap's HTTP read. Tests only. */
   fetchTap?: TapFetch;
   /** The commit GitHub names for a tag. Tests only. */
@@ -96,6 +98,7 @@ export class Updater {
     this.checkout = new CheckoutCheck({
       git: (args, timeoutMs) => this.git(args, timeoutMs),
       fetchReleases: () => this.fetchReleases(),
+      fetchReleaseByTag: (tag) => this.fetchReleaseByTag(tag),
       running: () => this.version(),
       attempted: () => updateNoticesStore.peek()?.lastAttempt?.tag ?? null,
     });
@@ -211,15 +214,26 @@ export class Updater {
   private checkAt: string | null = null;
 
   /**
-   * Every read of the releases list, the check's and a track switch's. Whether it
+   * Every read of GitHub's releases, the check's and a track switch's. Whether it
    * can be read is a state, said on [updater] when it changes, never per check:
    * while it cannot, the check offers nothing it has not confirmed and the schedule
    * applies nothing.
    */
-  private async fetchReleases(): Promise<ReleaseInfo[]> {
-    let releases: ReleaseInfo[];
+  private fetchReleases(): Promise<ReleaseInfo[]> {
+    return this.readGitHub(() => (this.deps.fetchReleases ?? fetchReleases)());
+  }
+
+  /** One release by its tag, for a newer tag the list's page does not show. */
+  private fetchReleaseByTag(tag: string): Promise<ReleaseInfo | null> {
+    const fromSeam = this.deps.fetchReleaseByTag ??
+      (this.deps.fetchReleases ? async (t: string) => (await this.deps.fetchReleases!()).find((r) => r.tag === t) ?? null : null);
+    return this.readGitHub(() => (fromSeam ?? fetchReleaseByTag)(tag));
+  }
+
+  private async readGitHub<T>(read: () => Promise<T>): Promise<T> {
+    let releases: T;
     try {
-      releases = await (this.deps.fetchReleases ?? fetchReleases)();
+      releases = await read();
     } catch (err) {
       const why = readFailureOf(err);
       if (!this.releasesUnreadable) {

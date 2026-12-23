@@ -168,9 +168,15 @@ and the signed helper and kiosk assets) last, so a tag can exist for a while wit
 one, and a release run that cannot sign publishes nothing. A checkout offers a tag
 only once the releases list (its first page, and the latest stable release) names it
 as published, and the tagged commits show as waiting to be released until then; a
-track the list names no release for offers nothing. The `[updater]` log says
-`v1.28.0 is tagged but its release is not published yet; waiting for it` once per tag
-newer than the newest published release on the track.
+track the list names no release for offers nothing. The list's one page holds the 30
+newest releases, which on a side track can all be another track's, so the newest tag
+on the track, when it is newer than what runs and the page does not name it, is looked
+up by its tag (`releases/tags/<tag>`): one request per check, for that tag alone,
+under the same timeout and with no redirect followed. A release found there is
+offered. With none, Settings → Advanced → Updates says `Nothing to install yet` and
+`v1.28.0 is tagged but GitHub lists no published release for it yet; nothing to
+install.`, never `Up to date`, and the `[updater]` log says `v1.28.0 is tagged but its
+release is not published yet; waiting for it` once per tag.
 
 **When GitHub cannot be read**, Settings → Advanced → Updates says `Can't check for
 updates` and `Updates can't be checked right now:` with why, then `It last answered

@@ -6,7 +6,7 @@ import * as path from "node:path";
 import type { UpdateStatus } from "../../types/stage.js";
 import { summarizeChangelog } from "../changelog.js";
 import { errorMessage } from "../errors.js";
-import { latestOnTrack, newerThan, releaseTagOf, unpublishedTags } from "../release-tags.js";
+import { compareTags, latestOnTrack, newerThan, parseTag, releaseTagOf, unpublishedTags } from "../release-tags.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { logUpdateEvent } from "../update-log.js";
 import type { InstallKind } from "./install-kind.js";
@@ -69,6 +69,8 @@ export class GitStrategy implements UpdateStrategy {
 interface CheckoutIo {
   git(args: string[], timeoutMs?: number): Promise<string>;
   fetchReleases(): Promise<ReleaseInfo[]>;
+  /** One release by its tag; null when GitHub has none. */
+  fetchReleaseByTag(tag: string): Promise<ReleaseInfo | null>;
   /** The version this process started with (app-version.ts pkgVersion). */
   running(): string;
   /** The release the last update this server started set out to install, or null. */
@@ -92,6 +94,8 @@ export class CheckoutCheck {
   private aheadLogged: string | null = null;
   /** The tags the releases list named at its last successful read. */
   private published = new Set<string>();
+  /** Tags a lookup by tag found a release for: published, whatever the page shows. */
+  private readonly foundByTag = new Set<string>();
 
   constructor(private readonly io: CheckoutIo) {}
 
@@ -103,7 +107,7 @@ export class CheckoutCheck {
     const allTags = await this.trackTags(branch, true);
     const tagBased = latestOnTrack(allTags, branch) !== null;
     // One request serves both the hold and the notes; a track with no tags needs neither.
-    const releases = tagBased ? await this.confirmPublished(allTags, branch) : null;
+    const releases = tagBased ? await this.confirmPublished() : null;
     // The newest tag at or behind HEAD.
     const headTag = tagBased
       ? (await git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"]).catch(() => "")) || null
@@ -132,14 +136,17 @@ export class CheckoutCheck {
     // What protects the install is the update itself: scripts/update-gate.ts and
     // scripts/verify-release.ts refuse a release without a verified signed manifest
     // on every apply. The schedule never applies it either (retryHeld).
+    const unpublishedTag = releases ? await this.confirmNewest(allTags, branch, currentTag) : null;
     const attempted = this.io.attempted();
-    const tags = allTags.filter((t) => this.published.has(t) || t === currentTag || (t === headTag && t === attempted));
+    const tags = allTags.filter((t) => this.published.has(t) || this.foundByTag.has(t) || t === currentTag || (t === headTag && t === attempted));
     const target = tagBased ? latestOnTrack(tags, branch) : null;
     const targetRef = target ? target.tag : tagBased ? currentRef : upstream;
     const latestSha = await git(["rev-parse", "--short", targetRef]);
     const latestDate = await git(["show", "-s", "--format=%cI", targetRef]);
     const behind = Number.parseInt(await git(["rev-list", "--count", `${currentRef}..${targetRef}`]).catch(() => "0"), 10) || 0;
-    const releasesBehind = tagBased ? newerThan(tags, branch, currentTag).length : 0;
+    // Every tag between what runs and the target: one the page does not show, older
+    // than a release that is confirmed, is a step the update takes all the same.
+    const releasesBehind = target ? newerThan(allTags, branch, currentTag).filter((t) => compareTags(t, target) <= 0).length : 0;
     // Commits on top of the newest release, none of them released yet: a clone built
     // past it. Not a failure, and nothing to install until the next release.
     const aheadOfRelease =
@@ -202,6 +209,7 @@ export class CheckoutCheck {
       unreleasedCommits,
       tagBased,
       aheadOfRelease,
+      ...(unpublishedTag ? { unpublishedTag } : {}),
       latestSha,
       latestDate,
       changelog: pending.slice(0, CHANGELOG_CAP),
@@ -211,13 +219,13 @@ export class CheckoutCheck {
   }
 
   /**
-   * Read the releases list, remember which tags it names as published, and log each
-   * tag held back while its release is not out yet. Null when it cannot be read:
+   * Read the releases list and remember which tags it names as published (a newer
+   * tag it does not name is confirmNewest's). Null when it cannot be read:
    * `published` then keeps what the last read confirmed (in memory, so a restart
    * during an outage starts with nothing confirmed). Saying that it cannot be read
    * is the Updater's, once per outage.
    */
-  private async confirmPublished(tags: string[], branch: string): Promise<ReleaseInfo[] | null> {
+  private async confirmPublished(): Promise<ReleaseInfo[] | null> {
     let releases: ReleaseInfo[];
     try {
       releases = await this.io.fetchReleases();
@@ -225,18 +233,47 @@ export class CheckoutCheck {
       return null;
     }
     this.published = new Set(releases.map((r) => r.tag));
-    this.holdUnpublished(tags, branch, releases);
     return releases;
+  }
+
+  /**
+   * The newest tag on the track, when it is newer than what runs and the list's
+   * page does not name it (the page holds the thirty newest releases, which on a
+   * side track can all be another track's): looked up by its tag, one request per
+   * check for that tag alone. Found, it is confirmed; not found, it is returned,
+   * for the panel to name, and said once on [updater]. A lookup that fails is the
+   * Updater's to say (releasesUnreadable), and leaves it neither.
+   */
+  private async confirmNewest(tags: string[], branch: string, currentTag: string | null): Promise<string | null> {
+    const newest = latestOnTrack(tags, branch);
+    const running = currentTag ? parseTag(currentTag) : null;
+    if (!newest || (running && compareTags(newest, running) <= 0)) return null;
+    if (this.published.has(newest.tag) || this.foundByTag.has(newest.tag)) return null;
+    let found: ReleaseInfo | null;
+    try {
+      found = await this.io.fetchReleaseByTag(newest.tag);
+    } catch {
+      return null;
+    }
+    if (found) {
+      this.foundByTag.add(newest.tag);
+      return null;
+    }
+    this.sayHeld(newest.tag);
+    return newest.tag;
+  }
+
+  /** A tag held back for want of its release, said once per tag. */
+  private sayHeld(tag: string): void {
+    if (this.heldLogged.has(tag)) return;
+    this.heldLogged.add(tag);
+    logUpdateEvent(`${tag} is tagged but its release is not published yet; waiting for it`);
   }
 
   /** The tags on a track newer than its newest published release, each said once on [updater]. */
   private holdUnpublished(tags: string[], branch: string, releases: ReleaseInfo[]): ReturnType<typeof unpublishedTags> {
     const held = unpublishedTags(tags, branch, releases.map((r) => r.tag));
-    for (const h of held) {
-      if (this.heldLogged.has(h.tag)) continue;
-      this.heldLogged.add(h.tag);
-      logUpdateEvent(`${h.tag} is tagged but its release is not published yet; waiting for it`);
-    }
+    for (const h of held) this.sayHeld(h.tag);
     return held;
   }
 
