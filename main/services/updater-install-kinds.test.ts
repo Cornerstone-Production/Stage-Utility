@@ -921,6 +921,21 @@ describe("a checkout after an update that failed", () => {
     assert.equal(s.failedUpdate, undefined, "an installed release was shown as failed for want of its result");
   });
 
+  // The scripts keep the last 4000 characters of a run's log; a tail cut there can begin
+  // in the middle of a URL's userinfo. The status never serves that first partial line.
+  it("serves a cut log tail without its first partial line", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    // The last 4000 characters, the cut falling inside "https://u:FAKE_TOKEN_123@...".
+    const severed = "TOKEN_123@github.com/o/r.git/': Could not resolve host\n";
+    const last = "\n[update] git fetch failed (offline?)";
+    const tail = severed + "[update] ".padEnd(4000 - severed.length - last.length, "x") + last;
+    assert.equal(tail.length, 4000);
+    fs.writeFileSync(path.join(TMP, "update-result.json"), JSON.stringify({ ok: false, finishedAt: new Date().toISOString(), log: tail }));
+    const served = u.getStatus().lastResult?.log ?? "";
+    assert.ok(!served.includes("TOKEN_123"), "a cut tail's first partial line, the end of a credential, was served");
+    assert.match(served, /git fetch failed \(offline\?\)$/);
+  });
+
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
     const { u } = await failedOnce(t);
     const s = await u.dismissFailedUpdate();

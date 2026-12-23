@@ -61,18 +61,63 @@ export function escapeControl(text: string): string {
   return text.replace(CONTROL, (c) => (c.length === 2 ? c : escapeChar(c)));
 }
 
-/** A URL's user and password: `scheme://user:pass@` (a token as `x-access-token:…@`
- *  included). git's own ssh form, `git@host:`, has no `://` and is not one. */
-const USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@'"`]+@/gi;
+/** Where a URL's authority ends: the path, the query, the fragment, or a space. */
+const AUTHORITY_END = new Set(["/", "?", "#", " ", "\t", "\n", "\r", "\f", "\v"]);
 
 /**
- * `text` with the user and password taken out of every URL in it (`scheme://host`
- * stays). A failed `git fetch` prints its remote's URL, credential and all, and that
- * text reaches replies (replyText), the console (scrub) and /log (log-buffer.ts).
+ * `text` with the user and password taken out of every URL in it: after each `//`, up
+ * to the last `@` before the authority ends (`/`, `?`, `#` or a space), so a password
+ * holding `@`, a quote or brackets goes whole, a token as `x-access-token:…@`
+ * included; `scheme://host` stays. git's own `git@host:` form has no `//` and stays. A
+ * failed `git fetch` prints its remote's URL, credential and all, and that text
+ * reaches replies (replyText), the console (scrub) and /log (log-buffer.ts).
+ *
+ * One forward pass, no regular expression: outside text reaches this unbounded (a
+ * request's path and Host header are logged), and a word boundary before a repeated
+ * class made the regex this replaced quadratic, ten seconds for 200 KB. Each
+ * character is looked at at most twice. No lookbehind either: this module reaches the
+ * stage display's bundle, which old panel browsers must parse.
  */
 export function withoutUserinfo(text: string): string {
-  return text.includes("://") ? text.replace(USERINFO, "$1") : text;
+  let at = text.indexOf("//");
+  if (at === -1) return text;
+  let out = "";
+  let kept = 0;
+  while (at !== -1) {
+    const start = at + 2;
+    let end = start;
+    let lastAt = -1;
+    for (; end < text.length && !AUTHORITY_END.has(text[end]!); end++) if (text[end] === "@") lastAt = end;
+    if (lastAt !== -1) {
+      out += text.slice(kept, start);
+      kept = lastAt + 1;
+    }
+    at = text.indexOf("//", end);
+  }
+  return kept === 0 ? text : out + text.slice(kept);
 }
+
+/**
+ * A tail cut from a longer log (`cut`) with its first line dropped when that line may
+ * be the severed end of a URL's userinfo, the end of a credential with nothing before
+ * it to recognise (`TOKEN@github.com/...`): its first word holds an `@` and no `//`
+ * (a cut through the scheme leaves the `//`, which withoutUserinfo finds). What an
+ * operator loses: at most that one partial first line of a log tail.
+ */
+export function withoutSeveredFirstLine(text: string, cut: boolean): string {
+  if (!cut) return text;
+  const nl = text.indexOf("\n");
+  const first = nl === -1 ? text : text.slice(0, nl);
+  let wordEnd = 0;
+  while (wordEnd < first.length && first[wordEnd] !== " " && first[wordEnd] !== "\t") wordEnd++;
+  const word = first.slice(0, wordEnd);
+  if (!word.includes("@") || word.includes("//")) return text;
+  return nl === -1 ? "" : text.slice(nl + 1);
+}
+
+/** How far past the cut a line is scrubbed before it is cut: a URL that starts before
+ *  the cut and holds its `@` up to this far after it is still found whole. */
+export const SCRUB_MARGIN = 4096;
 
 /**
  * A single-line, length-bounded rendering of `value`, safe to interpolate into
@@ -94,7 +139,9 @@ export function scrub(value: unknown, max = MAX): string {
     }
   }
 
-  const escaped = escapeControl(withoutUserinfo(text))
+  // Scrubbed on a bounded prefix, then cut: never on unbounded input, and never cut
+  // first, which could sever a credential from the `@` that marks it.
+  const escaped = escapeControl(withoutUserinfo(text.length > max + SCRUB_MARGIN ? text.slice(0, max + SCRUB_MARGIN) : text))
     // A no-op at runtime: the pass above has already turned every newline into
     // the two characters backslash-n, so there is nothing left for this to
     // remove. It is here because static analysis recognises exactly this shape

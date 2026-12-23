@@ -2,7 +2,8 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import { UNSAFE_TEXT } from "../types/is-record.js";
-import { hideAddresses, scrub, scrubCause } from "./scrub.js";
+import { readFileSync } from "node:fs";
+import { hideAddresses, scrub, scrubCause, withoutSeveredFirstLine, withoutUserinfo } from "./scrub.js";
 
 // Control characters are written as escapes throughout. A test file containing
 // literal ones is treated as binary by git and cannot be reviewed.
@@ -206,4 +207,82 @@ test("hideAddresses hides exactly what the lookbehind regex hid", () => {
 test("scrub takes the user and password out of a URL in a log value", () => {
   assert.equal(scrubCause("fatal: unable to access 'https://someone:FAKE_TOKEN_123@127.0.0.1:9/x.git/'"), "fatal: unable to access 'https://127.0.0.1:9/x.git/'");
   assert.equal(scrub("git@github.com:o/r.git"), "git@github.com:o/r.git");
+});
+
+// The reviewer's table: every way a credential sits in a URL that must not survive,
+// and the text around URLs that must come through as it was.
+const FAKE = "FAKE_TOKEN_123";
+const LEAKS: [string, string][] = [
+  ["user:token", `https://user:${FAKE}@host/x`],
+  ["token only", `https://${FAKE}@host/x`],
+  ["x-access-token", `https://x-access-token:ghp_${FAKE}@github.com/o/r.git`],
+  ["http", `http://u:${FAKE}@host/`],
+  ["ssh", `ssh://git:${FAKE}@host/`],
+  ["git+https", `git+https://u:${FAKE}@host/`],
+  ["upper-case scheme", `HTTPS://u:${FAKE}@host/`],
+  ["mid line", `fatal: unable to access 'https://u:${FAKE}@github.com/o/r.git/': 403`],
+  ["two URLs", `a https://u:${FAKE}@h1/ b https://v:${FAKE}@h2/ c`],
+  ["%40 in the password", `https://u:p%40${FAKE}@host/`],
+  ["a raw @ in the password", `https://u:p@${FAKE}@host/`],
+  ["the secret before a raw @", `https://u:${FAKE}@x@host/`],
+  ["IPv6 host", `https://u:${FAKE}@[2001:db8::1]:8443/`],
+  ["a quote in the password", `https://u:a'${FAKE}@host/`],
+  ["a double quote and brackets in the password", `https://u:a"[${FAKE}]@host/`],
+  ["no path after the host", `https://u:${FAKE}@host`],
+  ["a query after the host", `https://u:${FAKE}@host?x=1`],
+  ["no scheme, an authority", `//u:${FAKE}@host/`],
+  ["a cut through the scheme", `ps://u:${FAKE}@host/`],
+];
+const KEPT = [
+  "git@github.com:owner/repo.git",
+  "mail admin@example.com now",
+  "https://host/path@2x.png",
+  "mailto:someone@example.com",
+  "a: b@c",
+  "https://github.com/o/r.git",
+  "see https://host/ and admin@example.com",
+  "https://host/x?u=a@b",
+  "a//b//c",
+  "// a comment, admin@example.com",
+];
+
+test("withoutUserinfo takes every credential in a URL out, and leaves the rest of the text", () => {
+  for (const [name, text] of LEAKS) {
+    for (const [fn, f] of [["withoutUserinfo", withoutUserinfo], ["scrub", (x: string) => scrub(x, 100_000)]] as const) {
+      assert.ok(!f(text).includes(FAKE), `${fn}, ${name}: ${JSON.stringify(f(text))}`);
+    }
+  }
+  assert.equal(withoutUserinfo(`https://u:p@${FAKE}@host/x`), "https://host/x", "the LAST @ before the host ends the userinfo");
+  for (const text of KEPT) assert.equal(withoutUserinfo(text), text);
+});
+
+// Outside text reaches this unbounded (a request's path and Host header are logged), so
+// it must cost time in proportion to its length: a regex with a word boundary before a
+// repeated class went quadratic, ten seconds for 200 KB.
+test("withoutUserinfo, scrub: 200 KB of adversarial text in well under 200 ms", () => {
+  for (const text of ["a.".repeat(100_000) + "://", "a-".repeat(100_000) + "://", "x://a".repeat(40_000), "//".repeat(100_000), "a:@".repeat(66_000) + "://"]) {
+    for (const [fn, f] of [["withoutUserinfo", withoutUserinfo], ["scrub", (x: string) => scrub(x, 100_000)]] as const) {
+      const t0 = performance.now();
+      f(text);
+      const ms = performance.now() - t0;
+      assert.ok(ms < 200, `${fn} took ${ms.toFixed(0)} ms on ${text.slice(0, 12)}...`);
+    }
+  }
+});
+
+test("withoutUserinfo holds no regular expression, the shape that went quadratic", () => {
+  const src = readFileSync(new URL("./scrub.ts", import.meta.url), "utf8");
+  const body = src.slice(src.indexOf("export function withoutUserinfo"), src.indexOf("export function withoutSeveredFirstLine"));
+  assert.ok(body.includes("indexOf"), "the function was not found");
+  assert.doesNotMatch(body, /\.replace\(|new RegExp|\/[^/\n]*\\b/, "withoutUserinfo uses a regular expression again");
+});
+
+// A tail cut from a longer log can start in the middle of a URL's userinfo, so its
+// first line can hold the end of a credential with nothing before it to recognise.
+test("withoutSeveredFirstLine drops a cut tail's first partial line, and only a cut one", () => {
+  assert.equal(withoutSeveredFirstLine(`TOKEN_123@github.com/o/r.git\n[update] git fetch failed`, true), "[update] git fetch failed");
+  assert.equal(withoutSeveredFirstLine(`[update] git fetch --tags\n[update] git fetch failed`, true), "[update] git fetch --tags\n[update] git fetch failed", "a whole first line is kept");
+  assert.equal(withoutSeveredFirstLine(`Already up to date.\nnext`, true), "Already up to date.\nnext", "a first line that could not be a credential's end is kept");
+  assert.equal(withoutSeveredFirstLine(`ab'cd@host/x': refused\nnext`, true), "next", "a quote in the severed password does not save it");
+  assert.equal(withoutSeveredFirstLine(`TOKEN_123@github.com/o/r.git`, false), `TOKEN_123@github.com/o/r.git`, "a tail that was not cut is whole");
 });

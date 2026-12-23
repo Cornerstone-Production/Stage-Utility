@@ -14,10 +14,14 @@ import { getUserDataPath } from "../app-paths.js";
 import { parseJson } from "../parse-json.js";
 import { plural } from "../plural.js";
 import { replyText } from "../reply-error.js";
-import { scrubError } from "../scrub.js";
+import { scrubError, withoutSeveredFirstLine } from "../scrub.js";
 import { armTimeout, clearedInterval } from "../timers.js";
 import { logUpdateEvent } from "../update-log.js";
 import { updateNoticesStore, type JustUpdated } from "../update-notices-store.js";
+
+/** How much of a run's log the update scripts keep in its result (update.sh and
+ *  update.ps1 cut it to the last 4000 characters). */
+export const RESULT_LOG_TAIL = 4000;
 
 /** No progress file change, no log growth, no result, for this long → marked
  *  stalled: the UI leaves "updating" and the log says so. Nothing is killed. */
@@ -210,7 +214,9 @@ export class RunMonitor {
       return {
         ok: r.ok,
         finishedAt: typeof r.finishedAt === "string" ? r.finishedAt : "",
-        log: typeof r.log === "string" ? replyText(r.log) : null,
+        // A tail the script cut (it keeps the last RESULT_LOG_TAIL characters) can begin
+        // inside a URL's userinfo: its first partial line is not served.
+        log: typeof r.log === "string" ? replyText(withoutSeveredFirstLine(r.log, r.log.length >= RESULT_LOG_TAIL)) : null,
         ...(r.ok && r.unchanged === true ? { unchanged: true } : {}),
       };
     } catch {

@@ -8,7 +8,7 @@
 // write, the buffer and the disk sink all get that one escaped string.
 
 import { cutText } from "../types/is-record.js";
-import { escapeControl, withoutUserinfo } from "./scrub.js";
+import { escapeControl, SCRUB_MARGIN, withoutUserinfo } from "./scrub.js";
 
 // Held in memory and mirrored to disk by log-persist.ts, which replays this many
 // lines back on boot — so /log shows the run-up to a restart, not just what has
@@ -58,16 +58,19 @@ function safeStringify(v: unknown): string {
 }
 
 /** `text` held to MAX_LINE_CHARS, saying how much was cut. */
-function capLine(text: string): string {
+function capLine(text: string, total = text.length): string {
   if (text.length <= MAX_LINE_CHARS) return text;
-  const marker = `… [cut: ${text.length} characters in all]`;
+  const marker = `… [cut: ${total} characters in all]`;
   return cutText(text, MAX_LINE_CHARS - marker.length) + marker;
 }
 
 /** The one place a line enters the buffer, so seq assignment and the cap cannot
  *  drift between the console patch and the direct-append path. */
 function push(level: LogLevel, msg: string, t: string): LogLine {
-  const line: LogLine = { seq: nextSeq++, t, level, msg: capLine(escapeControl(withoutUserinfo(msg))) };
+  // Scrubbed on a bounded prefix (the line's own cap, plus room for a URL that runs
+  // past it), then cut: never on unbounded input, and never cut first.
+  const bounded = msg.length > MAX_LINE_CHARS + SCRUB_MARGIN ? msg.slice(0, MAX_LINE_CHARS + SCRUB_MARGIN) : msg;
+  const line: LogLine = { seq: nextSeq++, t, level, msg: capLine(escapeControl(withoutUserinfo(bounded)), msg.length) };
   lines.push(line);
   if (lines.length > MAX) lines.splice(0, lines.length - MAX);
   return line;

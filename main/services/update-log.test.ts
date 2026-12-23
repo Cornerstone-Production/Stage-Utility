@@ -81,3 +81,25 @@ test("an update line that cannot be written is reported once per outage, then re
     `no recovery line: ${lines.join(" | ")}`,
   );
 });
+
+// update.sh appends the tail of each run's log (`tail -c 8000`) under its header line,
+// so a run's first line in update.log can start in the middle of a URL's userinfo:
+// the end of a credential with nothing before it to recognise. The replay drops it.
+describe("the replay of a run whose log was cut", () => {
+  test("drops a first line cut through a credential, and keeps one that starts whole", () => {
+    fs.writeFileSync(
+      updateLogPath(),
+      [
+        "2026-12-23T10:00:00Z [update.sh] ==== update on main finished: FAILED ====",
+        "TOKEN_123@github.com/o/r.git/': Could not resolve host",
+        "[update] git fetch failed (offline?)",
+        "2026-12-23T11:00:00Z [update.sh] ==== update on main finished: FAILED ====",
+        "[update] git fetch --tags --force origin main",
+      ].join("\n") + "\n",
+    );
+    initUpdateLog();
+    const replayed = getLogLines().map((l) => l.msg).filter((m) => m.startsWith("[last-update]"));
+    assert.ok(!replayed.some((m) => m.includes("TOKEN_123")), JSON.stringify(replayed));
+    assert.ok(replayed.includes("[last-update] [update] git fetch --tags --force origin main"), "a whole first line was dropped");
+  });
+});
