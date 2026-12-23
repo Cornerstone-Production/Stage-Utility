@@ -362,8 +362,10 @@ export class Updater {
       console.warn(`[updater] the update check failed: ${scrubCause(errorMessage(err))}`);
       found = { fields: {}, error: replyText(errorMessage(err)) };
     }
+    // A tag the last check named as having no release is this check's to name again.
+    const { unpublishedTag: _last, ...kept } = this.status;
     this.status = {
-      ...this.status,
+      ...kept,
       ...found.fields,
       version: this.version(),
       lastCheckedAt: this.stampNow(),
