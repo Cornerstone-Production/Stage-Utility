@@ -6450,6 +6450,10 @@ export class StageController {
       const before = JSON.stringify(this.teamMembers);
       const prepBefore = this.prepTags.map;
       await this.fetchTeamMembers(serviceTypeId, planId, { fresh: true });
+      // The plan moved while this read was out, and the read was dropped: the
+      // roster held now is the new plan's, applied and re-resolved by its own
+      // switch, not a change this tick found.
+      if (!isReadFor({ serviceTypeId, planId }, this.state)) return;
       const rosterChanged = JSON.stringify(this.teamMembers) !== before;
       const prepChanged = this.prepTags.map !== prepBefore;
       if (!rosterChanged && !prepChanged) return;

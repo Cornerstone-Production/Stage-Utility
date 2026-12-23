@@ -195,6 +195,7 @@ describe("a roster read for the plan just left", () => {
     await within(tick, "the roster tick");
     await assertBShown("plan A's read failed after plan B loaded");
     // Dropped, but not silent: an outage during a switch still reaches /log.
+    assert.deepEqual(lines.filter((l) => l.includes("changed mid-window")), [], "the dropped read was reported as a roster change");
     const said = lines.filter((l) => l.includes("discarding"));
     assert.equal(said.length, 1, JSON.stringify(said));
     assert.ok(
@@ -223,6 +224,8 @@ describe("a roster read for the plan just left", () => {
     a.ok([PERSON_A]);
     await within(tick, "the roster tick");
     await assertBShown("plan A's read succeeded late");
+    // The tick read plan A's roster, which was dropped: it changed nothing, so it says nothing changed.
+    assert.deepEqual(lines.filter((l) => l.includes("changed mid-window")), [], "the dropped read was reported as a roster change");
     // Plan A's roster equals what the tick started from, so nothing is re-sent
     // whether or not it was kept: the next re-resolve (any one) shows which.
     stageController.setConnectionNames(new Map());
