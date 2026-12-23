@@ -205,8 +205,8 @@ and so does a set that does not verify, since a partial set is never attached.
   ```
 
 - **A release without its signature set**, a beta included, is not published: a release
-  is published signed or not at all (under
-  [What a release contains](#what-a-release-contains)). The step stops the job, naming the missing files,
+  is published signed or not at all ([When signing is
+  broken](#when-signing-is-broken)). The step stops the job, naming the missing files,
   why the set was not attached, and the jobs to re-run, as for a stable release below:
 
   ```
@@ -315,10 +315,11 @@ at `npm version`. Two ways out:
   gh run download <run-id> -n output-helper-x86_64 -D helper-dist/x86_64
   gh run download <run-id> -n release-signatures -D sig-dist
   git checkout v<version>
+  scripts/release-manifest.sh write <version> "$(git rev-parse 'v<version>^{commit}')" > release-commit.txt
   node --no-warnings scripts/release-notes.ts <version> v<previous stable> > notes.md
   gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'
   gh release create v<version> --verify-tag --title v<version> --notes-file notes.md --latest=<true|false> \
-    dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig
+    dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig release-commit.txt
   ```
 
   `--latest=true` only when `<version>` is above every stable release the list prints,
@@ -326,7 +327,9 @@ at `npm version`. Two ways out:
 
   Check each signature first (`openssl dgst -sha256 -verify
   scripts/kiosk/release-signing.pub.pem -signature sig-dist/<name>.sig <file>`, the
-  launcher's file being `git show v<version>:scripts/kiosk/kiosk-windows.ps1`), and that
+  launcher's file being `git show v<version>:scripts/kiosk/kiosk-windows.ps1` and the
+  manifest's the `release-commit.txt` just written, which the `release-signatures`
+  artifact does not carry), and that
   the asset list is the one above, before you create it: a published release cannot be
   corrected. The check matters because `gh run download -n` takes the first artifact the
   run lists under that name, and attempts of a re-run upload under the same names, so a
@@ -422,8 +425,8 @@ so before it tags, the release job checks it against the release being cut
 - **Tagged with no manifest on GitHub.** A `FIRST_SIGNED` tag that exists must have a
   `release-commit.txt` signed by the release signing key in the tree, naming it at its
   commit, the check a git checkout runs. GitHub has none when the tag's run stopped
-  before it was signed, which leaves the tag with no release (see [A release is checked
-  complete](#a-release-is-checked-complete-before-it-is-published)), or when the release
+  before it was signed, which leaves the tag with no release (see [When signing is
+  broken](#when-signing-is-broken)), or when the release
   was published without one, by an older workflow or by hand. Every later cut then stops with:
 
   ```
@@ -446,6 +449,53 @@ stopped tagged nothing, so the next run after the change lands cuts the same ver
 
 Every release the check lets through is `FIRST_SIGNED` or later, which is why the
 artifacts job publishes it signed or not at all.
+
+### When signing is broken
+
+A release is published signed or not at all, stable and beta alike. When signing
+cannot be done, nothing is published and no server is offered anything. Where the run
+stops decides the way out.
+
+**The secret is absent or is not the committed key's private half.** The `release` job
+stops at **Check the release signing key** (`scripts/sign-release-assets.sh --check`),
+before anything is tagged or pushed, with one of:
+
+```
+Release signing: the RELEASE_SIGNING_KEY secret is not set, so this release cannot be signed. Set it to the private half of scripts/kiosk/release-signing.pub.pem (docs/ops/distribution.md, The release signing key).
+Release signing: RELEASE_SIGNING_KEY is not a PEM private key openssl can read.
+Release signing: the signature of <probe> does not verify against scripts/kiosk/release-signing.pub.pem: RELEASE_SIGNING_KEY is not the private half of the committed public key.
+```
+
+Set the `RELEASE_SIGNING_KEY` secret of the `release` environment ([The release signing
+key](#the-release-signing-key)), then press **Re-run failed jobs** on that run, or on
+`beta` let the next hour's run take it (`gh workflow run release.yml --ref beta` runs it
+now). Nothing was tagged, so nothing is cut twice.
+
+**The `sign` job failed, or its set does not verify.** The tag is pushed and stays
+with no release, which no server updates to. **Check the release is complete** stops
+the `artifacts` job, naming the missing signatures, why the set was not attached
+(`the sign job left 0 signature(s) for 2 payload(s)`, or `sig-dist/<name>.sig is
+missing or does not verify against scripts/kiosk/release-signing.pub.pem`) and the jobs
+to re-run ([above](#a-release-is-checked-complete-before-it-is-published)). **Create the
+release with its assets** refuses an unsigned release on its own as well. Fix what
+stopped `sign` (a secret removed after the tag: set it again), then re-run `sign` from
+its own page on that run, within 7 days, while the run's artifacts last. That re-runs
+`artifacts` after it, which publishes the same tag with every asset; the `release` job
+is not re-run, so nothing is tagged or bumped again. When the `release` job succeeded,
+**Re-run failed jobs** does the same, as the message says. A stable release that cannot
+be signed is recovered as [Recovering a stopped stable
+release](#recovering-a-stopped-stable-release) describes. A beta that cannot be is left
+unpublished: the next beta with anything new releases past it and carries its code, though
+its notes start from the unpublished tag and do not list what that one added.
+
+**The stopped release is `FIRST_SIGNED`.** Every later cut then stops at **Check
+FIRST_SIGNED against this release** until the re-run of `sign` publishes it, or
+`FIRST_SIGNED` names a later release ([The first signed
+release](#the-first-signed-release)).
+
+A published release whose signature a machine refuses is not this: that is a key the
+machine does not hold, as after a rotation ([The release signing
+key](#the-release-signing-key)).
 
 ### A tag that moved is not published
 
@@ -488,7 +538,7 @@ To make a key pair (once, on a trusted machine) and set the secret:
 ```sh
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out release-signing.key.pem
 openssl pkey -in release-signing.key.pem -pubout -out scripts/kiosk/release-signing.pub.pem
-gh secret set RELEASE_SIGNING_KEY --repo Cornerstone-Production/Stage-Utility < release-signing.key.pem
+gh secret set RELEASE_SIGNING_KEY --env release --repo Cornerstone-Production/Stage-Utility < release-signing.key.pem
 ```
 
 Commit the public key, then keep the private key offline (a password manager, or
