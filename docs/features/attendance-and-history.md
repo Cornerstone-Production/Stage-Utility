@@ -876,9 +876,16 @@ rolled its tail into the next occurrence — can be merged back together, in eit
 direction. Attendance is stored per-service, so the two curves are re-expressed
 against a common start before they are joined; the merged trend reads as one
 continuous service rather than restarting at the seam. Each merged record ends
-at the later of the two recordings' ends.
+at the later of the two recordings' ends. The baptism sessions of the recording
+merged away move with it, the one the Baptisms timer is still running included:
+it finishes under the recording it was merged into, and a save-failure note for
+it offers Rebuild from raw for that one. The log says so on a `[baptism]` line.
 
-A merge is refused while either recording is live. If Planning Center brings
+A merge is refused while either recording is live, or still open with no update
+from Planning Center (see
+[Editing a recording in History](../data-archive.md#editing-a-recording-in-history)).
+After a restart History allows the merge, and a service still running in
+Planning Center then records as a new recording under its own key. If Planning Center brings
 either occurrence live while a merge is running, the recorders wait for it to
 finish and pick the service up on their next tick: the one merged away starts
 as a new recording rather than resuming the one just removed. Each recorder
@@ -963,6 +970,10 @@ live, has no average rather than the ramp's.
 Where two services are close enough that one's taper overlaps the next one's
 ramp, the ramp wins — the room is filling for the next service, not emptying
 from the last.
+
+Editing a service in History during its taper ends the taper's sampling: the
+recorder lets go of its copy, and the log says how many minutes were left on an
+`[attendance-recorder]` line.
 
 A service shows up in History as soon as its attendance recording begins — up to
 60 minutes before the scheduled start by default (the arrival-ramp window above)

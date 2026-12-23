@@ -13,5 +13,10 @@
     "commit": "f120bf4ac",
     "betaOnly": false,
     "reason": "The half-built restart is reachable from v1.31.x; only its notice is new."
+  },
+  {
+    "commit": "f44b38d5e",
+    "betaOnly": true,
+    "reason": "The timer move it reports on was added in this cycle (12d734a10); nothing to fix on the last stable release."
   }
 ]
