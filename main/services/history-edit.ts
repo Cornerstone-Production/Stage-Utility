@@ -1469,6 +1469,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       else delete tgtTl.itemTimeEdits;
       tgtTl.endedAt = endedAt;
       await serviceTimelineStore.upsert(tgtTl);
+      logOrphanedItemTimeEdits(targetKey, "a merge", merged.orphaned);
       logNotAppliedByMerge(sourceKey, targetKey, merged.notApplied);
       if (merged.notApplied.length) {
         outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: merged.notApplied.map((e) => `${e.itemId}#${e.sequence}`) });

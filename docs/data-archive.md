@@ -375,7 +375,8 @@ an archive, and it treats the raw layer differently in each direction:
   times are kept once, and different ones keep the target's. A correction of
   the source's the merge does not apply (its run is gone, it does not fit the
   run it would land on, or the target has its own) is named on a `[history]`
-  line, and after the merge History says how many.
+  line, and after the merge History says how many. The target's own correction
+  that names no run in it is left out, as on any merge, and logged.
 - **A corrected item does not move its neighbours.** Shortening an item leaves a
   gap before the next one, and the table shows the gap. Closing it would invent
   timings for items nobody asked about.

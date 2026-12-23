@@ -268,6 +268,23 @@ describe("a History merge never writes a correction the edit route would refuse"
     assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"] }]);
     assert.equal(notApplied(lines).length, 1, lines.join("\n"));
   });
+
+  it("does not name the target's own correction with no run as one from the source", async (t) => {
+    // As before this branch: the target's correction that names no run is left
+    // out of the merged record and logged, but the reply (and the toast it
+    // drives) is about the source's corrections only.
+    const lines = captureConsole(t, "log", "warn");
+    await seed(target([edit("ghost", 7, { endedAt: iso(700) })]), source());
+
+    const outcome = await mergeServiceRecords(SRC, TGT);
+
+    assert.deepEqual(outcome.itemTimeEditsDropped, [], "it did not come from the source");
+    assert.equal((await serviceTimelineStore.get(TGT))!.itemTimeEdits, undefined);
+    assert.deepEqual(
+      lines.filter((l) => l.includes("ghost#7")),
+      [`[history] ${TGT}: a merge left 1 item time correction(s) with no run to apply to (ghost#7) — dropped.`],
+    );
+  });
 });
 
 describe("(h) a History merge that fails part-way over the corrections", () => {

@@ -182,14 +182,16 @@ export interface MergedRuns<I, E> {
   items: I[];
   /** Corrections on the merged runs, keyed by their new numbering. */
   edits: E[];
-  /** Corrections that should have applied and did not, in the order the two
-   *  records held them (this one's first): the run was gone after the merge
-   *  (not in its own record), the correction did not fit the run it would land
-   *  on (not the same moment, no span left, or outside the kept window), or the
-   *  kept run has its own, different correction. A correction a later one for
-   *  the same run on its own side superseded, or the same one the kept run
-   *  already carries, is not. */
+  /** The incoming record's corrections that should have applied and did not,
+   *  in the order it held them: the run was not in its own record, the
+   *  correction did not fit the run it would land on (not the same moment, no
+   *  span left, or outside the kept window), or the kept run has its own,
+   *  different correction. One a later correction for the same run superseded,
+   *  or the same one the kept run already carries, is not. */
   notApplied: E[];
+  /** The kept record's own corrections that name no run in it, left out of
+   *  the merged record as they always were. */
+  orphaned: E[];
 }
 
 /** A record as the merge of corrections reads it. */
@@ -222,6 +224,7 @@ export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence
   window: RunStamps = mine,
 ): MergedRuns<I, E> {
   const notApplied = new Set<E>();
+  const orphaned = new Set<E>();
   // Each record's corrections bound to the run objects they describe, before
   // anything renumbers them. Of two for one run the last wins, as overlaidTimeline applies it.
   const own = (rec: RunsRecord<I, E>, unbound: Set<E>) => {
@@ -233,7 +236,7 @@ export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence
     }
     return byRun;
   };
-  const bound = own(mine, notApplied);
+  const bound = own(mine, orphaned);
   const standsFor = pairRuns(mine.items ?? [], theirs.items ?? []);
   for (const [run, edit] of own(theirs, notApplied)) {
     const local = standsFor.get(run);
@@ -261,8 +264,12 @@ export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence
     const edit = bound.get(run);
     if (edit) edits.push({ ...edit, itemId: run.itemId, sequence: run.sequence ?? edit.sequence });
   }
-  const order = [...(mine.itemTimeEdits ?? []), ...(theirs.itemTimeEdits ?? [])];
-  return { items, edits, notApplied: order.filter((e) => notApplied.has(e)) };
+  return {
+    items,
+    edits,
+    notApplied: (theirs.itemTimeEdits ?? []).filter((e) => notApplied.has(e)),
+    orphaned: (mine.itemTimeEdits ?? []).filter((e) => orphaned.has(e)),
+  };
 }
 
 /** Fill fields that are null/undefined locally from the incoming record. Never
@@ -643,7 +650,7 @@ export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: Timeline
   const record: TimelineRecord = { ...filled, items: merged.items };
   if (merged.edits.length) record.itemTimeEdits = merged.edits;
   else delete record.itemTimeEdits;
-  return { record, droppedItemTimeEdits: merged.notApplied };
+  return { record, droppedItemTimeEdits: [...merged.orphaned, ...merged.notApplied] };
 }
 
 /**
