@@ -179,7 +179,7 @@ offered. With none, Settings → Advanced → Updates says `Nothing to install y
 install.`, never `Up to date`, and the `[updater]` log says `v1.28.0 is tagged but its
 release is not published yet; waiting for it` once per tag.
 
-**When a check cannot be completed** (the fetch of the tags fails, GitHub's releases
+**When a check cannot be completed** (the fetch of the tags or their listing fails, GitHub's releases
 list or the lookup of one release by its tag cannot be read, or the check fails
 otherwise), Settings → Advanced → Updates says `Can't check for updates` and `Updates
 can't be checked right now:` with why, then `The last complete check was <time>.` (`No
@@ -192,6 +192,7 @@ check has completed since the server started.` when none has):
 | GitHub: a rate limit (a 403 saying the hourly quota is used up, a 403 with `Retry-After`, GitHub's secondary rate limit, or a 429) | `GitHub is limiting requests from this network; it will be tried again.` |
 | GitHub: an answer that is not what was asked for (does not parse, is over 4 MB, redirects) | `GitHub's answer could not be read.` |
 | The `git fetch` of the track's tags | `the release tags could not be fetched.` |
+| Listing the track's tags in the checkout | `the release tags could not be read.` |
 | Anything else the check threw | `the update check failed.` |
 
 Whether updates could be checked is decided once per check, after every read in it,
@@ -204,7 +205,7 @@ nothing is offered until a check completes, except the release a failed update l
 the checkout on, which **Try again** still offers ([After an update
 fails](#after-an-update-fails)). `[updater]` says `cannot check for updates: <what>;
 nothing new is offered until they can — <why>` (`<what>` is `GitHub's releases could
-not be read`, `the release tags could not be fetched`, or `the update check failed`,
+not be read`, `the release tags could not be fetched`, `the release tags could not be read`, or `the update check failed`,
 then `until one completes`) when checks stop completing, and `updates can be checked
 again; checking for updates as usual` when one does, once each, whatever the number of
 checks between. A packaged install reads the same list and follows the same rule: it

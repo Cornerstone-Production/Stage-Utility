@@ -274,6 +274,8 @@ function unreadWhy(u: NonNullable<UpdateStatus["checkIncomplete"]>): string {
       return "GitHub's answer could not be read.";
     case "fetch":
       return "the release tags could not be fetched.";
+    case "tags":
+      return "the release tags could not be read.";
     case "check":
       return "the update check failed.";
   }

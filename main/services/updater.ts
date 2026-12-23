@@ -38,7 +38,7 @@ import { serverPort } from "./server-port.js";
 import { detectInstallKind, type InstallKind } from "./update/install-kind.js";
 import { fetchReleaseByTag, fetchReleases, fetchTagCommit, readFailureOf, type ReleaseInfo } from "./update/release-check.js";
 import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
-import { CheckoutCheck, TagFetchError } from "./update/git-strategy.js";
+import { CheckoutCheck, TagFetchError, TagListError } from "./update/git-strategy.js";
 import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
 import { isThisRunsResult, RunMonitor, type RunDeps } from "./update/run-monitor.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
@@ -125,6 +125,7 @@ const CANNOT_CHECK: Record<NonNullable<UpdateStatus["checkIncomplete"]>["cause"]
   "rate-limit": "GitHub's releases could not be read; nothing new is offered until they can",
   unreadable: "GitHub's releases could not be read; nothing new is offered until they can",
   fetch: "the release tags could not be fetched; nothing new is offered until they can",
+  tags: "the release tags could not be read; nothing new is offered until they can",
   check: "the update check failed; nothing new is offered until one completes",
 };
 
@@ -444,7 +445,7 @@ export class Updater {
     } catch (err) {
       // Said by noteCheck, once per stretch of checks that cannot be completed, with why.
       found = { fields: {}, error: replyText(errorMessage(err)) };
-      stamp.failure ??= { ...(err instanceof TagFetchError ? { cause: "fetch" as const } : { cause: "check" as const }), text: errorMessage(err) };
+      stamp.failure ??= { cause: err instanceof TagFetchError ? "fetch" : err instanceof TagListError ? "tags" : "check", text: errorMessage(err) };
     }
     // A tag the last check named as having no release is this check's to name again.
     const { unpublishedTag: _last, ...kept } = this.status;

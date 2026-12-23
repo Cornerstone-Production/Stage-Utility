@@ -325,16 +325,26 @@ describe("the check, per install kind and per checkout answer", () => {
 });
 
 describe("the check where the cells above do not reach", () => {
-  it("a checkout whose tag listing fails follows its branch tip, without an error", async (t: TestContext) => {
+  // A tag listing that fails is a check that cannot be completed, like a failed fetch
+  // of the tags: it does not read as "no tags", which followed the branch tip and
+  // counted as complete. Nothing new is offered, and the schedule applies nothing.
+  it("a checkout whose tag listing fails cannot be checked: nothing new offered, no tip followed", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     declare("git");
-    const u = updaterFor(true, { noTags: true });
-    await u.checkForUpdate();
-    const s = u.getStatus();
-    assert.deepEqual(
-      [s.error, s.tagBased, s.targetTag, s.currentTag, s.releasesBehind, s.behind],
-      [null, false, null, null, 0, 1],
-    );
+    const cold = await updaterFor(true, { noTags: true }).checkForUpdate();
+    assert.equal(cold.checkIncomplete?.cause, "tags", "a failed tag listing counted as a complete check");
+    assert.deepEqual([cold.tagBased, cold.targetTag, cold.releasesBehind, cold.behind], [undefined, undefined, undefined, 0], "a failed tag listing offered the branch tip");
+    let listing = true;
+    const u = updaterFor(true, { tags: () => {
+      if (!listing) throw new Error("fatal: malformed object name origin/beta");
+      return ["v1.10.0-beta.31", "v1.10.0-beta.30"];
+    } });
+    assert.equal((await u.checkForUpdate()).targetTag, "v1.10.0-beta.31");
+    listing = false;
+    const s = await u.checkForUpdate();
+    assert.equal(s.checkIncomplete?.cause, "tags");
+    assert.equal(s.targetTag, "v1.10.0-beta.31", "what was confirmed before is still offered");
+    assert.equal(s.tagBased, true);
   });
 
   // What the status tells the UI before an action that exits: whether a service

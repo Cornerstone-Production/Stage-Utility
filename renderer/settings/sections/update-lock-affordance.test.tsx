@@ -532,6 +532,7 @@ describe("while GitHub's releases cannot be read", () => {
       [{ cause: "rate-limit" }, "GitHub is limiting requests from this network; it will be tried again."],
       [{ cause: "unreadable" }, "GitHub's answer could not be read."],
       [{ cause: "fetch" }, "the release tags could not be fetched."],
+      [{ cause: "tags" }, "the release tags could not be read."],
       [{ cause: "check" }, "the update check failed."],
     ] as const;
     for (const [why, said] of causes) {

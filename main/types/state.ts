@@ -409,8 +409,9 @@ export interface UpdateStatus {
     lastCompleteAt: string | null;
     /** Why, as the panel words it: from GitHub, no answer in time or no connection,
      *  an error status (`status`, the code alone), a rate limit, or an answer that is
-     *  not what was asked for; the fetch of the tags; or the check failing otherwise. */
-    cause: "no-answer" | "error" | "rate-limit" | "unreadable" | "fetch" | "check";
+     *  not what was asked for; the fetch of the tags, or listing them; or the check
+     *  failing otherwise. */
+    cause: "no-answer" | "error" | "rate-limit" | "unreadable" | "fetch" | "tags" | "check";
     status?: number;
   };
   /** Non-null when the last check failed (e.g. no network). */

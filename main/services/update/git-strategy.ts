@@ -17,6 +17,9 @@ import type { ApplyOptions, SpawnPlan, UpdateStrategy } from "./strategy.js";
 /** The fetch of a track's tags failed: what the check knows about the release tags is the last check's. */
 export class TagFetchError extends Error {}
 
+/** Listing a track's tags failed: the same, read from the checkout rather than fetched. */
+export class TagListError extends Error {}
+
 export class GitStrategy implements UpdateStrategy {
   readonly kind: InstallKind = "git";
 
@@ -109,7 +112,7 @@ export class CheckoutCheck {
     const { git } = this.io;
     const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
     const upstream = `origin/${branch}`;
-    const allTags = await this.trackTags(branch, true);
+    const allTags = await this.trackTags(branch);
     const tagBased = latestOnTrack(allTags, branch) !== null;
     // One request serves both the hold and the notes; a track with no tags needs neither.
     const releases = tagBased ? await this.confirmPublished(reads) : null;
@@ -284,21 +287,24 @@ export class CheckoutCheck {
 
   /** The published release tags on a track, for pinning a track switch. */
   async candidateTags(branch: string): Promise<string[]> {
-    return (await this.publishedTags(await this.trackTags(branch, false), branch)).tags;
+    return (await this.publishedTags(await this.trackTags(branch), branch)).tags;
   }
 
   /**
    * The tags reachable from a track's upstream, after fetching it. --tags so a
    * box that has never seen them gets the full set; --force so a retagged
    * release does not wedge the fetch. A tag cut on main is not a beta candidate
-   * until it lands in beta's history. `lenient` reads a failed listing as none.
+   * until it lands in beta's history. A listing that fails throws: read as "no
+   * tags" it followed the branch tip and counted as a complete check.
    */
-  private async trackTags(branch: string, lenient: boolean): Promise<string[]> {
+  private async trackTags(branch: string): Promise<string[]> {
     await this.io.git(["fetch", "--quiet", "--tags", "--force", "origin", branch], 90_000).catch((err: unknown) => {
       throw new TagFetchError(errorMessage(err), { cause: err });
     });
-    const list = this.io.git(["tag", "--list", "v[0-9]*", "--merged", `origin/${branch}`]);
-    return (await (lenient ? list.catch(() => "") : list))
+    const list = await this.io.git(["tag", "--list", "v[0-9]*", "--merged", `origin/${branch}`]).catch((err: unknown) => {
+      throw new TagListError(errorMessage(err), { cause: err });
+    });
+    return list
       .split("\n")
       .map((t) => t.trim())
       .filter(Boolean);
