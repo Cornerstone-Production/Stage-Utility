@@ -2603,17 +2603,21 @@ export class StageController {
    * allowed service types and switches to it. Empty allowedServiceTypeIds = all
    * service types are candidates.
    *
-   * `from` is the plan an auto rollover is moving off. The scan reads Planning
-   * Center for seconds, and an operator can pick a plan or turn auto mode off
-   * meanwhile: with `from` it applies nothing once either has happened.
+   * The scan reads Planning Center for seconds (12.7 s measured on a large
+   * account), and an operator can pick a plan or turn auto mode off meanwhile: it
+   * applies nothing once either has happened. `from` is the plan an auto rollover
+   * is moving off; any other scan starts from the plan followed when it starts.
    */
   async selectGlobalNextPlan(opts: { surfaceHold?: boolean; from?: string } = {}): Promise<StageState> {
     const acct = pcoHttp.account();
+    const from = opts.from !== undefined ? opts.from : this.state.planId;
     // The plan the scan expects to find followed, until it changes it itself.
-    let expected: string | null | undefined = opts.from;
+    let expected = from;
     const overtaken = (): boolean => {
-      if (expected === undefined || (this.state.planId === expected && this.state.planMode === "auto")) return false;
-      console.log(`[stage-controller] auto rollover — the plan or the mode changed while Planning Center was read; leaving what was chosen`);
+      if (this.state.planId === expected && this.state.planMode === "auto") return false;
+      console.log(
+        `[stage-controller] plan scan from plan ${scrub(from ?? "none")} dropped: the plan or the mode changed while Planning Center was read (now plan ${scrub(this.state.planId ?? "none")}, ${scrub(this.state.planMode)} mode); leaving what was chosen`,
+      );
       return true;
     };
     console.log("[stage-controller] selectGlobalNextPlan — scanning allowed service types");
@@ -2738,7 +2742,7 @@ export class StageController {
     if (this.state.serviceTypeId !== best.type.id) {
       await this.applyServiceType(best.type);
       // It follows no plan now, which is what the check before applyPlan expects.
-      if (expected !== undefined) expected = null;
+      expected = null;
     }
     if (overtaken()) return this.state;
     await this.applyPlan(best.plan);
