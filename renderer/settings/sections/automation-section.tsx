@@ -38,8 +38,8 @@ export type RuleWithIssues = Rule & {
 // The editor itself, and the field shapes it and this list share. The list
 // renders the collapsed rows; the dialog is the only thing that mounts an
 // editor.
+import { CuePairState } from "./cue-pair-fields";
 import {
-  CuePairState,
   RuleEditorDialog,
   type PairRowData,
   type Registry,
