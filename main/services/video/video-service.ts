@@ -464,8 +464,10 @@ class VideoService {
     probe: (target) => videoProbeDeps.probe(target),
     publish: (state) => broadcast("video:probe", state),
     onResult: (feed, result, now) => this.reportProbe(feed, result, now),
-    onRoundError: (err) => this.reportProbeRoundFailure(err),
-    onRoundOk: () => this.reportProbeRoundOk(),
+    onRoundError: (err) =>
+      this.probeRoundOutage.fail("probe-round", "round", Date.now(), (note) => console.warn(`[video] could not check the pulled feeds: ${scrubCause(errorMessage(err))}${scrub(note)}`)),
+    onRoundOk: () =>
+      this.probeRoundOutage.ok("probe-round", Date.now(), (note) => console.log(`[video] checking the pulled feeds is working again${scrub(note)}`)),
     setInterval: (fn, ms) => videoProbeDeps.setInterval(fn, ms),
     clearInterval: (t) => videoProbeDeps.clearInterval(t),
     now: () => Date.now(),
@@ -1120,36 +1122,24 @@ class VideoService {
   private reportPollFailure(err: unknown): void {
     this.relayNotAnswering = true;
     const message = errorMessage(err);
-    const decision = this.pollOutage.fail("relay-status", message, Date.now());
-    if (decision.log) console.warn(`[video] the relay is not answering: ${scrubCause(message)}${scrub(decision.note)}`);
+    this.pollOutage.fail("relay-status", message, Date.now(), (note) => console.warn(`[video] the relay is not answering: ${scrubCause(message)}${scrub(note)}`));
   }
 
   private reportPollSuccess(): void {
     this.relayNotAnswering = false;
-    const decision = this.pollOutage.ok("relay-status", Date.now());
-    if (decision.log) console.log(`[video] the relay is answering again${scrub(decision.note)}`);
+    this.pollOutage.ok("relay-status", Date.now(), (note) => console.log(`[video] the relay is answering again${scrub(note)}`));
   }
 
   /** A rejected seen-store write must never abort the poll it
    *  happened inside of (the transition still has to log and publish), and
    *  must never surface as an unhandled rejection — it is reported the same
    *  way a relay that stops answering is, one line per outage. */
-  private async recordSeen(feedId: string, at: number): Promise<void> {
-    try {
-      await noteSeen(feedId, at);
-      this.reportSeenStoreSuccess();
-    } catch (err) {
-      this.reportSeenStoreFailure(err);
-    }
+  private recordSeen(feedId: string, at: number): Promise<void> {
+    return this.trackSeen(() => noteSeen(feedId, at));
   }
 
-  private async flushSeenSafely(feedId: string): Promise<void> {
-    try {
-      await flushSeen(feedId);
-      this.reportSeenStoreSuccess();
-    } catch (err) {
-      this.reportSeenStoreFailure(err);
-    }
+  private flushSeenSafely(feedId: string): Promise<void> {
+    return this.trackSeen(() => flushSeen(feedId));
   }
 
   /** The same wrapper as recordSeen()/flushSeenSafely() — without it, a
@@ -1157,24 +1147,18 @@ class VideoService {
    *  already gone from the store) would throw past the publish() that
    *  should still tell every client the feed is gone, and the write failure
    *  would never reach the operator at all. */
-  private async forgetSeenSafely(feedId: string): Promise<void> {
+  private forgetSeenSafely(feedId: string): Promise<void> {
+    return this.trackSeen(() => forgetSeen(feedId));
+  }
+
+  private async trackSeen(write: () => Promise<unknown>): Promise<void> {
     try {
-      await forgetSeen(feedId);
-      this.reportSeenStoreSuccess();
+      await write();
+      this.pollOutage.ok("seen-store", Date.now(), (note) => console.log(`[video] saving the last-seen time is working again${scrub(note)}`));
     } catch (err) {
-      this.reportSeenStoreFailure(err);
+      const message = errorMessage(err);
+      this.pollOutage.fail("seen-store", message, Date.now(), (note) => console.warn(`[video] could not save the last-seen time: ${scrubCause(message)}${scrub(note)}`));
     }
-  }
-
-  private reportSeenStoreFailure(err: unknown): void {
-    const message = errorMessage(err);
-    const decision = this.pollOutage.fail("seen-store", message, Date.now());
-    if (decision.log) console.warn(`[video] could not save the last-seen time: ${scrubCause(message)}${scrub(decision.note)}`);
-  }
-
-  private reportSeenStoreSuccess(): void {
-    const decision = this.pollOutage.ok("seen-store", Date.now());
-    if (decision.log) console.log(`[video] saving the last-seen time is working again${scrub(decision.note)}`);
   }
 
   /** "1920×1080 H264", "H264" alone, or "" when nothing about the picture is
@@ -1193,21 +1177,19 @@ class VideoService {
    *  which looks exactly like a slow device. */
   private reportDial(feed: VideoFeed, url: string, ready: boolean, now: number): void {
     if (this.dialRanOut(feed.id)) {
-      const decision = this.dialOutage.fail(feed.id, "dial", now);
-      if (decision.log) {
+      this.dialOutage.fail(feed.id, "dial", now, (note) =>
         console.warn(
           `[video] ${scrub(feed.name)}: nothing from ${scrub(urlWithoutCredentials(url))} within ` +
-            `${scrub(PULL_START_TIMEOUT_MS / 1000)} s of the relay asking — check the device is on and the address and path are right${scrub(decision.note)}`,
-        );
-      }
+            `${scrub(PULL_START_TIMEOUT_MS / 1000)} s of the relay asking — check the device is on and the address and path are right${scrub(note)}`,
+        ),
+      );
     } else if (ready) {
       this.reportDeviceAnswering(feed, now);
     }
   }
 
   private reportDeviceAnswering(feed: VideoFeed, now: number): void {
-    const decision = this.dialOutage.ok(feed.id, now);
-    if (decision.log) console.log(`[video] ${scrub(feed.name)}: the device is answering again${scrub(decision.note)}`);
+    this.dialOutage.ok(feed.id, now, (note) => console.log(`[video] ${scrub(feed.name)}: the device is answering again${scrub(note)}`));
   }
 
   /**
@@ -1223,23 +1205,11 @@ class VideoService {
   private reportProbe(feed: VideoFeed, result: ProbeResult, now: number): void {
     if (result.state === "failed") {
       if (feed.source.kind !== "pull") return;
-      const decision = this.dialOutage.fail(feed.id, "dial", now);
-      if (!decision.log) return;
-      const line = `${feed.name}: ${result.reason} (${urlWithoutCredentials(feed.source.url)})${decision.note}`;
-      console.warn(`[video] ${scrub(line)}`);
+      const { url } = feed.source;
+      this.dialOutage.fail(feed.id, "dial", now, (note) => console.warn(`[video] ${scrub(`${feed.name}: ${result.reason} (${urlWithoutCredentials(url)})${note}`)}`));
     } else if (result.state === "ready") {
       this.reportDeviceAnswering(feed, now);
     }
-  }
-
-  private reportProbeRoundOk(): void {
-    const decision = this.probeRoundOutage.ok("probe-round", Date.now());
-    if (decision.log) console.log(`[video] checking the pulled feeds is working again${scrub(decision.note)}`);
-  }
-
-  private reportProbeRoundFailure(err: unknown): void {
-    const decision = this.probeRoundOutage.fail("probe-round", "round", Date.now());
-    if (decision.log) console.warn(`[video] could not check the pulled feeds: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`);
   }
 
   /**
@@ -1305,12 +1275,12 @@ class VideoService {
       // reason to look for ffmpeg again, not only to log.
       if (LAUNCH_ERROR.test(event.reason)) this.recheckFfmpeg(now);
       else await this.noteCopyFailed(id, event.lastOutput);
-      const decision = this.audio.outage.fail(id, event.reason, now);
-      if (!decision.log) return;
-      const output = event.lastOutput ? ` — ffmpeg said: ${event.lastOutput}` : "";
-      console.warn(
-        `[video] ${scrub(name)}: audio converter failed: ${scrub(event.reason)}${scrub(output, 400)}; the relay tries again while someone is listening${scrub(decision.note)}`,
-      );
+      this.audio.outage.fail(id, event.reason, now, (note) => {
+        const output = event.lastOutput ? ` — ffmpeg said: ${event.lastOutput}` : "";
+        console.warn(
+          `[video] ${scrub(name)}: audio converter failed: ${scrub(event.reason)}${scrub(output, 400)}; the relay tries again while someone is listening${scrub(note)}`,
+        );
+      });
     }
   }
 
@@ -1698,8 +1668,7 @@ class VideoService {
         this.failedListenPaths = new Set();
         this.relayAnswered = true;
       }
-      const decision = this.sparseOutage.ok("reconcile", Date.now());
-      if (decision.log) console.log(`[video] reconciling the relay is working again${scrub(decision.note)}`);
+      this.sparseOutage.ok("reconcile", Date.now(), (note) => console.log(`[video] reconciling the relay is working again${scrub(note)}`));
       // Poll now rather than at the next tick: the paths this just set up
       // are otherwise missing from lastPaths for up to STATUS_POLL_MS, and a
       // pull feed with no path reads offline, so no screen asks for it. The
@@ -1722,8 +1691,7 @@ class VideoService {
       // Returned either way: the caller (the readiness poll) retries.
       if (!this.reconcileFailureIsNews()) return false;
       const message = errorMessage(err);
-      const decision = this.sparseOutage.fail("reconcile", message, Date.now());
-      if (decision.log) console.warn(`[video] could not reconcile the relay: ${scrubCause(message)}${scrub(decision.note)}`);
+      this.sparseOutage.fail("reconcile", message, Date.now(), (note) => console.warn(`[video] could not reconcile the relay: ${scrubCause(message)}${scrub(note)}`));
       return false;
     }
   }
@@ -1796,13 +1764,11 @@ class VideoService {
     if (this.relay && this.supervisor?.status().state === "running") {
       try {
         kicked = (await this.relay.kickPublisher(id)) ? "dropped" : "none";
-        const decision = this.sparseOutage.ok("push-kick", Date.now());
-        if (decision.log) console.log(`[video] kicking a publisher is working again${scrub(decision.note)}`);
+        this.sparseOutage.ok("push-kick", Date.now(), (note) => console.log(`[video] kicking a publisher is working again${scrub(note)}`));
       } catch (err) {
         kicked = "failed";
         const message = errorMessage(err);
-        const decision = this.sparseOutage.fail("push-kick", message, Date.now());
-        if (decision.log) console.warn(`[video] could not kick the previous publisher: ${scrubCause(message)}${scrub(decision.note)}`);
+        this.sparseOutage.fail("push-kick", message, Date.now(), (note) => console.warn(`[video] could not kick the previous publisher: ${scrubCause(message)}${scrub(note)}`));
       }
     }
 
@@ -2376,13 +2342,11 @@ class VideoService {
     if (!output) return;
     const recording = this.recordPlaybackReportsAsync(outputId, reports, now).then(
       () => {
-        const d = this.playbackRecordOutage.ok(outputId, now);
-        if (d.log) console.log(`[video] recording ${scrub(output.name)}'s playback reports is working again${scrub(d.note)}`);
+        this.playbackRecordOutage.ok(outputId, now, (note) => console.log(`[video] recording ${scrub(output.name)}'s playback reports is working again${scrub(note)}`));
       },
       (err: unknown) => {
         const message = errorMessage(err);
-        const d = this.playbackRecordOutage.fail(outputId, message, now);
-        if (d.log) console.warn(`[video] could not record ${scrub(output.name)}'s playback report: ${scrubCause(message)}${scrub(d.note)}`);
+        this.playbackRecordOutage.fail(outputId, message, now, (note) => console.warn(`[video] could not record ${scrub(output.name)}'s playback report: ${scrubCause(message)}${scrub(note)}`));
       },
     );
     void this.background.track(recording);

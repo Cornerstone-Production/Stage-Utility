@@ -8,13 +8,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { isRecord } from "../../types/is-record.js";
 import type { UpdateStatus } from "../../types/stage.js";
 import { getUserDataPath } from "../app-paths.js";
 import { parseJson } from "../parse-json.js";
 import { plural } from "../plural.js";
+import { replyText } from "../reply-error.js";
 import { scrubError } from "../scrub.js";
 import { armTimeout, clearedInterval } from "../timers.js";
 import { logUpdateEvent } from "../update-log.js";
+import { updateNoticesStore, type JustUpdated } from "../update-notices-store.js";
 
 /** No progress file change, no log growth, no result, for this long → marked
  *  stalled: the UI leaves "updating" and the log says so. Nothing is killed. */
@@ -143,6 +146,14 @@ export class RunMonitor {
   /** Why the stop did not take, while the script it could not stop lives:
    *  the refusal of a new update says it, with the way out. */
   private stopFailure: string | null = null;
+  /** A stall mark or a stop took back the "Updated to" notice, and it is put back if
+   *  the run carries on after all (heldNotice is filled in the store's queue). */
+  private holdingNotice = false;
+  private heldNotice: JustUpdated | null = null;
+  /** A notice recorded before this, epoch ms, is an earlier update's (one a track
+   *  switch, which records none, must not take back). 0 for an adopted script,
+   *  whose notice an earlier run of the server recorded. */
+  private noticeSince = 0;
 
   private resultFile(): string {
     return path.join(getUserDataPath(), "update-result.json");
@@ -164,13 +175,18 @@ export class RunMonitor {
     }
   }
 
-  /** The last run's result file (written by scripts/update.*, install.*, the brew script). */
+  /** The last run's result file (written by scripts/update.*, install.*, the brew script).
+   *  Every client gets it in the status, so each field is taken only as its own type, and
+   *  the log (git's and npm's output, which name files on the server) as a reply may carry it. */
   readResult(): UpdateStatus["lastResult"] {
     try {
-      const raw = readPowerShellText(this.resultFile());
-      const r = JSON.parse(raw) as { ok?: boolean; finishedAt?: string; log?: string };
-      if (typeof r.ok !== "boolean") return null;
-      return { ok: r.ok, finishedAt: r.finishedAt ?? "", log: r.log ?? null };
+      const r: unknown = JSON.parse(readPowerShellText(this.resultFile()));
+      if (!isRecord(r) || typeof r.ok !== "boolean") return null;
+      return {
+        ok: r.ok,
+        finishedAt: typeof r.finishedAt === "string" ? r.finishedAt : "",
+        log: typeof r.log === "string" ? replyText(r.log) : null,
+      };
     } catch {
       return null;
     }
@@ -196,6 +212,9 @@ export class RunMonitor {
     this.stallMark = null;
     this.lastStep = null;
     this.stopSent = false;
+    this.holdingNotice = false;
+    this.heldNotice = null;
+    this.noticeSince = this.applyStartedAt;
     try {
       fs.writeFileSync(this.progressFile(), JSON.stringify({ step: "pull", at: new Date().toISOString() }));
     } catch {
@@ -272,6 +291,7 @@ export class RunMonitor {
         this.drainLiveLog();
         if (markedStalled) logUpdateEvent(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
         if (result.ok) {
+          this.restoreNotice();
           if (this.host.restartPending()) {
             // Deferred: nothing is coming to kill this process, and restart()
             // refuses while the phase says "updating".
@@ -285,6 +305,7 @@ export class RunMonitor {
         } else {
           // Failed apply — server lives on. Drop back to idle and show why.
           logUpdateEvent(`update FAILED — server left running on the current version${result.log ? ` (see update.log)` : ""}`);
+          this.withdrawNotice("a failed update", false);
           this.host.set("idle", null);
           this.stopProgressPolling();
         }
@@ -304,6 +325,7 @@ export class RunMonitor {
           // Quiet, not dead: a slow npm ci on a Pi prints nothing until it is done.
           logUpdateEvent("the update marked stalled is writing again; following it");
           this.stallMark = null;
+          this.restoreNotice();
           this.host.set("updating", step ?? this.lastStep);
         }
         return;
@@ -316,6 +338,7 @@ export class RunMonitor {
         this.stopSent = true;
         const ceiling = plural(Math.round((this.deps.hardStallMs ?? HARD_STALL_MS) / 60_000), "minute");
         logUpdateEvent(`the update has written nothing for ${ceiling}, the hard ceiling; stopping it`);
+        this.withdrawNotice("a stopped update", true);
         this.stopApplyChild();
         if (!this.applyChildAlive()) this.stopProgressPolling();
         return;
@@ -337,6 +360,7 @@ export class RunMonitor {
         this.writeMark(
           `The update stopped responding at the ${step} step — nothing was written for ${silence}. The server is still running the current version; see update.log.`,
         );
+        this.withdrawNotice("a stalled update", true);
         this.host.set("idle", null);
         if (!watching) this.stopProgressPolling();
       }
@@ -359,6 +383,39 @@ export class RunMonitor {
       // because the operator's page will then disagree after a reload.
       logUpdateEvent(`could not record the update's state: ${String(err)}`);
     }
+  }
+
+  /**
+   * Take back the "Updated to" notice the updater recorded as this run started: a run
+   * that failed, stalled or was stopped did not install what it names, and the next
+   * page load would say it had. One recorded before the run is an earlier update's,
+   * and stays. `keep` holds it for restoreNotice, since a stalled or
+   * stopped script can still finish. Nothing is left to tell, so a failure is logged.
+   */
+  private withdrawNotice(what: string, keep: boolean): void {
+    this.holdingNotice = keep;
+    updateNoticesStore
+      .update((cur) => {
+        if (!keep) this.heldNotice = null;
+        if (!cur.justUpdated || Date.parse(cur.justUpdated.at) < this.noticeSince) return cur;
+        if (keep) this.heldNotice = cur.justUpdated;
+        return { ...cur, justUpdated: null };
+      })
+      .catch((err: unknown) => logUpdateEvent(`could not take back the update notice of ${what}: ${scrubError(err)}`));
+  }
+
+  /** Put back the notice a stall mark or a stop took back: the run carried on after all.
+   *  Queued behind the take-back, so it finds what that held. */
+  private restoreNotice(): void {
+    if (!this.holdingNotice) return;
+    this.holdingNotice = false;
+    updateNoticesStore
+      .update((cur) => {
+        const held = this.heldNotice;
+        this.heldNotice = null;
+        return held && !cur.justUpdated ? { ...cur, justUpdated: held } : cur;
+      })
+      .catch((err: unknown) => logUpdateEvent(`could not put back the update notice of an update that carried on: ${scrubError(err)}`));
   }
 
   /** Is the script the last apply spawned still running? */
@@ -429,6 +486,7 @@ export class RunMonitor {
   private watchAdopted(): void {
     const now = Date.now();
     this.applyStartedAt = now;
+    this.noticeSince = 0;
     this.stallMark = null;
     this.stopSent = false;
     this.lastStep = this.readProgressStep();

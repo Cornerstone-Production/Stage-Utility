@@ -52,7 +52,9 @@ export const savedColorsStore = {
   },
 
   async remove(color: string): Promise<string[]> {
-    cache = await store.update((current) => current.filter((c) => typeof c === "string" && c !== color));
+    // The draft itself when the colour is not kept: update() skips the write only for that.
+    const drops = (c: unknown): boolean => typeof c !== "string" || c === color;
+    cache = await store.update((current) => (current.some(drops) ? current.filter((c) => !drops(c)) : current));
     return cache;
   },
 };

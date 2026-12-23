@@ -65,10 +65,8 @@ export function makeAutomatic(rule: Rule, seed: Rule, aside: SetAside | null = n
  * nobody asked for. The operator can switch it on, and Save says so when they do.
  */
 export function makeManual(rule: Rule, seed: Rule, taken: ReadonlySet<string>, aside: SetAside | null = null): Rule {
-  if (aside) return { ...rule, trigger: aside.trigger, confirmRequired: aside.confirmRequired };
-  if (seed.trigger.id === CALL_TRIGGER_ID) {
-    return { ...rule, trigger: seed.trigger, confirmRequired: seed.confirmRequired };
-  }
+  const back = aside ?? (seed.trigger.id === CALL_TRIGGER_ID ? seed : null);
+  if (back) return { ...rule, trigger: back.trigger, confirmRequired: back.confirmRequired };
   return {
     ...rule,
     trigger: {

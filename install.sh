@@ -149,6 +149,58 @@ may_restart() {
   return 0
 }
 
+# The server's start time and command line. A pid alone does not name it for long:
+# an update can run for an hour, and a server that exits meanwhile frees its number
+# for any other process. Read as the script starts, while the server that spawned it
+# runs, and again just before it is signalled. Empty when no such process runs. On
+# Linux the start time is /proc's count of clock ticks since boot (field 22 of stat,
+# counted after the command name, which may hold spaces), which no change of the
+# clock moves; elsewhere it is ps's, which macOS reads from the kernel and prints in
+# local time, so it is printed in UTC: a change of the system time zone mid-update
+# would otherwise make the server fail its own match.
+server_identity() {
+  local pid="${STAGE_UPDATE_SERVER_PID:-}" stat rest
+  local -a fields
+  [ -n "$pid" ] || return 0
+  if [ -r "/proc/$pid/stat" ]; then
+    stat="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 0
+    rest="${stat##*) }"
+    read -r -a fields <<<"$rest"
+    printf '%s %s\n' "${fields[19]:-}" "$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline")"
+  else
+    TZ=UTC ps -o lstart=,command= -p "$pid" 2>/dev/null || true
+  fi
+}
+
+# Signal the server to exit for its restart, only while its pid still names the
+# process this update started beside ($SERVER_ID, read by server_identity when the
+# script started). One that could not be read then is not signalled either. Whatever
+# is not signalled leaves the restart pending, as a held one does, so a server still
+# running offers it in Settings rather than waiting on a restart that is not coming.
+# The same two functions are in scripts/update.sh and install.sh, and their
+# PowerShell twins in update.ps1 and install.ps1; scripts/update-scripts.test.ts holds
+# each pair to the same text and runs all four. Returns 0 when it signalled;
+# otherwise prints why not, and says so when the marker could not be written.
+stop_server() {
+  local pid="${STAGE_UPDATE_SERVER_PID:-}" why
+  if [ -z "$SERVER_ID" ]; then
+    why="restart held: the server's process (pid $pid) could not be identified when this update started, so it is not signalled"
+  elif [ "$(server_identity)" != "$SERVER_ID" ]; then
+    why="not signalling pid $pid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
+  elif kill "$pid" 2>/dev/null; then
+    return 0
+  else
+    why="could not signal the server (pid $pid)"
+  fi
+  local pending="the new build is installed and waits for a restart from Settings"
+  if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ] && ! date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null >"$STAGE_UPDATE_RESTART_PENDING"; then
+    pending="the new build is installed, but the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING could not be written, so the app will not show that a restart is waiting"
+  fi
+  echo "$why; $pending"
+  return 1
+}
+SERVER_ID="$(server_identity)"
+
 # ── Where things go ───────────────────────────────────────────────────────────
 case "$(uname -s)" in
   Linux)  OS=linux;  PREFIX="${STAGE_PREFIX:-/opt/stage-utility}";       DATA="${STAGE_DATA:-/var/lib/stage-utility}" ;;
@@ -446,8 +498,8 @@ if [ "${STAGE_UPDATE_MODE:-}" = "swap" ]; then
   if [ -n "${STAGE_UPDATE_SERVER_PID:-}" ]; then
     log "signalling server pid ${STAGE_UPDATE_SERVER_PID} to exit for restart"
     sleep 1  # let the HTTP response that triggered this flush first
-    kill "$STAGE_UPDATE_SERVER_PID" 2>/dev/null \
-      || log "WARNING: could not signal pid ${STAGE_UPDATE_SERVER_PID}; it may have already exited"
+    # [update], so a server that is still running forwards why to /log.
+    STOPPED="$(stop_server)" || echo "[update] $STOPPED"
   else
     log "WARNING: no STAGE_UPDATE_SERVER_PID given - the new build is in place but nothing was restarted"
   fi

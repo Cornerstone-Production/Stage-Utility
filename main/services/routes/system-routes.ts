@@ -6,8 +6,7 @@ import { optionalOneLine } from "../field-rules.js";
 import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, readObjectBody, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields, requiredField } from "./context.js";
 import { stageController } from "../stage-controller.js";
 import { updater } from "../updater.js";
-import { updateNoticesStore } from "../update-notices-store.js";
-import { dismissJustUpdated, runningReleaseNotes } from "../update/running-notes.js";
+import { dismissJustUpdated, pendingJustUpdated, runningReleaseNotes } from "../update/running-notes.js";
 import { exitForRestart, type RelaunchPrep } from "../update/relaunch.js";
 import { backupScheduler } from "../backup-scheduler.js";
 import { configSnapshot, MAX_SNAPSHOTS, type RestoreOptions } from "../config-snapshot.js";
@@ -69,7 +68,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "GET" && pathname === "/api/update/notices") {
-      json(res, { justUpdated: (await updateNoticesStore.load()).justUpdated });
+      json(res, { justUpdated: await pendingJustUpdated() });
       return;
     }
 

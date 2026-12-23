@@ -62,7 +62,7 @@ export function DropVeil({ label = "Drop to use this image" }: { label?: string 
 // ── The icon, as it appears in each place ─────────────────────────────────────
 
 /** The browser tab strip a tab icon is drawn on: light or dark, as the browser is. */
-export type TabScheme = "light" | "dark";
+type TabScheme = "light" | "dark";
 
 /**
  * The icon a browser tab shows, drawn as applyFavicon draws it: the custom icon's
@@ -70,7 +70,7 @@ export type TabScheme = "light" | "dark";
  * that suits `scheme`), else the logo, else the stock icon. `scheme` is the tab
  * strip the icon is on, since a transparent icon has no background of its own.
  */
-export function TabIcon({ brand, size, scheme }: { brand: Brand; size: number; scheme: TabScheme }) {
+function TabIcon({ brand, size, scheme }: { brand: Brand; size: number; scheme: TabScheme }) {
   const themeInk = scheme === "dark" ? INK.dark : INK.light;
   if (brand.appIconArt) {
     const background = tabColor(brand.appIconTabBackground);
@@ -129,7 +129,7 @@ export function TabStrip({ brand, scheme }: { brand: Brand; scheme: TabScheme })
 }
 
 /** The corner radius iOS rounds a home-screen icon to, as a share of its side. */
-export const IOS_RADIUS = 0.22;
+const IOS_RADIUS = 0.22;
 
 /** The icon on an iPhone or iPad home screen: the custom 192 or the built-in 180. */
 export function IosIcon({ brand, size }: { brand: Brand; size: number }) {

@@ -35,15 +35,6 @@ export interface PlacedObject {
   height: number;
 }
 
-type Anchor = { x?: "left" | "right" | "center"; y?: "top" | "bottom" | "center" };
-
-interface Responsive {
-  anchor?: Anchor;
-  keepAspect?: boolean;
-  minPx?: { w?: number; h?: number };
-  maxPx?: { w?: number; h?: number };
-}
-
 /** Whether this viewport is different enough from the design to rearrange.
  *  Exported because the editor's preview needs to show the same decision. */
 export function shouldStack(canvas: { width: number; height: number }, vp: Viewport): boolean {
@@ -77,36 +68,35 @@ function place(
    *  live box is just proportional reflow wearing a different name. */
   design: { w: number; h: number },
 ): PlacedObject {
-  const r = (o as unknown as Responsive);
   let width = o.w * box.w;
   let height = o.h * box.h;
 
-  if (r.keepAspect) {
+  if (o.keepAspect) {
     // The shape the object was DESIGNED at, in real terms.
     const designRatio = (o.w * canvas.width) / (o.h * canvas.height);
     if (width / height > designRatio) width = height * designRatio;
     else height = width / designRatio;
   }
 
-  width = clampSize(width, r.minPx?.w, r.maxPx?.w);
-  height = clampSize(height, r.minPx?.h, r.maxPx?.h);
+  width = clampSize(width, o.minPx?.w, o.maxPx?.w);
+  height = clampSize(height, o.minPx?.h, o.maxPx?.h);
 
   // Unanchored is proportional — today's behaviour, and the default.
   let left = box.left + o.x * box.w;
   let top = box.top + o.y * box.h;
 
-  if (r.anchor?.x === "right") {
+  if (o.anchor?.x === "right") {
     // Hold the design's distance from the right edge, in pixels.
     const gapPx = (1 - o.x - o.w) * design.w;
     left = box.left + box.w - gapPx - width;
-  } else if (r.anchor?.x === "center") {
+  } else if (o.anchor?.x === "center") {
     left = box.left + (box.w - width) / 2;
   }
 
-  if (r.anchor?.y === "bottom") {
+  if (o.anchor?.y === "bottom") {
     const gapPx = (1 - o.y - o.h) * design.h;
     top = box.top + box.h - gapPx - height;
-  } else if (r.anchor?.y === "center") {
+  } else if (o.anchor?.y === "center") {
     top = box.top + (box.h - height) / 2;
   }
 

@@ -412,6 +412,23 @@ describe("sheet tab menu", () => {
     }
   });
 
+  test("Rename leaves the caret in the field, so typing needs no click and Enter commits", async () => {
+    const f = stubServer();
+    try {
+      await mount();
+      await openMenu(menuTrigger());
+      await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "Rename" })); });
+      await settle();
+      const input = screen.getByLabelText("Sheet name") as HTMLInputElement;
+      assert.ok(document.activeElement === input, "focus is on the name field, not back on the menu's trigger");
+      await type(document.activeElement as HTMLInputElement, "Stage");
+      await act(async () => { fireEvent.keyDown(document.activeElement!, { key: "Enter" }); });
+      assert.equal(!!screen.queryByRole("tab", { name: "Stage" }), true);
+    } finally {
+      f.restore();
+    }
+  });
+
   test("Delete asks by name, and removes the sheet only on confirm", async () => {
     const f = stubServer();
     try {

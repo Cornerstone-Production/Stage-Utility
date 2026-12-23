@@ -35,22 +35,14 @@ interface Entry {
 
 /** The manifest flattened to rows, switches before buttons within each group. */
 export function cuePickerEntries(cues: CuesLive | null): Entry[] {
-  return [
-    ...(cues?.manifest.switches ?? []).map((s) => ({
-      id: s.id,
-      name: s.name,
-      room: s.room,
-      kind: "switch" as const,
-      ...(s.builtin ? { builtin: true as const } : {}),
-    })),
-    ...(cues?.manifest.buttons ?? []).map((b) => ({
-      id: b.id,
-      name: b.name,
-      room: b.room,
-      kind: "button" as const,
-      ...(b.builtin ? { builtin: true as const } : {}),
-    })),
-  ];
+  const row = (kind: Entry["kind"]) => (x: { id: string; name: string; room: string; builtin?: boolean }): Entry => ({
+    id: x.id,
+    name: x.name,
+    room: x.room,
+    kind,
+    ...(x.builtin ? { builtin: true as const } : {}),
+  });
+  return [...(cues?.manifest.switches ?? []).map(row("switch")), ...(cues?.manifest.buttons ?? []).map(row("button"))];
 }
 
 export function CuePicker({

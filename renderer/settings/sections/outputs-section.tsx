@@ -237,7 +237,6 @@ export function resolveIconEntry(
   return { key, legacyKey, value: iconEntryAt(entries, key, legacyKey) };
 }
 
-/** A checkbox row in a view card's overflow menu: the checkmark column, then the label. */
 function MenuCheckboxItem({
   checked,
   onCheckedChange,

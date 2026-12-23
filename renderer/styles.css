@@ -11,16 +11,12 @@
    AV-instrument near-black we want. */
 @import "@radix-ui/colors/blue.css";
 @import "@radix-ui/colors/blue-dark.css";
-@import "@radix-ui/colors/blue-alpha.css";
-@import "@radix-ui/colors/blue-dark-alpha.css";
 @import "@radix-ui/colors/green.css";
 @import "@radix-ui/colors/green-dark.css";
 @import "@radix-ui/colors/red.css";
 @import "@radix-ui/colors/red-dark.css";
 @import "@radix-ui/colors/yellow.css";
 @import "@radix-ui/colors/yellow-dark.css";
-@import "@radix-ui/colors/orange.css";
-@import "@radix-ui/colors/orange-dark.css";
 @import "@radix-ui/colors/amber.css";
 @import "@radix-ui/colors/amber-dark.css";
 @import "@radix-ui/colors/amber-alpha.css";
@@ -37,12 +33,6 @@
 @import "@fontsource/ibm-plex-mono/latin-500.css";
 @import "@fontsource/ibm-plex-mono/latin-600.css";
 
-/* ── Tailwind source paths for class scanning ── */
-@source "./main/**/*.{ts,tsx}";
-@source "./settings/**/*.{ts,tsx}";
-@source "./components/**/*.{ts,tsx}";
-@source "./lib/**/*.{ts,tsx}";
-
 /* A finger, not a mouse — the same signal `useCoarsePointer` reads in JS
    (use-media-query.ts), as a Tailwind variant so a CSS-only override needs no
    re-render. `coarse:flex` etc. below is this app's one spelling of "show this
@@ -57,17 +47,11 @@
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
   /* ── Motion ──────────────────────────────────────────────────────────────
-     Three durations and two easings. A motion system with nine durations is
-     one nobody applies consistently, and the app was already near-uniform by
-     accident: 86 of 89 transition utilities ran on Tailwind's default, with
-     three one-off durations disagreeing.
-
-     --motion-quick is wired to Tailwind's DEFAULT below, so every bare
-     `transition-colors` inherits the token without 51 files being edited. That
-     is the point: a token nobody has to remember to use.
-
-     Motion here conveys state — a thing became hoverable, a panel arrived. It
-     never decorates. */
+     Three durations and two easings: nine durations is a system nobody applies
+     consistently (86 of 89 transition utilities already ran on Tailwind's
+     default). --motion-quick is wired to Tailwind's DEFAULT below, so every bare
+     `transition-colors` inherits it without editing 51 files. Motion here conveys
+     state (a thing became hoverable, a panel arrived); it never decorates. */
   --motion-instant: 90ms;   /* hover, press: must feel like the pointer itself */
   --motion-quick: 160ms;    /* toggles, tabs, toasts */
   --motion-settled: 260ms;  /* dialogs, route changes, anything that travels */
@@ -161,21 +145,7 @@
   --color-yellow-11: var(--yellow-11);
   --color-yellow-12: var(--yellow-12);
 
-  /* Orange scale */
-  --color-orange-1:  var(--orange-1);
-  --color-orange-2:  var(--orange-2);
-  --color-orange-3:  var(--orange-3);
-  --color-orange-4:  var(--orange-4);
-  --color-orange-5:  var(--orange-5);
-  --color-orange-6:  var(--orange-6);
-  --color-orange-7:  var(--orange-7);
-  --color-orange-8:  var(--orange-8);
-  --color-orange-9:  var(--orange-9);
-  --color-orange-10: var(--orange-10);
-  --color-orange-11: var(--orange-11);
-  --color-orange-12: var(--orange-12);
-
-  /* Amber scale (1–12 + alpha) — the "unsaved / caution" accent */
+  /* Amber scale (1–12 + alpha), the caution accent */
   --color-amber-1:   var(--amber-1);
   --color-amber-2:   var(--amber-2);
   --color-amber-3:   var(--amber-3);
@@ -253,8 +223,6 @@
   /* Tier 1 — brand primitives */
   --live-9: #22c55e;   /* emerald — chosen live-accent fill (dots, tile tints) */
   --live-11: #86efac;  /* emerald — live-accent text (LIVE, on-pace countdown) */
-  --cyan-9: #22d3d3;   /* reserved palette color — saved for future use */
-  --cyan-11: #99f0f0;
 
   /* Tier 2 — semantic tokens. Settings LIGHT defaults are explicit neutral hex
      matching the approved mockup (a true neutral — NOT slate/tinted). `.dark`
@@ -272,12 +240,11 @@
   --su-fg-muted:       #5c6470;
   --su-fg-subtle:      #9aa1ab;
   --su-fg-faint:       #b8bec6;
-  /* The two steps the rundown needs either side of the ramp: --su-fg-strong is
-     the brightest ink there is (what department notes and item notes draw in),
-     --su-fg-soft sits between --su-fg and --su-fg-muted (the Clock and Time
-     columns). Only the rundown reads them, and it is always on a dark ground, so
-     the light values below are for completeness — .kiosk and .kiosk-surface
-     carry the ones that render. */
+  /* The two steps the rundown needs either side of the ramp: --su-fg-strong is the
+     brightest ink (department and item notes), --su-fg-soft sits between --su-fg
+     and --su-fg-muted (the Clock and Time columns). The rundown is always on a
+     dark ground, so these light values are for completeness; .kiosk and
+     .kiosk-surface carry the ones that render. */
   --su-fg-strong:      #000000;
   --su-fg-soft:        #2f353d;
   /* Brand accent — THEMEABLE. --brand-accent is overridden at runtime from
@@ -288,19 +255,16 @@
   --su-accent-hover:   color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 12%);
   --su-accent-active:  color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 22%);
   /* The accent as TEXT on a dark ground (the rundown's key/BPM line): the picked
-     hex lifted 45% toward white, so it keeps its hue and follows Branding but no
-     longer depends on the operator's blue being bright enough to read on black.
-     #2e6691 drawn at 85% (as this line used to) is 2.6:1 on #0a0a0a; lifted it is
-     8.2:1. Declared on :root, not .kiosk: --color-accent-text
-     resolves HERE, so a kiosk preview inside the light app inherits this value
-     rather than an undefined one. Never use it on a light ground. */
+     hex lifted 45% toward white, keeping its hue and following Branding.
+     #2e6691 at 85% was 2.6:1 on #0a0a0a; lifted it is 8.2:1. On :root, not
+     .kiosk: --color-accent-text resolves HERE, so a kiosk preview in the light app
+     inherits this rather than an undefined value. Never use it on a light ground. */
   --su-accent-text:    color-mix(in srgb, var(--brand-accent), white 45%);
-  /* The soft accent (Button variant="soft"): the accent at low strength, for a
-     control that has to be findable without competing with the one solid accent
-     action beside it — What's new beside Update now. A fill, an inset line and
-     accent text, all derived from --su-accent so they follow Branding. The text
-     is the accent itself on a light ground; .dark and .kiosk lift it to
-     --su-accent-text, since a deep picked hex does not read on near-black. */
+  /* The soft accent (Button variant="soft"): findable without competing with the
+     solid accent action beside it (What's new beside Update now). Fill, inset line
+     and text derive from --su-accent so they follow Branding. The text is the
+     accent itself on a light ground; .dark lifts it to --su-accent-text, since a
+     deep picked hex does not read on near-black (a .kiosk is always .dark too). */
   --su-accent-soft:        color-mix(in srgb, var(--su-accent), transparent 86%);
   --su-accent-soft-hover:  color-mix(in srgb, var(--su-accent), transparent 78%);
   --su-accent-soft-active: color-mix(in srgb, var(--su-accent), transparent 70%);
@@ -364,9 +328,9 @@
   --su-shadow-2: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 14px 44px rgba(0, 0, 0, 0.55);
 }
 
-/* Stage (kiosk) overrides — always-dark near-black surfaces + white-opacity text.
-   Scoped to the `.kiosk` root class (set on index.html's <html>). Placed after
-   :root so it wins the cascade. Accent + status tokens inherit the brand values. */
+/* Stage (kiosk) overrides: always-dark near-black surfaces + white-opacity text.
+   Scoped to the `.kiosk` root class (index.html's <html>, always together with
+   `.dark`, which supplies the accent states). After :root so it wins the cascade. */
 .kiosk {
   --su-bg:             var(--kiosk-bg);
   --su-surface:        rgba(255, 255, 255, 0.04);
@@ -380,22 +344,16 @@
   --su-fg-faint:       rgba(255, 255, 255, 0.34);
   --su-fg-strong:      #ffffff;                    /* department + item notes */
   --su-fg-soft:        rgba(255, 255, 255, 0.82);  /* rundown Clock and Time */
-  --su-accent-hover:  color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 14%);
-  --su-accent-active: color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 26%);
-  --su-accent-soft-fg: var(--su-accent-text);
   --su-shadow-1: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 4px 18px rgba(0, 0, 0, 0.45);
   --su-shadow-2: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 16px 48px rgba(0, 0, 0, 0.6);
 }
 
 /* ── Apple-inspired typography utilities ── */
 @layer utilities {
-  /* Brand/heading utility — now IBM Plex Sans (all-sans; pair with a weight
-     such as font-semibold where a heading needs emphasis). Kept named
-     `font-title` to avoid churn across call sites. */
+  /* Brand/heading utility, IBM Plex Sans. Kept named `font-title` to avoid churn
+     across call sites. */
   .font-title { font-family: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif; }
 
-  .text-large-title  { font-size: 34px; line-height: 41px; }
-  .text-title1       { font-size: 28px; line-height: 34px; }
   .text-title2       { font-size: 22px; line-height: 28px; }
   .text-title3       { font-size: 20px; line-height: 25px; }
   .text-headline     { font-size: 17px; line-height: 22px; font-weight: 600; }
@@ -406,23 +364,21 @@
   .text-caption1     { font-size: 12px; line-height: 16px; }
   .text-caption2     { font-size: 11px; line-height: 13px; }
 
-  /* The stage plot item popover is a bottom sheet in `text-footnote` on a phone
-     and a 12px popover from `sm` up. A variant cannot be put on the classes above:
-     Tailwind v4 only generates a variant for a utility it knows, and these are
-     plain rules in this layer, so `sm:text-caption1` was never emitted. Written out
-     here, after `.text-footnote`, so it wins at equal specificity. */
+  /* The stage plot item popover is `text-footnote` on a phone and 12px from `sm`
+     up. A variant cannot go on the classes above: Tailwind v4 only generates a
+     variant for a utility it knows, and these are plain rules in this layer, so
+     `sm:text-caption1` was never emitted. Written out here after `.text-footnote`
+     so it wins at equal specificity. */
   @media (width >= 40rem) {
     .sm\:text-caption1 { font-size: 12px; line-height: 16px; }
   }
 
-  /* The whole viewport's height, for a page that owns the screen. The dynamic
-     height where the browser has it, which follows a phone's toolbars; 100vh
-     where it does not. An old panel browser (a Ross Ultritouch's) drops a
-     declaration it cannot parse, and a page sized by 100dvh alone then has no
-     height and its flex-1 columns collapse to nothing.
-
-     Two rules, not two declarations in one: the build's minifier keeps only the
-     last of two `height`s in a rule, which drops the fallback. */
+  /* The whole viewport's height, for a page that owns the screen: the dynamic
+     height where the browser has it (it follows a phone's toolbars), 100vh where
+     not. An old panel browser (a Ross Ultritouch's) drops a declaration it cannot
+     parse, and a page sized by 100dvh alone then has no height and its flex-1
+     columns collapse. Two rules, not two declarations: the minifier keeps only the
+     last `height` in a rule, which drops the fallback. */
   .su-h-viewport {
     height: 100vh;
   }
@@ -432,11 +388,9 @@
     }
   }
 
-  /* Briefly outlines the control a Getting-started step sends you to, so landing
-     on a dense tab does not mean hunting for the field. Applied for ~2s and then
-     removed. Colour comes from the brand accent so it reads as "here", not as an
-     error. Motion is opt-out: reduced-motion holds a steady outline for the same
-     duration instead of pulsing. */
+  /* Briefly outlines the control a Getting-started step sends you to (~2s, then
+     removed), in the brand accent so it reads as "here", not as an error.
+     Reduced motion holds a steady outline instead of pulsing. */
   @keyframes su-flash-pulse {
     0%, 100% { box-shadow: 0 0 0 0 transparent; }
     15%, 60% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--su-accent) 55%, transparent); }
@@ -448,17 +402,14 @@
 
   /* ── History chart, while a service is still recording ──
      Both rules are also gated in JS (prefersReducedMotion in history-chart.tsx):
-     the element simply is not rendered when motion is unwanted, rather than
-     rendered with a 1ms animation. The reduced-motion block below would collapse
-     these anyway; belt and braces, because a pulsing dot is the most distracting
-     thing on the page and "1ms, once" is still one flash. */
+     the element is not rendered when motion is unwanted, because a pulsing dot is
+     the most distracting thing on the page and "1ms, once" is still one flash. */
   @keyframes su-history-draw-in {
     from { stroke-dashoffset: 1; }
     to   { stroke-dashoffset: 0; }
   }
-  /* The newest stretch of a live line, drawn in. `pathLength="1"` on the element
-     makes the dash array unit-independent, so one rule covers a 2px step and a
-     200px one. */
+  /* The newest stretch of a live line, drawn in. `pathLength="1"` makes the dash
+     array unit-independent, so one rule covers a 2px step and a 200px one. */
   .su-history-draw-in {
     stroke-dasharray: 1;
     animation: su-history-draw-in 200ms linear;
@@ -472,11 +423,9 @@
   .su-history-pulse {
     animation: su-history-pulse 1.6s ease-in-out infinite;
   }
-  /* The same beat on an HTML dot — the service header's `recording` pill.
-     Opacity only: `r` is an SVG geometry property and does nothing here, and a
-     transform-scale pulse on a 6px dot reads as a wobble rather than a heartbeat.
-     The reduced-motion block below collapses it, and the pill's caller also
-     drops the class outright. */
+  /* The same beat on an HTML dot (the service header's `recording` pill). Opacity
+     only: `r` is SVG geometry, and a transform-scale pulse on a 6px dot reads as a
+     wobble. The pill's caller also drops the class under reduced motion. */
   @keyframes su-history-pulse-dot {
     0%, 100% { opacity: 1; }
     50%      { opacity: 0.4; }
@@ -484,25 +433,21 @@
   .su-history-pulse-dot {
     animation: su-history-pulse-dot 1.6s ease-in-out infinite;
   }
-  /* The Video widget's "Connecting to {feed}" dot — the approved design's own
-     pulse (1.2s, 0.25 to 1), kept as its own rule rather than reused from
-     su-history-pulse-dot above: the design is the spec for this widget, and
-     the two beats read as visibly different. */
+  /* The Video widget's "Connecting to {feed}" dot: the approved design's own pulse
+     (1.2s, 0.25 to 1), its own rule rather than su-history-pulse-dot, since the
+     two beats read as visibly different. */
   @keyframes video-connecting-pulse {
     0%, 100% { opacity: 0.25; }
     50%      { opacity: 1; }
   }
-  .video-connecting-pulse {
-    animation: video-connecting-pulse 1.2s ease-in-out infinite;
-  }
-  /* The Video feeds list's "Checking" pill dot (the approved status design:
-     1.2s, down to 0.25 and back). Held still, not collapsed to one flash, when
-     the operating system asks for reduced motion. */
+  .video-connecting-pulse,
   .video-probe-checking-dot {
     animation: video-connecting-pulse 1.2s ease-in-out infinite;
   }
+  /* The Video feeds list's "Checking" dot shares that pulse. Under reduced motion
+     it is held still, not collapsed to one flash. */
   @media (prefers-reduced-motion: reduce) {
-    .video-probe-checking-dot { animation: none !important; }
+    .video-probe-checking-dot { animation: none; }
   }
   /* The stage-message alert banner arriving: it rises into place over 260ms. The
      global reduced-motion rule below collapses it to one frame. */
@@ -530,23 +475,18 @@
       animation-duration: 1.4s !important;
       animation-iteration-count: infinite !important;
     }
-    /* The readout's progress rule takes NO exception, deliberately. A case can
-       be made that collapsing it swaps a smooth hairline for one that steps
-       once a second — but "reduce motion" is the viewer's machine asking for
-       less motion, and deciding on their behalf that ours is the good kind is
-       what makes the setting worthless. Collapsed, the rule behaves exactly as
-       it did before the smoothing landed, so nobody is worse off than today.
-       The two exceptions that remain are not motion for its own sake: the
-       spinner MEANS "still working", and .su-flash replaces its animation with
-       a static ring rather than keeping one. */
+    /* The readout's progress rule takes NO exception, deliberately: deciding on the
+       viewer's behalf that our motion is the good kind makes the setting
+       worthless. Collapsed, it behaves as it did before the smoothing landed. The
+       two exceptions are not motion for its own sake: the spinner MEANS "still
+       working", and .su-flash swaps its animation for a static ring. */
     .su-flash {
       animation: none;
       box-shadow: 0 0 0 3px color-mix(in srgb, var(--su-accent) 55%, transparent);
     }
   }
 
-  /* ── Material: one refined surface (replaces the ad-hoc glass tiles as
-     components migrate in Phase 2). Theme-aware via --su tokens; Pi-safe. ── */
+  /* ── Material: one surface, theme-aware via --su tokens; Pi-safe. ── */
   .su-card {
     background: var(--su-surface);
     border: 1px solid var(--su-line);
@@ -564,95 +504,51 @@
       var(--su-shadow-1);
   }
 
-  /* One rule for "a finger can hit this," applied to every icon-only control
-   * under 44px rather than re-derived per component. `position: relative` on
-   * the host itself, so the pseudo-element below has something to anchor to —
-   * every caller must be (or already is) positioned, or stay static and get
-   * this for nothing.
+  /* One rule for "a finger can hit this", applied to every icon-only control
+   * under 44px rather than re-derived per component. The pseudo is a MOUSE no-op:
+   * it only exists under `(pointer: coarse)`, and it never changes the drawn size,
+   * only what counts as "on" the control.
    *
-   * The pseudo is a MOUSE no-op: it only exists under `(pointer: coarse)`, so
-   * a trackpad or mouse user's hit area, cursor and layout are all untouched.
-   * It never changes the drawn size — the button paints exactly as small as
-   * its own classes say; this only widens what counts as "on" it.
+   * `position: relative` anchors the ::after, and is skipped for a host that is
+   * already `absolute`, `fixed` or `sticky`: this block comes after the generated
+   * utilities, so a plain `.touch-target { position: relative }` beat them at
+   * equal specificity (`:where()` adds none).
    *
-   * KNOWN GAP: a host inside an `overflow-hidden` ancestor that hugs it
-   * tightly (a rounded pill, a clipped panel) can have this pseudo clipped
-   * before it reaches 44px — the pseudo is painted as part of the host's own
-   * box and obeys the same clipping the host's overflow does. NumberInput's
-   * steppers hit this same gap, on the `.touch-target-y` variant below (see
-   * number-input.tsx's wrapper comment for why its row lost `overflow-hidden`
-   * so the pseudo has room to extend). Any other host this class is applied
-   * to sits with enough padding from its own clipping ancestor, if it has
-   * one, that the extra ~10px on each side stays inside — this was NOT
-   * re-verified pixel-by-pixel for every caller; see the touch sweep notes
-   * for which ones were checked in a browser.
-   *
-   * `position: relative` (the ::after's anchor) is skipped for a host that
-   * already carries `absolute`, `fixed` or `sticky`: this block comes after the
-   * generated utilities, so a plain `.touch-target { position: relative }` beat
-   * them at equal specificity. `:where()` adds none, and those three are
-   * positioned already, so the pseudo still anchors. The -y and -x variants
-   * below follow the same rule.
+   * KNOWN GAP: inside an `overflow-hidden` ancestor that hugs the host tightly the
+   * pseudo is clipped before it reaches 44px. NumberInput's steppers hit it (see
+   * number-input.tsx's wrapper comment); other hosts were not re-verified pixel by
+   * pixel.
    */
-  .touch-target:where(:not(.absolute, .fixed, .sticky)) {
+  :is(.touch-target, .touch-target-y, .touch-target-x):where(:not(.absolute, .fixed, .sticky)) {
     position: relative;
   }
+  .touch-target,
+  .touch-target-y,
+  .touch-target-x {
+    --tt-w: max(44px, 100%);
+    --tt-h: max(44px, 100%);
+  }
   @media (pointer: coarse) {
-    .touch-target::after {
+    :is(.touch-target, .touch-target-y, .touch-target-x)::after {
       content: "";
       position: absolute;
       inset: 50% auto auto 50%;
       translate: -50% -50%;
-      width: max(44px, 100%);
-      height: max(44px, 100%);
+      width: var(--tt-w);
+      height: var(--tt-h);
     }
   }
 
-  /* `.touch-target`'s one-way variant: grows the hit area to 44px TALL only,
-   * staying exactly the host's own width. For icon buttons that sit in a
-   * tight horizontal row — two or more within ~8px of each other, as a
-   * move/remove trio or a Recall/Save/Delete strip — the plain `.touch-target`
-   * pseudo grows sideways too and reaches past the gap into the NEIGHBOUR's
-   * own box, so a tap aimed at one button's edge can land on the button next
-   * to it instead. `.touch-target-y` trades that width growth away on
-   * purpose: the row still gets a taller target, and no button can steal a
-   * pixel from the one beside it. Same `position: relative` requirement, same
-   * mouse no-op, same overflow-hidden gap as `.touch-target` above — swap this
-   * in for that one, never add both to the same host.
+  /* `.touch-target-y` grows the hit area to 44px TALL only, staying the host's own
+   * width, for icon buttons in a tight horizontal row (a move/remove trio, a
+   * Recall/Save/Delete strip) where the plain pseudo would reach past the gap into
+   * the neighbour's box. Swap it in for `.touch-target`, never both on one host.
    */
-  .touch-target-y:where(:not(.absolute, .fixed, .sticky)) {
-    position: relative;
-  }
-  @media (pointer: coarse) {
-    .touch-target-y::after {
-      content: "";
-      position: absolute;
-      inset: 50% auto auto 50%;
-      translate: -50% -50%;
-      width: 100%;
-      height: max(44px, 100%);
-    }
-  }
+  .touch-target-y { --tt-w: 100%; }
 
-  /* `.touch-target-y` rotated: for icon buttons stacked in a tight VERTICAL
-   * column instead — the collapsed rail's `ThemeTogglePill` at `vertical`, a
-   * 1px `gap-px` column where `.touch-target-y`'s height growth would reach
-   * past the gap into the button ABOVE or BELOW it, the exact bug that class
-   * exists to avoid on a row. This grows width only, and stays the host's own
-   * height, for the same reason in the other axis. */
-  .touch-target-x:where(:not(.absolute, .fixed, .sticky)) {
-    position: relative;
-  }
-  @media (pointer: coarse) {
-    .touch-target-x::after {
-      content: "";
-      position: absolute;
-      inset: 50% auto auto 50%;
-      translate: -50% -50%;
-      width: max(44px, 100%);
-      height: 100%;
-    }
-  }
+  /* `.touch-target-x`, the same for a tight VERTICAL column (the collapsed rail's
+   * `ThemeTogglePill`, a 1px `gap-px` column): width only, the host's own height. */
+  .touch-target-x { --tt-h: 100%; }
 }
 
 /* Radix ScrollArea wraps content in a `display:table; min-width:100%` element,
@@ -683,14 +579,12 @@
   background-image: none;
 
   /* A kiosk preview embedded in the settings page has to bring its own foregrounds.
-     Overriding --su-* here does NOT work: `--color-fg: var(--su-fg)` is declared on
-     :root, so it RESOLVES there and inherits its computed value down — redefining
-     --su-fg on a nested element changes nothing. (.dark and .kiosk get away with it
-     only because they sit on <html>, the same element as :root.) So the Tailwind
-     color variables are set directly, with the same values .kiosk uses.
-
-     Without this, a preview inside the light theme drew near-black text on the
-     kiosk's near-black panel — measured at 1.14:1, i.e. invisible. */
+     Overriding --su-* here does NOT work: `--color-fg: var(--su-fg)` is declared
+     on :root, so it resolves there and inherits its computed value down. (.dark
+     and .kiosk get away with it only because they sit on <html>, the same element
+     as :root.) So the Tailwind variables are set directly, with .kiosk's values.
+     Without this a preview in the light theme drew near-black text on the kiosk's
+     near-black panel, 1.14:1. */
   --color-bg:             var(--kiosk-bg);
   --color-surface:        rgba(255, 255, 255, 0.04);
   --color-surface-raised: rgba(255, 255, 255, 0.06);
@@ -703,60 +597,50 @@
   --color-fg-strong:      #ffffff;
   --color-fg-soft:        rgba(255, 255, 255, 0.82);
 
-  /* Not only foregrounds. The eleven above cover text and lines; a kiosk surface
-     also draws FILLS and a WARNING colour, and those resolved from :root too —
-     which for a light page means colours picked to sit on #f7f8fa, landing on
+  /* Not only foregrounds: a kiosk surface also draws FILLS and a WARNING colour,
+     and those resolved from :root too, so colours picked for #f7f8fa landed on
      #0a0a0a. Measured on this ground:
 
-       --gray-a5 (#0000001f, the light --su-fill-active) → 1.01:1. Darker than
-       the backdrop, so the calendar's running-event pill was a font-weight
-       change and nothing else — the same outcome the pill already shipped with
-       once, when it was written against a token Tailwind emits nothing for.
-       The dark #ffffff22 reads as a lift at 1.39:1, which is what a fill is for.
+       --gray-a5 (#0000001f, the light --su-fill-active) 1.01:1, darker than the
+       backdrop, so the calendar's running-event pill was a font-weight change and
+       nothing else. The dark #ffffff22 is 1.39:1, a lift.
 
-       --amber-11 (#ab6400) → 4.29:1, under the 4.5:1 floor for the 11px type
-       the calendar states a failure in. The dark #ffca16 is 12.93:1.
+       --amber-11 (#ab6400) 4.29:1, under the 4.5:1 floor for the 11px type the
+       calendar states a failure in. The dark #ffca16 is 12.93:1.
 
-     --red-11 (#ce2c31) is the same trap for the "over" colour: on this ground it
-     is 3.5:1 on the #141414 card, where the dark #ff9592 is 8.7:1. ProVideoPlayer now turns its
-     time red near the end of a clip, and the layout editor's preview in the
-     light app drew a dimmer red than the wall does.
+       --red-11 (#ce2c31) 3.5:1 on the #141414 card, where the dark #ff9592 is
+       8.7:1 (ProVideoPlayer's red end-of-clip time, and the layout editor's
+       preview in the light app).
 
-     Literals, matching the .dark values of the same Radix steps, for the same
-     reason the eleven above are literals: redefining --gray-a5 here would reach
-     everything else derived from it. */
+     Literals matching the .dark values of the same Radix steps: redefining
+     --gray-a5 here would reach everything else derived from it. */
   --color-fill-active:    rgba(255, 255, 255, 0.13);
   --color-warn-11:        #ffca16;
   --color-danger-11:      #ff9592;
 
-  /* The same trap for the OK colour: --green-11 in the light theme (#218358) is a
-     dark green picked for #f7f8fa, and on this ground it is far under the 4.5:1
-     floor. The Listen button's "Listening" caption is drawn on a scrim over live
-     video inside a kiosk surface, in either theme. The dark value is Radix's own
-     green-11, the same literal rule as the others above. */
+  /* The same trap for OK: light --green-11 (#218358) is far under 4.5:1 here, and
+     the Listen button's "Listening" caption sits on a scrim over live video in a
+     kiosk surface, in either theme. The value is Radix's dark green-11. */
   --color-ok-11:          #3dd68c;
 }
 
-/* The accent, on a kiosk surface embedded in the LIGHT app only.
+/* The accent, on a kiosk surface embedded in the LIGHT app only. Not in the block
+ * above: on the real kiosk and in the dark app --brand-accent is already the
+ * lighter #6aa6df (7.67:1 on this ground), and lifting it would make accent chrome
+ * inside a kiosk surface a different blue from the same chrome outside one. The
+ * light default #2e6691 is 3.23:1: over the 3:1 non-text floor, but thin for the
+ * 1px ring the calendar marks "happening right now" with.
  *
- * Deliberately not in the block above: on the real kiosk (and in the dark app)
- * --brand-accent is already the lighter #6aa6df, 7.67:1 on this ground, and
- * lifting it there would leave accent-coloured chrome inside a kiosk surface a
- * different blue from the same chrome outside one. It is the light default,
- * #2e6691 at 3.23:1, that is thin — over the 3:1 non-text floor, but not by
- * enough for the 1px ring the calendar marks "happening right now" with.
- *
- * DERIVED, never a literal: the accent is themeable per organisation, and a
- * fixed hex here would quietly ignore the operator's choice. Lifted toward white
- * exactly as .kiosk and .dark lift their own accent states. #2e6691 → 5.22:1. */
+ * DERIVED, never a literal: the accent is themeable per organisation. Lifted
+ * toward white as .kiosk and .dark lift theirs: 5.22:1. */
 :root:not(.dark) .kiosk-surface {
   --color-accent: color-mix(in srgb, var(--brand-accent), white 22%);
 
-  /* The key/BPM line's accent, as the REAL kiosk draws it. There --brand-accent is
-     the operator's pick or, unset, .dark's #6aa6df, lifted 45%; here --brand-accent
-     is the light default #2e6691 unless picked, which would lift a darker blue
-     than any display shows. --brand-accent-set exists only when picked (see
-     apply-accent.ts), so its fallback is .dark's default — keep the two in step. */
+  /* The key/BPM line's accent as the REAL kiosk draws it: the operator's pick or,
+     unset, .dark's #6aa6df, lifted 45%. Here --brand-accent is the light default
+     unless picked, which would lift a darker blue than any display shows.
+     --brand-accent-set exists only when picked (see apply-accent.ts), so its
+     fallback is .dark's default; keep the two in step. */
   --color-accent-text: color-mix(in srgb, var(--brand-accent-set, #6aa6df), white 45%);
 }
 
@@ -797,22 +681,21 @@
   background: transparent;
 }
 
-/* Printing a patch sheet — the copy that gets taped to the rack.
-   Everything that is not the patch is chrome, and chrome wastes paper.
+/* Printing a patch sheet, the copy taped to the rack. Everything that is not the
+   patch is chrome and wastes paper.
 
    Two jobs. First, make the page BE the sheet: the operator shell is a
-   viewport-tall box that clips its overflow, with a rail and a context strip
-   beside the content, so printed as-is it is one cropped page with the sidebar
-   on it. When a `.patch-print-sheet` is on the page, every element that neither
-   holds the sheet nor sits inside it is dropped, and every element that holds it
-   is released from its height, clipping and flex/grid layout. This is keyed on
-   the sheet's presence, so no other page prints differently.
+   viewport-tall box that clips overflow, with a rail and a context strip, so
+   printed as-is it is one cropped page with the sidebar on it. When a
+   `.patch-print-sheet` is on the page, every element that neither holds nor sits
+   inside it is dropped, and every holder is released from its height, clipping
+   and flex/grid layout. Keyed on the sheet's presence, so no other page prints
+   differently.
 
-   Second, ink. The app is a dark UI; printed as-is it is grey-on-grey and eats
-   toner, so the patch area is forced back to black on white. The sheet is a real
-   <table>, so each rack's header row repeats when a rack runs onto a second page.
-   Device colour survives as the small dot beside a hop and a rack's name, which
-   is all the colour a black-and-white printer needs to lose. */
+   Second, ink: the dark UI printed as-is is grey-on-grey and eats toner, so the
+   patch area is forced to black on white. The sheet is a real <table>, so each
+   rack's header row repeats across pages. Device colour survives as the dot
+   beside a hop and a rack's name. */
 @media print {
   /* Chrome inside the sheet (the ripple bar, "+ hop"). Elsewhere on the page it
      is belt and braces: the rule below already drops what does not hold the sheet. */
@@ -897,33 +780,24 @@
 }
 
 
-/* The document's own ink.
-   Without this, `color` on <body> is the user agent's black, and anything that
-   does not set a colour of its own inherits it. Every component here happened
-   to set text-fg or text-fg-muted explicitly, which hid that completely — until
-   one did not, and a palette of icons rendered pure black on a near-black
-   dialog in dark mode. An icon's colour is currentColor by default, so the
-   default has to be right rather than merely always overridden.
-   Set on body rather than a component so it holds for portalled content too:
-   dialogs, menus and tooltips render outside the app's own tree. `--su-fg` is
-   scoped, so a stage display under `.kiosk` gets its own ink from the same rule.
-   Colour only: the operator shell and the stage root already paint their own
-   backgrounds, and this is a fix, not a redecoration. */
+/* The document's own ink. Without this `color` on <body> is the user agent's
+   black and anything that sets no colour inherits it. Every component set text-fg
+   explicitly, which hid that until a palette of icons rendered pure black on a
+   near-black dialog (an icon is currentColor). On body, not a component, so
+   portalled dialogs, menus and tooltips get it too; `--su-fg` is scoped, so a
+   `.kiosk` display gets its own ink. Colour only: the shells paint their own
+   backgrounds. */
 body {
   color: var(--su-fg);
 }
 
-/* A fixed Space in the context bar.
-   The strip lays out with a 12px column gap, so a bare element would separate
-   its neighbours by 12 + width + 12 — the number in the code would name nothing
-   anyone could measure on screen, which is what made it impossible to agree on
-   a size. The negative margins eat the gap either side, so the declared width
-   IS the whitespace between the items it sits between.
-   The sibling rule is load-bearing. Two in a row each cancel the ONE gap
-   between them, so it comes off twice and n spaces came to n×width − (n−1)×12
-   — two 24px spaces measured 36px, not 48. A Space that follows a Space keeps
-   its left margin, letting its predecessor's cancellation stand alone, and n
-   of them now come to exactly n × width. */
+/* A fixed Space in the context bar. The strip's 12px column gap would make a bare
+   element separate its neighbours by 12 + width + 12, so the number in code would
+   name nothing measurable. The negative margins eat the gap either side: the
+   declared width IS the whitespace. The sibling rule is load-bearing: two in a
+   row each cancel the ONE gap between them, so n spaces came to n×width −
+   (n−1)×12 (two 24px spaces measured 36px). A Space after a Space keeps its left
+   margin, so n of them come to exactly n × width. */
 .bar-space {
   width: 24px;
   margin-inline: -12px;
@@ -934,25 +808,17 @@ body {
 }
 
 /* ── The context bar's fit ladder ────────────────────────────────────────────
-   ONE ROW AT EVERY WIDTH, from 320px up. Never wraps, never scrolls. It used to
-   do both — wrap below 640px, scroll above — and each was a fix that traded the
-   problem for a worse one: the wrap spent a second band of the screen with the
-   least of it to spare, and the scroll put "6 disconnected" past the right edge,
-   where an alert is not an alert.
+   ONE ROW AT EVERY WIDTH, from 320px up: never wraps, never scrolls. Wrapping
+   spent a second band of a small screen; scrolling put "6 disconnected" past the
+   right edge, where an alert is not an alert. It gives up WORDS instead, in a
+   fixed order. bar-fit.ts measures the strip, walks the rungs and writes the one
+   that fits to `data-fit`; everything below is what each rung means (the
+   arithmetic is testable off a browser, the geometry is not).
 
-   It gives up WORDS instead, in a fixed order, and it does that here. bar-fit.ts
-   measures the strip, walks the rungs, and writes the one that fits to
-   `data-fit`; everything below is what each rung means. Splitting it that way is
-   deliberate — the arithmetic is testable off a browser and the geometry is not,
-   so neither has to pretend to be the other.
-
-   The ladder may never remove a number, never remove a state colour, and never
-   drop an item. Every rule below takes a word, a qualifier or a decoration.
-
-   `overflow: hidden` is the backstop, not the mechanism: at the floor prose
-   ellipsises, so the strip always fits and nothing is ever actually clipped. It
-   is here so that a bug in the fitter reads as a truncated bar rather than as
-   items printed over the page beside them. */
+   The ladder never removes a number, a state colour or an item: every rule takes
+   a word, a qualifier or a decoration. `overflow: hidden` is the backstop, not
+   the mechanism: at the floor prose ellipsises, so a fitter bug reads as a
+   truncated bar rather than items printed over the page. */
 .context-strip {
   column-gap: 12px;
   padding-inline: 8px;
@@ -965,16 +831,13 @@ body {
   }
 }
 
-/* The bar editor's editing strip, and NOTHING else.
-   The bar never wraps; this is not the bar. It is the surface the operator drags
-   readings on, and an arrangement that fits the page's bar can still be wider
-   than this strip (a phone set held to a phone's width, a reading shown in full
-   rather than compacted), so it WRAPS rather than scrolling: a reading out of
-   sight is one you cannot take off, and a scrolled strip hid them. The gaps are
-   wide enough that a chip's corner × never reaches its neighbour or the next
-   line's. What a phone will actually do is the 320 px warning, measured by
-   NarrowProbe on the real, unwrapped strip, so wrapping here hides nothing. The
-   drop maths reads each row's box, line by line (gapFromBoxes in bar-drop.ts). */
+/* The bar editor's editing strip, and NOTHING else. The bar never wraps; this is
+   the surface the operator drags readings on. An arrangement that fits the page's
+   bar can be wider than it (a phone set held to a phone's width, a reading shown
+   in full), so it WRAPS rather than scrolls: a scrolled-away reading cannot be
+   taken off. The gaps keep a chip's corner × off its neighbour. What a phone will
+   do is the 320 px warning, measured by NarrowProbe on the real, unwrapped strip.
+   The drop maths reads each row's box (gapFromBoxes in bar-drop.ts). */
 /* A reading longer than the whole strip (a long service type on a narrow phone)
    is the one thing wrapping cannot place, so its prose gives way, here only. */
 .context-strip.bar-editor .bar-prose {
@@ -991,27 +854,20 @@ body {
   overflow: visible;
 }
 
-/* The page's name, at the head of the strip on a desktop. NOT an item: it is the
-   shell's own chrome, which is what lets it shorten without breaking "never drop
-   an item the operator chose". See page-title.tsx.
+/* The page's name at the head of the strip on a desktop. NOT an item: it is shell
+   chrome, so it may shorten without breaking "never drop an item the operator
+   chose". See page-title.tsx.
 
-   IT IS THE ONLY SHRINKABLE THING ON THE ROW above the floor — every `.bar-item`
-   is `shrink-0`, and prose items opt into shrinking at `data-fit="3"` and only
-   there. So flexbox takes this name's width first, before the fitter is ever
-   asked for a rung, and the ladder starts walking only once the name has reached
-   the floor it is given inline. That is "the title is the first thing to
-   shorten" expressed as geometry rather than as a fifth rung: no renumbering of
-   `data-fit`, and no rung whose meaning depends on which page you are on.
+   IT IS THE ONLY SHRINKABLE THING ON THE ROW above the floor (every `.bar-item` is
+   `shrink-0`; prose opts in at `data-fit="3"`), so flexbox takes its width first
+   and the ladder only walks once the name has reached its inline floor: "the
+   title shortens first" as geometry, with no extra rung. `min-width` is inline
+   per name (`max-content` at or under the floor, `14ch` longer), not declared
+   here.
 
-   `min-width` is set INLINE, per name — `max-content` for a name at or under the
-   floor so it cannot shrink at all, `14ch` for one longer. It is not declared
-   here because it is not one value.
-
-   The extra 4px past the strip's 12px column gap is the whole separation between
-   the shell's name and the operator's first reading. It is deliberately small:
-   the size and weight step from 13px muted to 15px semibold is what tells them
-   apart, and a rule or a wider gap would spend width at exactly the sizes where
-   the row is short of it. */
+   The 4px past the 12px column gap is the whole separation from the first
+   reading. The 13px-muted to 15px-semibold step tells them apart; a rule or wider
+   gap would spend width where the row is short of it. */
 .bar-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1019,20 +875,17 @@ body {
   margin-inline-end: 4px;
 }
 
-/* Level 1 — qualifiers. Context the operator already has: the clock's seconds,
-   the capsule's inning, the pre-service label beside a countdown that is plainly
-   a countdown. Never an item's ONLY reading — the service-type name was taken
-   here while it was printed inside the plan item, and stopped being eligible the
-   day it became an item somebody places on its own.
+/* Level 1 — qualifiers: context the operator already has (the clock's seconds,
+   the capsule's inning, a pre-service label beside a plain countdown). Never an
+   item's ONLY reading.
 
-   CLIPPED, NOT REMOVED. `display: none` would take the word out of the
-   accessibility tree with it, so a screen reader would lose a reading that a
-   sighted reader still has in the item beside it. This is the sr-only clip:
-   out of the layout, still in the document. */
-/* `:is()` takes the specificity of its most specific argument, and every
-   argument here is one attribute selector — so each of these reads exactly as
-   `.context-strip[data-fit="n"] …` did, (0,3,0), and nothing in the cascade
-   moves. The ladder is cumulative: level 3 does everything level 2 does. */
+   CLIPPED, NOT REMOVED: `display: none` would take the word out of the
+   accessibility tree. This is the sr-only clip, out of the layout and still in
+   the document. */
+/* `:is()` takes the specificity of its most specific argument, and every argument
+   here is one attribute selector, so each rule reads (0,3,0) as
+   `.context-strip[data-fit="n"] …` did. The ladder is cumulative: level 3 does
+   everything level 2 does. */
 .context-strip:is([data-fit="1"], [data-fit="2"], [data-fit="3"]) .bar-drop-1,
 .context-strip:is([data-fit="2"], [data-fit="3"]) .bar-drop-2 {
   position: absolute;
@@ -1048,9 +901,9 @@ body {
 
 /* Level 2 — the compact bar. Every idle word becomes that item's own mark (the
    `.bar-drop-2` rule above), gaps tighten, and the capsule gives up the space
-   around its logos. The edge padding is already 8px from `sm` up, so it only
-   moves on a phone. Counts keep their digits: the plug
-   appears BESIDE the 6, never instead of it. */
+   around its logos. The edge padding is already 8px from `sm` up, so it only moves
+   on a phone. Counts keep their digits: the plug appears BESIDE the 6, never
+   instead of it. */
 .context-strip:is([data-fit="2"], [data-fit="3"]) {
   column-gap: 8px;
   padding-inline: 8px;
@@ -1087,21 +940,15 @@ body {
   }
 }
 
-/* Level 3 — THE FLOOR, and the only rung that costs the reader anything they
-   cannot get back by looking somewhere else. Prose — a plan title, a live item's
-   title — gives up its width and ellipsises.
+/* Level 3 — THE FLOOR, the only rung that costs the reader something. Prose (a
+   plan title, a live item's title) gives up its width and ellipsises.
 
-   It is not meant to be reached. A phone has its own item set (see
-   bar-items.ts) so prose can be curated off it, and the bar editor says which
-   arrangements land here while you are still arranging them. A bar carrying no
-   prose item cannot land here at all.
-
-   It exists because a strip that has run out of room has to do SOMETHING, and of
-   the four things available — ellipsise, wrap, scroll, or clip — only this one
-   keeps one row, keeps every number, and tells the reader a word was cut. */
-/* NOT collapsed into one `:is()` like the rules above. `:has(> .bar-prose)`
-   is a class inside a functional pseudo-class, so `:is(.bar-prose, .bar-item:has(> .bar-prose))`
-   would take the (0,2,0) of the second arm and hand it to the first — raising
+   It is not meant to be reached: a phone has its own item set (bar-items.ts), the
+   bar editor says which arrangements land here, and a bar with no prose item
+   cannot. Of ellipsise, wrap, scroll and clip, only this keeps one row, keeps
+   every number, and tells the reader a word was cut. */
+/* NOT collapsed into one `:is()` like the rules above: `:has(> .bar-prose)` is a
+   class inside a functional pseudo-class, so the second arm's (0,2,0) would raise
    `.bar-prose` from (0,3,0) to (0,4,0). The collapse above is safe because every
    arm there is a bare attribute selector. */
 .context-strip[data-fit="3"] .bar-prose,
@@ -1112,23 +959,14 @@ body {
 
 /* ── Mic slot photo ──────────────────────────────────────────────────────────
  *
- * object-cover crops on whichever axis has to give. In a NARROW TALL slot that
- * takes the sides off a near-square headshot, which is fine -- the face is in
- * the middle. In a SHORT WIDE one it takes the top and bottom off, and with the
- * name card below it the visible band was forehead-to-mouth: chins cut off.
- *
- * That is geometry, not a bad focal point. A 440x432 photo scaled to cover a
- * 260x175 box is 265 tall, so barely 66% of it is visible however it is
- * positioned, and a face needs about 60% starting near the top. Moving the crop
- * window cannot fix it; only changing the fit can.
- *
- * Note the SOURCE in that measurement: 440x432, nearly square. That is what PCO
- * returned when the app asked it to crop, and a near-square source is why cover
- * ran out of height in a landscape box. The fit was never the real problem.
- *
- * An inline grid now receives the whole 3:4 headshot instead (see AvatarFit in
- * slot-resolver.ts), and a tall source has height to spare: cover fills the cell
- * at every box shape and 28% keeps the face. So there is one rule, not two.
+ * object-cover crops on whichever axis gives. In a SHORT WIDE slot it takes the
+ * top and bottom off and, with the name card below, the visible band was
+ * forehead-to-mouth. That is geometry, not a bad focal point: a 440x432 photo
+ * covering a 260x175 box is 265 tall, so barely 66% is visible however it is
+ * positioned, and a face needs about 60% starting near the top. The near-square
+ * source was PCO's own crop. An inline grid now receives the whole 3:4 headshot
+ * (see AvatarFit in slot-resolver.ts); a tall source has height to spare, so
+ * cover fills the cell at every box shape and 28% keeps the face: one rule.
  */
 .slot-photo {
   container-type: size;
@@ -1141,68 +979,45 @@ body {
   object-position: center 28%;
 }
 
-/* No `contain` variant for a landscape box.
-   It was added so a wide cell would show the whole photo rather than crop it,
-   but the photo it was given was a narrow strip PCO had already cropped, so a
-   landscape cell drew that strip letterboxed with black bars either side.
-   Reported as the photos looking horrible.
-   The strip is gone -- an inline grid now receives the whole image (see
-   AvatarFit in slot-resolver.ts) -- and with a whole 3:4 headshot `cover` at
-   28% fills the cell and keeps the entire face: measured on a 195x165 cell,
-   source rows 82..590 visible of 800, with the face at 120..380. */
+/* No `contain` variant for a landscape box: it drew PCO's pre-cropped narrow strip
+   letterboxed with black bars ("the photos looking horrible"). The strip is gone,
+   and with a whole 3:4 headshot `cover` at 28% fills the cell and keeps the face
+   (measured on a 195x165 cell: source rows 82..590 of 800 visible, face at
+   120..380). */
 
 /* ── Live scores ───────────────────────────────────────────────────────────
-   The team-colour feather, the strip, and the per-sport centre.
-
-   Written as CSS rather than Tailwind utilities for two reasons. The mask
-   cannot be expressed as a utility at all; and the rest is a set of precise,
-   interdependent measurements taken from one mockup, which are easier to keep
-   in step as a block than scattered through arbitrary-value classes in three
-   components that must agree pixel for pixel.
-
-   Every surface here is a neutral dark card. A team colour fills its OWN side
-   and never tints the surface, and there is no saturate() anywhere - see the
-   R=G=B rule. */
+   The team-colour feather, the strip, and the per-sport centre. Plain CSS rather
+   than utilities: the mask cannot be a utility, and the rest is interdependent
+   measurements from one mockup that three components must agree on pixel for
+   pixel. Every surface is a neutral dark card; a team colour fills its OWN side
+   and never tints the surface, and there is no saturate() anywhere (R=G=B rule). */
 :root {
-  /* A MASK, not a gradient in the background.
-
-     Fading a colour to `transparent` interpolates toward transparent BLACK,
-     which leaves a faint dark shoulder just before it disappears - visible as a
-     hard-ish edge at the very end however many stops you add. A mask
-     interpolates ALPHA only, so the hue never shifts and the tail actually
-     reaches nothing.
-
-     The stops approximate an ease-out: most of the fade happens early and the
-     last stretch is nearly flat, which is what removes the visible "start of the
-     fade". Solid across the first 42% - where the logo and the number sit - so
-     the ink score-ink.ts computes is against the real brand colour. */
+  /* A MASK, not a gradient in the background: fading to `transparent`
+     interpolates toward transparent BLACK and leaves a dark shoulder before it
+     disappears, however many stops. A mask interpolates alpha only. The stops
+     approximate an ease-out with a nearly flat tail. Solid across the first 42%,
+     where the logo and number sit, so the ink score-ink.ts computes is against
+     the real brand colour. */
   --score-feather-r: linear-gradient(to right, #000 0%, #000 42%, rgba(0,0,0,.92) 55%, rgba(0,0,0,.74) 66%, rgba(0,0,0,.5) 76%, rgba(0,0,0,.28) 85%, rgba(0,0,0,.12) 92%, rgba(0,0,0,.04) 97%, transparent 100%);
   --score-feather-l: linear-gradient(to left,  #000 0%, #000 42%, rgba(0,0,0,.92) 55%, rgba(0,0,0,.74) 66%, rgba(0,0,0,.5) 76%, rgba(0,0,0,.28) 85%, rgba(0,0,0,.12) 92%, rgba(0,0,0,.04) 97%, transparent 100%);
   /* Restrained overshoot, only where the motion means "something just happened". */
   --score-spring: cubic-bezier(.22, 1.06, .36, 1);
   --score-ease: cubic-bezier(.2, .6, .2, 1);
-  /* The disc behind every team mark. Kept out of the .score-strip token block
-     below because the settings picker draws the same disc on the same logos and
-     is nowhere near a strip. Mirrors DISC in score-ink.ts, which is where the
-     reasoning is written down. */
+  /* The disc behind every team mark, outside the .score-strip token block because
+     the settings picker draws the same disc on the same logos. Mirrors DISC in
+     score-ink.ts, where the reasoning is written down. */
   --score-disc: #f2f2f2;
-  /* Here for the same reason: .score-object-empty is a standalone sibling of a
-     strip, not a descendant of one, so a token declared on .score-strip cannot
-     reach it — and it restated both of these as literals to compensate. One
-     source, so a change to the surface cannot land on three of four states.
-
-     The ground every score surface sits on is neutral dark whatever the app
-     theme, because a stage display is dark and the context bar is dark. Strictly
-     R=G=B. */
+  /* On :root for the same reason: .score-object-empty is a standalone sibling of
+     a strip, not a descendant, so a token on .score-strip cannot reach it. One
+     source, so a change to the surface lands on every state. The ground is neutral
+     dark whatever the app theme (a stage display and the context bar are dark),
+     strictly R=G=B. */
   --score-surface: #161616;
-  /* THE QUIET INK, and there is exactly one of it.
-     There were two. --score-subtle was rgba(255,255,255,.38), which paints
-     #6f6f6f on this surface: 3.60:1, under WCAG AA's 4.5:1 floor for text of
-     any size, and every one of its four uses was 9.5px or smaller — the period,
-     the capsule's middle line, a card's venue/league/time row, and the empty
-     object's caption. This one paints #a6a6a6 at 7.43:1, which is what those
-     four were meant to read at. Both ratios measured through the app's own
-     contrastRatio; the guard in score-activity.test.tsx measures them again. */
+  /* THE QUIET INK, exactly one. The retired --score-subtle (rgba(255,255,255,.38))
+     painted #6f6f6f on this surface at 3.60:1, under WCAG AA's 4.5:1 for text of
+     any size, and all four of its uses were 9.5px or smaller. This one paints
+     #a6a6a6 at 7.43:1. Ratios measured through the app's contrastRatio; the guard
+     in score-activity.test.tsx measures them again. */
   --score-muted: rgba(255, 255, 255, .62);
 }
 
@@ -1260,36 +1075,28 @@ body {
   flex-direction: row-reverse;
 }
 
-/* The strip: away side, centre, home side.
-   min-height is set by the TALLEST centre any sport produces - baseball's four
-   rows - so the centre is never clamped. Clamping it is what clipped the count
-   and the bonus label in the mockup. */
+/* The strip: away side, centre, home side. min-height is set by the TALLEST
+   centre any sport produces (baseball's four rows), so the centre is never
+   clamped; clamping clipped the count and the bonus label in the mockup. */
 .score-strip {
   display: flex;
   align-items: stretch;
   position: relative;
   background: var(--score-surface);
   min-height: 80px;
-  /* So the strip can answer "am I narrow" about ITSELF rather than about the
-     viewport. The same strip renders in a context-bar panel, in a stack card and
-     in a wall tile, and the viewport says nothing useful about any of them. */
+  /* So the strip answers "am I narrow" about ITSELF: it renders in a context-bar
+     panel, a stack card and a wall tile. */
   container-type: inline-size;
 }
 
-/* THE DISC BEHIND EVERY TEAM MARK, and the one class that draws it: the strip,
-   the capsule and the settings picker all use this, so the disc cannot end up
-   meaning three different things.
-
-   It is the same light disc for every team, never the inverse of that team's
-   ink. Making it conditional put two clubs in one strip on opposite discs, and
-   still lost a dark mark whenever the club's brand colour was light but its logo
-   was not — the Yankees and the Packers. The reasoning, and why LIGHT is the
-   right constant for ESPN's `500/` logos, is on DISC in score-ink.ts.
-
-   `color` is only reached by a team with NO logo, where the abbreviation stands
-   in for the mark. score-ink.ts picks that per team, because a light brand
-   colour on a light disc is unreadable; the fallback is for the picker, which
-   handles its own no-logo case and never sets the variable. */
+/* THE DISC BEHIND EVERY TEAM MARK, the one class that draws it (strip, capsule
+   and settings picker). The same light disc for every team, never the inverse of
+   that team's ink: a conditional disc put two clubs on opposite discs and still
+   lost a dark mark when the brand colour was light but the logo was not (the
+   Yankees, the Packers). Why LIGHT is right for ESPN's `500/` logos is on DISC in
+   score-ink.ts. `color` is only reached by a team with NO logo, where the
+   abbreviation stands in for the mark; score-ink.ts picks it per team. The
+   fallback is for the picker, which never sets the variable. */
 .score-logo {
   width: 32px;
   height: 32px;
@@ -1302,26 +1109,16 @@ body {
   font-size: 10px;
   font-weight: 600;
   background: var(--score-disc);
-  color: var(--score-disc-ink, #0a0a0a);
+  color: var(--score-disc-ink, var(--kiosk-bg));
 }
-/* THE MARK IS INSCRIBED IN THE DISC, not stretched across it.
-   It used to be `width: 100%; height: 100%`, which sizes a SQUARE image box to
-   the disc's bounding square — and the disc is the circle inscribed in that
-   square. A mark that fills its own box then touches the circle at four points
-   and crosses it everywhere else, so `overflow: hidden` + `border-radius: 50%`
-   took the ends off it. Nothing was ever cropping the image: `object-fit` is
-   already `contain`. The box was simply bigger than the circle it sat in.
-   The factor is the only one that cannot clip ANY source: a square of side s
-   fits inside a circle of diameter d exactly when s <= d/sqrt(2), so
-   70.71% is the largest safe box. Anything above it clips a mark with ink in its
-   own corners, and ESPN's marks have no shared safe area to bet on — some are
-   tight to the edge (a letter mark), some already carry their own padding (a
-   round crest), and there is no per-logo measurement available at render time to
-   tell them apart. So the geometry decides rather than an eyeballed number.
-   As a PERCENTAGE, so it holds at all three sizes this chip is drawn at — 32px in
-   a card, 22px compact, 18px in the capsule — and at whatever the capsule becomes
-   next. The clip stays as the backstop it always was; the mark can no longer
-   reach it. Read by score-logo-fit.test.ts, which checks the arithmetic. */
+/* THE MARK IS INSCRIBED IN THE DISC, not stretched across it. A box the size of
+   the disc's bounding square touches the circle at four points, and `overflow:
+   hidden` + `border-radius: 50%` took the ends off the mark (object-fit was
+   already `contain`). A square of side s fits a circle of diameter d exactly when
+   s <= d/sqrt(2), so 70.71% is the largest box that cannot clip ANY source: ESPN's
+   marks have no shared safe area and no per-logo measurement exists at render
+   time. A percentage, so it holds at 32px (card), 22px (compact) and 18px
+   (capsule). The clip stays as the backstop. Read by score-logo-fit.test.ts. */
 .score-logo img {
   --score-logo-fit: 70.71%;
   width: var(--score-logo-fit);
@@ -1329,23 +1126,18 @@ body {
   object-fit: contain;
 }
 
-/* The one part of a side that is allowed to give up width.
-   The logo and the score are fixed; when a narrow panel runs out of room it is
-   the name that truncates, because a shortened name still identifies the team
-   and a shortened SCORE is a different number. Without `flex: 1 1 auto` the
-   nowrap children below give this column a large min-content width, the side
-   overflows, and the score paints straight over the name. */
+/* The one part of a side allowed to give up width: a shortened name still
+   identifies the team, a shortened SCORE is a different number. Without `flex: 1
+   1 auto` the nowrap children give this column a large min-content width, the
+   side overflows and the score paints over the name. */
 .score-names {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-width: 0;
-  /* Clips its own children. The name and the record are both nowrap, so a
-     column squeezed to zero does not stop them being laid out - they simply
-     spill, and on the home side (which is row-reverse and end-aligned) they
-     spill LEFT, straight over the score. Measured at 320px: a 0-wide column
-     with a 34px name inside it, painting across a score that ends 11px to its
-     left. */
+  /* Clips its own children: name and record are nowrap, so a column squeezed to
+     zero lets them spill, and on the row-reverse home side they spill LEFT, over
+     the score (measured at 320px). */
   overflow: hidden;
 }
 .score-side-home .score-names {
@@ -1364,10 +1156,9 @@ body {
   letter-spacing: .03em;
   opacity: .55;
   font-variant-numeric: tabular-nums;
-  /* nowrap like the name above it. Without this a narrow panel breaks "70-64"
-     across two lines as "70-" / "64", which reads as a different number and
-     pushes the strip taller than the stack measured it at. Clipped rather than
-     wrapped, for the same reason the name is. */
+  /* nowrap like the name: a narrow panel otherwise breaks "70-64" into "70-" /
+     "64", which reads as a different number and pushes the strip taller than the
+     stack measured. Clipped, not wrapped. */
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1463,22 +1254,19 @@ body {
   background: var(--score-mark);
 }
 
-/* Below this the strip cannot hold a full name without eating the score.
-   Measured: a side needs the logo (32), the score (~28), two gaps (22) and its
-   padding (32) before a name gets a single pixel, so with the 100px centre in
-   the middle a full strip runs out of room at about 460. Rather than truncate a
-   name to nothing, the strip drops to marks and scores - which is exactly what
-   the compact size shows, and is still the two things anybody is reading. */
+/* Below this the strip cannot hold a full name without eating the score: a side
+   needs the logo (32), the score (~28), two gaps (22) and its padding (32) before
+   a name gets a pixel, so with the 100px centre a full strip runs out at about
+   460. It drops to marks and scores, which is what the compact size shows. */
 @container (max-width: 460px) {
   .score-names {
     display: none;
   }
 }
 
-/* A real diamond: 2nd at the TOP, 3rd on the LEFT, 1st on the RIGHT.
-   A 2x2 grid rotated 45deg puts top-left at the top and bottom-left at the left,
-   so the cells read 2nd, 1st, 3rd, home. A three-cell ROW rotated 45deg would
-   put third base on a diagonal, which is not a diamond. */
+/* A real diamond: 2nd at the TOP, 3rd LEFT, 1st RIGHT. A 2x2 grid rotated 45deg
+   reads 2nd, 1st, 3rd, home; a three-cell ROW rotated would put third base on a
+   diagonal. */
 .score-bases {
   display: grid;
   grid-template-columns: repeat(2, 7px);
@@ -1501,19 +1289,14 @@ body {
 }
 
 /* ── The context-bar capsule, and the activity it grows into ───────────────
-   Every number here is from the mockup this was built against.
+   Two load-bearing rules, each a real bug:
 
-   Two rules are load-bearing and were each a real bug:
-
-   1. THE MASK IS ON A ::before LAYER, NEVER ON THE ELEMENT. That lives in
-      .score-side above and is reused verbatim; nothing here re-states it.
-   2. NOTHING ANIMATES INDEPENDENTLY INSIDE THE EXPANDING SHELL. Three earlier
-      passes gave the coloured sides their own transform, and every one read as
-      the box "clipping" open — an outline that had already landed with colour
-      still travelling inside it. The shell's own scale IS the expansion. The
-      cards get no transitions at all until `.is-settled` lands one shell-length
-      later, so a score that opens the panel AND moves the focus cannot animate
-      the focus change inside the opening shell. */
+   1. THE MASK IS ON A ::before LAYER, NEVER ON THE ELEMENT (see .score-side).
+   2. NOTHING ANIMATES INDEPENDENTLY INSIDE THE EXPANDING SHELL. Giving the
+      coloured sides their own transform read as the box "clipping" open. The
+      shell's own scale IS the expansion, and cards get no transitions until
+      `.is-settled` lands one shell-length later, so a score that opens the panel
+      AND moves the focus cannot animate the focus change inside the shell. */
 
 /* The capsule: logos and numbers only. The abbreviation is redundant beside a
    mark the operator already recognises, and dropping it buys back real width in
@@ -1528,6 +1311,8 @@ body {
   font: inherit;
   padding: 0;
   transition: box-shadow 420ms var(--score-ease), border-color 160ms var(--score-ease);
+  --score-feather-r: linear-gradient(to right, #000 0%, #000 55%, rgba(0,0,0,.92) 66%, rgba(0,0,0,.74) 76%, rgba(0,0,0,.5) 84%, rgba(0,0,0,.28) 90%, rgba(0,0,0,.12) 95%, rgba(0,0,0,.04) 98%, transparent 100%);
+  --score-feather-l: linear-gradient(to left,  #000 0%, #000 55%, rgba(0,0,0,.92) 66%, rgba(0,0,0,.74) 76%, rgba(0,0,0,.5) 84%, rgba(0,0,0,.28) 90%, rgba(0,0,0,.12) 95%, rgba(0,0,0,.04) 98%, transparent 100%);
 }
 button.score-capsule {
   cursor: pointer;
@@ -1539,28 +1324,20 @@ button.score-capsule:focus-visible {
   outline: 2px solid var(--su-focus);
   outline-offset: 3px;
 }
-/* NARROWER THAN THE PANEL'S STRIP, and narrower than it used to be. At 180px the
-   capsule was 27% of a 676px bar for one reading, which is what made it read as a
-   banner rather than an item. 157px now, measured with "SD 0 · Bot 3rd · 0 CIN".
-
-   The width came off the FEATHER, not off the numbers. The mask below is a
-   percentage gradient, so its opaque region scales with the side — shrinking the
-   side alone drags the number into the fade, and every naive tightening measured
-   at 0.50-0.63 backing behind the score where the shipped capsule has 0.74. The
-   stops are shifted to match, so the number's backing comes out at 0.83: better
-   than what shipped, on a capsule 24px narrower. */
-.score-capsule {
-  --score-feather-r: linear-gradient(to right, #000 0%, #000 55%, rgba(0,0,0,.92) 66%, rgba(0,0,0,.74) 76%, rgba(0,0,0,.5) 84%, rgba(0,0,0,.28) 90%, rgba(0,0,0,.12) 95%, rgba(0,0,0,.04) 98%, transparent 100%);
-  --score-feather-l: linear-gradient(to left,  #000 0%, #000 55%, rgba(0,0,0,.92) 66%, rgba(0,0,0,.74) 76%, rgba(0,0,0,.5) 84%, rgba(0,0,0,.28) 90%, rgba(0,0,0,.12) 95%, rgba(0,0,0,.04) 98%, transparent 100%);
-}
+/* Narrower than the panel's strip: at 180px the capsule was 27% of a 676px bar
+   for one reading and read as a banner; 157px now, measured with "SD 0 · Bot 3rd
+   · 0 CIN". The width came off the FEATHER, not the numbers: the mask is a
+   percentage gradient, so shrinking the side alone drags the number into the fade
+   (backing 0.50-0.63 against 0.74 shipped). The stops are shifted so the
+   number's backing is 0.83. */
 .score-capsule .score-side {
   flex: 0 0 auto;
   gap: 6px;
   padding: 5px 8px;
 }
-/* The colour has to run past the seam before it can fade, or the feather starts
-   under the number. 16px, with the stops above shifted to suit; 22px with the
-   panel's stops was the same idea paid for in width. */
+/* The colour has to run past the seam before it fades, or the feather starts
+   under the number. 16px with the stops shifted to suit; 22px with the panel's
+   stops was the same idea paid for in width. */
 .score-capsule .score-side-away {
   padding-right: 16px;
 }
@@ -1591,11 +1368,8 @@ button.score-capsule:focus-visible {
   z-index: 1;
 }
 
-/* The half-inning's direction: up for the top, down for the bottom.
-
-   Drawn rather than typed — see the capsule's JSX. Sized in em so it tracks the
-   number beside it, and given the same muted ink, because it is a reading and
-   not a control. */
+/* The half-inning's direction, drawn rather than typed (see the capsule's JSX).
+   Sized in em to track the number; muted because it is a reading, not a control. */
 .score-half {
   width: .7em;
   height: .55em;
@@ -1606,23 +1380,13 @@ button.score-capsule:focus-visible {
   transform: rotate(180deg);
 }
 
-/* THE PANEL FLOATS. It used to be a flex item in the shell's content column, so
-   growing it pushed the page header and the whole scrolling pane down — open the
-   scores on Screens and every card slid down the screen. A panel that moves the
-   page is a panel you cannot open while reading the page.
-   The anchor is the piece that stays in flow, and it is zero pixels tall: it
-   marks where the panel starts without occupying anything.
-   A `min-height: 0` sat here for a while, with a comment claiming a flex item's
-   automatic minimum would otherwise make this as tall as the panel. That was
-   wrong twice over — the host is absolutely positioned, so there is no in-flow
-   content to be as tall as, and the automatic minimum is capped by a definite
-   `height` anyway. Measured both ways in a browser: the anchor is 0 with it and 0
-   with `min-height: auto` forced on. It is gone rather than kept as insurance,
-   because a line nobody can make fail is a line the next reader has to re-derive.
-   z-index over the sticky headers inside the scrolling pane (the tallest is
-   patch-section's `top-1 z-30`), which is what "above everything" means here.
-   Portalled dialogs and menus are `fixed z-50`/`z-[100]` on the body and still
-   win, which is right: a modal belongs over a panel. */
+/* THE PANEL FLOATS. As a flex item it pushed the page header and the scrolling
+   pane down when opened. The anchor stays in flow and is zero tall: it marks where
+   the panel starts without occupying anything. It needs no `min-height: 0`: the
+   host is absolutely positioned, so there is no in-flow content to be as tall as
+   (measured: the anchor is 0 either way). z-index sits over the sticky headers in
+   the pane (tallest: patch-section's `top-1 z-30`); portalled dialogs and menus
+   (`fixed z-50`/`z-[100]`) still win. */
 .score-anchor {
   position: relative;
   height: 0;
@@ -1630,67 +1394,47 @@ button.score-capsule:focus-visible {
 }
 
 /* The host clips; the shell scales. Height leads on the way in and trails on the
-   way out, so the panel is never clipped mid-flight in either direction.
-   OUT OF FLOW, in the anchor above — a change of containing block, not of
-   mechanism. The row still goes 0fr -> 1fr on the same element over the same
-   curve, and `inset-inline: 0` gives it the same width it had as a block in the
-   column, so the shell's cap and its `margin-inline: auto 0` still park it under
-   the capsule at the bar's right end and still centre it on a phone. */
+   way out, so the panel is never clipped mid-flight. Out of flow, in the anchor
+   above: the row still goes 0fr -> 1fr, and `inset-inline: 0` gives it the width
+   it had as a block, so the shell's cap and `margin-inline: auto 0` still park it
+   under the capsule and centre it on a phone. */
 .score-host {
   position: absolute;
-  /* ABOVE THE BAR'S BOTTOM EDGE, by --score-cast. The clip's top edge used to sit
-     exactly there, so the panel's shadow could never reach the bar — it stopped
-     dead at the boundary, which is what reads as a sliced shadow however much
-     room the other edges have. Starting the clip higher lets the shadow paint
-     ONTO the bar, the way a menu casts onto the strip it drops out of.
-
-     The panel does not move: the room this opens is added to the shell's top
-     margin below, so the cards sit exactly where they did and what fills the band
-     is shadow and nothing else. Collapsed the row is still 0fr, so there is
-     nothing there to see until it opens. */
+  /* ABOVE THE BAR'S BOTTOM EDGE by --score-cast, so the panel's shadow paints ONTO
+     the bar instead of stopping dead at the boundary, which read as a sliced
+     shadow. The room is added to the shell's top margin below, so the cards do not
+     move; collapsed, the row is 0fr and nothing shows. */
   top: calc(-1 * var(--score-cast));
   inset-inline: 0;
   display: grid;
   grid-template-rows: 0fr;
   transition: grid-template-rows 620ms var(--score-ease) 60ms;
 
-  /* AN OVERLAY MUST NOT SWALLOW THE PAGE. The clip is full-width, but the panel
-     drawn inside it is capped at 640px and pushed to one side, so most of that
-     width is empty air sitting over content the operator can still see. In flow
-     that air cost nothing; over the page it would eat every click that landed on
-     it. Only the shell — which is exactly the cards' box — takes pointer events.
-     This is also what keeps the document-level close handler honest: a press on
-     the empty air now reports the page element underneath as its target, so
-     `closest(".score-host")` is false and the panel closes, which is what
-     pressing away from a panel should do. */
+  /* AN OVERLAY MUST NOT SWALLOW THE PAGE. The clip is full-width but the panel is
+     capped at 640px and pushed to one side; the empty air would eat clicks on
+     content the operator can still see. Only the shell, exactly the cards' box,
+     takes pointer events. That also keeps the document-level close handler
+     honest: a press on the air reports the page element as its target, so
+     `closest(".score-host")` is false and the panel closes. */
   pointer-events: none;
 
-  /* How far a card's drop shadow reaches OUTSIDE its own box, which is the room
-     the clip below has to leave it. The biggest is the focused card's
-     `0 18px 44px` (see .score-card.is-focused) and a CSS blur reaches half its
-     radius past the edge: 22px sideways, 22 − 18 = 4px up, 22 + 18 = 40px down.
-     Rounded up, so the clip's edge is never the last visible pixel of the
-     shadow. The extra at the bottom also covers layoutStack sizing the stack
-     from `offsetHeight`, which rounds to whole pixels and left the card's real
-     bottom up to 2.25px past the height the stack was given.
-     Measured on the shipped build at 320/360/390/430/768 in both themes: the
-     shadow escaped the clip by 22px on the left, 2px on the right, 4px above
-     and 28.25px below. */
+  /* How far a card's shadow reaches outside its box, which is the room the clip
+     must leave. The biggest is the focused card's `0 18px 44px`; a blur reaches
+     half its radius: 22px sideways, 4px up, 40px down. Rounded up so the clip edge
+     is never the last visible pixel; the extra at the bottom also covers
+     layoutStack's `offsetHeight` rounding (up to 2.25px). Measured at
+     320/360/390/430/768 in both themes before the clip was widened: the shadow
+     escaped it by 22px left, 2px right, 4px above and 28.25px below. */
   --score-shadow-x: 24px;
-  /* 6px, and the upward shadow layer on .score-card is tuned to reach EXACTLY
-     this far: 10/2 + 1 = 6. Raising it instead of matching it was tried and made
-     the seam worse — the room is also the panel's offset from the bar, so more
-     room pushes the panel down and opens a wider strip of bare page above it. */
-  /* How far the shadow may climb past the bar's bottom edge and paint on the bar
-     itself. The clip starts this far above it so the shadow has somewhere to go,
-     and the same amount is added to the shell's top margin so the cards do not
-     move. */
+  /* How far the shadow may climb past the bar's bottom edge onto the bar. The clip
+     starts this far above it and the shell's top margin adds the same, so the
+     cards do not move. */
   --score-cast: 24px;
   /* The room above the cards INSIDE the clip: the 6px the panel floats below the
-     bar, plus the band opened above it. The upward shadow layer on .score-card is
-     tuned to clear the 6px gap; the rest is headroom, so the corners are not cut
-     either — a shadow's corner is a rounded blob and reaches further diagonally
-     than it does on either axis. */
+     bar plus the --score-cast band. The upward layer on .score-card is tuned to
+     reach exactly that 6px (10/2 + 1); raising it instead widened the bare strip
+     above the panel. The rest is headroom for the corners, which a shadow reaches
+     further diagonally than on either axis. */
   --score-shadow-t: calc(6px + var(--score-cast));
   --score-shadow-b: 48px;
 }
@@ -1699,55 +1443,36 @@ button.score-capsule:focus-visible {
   transition: grid-template-rows 560ms var(--score-spring);
 }
 
-/* THE CLIP AND THE SHADOW PULL AGAINST EACH OTHER, and both win here.
-   `overflow: hidden` is what makes the height reveal a reveal rather than a
-   card sliding over the page, so it cannot go — but it also sliced the cards'
-   shadows off on every side. The resolution is room: the clip is given more of
-   it than the shadow can reach, so the edge that clips is never an edge the
-   shadow arrives at. */
+/* THE CLIP AND THE SHADOW PULL AGAINST EACH OTHER. `overflow: hidden` makes the
+   height reveal a reveal, but it also sliced the cards' shadows; so the clip is
+   given more room than the shadow can reach. */
 .score-clip {
   overflow: hidden;
-  /* Sideways room as PADDING, and deliberately not `padding-block` as well:
-     preflight makes every box border-box, and a border-box element cannot be
-     shorter than its own padding — so block padding here would give the
-     collapsed `0fr` row a permanent height and the panel could never close.
-     Top and bottom are held off by the shell's own margins instead. */
+  /* Sideways room as PADDING, never `padding-block`: every box is border-box, so
+     block padding would give the collapsed `0fr` row a permanent height and the
+     panel could never close. Top and bottom are held off by the shell's margins. */
   padding-inline: var(--score-shadow-x);
 }
 
-/* Origin is the top, so growth pushes downward from where the capsule sits.
-   Closing is the same sequence reversed — an exit that behaves differently from
-   the entrance reads as two unrelated animations. */
+/* Origin is the top, so growth pushes downward from the capsule. Closing is the
+   same sequence reversed: a different exit reads as an unrelated animation. */
 .score-shell {
-  /* Capped and pushed to the capsule's side rather than run full-bleed. At a
-     console width the page is ~1180px, and a card that wide is two slabs of
-     brand colour with a thread of neutral between them — it reads as a banner
-     the page grew, not as the capsule opening. Held to a card's width, under the
-     end of the bar where the item lands, the capsule stays the thing that
-     opened. */
+  /* Capped and pushed to the capsule's side: at ~1180px a full-bleed card is two
+     slabs of brand colour with a thread of neutral, a banner rather than the
+     capsule opening. */
   max-width: 640px;
-  /* The side gutter is the CLIP's padding, so it is EQUAL on both sides and the
-     panel is centred whenever it fills the space — which is every phone, since
-     the cap above is wider than the viewport. `margin-left: auto` only bites
-     once there is slack left over, which is the console case the cap exists for,
-     and there it still parks the panel under the capsule at the bar's right end.
-     This used to be `margin: 0 20px 14px auto` — a right margin with `auto` on
-     the left. `auto` resolves to ZERO when there is no slack, so on a phone the
-     panel sat hard against the left edge with a 20px gap on the right, which is
-     the off-centre panel that was reported. */
+  /* The side gutter is the CLIP's padding, so it is equal on both sides and the
+     panel is centred whenever it fills the space (every phone). `margin-left:
+     auto` only bites with slack, the console case. An earlier `margin: 0 20px
+     14px auto` left a phone's panel hard against the left edge, since `auto`
+     resolves to zero with no slack. */
   margin-block: var(--score-shadow-t) var(--score-shadow-b);
   margin-inline: auto 0;
-  /* The one box in the floating panel that takes a press — see the host's
-     `pointer-events: none`. It is exactly the cards' own box: the stack inside is
-     `position: relative` with its height written from the same measurement that
-     places the cards, so this is the painted panel and nothing more.
-     WHILE OPEN ONLY. The two halves of a close run at different lengths on
-     purpose — the shell fades out in 260ms and the height trails it, finishing at
-     680ms — and `opacity: 0` does not stop hit testing. In flow that cost nothing,
-     because the shell's box never covered anything. Floating, it left a fully
-     transparent 640px box over the page for the 420ms in between, eating the
-     press an operator makes right after dismissing the panel. Which is the bug
-     this whole change was meant to remove, arriving from the other side. */
+  /* The one box in the floating panel that takes a press (see the host's
+     `pointer-events: none`): exactly the cards' box. WHILE OPEN ONLY: a close
+     fades the shell in 260ms and the height trails to 680ms, and `opacity: 0`
+     does not stop hit testing, so a transparent 640px box would eat the press an
+     operator makes right after dismissing the panel. */
   pointer-events: auto;
   transform-origin: top center;
   opacity: 0;
@@ -1759,8 +1484,8 @@ button.score-capsule:focus-visible {
   transform: none;
   transition: opacity 300ms var(--score-ease), transform 620ms var(--score-spring);
 }
-/* Closed, closing, and every frame of both: the page underneath takes the press.
-   Nothing here is animated, so this cannot affect the motion. */
+/* Closed, closing, and every frame of both: the page underneath takes the
+   press. Nothing here animates. */
 .score-host:not(.is-open) .score-shell {
   pointer-events: none;
 }
@@ -1778,9 +1503,8 @@ button.score-capsule:focus-visible {
 }
 
 /* Cards are absolutely placed and moved by TRANSFORM only, so focusing one
-   animates on the compositor rather than reflowing the page under it. Only the
-   container's height animates in layout, driven from the same measurement, so
-   the two cannot disagree. Both are set from JS — see layoutStack. */
+   animates on the compositor, not by reflow. Only the container's height animates
+   in layout, from the same measurement (see layoutStack). */
 .score-stack {
   position: relative;
 }
@@ -1797,14 +1521,11 @@ button.score-capsule:focus-visible {
   border: 1px solid var(--score-line);
   background: var(--score-surface);
   cursor: pointer;
-  /* TWO LAYERS, and the small upward one is the point. `0 6px 20px` alone reaches
-     4px above the card, and the panel floats 6px below the context bar — so the
-     top 2px of that gap was bare page, a bright hairline running the full width
-     of the panel directly under the bar. It reads as the shadow having been
-     sliced off by the bar, which is what was reported, and no amount of clip room
-     fixes it: nothing was being clipped. Measured on the reporter's own machine —
-     24px of room on the left, 24 right, 6 top, 46 bottom, against reaches of 22,
-     22, 4 and 16. The gap needed filling, not widening. */
+  /* TWO LAYERS; the small upward one is the point. `0 6px 20px` alone reaches 4px
+     above the card and the panel floats 6px below the bar, so the top 2px of that
+     gap was bare page: a hairline that read as the shadow sliced off by the bar.
+     Clip room cannot fix it; nothing was clipped. Measured room: 24px left, 24
+     right, 6 top, 46 bottom, against reaches of 22, 22, 4 and 16. */
   box-shadow:
     0 -2px 24px rgba(0, 0, 0, .20),
     0 6px 20px rgba(0, 0, 0, .42);
@@ -1822,9 +1543,9 @@ button.score-capsule:focus-visible {
   outline: 2px solid var(--su-focus);
   outline-offset: 3px;
 }
-/* Clipped by HEIGHT rather than faded, so a peek strip is a real strip and not a
-   ghost of a taller card. The row is what animates; .score-more inside it keeps
-   its natural height, which is why THAT is the thing layoutStack measures. */
+/* Clipped by HEIGHT, not faded, so a peek strip is a real strip. The row
+   animates; .score-more inside keeps its natural height, which is what
+   layoutStack measures. */
 .score-card-body {
   display: grid;
   grid-template-rows: 0fr;
@@ -1886,10 +1607,9 @@ button.score-capsule:focus-visible {
   88% { opacity: 1; }
   100% { transform: translateX(120%); opacity: 0; }
 }
-/* The number itself, because the number is the news.
-   A one-shot ANIMATION rather than a transition-and-a-timer: the class arrives
-   with the strip that React remounts on a new rev, so the browser owns both the
-   start and the end, and nothing has to remember to take it off again. */
+/* The number itself. A one-shot animation, not a transition and a timer: the
+   class arrives with the strip React remounts on a new rev, so the browser owns
+   the start and the end. */
 .score-value-bump {
   animation: score-bump 700ms var(--score-spring) 1;
 }
@@ -1903,45 +1623,35 @@ button.score-capsule:focus-visible {
    BARE by registry: the strip paints its own opaque ground edge to edge, so the
    object adds a radius and clips to it rather than sitting on a card whose
    corners and fill the strip would cover up. */
-/* The tile itself: the box the fit measures against, and the only thing that
-   clips. THE SCALED STRIP IS POSITIONED, NOT CENTRED BY A GRID: `place-items:
-   center` aligns an item LARGER than its track to the start, so a strip laid out
-   at a fixed 520 in a narrower tile was pushed right by (520 - tileWidth) / 2 and
-   this overflow ate it -- the home team at 296px, the whole widget at 166px. The
-   scaled box now originates at 0,0 and is sized to the tile, so there is nothing
-   to centre and nothing to fall outside. */
+/* The box the fit measures against, and the only thing that clips. The scaled
+   strip is positioned, not grid-centred: `place-items: center` aligns an item
+   LARGER than its track to the start, which pushed a strip laid out at 520 right
+   and clipped it. The scaled box originates at 0,0 and is sized to the tile. */
 .score-object {
   position: relative;
   width: 100%;
   height: 100%;
   overflow: hidden;
 }
-/* Width, height and transform are all set by ScoresFitted -- the layout size is
-   the tile divided by the zoom, so the scaled result is the tile exactly.
-   `top left`, not `center`, because the origin has to be the tile's own. */
+/* Width, height and transform are set by ScoresFitted: the layout size is the
+   tile divided by the zoom. `top left` because the origin must be the tile's. */
 .score-object-scale {
   position: absolute;
   top: 0;
   left: 0;
   transform-origin: top left;
 }
-/* Fills the box the fit sized, and keeps its own rounded ground -- the radius
-   scales with the strip, as it always has, rather than being a constant the zoom
-   would leave looking wrong at either end. */
+/* Fills the box the fit sized; the radius scales with the strip. */
 .score-object-strip {
   width: 100%;
   height: 100%;
   border-radius: 12px;
   overflow: hidden;
 }
-/* Never an empty box. A wall widget that draws nothing is indistinguishable from
-   one that is broken, and the operator who placed it is not in the room.
-
-   It fills its tile already; what it did not do is SCALE. Every other state in
-   this object answers to the box, so a wall tile drew a large grey panel with an
-   ~11px caption in the middle of it. --score-fit-scale is the same zoom the
-   strip would have been given at this size; the bounds keep it readable in a
-   Home tile and stop it becoming a headline on a wall. */
+/* Never an empty box: a wall widget that draws nothing reads as broken. It scales
+   like every other state. --score-fit-scale is the zoom the strip would get at
+   this size; the bounds keep it readable in a Home tile and stop it becoming a
+   headline on a wall. */
 .score-object-empty {
   display: grid;
   place-items: center;
@@ -1966,34 +1676,20 @@ button.score-capsule:focus-visible {
   container-type: size;
   overflow: hidden;
 }
-/* NO min-height: 0 here, deliberately.
-
-   The list IS the card's content. Which matchups are in it is already decided,
-   by the container queries below, on the grounds that a row must be whole or
-   absent; letting the box that holds them shrink under them undoes that decision
-   after the fact. With min-height at its `auto` default the list is never
-   smaller than the rows it was given, so anything the card is ever short by
-   comes out of the venue line instead of a score.
-
-   It was min-height: 0, and a Medium tile was four pixels over budget, so flex
-   took the four from here: the list ended above its own last row, and the venue
-   rule -- which mt-auto pins to the bottom of the card -- came to rest flush
-   against the second chip, one pixel row after the circle's last arc pixel. That
-   is what read as a clipped chip. Nothing was truncated; a solid rule butted
-   against the bottom of a circle just looks like one, and the first chip sits
-   far enough above the rule that only the second ever showed it.
-
-   The card is over by nothing now -- 91px of the 94 a 120px tile leaves, which
-   the browser measures as five clear pixels between chip and rule. The budget is
-   held by home-scores-fit.test.ts; this line is what keeps it holdable. */
+/* NO min-height: 0 here. The list is the card's content and the container
+   queries below already decided which matchups fit, so the box must not shrink
+   under them. At min-height: 0 a Medium tile (4px over budget) cut the list above
+   its last row and the venue rule (mt-auto) sat flush against the second chip,
+   which read as a clipped chip. The card uses 91px of the 94 a 120px tile leaves:
+   five clear pixels between chip and rule. The budget is held by
+   home-scores-fit.test.ts. */
 .home-scores-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-/* A Medium tile is 120px, which holds ONE matchup under the heading. The second
-   and third appear only when there is genuinely room for them -- clipping a row
-   is how a card ends up showing half a score. */
+/* A Medium tile (120px) holds ONE matchup; more appear only when there is room,
+   since a clipped row shows half a score. */
 .home-scores-game:nth-child(n + 2) {
   display: none;
 }
@@ -2009,9 +1705,8 @@ button.score-capsule:focus-visible {
   gap: 9px;
   padding: 2px 0;
 }
-/* The LOSER is dimmed rather than the leader emphasised: everything else on this
-   page is already at full strength, so lifting one row would make the card louder
-   than its neighbours. */
+/* Dim the LOSER rather than emphasise the leader: everything else on the page is
+   already full strength. */
 .home-scores-row.is-trailing .home-scores-name,
 .home-scores-row.is-trailing .home-scores-value,
 .home-scores-row.is-trailing .home-scores-chip {
@@ -2046,16 +1741,11 @@ button.score-capsule:focus-visible {
   font-variant-numeric: tabular-nums;
   color: var(--color-fg);
   letter-spacing: -.02em;
-  /* The CHIP is the row's height. This is 17px type on the page's inherited 1.5,
-     which made a 25.5px line box -- a pixel and a half taller than the 24px
-     circle beside it, twice per matchup, and three of the four pixels a 120px
-     tile was over budget by.
-
-     Leading only, never ink. The span does not clip, so the glyphs keep their
-     22px natural extent and simply overflow this 17px box by 2.5px each way --
-     still comfortably inside the 24px the row is, which is why nothing here is
-     cropped. Checked in a browser on every glyph a score can hold: a digit, a
-     three-digit basketball score, and the em dash a null score draws. */
+  /* The chip is the row's height. 17px type on the inherited 1.5 made a 25.5px
+     line box, taller than the 24px circle. Leading only, never ink: the span does
+     not clip, so glyphs (a digit, a three-digit score, the em dash of a null score)
+     keep their 22px natural extent and overflow this 17px box by 2.5px each way,
+     still inside the 24px row. */
   line-height: 1;
 }
 .home-scores-foot {
@@ -2077,22 +1767,14 @@ button.score-capsule:focus-visible {
 }
 
 /* ── layout editor: touch targets ────────────────────────────────────────────
-   A 9px resize handle is a fine mark on a design canvas and an impossible
-   target for a finger, which lands with about 40px of contact and no cursor to
-   aim it. The square stays 9px; a transparent pseudo-element extends the area
-   that ACCEPTS the pointerdown to 28px, centred on it. Pseudo-element rather
-   than padding so nothing about the handle's box, the selection outline or the
-   grid it sits on moves — the two must stay pixel-identical between a mouse and
-   a tablet or the editor draws differently on the two.
-
-   Coarse pointers only. On a mouse an invisible 28px pad around each of eight
-   handles would swallow clicks meant for the object underneath.
-
-   The pad is per handle, in --handle-pad, computed from the object's rendered
-   size by handlePadPx() in layout-editor.tsx: at a flat 9.5px the eight pads
-   meet in the middle of a small widget and leave it with no move region at all.
-   0px is the fallback and the small-object answer — the ::after then covers
-   nothing but the square itself. */
+   A 9px resize handle is unreachable by finger (about 40px of contact, no
+   cursor). The square stays 9px; a transparent ::after widens what ACCEPTS the
+   pointerdown to 28px, centred (a pseudo-element, not
+   padding, so the handle, selection outline and grid do not move). Coarse
+   pointers only: on a mouse the pads of eight handles would swallow clicks meant
+   for the object underneath. The pad is per handle, in --handle-pad from
+   handlePadPx() in layout-editor.tsx: at a flat 9.5px the pads meet and leave a
+   small widget no move region. 0px is the fallback and the small-object answer. */
 @media (pointer: coarse) {
   .editor-handle::after {
     content: "";
@@ -2103,14 +1785,11 @@ button.score-capsule:focus-visible {
 }
 
 /* ── Slot card: what gives way when the card is short ───────────────────────
-   The info band is as tall as its content and the photo takes whatever is left,
-   down to nothing. Priority is name > mic row > IEM row > position line > photo.
-   Text scales with the card (cqmin) down to a floor, so the band only outgrows a
-   card when the floors bind: measured, a card under about 9rem (144px) tall. There
-   the badges leave the photo (too short to hold them, and clipped halves are worse
-   than none); under 8rem the position line goes too, and a name that was allowed two lines
-   is held to one, ellipsis at the end, never a clipped glyph. The card is the
-   nearest size container, so the query reads the card's own height. */
+   Priority is name > mic row > IEM row > position line > photo. Text scales with
+   the card (cqmin) down to a floor. Under about 9rem (144px) the badges leave the
+   photo (too short to hold them, and clipped halves are worse than none);
+   under 8rem the position line goes and a two-line name is held to one, ellipsis
+   at the end, never a clipped glyph. The card is the nearest size container. */
 @container (max-height: 9rem) {
   [data-slot-badges] {
     display: none;
@@ -2126,11 +1805,10 @@ button.score-capsule:focus-visible {
 }
 
 /* ── Companion's own look ─────────────────────────────────────────────────────
-   The Browse buttons grid on the Companion settings draws Companion's pages as
-   Companion does: dark keys and white text, whatever the app's theme. The canvas
-   behind them is mid grey rather than Companion's black, so a key Companion
-   paints black still reads as a key. Strictly neutral (R=G=B) in both themes; a
-   key's own colours come from Companion's export and are set on the key itself. */
+   The Browse buttons grid draws Companion's pages as Companion does: dark keys,
+   white text, either theme. The canvas is mid grey so a key Companion paints black
+   still reads as a key. Strictly R=G=B; a key's own colours come from Companion's
+   export and are set on the key. */
 :root {
   --su-companion-canvas: #3a3a3a;
   --su-companion-line: #4a4a4a;
@@ -2141,10 +1819,8 @@ button.score-capsule:focus-visible {
 }
 
 /* A stage plot printed: white paper and dark ink in either theme, mounted only
-   while printing (stageplots-print.tsx) and never shown on screen. In print,
-   the patch block above drops everything that does not hold it; here it gets a
-   landscape page of its own (a named @page, so the patch sheet keeps its
-   portrait one) and keeps its swatch colours. */
+   while printing (stageplots-print.tsx). It gets a landscape page of its own (a
+   named @page, so the patch sheet keeps portrait) and keeps its swatch colours. */
 :root {
   --su-print-paper: #ffffff;
   --su-print-ink: #161616;
@@ -2159,10 +1835,9 @@ button.score-capsule:focus-visible {
   --legend-ink: var(--su-print-muted);
   --legend-on: var(--su-print-paper);
   /* The --color-* the utilities read, not the --su-* they resolve from:
-     `--color-fg-soft: var(--su-fg-soft)` is declared on :root and resolves there,
-     so redefining --su-fg-soft on this element changed nothing and a plot printed
-     from the dark app drew near-white legend text on white paper (see
-     .kiosk-surface for the same trap). */
+     --color-fg-soft is declared on :root, so redefining --su-fg-soft here changed
+     nothing and a plot printed from the dark app drew near-white legend text on
+     white paper (see .kiosk-surface). */
   --color-surface-raised: var(--su-print-paper);
   --color-fg-soft: var(--su-print-ink);
   --color-fg-subtle: var(--su-print-muted);
@@ -2193,12 +1868,11 @@ button.score-capsule:focus-visible {
   }
 }
 
-/* Stage plots: the paper a plot is drawn on, its grid, the ink of an item with no
-   colour of its own and the ink of its label. A converted background is a light
-   raster, so a plot sits on paper in both themes: dimmed in dark rather than
-   inverted, since inverting would turn a colour photo into a negative. A printed
-   plot is white paper in either theme (.stageplots-paper). Strictly neutral
-   (R=G=B). An item's own colour is data: one of the patch sheet's swatches. */
+/* Stage plots: paper, grid, default item ink and label ink. A converted
+   background is a light raster, so a plot sits on paper in both themes, dimmed in
+   dark rather than inverted (inverting would turn a photo into a negative). A
+   printed plot is white paper in either theme (.stageplots-paper). Strictly
+   R=G=B; an item's own colour is data: one of the patch sheet's swatches. */
 :root {
   --su-plot-paper: #ffffff;
   --su-plot-grid: #ededed;

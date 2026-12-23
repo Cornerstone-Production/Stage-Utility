@@ -3,6 +3,7 @@ import { UploadIcon, XIcon, DownloadIcon } from "lucide-react";
 
 import { Button, toast, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import { invoke } from "../../lib/api";
+import { endpointKey } from "../../lib/patch-resolve";
 // The CSV rules live once, in main/services/csv.ts — shared with the archive
 // writer and the patch exporter, which this file has to agree with byte for
 // byte. Its local copies quoted `/[",\n]/` and missed \r, so a value with a
@@ -65,7 +66,7 @@ function parseHops(raw: string, devices: PatchDevice[]): { hops: PatchHop[]; lef
 /**
  * CSV import with column mapping (Phase B). Parses a CSV client-side, lets the
  * operator map columns → patch fields, and upserts endpoints into the draft by
- * rack + dir + channel #. xlsx import is a planned follow-on (server-side parse).
+ * rack + dir + channel #.
  */
 export function PatchImport({
   devices,
@@ -130,7 +131,7 @@ export function PatchImport({
 
   function apply() {
     if (!parsed || !rackId || map.index < 0) return;
-    const key = (i: number) => `${rackId}:${dir}:${i}`;
+    const key = (i: number) => endpointKey({ rackId, dir, index: i });
     const rows: { idx: number; cell: (k: FieldKey) => string }[] = [];
     for (const r of parsed.rows) {
       const idx = channelOf(channelCell(r), channels);
@@ -157,7 +158,7 @@ export function PatchImport({
     }
 
     onChange((endpoints) => {
-      const next = new Map<string, PatchEndpoint>(endpoints.map((e) => [`${e.rackId}:${e.dir}:${e.index}`, e]));
+      const next = new Map<string, PatchEndpoint>(endpoints.map((e) => [endpointKey(e), e]));
       for (const { idx, cell } of rows) {
         const cur = next.get(key(idx)) ?? { rackId, dir, index: idx };
         const fromRaw = cell("from");

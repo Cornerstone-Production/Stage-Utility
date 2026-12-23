@@ -143,6 +143,13 @@ export interface ImportResult {
    */
   openRecordsClosed: string[];
   openCloseFailed: string | null;
+  /**
+   * Services this import added or touched that, as they now stand here, hold
+   * sound-level readings and nothing else: no timeline and no attendance
+   * record, the two History lists a service by. The readings are kept; the
+   * service does not appear in History, so the import says so.
+   */
+  splOnlyServices: string[];
 }
 
 /** serviceKey → date + a human label, for everything this box knows about. The three
@@ -760,6 +767,20 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     console.warn(`[history] import: could not close the open records it brought in, so the next start closes them: ${scrubCause(openCloseFailed)}`);
   }
 
+  // As they now stand, not as the archive held them: a merge or a replace can
+  // meet a timeline or attendance record already here, which History lists.
+  const withTimeline = new Set((await serviceTimelineStore.list()).map((r) => r.serviceKey));
+  const withAttendance = new Set((await attendanceStore.list()).map((r) => r.serviceKey));
+  const splOnlyServices = (await splHistoryStore.list())
+    .map((r) => r.serviceKey)
+    .filter((k) => touchedKeys.has(k) && !withTimeline.has(k) && !withAttendance.has(k));
+  if (splOnlyServices.length > 0) {
+    console.log(
+      `[archive] import: ${scrub(splOnlyServices.length)} service(s) hold sound-level readings only, ` +
+        "with no timeline or attendance record, so History does not list them.",
+    );
+  }
+
   return {
     added,
     skipped,
@@ -775,5 +796,6 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     gapRepairFailed: gapRepairFailed && replyText(gapRepairFailed),
     openRecordsClosed: [...openRecordsClosed],
     openCloseFailed: openCloseFailed && replyText(openCloseFailed),
+    splOnlyServices,
   };
 }

@@ -62,6 +62,9 @@ interface ImportOutcome {
    *  could not run or save (ImportResult in archive-bundle.ts). */
   gapsRepaired: string[];
   gapRepairFailed: string | null;
+  /** Imported services holding sound-level readings and nothing History lists
+   *  a service by. */
+  splOnlyServices?: string[];
 }
 
 const CHOICES: { id: Choice; label: string; hint: string }[] = [
@@ -151,31 +154,39 @@ export function DataArchivePanel() {
       // full card every raw write fails and the samples behind these services are
       // simply absent, which nothing else would ever tell the operator.
       const failed: { file: string; reason: string }[] = body.rawFilesFailed ?? [];
+      // Said on every outcome: the readings are kept, but History lists a service
+      // by its timeline or its attendance, so these would otherwise look lost.
+      const splOnly = body.splOnlyServices?.length ?? 0;
+      const splNote =
+        splOnly > 0
+          ? ` ${plural(splOnly, "service has", "services have")} only sound-level readings, so ${splOnly === 1 ? "it" : "they"} won't appear in History.`
+          : "";
       if (failed.length > 0) {
         toast.error(
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
             `(${failed[0].reason}). The services are here; their samples are not. Check disk space, ` +
             `then import again — keep the file.` +
-            (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : ""),
+            (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
+            splNote,
         );
       } else if (body.gapRepairFailed) {
         // The records landed; filling a length a crash left out in them did not.
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
-            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.`,
+            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + splNote,
         );
       } else if (body.recordsFlagged?.length) {
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}. ${plural(body.recordsFlagged.length, "record")} ` +
             `in the file ${body.recordsFlagged.length === 1 ? "holds" : "hold"} a value this app does not expect and ` +
             `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
-            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.`,
+            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + splNote,
         );
       } else {
         toast.success(
-          parts.length === 0
+          (parts.length === 0
             ? "Nothing changed — everything in that file was already here."
-            : `Import done: ${parts.join(", ")}.`,
+            : `Import done: ${parts.join(", ")}.`) + splNote,
         );
       }
       setPending(null);

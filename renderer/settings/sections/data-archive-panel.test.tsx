@@ -30,15 +30,17 @@ const PLAN = {
 };
 
 let imports: string[] = [];
+let splOnlyServices: string[] = [];
 let fetchStub: ReturnType<typeof stubFetchWithLog>;
 
 beforeEach(() => {
   imports = [];
+  splOnlyServices = [];
   fetchStub = stubFetchWithLog((url, init) => {
     if (url === "/api/archive/inspect") return ok(PLAN);
     if (url === "/api/archive/import") {
       imports.push(new Headers(init?.headers).get("X-Archive-Mode") ?? "");
-      return ok({ added: [], merged: [], replaced: PLAN.differingServices, gapsRepaired: [], gapRepairFailed: null });
+      return ok({ added: [], merged: [], replaced: PLAN.differingServices, gapsRepaired: [], gapRepairFailed: null, splOnlyServices });
     }
     return ok({});
   });
@@ -96,4 +98,31 @@ test("Merge loses nothing and imports without asking", async () => {
   await settle();
   await settle();
   assert.deepEqual(imports, ["merge"]);
+});
+
+async function mergeAll() {
+  await pickFile();
+  fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+  fireEvent.click(screen.getByRole("button", { name: "Merge 2" }));
+  await settle();
+  await settle();
+}
+
+test("the done message says how many services only have sound-level readings", async () => {
+  splOnlyServices = ["a", "b"];
+  await mergeAll();
+  assert.match(document.body.textContent ?? "", /2 services have only sound-level readings, so they won't appear in History\./);
+});
+
+test("one such service reads in the singular", async () => {
+  splOnlyServices = ["a"];
+  await mergeAll();
+  assert.match(document.body.textContent ?? "", /1 service has only sound-level readings, so it won't appear in History\./);
+});
+
+test("the done message says nothing about History when no service is sound-level-only", async () => {
+  await mergeAll();
+  const text = document.body.textContent ?? "";
+  assert.match(text, /Import done/);
+  assert.doesNotMatch(text, /sound-level|History/);
 });

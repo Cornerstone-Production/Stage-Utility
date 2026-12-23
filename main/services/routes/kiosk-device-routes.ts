@@ -11,7 +11,7 @@ import { MachineUpdates, minutes, parseCheck, REPORT_TTL_MS } from "../machine-u
 import { serviceActivity, unknownHolds } from "../service-activity.js";
 import { serviceWindow } from "../service-window.js";
 import { parseHealthReport } from "../output-health.js";
-import { headerValue } from "../http-origin.js";
+import { headerValue, originFromHost } from "../http-origin.js";
 import { screenFromQuery, describeScreen } from "../kiosk-screen-size.js";
 import { holdingScreen } from "../kiosk-holding-screen.js";
 import { stageController } from "../stage-controller.js";
@@ -32,7 +32,7 @@ import { readSigningKey } from "../release-signing-key.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { isSafeKey } from "../safe-key.js";
 import { optionalOneLine } from "../field-rules.js";
-import { isStamped, originFromHost, stampOrigin } from "../kiosk-installer-origin.js";
+import { isStamped, stampOrigin } from "../kiosk-installer-origin.js";
 
 const KIOSK_INSTALLERS = new Set(["install-linux.sh", "install-macos.sh", "install-windows.ps1", "kiosk-windows.ps1", "kiosk-update-windows.ps1"]);
 
