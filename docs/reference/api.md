@@ -611,7 +611,7 @@ same dispatcher.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/update/status` \| `/api/update/notices` | Where the updater is / `{justUpdated}`, the notice waiting to be shown (`null` once dismissed, or once the update it names failed or stalled) |
+| GET | `/api/update/status` \| `/api/update/notices` | Where the updater is / `{justUpdated}`, the notice waiting to be shown (`null` once dismissed, or once the update it names failed or stalled; a notice for a version other than the one running is discarded, with an `[updater]` log line, and never returned) |
 | POST | `/api/update/check` | Ask now. Unlike the scheduled check, this always reports |
 | POST | `/api/update/apply` \| `/api/update/track` | Install / switch tracks (`{branch: "main" \| "beta"}`; `400` without a string `branch`). Either takes `{override: true}`, below |
 | GET | `/api/update/lock` | `{active, reasons}` — why an update would be refused right now: a service under way, or, with Planning Center set up, a service state not yet known (`"A PCO service, if one is live (Planning Center's service times or live state have not been read since the server started, or a read of them is failing)"`) |
