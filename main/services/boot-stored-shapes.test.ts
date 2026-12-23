@@ -247,6 +247,7 @@ const INNER: [string, string, (j: Json) => unknown, number][] = [
   ["a view's layout object that is null", "views.json", (j) => [...(j as unknown as unknown[]), customView([null])], 0],
   ["a stage plot venue, plot or background that is null or empty", "stageplots.json", (j) => ({ ...j, venues: [null, {}], plots: [null, {}], backgrounds: [null, {}] }), 0],
   ["a video feed that is null or empty", "video-feeds.json", (j) => ({ ...j, feeds: [null, {}] }), 0],
+  ["a video feed whose player or address the page cannot build", "video-feeds.json", (j) => ({ ...j, feeds: [{ id: "e", name: "E", source: { kind: "embed" } }, { id: "r", name: "R", source: { kind: "embed", player: "resi", ref: "not an address" } }, { id: "x", name: "X", source: { kind: "external" } }] }), 0],
   ["a view's layout object with a null config", "views.json", (j) => [...(j as unknown as unknown[]), customView([{ id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config: null }])], 0],
 ];
 

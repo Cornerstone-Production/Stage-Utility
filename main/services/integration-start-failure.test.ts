@@ -71,3 +71,19 @@ it("an integration whose start throws is its row's error, said once, refuses edi
     assert.equal(states.find((s) => s.id === "rosstalk")?.connection === "error", false, "a start after it failed too");
   }
 });
+
+it("the video service's start throwing is the video row's error, and the server listens", { timeout: 300_000 }, async () => {
+  const videoDir = mkdtempSync(path.join(tmpdir(), "stage-start-failure-video-"));
+  after(() => rmSync(videoDir, { recursive: true, force: true }));
+  let video: Row | undefined;
+  const booted = await bootServer(videoDir, 120_000, undefined, {
+    preload: path.join(path.dirname(PRELOAD), "throwing-video-start.ts"),
+    whileUp: async (port) => {
+      video = ((await (await fetch(`http://127.0.0.1:${port}/api/integrations`)).json()) as { states: Row[] }).states.find((s) => s.id === "video");
+    },
+  });
+  assert.equal(booted.ended, "listening", `did not start:\n${booted.output.slice(-3000)}`);
+  assert.equal(booted.output.split("\n").filter((l) => l.startsWith("[integration-manager] video did not start: video feeds unreadable")).length, 1);
+  assert.equal(video?.connection, "error", JSON.stringify(video));
+  assert.match(video?.message ?? "", /did not start: video feeds unreadable/);
+});

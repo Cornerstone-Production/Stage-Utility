@@ -11,9 +11,17 @@ import { parsePorts } from "./ports.js";
 import { urlWithoutCredentials } from "./redact-url.js";
 
 /** Why a stored feed is not one a reader can use, or null: a feed is found by its
- *  id and read by its source's kind, so its store keeps one without either aside. */
+ *  id and read by its source's kind, and the page's player is built from an
+ *  embed's player and reference (a Resi one an address) and an external feed's
+ *  address (video-service play()); its store keeps one without them aside. */
 function feedProblem(f: unknown): string | null {
-  return !isRecord(f) ? "not an object" : typeof f.id !== "string" ? "no id" : !isRecord(f.source) ? "no source" : null;
+  if (!isRecord(f)) return "not an object";
+  if (typeof f.id !== "string") return "no id";
+  const s = f.source;
+  if (!isRecord(s)) return "no source";
+  if (s.kind === "embed" && (typeof s.player !== "string" || typeof s.ref !== "string" || (s.player === "resi" && !URL.canParse(s.ref)))) return "an embed with no usable player or reference";
+  if (s.kind === "external" && (typeof s.url !== "string" || !URL.canParse(s.url))) return "an external feed with no usable address";
+  return null;
 }
 
 /**

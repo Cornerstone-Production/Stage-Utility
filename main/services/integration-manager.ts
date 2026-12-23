@@ -455,6 +455,8 @@ class IntegrationManager {
    * lists, whose start is what reads them, until the server restarts.
    */
   private startFailures = new Map<string, string>();
+  /** Of those, the ones applying the integration again does not clear. */
+  private readonly failedUntilRestart = new Set<string>();
   /** The removed ProPresenter poll interval is reported once per run; see noteRemovedPollInterval. */
   private pollRemovalNoted = false;
 
@@ -464,6 +466,9 @@ class IntegrationManager {
     console.log("[integration-manager] init");
     propresenterManager.init();
     await this.loadStates();
+    // The video service's snapshot first: applyVideo() and the row's "configured"
+    // read it. A start that throws (a feed it cannot read) is the video row's.
+    await this.startIntegration("video", () => videoService.init(), { untilRestart: true });
 
     // Each integration's start through startIntegration(): one that throws is that
     // integration's failure, and the rest still start and the server listens.
@@ -537,13 +542,16 @@ class IntegrationManager {
    * (loadStates) and what every page needs (the controller, before init) still
    * stop the start, since nothing would work without them.
    */
-  private async startIntegration(id: string, run: () => unknown): Promise<void> {
+  private async startIntegration(id: string, run: () => unknown, { untilRestart = false } = {}): Promise<void> {
     try {
       await run();
     } catch (err) {
       const why = errorMessage(err);
       console.error(`[integration-manager] ${scrub(id)} did not start: ${scrubCause(why)}`);
       this.startFailures.set(id, `did not start: ${scrub(replyText(why), 200)}. See /log, and restart once it is fixed`);
+      // A start that reads what the integration runs on (the video service's
+      // feeds) is not run again by applying it: only a restart clears it.
+      if (untilRestart) this.failedUntilRestart.add(id);
     }
   }
 
@@ -732,8 +740,9 @@ class IntegrationManager {
     if (!apply) return;
     await apply();
     // Started now, whatever the boot's start did. The three list rows have no
-    // applier: their start reads the list, so only a restart starts them again.
-    this.startFailures.delete(id);
+    // applier, and the video service's start is not run again here: their start
+    // reads what they run on, so only a restart starts them again.
+    if (!this.failedUntilRestart.has(id)) this.startFailures.delete(id);
   }
 
   async setConfig(
