@@ -377,7 +377,7 @@ describe("a by-tag lookup that fails", () => {
       for (let i = 0; i < 2; i++) s = await u.checkForUpdate();
       assert.equal(s.targetTag, "v1.30.0-beta.3", `${name}: offered a release GitHub never confirmed`);
       assert.equal(s.unpublishedTag, undefined, `${name}: named a release as having none when its lookup failed`);
-      const { since: _s, lastCompleteAt: _l, lastCompleteAt: _r, ...why } = (s.checkIncomplete ?? {}) as Record<string, unknown>;
+      const { since: _s, lastCompleteAt: _l, ...why } = (s.checkIncomplete ?? {}) as Record<string, unknown>;
       assert.deepEqual(why, f.cause, `${name}: the check did not say why it could not be made`);
       assert.equal(lines.filter((l) => /^\[updater\] (cannot check|.*can be (read|checked) again)/.test(l)).length, 1, `${name}: the state flapped: ${JSON.stringify(lines)}`);
     });
