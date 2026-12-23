@@ -179,7 +179,7 @@ A red run is a problem when `helper fallback (Intel)` failed, when `sign` or
 and named what is missing. Recover those as
 [Recovering a stopped stable release](#recovering-a-stopped-stable-release)
 describes; a beta short of a file is published without it, as
-[above](#a-release-is-checked-complete-before-it-is-published).
+[below](#a-release-is-checked-complete-before-it-is-published).
 
 ### A release is checked complete before it is published
 
