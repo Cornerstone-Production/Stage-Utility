@@ -1908,6 +1908,54 @@ describe("a board write answered after a newer boards:changed frame", () => {
   }
 });
 
+// Radix hands focus back to a menu's trigger a tick after the menu closes, which used to beat the
+// field's autoFocus: the field showed and the caret was nowhere. settle() has let that tick pass.
+describe("a board's Rename from its menu", () => {
+  const trigger = () => screen.getByRole("button", { name: "Board actions for Left wall" });
+  async function rename(): Promise<HTMLInputElement> {
+    await mount();
+    await openMenu(trigger());
+    await choose(screen.getByRole("menuitem", { name: "Rename" }));
+    return screen.getByLabelText("Rename Left wall") as HTMLInputElement;
+  }
+  const boardPatches = () => requests.filter((r) => r.method === "PATCH" && r.url.endsWith("/api/boards/b-left"));
+
+  test("puts the caret in the field with its text selected", async () => {
+    const field = await rename();
+    assert.ok(document.activeElement === field, "focus is on the name field, not back on the menu's trigger");
+    assert.equal(field.selectionStart, 0);
+    assert.equal(field.selectionEnd, field.value.length);
+  });
+
+  test("Enter saves the typed name and returns focus to the menu's trigger", async () => {
+    await mount();
+    const menuTrigger = trigger();
+    await openMenu(menuTrigger);
+    await choose(screen.getByRole("menuitem", { name: "Rename" }));
+    const typedInto = document.activeElement as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(typedInto, { target: { value: "Sanctuary" } });
+      fireEvent.keyDown(typedInto, { key: "Enter" });
+    });
+    await settle();
+    assert.deepEqual(boardPatches().map((r) => JSON.parse(r.body!)), [{ name: "Sanctuary" }]);
+    assert.ok(document.activeElement === menuTrigger, "focus did not return to the menu's trigger");
+  });
+
+  test("Escape keeps the old name and returns focus to the menu's trigger", async () => {
+    await rename();
+    const typedInto = document.activeElement as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(typedInto, { target: { value: "Sanctuary" } });
+      fireEvent.keyDown(typedInto, { key: "Escape" });
+    });
+    await settle();
+    assert.equal(boardPatches().length, 0);
+    assert.ok(screen.getByRole("heading", { name: "Left wall" }));
+    assert.ok(document.activeElement === trigger(), "focus did not return to the menu's trigger");
+  });
+});
+
 describe("duplicating a board", () => {
   // The copy is in the list because the page re-reads it after the answer, not because the answer is installed.
   test("the copy appears", async () => {
