@@ -17,7 +17,7 @@
   {
     "commit": "aa3f02eb9",
     "betaOnly": true,
-    "reason": "Its paths are reachable only through the stores this cycle put on keepUnreadableEntries; on v1.31.1 the one keep store, views.json, is always read at start before any save."
+    "reason": "Its paths are reachable only through the stores this cycle put on keepUnreadableEntries; on v1.31.1 the two stores with a keep, views.json and bar-config.json, are both read by the stage controller's start before the server listens, so no save comes before a read."
   },
   {
     "commit": "ce0d23bb4",
