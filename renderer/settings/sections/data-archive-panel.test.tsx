@@ -368,15 +368,35 @@ test("Keep mine with only services that differ offers no import and sends nothin
   assert.deepEqual(imports, []);
 });
 
-// Known gap, pinned: after a failed raw write the records are here, so the
-// service reads as identical and the panel offers no import to bring its
-// missing file in, although the failed-write toast says to import again. The
-// per-file fill runs only when the same archive also holds something new or
-// differing (or through POST /api/archive/import).
+// Identical services with nothing missing have nothing to import.
 test("a file of only identical services offers no import", async () => {
   stubWith({ ...PLAN, differingServices: [], identicalServices: PLAN.differingServices }, {});
   await pickFile();
   assert.match(document.body.textContent ?? "", /2 services already here and unchanged\./);
   assert.equal(screen.queryByRole("button", { name: /^(Add|Merge|Replace) \d/ }), null);
   assert.ok(screen.getByRole("button", { name: "Close" }));
+});
+
+// After a failed raw write the service is here and identical, with a file
+// missing: the preview counts such services, offers the import, and the
+// import says what it brought in.
+test("a file whose identical services are missing raw files offers the import that brings them in", async () => {
+  stubWith(
+    { ...PLAN, differingServices: [], identicalServices: PLAN.differingServices, identicalMissingFiles: 2 },
+    { added: [], merged: [], replaced: [], filled: ["a", "b"], gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
+  );
+  await pickFile();
+  assert.match(document.body.textContent ?? "", /2 services here are missing raw files; importing brings them in\./);
+  fireEvent.click(screen.getByRole("button", { name: "Fill in 2" }));
+  await settle();
+  await settle();
+  assert.deepEqual(imports, ["skip"]);
+  assert.match(document.body.textContent ?? "", /Import done: brought in the missing raw files of 2 services\./);
+});
+
+test("one identical service missing a raw file reads in the singular", async () => {
+  stubWith({ ...PLAN, differingServices: [], identicalServices: PLAN.differingServices, identicalMissingFiles: 1 }, {});
+  await pickFile();
+  assert.match(document.body.textContent ?? "", /1 service here is missing raw files; importing brings them in\./);
+  assert.ok(screen.getByRole("button", { name: "Fill in 1" }));
 });

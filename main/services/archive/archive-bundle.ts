@@ -112,6 +112,9 @@ export interface ImportPlan {
    *  sessions this machine lacks, or an identical one missing a raw file here);
    *  false for one that only differs, left out under merge or replace. */
   openServices: (LeftOutService & { inEveryMode: boolean })[];
+  /** Identical services, not open, missing a raw file here that the archive
+   *  holds (a raw write that failed): an import in any mode brings each in. */
+  identicalMissingFiles: number;
   newBaptismSessions: number;
 }
 
@@ -239,6 +242,10 @@ export interface ImportResult {
    * service does not appear in History, so the import says so.
    */
   splOnlyServices: string[];
+  /** Services already here and identical whose missing raw files this import
+   *  brought in (identicalMissingFiles in the preview). In none of added,
+   *  merged or replaced: their records were not written. */
+  filled: string[];
 }
 
 /** serviceKey → date + a human label, for everything this box knows about. The three
@@ -608,6 +615,12 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     const inEveryMode = isNew || sessions > 0 || (!differing && (await lacksARawFile(bundle.files, s)));
     if (inEveryMode || differing) openServices.push({ ...entry, inEveryMode });
   }
+  // An open one is in openServices already, as left out.
+  let identicalMissingFiles = 0;
+  for (const s of present) {
+    const open = openServices.some((o) => o.serviceKey === s.serviceKey);
+    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s))) identicalMissingFiles++;
+  }
 
   return {
     manifest,
@@ -615,6 +628,7 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     identicalServices: present.filter((s) => !differs(s.serviceKey)),
     differingServices: present.filter((s) => differs(s.serviceKey)),
     openServices,
+    identicalMissingFiles,
     // Counting those of an open service: whether it is left out depends on the
     // mode, so the panel takes each one's newBaptismSessions off.
     newBaptismSessions: freshSessions.length,
@@ -913,6 +927,8 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     return out;
   };
   let stopped: HoldStoppedError | null = null;
+  /** Identical services whose missing raw files were brought in. */
+  const filledKeys: string[] = [];
   // Services the stop left with raw files to write: their records wait too.
   const stoppedKeys = new Set<string>();
   for (const s of services) {
@@ -963,6 +979,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
           stopped = err;
         } finally {
           if (filled > 0) {
+            filledKeys.push(s.serviceKey);
             console.log(
               `[archive] import: brought in ${scrub(filled)} raw file(s) of ${scrub(s.serviceKey)} that were missing here; ` +
                 "its record was already the archive's, and the files it had were left as they are.",
@@ -1084,5 +1101,6 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     openRecordsClosed: [...openRecordsClosed],
     openCloseFailed: openCloseFailed && replyText(openCloseFailed),
     splOnlyServices,
+    filled: filledKeys,
   };
 }

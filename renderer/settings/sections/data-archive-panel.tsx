@@ -58,6 +58,8 @@ interface ImportPlan {
    *  `inEveryMode` ones are left out whatever the choice, the rest (which
    *  only differ) under Merge or Replace mine. */
   openServices?: (LeftOut & { inEveryMode?: boolean })[];
+  /** Identical services missing a raw file here, which an import brings in. */
+  identicalMissingFiles?: number;
   newBaptismSessions: number;
 }
 
@@ -67,6 +69,8 @@ interface ImportOutcome {
   added: string[];
   merged: string[];
   replaced: string[];
+  /** Identical services whose missing raw files it brought in. */
+  filled?: string[];
   /** Left out whole because their recording is open. */
   leftOut?: LeftOut[];
   /** `stopped`: left out because the import stopped, not a failed write. */
@@ -206,6 +210,7 @@ export function DataArchivePanel() {
         body.added.length > 0 && `added ${plural(body.added.length, "service")}`,
         body.merged.length > 0 && `merged ${body.merged.length}`,
         body.replaced.length > 0 && `replaced ${body.replaced.length}`,
+        (body.filled?.length ?? 0) > 0 && `brought in the missing raw files of ${plural(body.filled!.length, "service")}`,
       ].filter(Boolean);
       // A raw-file failure does not abort the import — the summary records are
       // already applied — but it must not read as a clean success either. On a
@@ -305,7 +310,8 @@ export function DataArchivePanel() {
   const affected = choice === "skip" ? 0 : replacing.length;
   const newKeys = new Set(pending?.plan.newServices.map((s) => s.serviceKey));
   const leftOutNow = open.filter((o) => o.inEveryMode || choice !== "skip");
-  const willChange = fresh + affected;
+  const missingFiles = pending?.plan.identicalMissingFiles ?? 0;
+  const willChange = fresh + affected + missingFiles;
   // A left-out service's sessions are left out with it.
   const sessionsAdded = (pending?.plan.newBaptismSessions ?? 0) - leftOutNow.reduce((n, o) => n + (o.newBaptismSessions ?? 0), 0);
 
@@ -346,6 +352,8 @@ export function DataArchivePanel() {
                   ? `${plural(fresh, "service")} would be added.`
                   : newKeys.size === 0 && "No services in that file are new to this machine."}
                 {identical > 0 && ` ${plural(identical, "service")} already here and unchanged.`}
+                {missingFiles > 0 &&
+                  ` ${plural(missingFiles, "service here is", "services here are")} missing raw files; importing brings them in.`}
                 {sessionsAdded > 0 && ` ${plural(sessionsAdded, "baptism session")} would be added.`}
               </span>
 
@@ -390,6 +398,7 @@ export function DataArchivePanel() {
                     {[
                       fresh > 0 && `Add ${fresh}`,
                       affected > 0 && `${choice === "merge" ? "merge" : "replace"} ${affected}`,
+                      missingFiles > 0 && `fill in ${missingFiles}`,
                     ]
                       .filter(Boolean)
                       .join(", ")

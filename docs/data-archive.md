@@ -155,7 +155,10 @@ decision, and it is one choice for the whole import:
 The choice applies only to services that actually differ, so the result matches the
 count shown. A service already here and identical takes only the raw files this
 machine does not have, and leaves every file it has as it is; an `[archive]` line
-names the service and how many files came in.
+names the service and how many files came in. Choosing the file counts such
+services ("2 services here are missing raw files; importing brings them in."),
+so the import is offered for them alone, and the result says whose files it
+brought in (`filled`).
 
 **A service that is recording is left out.** An import writes nothing of a
 service whose recording is open on this machine, in any mode, a new service

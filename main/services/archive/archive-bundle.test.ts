@@ -640,6 +640,9 @@ test("a raw file whose write failed is brought in by the next import, and the on
   assert.ok(!first.rawFilesFailed[0]!.stopped);
   assert.ok(await splHistoryStore.get(key), "the records did not land");
   await assert.rejects(fs.stat(file), /ENOENT/, "the torn write left a file behind");
+  // The preview counts it, so the panel offers the import that brings it in.
+  const missingBefore = (await inspectArchive(zip)).identicalMissingFiles;
+  assert.ok(missingBefore >= 1, String(missingBefore));
 
   let second!: Awaited<ReturnType<typeof importArchive>>;
   const secondLines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
@@ -649,11 +652,14 @@ test("a raw file whose write failed is brought in by the next import, and the on
   assert.ok(second.skipped.includes(key), JSON.stringify(second));
   assert.equal(await fs.readFile(file, "utf8"), archived, "the retry did not bring the file in");
   assert.ok(secondLines.some((l) => l.includes(`brought in 1 raw file(s) of ${key}`)), secondLines.join("\n"));
+  assert.ok(second.filled.includes(key), JSON.stringify(second.filled));
+  assert.equal((await inspectArchive(zip)).identicalMissingFiles, missingBefore - 1);
 
   const { mtimeMs } = await fs.stat(file);
   const thirdLines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
     const third = await importArchive(zip);
     assert.deepEqual(third.rawFilesFailed, []);
+    assert.ok(!third.filled.includes(key));
   });
   assert.equal((await fs.stat(file)).mtimeMs, mtimeMs, "a third import wrote the file again");
   assert.ok(!thirdLines.some((l) => l.includes(`brought in`) && l.includes(key)), thirdLines.join("\n"));
