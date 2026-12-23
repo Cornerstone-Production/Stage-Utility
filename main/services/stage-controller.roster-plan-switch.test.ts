@@ -37,7 +37,7 @@ const ctl = stageController as unknown as {
   rosterRefreshTick: () => Promise<void>;
 };
 const pco = pcoServicesApi as unknown as Record<string, unknown>;
-const real = { listTeamMembers: pco.listTeamMembers, listUpcomingPlans: pco.listUpcomingPlans, listRecentPlans: pco.listRecentPlans };
+const real = { listTeamMembers: pco.listTeamMembers, listUpcomingPlans: pco.listUpcomingPlans, listRecentPlans: pco.listRecentPlans, listServiceTypes: pco.listServiceTypes };
 
 const MIN = 60_000;
 const TYPE = "1001";
@@ -387,6 +387,57 @@ describe("two quick picks, A then B", () => {
       await assertBShown("the pick of plan C answered after Next plan");
     } finally {
       pco.listUpcomingPlans = async () => [plan(A), plan(B)];
+    }
+  });
+
+  /** Plan A's pick, its lookup held until `later` has run to its end. */
+  async function slowPickOfAThen(later: () => Promise<unknown>): Promise<void> {
+    let releaseA!: () => void;
+    const aHeld = new Promise<void>((r) => (releaseA = r));
+    let lookups = 0;
+    pco.listUpcomingPlans = async () => {
+      if (++lookups === 1) await aHeld;
+      return [plan(A), plan(B)];
+    };
+    try {
+      const pickA = stageController.setPlan(A);
+      await later();
+      answered.set(A, [PERSON_A]);
+      releaseA();
+      await within(pickA, "the pick of plan A");
+    } finally {
+      pco.listUpcomingPlans = async () => [plan(A), plan(B)];
+    }
+  }
+
+  it("follow A when a later pick of a plan that does not exist fails", async () => {
+    // The later click did nothing, so the earlier one is the operator's choice.
+    ctl.state = { ...ctl.state, planId: null };
+    await slowPickOfAThen(() => assert.rejects(within(stageController.setPlan("2999"), "the pick of a missing plan"), /not found/));
+    assert.equal(shownNow().planId, A, `the first click was lost: following ${String(shownNow().planId)}`);
+    assert.equal((await settingsStore.load()).planId, A);
+  });
+
+  it("follow A when Next plan, pressed after it, is already at the last plan", async () => {
+    const pickB = stageController.setPlan(B);
+    (await rosterRead(B)).ok([PERSON_B]);
+    await within(pickB, "the pick of plan B, the last one");
+    await slowPickOfAThen(() => within(stageController.selectNextPlan(), "Next plan"));
+    assert.equal(shownNow().planId, A, `the first click was lost: following ${String(shownNow().planId)}`);
+    assert.equal((await settingsStore.load()).planId, A);
+  });
+
+  it("do not put a plan of the type just left under the service type picked after it", async () => {
+    pco.listServiceTypes = async () => [{ id: TYPE, name: "Sunday" }, { id: "1002", name: "Youth" }];
+    try {
+      await slowPickOfAThen(() => within(stageController.setServiceType("1002"), "the pick of another service type"));
+      const s = stageController.getState();
+      assert.deepEqual({ type: s.serviceTypeId, plan: s.planId }, { type: "1002", plan: null }, `plan ${String(s.planId)} of type ${TYPE} is followed under type ${String(s.serviceTypeId)}`);
+      const saved = await settingsStore.load();
+      assert.deepEqual({ type: saved.serviceTypeId, plan: saved.planId }, { type: "1002", plan: null });
+    } finally {
+      pco.listServiceTypes = real.listServiceTypes;
+      ctl.state = { ...ctl.state, serviceTypeId: TYPE, serviceTypeName: "Sunday" };
     }
   });
 

@@ -56,7 +56,13 @@ addBroadcastListener((channel, payload) => {
   frames.push({ planId: s.planId, planMode: s.planMode });
 });
 
+// A refresh also re-reads the service windows from the same upcoming plans; that
+// read is not a scan, and would take the gates the scans are held on.
+const windows = stageController as unknown as { refreshServiceWindows: () => Promise<void> };
+const realWindows = windows.refreshServiceWindows;
+
 before(() => {
+  windows.refreshServiceWindows = async () => {};
   setPcoAccount(pcoHttp, "app", "secret");
   // Calendar, service windows, prep tags: an empty answer, never the network.
   stubPcoRequest(pcoHttp, () => jsonApi([]));
@@ -67,6 +73,7 @@ before(() => {
   live.getServiceEnd = async () => null;
 });
 after(() => {
+  windows.refreshServiceWindows = realWindows;
   Object.assign(pco, real);
   Object.assign(live, { getServiceEnd: real.getServiceEnd });
   restorePcoRequest(pcoHttp);
@@ -112,11 +119,10 @@ async function assertFollows(planId: string, planMode: "auto" | "manual", what: 
   assert.deepEqual({ planId: saved.planId, planMode: saved.planMode }, { planId, planMode }, `${what}: settings.json holds plan ${String(saved.planId)}, ${saved.planMode}, so a restart follows it`);
 }
 
-const DROPPED = /^\[stage-controller\] plan scan from plan (\S+) dropped: the plan or the mode changed while Planning Center was read \(now plan (\S+), (auto|manual) mode\); leaving what was chosen$/;
-function assertDropSaid(from: string, now: string, mode: string): void {
+/** The one line a dropped scan says, with why. */
+function assertDropSaid(line: string): void {
   const said = lines.filter((l) => l.startsWith("[stage-controller] plan scan from"));
-  assert.equal(said.length, 1, `one line says why the scan did nothing: ${JSON.stringify(said)}`);
-  assert.deepEqual(said[0]!.match(DROPPED)?.slice(1), [from, now, mode], said[0]);
+  assert.deepEqual(said, [line], "one line says why the scan did nothing");
 }
 
 /** Auto mode as a boot that saved it leaves it, without the scan Auto's click starts. */
@@ -157,7 +163,7 @@ for (const starter of starters) {
       releaseTypes();
       await within(Promise.resolve(starter.settled(scan)), "the scan");
       await assertFollows(PICK.id, "manual", "the operator went Manual and picked");
-      assertDropSaid(HELD.id, PICK.id, "manual");
+      assertDropSaid(`[stage-controller] plan scan from plan ${HELD.id} dropped: auto mode was turned off while Planning Center was read`);
     });
 
     it("leaves the plan it started on when the operator only switched to Manual", async () => {
@@ -206,5 +212,215 @@ describe("auto mode's rollover from an ended plan", () => {
     releaseTypes();
     await within(scan, "the scan");
     await assertFollows(PICK.id, "manual", "the rollover");
+  });
+});
+
+// ── Scans that overlap one another ──────────────────────────────────────
+//
+// The newer scan wins, whichever lands first: the older one's answer is applied
+// only while nothing newer has been. Two service types: type 1 answers with
+// ONE, type 2 with TWO, sooner, so a scan that still allows type 2 follows TWO.
+
+const ONE = { id: "2002", title: "Type 1's next", seriesTitle: null, sortDate: "2026-12-27T15:00:00Z", dates: "Dec 27" };
+const TWO = { id: "3001", title: "Type 2's next, sooner", seriesTitle: null, sortDate: "2026-12-24T15:00:00Z", dates: "Dec 24" };
+
+type Gate = { asked: Promise<void>; ask: () => void; release: () => void; wait: Promise<void> };
+function gate(): Gate {
+  let release!: () => void;
+  let ask!: () => void;
+  const wait = new Promise<void>((r) => (release = r));
+  const asked = new Promise<void>((r) => (ask = r));
+  return { asked, ask, release, wait };
+}
+
+/** Each scan's read of type 1, in the order the scans make it, held on its own gate. */
+let typeOneReads: Gate[] = [];
+async function overlapping(allowed: string[], answers: ((typeId: string) => Promise<typeof ONE[]>) | null = null): Promise<void> {
+  const followed = { serviceTypeId: "1", serviceTypeName: "Sunday", planId: HELD.id, planTitle: HELD.title, planSeriesTitle: null, planDates: HELD.dates };
+  ctl.state = { ...ctl.state, ...followed, pcoConfigured: true, allowedServiceTypeIds: allowed, planMode: "auto" };
+  await settingsStore.patch({ ...followed, planMode: "auto", allowedServiceTypeIds: allowed });
+  pco.listServiceTypes = async () => [{ id: "1", name: "Sunday" }, { id: "2", name: "Youth" }];
+  typeOneReads = [gate(), gate()];
+  let n = 0;
+  pco.listUpcomingPlans =
+    answers ??
+    (async (typeId: string) => {
+      if (typeId !== "1") return [TWO];
+      const g = typeOneReads[n++];
+      if (g) {
+        g.ask();
+        await g.wait;
+      }
+      return [ONE];
+    });
+  frames = [];
+}
+async function restoreReads(): Promise<void> {
+  pco.listUpcomingPlans = async () => [NEXT, PICK];
+}
+
+describe("an allowed-service-type change while the hourly refresh is scanning", () => {
+  for (const first of ["the hourly scan", "the change's scan"] as const) {
+    it(`follows the change's answer when ${first} lands first`, async () => {
+      await overlapping(["1", "2"]);
+      try {
+        const hourly = stageController.refresh(false);
+        await within(typeOneReads[0]!.asked, "the hourly scan's read");
+        // Youth turned off while the hourly scan, on the old list, is out.
+        await within(stageController.setAllowedServiceTypes(["1"]), "the change");
+        await within(typeOneReads[1]!.asked, "the change's scan's read");
+        const [a, b] = first === "the hourly scan" ? [0, 1] : [1, 0];
+        typeOneReads[a]!.release();
+        await within(Promise.resolve(a === 0 ? hourly : ctl.reselectInFlight), "the first scan to land");
+        typeOneReads[b]!.release();
+        await within(Promise.resolve(b === 0 ? hourly : ctl.reselectInFlight), "the second scan to land");
+        await within(hourly, "the hourly scan");
+        await assertFollows(ONE.id, "auto", `Youth turned off, ${first} landed first`);
+        assert.equal(stageController.getState().serviceTypeId, "1");
+        if (first === "the change's scan") {
+          assertDropSaid(`[stage-controller] plan scan from plan ${HELD.id} dropped: superseded by a newer scan (now plan ${ONE.id})`);
+        }
+      } finally {
+        await restoreReads();
+      }
+    });
+  }
+});
+
+describe("Refresh now while the hourly refresh is scanning", () => {
+  for (const first of ["the hourly scan", "Refresh now"] as const) {
+    it(`follows Refresh now's answer when ${first} lands first`, async () => {
+      // Planning Center changed between the two reads: the hourly one saw TWO
+      // soonest, Refresh now sees it gone. Type 2 is read first, and held.
+      let n = 0;
+      const hourlyRead = gate();
+      const nowRead = gate();
+      await overlapping(["1", "2"], async (typeId: string) => {
+        if (typeId === "1") return [ONE];
+        const mine = n++;
+        const g = mine === 0 ? hourlyRead : nowRead;
+        g.ask();
+        await g.wait;
+        return mine === 0 ? [TWO] : [];
+      });
+      pco.listServiceTypes = async () => [{ id: "2", name: "Youth" }, { id: "1", name: "Sunday" }];
+      try {
+        const hourly = stageController.refresh(false);
+        await within(hourlyRead.asked, "the hourly scan's read");
+        const now = stageController.refresh(true);
+        await within(nowRead.asked, "Refresh now's read");
+        const order = first === "the hourly scan" ? [hourlyRead, nowRead] : [nowRead, hourlyRead];
+        const done = first === "the hourly scan" ? [hourly, now] : [now, hourly];
+        order[0]!.release();
+        await within(done[0]!, "the first scan to land");
+        order[1]!.release();
+        await within(done[1]!, "the second scan to land");
+        await assertFollows(ONE.id, "auto", `${first} landed first`);
+      } finally {
+        await restoreReads();
+      }
+    });
+  }
+
+  for (const first of ["the hourly scan", "Refresh now's failure"] as const) {
+    it(`a Refresh now that fails leaves the hourly scan's answer applied, when ${first} lands first`, async () => {
+      // The decided rule: only a newer scan that APPLIED supersedes an older one.
+      // A newer one that fails applies nothing, so the older answer stands rather
+      // than leaving the screens on the plan both scans meant to move off.
+      let n = 0;
+      const hourlyRead = gate();
+      const nowRead = gate();
+      await overlapping(["1"], async (typeId: string) => {
+        const mine = n++;
+        const g = mine === 0 ? hourlyRead : nowRead;
+        g.ask();
+        await g.wait;
+        if (mine > 0) throw new Error("Planning Center answered 503");
+        return typeId === "1" ? [ONE] : [];
+      });
+      try {
+        const hourly = stageController.refresh(false);
+        await within(hourlyRead.asked, "the hourly scan's read");
+        const now = stageController.refresh(true);
+        await within(nowRead.asked, "Refresh now's read");
+        if (first === "the hourly scan") {
+          hourlyRead.release();
+          await within(hourly, "the hourly scan");
+          nowRead.release();
+          await assert.rejects(within(now, "Refresh now"), /could not read the upcoming plans/);
+        } else {
+          nowRead.release();
+          await assert.rejects(within(now, "Refresh now"), /could not read the upcoming plans/);
+          hourlyRead.release();
+          await within(hourly, "the hourly scan");
+        }
+        await assertFollows(ONE.id, "auto", `Refresh now failed, ${first} landed first`);
+      } finally {
+        await restoreReads();
+      }
+    });
+  }
+});
+
+describe("a pick by hand in Auto mode beside a scan", () => {
+  it("is followed when the scan, started first, lands before the pick's lookup answers", async () => {
+    // The other order (the scan landing after the pick) is each starter's first case above.
+    await inAuto();
+    const pickRead = gate();
+    let n = 0;
+    pco.listUpcomingPlans = async () => {
+      if (n++ === 0) {
+        pickRead.ask();
+        await pickRead.wait;
+      }
+      return [NEXT, PICK];
+    };
+    try {
+      const { scan } = await scanOut(() => stageController.refresh(false));
+      const picking = stageController.setPlan(PICK.id);
+      releaseTypes();
+      await within(pickRead.asked, "the pick's lookup");
+      await within(scan, "the scan");
+      assert.equal(stageController.getState().planId, NEXT.id, "precondition: the scan applied first");
+      pickRead.release();
+      await within(picking, "the pick");
+      await assertFollows(PICK.id, "auto", "the pick answered after the scan landed");
+    } finally {
+      await restoreReads();
+    }
+  });
+});
+
+describe("a scan superseded half-way through moving to another service type", () => {
+  it("never leaves Auto mode following no plan", async (t) => {
+    // The hourly scan (Youth still allowed) moves to type 2, which follows no plan
+    // until its plan lands; while it saves that, Youth is turned off and the
+    // change's scan applies type 1's plan. The hourly scan then stops, and must
+    // not leave the type it half-applied with no plan.
+    await overlapping(["1", "2"]);
+    const real = settingsStore.patch.bind(settingsStore);
+    const typeTwoSaved = gate();
+    t.mock.method(settingsStore, "patch", (p: Parameters<typeof real>[0]) => {
+      const written = real(p);
+      if (p.serviceTypeId !== "2") return written;
+      // Written in its turn; the scan that asked waits to hear so.
+      typeTwoSaved.ask();
+      return typeTwoSaved.wait.then(() => written);
+    });
+    try {
+      const hourly = stageController.refresh(false);
+      typeOneReads[0]!.release();
+      await within(typeTwoSaved.asked, "the hourly scan's move to type 2");
+      typeOneReads[1]!.release();
+      await within(stageController.setAllowedServiceTypes(["1"]), "the change");
+      await within(Promise.resolve(ctl.reselectInFlight), "the change's scan");
+      typeTwoSaved.release();
+      await within(hourly, "the hourly scan");
+      await assertFollows(ONE.id, "auto", "the hourly scan was superseded mid-move");
+      assert.equal(stageController.getState().serviceTypeId, "1");
+      assert.equal((await settingsStore.load()).serviceTypeId, "1");
+    } finally {
+      await restoreReads();
+    }
   });
 });

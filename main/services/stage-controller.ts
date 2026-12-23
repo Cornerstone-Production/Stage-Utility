@@ -143,6 +143,15 @@ const PRIMARY_DISPLAY_ID = "display-1";
 /** The fields that name a plan, as no plan. Every path that clears the plan
  *  writes all four, in memory and to settings.json: one left behind is the old
  *  plan's dates shown under "No plan selected", and restored at the next boot. */
+/** What took a turn at deciding the plan followed (see StageController.planTurns), as the log says it. */
+type PlanTurnKind = "scan" | "pick" | "service type" | "mode change";
+const PLAN_TURN_SAID: Record<PlanTurnKind, string> = {
+  scan: "a newer scan",
+  pick: "a plan picked by hand",
+  "service type": "a service type chosen by hand",
+  "mode change": "a plan mode change",
+};
+
 const NO_PLAN = { planId: null, planTitle: null, planSeriesTitle: null, planDates: null } as const;
 /** The upcoming list's keys in the controller's read cache: each window and allowlist's
  *  entry, and the last good list, whatever window it was read for. */
@@ -666,9 +675,15 @@ export class StageController {
   // again while it was running. See scheduleGlobalReselect.
   private reselectInFlight: Promise<void> | null = null;
   private reselectAgain = false;
-  // The operator's plan picks (setPlan, Next plan), counted: one whose Planning
-  // Center lookup answers after a later pick began is dropped, so the last wins.
-  private planPicks = 0;
+  // Which plan to follow is decided by turns. Every auto-mode scan, and every
+  // operator choice (a plan picked, Next plan, a service type, a mode change),
+  // takes the next number as it STARTS; each records its number here when it
+  // APPLIES. A scan is dropped only when something that started after it has
+  // applied (or auto mode is off); a pick only when a later operator choice has.
+  // So the newest wins whichever answers last, and one that fails or does
+  // nothing cancels nothing. See planTurnSuperseded.
+  private planTurns = 0;
+  private applied: { scan: number; scanBy: PlanTurnKind; choice: number; choiceBy: PlanTurnKind } = { scan: 0, scanBy: "scan", choice: 0, choiceBy: "pick" };
 
   // Latest PCO live state (set by fetchLive) — used by the auto-update guard.
   private lastLive: PcoLiveDTO | null = null;
@@ -1390,9 +1405,12 @@ export class StageController {
   }
 
   async setServiceType(id: string): Promise<StageState> {
+    const turn = ++this.planTurns;
     const types = await pcoServicesApi.listServiceTypes(pcoHttp.account());
     const found = types.find((t) => t.id === id);
     if (!found) throw new Error(`Service type ${id} not found`);
+    if (this.planTurnSuperseded(turn, "choice", `setServiceType ${id}`)) return this.state;
+    this.planTurnApplied(turn, "service type");
 
     console.log(`[stage-controller] setServiceType → ${scrub(id)} (${scrub(found.name)})`);
     await this.applyServiceType(found);
@@ -2564,11 +2582,12 @@ export class StageController {
   async setPlan(id: string): Promise<StageState> {
     const acct = pcoHttp.account();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
-    const pick = ++this.planPicks;
+    const turn = ++this.planTurns;
     // Any plan the manual picker offers, the last 30 days included.
     const found = await this.findPlan(this.state.serviceTypeId, id, undefined, acct);
     if (!found) throw new Error(`Plan ${id} not found`);
-    if (this.pickOvertaken(pick, `setPlan ${id}`)) return this.state;
+    if (this.planTurnSuperseded(turn, "choice", `setPlan ${id}`)) return this.state;
+    this.planTurnApplied(turn, "pick");
 
     console.log(`[stage-controller] setPlan → ${scrub(id)} (${scrub(found.title)})`);
     await this.applyPlan(found);
@@ -2579,12 +2598,13 @@ export class StageController {
     const acct = pcoHttp.account();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
 
-    const pick = ++this.planPicks;
+    const turn = ++this.planTurns;
     const plans = await pcoServicesApi.listUpcomingPlans(this.state.serviceTypeId, acct);
-    if (this.pickOvertaken(pick, "selectNextPlan")) return this.state;
+    if (this.planTurnSuperseded(turn, "choice", "selectNextPlan")) return this.state;
 
     if (plans.length === 0) {
       console.log("[stage-controller] selectNextPlan: no upcoming plans");
+      this.planTurnApplied(turn, "pick");
       await this.clearPlan();
       return this.state;
     }
@@ -2601,15 +2621,26 @@ export class StageController {
       return this.state;
     }
     console.log(`[stage-controller] selectNextPlan → ${scrub(next.id)} (${scrub(next.title)})`);
+    this.planTurnApplied(turn, "pick");
     await this.applyPlan(next);
     return this.state;
   }
 
-  /** Whether a later pick began while this one read Planning Center; said when it did. */
-  private pickOvertaken(pick: number, what: string): boolean {
-    if (pick === this.planPicks) return false;
-    console.log(`[stage-controller] ${scrub(what)} dropped: a later plan pick was made while Planning Center was read`);
+  /** Whether something that started after `turn` has applied: an operator
+   *  choice, for a choice; anything, for a scan. Said when it has. */
+  private planTurnSuperseded(turn: number, of: "scan" | "choice", what: string): boolean {
+    const [newest, by] = of === "scan" ? [this.applied.scan, this.applied.scanBy] : [this.applied.choice, this.applied.choiceBy];
+    if (newest <= turn) return false;
+    console.log(`[stage-controller] ${scrub(what)} dropped: superseded by ${scrub(PLAN_TURN_SAID[by])} (now plan ${scrub(this.state.planId ?? "none")})`);
     return true;
+  }
+
+  /** `turn` is applying now: it supersedes every older scan, and a pick or a
+   *  service type also every older pick. */
+  private planTurnApplied(turn: number, by: PlanTurnKind): void {
+    if (turn > this.applied.scan) this.applied = { ...this.applied, scan: turn, scanBy: by };
+    // A mode change is not a choice of plan: a pick still being looked up survives it.
+    if ((by === "pick" || by === "service type") && turn > this.applied.choice) this.applied = { ...this.applied, choice: turn, choiceBy: by };
   }
 
   /**
@@ -2618,21 +2649,27 @@ export class StageController {
    * service types are candidates.
    *
    * The scan reads Planning Center for seconds (12.7 s measured on a large
-   * account), and an operator can pick a plan or turn auto mode off meanwhile: it
-   * applies nothing once either has happened. `from` is the plan an auto rollover
-   * is moving off; any other scan starts from the plan followed when it starts.
+   * account), and a newer scan, an operator's pick or a mode change can land
+   * meanwhile: it takes a turn as it starts, and applies nothing once anything
+   * that started after it has applied, or auto mode is off (planTurns). `from`
+   * is the plan an auto rollover is moving off, read before the scan began:
+   * the scan applies nothing if the plan moved before then.
    */
   async selectGlobalNextPlan(opts: { surfaceHold?: boolean; from?: string } = {}): Promise<StageState> {
     const acct = pcoHttp.account();
+    const turn = ++this.planTurns;
     const from = opts.from !== undefined ? opts.from : this.state.planId;
-    // The plan the scan expects to find followed, until it changes it itself.
-    let expected = from;
+    const what = `plan scan from plan ${from ?? "none"}`;
     const overtaken = (): boolean => {
-      if (this.state.planId === expected && this.state.planMode === "auto") return false;
-      console.log(
-        `[stage-controller] plan scan from plan ${scrub(from ?? "none")} dropped: the plan or the mode changed while Planning Center was read (now plan ${scrub(this.state.planId ?? "none")}, ${scrub(this.state.planMode)} mode); leaving what was chosen`,
-      );
-      return true;
+      if (this.state.planMode !== "auto") {
+        console.log(`[stage-controller] ${scrub(what)} dropped: auto mode was turned off while Planning Center was read`);
+        return true;
+      }
+      if (opts.from !== undefined && turn > this.applied.scan && this.state.planId !== opts.from) {
+        console.log(`[stage-controller] ${scrub(what)} dropped: the plan moved to ${scrub(this.state.planId ?? "none")} before the rollover's scan began`);
+        return true;
+      }
+      return this.planTurnSuperseded(turn, "scan", what);
     };
     console.log("[stage-controller] selectGlobalNextPlan — scanning allowed service types");
 
@@ -2739,6 +2776,7 @@ export class StageController {
       // No candidate has any upcoming plans — clear plan, keep service type or set null.
       console.log("[stage-controller] selectGlobalNextPlan — no upcoming plans found across all candidates");
       if (overtaken()) return this.state;
+      this.planTurnApplied(turn, "scan");
       await this.clearPlan();
       return this.state;
     }
@@ -2753,10 +2791,9 @@ export class StageController {
     );
 
     // Switch service type if needed and reload display slots.
+    this.planTurnApplied(turn, "scan");
     if (this.state.serviceTypeId !== best.type.id) {
       await this.applyServiceType(best.type);
-      // It follows no plan now, which is what the check before applyPlan expects.
-      expected = null;
     }
     if (overtaken()) return this.state;
     await this.applyPlan(best.plan);
@@ -2871,7 +2908,9 @@ export class StageController {
 
   async setPlanMode(mode: "auto" | "manual"): Promise<StageState> {
     console.log(`[stage-controller] setPlanMode → ${scrub(mode)}`);
+    const turn = ++this.planTurns;
     await this.commitSetting({ planMode: mode });
+    this.planTurnApplied(turn, "mode change");
     this.broadcast();
 
     // Backgrounded for the same reason as setAllowedServiceTypes: the mode change
