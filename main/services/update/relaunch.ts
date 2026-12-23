@@ -10,7 +10,6 @@ import { FORMULA, kickstartLabel, serviceLabel } from "./homebrew-strategy.js";
 import { launchctlProbe, resolveDaemonLabel, type LabelProbe } from "./launchd-label.js";
 import type { SpawnPlan } from "./strategy.js";
 import { armTimeout } from "../timers.js";
-import { wayOut } from "../shutdown.js";
 import { getUserDataPath } from "../app-paths.js";
 import { errorMessage } from "../errors.js";
 import { scrub, scrubError } from "../scrub.js";
@@ -144,7 +143,11 @@ export function exitForRestart(delayMs: number, code = 0, deps: Partial<ExitDeps
   // archive's rows written, each step bounded, and it never rejects. Rows it
   // could not write are said on its [archive] line; the restart goes ahead
   // with `code` all the same, since a server left down records nothing.
-  const settle = deps.settle ?? wayOut;
+  // Imported here, not at the top: shutdown.ts reaches the recorders, and this
+  // module is imported by modules they import, so a static import is a cycle
+  // that leaves a recorder class undefined while it loads. server.ts has
+  // loaded shutdown.ts long before anything restarts.
+  const settle = deps.settle ?? (async () => (await import("../shutdown.js")).wayOut());
   armTimeout(() => void settle().finally(() => (deps.exit ? deps.exit(code) : process.exit(code))), delayMs);
   return prep;
 }
