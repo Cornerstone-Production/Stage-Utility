@@ -99,6 +99,16 @@ describe("SIGTERM", { concurrency: true, timeout: 120_000 }, () => {
     assert.equal(r.code, 0, r.out);
   });
 
+  // A row recorded once the held rows are under way, on a slow disk that
+  // answers: waited for, not kept, and exit 0. The way out once stopped at the
+  // queues it began with and said the disk had refused the late row.
+  test("on a slow disk, a row recorded during the way out is written too, and it exits 0", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "400", CHILD_HOLD_WAIT_MS: "200", CHILD_LATE_MS: "500" });
+    assert.deepEqual([r.values, r.kept], [["1", "2", "3", "4", "5"], 0], r.out);
+    assert.doesNotMatch(r.out, /refused|not confirmed/, r.out);
+    assert.equal(r.code, 0, r.out);
+  });
+
   // A disk that never answers: the way out ends within its bound, says which
   // rows did not land and where, and exits 1 so a supervisor's log shows it.
   test("on a disk that does not answer, exits non-zero within its bound, naming the rows not written", async (t) => {

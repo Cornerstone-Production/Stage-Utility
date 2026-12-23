@@ -86,8 +86,9 @@ bound, so a step that does not finish is named on `/log` and the next one runs:
    devices) runs beside the next step rather than ahead of it.
 2. The [data archive](../data-archive.md#what-it-keeps) writes what it still
    holds: up to 3 seconds for a History merge or archive import to let go of
-   its folders, then for as long as rows keep landing, until none has landed
-   for 5 seconds or 12 seconds have passed.
+   its folders, then for as long as rows keep landing, those recorded
+   meanwhile included, until every write has answered, none has landed for 5
+   seconds, or 12 seconds have passed.
 3. The services are waited for until 14 seconds from the start
    (`[server] stopping the services did not finish within … s; exiting without
    it`).

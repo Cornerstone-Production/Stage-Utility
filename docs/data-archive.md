@@ -132,13 +132,16 @@ file beside it (`attendance.3.csv`), which every reader reads with the rest.
 Rows recorded after that, until the process exits, go the same way, so nothing
 the stopped work still has in flight can land over them.
 
-Then it waits for the writes for as long as rows keep landing: it stops waiting
-only when no row has landed for 5 seconds, or 12 seconds after it began,
-whichever comes first. A slow card that takes seconds per write still gets
+Then it waits for the writes for as long as rows keep landing, rows recorded
+while it waits included: it stops waiting once every row's write has answered,
+when no row has landed for 5 seconds, or 12 seconds after it began, whichever
+comes first. A slow card that takes seconds per write still gets
 every row written; a disk that does not answer cannot hold the exit. A row
 counts as written only once its write has said so. An `[archive]` line says how
 many rows recorded during a hold were written, and, when any row was not
-confirmed, how many, after how long, and in which folders.
+confirmed, how many, after how long, why (refused by the disk, still being
+written when it stopped waiting, or held by a merge or import that began on the
+way out), and in which folders.
 
 Rows still not confirmed are then kept in `archive-exit-rows.jsonl` in the data
 directory, beside `archive/`, one row a line, and the exit is 1. The next start

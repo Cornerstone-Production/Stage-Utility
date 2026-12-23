@@ -419,6 +419,49 @@ test("on the way out with nothing held, a slow write is waited for and nothing i
   assert.deepEqual(await values(B), ["81"]);
 });
 
+// A row recorded while the way out waits (a baptism press, an automation
+// event, a tick already under way) is waited for too. The way out once waited
+// for the queues as they were when it began, gave up 0.3 s into a 12 s budget,
+// and said the disk had refused a row it never answered for.
+test("on the way out, a row recorded while it waits on a slow disk is waited for too", { timeout: 30_000 }, async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const B = "exit-late-row";
+  await seed(B, []);
+  wrapAppend(t, (real) => (async (...args: Parameters<typeof real>) => {
+    await wait(300);
+    return real(...args);
+  }) as typeof real);
+  att(B, 1);
+  const settling = sampleArchive.settleForExit();
+  await wait(100);
+  att(B, 2);
+  const report = await settling;
+  assert.deepEqual([report.unwrittenRows, report.bound], [0, null], lines.join("\n"));
+  assert.doesNotMatch(lines.join("\n"), /refused|not confirmed/, lines.join("\n"));
+  assert.deepEqual(sampleArchive.keepUnwritten(), { rows: 0, kept: false });
+  assert.deepEqual(await values(B), ["1", "2"]);
+});
+
+// A disk that refuses a row answers at once: the way out does not wait out the
+// stall for it, says the disk refused it, and keeps it. A refused write counted
+// as landed would be reported written, and never kept.
+test("on the way out, a row the disk refuses is said as refused and kept", { timeout: 30_000 }, async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const B = "exit-refused";
+  await seed(B, []);
+  wrapAppend(t, () => (async () => {
+    throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+  }) as typeof fsp.appendFile);
+  att(B, 1);
+  const report = await sampleArchive.settleForExit();
+  assert.deepEqual([report.unwrittenRows, report.bound], [1, null], lines.join("\n"));
+  assert.ok(report.seconds * 1000 < exitLimits.writeStallMs, `waited ${report.seconds} s for a row already refused`);
+  assert.match(lines.join("\n"), /\[archive\] on the way out: 1 row\(s\) queued were not confirmed written after \d+(\.\d)? s: the disk refused them, as the lines above say: 2026-09-13_exit-refused \(1\)\./, lines.join("\n"));
+  assert.deepEqual(sampleArchive.keepUnwritten(), { rows: 1, kept: true });
+  assert.equal((await fsp.readFile(keptFile(), "utf8")).trim().split("\n").length, 1);
+  await fsp.rm(keptFile());
+});
+
 // A merge or import that takes a folder after the way out has begun keeps the
 // rows recorded for it in memory: they are not on disk, and the way out says so
 // and keeps them (keepUnwritten) rather than counting them written.

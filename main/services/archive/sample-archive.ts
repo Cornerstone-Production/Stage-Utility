@@ -73,6 +73,8 @@ interface InFlight {
   headers: string[];
   row: Cell[];
   held: boolean;
+  /** Its write answered that it did not land, on the way out (track). */
+  refused?: true;
 }
 
 /** What settleForExit counts while it runs. */
@@ -280,6 +282,10 @@ class SampleArchive {
   private inFlight = new Set<InFlight>();
   /** Rows landed since start: the way out's sign that the disk is answering. */
   private landings = 0;
+  /** Rows handed to a writer whose write has not answered yet (track). */
+  private unanswered = 0;
+  /** Resolves when `unanswered` next reaches 0 (drainForExit). */
+  private allAnswered: { promise: Promise<void>; resolve: () => void } | null = null;
   /** Set while settleForExit runs. */
   private leaving: Leaving | null = null;
   private settling: Promise<ExitWrite> | null = null;
@@ -419,11 +425,18 @@ class SampleArchive {
    */
   private track(rows: InFlight[], write: Promise<boolean>): void {
     for (const r of rows) this.inFlight.add(r);
+    this.unanswered += rows.length;
     void write.then((landed) => {
+      this.unanswered -= rows.length;
       if (landed) this.landings += rows.length;
       for (const r of rows) {
         if (landed || !this.leaving) this.inFlight.delete(r);
+        else r.refused = true;
         if (landed && r.held && this.leaving) this.leaving.heldWritten++;
+      }
+      if (this.unanswered === 0 && this.allAnswered) {
+        this.allAnswered.resolve();
+        this.allAnswered = null;
       }
     });
   }
@@ -825,23 +838,22 @@ class SampleArchive {
   }
 
   /**
-   * Wait for every queued write while rows keep landing: until they all have
-   * (null), no row has landed for exitLimits.writeStallMs of the process
-   * running ("stall"), or `deadline` passes ("budget"). Quiet time is counted
-   * in ticks, so an event loop stalled past the limit, with the writes done and
-   * their callbacks waiting, counts as one tick, not as a stalled disk.
+   * Wait while rows keep landing, until every row handed to a writer has had
+   * its answer, those handed over while this waits included (null); no row has
+   * landed for exitLimits.writeStallMs of the process running ("stall"); or
+   * `deadline` passes ("budget"). Not for rows a hold taken after the way out
+   * began keeps in memory: nothing says it will let go, and they are kept.
+   * Quiet time is counted in ticks, so an event loop stalled past the limit,
+   * with the writes done and their callbacks waiting, counts as one tick, not
+   * as a stalled disk.
    */
   private async drainForExit(deadline: number): Promise<ExitWrite["bound"]> {
-    let done = false;
-    const all = this.flush().then(
-      () => (done = true),
-      (err: unknown) => console.error(`[archive] on the way out: waiting for the writes failed: ${scrubCause(errorMessage(err))}`),
-    );
     let seen = this.landings;
     let quietMs = 0;
     for (;;) {
-      await settles(all, EXIT_TICK_MS);
-      if (done) return null;
+      if (this.unanswered === 0) return null;
+      await settles(this.answered(), EXIT_TICK_MS);
+      if (this.unanswered === 0) return null;
       if (this.landings !== seen) {
         seen = this.landings;
         quietMs = 0;
@@ -849,6 +861,16 @@ class SampleArchive {
       if (quietMs >= exitLimits.writeStallMs) return "stall";
       if (Date.now() >= deadline) return "budget";
     }
+  }
+
+  /** Resolves when every row handed to a writer has had its write's answer. */
+  private answered(): Promise<void> {
+    if (!this.allAnswered) {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => (resolve = r));
+      this.allAnswered = { promise, resolve };
+    }
+    return this.allAnswered.promise;
   }
 
   /** What the way out wrote, from the rows' own answers, on [archive] lines. */
@@ -873,18 +895,32 @@ class SampleArchive {
       if (held > 0) console.log(`[archive] on the way out: wrote ${scrub(heldWritten)} ${heldPart}, in ${scrub(report.seconds)} s.`);
       return report;
     }
-    const others = report.unwrittenRows - (held - heldWritten);
+    const heldLeft = held - heldWritten;
+    const others = unwrittenRows - heldLeft;
     const which =
-      held > 0
-        ? `wrote ${scrub(heldWritten)} of ${scrub(held)} ${heldPart}; the other ${scrub(held - heldWritten)}` +
-          (others > 0 ? `, and ${scrub(others)} other row(s) queued,` : "")
-        : `${scrub(others)} row(s) queued`;
+      held === 0 ? `${scrub(others)} row(s) queued`
+      : heldLeft === 0 ? `wrote ${scrub(heldWritten)} of ${scrub(held)} ${heldPart}; ${scrub(others)} other row(s) queued`
+      : `wrote ${scrub(heldWritten)} of ${scrub(held)} ${heldPart}; the other ${scrub(heldLeft)}` + (others > 0 ? `, and ${scrub(others)} other row(s) queued,` : "");
+    // Why, from what each row's write answered: refused, still unanswered when
+    // the wait ended, or never handed to a writer (parked by a late hold).
     const parked = [...this.holds.values()].reduce((n, h) => n + h.parked.length, 0);
+    const refused = [...this.inFlight].filter((r) => r.refused).length;
+    const waiting = unwrittenRows - parked - refused;
     const why =
-      bound === "budget" ? ", the longest the way out waits for them"
-      : bound === "stall" ? " with no progress"
+      waiting === unwrittenRows ?
+        bound === "budget" ? ", the longest the way out waits for them"
+        : bound === "stall" ? " with no progress"
+        : ": recorded as the way out finished"
+      : refused === unwrittenRows ? ": the disk refused them, as the lines above say"
       : parked === unwrittenRows ? ": a merge or import that began on the way out holds them"
-      : ": the disk refused them, as the lines above say";
+      : ": " +
+        [
+          refused > 0 ? `${scrub(refused)} refused by the disk, as the lines above say` : "",
+          waiting > 0 ? `${scrub(waiting)} still being written ${bound === "budget" ? "when the way out stopped waiting" : bound === "stall" ? "with no progress" : "as the way out finished"}` : "",
+          parked > 0 ? `${scrub(parked)} held by a merge or import that began on the way out` : "",
+        ]
+          .filter(Boolean)
+          .join(", ");
     console.error(
       `[archive] on the way out: ${which} were not confirmed written after ${scrub(report.seconds)} s${why}: ` +
         `${unwritten.map((u) => `${scrub(u.folder)} (${scrub(u.rows)})`).join(", ")}.`,
@@ -912,6 +948,9 @@ class SampleArchive {
       mkdirSync(path.dirname(exitRowsFile()), { recursive: true });
       const lines = rows.map(({ ctx, base, headers, row }) => JSON.stringify({ serviceKey: ctx.serviceKey, serviceDate: ctx.serviceDate, base, headers, row } satisfies KeptRow) + "\n");
       appendFileSync(exitRowsFile(), lines.join(""));
+      // Kept now, and no write will answer for a refused row again; one still
+      // unanswered leaves when it does (track), leaving being over.
+      for (const r of this.inFlight) if (r.refused) this.inFlight.delete(r);
       return { rows: rows.length, kept: true };
     } catch (err) {
       console.error(`[archive] on the way out: ${scrub(name)} could not be written either, so those rows are lost: ${scrubCause(errorMessage(err))}`);

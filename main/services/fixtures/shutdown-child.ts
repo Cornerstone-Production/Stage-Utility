@@ -16,6 +16,8 @@
 //   CHILD_EXIT          what SIGUSR2 does: "restart", exitForRestart as the
 //                       updater calls it; "crash", an uncaught exception
 //                       with exitOnCrash registered as server.ts registers it.
+//   CHILD_LATE_MS       stop() records a fifth row this many ms after it is
+//                       called, as a baptism press during the way out would.
 //   CHILD_BREAK         something in the archive's own way out throws:
 //                       "listener", a reader told of written held rows;
 //                       "settle", settleForExit itself.
@@ -72,6 +74,7 @@ process.on("unhandledRejection", (reason) => console.error("[server] unhandled r
 exitOnCrash();
 exitOnSignals(async () => {
   console.log("STOP CALLED");
+  if (env.CHILD_LATE_MS) setTimeout(() => sampleArchive.recordAttendance(ctx, { attendance: 5 }), Number(env.CHILD_LATE_MS));
   if (env.CHILD_STOP === "hang") await new Promise(() => {});
   if (env.CHILD_STOP === "throw") throw new Error("a stop that fails on purpose");
 });
