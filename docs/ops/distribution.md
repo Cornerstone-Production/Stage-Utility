@@ -210,7 +210,7 @@ and so does a set that does not verify, since a partial set is never attached.
   why the set was not attached, and the jobs to re-run, as for a stable release below:
 
   ```
-  [release] v1.32.0-beta.2 is not published: it is missing kiosk-windows.ps1.sig, release-commit.txt, release-commit.txt.sig, and a release is published signed or not at all, a beta included (the sign job left 0 signature(s) for 2 payload(s)). Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; `sign` makes these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.
+  [release] v1.32.0-beta.2 is not published: it is missing kiosk-windows.ps1.sig, release-commit.txt, release-commit.txt.sig, and a release is published signed or not at all, a beta included (the sign job left 0 signature(s) for <n> payload(s)). Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; `sign` makes these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.
   ```
 
 - **A stable release** is not published. The step stops the job, naming every missing
@@ -350,7 +350,8 @@ at `npm version`. Two ways out:
   they have until the next release's run updates the tap.
 
 - **Release the next version.** When a missing file was never built or signed, it
-  cannot be published by hand (the signing key is only in the `release` environment).
+  cannot be published by hand (the signing key is a secret of the `release` environment
+  only).
   Leave the tag unpublished, which no server updates to, and land the next releasable
   change on `main`: it releases as the next patch, measured from this tag, with every
   asset. Its notes are generated from this tag too, so add what the unpublished
@@ -395,7 +396,7 @@ another commit must each be refused.
 
 Each is RSA-3072, PKCS#1 v1.5 over SHA-256, made by
 `scripts/sign-release-assets.sh` in a `sign` job of its own, with the private key in
-the `RELEASE_SIGNING_KEY` secret. That job installs and runs nothing from npm: it checks
+the `RELEASE_SIGNING_KEY` secret of the `release` environment. That job installs and runs nothing from npm: it checks
 out the tag, signs the launcher as the tagged blob (`git show v<version>:…`) and the
 helper's zips from the helper job's artifact, and verifies each signature against the
 committed public key. The artifacts job checks the set again before it attaches it: one
@@ -441,9 +442,11 @@ so before it tags, the release job checks it against the release being cut
   manifest does not verify against scripts/kiosk/release-signing.pub.pem in this tree
   (release-commit.txt.sig does not verify against the installed release signing key).
   Set FIRST_SIGNED to v1.33.0, the release this run cuts`. A manifest naming another
-  commit stops the cut the same way.
-- **GitHub could not be reached.** `... whose signed manifest could not be checked
-  (<why>). Rerun this job`. Nothing is wrong with `FIRST_SIGNED`; set nothing.
+  commit, or signed by the key but not exactly its one line, stops the cut the same way.
+- **GitHub could not be reached**, answered with something other than 404, or sent back
+  a body that is no manifest (empty, an error page) or an empty signature. `... whose
+  signed manifest could not be checked (<why>). Rerun this job`. Nothing is wrong with
+  `FIRST_SIGNED`; set nothing.
 
 `FIRST_SIGNED` is changed like any other code, through a pull request. The run that
 stopped tagged nothing, so the next run after the change lands cuts the same version.
@@ -467,7 +470,7 @@ Release signing: RELEASE_SIGNING_KEY is not a PEM private key openssl can read.
 Release signing: the signature of <probe> does not verify against scripts/kiosk/release-signing.pub.pem: RELEASE_SIGNING_KEY is not the private half of the committed public key.
 ```
 
-Set the `RELEASE_SIGNING_KEY` secret ([The release signing
+Set the `RELEASE_SIGNING_KEY` secret of the `release` environment ([The release signing
 key](#the-release-signing-key)), then press **Re-run failed jobs** on that run, or on
 `beta` let the next hour's run take it (`gh workflow run release.yml --ref beta` runs it
 now). Nothing was tagged, so nothing is cut twice.
@@ -475,7 +478,7 @@ now). Nothing was tagged, so nothing is cut twice.
 **The `sign` job failed, or its set does not verify.** The tag is pushed and stays
 with no release, which no server updates to. **Check the release is complete** stops
 the `artifacts` job, naming the missing signatures, why the set was not attached
-(`the sign job left 0 signature(s) for 2 payload(s)`, or `sig-dist/<name>.sig is
+(`the sign job left 0 signature(s) for <n> payload(s)`, where n is the launcher and the manifest plus one per helper zip when the Mac helper is built, or `sig-dist/<name>.sig is
 missing or does not verify against scripts/kiosk/release-signing.pub.pem`) and the jobs
 to re-run ([above](#a-release-is-checked-complete-before-it-is-published)). **Create the
 release with its assets** refuses an unsigned release on its own as well. Fix what
@@ -525,7 +528,9 @@ between the check and the create; tag rulesets are the control for that.
 
 ## The release signing key
 
-The private key exists only as the GitHub Actions secret `RELEASE_SIGNING_KEY`. The
+The private key exists only as the secret `RELEASE_SIGNING_KEY` of the `release`
+environment, read only by the jobs that name `environment: release` (the release, sign
+and artifacts jobs). The
 public half is `scripts/kiosk/release-signing.pub.pem`, the one copy in the tree; the
 server serves it to the installers and never has the private half.
 
@@ -534,19 +539,31 @@ tags, in a step that nothing from npm has run before, so a missing or wrong key 
 release with nothing pushed, and the `sign` job's signing step signs with it. No other
 step, job or workflow-level environment sees it.
 
-To make a key pair (once, on a trusted machine) and set the secret:
+To make a key pair (once, on a trusted machine), set the environment secret and remove
+any repository secret of the same name:
 
 ```sh
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out release-signing.key.pem
 openssl pkey -in release-signing.key.pem -pubout -out scripts/kiosk/release-signing.pub.pem
-gh secret set RELEASE_SIGNING_KEY --repo Cornerstone-Production/Stage-Utility < release-signing.key.pem
+gh secret set RELEASE_SIGNING_KEY --env release --repo Cornerstone-Production/Stage-Utility < release-signing.key.pem
+gh secret delete RELEASE_SIGNING_KEY --repo Cornerstone-Production/Stage-Utility
 ```
 
-Commit the public key, then keep the private key offline (a password manager, or
-`openssl pkey -aes256` for an encrypted copy) or destroy it: the secret is what CI uses,
-and a lost key is replaced, not recovered.
+The delete matters even though the environment secret overrides a repository secret of
+the same name in the jobs that name `environment: release`: the repository copy stays
+readable by a workflow on any branch until it is deleted. With no repository copy there
+is nothing to delete, and the last command can be skipped. To check,
+`gh secret list --repo Cornerstone-Production/Stage-Utility` lists no
+`RELEASE_SIGNING_KEY`, and `gh secret list --env release --repo
+Cornerstone-Production/Stage-Utility` lists it.
 
-**Rotating it** (a leaked key, or a lost one) is the same three commands, with the new
+Commit the public key, and keep an offline backup of the private key (a password
+manager, or an encrypted copy from `openssl pkey -aes256`). GitHub never shows a
+secret's value again, so that backup and the environment secret are the only copies. A
+lost key is replaced, not recovered: that is a rotation, below, with every git install
+moved to the new key by hand.
+
+**Rotating it** (a leaked key, or a lost one) is the same four commands, with the new
 public key committed in place of the old. Releases from then on are signed with the new
 key. A machine keeps the key it was installed with and refuses every release signed
 with another, and running its installer again keeps that key too. So once their server
