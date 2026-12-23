@@ -289,3 +289,29 @@ describe("a service type picked by hand and a pick overlapping", () => {
     await assertFollowsWhole("2", TWO_LATER.id, "a pick during setServiceType's save");
   });
 });
+
+describe("a save of the pair that fails", () => {
+  // The same on every path: said, the screens shown what memory follows, and the
+  // failure handed to the caller (a route answers it as an error).
+  for (const path of ["setServiceType", "a scan"] as const) {
+    it(`through ${path}: memory and the displays agree, the caller hears it, settings.json keeps the whole previous pair`, async (t) => {
+      await start(path === "a scan" ? "auto" : "manual");
+      pco.listUpcomingPlans = async (type: string) => (type === "2" ? [TWO, TWO_LATER] : [A, B]);
+      const realPatch = settingsStore.patch.bind(settingsStore);
+      t.mock.method(settingsStore, "patch", (p: Parameters<typeof realPatch>[0]) =>
+        p.serviceTypeId === "2" ? Promise.reject(new Error("ENOSPC: no space left on device")) : realPatch(p),
+      );
+      const doing = path === "a scan" ? stageController.refresh(true) : stageController.setServiceType("2");
+      await assert.rejects(within(doing, path), /ENOSPC/);
+      t.mock.restoreAll();
+      const want = path === "a scan" ? { t: "2", p: TWO.id } : { t: "2", p: null };
+      const s = stageController.getState();
+      const saved = await settingsStore.load();
+      assert.deepEqual({ t: s.serviceTypeId, p: s.planId }, want, "memory");
+      assert.deepEqual({ t: frames.at(-1)?.t, p: frames.at(-1)?.p }, want, `the displays were last sent ${JSON.stringify(frames.at(-1))}`);
+      assert.deepEqual({ t: saved.serviceTypeId, p: saved.planId }, { t: "1", p: HELD.id }, "settings.json keeps the whole previous pair");
+      assert.ok(lines.some((l) => l.startsWith("[stage-controller] followed, but settings.json could not record it, so a restart follows what it holds:")), said());
+      assertNoFrameCrossed(path);
+    });
+  }
+});
