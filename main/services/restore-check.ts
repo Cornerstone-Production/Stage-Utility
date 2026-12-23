@@ -214,22 +214,34 @@ export function namedEntries(raw: unknown, what: string): Record<string, unknown
   });
 }
 
+/** Why an entry of a saved-layout or saved-group library is kept aside by its store,
+ *  or null: a delete and the image prune read every entry's fields, which one
+ *  that is not an object does not have. */
+export function libraryProblem(e: unknown): string | null {
+  return isRecord(e) ? null : "not an object";
+}
+
 /**
  * A saved-layout or saved-group library, restored around rather than refused: an
- * entry that is not an object with a text id, or whose `body` a reader cannot
- * use, is left out, and a name a rename would refuse is fitted (restoredName),
- * each on one [config-snapshot] line. Only a file that is not a list is refused.
+ * entry its store keeps aside (libraryProblem) is restored as it is (restoreKept);
+ * an object with no text id, or whose `body` a reader cannot use, is left out,
+ * and a name a rename would refuse is fitted (restoredName), each on one
+ * [config-snapshot] line. Only a file that is not a list is refused.
  */
-export function libraryEntries(raw: unknown, what: string, noun: string, body: (e: Record<string, unknown>) => boolean): unknown[] {
-  return asArray(raw, what).flatMap((e, i) => {
-    if (!isRecord(e) || typeof e.id !== "string" || !body(e)) {
+export function libraryEntries(raw: unknown, what: string, noun: string, body: (e: Record<string, unknown>) => boolean, file: string, leaveOut: (sentence: string) => void): unknown[] {
+  return restoreKept(asArray(raw, what), file, "layout-library", libraryProblem, leaveOut, (entry, i) => {
+    const e = entry as Record<string, unknown>;
+    if (typeof e.id !== "string" || !body(e)) {
       restoredAround("layout-library", `${noun} ${i + 1}`, e, "not one a reader can use; left out");
-      return [];
+      return LEFT;
     }
     const name = restoredName("layout-library", `${noun} ${e.id}'s name`, e.name, e.id);
-    return [name === e.name ? e : { ...e, name }];
-  });
+    return name === e.name ? e : { ...e, name };
+  }).filter((e) => e !== LEFT);
 }
+
+/** An entry libraryEntries leaves out. */
+const LEFT = Symbol("left out");
 
 /**
  * A list whose store keeps aside the entries `problem` refuses (DataStore's

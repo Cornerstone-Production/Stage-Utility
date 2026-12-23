@@ -49,6 +49,12 @@ const FIELDS: [string, string, unknown, unknown, Record<string, unknown>][] = [
 ];
 for (const [file, field, good, missing, rest] of FIELDS) fs.writeFileSync(path.join(DIR, file), JSON.stringify({ ...rest, [field]: [good, null, {}, missing] }));
 
+// The layout libraries keep only what is not an object aside: a delete and the
+// image prune read every entry's fields.
+const LAYOUT = { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] };
+fs.writeFileSync(path.join(DIR, "layout-templates.json"), JSON.stringify([null, { id: "t1", name: "Blank", layout: LAYOUT }, 5, { id: "t2", name: "Other", layout: LAYOUT }]));
+fs.writeFileSync(path.join(DIR, "layout-groups.json"), JSON.stringify([{ id: "g1", name: "Header", object: { id: "o" } }, null, { id: "g2", name: "Footer", object: { id: "p" } }]));
+
 const { viewsStore } = await import("./views-store.js");
 const { barConfigStore } = await import("./bar-config-store.js");
 const { restoreCheckFor } = await import("./stores.js");
@@ -211,6 +217,18 @@ describe("the keep mechanism, through a store that reads and writes its file", (
     await other.store.reload();
     await other.store.save([{ id: "y" }]);
     assert.deepEqual(onDisk(other.file), [{ id: "y" }]);
+  });
+});
+
+describe("a saved layout or group that is not an object", () => {
+  test("does not stop a delete, and stays in its file", async () => {
+    const library = await import("./layout-library.js");
+    assert.deepEqual((await library.listLayoutTemplates()).map((t) => t.id), ["t1", "t2"]);
+    await library.deleteLayoutTemplate("t1");
+    // Each at the place it held, or at the end once the list is shorter.
+    assert.deepEqual(onDisk("layout-templates.json"), [null, { id: "t2", name: "Other", layout: LAYOUT }, 5]);
+    await library.deleteLayoutGroup("g2");
+    assert.deepEqual(onDisk("layout-groups.json"), [{ id: "g1", name: "Header", object: { id: "o" } }, null]);
   });
 });
 

@@ -3,11 +3,16 @@
 
 import type { LayoutTemplate } from "../types/stage.js";
 import { isLayoutShape } from "../types/views.js";
-import { DataStore } from "./data-store.js";
-import { checked, libraryEntries } from "./restore-check.js";
+import { DataStore, keepUnreadableEntries } from "./data-store.js";
+import { checked, libraryEntries, libraryProblem } from "./restore-check.js";
+
+const FILE = "layout-templates.json";
 
 /** POST /api/layout-templates, restored around: see libraryEntries. A stored
  *  layout is held to isLayoutShape, as a stored view's is. */
-const restoreCheck = checked((raw) => libraryEntries(raw, "the layout templates", "saved layout", (t) => isLayoutShape(t.layout)));
+const restoreCheck = checked((raw, leaveOut) => libraryEntries(raw, "the layout templates", "saved layout", (t) => isLayoutShape(t.layout), FILE, leaveOut));
 
-export const layoutTemplatesStore = new DataStore<LayoutTemplate[]>("layout-templates.json", [], "config", { restoreCheck });
+export const layoutTemplatesStore = new DataStore<LayoutTemplate[]>(FILE, [], "config", {
+  restoreCheck,
+  keep: keepUnreadableEntries(FILE, "layout-library", libraryProblem),
+});
