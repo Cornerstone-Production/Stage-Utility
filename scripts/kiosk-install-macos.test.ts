@@ -1793,6 +1793,25 @@ describe("the device identity survives a re-run", () => {
     assert.match(r.out, /device id: aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb/);
   });
 
+  // Under root's usual umask a new file is 0644 until its chmod, and the state
+  // folder is 0755, so the token would be readable by every account for that moment.
+  it("makes the token readable only by its owner from its first write", { skip: !(has("uuidgen") && has("xxd")) && "needs uuidgen and xxd" }, async () => {
+    const shims = makeShims();
+    const modes = path.join(shims.dir, "token-modes");
+    fs.writeFileSync(path.join(shims.dir, "chmod"), [
+      "#!/bin/sh",
+      `case $2 in */token) ls -ln "$2" | cut -c1-10 >> "${modes}" ;; esac`,
+      'exec /bin/chmod "$@"',
+    ].join("\n"), { mode: 0o755 });
+    const r = await sh(`umask 022; . "${SCRIPT}"; DRY=0; CONSOLE_USER=""; write_state`, {
+      STAGE_INSTALL_SOURCED: "1", STAGE_INSTALL_TEST_ROOT: scratch, ...shims.env,
+    });
+    assert.equal(r.status, 0, r.out + r.err);
+    // Its mode at each chmod: the one put_file makes it 600 with, and then 640.
+    assert.deepEqual(fs.readFileSync(modes, "utf8").trim().split("\n"), ["-rw-------", "-rw-------"]);
+    assert.equal(fs.statSync(path.join(state(), "token")).mode & 0o777, 0o640);
+  });
+
   it("makes one on a first run and keeps that one on the second", { skip: !(has("uuidgen") && has("xxd")) && "needs uuidgen and xxd" }, async () => {
     assert.equal((await run()).status, 0);
     const first = fs.readFileSync(path.join(state(), "device-id"), "utf8");

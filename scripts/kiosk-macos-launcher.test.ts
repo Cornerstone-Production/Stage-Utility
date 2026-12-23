@@ -5,8 +5,10 @@
 // with the network and the browser stubbed: `nc` answers each probe from a file
 // and records what was sent, `ifconfig` names the broadcast addresses, `open` and
 // the Chrome binary record their argv instead of opening a window, and `logger`
-// records what would reach the system log. So what these tests see is what a Mac
-// would hand its browser for a given set of discovery replies.
+// records what would reach the system log. Every other program it runs is a
+// stand-in that notes its argv and runs the real one, and nothing else is on PATH.
+// So what these tests see is what a Mac would hand its browser, and every other
+// program, for a given set of discovery replies.
 //
 // A discovery reply is unauthenticated: any host on the LAN can send one. The
 // replies below are the ones such a host could send.
@@ -30,13 +32,17 @@ const A = FIXTURE.servers.a.url;
 const A_CLAIMED = FIXTURE.replies.aClaimed;
 const reply = (fields: Record<string, unknown>): string =>
   JSON.stringify({ stageUtility: "server", v: 1, serverId: "srv-x", name: "X", url: A, claimed: true, ...fields });
-const TOKEN = "device-secret-1";
+// Made up, and in the shape a token can take (clean() keeps only A-Za-z0-9._:-),
+// so a copy of it anywhere is found whole.
+const TOKEN = "fake-token-0123456789abcdef";
 const ENROLL = `${A}/enroll?device=dev-1&token=${TOKEN}`;
 const IGNORED = "[kiosk] ignored a discovery reply whose url or serverId is not a Stage Utility server's";
 // The bash a Mac runs the launcher with. Elsewhere, whatever bash there is.
 const BASH = fs.existsSync("/bin/bash") ? "/bin/bash" : "bash";
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "kiosk-macos-"));
+// A space in it, as /Library/Application Support has, so the page's address is
+// held to one.
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "kiosk macos-"));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 const has = (cmd: string): boolean => spawnSync("sh", ["-c", `command -v ${cmd}`]).status === 0;
@@ -69,13 +75,28 @@ function stateDir(): { dir: string; apps: string } {
   return { dir, apps: path.join(dir, "Applications") };
 }
 
+// Every program the launcher runs that is not a stub below. The launcher is run
+// with only the stubs' folder on PATH, so each of these is a stand-in that notes
+// its argv and then runs the real one; a program missing here fails the run.
+const TOOLS = ["awk", "cat", "grep", "head", "id", "rm", "sed", "sort", "tr", "wc"];
+const REAL = new Map(TOOLS.map((t) => {
+  // The system's own, not whatever wraps it on this PATH.
+  const where = spawnSync("sh", ["-c", `command -v ${t}`], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } }).stdout.trim();
+  assert.ok(where.startsWith("/"), `no ${t} on this machine`);
+  return [t, where];
+}));
+
 interface Boot {
   /** Every probe sent, as sent, one per nc call. */
   probes: string[];
   /** The browser it opened, as argv: `open -a Safari <page>`, or Chrome's. */
   argv: string[];
-  /** The launcher's stderr. */
+  /** Every program's argv, as each was started, one per line, arguments apart by \x1f. */
+  calls: string;
+  /** The launcher's stderr, and its stdout. */
   log: string;
+  stdout: string;
+  status: number | null;
   /** What reached the system log. */
   syslog: string[];
   /** What bound-to holds after, or null. */
@@ -86,45 +107,58 @@ interface Boot {
  * One boot of the launcher. nc call n (from 1) hears `answers[n - 1]`, the replies
  * back to back as they arrive on the socket, or nothing. `broadcasts` are the
  * addresses ifconfig names; each probe goes to each of them, then 255.255.255.255.
+ * What the stubs note goes to a folder of their own, so a state folder can be
+ * made unwritable.
  */
-function boot(s: { dir: string; apps: string }, answers: string[][], opts: { broadcasts?: string[]; chrome?: boolean } = {}): Boot {
+function boot(
+  s: { dir: string; apps: string },
+  answers: string[][],
+  opts: { broadcasts?: string[]; chrome?: boolean; hostname?: string; ifconfig?: string } = {},
+): Boot {
   const { dir, apps } = s;
+  const out = fs.mkdtempSync(path.join(TMP, "out-"));
   const bin = fs.mkdtempSync(path.join(TMP, "bin-"));
+  const record = `{ printf '%s' "\${0##*/}"; for a in "$@"; do printf '\\037%s' "$a"; done; echo; } >> "${out}/calls"`;
   const shim = (file: string, body: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    fs.writeFileSync(file, `#!/bin/sh\n${record}\n${body}\n`, { mode: 0o755 });
   };
-  const probes = path.join(dir, "probes");
-  fs.rmSync(probes, { force: true });
-  answers.forEach((r, n) => fs.writeFileSync(path.join(dir, `reply.${n + 1}`), r.join("")));
+  for (const [t, where] of REAL) shim(path.join(bin, t), `exec '${where}' "$@"`);
+  const probes = path.join(out, "probes");
+  answers.forEach((r, n) => fs.writeFileSync(path.join(out, `reply.${n + 1}`), r.join("")));
   shim(path.join(bin, "nc"), [
     `cat >> "${probes}"; echo >> "${probes}"`,
     `n="$(wc -l < "${probes}" | tr -d ' ')"`,
-    `[ -f "${dir}/reply.$n" ] && cat "${dir}/reply.$n"`,
+    `[ -f "${out}/reply.$n" ] && cat "${out}/reply.$n"`,
     // Out of answers: stop the loop rather than probe for ever.
-    `[ "$n" -gt ${answers.length + 4} ] && kill "$(cat "${dir}/pid")"`,
+    `[ "$n" -gt ${answers.length + 4} ] && kill "$(cat "${out}/pid")"`,
     "exit 0",
   ].join("\n"));
   const bcast = (opts.broadcasts ?? []).map((b) => `printf '\\tinet 10.0.0.2 netmask 0xffffff00 broadcast %s\\n' '${b}'`).join("\n");
-  shim(path.join(bin, "ifconfig"), bcast || "exit 0");
-  shim(path.join(bin, "open"), `for a in "$@"; do printf '%s\\n' "$a"; done > "${dir}/argv"`);
-  shim(path.join(bin, "logger"), `printf '%s\\n' "$*" >> "${dir}/syslog"`);
+  shim(path.join(bin, "ifconfig"), opts.ifconfig ?? (bcast || "exit 0"));
+  shim(path.join(bin, "open"), `for a in "$@"; do printf '%s\\n' "$a"; done > "${out}/argv"`);
+  shim(path.join(bin, "logger"), `printf '%s\\n' "$*" >> "${out}/syslog"`);
   shim(path.join(bin, "sleep"), "exit 0");
-  shim(path.join(bin, "hostname"), "printf 'mac-1\\n'");
-  if (opts.chrome) shim(path.join(apps, "Google Chrome.app/Contents/MacOS/Google Chrome"), `for a in "$@"; do printf '%s\\n' "$a"; done > "${dir}/argv"`);
-  const launcher = path.join(dir, "launcher");
+  const name = opts.hostname ?? "mac-1";
+  fs.writeFileSync(path.join(out, "hostname"), `${name}\n`);
+  shim(path.join(bin, "hostname"), `cat '${path.join(out, "hostname")}'`);
+  if (opts.chrome) shim(path.join(apps, "Google Chrome.app/Contents/MacOS/Google Chrome"), `for a in "$@"; do printf '%s\\n' "$a"; done > "${out}/argv"`);
+  const launcher = path.join(out, "launcher");
   fs.writeFileSync(launcher, render(MAC, MAC_LAUNCHER, { STATE_DIR: dir, PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: apps }), { mode: 0o755 });
   // The launcher's pid is the shell's, as it execs, so the nc stub can end it.
-  const r = spawnSync(BASH, ["-c", `echo $$ > "$1/pid"; exec ${BASH} "$1/launcher"`, "bash", dir], {
-    encoding: "utf8", timeout: 30_000, env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+  const r = spawnSync(BASH, ["-c", `echo $$ > "$1/pid"; exec ${BASH} "$1/launcher"`, "bash", out], {
+    encoding: "utf8", timeout: 30_000, env: { PATH: bin },
   });
-  const read = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf8") : null);
+  const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null);
   return {
-    probes: (read("probes") ?? "").split("\n").filter(Boolean),
-    argv: (read("argv") ?? "").split("\n").filter(Boolean),
+    probes: (read(probes) ?? "").split("\n").filter(Boolean),
+    argv: (read(path.join(out, "argv")) ?? "").split("\n").filter(Boolean),
+    calls: read(path.join(out, "calls")) ?? "",
     log: r.stderr.trim(),
-    syslog: (read("syslog") ?? "").split("\n").filter(Boolean),
-    bound: read("bound-to"),
+    stdout: r.stdout,
+    status: r.status,
+    syslog: (read(path.join(out, "syslog")) ?? "").split("\n").filter(Boolean),
+    bound: read(path.join(dir, "bound-to")),
   };
 }
 
@@ -135,10 +169,22 @@ function safari(b: Boot): string {
   return b.argv[2];
 }
 
+/** The start page's own values: the server it waits for, the host it names while
+ *  waiting, and where it sends the browser once the server answers. */
+function start(page: string): { server: string; host: string; target: string } {
+  const html = fs.readFileSync(fileURLToPath(page), "utf8");
+  const m = /^var server = "([^"]*)", host = "([^"]*)", target = "([^"]*)";$/m.exec(html);
+  assert.ok(m, "the start page names no server, host and target");
+  return { server: m[1], host: m[2], target: m[3] };
+}
+
+/** Where the page Safari was opened on sends it. */
+const target = (b: Boot): string => start(safari(b)).target;
+
 describe("the install-macos.sh --browser launcher, against replies from anything on the LAN", () => {
   it("opens the server a well-formed reply names, and remembers it", () => {
     const b = boot(stateDir(), [[A_CLAIMED]]);
-    assert.equal(safari(b), ENROLL);
+    assert.equal(target(b), ENROLL);
     assert.equal(b.bound, "srv-a");
     assert.equal(b.log, "");
   });
@@ -155,7 +201,7 @@ describe("the install-macos.sh --browser launcher, against replies from anything
   for (const [label, evil] of crafted) {
     it(`ignores a reply with ${label}, says so, remembers nothing from it, and opens the real server`, () => {
       const b = boot(stateDir(), [[evil], [A_CLAIMED]]);
-      assert.equal(safari(b), ENROLL);
+      assert.equal(target(b), ENROLL);
       assert.equal(b.log, IGNORED);
       assert.deepEqual(b.syslog, [`-t stage-utility-kiosk ${IGNORED}`]);
       assert.equal(b.probes.length, 2);
@@ -166,14 +212,14 @@ describe("the install-macos.sh --browser launcher, against replies from anything
 
   it("picks the well-formed reply when a crafted one arrives first in the same answer", () => {
     const b = boot(stateDir(), [[reply({ serverId: "srv-evil", url: "javascript:alert(1)" }), A_CLAIMED]]);
-    assert.equal(safari(b), ENROLL);
+    assert.equal(target(b), ENROLL);
     assert.equal(b.bound, "srv-a");
     assert.equal(b.probes.length, 1);
   });
 
   it("still hears a server on the next network when a crafted reply answers on the first", () => {
     const b = boot(stateDir(), [[reply({ url: "javascript:alert(1)" })], [A_CLAIMED]], { broadcasts: ["10.0.0.255"] });
-    assert.equal(safari(b), ENROLL);
+    assert.equal(target(b), ENROLL);
     assert.equal(b.probes.length, 2, "one probe, sent to each of two addresses");
     assert.equal(b.log, IGNORED);
   });
@@ -210,7 +256,7 @@ describe("the install-macos.sh --browser launcher, against replies from anything
         const s = stateDir();
         fs.writeFileSync(path.join(s.dir, "server"), `${content}\n`);
         const b = boot(s, [[A_CLAIMED]]);
-        assert.equal(safari(b), ENROLL);
+        assert.equal(target(b), ENROLL);
         assert.equal(b.log, FILE_IGNORED(s.dir));
         assert.deepEqual(b.syslog, [`-t stage-utility-kiosk ${FILE_IGNORED(s.dir)}`]);
         assert.equal(b.probes.length, 1, "discovery ran");
@@ -221,7 +267,7 @@ describe("the install-macos.sh --browser launcher, against replies from anything
       const s = stateDir();
       fs.writeFileSync(path.join(s.dir, "server"), "http://192.0.2.10:8788\n");
       const b = boot(s, [[A_CLAIMED]]);
-      assert.equal(safari(b), "http://192.0.2.10:8788/enroll?device=dev-1&token=device-secret-1");
+      assert.equal(target(b), `http://192.0.2.10:8788/enroll?device=dev-1&token=${TOKEN}`);
       assert.equal(b.probes.length, 0);
       assert.equal(b.log, "");
     });
@@ -230,7 +276,7 @@ describe("the install-macos.sh --browser launcher, against replies from anything
       const s = stateDir();
       fs.writeFileSync(path.join(s.dir, "server"), "192.0.2.10:8788/\n");
       const b = boot(s, [[A_CLAIMED]]);
-      assert.equal(safari(b), "http://192.0.2.10:8788/enroll?device=dev-1&token=device-secret-1");
+      assert.equal(target(b), `http://192.0.2.10:8788/enroll?device=dev-1&token=${TOKEN}`);
       assert.equal(b.probes.length, 0);
     });
   });
@@ -238,7 +284,88 @@ describe("the install-macos.sh --browser launcher, against replies from anything
   it("opens Chrome in kiosk mode when it is installed", () => {
     const b = boot(stateDir(), [[reply({ url: `${A}/` })]], { chrome: true });
     assert.equal(b.argv[0], "--kiosk");
-    assert.equal(b.argv.at(-1), ENROLL);
+    assert.equal(b.argv.at(-2), "--", "-- ends Chrome's switches before its page");
+    assert.equal(start(b.argv.at(-1) ?? "").target, ENROLL);
+  });
+
+  // The address the screen enrols at carries its token, and any account on the Mac
+  // can read any process's arguments (ps). So the browser is given a start page that
+  // holds it, and every program the launcher starts is noted to show none was given it.
+  describe("the device token", () => {
+    const START_MISSING = (dir: string) =>
+      `[kiosk] could not write ${dir}/start.html as ${os.userInfo().username}, so there is nothing to open; run the installer again while this account is logged in`;
+
+    for (const chrome of [false, true]) {
+      it(`is on no program's command line and in no output, and reaches ${chrome ? "Chrome" : "Safari"} through a start page only this account can read`, () => {
+        const s = stateDir();
+        const b = boot(s, [[A_CLAIMED]], { chrome });
+        const started = b.calls.split("\n").filter((c) => c.includes(TOKEN));
+        assert.deepEqual(started, [], "a program was started with the token");
+        assert.ok(!b.argv.some((a) => a.includes(TOKEN)), JSON.stringify(b.argv));
+        assert.ok(![b.log, b.stdout, ...b.syslog, ...b.probes].some((t) => t.includes(TOKEN)), "the token was printed");
+        // The notes are real: the token file was read, and cleaned, by programs noted here.
+        assert.ok(b.calls.includes(`cat\x1f${s.dir}/token\n`), b.calls);
+        assert.ok(b.calls.includes("tr\x1f-cd\x1fA-Za-z0-9._:-\n"), b.calls);
+        const page = b.argv.at(-1) ?? "";
+        const file = path.join(s.dir, "start.html");
+        assert.equal(fileURLToPath(page), file);
+        assert.equal(start(page).target, ENROLL, "the page holds the address with the token");
+        assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      });
+    }
+
+    it("makes the start page anew, so one left readable by others is not reused", () => {
+      const s = stateDir();
+      const file = path.join(s.dir, "start.html");
+      fs.writeFileSync(file, "old", { mode: 0o644 });
+      const b = boot(s, [[A_CLAIMED]]);
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      assert.equal(target(b), ENROLL);
+    });
+
+    it("says so, and opens nothing, when it cannot write its start page", { skip: process.getuid?.() === 0 && "root writes anywhere" }, () => {
+      const s = stateDir();
+      fs.writeFileSync(path.join(s.dir, "server"), "http://192.0.2.10:8788\n");
+      fs.chmodSync(s.dir, 0o555);
+      let b: Boot;
+      try {
+        b = boot(s, []);
+      } finally {
+        fs.chmodSync(s.dir, 0o755);
+      }
+      assert.equal(b.status, 1);
+      assert.deepEqual(b.argv, [], "a browser was opened");
+      assert.equal(b.log, START_MISSING(s.dir));
+      assert.deepEqual(b.syslog, [`-t stage-utility-kiosk ${START_MISSING(s.dir)}`]);
+      assert.ok(!b.calls.includes(TOKEN), b.calls);
+    });
+
+    it("says so when it cannot read its token, and opens the page without one", () => {
+      const s = stateDir();
+      fs.rmSync(path.join(s.dir, "token"));
+      const b = boot(s, [[A_CLAIMED]]);
+      const said = `[kiosk] ${s.dir}/token is missing, empty or not readable by ${os.userInfo().username}, so this screen opens without its token and the server cannot show anything on it; run the installer again while this account is logged in`;
+      assert.equal(b.log, said);
+      assert.deepEqual(b.syslog, [`-t stage-utility-kiosk ${said}`]);
+      assert.equal(target(b), `${A}/enroll?device=dev-1`);
+    });
+
+    it("puts only cleaned device id and token text in the start page, so a quote in either cannot end its string", () => {
+      const s = stateDir();
+      fs.writeFileSync(path.join(s.dir, "device-id"), 'dev"-1\n');
+      fs.writeFileSync(path.join(s.dir, "token"), 'ffff"ffff');
+      assert.equal(target(boot(s, [[A_CLAIMED]])), `${A}/enroll?device=dev-1&token=ffffffff`);
+    });
+
+    // install-linux.sh's test runs this page with the server down; the two are one page.
+    it("is the same start page as install-linux.sh's", () => {
+      const page = (script: string) => {
+        const found = [...fs.readFileSync(script, "utf8").matchAll(/<<PAGE[^\n]*\n([\s\S]*?)\nPAGE\n/g)];
+        assert.equal(found.length, 1, `${path.basename(script)} writes ${found.length} start pages`);
+        return found[0][1];
+      };
+      assert.equal(page(MAC), page(LINUX));
+    });
   });
 
   it("is clean under ShellCheck as written", { skip: !has("shellcheck") && "shellcheck is not installed" }, () => {
