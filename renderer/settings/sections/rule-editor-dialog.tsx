@@ -14,8 +14,8 @@
 // asked the operator to know which of the two identical-looking forms owned
 // each setting.
 //
-// The field components below are MOVED here from automation-section.tsx
-// unchanged: the rules list still renders the collapsed row, and the editor is
+// The field components (param-fields.tsx, cue-pair-fields.tsx) were MOVED from
+// automation-section.tsx unchanged: the rules list still renders the collapsed row, and the editor is
 // only ever mounted by this dialog, so the two files split along that line.
 
 import { sameJson } from "@main/services/canonical-json";
