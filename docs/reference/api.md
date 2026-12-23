@@ -611,7 +611,7 @@ same dispatcher.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/update/status` \| `/api/update/notices` | Where the updater is / `{justUpdated}`, the notice waiting to be shown (`null` once dismissed, or once the update it names failed or stalled) |
+| GET | `/api/update/status` \| `/api/update/notices` | Where the updater is / `{justUpdated}`, the notice waiting to be shown (`null` once dismissed, or once the update it names failed or stalled; a notice for a version other than the one running is discarded, with an `[updater]` log line, and never returned) |
 | POST | `/api/update/check` | Ask now. Unlike the scheduled check, this always reports |
 | POST | `/api/update/apply` \| `/api/update/track` | Install / switch tracks (`{branch: "main" \| "beta"}`; `400` without a string `branch`). Either takes `{override: true}`, below |
 | GET | `/api/update/lock` | `{active, reasons}` — why an update would be refused right now: a service under way, or, with Planning Center set up, a service state not yet known (`"A PCO service, if one is live (Planning Center's service times or live state have not been read since the server started, or a read of them is failing)"`) |
@@ -661,8 +661,8 @@ directory: full, or not writable), with the cause on an `[archive]` line.
 **`/api/update/apply`, `/api/update/track`, `/api/update/restart`, `/api/config/import` and
 `/api/config/snapshots/:id/recall` answer `409`** —
 `{error: "locked", locked: true, reasons}` — while a service is under way, as
-`GET /api/update/lock` reports it. Pass `{override: true}` to go anyway; an
-override that goes ahead is logged on `[updater]`. A config import reads `override`
+`GET /api/update/lock` reports it. Pass `{override: true}` to go anyway. A refusal
+and an override are each logged on `[updater]`, once, with the reasons (an override's line also names the recorders with a record open). A config import reads `override`
 only from the `{bundle}` wrapper, as it does `replacesOriginal`.
 
 **Kiosk devices** — see [Kiosk devices](../kiosk-devices.md).

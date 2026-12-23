@@ -22,7 +22,9 @@ import type { PcoLiveDTO } from "../types/live.js";
 
 tempDataDir("stage-service-activity-", { home: true });
 
-const { restartLock, serviceActivity, serviceActivityOf } = await import("./service-activity.js");
+const { RECENTLY_RECORDING, restartLock, serviceActivity, serviceActivityOf } = await import("./service-activity.js");
+const { SERVICE_GAP_MS } = await import("./service-recorder.js");
+const { updater } = await import("./updater.js");
 const { STATE_UNKNOWN, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
 const { stageController } = await import("./stage-controller.js");
 const { pcoHttp } = await import("./pco-http.js");
@@ -44,7 +46,7 @@ const { pcoServicesApi } = await import("./pco-services-api.js");
 
 type Ctl = { lastLive: unknown; liveStale: boolean; state: Record<string, unknown> };
 const ctl = stageController as unknown as Ctl;
-const recorders = [splRecorder, attendanceRecorder, serviceTimelineRecorder] as unknown as { current: unknown }[];
+const recorders = [splRecorder, attendanceRecorder, serviceTimelineRecorder] as unknown as { current: unknown; lastLiveAt: number }[];
 
 const NOW = new Date();
 const DAY = 24 * 60 * 60_000;
@@ -65,10 +67,10 @@ const IN_AN_ITEM = {
 const OPEN_RECORD = { endedAt: null };
 const CLOSED_RECORD = { endedAt: at(-60_000) };
 
-let saved: { lastLive: unknown; liveStale: boolean; state: Record<string, unknown>; account: [string | null, string | null]; current: unknown[] };
+let saved: { lastLive: unknown; liveStale: boolean; state: Record<string, unknown>; account: [string | null, string | null]; current: unknown[]; ticks: number[] };
 
 beforeEach(() => {
-  saved = { lastLive: ctl.lastLive, liveStale: ctl.liveStale, state: ctl.state, account: [null, null], current: recorders.map((r) => r.current) };
+  saved = { lastLive: ctl.lastLive, liveStale: ctl.liveStale, state: ctl.state, account: [null, null], current: recorders.map((r) => r.current), ticks: recorders.map((r) => r.lastLiveAt) };
   // No Planning Center credentials: the service times count as known, so only "under way" can hold anything.
   saved.account = setPcoAccount(pcoHttp, null, null);
   ctl.state = {
@@ -77,7 +79,11 @@ beforeEach(() => {
     autoUpdateMachines: true,
   };
   serviceWindow.setWindows([]);
-  for (const r of recorders) r.current = null;
+  for (const r of recorders) {
+    r.current = null;
+    // No recorder has ticked: a recent tick is a hold of its own (RECENTLY_RECORDING), set by the tests that mean it.
+    r.lastLiveAt = 0;
+  }
 });
 
 afterEach(() => {
@@ -85,7 +91,10 @@ afterEach(() => {
   ctl.liveStale = saved.liveStale;
   ctl.state = saved.state;
   setPcoAccount(pcoHttp, ...saved.account);
-  recorders.forEach((r, i) => (r.current = saved.current[i]));
+  recorders.forEach((r, i) => {
+    r.current = saved.current[i];
+    r.lastLiveAt = saved.ticks[i];
+  });
   serviceWindow.setWindows([]);
 });
 
@@ -211,7 +220,7 @@ describe("whether a service is under way, as every restart and deploy asks it", 
 
   it("names every reason, in order", () => {
     assert.deepEqual(
-      serviceActivityOf({ live: IN_AN_ITEM as never, stale: false, nowMs: NOW.getTime(), spl: OPEN_RECORD, attendance: OPEN_RECORD, timeline: OPEN_RECORD }).reasons,
+      serviceActivityOf({ live: IN_AN_ITEM as never, stale: false, nowMs: NOW.getTime(), spl: OPEN_RECORD, attendance: OPEN_RECORD, timeline: OPEN_RECORD, ticks: { spl: 0, attendance: 0, timeline: 0 } }).reasons,
       ["A PCO service is live", "SPL is recording", "Attendance is recording", "Service history is recording"],
     );
   });
@@ -474,5 +483,178 @@ describe("an unknown service state holds every update for 30 minutes, then none"
     const m = await machine("mac-live");
     assert.equal(m.update, false, m.reason);
     assert.equal(deployerDeps.serviceActivity().active, true);
+  });
+});
+
+// An open record whose reading no longer counts (more than 12 hours past its start;
+// Planning Center off, its credentials cleared or the plan unfollowed) still holds every update and restart
+// while its recorder ticked within SERVICE_GAP_MS, the gap that separates one
+// occurrence from the next (isRecording reads the same). Past the gap it stops, so a
+// record nothing ticks (3411959f6: "is not, for a record left open when the plan was
+// unfollowed ...") never holds for good.
+describe("an open record nothing reads any more holds while its recorder ticked within the gap", () => {
+  const MIN = 60_000;
+  const GAP_MIN = SERVICE_GAP_MS / MIN;
+  /** Each update and restart, as it would go at `now`: held is true. */
+  async function held(t: TestContext, now: number): Promise<Record<string, boolean>> {
+    const u = updater as unknown as Record<string, unknown>;
+    const realRestart = u.restart;
+    u.restart = () => ({ phase: "idle" });
+    t.after(() => (u.restart = realRestart));
+    const lock = (await callRoute(systemRoutes, "/api/update/lock")).json as { active: boolean };
+    const restart = await callRoute(systemRoutes, "/api/update/restart", { method: "POST", body: {}, headers: { host: "127.0.0.1:8788" } });
+    const script = (await callRoute(systemRoutes, "/api/update/may-restart")).json as { mayRestart: boolean };
+    const machine = await callRoute(kioskDeviceRoutes, `/api/machine-updates/check?machine=mac-gap&platform=macos&have=0.0.1`);
+    return {
+      "update lock": lock.active,
+      restart: restart.status === 409,
+      "update script restart": !script.mayRestart,
+      "auto-update": !stageController.shouldAutoApply(1, new Date(now)).apply,
+      "page deploy": deployerDeps.serviceActivity().active,
+      "machine update": (machine.json as { update: boolean }).update === false,
+    };
+  }
+  const all = (v: boolean) => ({ "update lock": v, restart: v, "update script restart": v, "auto-update": v, "page deploy": v, "machine update": v });
+
+  /** The clock past the unknown hold, so not knowing holds nothing; the scheduled hour is this one. */
+  const clockPastHold = (t: TestContext): number => {
+    const now = Math.max(Date.now(), stageController.unknownHoldEndsAt()) + MIN;
+    t.mock.timers.enable({ apis: ["Date"], now });
+    ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now).hour } };
+    return now;
+  };
+  const iso = (now: number, ms: number) => new Date(now + ms).toISOString();
+
+  const CASES: [string, (t: TestContext, now: number) => void][] = [
+    ["a kept reading more than 12 hours past its start", (_t, now) => {
+      setPcoAccount(pcoHttp, "app", "secret");
+      ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1" };
+      ctl.lastLive = { ...IN_AN_ITEM, serviceTimeStartsAt: iso(now, -14 * 60 * MIN), liveStartAt: iso(now, -14 * 60 * MIN) };
+      ctl.liveStale = true;
+    }],
+    ["Planning Center turned off, its credentials cleared or the plan unfollowed", () => {
+      setPcoAccount(pcoHttp, null, null);
+      ctl.lastLive = null;
+    }],
+  ];
+
+  for (const [what, setUp] of CASES) {
+    describe(what, () => {
+      const at = (t: TestContext, tickedMinAgo: number | null, recordOpen: boolean) => {
+        captureConsole(t, "log", "warn", "error");
+        const now = clockPastHold(t);
+        setUp(t, now);
+        t.after(() => serviceWindow.setWindows([]));
+        for (const r of recorders) {
+          r.current = recordOpen ? OPEN_RECORD : CLOSED_RECORD;
+          r.lastLiveAt = tickedMinAgo === null ? 0 : now - tickedMinAgo * MIN;
+        }
+        return now;
+      };
+
+      it("holds every update and restart, record open and its recorder ticked a minute ago", async (t) => {
+        const now = at(t, 1, true);
+        assert.deepEqual(serviceActivity(), { active: true, reasons: [RECENTLY_RECORDING] });
+        assert.deepEqual(await held(t, now), all(true));
+      });
+
+      it(`holds none, record open and its recorder last ticked ${GAP_MIN + 1} minutes ago: nothing is ticking it`, async (t) => {
+        const now = at(t, GAP_MIN + 1, true);
+        assert.deepEqual(serviceActivity(), { active: false, reasons: [] });
+        assert.deepEqual(await held(t, now), all(false));
+      });
+
+      it("holds none with no record open, however recent the tick", async (t) => {
+        const now = at(t, 1, false);
+        assert.deepEqual(serviceActivity(), { active: false, reasons: [] });
+        assert.deepEqual(await held(t, now), all(false));
+      });
+    });
+  }
+
+  it(`says it was recording within the last ${GAP_MIN} minutes`, () => {
+    assert.equal(RECENTLY_RECORDING, "A recording was active within the last 10 minutes");
+  });
+});
+
+// Ticks count from the server's start: every recorder's last tick is 0 after a boot,
+// so a record resumed at boot, and not yet read since, is never held by the 10-minute
+// rule (no tick to be recent). The 30-minute unknown hold covers it from the start,
+// and the first reading brings the ordinary rule: an open record counts while there
+// is a reading to close it by.
+describe("a record open after a restart, before any tick", () => {
+  const MIN = 60_000;
+  it("is not held by the 10-minute rule: the unknown hold covers it, then the reading rule", (t) => {
+    captureConsole(t, "log", "warn", "error");
+    setPcoAccount(pcoHttp, "app", "secret");
+    ctl.lastLive = null;
+    serviceWindow.markUnknown();
+    t.after(() => serviceWindow.setWindows([]));
+    for (const r of recorders) {
+      r.current = OPEN_RECORD;
+      assert.equal(r.lastLiveAt, 0, "a recorder starts a server with no tick");
+    }
+    assert.deepEqual(serviceActivity(), { active: false, reasons: [] }, "not held by the recorders' ticks");
+    assert.deepEqual(restartLock(), { active: true, reasons: [STATE_UNKNOWN] }, "held by not knowing");
+    t.mock.timers.enable({ apis: ["Date"], now: stageController.unknownHoldEndsAt() + MIN });
+    assert.deepEqual(restartLock(), { active: false, reasons: [] }, "past the 30 minutes, nothing holds it");
+    // The first reading: the record counts while there is a reading to close it by.
+    const reading = serviceActivityOf({ live: IN_AN_ITEM as never, stale: false, nowMs: Date.now(), spl: OPEN_RECORD, attendance: null, timeline: null, ticks: { spl: 0, attendance: 0, timeline: 0 } });
+    assert.deepEqual(reading.reasons, ["A PCO service is live", "SPL is recording"]);
+  });
+});
+
+// When the update lock lets an update or restart through while a recorder still
+// holds a record open (nothing reads or ticks the record), [updater] says so once
+// for that action, naming the recorders and nothing in the record. An override is
+// one line, naming both: that the lock was overridden and which records were open.
+describe("an update or restart the lock let through with a record still open says so on [updater]", () => {
+  const LINE = (action: string, recorders: string, why: RegExp) =>
+    new RegExp(`^\\[updater\\] ${action} let through with a record still open \\(${recorders}\\): ${why.source}$`);
+  const NOT_HELD = /the update lock does not hold it: no live reading it trusts, and no recorder ticked in the last 10 minutes/;
+  const u = updater as unknown as Record<string, unknown>;
+  /** Every way to go ahead, stubbed short of restarting: what each said, in order. */
+  async function goAhead(t: TestContext, override: boolean): Promise<void> {
+    const real = { restart: u.restart, checkForUpdate: u.checkForUpdate, applyUpdate: u.applyUpdate };
+    t.after(() => Object.assign(u, real));
+    u.restart = () => ({ phase: "idle" });
+    u.checkForUpdate = async () => ({ behind: 1 });
+    u.applyUpdate = async () => ({ phase: "idle" });
+    const restart = await callRoute(systemRoutes, "/api/update/restart", { method: "POST", body: override ? { override: true } : {}, headers: { host: "127.0.0.1:8788" } });
+    assert.equal(restart.status, 200, restart.body);
+    if (override) return;
+    assert.equal(((await callRoute(systemRoutes, "/api/update/may-restart")).json as { mayRestart: boolean }).mayRestart, true);
+    await (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick(NOW);
+  }
+
+  it("the lock let it: Restart, an update script's restart and the auto-update each say so once", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    // Planning Center off with a record open and no recent tick: nothing holds it.
+    ctl.lastLive = null;
+    for (const r of recorders) r.current = OPEN_RECORD;
+    await goAhead(t, false);
+    const said = lines.filter((l) => / let through with a record still open /.test(l));
+    assert.equal(said.length, 3, lines.join("\n"));
+    const all = "SPL, attendance, service history";
+    assert.match(said[0], LINE("Restart", all, NOT_HELD));
+    assert.match(said[1], LINE("An update script's restart", all, NOT_HELD));
+    assert.match(said[2], LINE("The scheduled auto-update", all, NOT_HELD));
+  });
+
+  it("an override is one line: the lock was overridden, and the recorders with a record open", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    ctl.lastLive = IN_AN_ITEM;
+    recorders[0].current = OPEN_RECORD;
+    await goAhead(t, true);
+    const said = lines.filter((l) => /^\[updater\] Restart /.test(l));
+    assert.deepEqual(said, ["[updater] Restart let through while a service is under way (A PCO service is live, SPL is recording): the update lock was overridden, as asked; record open: SPL"]);
+  });
+
+  it("nothing is said with no record open", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    ctl.lastLive = null;
+    for (const r of recorders) r.current = CLOSED_RECORD;
+    await goAhead(t, false);
+    assert.deepEqual(lines.filter((l) => /record still open/.test(l)), []);
   });
 });

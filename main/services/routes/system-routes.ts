@@ -6,28 +6,34 @@ import { optionalOneLine } from "../field-rules.js";
 import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, readObjectBody, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields, requiredField } from "./context.js";
 import { stageController } from "../stage-controller.js";
 import { updater } from "../updater.js";
-import { updateNoticesStore } from "../update-notices-store.js";
-import { dismissJustUpdated, runningReleaseNotes } from "../update/running-notes.js";
+import { dismissJustUpdated, pendingJustUpdated, runningReleaseNotes } from "../update/running-notes.js";
 import { exitForRestart, type RelaunchPrep } from "../update/relaunch.js";
 import { backupScheduler } from "../backup-scheduler.js";
 import { configSnapshot, MAX_SNAPSHOTS, type RestoreOptions } from "../config-snapshot.js";
 import type { ClearedCredential } from "../restore-credentials.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
-import { restartLock } from "../service-activity.js";
+import { openRecorders, restartLock, sayRecordOpen } from "../service-activity.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { isUpdateMode } from "../../types/state.js";
 import { isBackupDestination, MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rules.js";
 
 /** The update lock: 409 `locked` while a service is under way (or its state is not
- *  known) unless `override: true`; an override is logged. True when it may go ahead. */
+ *  known) unless `override: true`. A refusal and an override are each logged, once. True when the lock lets
+ *  it through: the route may still refuse its own input after, so what is logged says "let through". */
 function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string): boolean {
   const lock = restartLock();
-  if (!lock.active) return true;
+  if (!lock.active) {
+    sayRecordOpen(action);
+    return true;
+  }
   if (body.override !== true) {
+    console.warn(`[updater] ${scrub(action)} refused while a service is under way (${scrub(lock.reasons.join(", "))}): the update lock holds it; answered 409 with the reasons`);
     json(c.res, { error: "locked", locked: true, reasons: lock.reasons }, 409);
     return false;
   }
-  console.warn(`[updater] ${scrub(action)} went ahead while a service is under way (${scrub(lock.reasons.join(", "))}): the update lock was overridden, as asked`);
+  const records = openRecorders();
+  const open = records.length > 0 ? `; record open: ${records.join(", ")}` : "";
+  console.warn(`[updater] ${scrub(action)} let through while a service is under way (${scrub(lock.reasons.join(", "))}): the update lock was overridden, as asked${scrub(open)}`);
   return true;
 }
 
@@ -62,7 +68,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "GET" && pathname === "/api/update/notices") {
-      json(res, { justUpdated: (await updateNoticesStore.load()).justUpdated });
+      json(res, { justUpdated: await pendingJustUpdated() });
       return;
     }
 
@@ -97,7 +103,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
         console.warn(
           `[updater] an update script asked to restart the server while a service is under way (${scrub(lock.reasons.join(", "))}); held: the new build is installed and waits for a restart`,
         );
-      }
+      } else sayRecordOpen("An update script's restart");
       json(res, { mayRestart: !lock.active, reasons: lock.reasons });
       return;
     }
