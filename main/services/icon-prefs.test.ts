@@ -105,13 +105,12 @@ describe("what the operator set is still there after a restart", () => {
     // The calls taking a computed object rather than a literal, by the method
     // they are in, sorted, one per line: a new one is a set of keys this scan
     // cannot see. init and setBranding pass stored branding images;
-    // commitSetting passes on the literal its callers gave it (read above, at
-    // those calls); clearPlan passes NO_PLAN, whose four keys applyPlan writes
-    // literally too.
+    // commitSetting and saveFollowed pass on the literal their callers gave
+    // them (read above, at those calls).
     assert.deepEqual(dynamic, [
-      "clearPlan",
       "commitSetting",
       "init",
+      "saveFollowed",
       "setBranding",
     ], "a settings write this scan cannot read the keys of");
   });
@@ -126,9 +125,10 @@ const withoutComments = (src: string): string =>
     .map((l) => (/^\s*(\/\/|\*|\/\*)/.test(l) ? "" : l))
     .join("\n");
 
-/** The two ways the controller writes settings.json: the store's patch, and
- *  commitSetting, which assigns the state and patches the same keys. */
-const MARKS = ["settingsStore.patch(", "this.commitSetting("];
+/** The three ways the controller writes settings.json: the store's patch,
+ *  commitSetting, which assigns the state and patches the same keys, and
+ *  saveFollowed, which saves the plan followed and hands a failure back. */
+const MARKS = ["settingsStore.patch(", "this.commitSetting(", "this.saveFollowed("];
 
 /**
  * Every `settingsStore.patch({…})` and `this.commitSetting({…})` object in the
