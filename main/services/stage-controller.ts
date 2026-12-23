@@ -66,6 +66,8 @@ import {
 import { plural } from "./plural.js";
 import { createHash, randomUUID } from "crypto";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { logUpdateEvent } from "./update-log.js";
+import { retryHeld } from "./update/availability.js";
 import { appTimeZone, clockWithDayOf, hostTimeZone, isValidTimeZone, setAppTimeZone, startOfZonedDay, zonedDateKey, zonedParts } from "./app-timezone.js";
 import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
@@ -4030,6 +4032,8 @@ export class StageController {
    * store for one flag would be a backup entry for an observation.
    */
   private updateOwed: "live" | "window" | null = null;
+  /** The failed update the schedule last said it would not retry, so the hourly check says it once. */
+  private retryHeldSaid: string | null = null;
 
   private async updateCheckTick(now: Date = new Date()): Promise<void> {
     try {
@@ -4038,7 +4042,12 @@ export class StageController {
     await announceIfNew(updater.getStatus());
       // Nothing to pull, or nothing automatic: nothing is owed.
       if (this.state.autoUpdate.mode === "manual" || status.behind <= 0) this.updateOwed = null;
-      const decision = this.shouldAutoApply(status.behind, now);
+      const decision = this.shouldAutoApply(status.behind, now, retryHeld(status));
+      const failed = !decision.apply && decision.why === "failed" ? status.failedUpdate : undefined;
+      if (failed && this.retryHeldSaid !== `${failed.tag} ${failed.failedAt}`) {
+        logUpdateEvent(scrub(`not retrying ${failed.tag} automatically, it failed at ${clockWithDayOf(Date.parse(failed.failedAt), now.getTime())}; Try again in Settings`));
+      }
+      this.retryHeldSaid = failed ? `${failed.tag} ${failed.failedAt}` : null;
       // Said once per decision: when it becomes owed, and if what holds it changes. The hourly checks in between say nothing.
       if (!decision.apply && (decision.why === "window" || decision.why === "live") && this.updateOwed !== decision.why) {
         this.updateOwed = decision.why;
@@ -4069,7 +4078,7 @@ export class StageController {
   /** Auto-apply gate: enabled + something to pull + inside the scheduled
    *  day/hour + no service under way + outside every cached service window
    *  (auto-apply-gate.ts). */
-  shouldAutoApply(behind: number, now: Date): AutoApplyDecision {
+  shouldAutoApply(behind: number, now: Date, retryHeld = false): AutoApplyDecision {
     return autoApplyDecision({
       cfg: this.state.autoUpdate,
       behind,
@@ -4077,6 +4086,7 @@ export class StageController {
       serviceLive: this.serviceActivity().active,
       windowUntil: serviceWindow.activeUntil(now.getTime()),
       owed: this.updateOwed !== null,
+      retryHeld,
       // The APP's zone. On a UTC host "Monday 03:00" fires at 22:00 Sunday in
       // Chicago — i.e. an unattended restart in the middle of an evening service.
       now: zonedParts(now.getTime()),

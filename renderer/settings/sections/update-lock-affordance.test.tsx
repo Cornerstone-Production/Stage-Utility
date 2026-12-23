@@ -65,6 +65,8 @@ let tracks: Record<string, unknown>[] = [];
 let trackReplies: { status: number; json: unknown }[] = [];
 /** What handleApplyUpdate hands back, in order: a 409's reasons, or null. */
 let applyReplies: (string[] | null)[] = [];
+/** POSTs to /api/update/failed/dismiss. */
+let dismissals = 0;
 
 (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: { method?: string; body?: string }) => {
   // The live-update subscription is nobody's read; see isPlumbing.
@@ -73,6 +75,10 @@ let applyReplies: (string[] | null)[] = [];
     tracks.push(init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {});
     const r = trackReplies.shift() ?? { status: 200, json: { phase: "updating" } };
     return { ok: r.status < 400, status: r.status, statusText: "", json: async () => r.json, text: async () => JSON.stringify(r.json) };
+  }
+  if (init?.method === "POST" && url.includes("/api/update/failed/dismiss")) {
+    dismissals++;
+    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
   }
   if (init?.method === "POST" && url.includes("/api/update/restart")) {
     restarts.push(init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {});
@@ -93,7 +99,7 @@ const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index
 const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-beforeEach(() => { cleanup(); reads.reset(); lockReply = { active: false, reasons: [] }; restarts = []; restartReplies = []; tracks = []; trackReplies = []; applyReplies = []; });
+beforeEach(() => { cleanup(); reads.reset(); lockReply = { active: false, reasons: [] }; restarts = []; restartReplies = []; tracks = []; trackReplies = []; applyReplies = []; dismissals = 0; });
 afterEach(async () => { cleanup(); await settle(); });
 
 /** Every apply the panel asked for, with the override flag it passed. */
@@ -435,3 +441,49 @@ describe("Switch track refused because the chosen track has no signed release", 
   });
 });
 
+
+// update.sh moves the checkout before it builds, so a failed build left the panel
+// reading the new release as running and "Up to date", with nothing offered.
+// The server's side (what it reports, what the schedule does) is in
+// main/services/updater-install-kinds.test.ts; this is what the panel draws of it.
+describe("after a failed update", () => {
+  const failed = {
+    restartPending: false,
+    lastResult: { ok: false, finishedAt: "2020-01-02T03:00:00.000Z", log: "[update] npm run build\n[update] npm run build failed" },
+    failedUpdate: { tag: "v9.9.10", failedAt: "2020-01-02T03:00:00.000Z", dismissed: false },
+  } satisfies Partial<UpdateStatus>;
+  const notice = () => screen.getByText((_, el) => el?.tagName === "SPAN" && /^The update to v9\.9\.10 failed/.test(el.textContent ?? ""));
+
+  test("names the release that failed, what still runs and why, and Try again runs it", async () => {
+    await mount(failed);
+    assert.match(notice().textContent ?? "", /^The update to v9\.9\.10 failed \(.+\); still running v9\.9\.9\. \[update\] npm run build failed$/);
+    assert.equal(button("Try again").disabled, false);
+    fireEvent.click(button("Try again"));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Try again" }));
+    await eventually(() => assert.deepEqual(applied, [undefined]));
+  });
+
+  test("after a restart onto the half-installed release, Try again is still offered", async () => {
+    // HEAD and package.json name the release that failed, so nothing counts as behind.
+    await mount({ ...failed, version: "9.9.10", currentTag: "v9.9.10", releasesBehind: 0, behind: 0 });
+    assert.doesNotMatch(notice().textContent ?? "", /still running/);
+    assert.equal(button("Try again").disabled, false, "the release that never finished building was not offered");
+  });
+
+  test("Dismiss hides the notice; the release stays offered", async () => {
+    await mount(failed);
+    fireEvent.click(button("Dismiss"));
+    await eventually(() => assert.equal(dismissals, 1));
+    cleanup();
+    await mount({ ...failed, failedUpdate: { ...failed.failedUpdate, dismissed: true } });
+    assert.doesNotMatch(document.body.textContent ?? "", /The update to v9\.9\.10 failed/, "a dismissed notice is still drawn");
+    assert.equal(button("Try again").disabled, false);
+  });
+
+  test("a newer release than the one that failed is an ordinary update", async () => {
+    await mount({ ...failed, targetTag: "v9.9.11", releasesBehind: 2 });
+    assert.ok(notice());
+    assert.equal(button("Update now").disabled, false);
+    assert.equal(screen.queryByRole("button", { name: "Try again" }), null);
+  });
+});

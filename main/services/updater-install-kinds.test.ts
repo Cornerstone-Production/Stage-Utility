@@ -59,6 +59,7 @@ const { platformAsset } = await import("./update/package-availability.js");
 const { BREW_PATHS } = await import("./update/homebrew-strategy.js");
 const { TarballStrategy } = await import("./update/tarball-strategy.js");
 const { updateNoticesStore } = await import("./update-notices-store.js");
+const { retryHeld } = await import("./update/availability.js");
 
 const asset = (tag: string) => {
   const a = platformAsset(tag.replace(/^v/, ""), process.platform, process.arch);
@@ -72,7 +73,7 @@ const RELEASES = parseReleases([
 
 /** git as a clean checkout on beta, one release behind; `dirty` makes status
  *  answer, `noTags` makes the tag listing fail, `offline` the fetch. */
-function checkoutGit(dirty: boolean, noTags = false, offline = false) {
+function checkoutGit(dirty: boolean, noTags = false, offline = false, head = () => "v1.10.0-beta.30") {
   return async (args: string[]): Promise<string> => {
     const a = args.join(" ");
     if (noTags && a.startsWith("tag --list")) throw new Error("fatal: malformed object name origin/beta");
@@ -81,7 +82,7 @@ function checkoutGit(dirty: boolean, noTags = false, offline = false) {
     if (a === "rev-parse --abbrev-ref HEAD") return "beta";
     if (a.startsWith("fetch")) return "";
     if (a.startsWith("tag --list")) return "v1.10.0-beta.31\nv1.10.0-beta.30";
-    if (a.startsWith("describe")) return "v1.10.0-beta.30";
+    if (a.startsWith("describe")) return head();
     if (a === "rev-parse --short HEAD") return "abc1234";
     if (a.startsWith("rev-parse --short")) return "def5678";
     if (a === "show -s --format=%cI HEAD") return "2026-08-12T00:00:00Z";
@@ -134,18 +135,22 @@ const PROTOCOL_KEYS = [
 
 const norm = (s: string) => s.split(APP_ROOT).join("<root>").split(TMP).join("<data>").replace(process.platform, "<platform>");
 
-function updaterFor(checkout: boolean, opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[] } = {}) {
+function updaterFor(
+  checkout: boolean,
+  opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[]; head?: () => string; version?: string; onSpawn?: (env: Record<string, string>) => void } = {},
+) {
   const spawned = opts.spawned ?? [];
   return new Updater({
-    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true, opts.offline === true) : noRepoGit,
+    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true, opts.offline === true, opts.head) : noRepoGit,
     fetchReleases: async () => RELEASES,
     fetchTagCommit: async () => "a".repeat(40),
     fetchTap: async () => new Response('class StageUtilityBeta < Formula\n  version "1.10.0-beta.31"\nend\n'),
-    version: () => "1.10.0-beta.30",
+    version: () => opts.version ?? "1.10.0-beta.30",
     pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
     stallMs: 60_000,
     spawn: ((command: string, args: string[], o: { cwd: string; env: Record<string, string> }) => {
       spawned.push({ command, args, cwd: o.cwd, env: o.env });
+      opts.onSpawn?.(o.env);
       return { unref() {}, on() {}, once() {} };
     }) as never,
   });
@@ -568,6 +573,111 @@ describe("the restart decision, once the script reports", () => {
     assert.equal(s.step, null);
     assert.equal(s.lastResult?.ok, false);
     assert.equal(s.lastResult?.log, "npm ci failed");
-    assert.ok(lines.includes("[updater] update FAILED — server left running on the current version (see update.log)"), JSON.stringify(lines));
+    assert.ok(lines.includes("[updater] update to v1.10.0-beta.31 FAILED — server left running on the current version (see update.log)"), JSON.stringify(lines));
+  });
+});
+
+// ---- a checkout after an update that failed ---------------------------------
+
+// update.sh moves the checkout to the release before it installs and builds, so a
+// build that fails leaves HEAD on the new release under a server still running the
+// old one. The panel must say what runs, that the update failed and why, and offer
+// it again; only the operator retries it (the schedule's side is in
+// stage-controller.service-times-known.test.ts).
+describe("a checkout after an update that failed", () => {
+  const OLD = "v1.10.0-beta.30";
+  const NEW = "v1.10.0-beta.31";
+  let head = OLD;
+  let outcome: "fail" | "ok" = "fail";
+  const script = (env: Record<string, string>) => {
+    if (outcome === "fail") head = NEW; // the move happens before the build that fails
+    fs.writeFileSync(
+      env.STAGE_UPDATE_RESULT,
+      JSON.stringify({ ok: outcome === "ok", finishedAt: new Date().toISOString(), log: outcome === "ok" ? "" : "[update] npm run build\n[update] npm run build failed" }),
+    );
+  };
+  const make = (spawned: Spawned[] = [], version?: string) => updaterFor(true, { head: () => head, spawned, version, onSpawn: script });
+
+  beforeEach(async () => {
+    head = OLD;
+    outcome = "fail";
+    declare("git");
+    await updateNoticesStore.save({ ...(await updateNoticesStore.load()), justUpdated: null, lastAttempt: null });
+  });
+
+  /** An updater whose apply of NEW has just failed. */
+  async function failedOnce(t: TestContext, spawned: Spawned[] = []) {
+    const lines = captureConsole(t, "log", "warn");
+    const u = make(spawned);
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
+    return { u, lines };
+  }
+
+  it("shows the version still running, the failure and its reason, and still offers the release", async (t: TestContext) => {
+    const { u, lines } = await failedOnce(t);
+    const s = await u.checkForUpdate();
+    assert.equal(s.currentTag, OLD, "the moved HEAD was reported as running");
+    assert.equal(s.targetTag, NEW);
+    assert.equal(s.releasesBehind, 1, "the release that failed read as installed, so nothing was offered");
+    assert.deepEqual(s.failedUpdate, { tag: NEW, failedAt: s.lastResult?.finishedAt, dismissed: false });
+    assert.match(s.lastResult?.log ?? "", /npm run build failed$/);
+    assert.equal(retryHeld(s), true);
+    assert.ok(lines.includes(`[updater] update to ${NEW} FAILED — server left running on the current version (see update.log)`), JSON.stringify(lines));
+  });
+
+  it("Try again runs the same release, says so, and a second failure keeps it offered", async (t: TestContext) => {
+    const spawned: Spawned[] = [];
+    const { u, lines } = await failedOnce(t, spawned);
+    const first = u.getStatus().failedUpdate?.failedAt;
+    await new Promise((r) => setTimeout(r, 5));
+    await u.applyUpdate();
+    assert.equal(spawned.length, 2);
+    assert.equal(spawned[1].env.STAGE_UPDATE_TAG, NEW, "Try again ran another release");
+    assert.ok(lines.some((l) => l.startsWith(`[updater] trying ${NEW} again by hand; it failed at `)), JSON.stringify(lines));
+    await until(() => u.getStatus().phase === "idle", "the poller to read the second failure", 5000);
+    const s = await u.checkForUpdate();
+    assert.equal(s.failedUpdate?.tag, NEW);
+    assert.notEqual(s.failedUpdate?.failedAt, first, "the notice still names the first failure");
+    assert.equal(s.releasesBehind, 1);
+    assert.equal(retryHeld(s), true);
+  });
+
+  it("names the failed release after a restart, whether the restart came up on the old version or the moved tree", async (t: TestContext) => {
+    await failedOnce(t);
+    await updateNoticesStore.reload(); // what a new process reads
+    for (const version of [OLD, NEW].map((v) => v.slice(1))) {
+      const s = await make([], version).checkForUpdate();
+      assert.equal(s.failedUpdate?.tag, NEW, `a restart on ${version} forgot which release failed`);
+      assert.equal(s.currentTag, `v${version}`);
+      assert.equal(retryHeld(s), true, `a restart on ${version} let the schedule retry the release that failed`);
+    }
+  });
+
+  it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    const s = await u.dismissFailedUpdate();
+    assert.equal(s.failedUpdate?.dismissed, true);
+    assert.equal(retryHeld(s), true, "a dismiss let the schedule retry the release that failed");
+  });
+
+  it("an update that succeeds clears the failure", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    outcome = "ok";
+    await u.applyUpdate();
+    await until(() => u.getStatus().step === "restarting", "the poller to read the success", 5000);
+    assert.equal(u.getStatus().failedUpdate, undefined);
+  });
+
+  it("names no release on a packaged install, whose updates are retried as before", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("tarball");
+    const u = updaterFor(false, { onSpawn: script });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
+    assert.equal(u.getStatus().failedUpdate, undefined);
+    assert.equal(u.getStatus().lastResult?.ok, false);
   });
 });

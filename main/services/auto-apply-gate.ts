@@ -16,20 +16,25 @@ export interface AutoApplyInput {
   windowUntil: number | null;
   /** An earlier scheduled hour was declined for a window or a service under way, and nothing has applied since. */
   owed: boolean;
+  /** The release on offer is one whose update failed (availability.ts retryHeld): only the operator tries it again. */
+  retryHeld: boolean;
   /** `now` in the app's time zone. */
   now: Pick<ZonedParts, "weekday" | "hour">;
 }
 
-/** "window": the scheduled hour, or an owed update, fell inside a service window, the
- *  one decline worth a log line; the rest are the schedule doing its job. `late`: an
- *  owed update applying outside its scheduled hour. */
-export type AutoApplyDecision = { apply: true; late?: true } | { apply: false; why: "off" | "schedule" | "live" | "window" };
+/** "window": the scheduled hour, or an owed update, fell inside a service window.
+ *  "failed": the release it would apply already failed to install. Those two and
+ *  "live" are the declines worth a log line; the rest are the schedule doing its
+ *  job. `late`: an owed update applying outside its scheduled hour. */
+export type AutoApplyDecision = { apply: true; late?: true } | { apply: false; why: "off" | "schedule" | "failed" | "live" | "window" };
 
 export function autoApplyDecision(input: AutoApplyInput): AutoApplyDecision {
   const { cfg, now } = input;
   if (cfg.mode === "manual" || input.behind <= 0 || input.updating) return { apply: false, why: "off" };
   const scheduled = (cfg.dayOfWeek == null || now.weekday === cfg.dayOfWeek) && now.hour === cfg.hour;
   if (!scheduled && !input.owed) return { apply: false, why: "schedule" };
+  // A build that fails every time must not be rebuilt every week. A newer release is not held.
+  if (input.retryHeld) return { apply: false, why: "failed" };
   if (input.serviceLive) return { apply: false, why: "live" };
   if (input.windowUntil !== null) return { apply: false, why: "window" };
   return scheduled ? { apply: true } : { apply: true, late: true };

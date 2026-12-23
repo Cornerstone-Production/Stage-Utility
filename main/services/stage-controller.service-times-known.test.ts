@@ -196,6 +196,35 @@ describe("shouldAutoApply and the cached service windows", () => {
     assert.equal(stageController.shouldAutoApply(1, now).apply, true);
   });
 
+  // update.sh moves the checkout before it builds, so once the offer counts from the
+  // running version, a build that always fails would be rebuilt at every scheduled hour.
+  it("does not apply the release whose update failed, says so once, and applies a newer one", async (t) => {
+    setPcoAccount(pcoHttp, null, null);
+    serviceWindow.setWindows([]);
+    const lines = captureConsole(t, "log", "warn", "error");
+    const u = updater as unknown as Record<string, unknown>;
+    const realCheck = u.checkForUpdate;
+    const realApply = u.applyUpdate;
+    const applied: string[] = [];
+    const failedUpdate = { tag: "v2.0.0", failedAt: new Date(now.getTime() - 3_600_000).toISOString(), dismissed: false };
+    let targetTag = "v2.0.0";
+    u.checkForUpdate = async () => ({ behind: 3, targetTag, failedUpdate });
+    u.applyUpdate = async () => { applied.push(targetTag); };
+    t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
+    const tick = (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick.bind(stageController);
+    await tick(now);
+    await tick(now);
+    assert.deepEqual(applied, [], "the schedule applied the release that failed again");
+    assert.deepEqual(
+      lines.filter((l) => l.includes("not retrying")).map((l) => l.replace(/failed at .*;/, "failed at <time>;")),
+      ["[updater] not retrying v2.0.0 automatically, it failed at <time>; Try again in Settings"],
+      "said once per held release, not on every hourly check",
+    );
+    targetTag = "v2.1.0";
+    await tick(now);
+    assert.deepEqual(applied, ["v2.1.0"], "a newer release is a different version, and the schedule applies it");
+  });
+
   it("THE GUARD: with Planning Center not set up, nothing is unknown and nothing is held, boot included", () => {
     setPcoAccount(pcoHttp, null, null);
     ctl.lastLive = null;

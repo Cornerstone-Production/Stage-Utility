@@ -24,6 +24,17 @@ export interface UpdateNotices {
   justUpdated: JustUpdated | null;
   /** Keep notes only for the running release because capture may describe a release that never starts. */
   releaseNotes: KeptReleaseNotes | null;
+  /** The release the last update on a checkout set out to install, recorded as it
+   *  started. A failed result after `at` is that release's failure (Updater.getStatus). */
+  lastAttempt: UpdateAttempt | null;
+}
+
+export interface UpdateAttempt {
+  tag: string;
+  /** When the run started, ISO. */
+  at: string;
+  /** The operator dismissed the notice of its failure. The schedule still does not retry it. */
+  dismissed: boolean;
 }
 
 /** One release's notes, as What's new draws them. */
@@ -40,6 +51,7 @@ export const UPDATE_NOTICES_DEFAULT: UpdateNotices = {
   announcedTag: null,
   justUpdated: null,
   releaseNotes: null,
+  lastAttempt: null,
 };
 
 function sectionsOf(v: unknown): ReleaseSection[] {
@@ -76,12 +88,18 @@ function justUpdatedOf(v: unknown): JustUpdated | null {
   };
 }
 
+function attemptOf(v: unknown): UpdateAttempt | null {
+  if (!isRecord(v) || typeof v.tag !== "string" || typeof v.at !== "string") return null;
+  return { tag: v.tag, at: v.at, dismissed: v.dismissed === true };
+}
+
 function normalizeNotices(raw: unknown): UpdateNotices {
   if (!isRecord(raw)) return UPDATE_NOTICES_DEFAULT;
   return {
     announcedTag: typeof raw.announcedTag === "string" ? raw.announcedTag : null,
     justUpdated: justUpdatedOf(raw.justUpdated),
     releaseNotes: keptNotesOf(raw.releaseNotes),
+    lastAttempt: attemptOf(raw.lastAttempt),
   };
 }
 

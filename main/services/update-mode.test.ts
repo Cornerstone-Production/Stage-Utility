@@ -23,6 +23,7 @@ function shouldAutoApply(opts: {
   serviceLive: boolean;
   windowUntil?: number | null;
   owed?: boolean;
+  retryHeld?: boolean;
   dayOfWeek: number | null;
   hour: number;
   now: { weekday: number; hour: number };
@@ -34,6 +35,7 @@ function shouldAutoApply(opts: {
     serviceLive: opts.serviceLive,
     windowUntil: opts.windowUntil ?? null,
     owed: opts.owed ?? false,
+    retryHeld: opts.retryHeld ?? false,
     now: opts.now,
   }).apply;
 }
@@ -120,7 +122,7 @@ describe("the auto-apply gate", () => {
     // nothing live, and an unattended restart then is exactly what must not happen.
     const d = autoApplyDecision({
       cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 },
-      behind: 2, updating: false, serviceLive: false, windowUntil: Date.now() + 60_000, owed: false,
+      behind: 2, updating: false, serviceLive: false, windowUntil: Date.now() + 60_000, owed: false, retryHeld: false,
       now: { weekday: SUNDAY, hour: 3 },
     });
     assert.deepEqual(d, { apply: false, why: "window" });
@@ -128,12 +130,24 @@ describe("the auto-apply gate", () => {
 
   test("an owed update applies off its schedule once the window is closed and nothing is under way, and says it is late", () => {
     const owed = (over: Partial<Parameters<typeof autoApplyDecision>[0]>) =>
-      autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: SUNDAY, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, now: { weekday: SUNDAY, hour: 14 }, ...over });
+      autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: SUNDAY, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: false, now: { weekday: SUNDAY, hour: 14 }, ...over });
     assert.deepEqual(owed({}), { apply: true, late: true });
     assert.deepEqual(owed({ windowUntil: Date.now() + 60_000 }), { apply: false, why: "window" });
     assert.deepEqual(owed({ serviceLive: true }), { apply: false, why: "live" });
     assert.deepEqual(owed({ behind: 0 }), { apply: false, why: "off" });
     assert.deepEqual(owed({ owed: false }), { apply: false, why: "schedule" }, "off its schedule without being owed");
+  });
+
+  // update.sh moves the checkout before it builds, so a build that fails every time
+  // would be rebuilt at every scheduled hour, restart lock and all, for ever.
+  test("a release whose update failed is not applied again by the schedule, in its hour or owed", () => {
+    for (const mode of ["auto-install", "auto-full"] as const) {
+      assert.equal(shouldAutoApply({ ...base, mode, retryHeld: true }), false, `${mode} applied the release that failed again on its own`);
+    }
+    assert.deepEqual(
+      autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: true, now: { weekday: SUNDAY, hour: 3 } }),
+      { apply: false, why: "failed" },
+    );
   });
 
   test("outside every window, with nothing under way, the schedule applies", () => {

@@ -4,7 +4,7 @@
 // headings at all, where the same release on a packaged box showed Breaking /
 // New / Fixed. The grouping only exists in the release notes: a checkout has
 // history, so it built its changelog from commit subjects and never read them,
-// and `captureJustUpdated` stored `notes: []` — which is precisely the case the
+// and `recordLaunch` stored `notes: []` — which is precisely the case the
 // notice store's flat `lines` fallback covers, so the dialog rendered subjects
 // and nobody noticed the sections were missing rather than empty.
 //

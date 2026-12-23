@@ -39,7 +39,7 @@ import { fetchReleases, fetchTagCommit, type ReleaseInfo } from "./update/releas
 import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
 import { CheckoutCheck } from "./update/git-strategy.js";
 import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
-import { RunMonitor, type RunDeps } from "./update/run-monitor.js";
+import { isThisRunsResult, RunMonitor, type RunDeps } from "./update/run-monitor.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
 import { exitForRestart, selfRecovers } from "./update/relaunch.js";
 import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
@@ -224,6 +224,8 @@ export class Updater {
   /** Cached status (no network). Refreshes the local bits (sha, result file). */
   getStatus(): UpdateStatus {
     const ready = this.ready();
+    const lastResult = this.monitor.readResult();
+    const failedUpdate = this.failedUpdate(lastResult);
     return {
       ...this.status,
       canUpdate: ready.strategy !== null,
@@ -235,8 +237,28 @@ export class Updater {
       version: this.version(),
       step: this.status.phase === "updating" ? this.status.step : null,
       restartPending: this.isRestartPending(),
-      lastResult: this.monitor.readResult(),
+      lastResult,
+      ...(failedUpdate ? { failedUpdate } : {}),
     };
+  }
+
+  /**
+   * The failure of the last update started on a checkout: a failed result written
+   * since it started. The result file is the verdict and the notices store names
+   * the release, so both outlive a restart; a successful run replaces the result.
+   */
+  private failedUpdate(result: UpdateStatus["lastResult"]): UpdateStatus["failedUpdate"] {
+    const attempt = updateNoticesStore.peek()?.lastAttempt;
+    if (!attempt || !result || result.ok || !isThisRunsResult(result.finishedAt, Date.parse(attempt.at))) return undefined;
+    return { tag: attempt.tag, failedAt: result.finishedAt, dismissed: attempt.dismissed };
+  }
+
+  /** Hide the failed-update notice. The release is still offered, and still not
+   *  applied by the schedule. */
+  async dismissFailedUpdate(): Promise<UpdateStatus> {
+    await updateNoticesStore.update((cur) => (cur.lastAttempt ? { ...cur, lastAttempt: { ...cur.lastAttempt, dismissed: true } } : cur));
+    this.broadcast();
+    return this.getStatus();
   }
 
   /** Fetch upstream and recompute how far behind we are. Network-touching. */
@@ -247,6 +269,8 @@ export class Updater {
     this.status.error = null;
     let found: { fields: Partial<UpdateStatus>; error: string | null };
     try {
+      // getStatus reads the last attempt synchronously; this read fills the store.
+      await updateNoticesStore.load();
       // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
       found = (await this.isCheckout())
         ? { fields: await this.checkout.check(), error: null }
@@ -300,13 +324,21 @@ export class Updater {
    * A failure here does not block the update. A box that cannot write a notice
    * must still be able to install, and this is the one place a log-only catch is
    * right: there is no caller left to tell, the operator is mid-update, and the
-   * cost is a missing dialog rather than a missing release.
+   * cost is a missing dialog, or a failure that cannot name its release (so the
+   * schedule is not held off it), rather than a missing release.
+   *
+   * `notice` is false for a track switch, which records no "Updated to" notice.
    */
-  private async captureJustUpdated(targetTag: string | null): Promise<void> {
+  private async recordLaunch(targetTag: string | null, launch: { at: string; checkout: boolean }, notice: boolean): Promise<void> {
+    // The release this run sets out to install, so a failure can name it after a
+    // restart (failedUpdate). A checkout only: a packaged install's check already
+    // offers what it runs against, and its updates are retried as before.
+    const attempt = targetTag && launch.checkout ? { tag: targetTag, at: launch.at, dismissed: false } : null;
     try {
       await updateNoticesStore.update((cur) => ({
         ...cur,
-        justUpdated: {
+        lastAttempt: attempt,
+        justUpdated: !notice ? cur.justUpdated : {
           version: targetTag ?? this.status.targetTag ?? "unknown",
           fromVersion: this.status.version ?? null,
           notes: this.status.changelogSections ?? [],
@@ -375,10 +407,14 @@ export class Updater {
     }
     const tag = this.status.targetTag ?? null;
     const tagCommit = await this.tagCommitFor(tag);
+    // The schedule never gets here with a release that failed (retryHeld), so this is the operator's Try again.
+    const failed = this.getStatus().failedUpdate;
+    if (tag && failed?.tag === tag) logUpdateEvent(`trying ${tag} again by hand; it failed at ${failed.failedAt}`);
+    const launched = { at: new Date().toISOString(), checkout: await this.isCheckout() };
     // Never a step down: only an operator's track switch may install an older release.
     const started = this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null);
     // Queued in the notices store at once, so a take-back the run's result causes lands after it.
-    await this.captureJustUpdated(tag);
+    await this.recordLaunch(tag, launched, true);
     return started;
   }
 
@@ -474,7 +510,11 @@ export class Updater {
     // The newest release on the chosen track, worked out here, may be older than
     // the one installed (beta to stable). This run, and only this run, may install
     // it; its signed manifest must still verify (scripts/update-gate.ts).
-    return this.launch(branch, true, false, tag, await this.tagCommitFor(tag), tag);
+    const tagCommit = await this.tagCommitFor(tag);
+    const launched = { at: new Date().toISOString(), checkout: await this.isCheckout() };
+    const started = this.launch(branch, true, false, tag, tagCommit, tag);
+    await this.recordLaunch(tag, launched, false);
+    return started;
   }
 
   /**
@@ -536,7 +576,7 @@ export class Updater {
 
     const env = {
       ...process.env,
-      ...this.monitor.prepare(),
+      ...this.monitor.prepare(tag),
       STAGE_UPDATE_REPO: REPO_ROOT,
       // The commit GitHub names for the pinned tag; the script refuses a fetched
       // tag anywhere else. Empty means unchecked (see tagCommitFor).

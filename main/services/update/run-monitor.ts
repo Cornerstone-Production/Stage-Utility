@@ -154,6 +154,8 @@ export class RunMonitor {
    *  switch, which records none, must not take back). 0 for an adopted script,
    *  whose notice an earlier run of the server recorded. */
   private noticeSince = 0;
+  /** The release this run installs, for its log lines; null when it pins none, or for an adopted script. */
+  private target: string | null = null;
 
   private resultFile(): string {
     return path.join(getUserDataPath(), "update-result.json");
@@ -207,7 +209,8 @@ export class RunMonitor {
   /** Before a spawn: the files the script reports through, and the env keys
    *  that name them. Stale progress, result and live log are cleared, so the
    *  poller only reacts to this run. */
-  prepare(): Record<string, string> {
+  prepare(target: string | null): Record<string, string> {
+    this.target = target;
     this.applyStartedAt = Date.now();
     this.watchdog.touch(this.applyStartedAt);
     this.stallMark = null;
@@ -313,7 +316,7 @@ export class RunMonitor {
           }
         } else {
           // Failed apply — server lives on. Drop back to idle and show why.
-          logUpdateEvent(`update FAILED — server left running on the current version${result.log ? ` (see update.log)` : ""}`);
+          logUpdateEvent(`update${this.target ? ` to ${this.target}` : ""} FAILED — server left running on the current version${result.log ? ` (see update.log)` : ""}`);
           this.withdrawNotice("a failed update", false);
           this.host.set("idle", null);
           this.stopProgressPolling();
@@ -496,6 +499,7 @@ export class RunMonitor {
     const now = Date.now();
     this.applyStartedAt = now;
     this.noticeSince = 0;
+    this.target = null;
     this.stallMark = null;
     this.stopSent = false;
     this.lastStep = this.readProgressStep();

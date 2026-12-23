@@ -1,5 +1,5 @@
 import { errorMessage } from "@main/services/errors";
-import { availableCount } from "@main/services/update/availability";
+import { availableCount, retryHeld } from "@main/services/update/availability";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, RefreshCwIcon, DownloadIcon, CheckCircle2Icon, AlertTriangleIcon, XIcon, RotateCwIcon, LockIcon, FileTextIcon } from "lucide-react";
@@ -294,6 +294,11 @@ export function UpdatesPanel({
   const behindNews = s?.behindUserFacing ?? behind;
   // One definition, shared with the toast and the nav dot.
   const available = availableCount(s);
+  // The release on offer failed to install: Update now reads Try again, and stays
+  // offered after a restart onto the half-installed tree, which counts nothing behind.
+  const tryAgain = retryHeld(s);
+  const offered = available > 0 || tryAgain;
+  const running = s ? (s.currentTag ?? `v${s.version}`) : null;
   // Merged but not yet released — CI still running, or red. Only worth saying when
   // there is nothing to install, otherwise it competes with the update itself.
   const unreleased = s?.tagBased ? (s.unreleasedCommits ?? 0) : 0;
@@ -369,7 +374,7 @@ export function UpdatesPanel({
       if (await confirmOverride(lock.reasons)) await handlers.handleApplyUpdate(true);
       return;
     }
-    if (await confirm({ title: "Update now?", message: "The displays will go blank and reload for a few seconds while the server restarts.", confirmLabel: "Update now" })) {
+    if (await confirm({ title: tryAgain ? `Try ${s?.targetTag} again?` : "Update now?", message: "The displays will go blank and reload for a few seconds while the server restarts.", confirmLabel: tryAgain ? "Try again" : "Update now" })) {
       // A lock the page had not read is refused by the server with its reasons, and asked about then, once.
       const reasons = await handlers.handleApplyUpdate();
       if (reasons && (await confirmOverride(reasons))) await handlers.handleApplyUpdate(true);
@@ -478,7 +483,7 @@ export function UpdatesPanel({
               <FieldLabel>
                 {!s
                   ? "Checking for updates…"
-                  : available > 0
+                  : offered
                     ? s.tagBased && s.targetTag
                       ? <><span className="font-mono">{s.targetTag}</span> available</>
                       : `${plural(available, "update")} available`
@@ -489,7 +494,7 @@ export function UpdatesPanel({
                 // release this line names. It wraps under the line on a narrow card.
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                   <FieldDescription className="mt-0">
-                    Running <span className="font-mono">{s.currentTag ?? `v${s.version}`}</span>
+                    Running <span className="font-mono">{running}</span>
                     {s.currentSha ? <> · <span className="font-mono">{s.currentSha}</span></> : null}
                     {s.currentDate ? <> · <span className="font-mono">{formatDate(s.currentDate, NUMERIC_DATE)}</span></> : null}
                     {s.branch ? ` (${s.branch})` : ""}.
@@ -541,11 +546,31 @@ export function UpdatesPanel({
                   the new build was already live. Showing both left the operator
                   reading "Update installed successfully" directly above "Last
                   update failed" for the same run. */}
-              {!justUpdated && !updating && s?.lastResult && !s.lastResult.ok ? (
+              {!justUpdated && !updating && s?.lastResult && !s.lastResult.ok && !s.failedUpdate?.dismissed ? (
                 <p className="mt-1 flex items-start gap-1.5 text-caption2 text-red-10">
                   <AlertTriangleIcon className="size-3.5 shrink-0 mt-0.5" />
-                  Last update failed{s.lastResult.finishedAt ? ` (${formatDateTime(s.lastResult.finishedAt)})` : ""}.
-                  {s.lastResult.log ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
+                  <span className="min-w-0 flex-1">
+                    {s.failedUpdate ? (
+                      <>
+                        The update to <span className="font-mono">{s.failedUpdate.tag}</span> failed
+                        {s.lastResult.finishedAt ? <> (<span className="font-mono">{formatDateTime(s.lastResult.finishedAt)}</span>)</> : null}
+                        {running !== s.failedUpdate.tag ? <>; still running <span className="font-mono">{running}</span></> : null}.
+                      </>
+                    ) : (
+                      `Last update failed${s.lastResult.finishedAt ? ` (${formatDateTime(s.lastResult.finishedAt)})` : ""}.`
+                    )}
+                    {s.lastResult.log ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
+                  </span>
+                  {s.failedUpdate ? (
+                    <button
+                      type="button"
+                      onClick={() => void invoke("update:dismissFailed", {}).catch((e: unknown) => reportFailure("updater", "dismiss the failed-update notice", e))}
+                      className="touch-target shrink-0 rounded p-0.5 text-red-10/70 hover:text-red-10"
+                      aria-label="Dismiss"
+                    >
+                      <XIcon className="size-3.5" />
+                    </button>
+                  ) : null}
                 </p>
               ) : null}
               {/* A checkout built past the newest release: not behind, and not a
@@ -598,9 +623,9 @@ export function UpdatesPanel({
                 variant="accent"
                 size="small"
                 onClick={onUpdateNow}
-                disabled={updating || (s?.tagBased ? available === 0 : behind === 0)}
-                icon={updating ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-                label={updating ? "Updating…" : "Update now"}
+                disabled={updating || (s?.tagBased ? !offered : behind === 0)}
+                icon={updating ? <Loader2Icon className="size-3.5 animate-spin" /> : tryAgain ? <RotateCwIcon className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
+                label={updating ? "Updating…" : tryAgain ? "Try again" : "Update now"}
                 lockedLabel="Update anyway"
               />
               <GuardedButton
@@ -1437,7 +1462,7 @@ export function AdvancedSection({
   const available = availableCount(updateStatus);
   const updatesBadge = !updateStatus
     ? undefined
-    : available > 0
+    : available > 0 || retryHeld(updateStatus)
       ? updateStatus.tagBased && updateStatus.targetTag
         ? `${updateStatus.targetTag} available`
         : `${plural(available, "update")} available`

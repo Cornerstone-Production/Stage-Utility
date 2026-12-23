@@ -10,3 +10,9 @@ export function availableCount(status: UpdateStatus | null | undefined): number 
 export function isUpdateAvailable(status: UpdateStatus | null | undefined): boolean {
   return availableCount(status) > 0;
 }
+
+/** The release on offer is the one whose update failed: the operator may try it
+ *  again, and the schedule does not. A newer release is a different version. */
+export function retryHeld(status: UpdateStatus | null | undefined): boolean {
+  return !!status?.failedUpdate && status.failedUpdate.tag === status.targetTag;
+}
