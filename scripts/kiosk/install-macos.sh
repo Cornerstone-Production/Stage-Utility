@@ -1517,9 +1517,10 @@ say() {
 }
 
 # Only these characters reach the probe's JSON or the start page, so nothing read
-# off this machine can end a string in either. The same text as install-linux.sh's,
-# which scripts/kiosk-macos-launcher.test.ts holds the two to.
-clean() { printf '%s' "\$1" | tr -cd 'A-Za-z0-9._:-'; }
+# off this machine can end a string in either. Byte by byte (LC_ALL=C): in a UTF-8
+# locale the Mac's tr stops at the first byte that is not UTF-8. The same text as
+# install-linux.sh's, which scripts/kiosk-macos-launcher.test.ts holds the two to.
+clean() { printf '%s' "\$1" | LC_ALL=C tr -cd 'A-Za-z0-9._:-'; }
 
 ID="\$(clean "\$(cat "\$STATE_DIR/device-id")")"
 
@@ -1558,7 +1559,10 @@ bound() {
 }
 
 macs() {
-  ifconfig 2>/dev/null | awk '/ether /{printf "\\"%s\\",", \$2}' | sed 's/,\$//'
+  ifconfig 2>/dev/null | awk '/ether /{ print \$2 }' | while IFS= read -r a; do
+    a="\$(clean "\$a")"
+    [ -z "\$a" ] || printf '"%s",' "\$a"
+  done | sed 's/,\$//'
 }
 
 # nc, not socat: it ships with macOS, so this adds no dependency. -w2 gives the
@@ -1597,7 +1601,7 @@ valid() {
 discover() {
   bound="\$(bound)"
   unreachable=\$1
-  probe="{\"stageUtility\":\"discover\",\"v\":1,\"id\":\"\$ID\",\"macs\":[\$(macs)],\"hostname\":\"\$(hostname -s)\",\"os\":\"macOS\""
+  probe="{\"stageUtility\":\"discover\",\"v\":1,\"id\":\"\$ID\",\"macs\":[\$(macs)],\"hostname\":\"\$(clean "\$(hostname -s)")\",\"os\":\"macOS\""
   [ -n "\$bound" ] && probe="\$probe,\"boundTo\":\"\$bound\""
   [ "\$unreachable" = "1" ] && probe="\$probe,\"unreachable\":true"
   probe="\$probe}"
