@@ -6803,7 +6803,7 @@ export class StageController {
         // A failure still says why: a Planning Center outage during a plan
         // switch is otherwise invisible on /log.
         if ("err" in read) {
-          console.warn(`[stage-controller] discarding a failed roster read for a plan that is no longer selected (${scrub(key)}):`, scrubError(read.err));
+          console.warn("[stage-controller] discarding a failed roster read for a plan that is no longer selected:", scrub(key), scrubError(read.err));
         } else {
           console.log(`[stage-controller] discarding a roster read for a plan that is no longer selected (${scrub(key)})`);
         }

@@ -198,7 +198,7 @@ describe("a roster read for the plan just left", () => {
     const said = lines.filter((l) => l.includes("discarding"));
     assert.equal(said.length, 1, JSON.stringify(said));
     assert.ok(
-      said[0]!.startsWith(`[stage-controller] discarding a failed roster read for a plan that is no longer selected (${TYPE}:${A}): Error: Planning Center answered 503`),
+      said[0]!.startsWith(`[stage-controller] discarding a failed roster read for a plan that is no longer selected: ${TYPE}:${A} Error: Planning Center answered 503`),
       said[0],
     );
   });
