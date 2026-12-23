@@ -561,16 +561,8 @@ function RuleRow({
  * Turn on / Turn off control for the fields that differ.
  */
 function PairRow({
-  base,
-  name,
-  onName,
-  offName,
-  hidden,
-  guarded,
+  pair,
   cueState,
-  issues,
-  on,
-  off,
   disarmed,
   lastRuns,
   onRan,
@@ -579,25 +571,19 @@ function PairRow({
 }: {
   /** The Buttons that name this pair (by its base or either half), or null while unread. */
   uses: readonly CueUse[] | null;
-  base: string;
-  name: string;
-  onName: string;
-  offName: string;
-  hidden: boolean;
-  /** BOTH halves carry `service.is-not-live`. See ServiceGuardBadge. */
-  guarded: boolean;
+  pair: PairRowData;
   cueState: CueStateRow | null;
-  /** Both halves' issues, combined — either half needing setup is the pair
-   *  needing setup, the same as RuleRow's own badge one field down. */
-  issues: RuleIssue[];
-  /** The two halves, each run by its own button. */
-  on: Rule;
-  off: Rule;
   disarmed: boolean;
   lastRuns: ReadonlyMap<string, RunResult>;
   onRan: (id: string, r: RunResult) => void;
   onOpen: () => void;
 }) {
+  const { base, name, onName, offName, hidden, on, off } = pair;
+  /** BOTH halves carry `service.is-not-live`. See ServiceGuardBadge. */
+  const guarded = hasServiceGuard(on.conditions) && hasServiceGuard(off.conditions);
+  /** Both halves' issues, combined — either half needing setup is the pair
+   *  needing setup, the same as RuleRow's own badge one field down. */
+  const issues = [...(on.issues ?? []), ...(off.issues ?? [])];
   const onResult = lastRuns.get(on.id);
   const offResult = lastRuns.get(off.id);
   // A spoken name on either half: the pair's own settings live on the ON half, with the OFF half read as a fallback.
@@ -1064,16 +1050,8 @@ export function AutomationSection({
     return (
       <PairRow
         key={entry.key}
-        base={p.base}
-        name={p.name}
-        onName={p.onName}
-        offName={p.offName}
-        hidden={p.hidden}
-        guarded={hasServiceGuard(p.on.conditions) && hasServiceGuard(p.off.conditions)}
+        pair={p}
         cueState={cueStateFor(cueStateData?.states, p.base)}
-        issues={[...(p.on.issues ?? []), ...(p.off.issues ?? [])]}
-        on={p.on}
-        off={p.off}
         disarmed={settings.disarmed}
         lastRuns={lastRuns}
         onRan={noteRan}
