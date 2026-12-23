@@ -10,10 +10,10 @@ import { FORMULA, kickstartLabel, serviceLabel } from "./homebrew-strategy.js";
 import { launchctlProbe, resolveDaemonLabel, type LabelProbe } from "./launchd-label.js";
 import type { SpawnPlan } from "./strategy.js";
 import { armTimeout } from "../timers.js";
-import { sampleArchive } from "../archive/sample-archive.js";
+import { wayOut } from "../shutdown.js";
 import { getUserDataPath } from "../app-paths.js";
 import { errorMessage } from "../errors.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubError } from "../scrub.js";
 
 /**
  * The seconds a kick waits before it fires, by how many crashes in a row came
@@ -140,11 +140,33 @@ export function exitForRestart(delayMs: number, code = 0, deps: Partial<ExitDeps
         "manager is known for this install kind. Start it again by hand.",
     );
   }
-  // Rows a recorder queued, or a merge or import held, are written first
-  // (settleForExit is bounded and never rejects).
-  const settle = deps.settle ?? (() => sampleArchive.settleForExit());
+  // The way out a SIGTERM takes (shutdown.ts): the services stopped, the
+  // archive's rows written, each step bounded, and it never rejects. Rows it
+  // could not write are said on its [archive] line; the restart goes ahead
+  // with `code` all the same, since a server left down records nothing.
+  const settle = deps.settle ?? wayOut;
   armTimeout(() => void settle().finally(() => (deps.exit ? deps.exit(code) : process.exit(code))), delayMs);
   return prep;
+}
+
+/**
+ * On an uncaught exception: say it, then exit through exitForRestart, not a
+ * bare exit. "The supervisor restarts us" is not true on launchd, which parks
+ * the respawn of a background job that exits ("pended nondemand spawn =
+ * inefficient") and leaves the box dark until a human runs kickstart; and the
+ * way out writes what the archive holds first. Exits 1, so a crash loop backs
+ * off (crashKickStep). server.ts registers this above its first await.
+ *
+ * Exit, rather than keep serving: a synchronous throw can leave a lock held or
+ * a socket unpaused, so resuming risks a process that is alive and quietly
+ * wrong. The return value (RelaunchPrep) is not read: there is no operator to
+ * tell, and a failure to arrange the relaunch is already on [relaunch] lines.
+ */
+export function exitOnCrash(): void {
+  process.on("uncaughtException", (err) => {
+    console.error("[server] uncaught exception — exiting so the supervisor restarts us:", scrubError(err));
+    exitForRestart(100, 1);
+  });
 }
 
 /** Everything exitForRestart touches beyond scheduleRelaunch's, so the crash
@@ -155,7 +177,7 @@ export interface ExitDeps extends Omit<RelaunchDeps, "kickStep"> {
   now: number;
   warn: Pick<Console, "warn">;
   exit: (code: number) => void;
-  /** What runs between the delay and the exit: the archive's last writes. */
+  /** What runs between the delay and the exit: the way out (shutdown.ts wayOut). */
   settle: () => Promise<unknown>;
 }
 

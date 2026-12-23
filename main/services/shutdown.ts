@@ -1,4 +1,6 @@
-// shutdown.ts — the end of a graceful shutdown (SIGTERM, SIGINT).
+// shutdown.ts — the way out: what runs between deciding to exit and the exit,
+// for a signal (SIGTERM, SIGINT; exitOnSignals), and for a restart or a crash
+// (exitForRestart and exitOnCrash in update/relaunch.ts).
 //
 // server.ts hands over what stops its services; this writes what is still
 // waiting to be written, then exits. Here rather than in server.ts so a test
@@ -6,45 +8,106 @@
 // (shutdown.test.ts): nothing can boot server.ts on a port of its own.
 
 import { baptismTimerService } from "./baptism-timer-service.js";
-import { sampleArchive } from "./archive/sample-archive.js";
+import { sampleArchive, type ExitWrite } from "./archive/sample-archive.js";
+import { armTimeout } from "./timers.js";
 import { scrub, scrubError } from "./scrub.js";
 
 /**
- * On SIGTERM or SIGINT: run `stop`, then, however it ends, write what the
- * baptism timer and the raw archive still hold, then exit: 0, or 1 when
- * recorded rows were not confirmed written. A `stop` that throws is said on
- * /log and the process does not exit, as before.
+ * The longest the way out takes, from its start to the exit. Anything that
+ * stops this server and then force-kills it (a supervisor's stop timeout, an
+ * update script) waits at least this long first, plus exitForRestart's delay
+ * when it goes that way (1.2 s at most). Kept under launchd's 20 s default
+ * ExitTimeOut; systemd's default stop timeout is 90 s.
+ *
+ * Every step has its own bound inside it, so a step that does not finish is
+ * named on a log line and the next one runs:
+ *
+ * 1. stop() is called. What it stops at once (pollers, integrations) stops
+ *    before anything else runs; what it then waits on (closing the HTTP
+ *    server, disconnecting devices) runs beside the archive.
+ * 2. The archive writes what it holds, up to exitLimits.writeBudgetMs (12 s).
+ * 3. stop() is waited for until wayLimits.stopByMs (14 s) from the start.
+ * 4. The baptism timer's last save, up to wayLimits.baptismSaveMs (1.5 s).
+ *
+ * shutdown.test.ts holds the steps' bounds inside this.
+ */
+export const EXIT_BOUND_MS = 15_500;
+
+export const wayLimits = { stopByMs: 14_000, baptismSaveMs: 1_500 };
+
+/** What the way out did, for its caller to exit on. */
+export interface WayOut {
+  wrote: ExitWrite;
+  /** Steps that failed or did not finish within their bound, each said on its own line. */
+  unfinished: string[];
+}
+
+let stopServices: (() => Promise<void>) | null = null;
+let leaving: Promise<WayOut> | null = null;
+
+/**
+ * Run the way out. A second call while it runs (a signal during a restart's
+ * way out) gets the same answer rather than a second run. Never rejects.
+ */
+export function wayOut(): Promise<WayOut> {
+  leaving ??= leave().finally(() => (leaving = null));
+  return leaving;
+}
+
+async function leave(): Promise<WayOut> {
+  const started = Date.now();
+  const unfinished: string[] = [];
+  // Called now and not awaited: the recording data comes first, and nothing
+  // stop() waits on may hold it back. Before server.ts has registered it (a
+  // crash while starting) there is nothing to stop.
+  const stop = stopServices;
+  const stopping = stop ? (async () => stop())() : null;
+  // Rows still queued, or held by a merge or an import that will not finish.
+  // Bounded, never rejects, and says on [archive] lines what it could not write.
+  const wrote = await sampleArchive.settleForExit();
+  if (stopping) await step("[server]", "stopping the services", stopping, started + wayLimits.stopByMs - Date.now(), unfinished);
+  // A press in the last 800 ms is still waiting on the timer's debounced save:
+  // last, once nothing can press anything.
+  await step("[baptism-timer]", "saving its state", baptismTimerService.flush(), wayLimits.baptismSaveMs, unfinished);
+  const seconds = Math.round((Date.now() - started) / 100) / 10;
+  console.log(`[server] shutdown complete in ${scrub(seconds)} s` + (unfinished.length > 0 ? `; not finished: ${scrub(unfinished.join(", "))}` : ""));
+  return { wrote, unfinished };
+}
+
+/**
+ * Wait for one step of the way out, at most `ms`. One that throws or runs out
+ * of time is said on its tagged line and added to `unfinished`, and the way
+ * out carries on, since it has to reach the exit; the caller reads `unfinished`.
+ */
+async function step(tag: string, what: string, work: Promise<unknown>, ms: number, unfinished: string[]): Promise<void> {
+  let timer: NodeJS.Timeout | null = null;
+  const late = new Promise<"late">((resolve) => (timer = armTimeout(() => resolve("late"), Math.max(0, ms))));
+  try {
+    if ((await Promise.race([work.then(() => "done" as const), late])) === "late") {
+      console.error(`${tag} ${what} did not finish within ${scrub(Math.round(ms / 100) / 10)} s; exiting without it`);
+      unfinished.push(what);
+    }
+  } catch (err) {
+    console.error(`${tag} ${what} failed on the way out:`, scrubError(err));
+    unfinished.push(what);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * On SIGTERM or SIGINT: the way out, then exit 0, or 1 when recorded rows were
+ * not confirmed written, so a supervisor's own log shows an unclean stop.
  */
 export function exitOnSignals(stop: () => Promise<void>): void {
-  const shutdown = async (signal: string): Promise<void> => {
+  stopServices = stop;
+  const shutdown = (signal: string): void => {
     console.log(`[server] received ${scrub(signal)}, shutting down...`);
-    let unwritten: number;
-    try {
-      await stop();
-    } finally {
-      // A press in the last 800ms is still waiting on the timer's debounced save.
-      // Last, once nothing can press anything, and even if a stop above threw. A
-      // deliberate exception to the catch-rethrows-or-returns rule, like the
-      // timer's own emitRaw(): shutdown has to reach process.exit, so the failure
-      // is said on /log and shutdown carries on.
-      await baptismTimerService.flush().catch((err) => {
-        console.error("[baptism-timer] state not saved before shutdown:", scrubError(err));
-      });
-      // Rows still queued, or held by a merge or an import that will not finish.
-      // Bounded, never rejects, and says on [archive] lines what it could not write.
-      unwritten = (await sampleArchive.settleForExit()).unwrittenRows;
-    }
-    // Not a clean stop when recorded rows were not confirmed written: a
-    // supervisor's own log then shows it too.
-    if (unwritten > 0) console.error(`[server] shutdown complete; exiting 1: ${scrub(unwritten)} recorded row(s) were not confirmed written`);
-    else console.log("[server] shutdown complete");
-    process.exit(unwritten > 0 ? 1 : 0);
+    void wayOut().then(({ wrote }) => {
+      if (wrote.unwrittenRows > 0) console.error(`[server] exiting 1: ${scrub(wrote.unwrittenRows)} recorded row(s) were not confirmed written`);
+      process.exit(wrote.unwrittenRows > 0 ? 1 : 0);
+    });
   };
-  const failed = (err: unknown): void => console.error("[server] shutdown failed:", scrubError(err));
-  process.on("SIGTERM", () => {
-    shutdown("SIGTERM").catch(failed);
-  });
-  process.on("SIGINT", () => {
-    shutdown("SIGINT").catch(failed);
-  });
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }

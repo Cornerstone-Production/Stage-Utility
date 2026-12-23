@@ -60,9 +60,10 @@ function sourceFiles(): string[] {
 const callsTo = (file: string, name: string, text?: string) =>
   scanSource(file, (n) => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name, text);
 
-/** server.ts's calls to exitOnSignals that are statements of the module itself, run as it loads. */
-const signalRegistrations = (text?: string) =>
-  callsTo("server.ts", "exitOnSignals", text).filter(({ node }) => ts.isExpressionStatement(node.parent) && ts.isSourceFile(node.parent.parent));
+/** server.ts's calls to `name` that are statements of the module itself, run as it loads. */
+const registrations = (name: string, text?: string) =>
+  callsTo("server.ts", name, text).filter(({ node }) => ts.isExpressionStatement(node.parent) && ts.isSourceFile(node.parent.parent));
+const signalRegistrations = (text?: string) => registrations("exitOnSignals", text);
 
 describe("process exit paths", () => {
   it("only the two sanctioned files end the process directly", () => {
@@ -101,11 +102,13 @@ describe("process exit paths", () => {
     const callers = [
       "main/services/routes/system-routes.ts", // operator restart + config restore
       "main/services/updater.ts", // restart after an applied update
-      "server.ts", // uncaughtException
+      "main/services/update/relaunch.ts", // uncaughtException (exitOnCrash)
     ];
     for (const rel of callers) {
       assert.ok(callsTo(rel, "exitForRestart").length > 0, `${rel} must restart through exitForRestart()`);
     }
+    // exitOnCrash is that handler only once server.ts registers it, as it loads.
+    assert.equal(registrations("exitOnCrash").length, 1, "server.ts must register its crash handler with exitOnCrash(), once, as it loads");
   });
 });
 
@@ -144,12 +147,12 @@ const RESTART_CALLS = [
   "main/services/routes/system-routes.ts:systemRoutes exitForRestart",
   // The scheduled auto-update: shouldAutoApply holds it while restartLock is active.
   "main/services/stage-controller.ts:updateCheckTick Updater.applyUpdate",
+  // uncaughtException: a fatal exit, not a choice. server.ts registers it (checked above).
+  "main/services/update/relaunch.ts:exitOnCrash exitForRestart",
   // Inside the restart the route gated.
   "main/services/updater.ts:restart exitForRestart",
   // Switching to the track already followed is an update, gated by the track route.
   "main/services/updater.ts:switchTrack Updater.applyUpdate",
-  // uncaughtException: a fatal exit, not a choice.
-  "server.ts:<module> exitForRestart",
 ];
 
 describe("calls that restart the server", () => {

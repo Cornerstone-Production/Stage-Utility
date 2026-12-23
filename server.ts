@@ -26,7 +26,7 @@ import { initLogPersistence } from "./main/services/log-persist.js";
 initLogPersistence();
 
 import { initUpdateLog } from "./main/services/update-log.js";
-import { exitForRestart } from "./main/services/update/relaunch.js";
+import { exitOnCrash } from "./main/services/update/relaunch.js";
 // Replay the last update's persisted activity into the /log buffer (and trim the
 // on-disk log) so an update that just restarted us is still visible at /log.
 initUpdateLog();
@@ -48,23 +48,13 @@ initUpdateLog();
 //
 //   uncaughtException — exit. A synchronous throw can leave a lock held or a
 //   socket unpaused, so resuming risks a process that is alive and quietly wrong,
-//   and it would stop the supervisor restarting something genuinely wedged. This
-//   exists only so the crash reaches /log first.
+//   and it would stop the supervisor restarting something genuinely wedged.
+//   exitOnCrash (update/relaunch.ts) says it on /log, then leaves through the way
+//   out a SIGTERM takes, so the archive's rows are written first.
 process.on("unhandledRejection", (reason) => {
   console.error("[server] unhandled rejection (kept running):", scrubError(reason));
 });
-process.on("uncaughtException", (err) => {
-  console.error("[server] uncaught exception — exiting so the supervisor restarts us:", scrubError(err));
-  // Through exitForRestart, not a bare exit: "the supervisor restarts us" is not
-  // true on launchd, which parks the respawn of a background job that exits
-  // ("pended nondemand spawn = inefficient") and leaves the box dark until a
-  // human runs kickstart. Same pairing the update and restart paths use.
-  //
-  // The return value (RelaunchPrep) is ignored here on purpose: there is no
-  // operator to tell and no reply to carry it, and a failure to arrange a
-  // relaunch is already on the log as [relaunch] before the process goes.
-  exitForRestart(100, 1);
-});
+exitOnCrash();
 
 import { getUserDataPath } from "./main/services/app-paths.js";
 import { EncryptionKeyUnavailable, ensureEncryptionKey } from "./main/services/encryption.js";
@@ -211,7 +201,8 @@ console.log(`[server] ready — control panel at ${scrub(remoteServer.getLanUrl(
 
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
 
-// What stops the services; shutdown.ts writes what is left and exits.
+// What stops the services. shutdown.ts calls it first on the way out, writes what
+// the archive holds beside it, bounds every step, and exits.
 exitOnSignals(async () => {
   stageController.stopAutoRefresh();
   stageController.stopUpdateChecks();

@@ -11,6 +11,10 @@
 //                       write limits are never changed here.
 //   CHILD_APPEND_MS     each append from READY on takes this long; "never": an
 //                       append never returns, a disk that does not answer.
+//   CHILD_STOP          "hang": the services' stop() never returns.
+//   CHILD_EXIT          what SIGUSR2 does: "restart", exitForRestart as the
+//                       updater calls it; "crash", an uncaught exception
+//                       with exitOnCrash registered as server.ts registers it.
 
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -18,6 +22,7 @@ import { syncBuiltinESMExports } from "node:module";
 const { sampleArchive, exitLimits } = await import("../archive/sample-archive.js");
 const { serviceDirName, serviceDirPath } = await import("../archive/archive-paths.js");
 const { exitOnSignals } = await import("../shutdown.js");
+const { exitForRestart, exitOnCrash } = await import("../update/relaunch.js");
 const path = await import("node:path");
 
 const env = process.env;
@@ -47,6 +52,17 @@ void sampleArchive
   .catch(() => undefined);
 for (let n = 2; n <= 4; n++) sampleArchive.recordAttendance(ctx, { attendance: n });
 
-exitOnSignals(async () => {});
+exitOnCrash();
+exitOnSignals(async () => {
+  if (env.CHILD_STOP === "hang") await new Promise(() => {});
+});
+process.on("SIGUSR2", () => {
+  if (env.CHILD_EXIT === "restart") exitForRestart(600);
+  if (env.CHILD_EXIT === "crash") {
+    setTimeout(() => {
+      throw new Error("a crash on purpose");
+    });
+  }
+});
 console.log("READY");
 setInterval(() => {}, 60_000);

@@ -75,6 +75,39 @@ last good and says so once on `/log`:
   `[companion] page variable … not read` line per outage, with a reminder if it
   keeps failing, and one when it reads again.
 
+## Stopping and restarting
+
+A stop (`SIGTERM` or `SIGINT`), a restart (an update, the Restart button, a config
+import or recall) and a crash all leave the same way, each step with its own
+bound, so a step that does not finish is named on `/log` and the next one runs:
+
+1. The services stop. What stops at once (pollers, integrations) stops first;
+   what then has to be waited for (closing the HTTP server, disconnecting
+   devices) runs beside the next step rather than ahead of it.
+2. The [data archive](../data-archive.md#what-it-keeps) writes what it still
+   holds: up to 3 seconds for a History merge or archive import to let go of
+   its folders, then for as long as rows keep landing, until none has landed
+   for 5 seconds or 12 seconds have passed.
+3. The services are waited for until 14 seconds from the start
+   (`[server] stopping the services did not finish within … s; exiting without
+   it`).
+4. The baptism timer's last save, up to 1.5 seconds.
+
+So the way out takes at most 15.5 seconds (`EXIT_BOUND_MS` in
+`main/services/shutdown.ts`), plus the 0.6 to 1.2 seconds a restart waits first
+for its reply to reach the browser. `[server] shutdown complete in N s` ends it,
+naming any step that did not finish. A stop exits 1 rather than 0 when recorded
+rows were not confirmed written, so the service manager's own log shows an
+unclean stop; a restart and a crash exit as they always do, so the server comes
+back.
+
+A service manager that stops the server waits before it kills it: systemd 90
+seconds by default (the unit `install.sh` writes sets no `TimeoutStopSec`),
+launchd a system-defined `ExitTimeOut`, documented as 20 seconds (the
+Homebrew service and the one-line macOS install set none). Both are longer than
+the way out. A Windows update ends the server with `Stop-Process -Force`, which
+gives it no chance to run any of this: what has not reached the disk is lost.
+
 ## Where your data lives
 
 `$STAGE_UTILITY_DATA` if set. Otherwise it depends on how the app was installed —

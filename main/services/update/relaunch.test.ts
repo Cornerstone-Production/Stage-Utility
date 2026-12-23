@@ -19,6 +19,10 @@ import { DAEMON_LABEL, KNOWN_DAEMON_LABELS, LEGACY_DAEMON_LABELS, type DaemonLab
 import type { InstallKind } from "./install-kind.js";
 import type { SpawnPlan } from "./strategy.js";
 import { FORMULA } from "./homebrew-strategy.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
+
+// exitForRestart's way out reaches the baptism timer's store.
+tempDataDir("relaunch-");
 
 // The regression this guards: "restart" meant exit(0) and let the service
 // manager relaunch us — but launchd PARKS nondemand spawns ("pended nondemand
@@ -369,7 +373,7 @@ describe("a crash loop at boot backs off", () => {
 
   // The updater's restart, a config restore and the crash path all leave through
   // here: rows a recorder queued, or a merge or import held, are written first.
-  it("exitForRestart writes the archive's last rows before it exits, by default through settleForExit", async (t) => {
+  it("exitForRestart writes the archive's last rows before it exits, by default through the way out a signal takes", async (t) => {
     const { sampleArchive } = await import("../archive/sample-archive.js");
     const order: string[] = [];
     let settled!: () => void;

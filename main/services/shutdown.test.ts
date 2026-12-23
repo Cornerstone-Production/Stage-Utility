@@ -16,6 +16,9 @@ import * as path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { exitLimits } from "./archive/sample-archive.js";
+import { EXIT_BOUND_MS, wayLimits } from "./shutdown.js";
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TSX = path.resolve(HERE, "..", "..", "node_modules", "tsx", "dist", "loader.mjs");
 
@@ -28,12 +31,13 @@ interface Exited {
   values: string[];
 }
 
-/** Run the child with `env`, send it SIGTERM once it is READY, and read the disk after it exits. */
-async function sigterm(t: TestContext, env: Record<string, string>): Promise<Exited> {
+/** Run the child with `env`, send it `signal` once it is READY, and read the disk after it exits. */
+async function sigterm(t: TestContext, env: Record<string, string>, signal: NodeJS.Signals = "SIGTERM"): Promise<Exited> {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "shutdown-"));
   t.after(() => fs.rmSync(data, { recursive: true, force: true }));
   const child = spawn(process.execPath, ["--import", TSX, path.join(HERE, "fixtures", "shutdown-child.ts")], {
-    env: { ...process.env, STAGE_UTILITY_DATA: data, HOME: path.join(data, "home"), ...env },
+    // A git install: no launchd job to kick when the restart path exits.
+    env: { ...process.env, STAGE_UTILITY_DATA: data, HOME: path.join(data, "home"), STAGE_UTILITY_INSTALL_KIND: "git", ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   // Only this child, and only if it is still running when the test ends.
@@ -50,10 +54,10 @@ async function sigterm(t: TestContext, env: Record<string, string>): Promise<Exi
   });
   await ready;
   const sent = Date.now();
-  child.kill("SIGTERM");
-  // Past the way out's bound, it is taken as hung, as a supervisor would.
+  child.kill(signal);
+  // Well past the way out's bound, it is taken as hung, as a supervisor would.
   const code = await Promise.race([exited, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 30_000))]);
-  assert.notEqual(code, "hung", `still running 30 s after SIGTERM:\n${out}`);
+  assert.notEqual(code, "hung", `still running 30 s after ${signal}:\n${out}`);
   const ms = Date.now() - sent;
   const dir = path.join(data, "archive", fs.readdirSync(path.join(data, "archive")).find((n) => n.startsWith("2026-12-20"))!);
   const values = fs
@@ -96,5 +100,41 @@ describe("SIGTERM", { concurrency: true, timeout: 120_000 }, () => {
     );
     assert.equal(r.code, 1, r.out);
     assert.ok(r.ms < 16_000, `the way out took ${r.ms} ms:\n${r.out}`);
+  });
+});
+
+describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
+  test("its steps' bounds add up to no more than EXIT_BOUND_MS", () => {
+    assert.ok(exitLimits.writeBudgetMs <= wayLimits.stopByMs, "the archive's budget runs past the wait for stop()");
+    assert.ok(wayLimits.stopByMs + wayLimits.baptismSaveMs <= EXIT_BOUND_MS, "the steps run past EXIT_BOUND_MS");
+    assert.ok(EXIT_BOUND_MS + 1_200 < 18_000, "the way out plus exitForRestart's longest delay is not under launchd's 20 s less 2");
+  });
+
+  // A stop() that never returns once meant no [archive] line at all, and a
+  // supervisor's SIGKILL then lost every held row.
+  test("writes the held rows while stop() never returns, names it, and exits within its bound", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_STOP: "hang", CHILD_HOLD_WAIT_MS: "200" });
+    assert.deepEqual(r.values, ["1", "2", "3", "4"], `held rows lost behind a stop() that hung:\n${r.out}`);
+    assert.match(r.out, /\[server\] stopping the services did not finish within \d+(\.\d)? s; exiting without it/, r.out);
+    assert.match(r.out, /\[server\] shutdown complete in \d+(\.\d)? s; not finished: stopping the services/, r.out);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.ms < EXIT_BOUND_MS + 500, `the way out took ${r.ms} ms:\n${r.out}`);
+  });
+
+  // The updater's restart, an operator's restart and a config restore leave
+  // through exitForRestart: the same way out, the same slow disk.
+  test("a restart writes every held row on a slow disk before it exits", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "restart" }, "SIGUSR2");
+    assert.deepEqual(r.values, ["1", "2", "3", "4"], `held rows lost on a restart:\n${r.out}`);
+    assert.match(r.out, /\[archive\] on the way out: wrote 3 row\(s\) recorded while a merge or import held 1 folder\(s\)/, r.out);
+    assert.equal(r.code, 0, r.out);
+  });
+
+  test("a crash writes every held row on a slow disk before it exits 1", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "crash" }, "SIGUSR2");
+    assert.deepEqual(r.values, ["1", "2", "3", "4"], `held rows lost on a crash:\n${r.out}`);
+    assert.match(r.out, /\[server\] uncaught exception/, r.out);
+    assert.match(r.out, /\[archive\] on the way out: wrote 3 row\(s\) recorded while a merge or import held 1 folder\(s\)/, r.out);
+    assert.equal(r.code, 1, r.out);
   });
 });
