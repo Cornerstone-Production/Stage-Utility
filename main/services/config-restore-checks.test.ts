@@ -13,6 +13,8 @@ import { beforeEach, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { bootServer } from "./fixtures/boot-server.js";
 
 const TMP = tempDataDir("stage-restore-checks-", { home: true });
 
@@ -236,20 +238,41 @@ describe("config restore checks", () => {
     assert.deepEqual(await snapshotDir(), before, "a refused restore changed a file");
   });
 
-  // Its store keeps such an entry aside and its manager never uses it, so a
-  // restore that took it would install a target that points nowhere; one that
-  // filled in `config: {}` did that silently. Refused, as `null` and `{}` are.
-  for (const file of ["osc-targets.json", "rosstalk-targets.json", "wireless-connections.json"] as const) {
-    test(`refuses ${file} holding an entry with no config, naming it, and writes nothing`, async () => {
-      const good = (GOOD[file] as Record<string, unknown>[])[0]!;
-      const { config: _config, ...noConfig }: Record<string, unknown> = { ...good, id: "no-config" };
-      const before = await snapshotDir();
-      const err = await configSnapshot.apply(bundleOf({ [file]: [good, noConfig] })).then(() => null, (e: unknown) => e);
-      assert.ok(err instanceof RestoreRefusedError, `expected a refusal, got ${String(err)}`);
-      assert.match(err.message, new RegExp(`${file.replace(".", "\\.")}: the .* entry 2's config must be an object`));
-      assert.deepEqual(await snapshotDir(), before, "a refused restore changed a file");
-    });
-  }
+  test("a backup of a server holding entries its stores keep aside restores onto a fresh one, with them, and it starts", { timeout: 300_000 }, async (t) => {
+    // Each store's kept entry, and the list it is kept in. Sorted by file, one per line.
+    const KEPT: [string, string | null, unknown][] = [
+      ["automation-rules.json", null, null],
+      ["host-names.json", "accepted", { source: "added", at: "2026-10-01T00:00:00.000Z" }],
+      ["osc-targets.json", null, { id: "o-kept", name: "No config", enabled: true }],
+      ["rosstalk-targets.json", null, { id: "rt-kept", name: "No config", enabled: false }],
+      ["saved-colors.json", null, 42],
+      ["scores-favourites.json", "favourites", { teamId: "9", league: "a-newer-league" }],
+      ["settings.json", "outputs", { name: "No id", viewId: null }],
+      ["video-feeds.json", "feeds", { id: "no-source", name: "No source" }],
+      ["wireless-connections.json", null, { id: "w-kept", name: "No config", providerId: "none", enabled: false }],
+    ];
+    const listOf = (contents: unknown, field: string | null) => (field ? (contents as Record<string, unknown[]>)[field] : contents) as unknown[];
+    const box = structuredClone(GOOD);
+    for (const [file, field, entry] of KEPT) listOf(box[file], field).push(entry);
+    await writeAll(box);
+    const lines = captureConsole(t, "warn");
+    const bundle = await configSnapshot.build("box A");
+    const said = lines.filter((l) => l.startsWith("[config-snapshot] this backup carries entries nothing reads"));
+    assert.equal(said.length, 1, lines.join("\n"));
+    for (const [file] of KEPT) assert.ok(said[0]!.includes(file), `the backup's line does not name ${file}: ${said[0]}`);
+
+    // A fresh box: nothing on disk but what the restore writes.
+    for (const name of await fs.readdir(TMP)) if (name !== "home") await fs.rm(path.join(TMP, name), { recursive: true, force: true });
+    const report = { replacesOriginal: true, leftOut: [] as string[] };
+    await configSnapshot.apply(bundle, report);
+    for (const [file, field, entry] of KEPT) {
+      assert.deepEqual(listOf(await readOnDisk(file), field).at(-1), entry, `${file}: the kept entry is not on disk as it was`);
+      assert.ok(listOf(await readOnDisk(file), field).length >= 2, `${file}: the good entry is gone`);
+      assert.ok(report.leftOut.some((l) => l.startsWith(file) && l.includes("kept as it is")), `${file}: the reply did not say so: ${JSON.stringify(report.leftOut)}`);
+    }
+    const booted = await bootServer(TMP, 120_000);
+    assert.equal(booted.ended, "listening", `the restored server did not start:\n${booted.output.slice(-3000)}`);
+  });
 
   test("restores a wireless connection whose remembered certificate cannot be read, as it is", async () => {
     // Unreadable means nothing is sent until the operator trusts one, so it is

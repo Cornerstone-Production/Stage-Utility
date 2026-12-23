@@ -7,7 +7,7 @@ import { MAX_RULE_NAME, ruleNameProblem, type AutomationSettings, type Rule } fr
 import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { CALL_TRIGGER_ID } from "./cue-aliases.js";
-import { asArray, asObject, checked, optional, refuse, required, restoredAround, uniqueIds } from "./restore-check.js";
+import { asArray, asObject, checked, optional, refuse, required, restoreKept, restoredAround, uniqueIds } from "./restore-check.js";
 import { fitOneLine, isRecord } from "../types/is-record.js";
 import { isCooldown } from "./rule-steps.js";
 
@@ -29,9 +29,18 @@ import { isCooldown } from "./rule-steps.js";
  * rule-steps.ts the third, for whatever the file holds at boot. Change one,
  * change all three.
  */
-const rulesRestoreCheck = checked(async (raw) => {
+const FILE = "automation-rules.json";
+
+/** Why an entry of the rules file is not a rule, or null: one with no text id is
+ *  not a rule anything can find, run or edit, so its store keeps it aside. */
+function ruleProblem(r: unknown): string | null {
+  return !isRecord(r) ? "not an object" : typeof r.id !== "string" ? "no id" : null;
+}
+
+const rulesRestoreCheck = checked(async (raw, leaveOut) => {
   const list = asArray(raw, "the rules");
-  const rules = list.map((entry, i) => {
+  // An entry the store keeps aside (ruleProblem) is restored as it is; see restoreKept.
+  const all = restoreKept(list, FILE, "automation", ruleProblem, leaveOut, (entry, i) => {
     const what = `rule ${i + 1}`;
     const rule = asObject(entry, what);
     required(rule.id, "string", `${what}'s id`);
@@ -61,6 +70,7 @@ const rulesRestoreCheck = checked(async (raw) => {
     }
     return fitted;
   });
+  const rules = all.filter((r) => ruleProblem(r) === null) as Record<string, unknown>[];
   // addRule mints a fresh id, so two rules never share one; a cue's buttons and
   // the Activity log find a rule by it.
   uniqueIds(rules, "the rules");
@@ -68,7 +78,7 @@ const rulesRestoreCheck = checked(async (raw) => {
   const { automationEngine } = await import("./automation-engine.js");
   const [first] = automationEngine.cueProblemsIn(rules as unknown as Rule[]);
   if (first) refuse(`rule "${first.rule}": ${first.problem}`);
-  return rules;
+  return all;
 });
 
 /** POST /api/automation/settings takes the two flags as booleans and nothing else. */
@@ -79,10 +89,9 @@ const settingsRestoreCheck = checked((raw) => {
   return s;
 });
 
-// An entry with no text id is not a rule anything can find, run or edit.
-const rules = new DataStore<Rule[]>("automation-rules.json", [], "config", {
+const rules = new DataStore<Rule[]>(FILE, [], "config", {
   restoreCheck: rulesRestoreCheck,
-  keep: keepUnreadableEntries("automation-rules.json", "automation", (r) => (!isRecord(r) ? "not an object" : typeof r.id !== "string" ? "no id" : null)),
+  keep: keepUnreadableEntries(FILE, "automation", ruleProblem),
 });
 const settings = new DataStore<AutomationSettings>(
   "automation-settings.json",

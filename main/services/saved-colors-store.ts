@@ -3,24 +3,33 @@
 
 import { isColorText } from "../types/css-color.js";
 import { DataStore, keepUnreadableEntries } from "./data-store.js";
-import { asArray, checked, restoredAround } from "./restore-check.js";
+import { asArray, checked, restoreKept, restoredAround } from "./restore-check.js";
 
 const DEFAULT: string[] = [];
 
-/** POST /api/saved-colors, restored around: an entry that is not a colour the
- *  picker reads is dropped on one [config-snapshot] line, and only the newest
+const FILE = "saved-colors.json";
+
+/** Why an entry of the palette is not one the picker reads, or null: its store
+ *  keeps an entry that is not text aside. */
+const colorProblem = (c: unknown): string | null => (typeof c === "string" ? null : "not text");
+
+/** POST /api/saved-colors, restored around: an entry the store keeps aside (not
+ *  text) is restored as it is (restoreKept); text that is not a colour the picker
+ *  reads is dropped on one [config-snapshot] line, and only the newest
  *  MAX_SAVED_COLORS are kept. Only a file that is not a list is refused. */
-const restoreCheck = checked((raw) => {
-  const list = asArray(raw, "the saved colors");
-  const kept = list.filter(isColorText);
-  if (kept.length < list.length) restoredAround("saved-colors", "the saved colors", `${list.length} entries`, `${list.length - kept.length} that are not a color dropped, the rest kept`);
+const restoreCheck = checked((raw, leaveOut) => {
+  const list = restoreKept(asArray(raw, "the saved colors"), FILE, "saved-colors", colorProblem, leaveOut, (c) => c);
+  let colors = 0;
   // add() keeps the newest MAX_SAVED_COLORS, newest first, and so does this.
-  return kept.slice(0, MAX_SAVED_COLORS);
+  const out = list.filter((c) => colorProblem(c) !== null || (isColorText(c) && ++colors <= MAX_SAVED_COLORS));
+  const dropped = list.length - out.length;
+  if (dropped > 0) restoredAround("saved-colors", "the saved colors", `${list.length} entries`, `${dropped} that are not a color, or past the newest ${MAX_SAVED_COLORS}, dropped, the rest kept`);
+  return out;
 });
 
-const store = new DataStore<string[]>("saved-colors.json", DEFAULT, "config", {
+const store = new DataStore<string[]>(FILE, DEFAULT, "config", {
   restoreCheck,
-  keep: keepUnreadableEntries("saved-colors.json", "saved-colors", (c) => (typeof c === "string" ? null : "not text")),
+  keep: keepUnreadableEntries(FILE, "saved-colors", colorProblem),
 });
 
 let cache: string[] = DEFAULT;

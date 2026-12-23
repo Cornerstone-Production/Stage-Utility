@@ -353,13 +353,15 @@ the file as they are: entry 2 (id "…", "Lectern"): no config
 
 Fix the entry in the file, or remove it, and restart.
 
-A backup carries the file as it is, the kept entry included, and a restore of it
-applies that store's rule to the entry. For OSC, RossTalk and wireless targets,
-rules, screens, video feeds and accepted host names the restore is refused, naming the
-file and the entry (`the OSC targets entry 2's config must be an object`), and
-nothing is written; fix the entry on this server and take a new backup, or fix it
-in the backup. Saved colours and followed teams restore without it, said on a
-`[config-snapshot]` line. A restore never fills in a missing `config`.
+A backup carries the file as it is, the kept entry included, and says so on a
+`[config-snapshot]` line when it is taken (`this backup carries entries nothing
+reads …`, naming each). A restore of it takes the entry as it is, in its place,
+and the restore's reply names it (`osc-targets.json: kept as it is, and read by
+nothing until it is fixed or removed: entry 2 …`): the restored server skips,
+names and keeps it exactly as this one does. A restore never fills in a missing
+`config`, and an entry bad in a way its store does not keep aside (a target
+whose name is not text, a rule whose trigger is not an object) still refuses
+the restore, naming it.
 
 ### When an integration does not start
 

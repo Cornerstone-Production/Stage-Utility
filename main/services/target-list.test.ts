@@ -86,9 +86,10 @@ describe("a target read from a file", () => {
       { id: "a", name: `line1\nline2 ${"x".repeat(200)}`, enabled: true, config: { host: "h\nost", port: 7000, subscribeAddress: "/ok" } },
       { id: "b", name: "Fine", enabled: false, config: { host: "192.168.1.50" } },
     ];
-    const out = targetEntries(raw, "the OSC targets", "osc", OSC_CONFIG_RULES);
+    const out = targetEntries(raw, "the OSC targets", "osc", OSC_CONFIG_RULES, "osc-targets.json", () => {}) as Record<string, unknown>[];
     assert.equal(out.length, 2, "an entry was dropped for one bad field");
-    assert.ok(typeof out[0]!.name === "string" && out[0]!.name.length <= TARGET_NAME_MAX && !out[0]!.name.includes("\n"));
+    const name = out[0]!.name;
+    assert.ok(typeof name === "string" && name.length <= TARGET_NAME_MAX && !name.includes("\n"));
     assert.deepEqual(out[0]!.config, { port: 7000, subscribeAddress: "/ok" });
     assert.deepEqual(out[1], raw[1]);
     assert.equal(warns.length, 2, `one line per change: ${JSON.stringify(warns)}`);

@@ -11,7 +11,7 @@ import { registerStore, type RenamedFrom, type StoreClass } from "./store-regist
 import { WriteQueue, atomicWrite } from "./write-queue.js";
 import { JsonParseError, parseJson } from "./parse-json.js";
 import { scrub, scrubError } from "./scrub.js";
-import { cutText } from "../types/is-record.js";
+import { describeKept, unreadIn, type EntryProblem } from "./kept-entries.js";
 
 export class StoreReadError extends Error {
   readonly code: string;
@@ -47,6 +47,8 @@ interface StoreOptions<T> {
 export interface KeepAside<T> {
   split: (parsed: T) => { value: T; kept: unknown };
   join: (value: T, kept: unknown) => unknown;
+  /** What `split` would set aside of a file's contents, named, or null. Says nothing. */
+  describe?: (contents: unknown) => string | null;
 }
 
 /**
@@ -58,17 +60,12 @@ export interface KeepAside<T> {
  * nor rewrites it. The line is said again only when a read finds a different set
  * (a restore), not on every read.
  */
-export function keepUnreadableEntries<E>(filename: string, tag: string, problem: (entry: unknown) => string | null): KeepAside<E[]> {
+export function keepUnreadableEntries<E>(filename: string, tag: string, problem: EntryProblem): KeepAside<E[]> {
   let said = "";
   return {
     split(parsed) {
-      const value: E[] = [];
-      const kept: { at: number; entry: unknown; why: string }[] = [];
-      parsed.forEach((entry, at) => {
-        const why = problem(entry);
-        if (why === null) value.push(entry);
-        else kept.push({ at, entry, why });
-      });
+      const kept = unreadIn(parsed, problem);
+      const value = parsed.filter((entry) => problem(entry) === null);
       // Said once per set of entries, not per place: a save that moves one (the
       // list around it shortened) and the read after it are the same news.
       const print = JSON.stringify(kept.map(({ entry, why }) => `${JSON.stringify(entry)} ${why}`).sort());
@@ -83,6 +80,10 @@ export function keepUnreadableEntries<E>(filename: string, tag: string, problem:
       for (const { at, entry } of kept as { at: number; entry: unknown }[]) out.splice(Math.min(at, out.length), 0, entry);
       return out;
     },
+    describe(contents) {
+      const kept = Array.isArray(contents) ? unreadIn(contents, problem) : [];
+      return kept.length > 0 ? `${filename}: ${describeKept(kept)}` : null;
+    },
   };
 }
 
@@ -92,7 +93,7 @@ export function keepUnreadableEntries<E>(filename: string, tag: string, problem:
  * aside and written back into that list, named on the line as `<file>'s <field>`.
  * A field that is not a list is left to the store's own reading.
  */
-export function keepUnreadableEntriesIn<T extends object>(filename: string, tag: string, fields: Record<string, (entry: unknown) => string | null>): KeepAside<T> {
+export function keepUnreadableEntriesIn<T extends object>(filename: string, tag: string, fields: Record<string, EntryProblem>): KeepAside<T> {
   const lists = Object.entries(fields).map(([field, problem]) => [field, keepUnreadableEntries<unknown>(`${filename}'s ${field}`, tag, problem)] as const);
   return {
     split(parsed) {
@@ -115,21 +116,12 @@ export function keepUnreadableEntriesIn<T extends object>(filename: string, tag:
       }
       return out;
     },
+    describe(contents) {
+      if (typeof contents !== "object" || contents === null) return null;
+      const named = lists.map(([field, list]) => list.describe!((contents as Record<string, unknown>)[field])).filter((d) => d !== null);
+      return named.length > 0 ? named.join("; ") : null;
+    },
   };
-}
-
-/** `entry 2 (id "x", "Name"): no config; …`: each entry a list keeps aside, as the
- *  store's line and a restore's reply name it. */
-export function describeKept(kept: readonly { at: number; entry: unknown; why: string }[]): string {
-  return kept.map(({ at, entry, why }) => `entry ${at + 1}${entryLabel(entry)}: ${why}`).join("; ");
-}
-
-/** ` (id "x", "Name")` for an entry with a text id or name, else nothing. */
-function entryLabel(entry: unknown): string {
-  if (typeof entry !== "object" || entry === null) return "";
-  const { id, name } = entry as Record<string, unknown>;
-  const parts = [typeof id === "string" ? `id ${JSON.stringify(cutText(id, 80))}` : "", typeof name === "string" ? JSON.stringify(cutText(name, 80)) : ""].filter(Boolean);
-  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
 }
 
 type JsonKind = "list" | "object" | "other";
@@ -195,6 +187,7 @@ export class DataStore<T> {
       renamedFrom: options.renamedFrom,
       restoreCheck: options.restoreCheck,
       jsonKinds: options.kinds ?? [jsonKind(defaultValue)],
+      keptIn: options.keep?.describe,
     });
   }
 

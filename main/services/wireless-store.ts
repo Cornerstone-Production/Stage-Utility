@@ -38,8 +38,8 @@ export const wirelessStore = new DataStore<WirelessConnectionConfig[]>(FILE, [],
   // damaged file, of any shape, which every backup of that box carries) is
   // restored as it is and loads as unreadable: nothing is sent to that base
   // station until a certificate is trusted.
-  restoreCheck: checked((raw) =>
-    targetEntries(raw, "the wireless connections", "wireless", WIRELESS_CONFIG_RULES).map((c, i) => {
+  restoreCheck: checked((raw, leaveOut) =>
+    targetEntries(raw, "the wireless connections", "wireless", WIRELESS_CONFIG_RULES, FILE, leaveOut, (c, i) => {
       optional(c.providerId, "string", `wireless connection ${i + 1}'s provider`);
       const { tlsPin, ...rest } = c;
       const entry = { ...rest, config: splitConfig(c.config as Record<string, unknown>).safe };

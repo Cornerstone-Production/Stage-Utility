@@ -42,10 +42,10 @@ for (const [file, good, missing] of LISTS) fs.writeFileSync(path.join(DIR, file)
 /** The same, for lists held in a field of an object store. Sorted by file, one
  *  per line: [file, field, good, missing a field, the rest of the file]. */
 const FIELDS: [string, string, unknown, unknown, Record<string, unknown>][] = [
-  ["host-names.json", "accepted", { name: "stage", acceptedAt: "2026-12-01T00:00:00.000Z" }, { acceptedAt: "2026-12-01T00:00:00.000Z" }, { dismissed: [] }],
+  ["host-names.json", "accepted", { name: "stage.example.org", acceptedAt: "2026-12-01T00:00:00.000Z" }, { acceptedAt: "2026-12-01T00:00:00.000Z" }, { dismissed: [] }],
   ["scores-favourites.json", "favourites", { teamId: "1", league: "mlb", name: "Good" }, { teamId: "2", league: "a-newer-league", name: "Newer" }, {}],
   ["settings.json", "outputs", { id: "display-1", name: "Screen", viewId: null }, { name: "No id", viewId: null }, {}],
-  ["video-feeds.json", "feeds", { id: "good", name: "Good", source: { kind: "embed", ref: "https://example.org/x" } }, { id: "no-source", name: "No source" }, {}],
+  ["video-feeds.json", "feeds", { id: "good", name: "Good", source: { kind: "pull", url: "rtsp://192.0.2.10/stream", username: "" } }, { id: "no-source", name: "No source" }, {}],
 ];
 for (const [file, field, good, missing, rest] of FIELDS) fs.writeFileSync(path.join(DIR, file), JSON.stringify({ ...rest, [field]: [good, null, {}, missing] }));
 
@@ -132,23 +132,30 @@ describe("a list store's entries no reader can use", () => {
     });
   }
 
-  // A backup carries the file as it is, kept entries and all, and a restore of
-  // it applies that store's own rule to them. Sorted, one per line.
+  // A backup carries the file as it is, kept entries and all, and a restore of it
+  // takes them as they are, in their places, saying so in its reply: the server
+  // it lands on keeps them aside as this one does. Sorted, one per line.
   const RESTORED = [
-    "automation-rules.json: refused",
-    "host-names.json: refused",
-    "osc-targets.json: refused",
-    "rosstalk-targets.json: refused",
-    "saved-colors.json: restored without them",
-    "scores-favourites.json: restored without them",
-    "settings.json: refused",
-    "video-feeds.json: refused",
-    "wireless-connections.json: refused",
+    "automation-rules.json",
+    "host-names.json",
+    "osc-targets.json",
+    "rosstalk-targets.json",
+    "saved-colors.json",
+    "scores-favourites.json",
+    "settings.json",
+    "video-feeds.json",
+    "wireless-connections.json",
   ];
-  test("a backup of a file holding them restores by its store's rule", () => {
-    const seen = [...restoreOf].map(([file, r]) => `${file}: ${r.ok ? "restored without them" : "refused"}`).sort();
-    assert.deepEqual(seen, RESTORED);
-    for (const [file, r] of restoreOf) if (r.ok) assert.ok(r.value !== null && JSON.stringify(r.value).length < JSON.stringify(onDisk(file)).length, `${file} restored them`);
+  test("a backup of a file holding them restores, with them as they are", () => {
+    assert.deepEqual([...restoreOf.keys()].sort(), RESTORED);
+    for (const [file, r] of restoreOf) {
+      assert.ok(r.ok, `${file} was refused: ${JSON.stringify(r)}`);
+      const field = FIELDS.find(([f]) => f === file)?.[1];
+      const list = (field ? (r.value as Record<string, unknown>)[field] : r.value) as unknown[];
+      const missing = field ? FIELDS.find(([f]) => f === file)![3] : LISTS.find(([f]) => f === file)![2];
+      assert.deepEqual(list.slice(1), [null, {}, missing], `${file} did not restore them as they are`);
+      assert.ok(r.leftOut?.some((l) => l.startsWith(`${file}`) && l.includes("kept as it is")), `${file}'s reply did not say so: ${JSON.stringify(r.leftOut)}`);
+    }
   });
 
   test("a kept entry goes back at the place it held, or at the end once the list is shorter", () => {

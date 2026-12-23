@@ -37,6 +37,7 @@ import {
   restoredAround,
   restoredName,
   uniqueIds,
+  restoreKept,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
@@ -74,7 +75,14 @@ import {
   normalizeCaptionColor,
 } from "./settings-rules.js";
 
-type KeyCheck = (value: unknown, key: string) => unknown;
+type KeyCheck = (value: unknown, key: string, leaveOut?: (sentence: string) => void) => unknown;
+
+/** Why a stored screen is not one a reader can use, or null: a screen is found by
+ *  its text id, so settings-store keeps one without it aside, and a restore takes
+ *  it as it is (restoreKept). */
+export function screenProblem(o: unknown): string | null {
+  return !isRecord(o) ? "not an object" : typeof o.id !== "string" ? "no id" : null;
+}
 
 /** Only `fields` of `o`, as the routes copy only the fields they know. */
 function pick(o: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
@@ -211,9 +219,11 @@ function addressesBesides(list: readonly Record<string, unknown>[], self: Record
  * at addresses, so a real install can hold one, and the start-up migration
  * leaves it as it is. It is logged here, at start-up and on a restore.
  */
-const outputs: KeyCheck = (v, k) => {
-  const list = asArray(v, k).map((entry, i) => asObject(entry, `screen ${i + 1}`));
-  const out = list.map((o, i) => {
+const outputs: KeyCheck = (v, k, leaveOut) => {
+  const all = asArray(v, k);
+  const list = all.filter((o) => screenProblem(o) === null) as Record<string, unknown>[];
+  const checked = restoreKept(all, "settings.json's outputs", "settings", screenProblem, leaveOut ?? (() => {}), (entry, i) => {
+    const o = entry as Record<string, unknown>;
     const what = `screen "${typeof o.name === "string" ? o.name.slice(0, 40) : i + 1}"`;
     required(o.id, "string", `${what}'s id`);
     if (!isWireKey(o.id)) refuse(`${what}'s id is not allowed`);
@@ -245,8 +255,8 @@ const outputs: KeyCheck = (v, k) => {
     const { slug: _slug, ...rest } = o;
     return slug ? { ...rest, name, slug } : { ...rest, name };
   });
-  uniqueIds(out, "the screens");
-  return out;
+  uniqueIds(checked.filter((o: unknown) => screenProblem(o) === null) as Record<string, unknown>[], "the screens");
+  return checked;
 };
 
 /**
@@ -543,7 +553,7 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
 /** The keys the table checks, sorted: for the test that pins it. */
 export const CHECKED_SETTINGS_KEYS = Object.keys(KEYS).sort();
 
-export const settingsRestoreCheck = checked(async (raw) => {
+export const settingsRestoreCheck = checked(async (raw, leaveOut) => {
   const settings = asObject(raw, "the settings");
   safeKeys(settings, "the settings");
   const out: Record<string, unknown> = {};
@@ -553,7 +563,7 @@ export const settingsRestoreCheck = checked(async (raw) => {
       dropped.push(key);
       continue;
     }
-    const checked = await KEYS[key as keyof SettingsData](value, key);
+    const checked = await KEYS[key as keyof SettingsData](value, key, leaveOut);
     if (checked !== LEFT_OUT) out[key] = checked;
   }
   const iconProblem = iconSetProblem(out);

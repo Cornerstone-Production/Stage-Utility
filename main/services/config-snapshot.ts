@@ -33,7 +33,7 @@ import {
   readStagePlotOriginal,
   storedOriginalProblem,
 } from "./stageplots-files.js";
-import { configFilenames, renamedStores, restoreCheckFor, storesOfClass } from "./stores.js";
+import { configFilenames, keptInFile, renamedStores, restoreCheckFor, storesOfClass } from "./stores.js";
 import { idNumberTooLarge, initialFloor, isUsableFloor, MAX_ID_NUMBER, type IdKind } from "./id-allocator.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { plural } from "./plural.js";
@@ -618,6 +618,17 @@ function sayViewsARestoreChanges(views: unknown): void {
   console.warn(`[config-snapshot] backup carries views.json as it is; a restore of it would clean or leave out: ${scrub(notes.join(" | "), 2000)}`);
 }
 
+/**
+ * Say, on one [config-snapshot] line per backup, the entries it carries that this
+ * server's stores keep aside (an OSC target with no config, a null rule): a
+ * restore takes them as they are, and they are as unread there as here.
+ */
+function sayKeptEntries(files: Record<string, unknown>): void {
+  const named = Object.entries(files).flatMap(([file, contents]) => keptInFile(file, contents) ?? []);
+  if (named.length === 0) return;
+  console.warn(`[config-snapshot] this backup carries entries nothing reads, as they are, and a restore of it keeps them so: ${scrub(named.join(" | "), 2000)}`);
+}
+
 /** What the operator chose about the server the config was saved on. */
 export interface RestoreOptions {
   /** This box replaces that server: take its server id, and with it its screens
@@ -962,6 +973,7 @@ class ConfigSnapshotService {
       if (v !== undefined) files[f] = redactForExport(f, v);
     }
     sayViewsARestoreChanges(files["views.json"]);
+    sayKeptEntries(files);
     const images = await this.readFiles(IMAGE_SOURCES);
     const originals = await this.readFiles(ORIGINAL_SOURCES);
     const snapshot: ConfigSnapshot = {
@@ -1228,7 +1240,7 @@ class ConfigSnapshotService {
       const result = await checkingStoredFile(() => this.runCheck(name, value));
       if (result.ok) continue;
       const failure = `${name}: ${result.reason}`;
-      console.warn(`[config-snapshot] ${scrub(failure, 400)} -- a save would refuse this; left on disk as it is, and the store's own line says how it is used`);
+      console.warn(`[config-snapshot] ${scrub(failure, 400)} -- a restore of this file would be refused; left on disk as it is, and the store's own line says how it is used`);
       failures.push(failure);
     }
     return failures;

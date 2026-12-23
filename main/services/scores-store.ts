@@ -10,25 +10,27 @@
 
 import { broadcast } from "./broadcaster.js";
 import { DataStore, keepUnreadableEntriesIn } from "./data-store.js";
-import { asArray, asObject, checked } from "./restore-check.js";
+import { asArray, asObject, checked, restoreKept } from "./restore-check.js";
 import { isHex6 } from "./settings-rules.js";
 import { isOneLine, isRecord } from "../types/is-record.js";
 import { leagueById, type ScoreFavourite, type ScoresConfig } from "../types/scores.js";
 
 const DEFAULT: ScoresConfig = { favourites: [] };
 
-/** A restore keeps what this build can use and drops the rest rather than
- *  refusing the backup, so one from a build with a league this one lacks still
- *  restores. A save is held to more: see checkFavourites. */
-const restoreCheck = checked((raw) => {
+/** A restore takes every favourite as it is, rather than refusing the backup: one
+ *  this build cannot poll (favouriteProblem, a league it lacks) is kept aside by
+ *  the store, as the server the backup came from kept it (restoreKept). A save is
+ *  held to more: see checkFavourites. */
+const restoreCheck = checked((raw, leaveOut) => {
   const file = asObject(raw, "the followed teams");
-  return { ...file, favourites: keepKnownFavourites(asArray(file.favourites, "the followed teams' favourites")) };
+  const list = asArray(file.favourites, "the followed teams' favourites");
+  return { ...file, favourites: restoreKept(list, "scores-favourites.json's favourites", "scores", favouriteProblem, leaveOut, (f) => f) };
 });
 
 /**
  * Only the entries naming a team id and a league this build knows. A favourite
  * for a league that no longer exists would make every poll ask for a path ESPN
- * does not serve. Used by a restore; a save goes through checkFavourites.
+ * does not serve. A save goes through checkFavourites.
  */
 export function keepKnownFavourites(list: readonly unknown[]): ScoreFavourite[] {
   return list.filter((f): f is ScoreFavourite => favouriteProblem(f) === null);

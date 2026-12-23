@@ -2,13 +2,19 @@
 
 import { DataStore, keepUnreadableEntriesIn } from "../data-store.js";
 import { isRecord } from "../../types/is-record.js";
-import { asArray, asObject, checked, refuse, restoredAround } from "../restore-check.js";
+import { asArray, asObject, checked, refuse, restoreKept, restoredAround } from "../restore-check.js";
 import { DEFAULT_VIDEO_PORTS, type VideoFeedsFile } from "../../types/video.js";
 import { audioFieldsOf } from "./audio-input.js";
 import { FEED_ID_PATTERN } from "./feed-id.js";
 import { feedUrlOf, MAX_FEEDS, MAX_URL_LENGTH, OFFERED_KINDS, parseFeedInput } from "./feed-input.js";
 import { parsePorts } from "./ports.js";
 import { urlWithoutCredentials } from "./redact-url.js";
+
+/** Why a stored feed is not one a reader can use, or null: a feed is found by its
+ *  id and read by its source's kind, so its store keeps one without either aside. */
+function feedProblem(f: unknown): string | null {
+  return !isRecord(f) ? "not an object" : typeof f.id !== "string" ? "no id" : !isRecord(f.source) ? "no source" : null;
+}
 
 /**
  * A restored video-feeds.json, held to what adding or editing a feed takes:
@@ -18,10 +24,11 @@ import { urlWithoutCredentials } from "./redact-url.js";
  * in this file (it lives in the secrets store, which a restore cannot write),
  * so one found here is dropped.
  */
-const restoreCheck = checked((raw) => {
+const restoreCheck = checked((raw, leaveOut) => {
   const file = asObject(raw, "the video feeds");
   const seen = new Set<string>();
-  const feeds = asArray(file.feeds ?? [], "the video feeds").map((entry, i) => {
+  // A feed the store keeps aside (feedProblem) is restored as it is: see restoreKept.
+  const feeds = restoreKept(asArray(file.feeds ?? [], "the video feeds"), "video-feeds.json's feeds", "video", feedProblem, leaveOut, (entry, i) => {
     const feed = asObject(entry, `video feed ${i + 1}`);
     const id = feed.id;
     if (typeof id !== "string" || !FEED_ID_PATTERN.test(id)) refuse(`video feed ${i + 1} has an id this server cannot use`);
@@ -54,9 +61,7 @@ export const videoFeedsStore = new DataStore<VideoFeedsFile>(
     restoreCheck,
     // A feed is found by its id and read by its source's kind unguarded: a null
     // one made every boot exit.
-    keep: keepUnreadableEntriesIn("video-feeds.json", "video", {
-      feeds: (f) => (!isRecord(f) ? "not an object" : typeof f.id !== "string" ? "no id" : !isRecord(f.source) ? "no source" : null),
-    }),
+    keep: keepUnreadableEntriesIn("video-feeds.json", "video", { feeds: feedProblem }),
   },
 );
 

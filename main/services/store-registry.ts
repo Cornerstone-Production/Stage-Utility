@@ -45,6 +45,14 @@ export interface RegisteredStore {
   /** The top-level JSON kinds a DataStore reads ("list", "object", "other");
    *  a file of any other kind is moved aside on load (see DataStore.load). */
   jsonKinds?: readonly string[];
+  /** The entries a file's store keeps aside, named, or null when it holds none:
+   *  DataStore's `keep` (keepUnreadableEntries), for a backup to say what it carries. */
+  keptIn?: (contents: unknown) => string | null;
+}
+
+/** keptIn for `filename`, run over `contents`, or null. */
+export function keptInFile(filename: string, contents: unknown): string | null {
+  return registry.get(filename)?.keptIn?.(contents) ?? null;
 }
 
 const registry = new Map<string, RegisteredStore>();

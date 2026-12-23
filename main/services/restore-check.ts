@@ -24,7 +24,8 @@ import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js"
 import { MAX_VIEW_NAME } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
-import { fitTargetEntry, type ConfigFieldRule } from "./target-list.js";
+import { fitTargetEntry, storedTargetProblem, type ConfigFieldRule } from "./target-list.js";
+import { describeKept, unreadIn, type EntryProblem } from "./kept-entries.js";
 
 /** Set while config-snapshot runs the files already on disk through their
  *  checks at boot, where nothing is restored: see restoredAround. A plain flag,
@@ -230,15 +231,52 @@ export function libraryEntries(raw: unknown, what: string, noun: string, body: (
   });
 }
 
+/**
+ * A list whose store keeps aside the entries `problem` refuses (DataStore's
+ * keepUnreadableEntries, with the same `problem`), restored the way that store
+ * reads it: each such entry as it is, in its place, since the server the backup
+ * came from kept it so and this one keeps it the same way, said per entry on
+ * `area`'s line and in one sentence of the restore's reply. A backup of a server
+ * holding one is never refused for it. `check` runs on every other entry, and may
+ * refuse. At boot, over the file already on disk, the store's own line says it.
+ */
+export function restoreKept(
+  list: readonly unknown[],
+  file: string,
+  area: string,
+  problem: EntryProblem,
+  leaveOut: (sentence: string) => void,
+  check: (entry: unknown, i: number) => unknown,
+): unknown[] {
+  const kept = unreadIn(list, problem);
+  if (kept.length > 0 && !checkingOnDisk) {
+    for (const k of kept) restoredAround(area, `${file} entry ${k.at + 1}`, k.entry, `kept as it is; nothing reads it (${k.why})`);
+    leaveOut(`${file}: kept as it is, and read by nothing until it is fixed or removed: ${describeKept(kept)}.`);
+  }
+  const at = new Set(kept.map((k) => k.at));
+  return list.map((entry, i) => (at.has(i) ? entry : check(entry, i)));
+}
+
 /** Targets as the OSC, RossTalk and wireless routes keep them: a text name, a boolean
- *  `enabled`, an object `config`. One with no config is refused, not filled in: its
- *  store could not use it (storedTargetProblem), and an empty one points nowhere. A
- *  name or config text past what a route takes (fitTargetEntry, with the list's
- *  `configRules`) is fitted or dropped and said on `area`'s line, never refused. */
-export function targetEntries(raw: unknown, what: string, area: string, configRules: Record<string, ConfigFieldRule> = {}): Record<string, unknown>[] {
-  return namedEntries(raw, what).map((t, i) => {
+ *  `enabled`, an object `config`. One its store keeps aside (storedTargetProblem: no
+ *  text id, or no config) is restored as it is (restoreKept), so a backup of a server
+ *  holding one restores. A name or config text past what a route takes
+ *  (fitTargetEntry, with the list's `configRules`) is fitted or dropped and said on
+ *  `area`'s line, never refused. `each` checks a stored entry further. */
+export function targetEntries(
+  raw: unknown,
+  what: string,
+  area: string,
+  configRules: Record<string, ConfigFieldRule>,
+  file: string,
+  leaveOut: (sentence: string) => void,
+  each: (t: Record<string, unknown>, i: number) => unknown = (t) => t,
+): unknown[] {
+  const list = restoreKept(asArray(raw, what), file, area, storedTargetProblem, leaveOut, (entry, i) => {
+    const t = asObject(entry, `${what} entry ${i + 1}`);
+    required(t.name, "string", `${what} entry ${i + 1}'s name`);
     optional(t.enabled, "boolean", `${what} entry ${i + 1}'s enabled`);
-    asObject(t.config, `${what} entry ${i + 1}'s config`);
-    return fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, `${field} in ${what}`, value, outcome));
+    return each(fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, `${field} in ${what}`, value, outcome)), i);
   });
+  return list;
 }
