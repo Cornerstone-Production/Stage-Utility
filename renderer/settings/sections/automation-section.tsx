@@ -3,6 +3,7 @@ import { CALL_TRIGGER_ID, parseAliases, takenCueNames } from "@main/services/cue
 import { APP_STATE_SOURCES, appStateRef } from "@main/services/app-state-sources";
 import {
   cuePairs,
+  hasSpokenName,
   isHiddenFromHome,
   isTogglePair,
   spokenCueName,
@@ -18,7 +19,7 @@ import type { AutomationOutcome, Rule } from "@main/types/automation";
 import { uniquePvpLayerNames } from "@main/types/pvp";
 import { fieldsNeedAttention, type RuleIssue } from "@main/services/automation-param-validation";
 import type { CueStateRow } from "@main/services/cue-states";
-import { labelFor, ruleMatchesSearch } from "./rule-search";
+import { labelFor, ruleMatchesSearch, specOf } from "./rule-search";
 import { CUE_USAGE_KEY, namesFor, screenNames, useCueUsage, usesOf, type CueUse } from "./cue-usage";
 import { BelongsToButton, OwnedRows } from "./automation-owned";
 import { HomeAssistantChip, UsedOn, VoiceChip } from "./automation-chips";
@@ -444,12 +445,12 @@ function RuleRow({
   onChanged: () => void;
 }) {
   const formerNames = rule.trigger.id === CALL_TRIGGER_ID ? parseAliases(rule.trigger.params) : [];
-  const trigger = registry.triggers.find((t) => t.id === rule.trigger.id) ?? null;
-  const action = registry.actions.find((a) => a.id === rule.action.id) ?? null;
+  const trigger = specOf(registry.triggers, rule.trigger.id) ?? null;
+  const action = specOf(registry.actions, rule.action.id) ?? null;
   const isCue = rule.trigger.id === CALL_TRIGGER_ID;
   const cueName = String(rule.trigger.params.name ?? "");
   const hidden = isHiddenFromHome(rule.trigger.params);
-  const spoken = String(rule.trigger.params.says ?? "").trim() !== "";
+  const spoken = hasSpokenName(rule.trigger.params);
   // `?? []`: a kiosk tab left open across an update, or a test fixture written
   // before this field existed, is a server or a stub that never sends `issues`
   // at all — read as "nothing to report" rather than throwing and blanking the
@@ -600,7 +601,7 @@ function PairRow({
   const onResult = lastRuns.get(on.id);
   const offResult = lastRuns.get(off.id);
   // A spoken name on either half: the pair's own settings live on the ON half, with the OFF half read as a fallback.
-  const spoken = [on, off].some((r) => String(r.trigger.params.says ?? "").trim() !== "");
+  const spoken = [on, off].some((r) => hasSpokenName(r.trigger.params));
   return (
     <div className="border-b border-line px-3 py-2.5 last:border-b-0 hover:bg-fill" data-cue-pair-row={base}>
       {/* Run centres on the name lines, beside the chips, and Used on and the
