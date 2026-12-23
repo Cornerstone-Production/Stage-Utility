@@ -81,10 +81,10 @@ export function clampBucketSec(sec: unknown): number {
  * unreachable.
  *
  * ACCUMULATED IN A MAP, not streamed. Rows reach here in FILE order, which is
- * time order only while nothing has been appended out of sequence — and things
- * have: `readArchiveRows` walks `spl.csv`, `spl.2.csv`, … in roll order, and a
- * merge moves one service's rolled files into another's directory (see
- * archive-rows.ts and merge-records.ts). A streaming accumulator closes its
+ * not time order: `readArchiveRows` walks `spl.csv`, `spl.2.csv`, … in roll
+ * order, and after a History merge `spl.csv` holds the merged service's rows
+ * while the target's rolled files keep their own, earlier or later (see
+ * sample-archive.ts mergeInto). A streaming accumulator closes its
  * bucket the moment the index changes, so rows for one bucket arriving in two
  * runs emitted that bucket TWICE, at the same `t` — two points on one x, which
  * draws a vertical spike through the plot and doubles the weight of whatever
