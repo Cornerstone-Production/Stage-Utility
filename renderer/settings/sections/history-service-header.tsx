@@ -17,7 +17,7 @@
 // (`serviceKpis`), the recording pill's condition, the destructive action, and
 // the nav highlight through a stubbed IntersectionObserver.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ClockIcon, CopyIcon, GitMergeIcon, RotateCcwIcon, Trash2Icon, WrenchIcon } from "lucide-react";
 
 import { cn } from "../../lib/cn";
@@ -60,8 +60,7 @@ export const SERVICE_SECTIONS = [
  *
  * One component, because History has TWO pages that say it: a service's own
  * page, and the arrival-ramp page a service shows before its first plan item
- * goes live. Those were a green pill and a red `LIVE` badge saying the same
- * thing in two vocabularies.
+ * goes live.
  *
  * The pulse is the chart's live-edge beat, on opacity — `r` is an SVG geometry
  * property and does nothing on an HTML dot. Dropped outright under reduced
@@ -124,16 +123,10 @@ const LEVEL_EMPTY_NOTE: Record<ServicePeakLevel["kind"], string | undefined> = {
  * say it through here.
  */
 export function markSoundUnavailable<F extends StatFigure & { sub?: string }>(figures: F[]): F[] {
-  return markLevel(figures, "sound unavailable");
+  return withLevelNote(figures, "sound unavailable");
 }
 
-/** Figures for a service whose sound record is still being READ — for the same
- *  reason, never "no sound recorded" before anyone has looked. */
-function markSoundLoading<F extends StatFigure & { sub?: string }>(figures: F[]): F[] {
-  return markLevel(figures, "loading");
-}
-
-function markLevel<F extends StatFigure & { sub?: string }>(figures: F[], sub: string): F[] {
+function withLevelNote<F extends StatFigure & { sub?: string }>(figures: F[], sub: string): F[] {
   return figures.map((f) => (f.key === "level" ? { ...f, sub } : f));
 }
 
@@ -202,8 +195,7 @@ function serviceKpisFrom(
       color: sum.lateStartSec != null && sum.lateStartSec > 60 ? "var(--color-warn-11)" : undefined,
       // "on time" rather than "±0:00 late", which is what a service that started
       // exactly on the minute read as. `fmtDelta` spells zero as "±0:00", and
-      // the word after it then contradicts the number in front of it. Seen in
-      // Chrome on the 3 Sep 20:45 recording.
+      // the word after it then contradicts the number in front of it.
       sub:
         sum.lateStartSec == null
           ? undefined
@@ -560,8 +552,9 @@ export function ServiceHeader({
       const figures = serviceKpis(timeline, attendance, spl, plot, live ? now : undefined);
       if (spl) return figures;
       if (soundUnavailable) return markSoundUnavailable(figures);
-      if (soundLoading) return markSoundLoading(figures);
-      return figures;
+      // Figures for a service whose sound record is still being READ — for the same
+      // reason, never "no sound recorded" before anyone has looked.
+      return soundLoading ? withLevelNote(figures, "loading") : figures;
     },
     [timeline, attendance, spl, plot, soundUnavailable, soundLoading, live, now],
   );
@@ -574,6 +567,59 @@ export function ServiceHeader({
   const ref = useRef<HTMLElement | null>(null);
   const bottom = useHeaderInset(ref);
   const active = useSectionNav(sections.map((s) => s.id), bottom);
+
+  // `writes`: disabled while another action is out. Delete is `danger`, past a hairline.
+  const actions = [
+    {
+      show: !readOnly && live,
+      icon: RotateCcwIcon,
+      label: "Reset pacing",
+      tip: "Stop items before now from counting toward the pacing readout — the recording itself is untouched",
+      onClick: onResetPacing,
+      writes: true,
+    },
+    {
+      show: !readOnly,
+      icon: ClockIcon,
+      label: "Edit times",
+      tip: "Fix the recorded start/end (trims samples + items outside the window)",
+      onClick: onEditTimes,
+      writes: false,
+    },
+    {
+      show: true,
+      icon: CopyIcon,
+      label: "Copy report",
+      tip: "Copy a full text report (timing + attendance + audio)",
+      onClick: onCopyReport,
+      writes: false,
+    },
+    {
+      show: !readOnly && onMerge != null,
+      icon: GitMergeIcon,
+      label: "Merge…",
+      tip: "Merge this recording into another service (fixes a split service), then delete this one",
+      onClick: onMerge,
+      writes: true,
+    },
+    {
+      show: !readOnly,
+      icon: WrenchIcon,
+      label: "Rebuild from raw",
+      tip: "Recompute timing, sound and attendance from the raw rows, and merge in this service's baptism sessions — your per-item time corrections are kept",
+      onClick: onRebuild,
+      writes: true,
+    },
+    {
+      show: !readOnly,
+      icon: Trash2Icon,
+      label: "Delete",
+      tip: "Delete this recording — timings, SPL and attendance",
+      onClick: onDelete,
+      writes: true,
+      danger: true,
+    },
+  ].filter((a) => a.show);
 
   return (
     <header
@@ -611,67 +657,21 @@ export function ServiceHeader({
         {/* One group, in the order an operator reaches for them, with Delete
             pushed past a hairline because it is the one that cannot be undone. */}
         <div data-testid="history-actions" className="flex flex-wrap items-center gap-2 @min-[44rem]:shrink-0">
-          {!readOnly && live && (
-            <Button
-              variant="filled"
-              size="small"
-              disabled={busy}
-              onClick={onResetPacing}
-              tooltip="Stop items before now from counting toward the pacing readout — the recording itself is untouched"
-            >
-              <RotateCcwIcon className="size-3.5 text-fg-muted" /> Reset pacing
-            </Button>
-          )}
-          {!readOnly && (
-            <Button
-              variant="filled"
-              size="small"
-              onClick={onEditTimes}
-              tooltip="Fix the recorded start/end (trims samples + items outside the window)"
-            >
-              <ClockIcon className="size-3.5 text-fg-muted" /> Edit times
-            </Button>
-          )}
-          <Button variant="filled" size="small" onClick={onCopyReport} tooltip="Copy a full text report (timing + attendance + audio)">
-            <CopyIcon className="size-3.5 text-fg-muted" /> Copy report
-          </Button>
-          {!readOnly && onMerge && (
-            <Button
-              variant="filled"
-              size="small"
-              disabled={busy}
-              onClick={onMerge}
-              tooltip="Merge this recording into another service (fixes a split service), then delete this one"
-            >
-              <GitMergeIcon className="size-3.5 text-fg-muted" /> Merge…
-            </Button>
-          )}
-          {!readOnly && (
-            <Button
-              variant="filled"
-              size="small"
-              disabled={busy}
-              onClick={onRebuild}
-              tooltip="Recompute timing, sound and attendance from the raw rows, and merge in this service's baptism sessions — your per-item time corrections are kept"
-            >
-              <WrenchIcon className="size-3.5 text-fg-muted" /> Rebuild from raw
-            </Button>
-          )}
-          {!readOnly && (
-            <>
-              <span aria-hidden="true" className="h-5 w-px bg-line-strong" />
+          {actions.map(({ icon: Icon, label, tip, onClick, writes, danger }) => (
+            <Fragment key={label}>
+              {danger && <span aria-hidden="true" className="h-5 w-px bg-line-strong" />}
               <Button
                 variant="filled"
                 size="small"
-                disabled={busy}
-                onClick={onDelete}
-                className="text-danger-11 hover:bg-danger-9/12 active:bg-danger-9/20"
-                tooltip="Delete this recording — timings, SPL and attendance"
+                disabled={writes && busy}
+                onClick={onClick}
+                className={danger ? "text-danger-11 hover:bg-danger-9/12 active:bg-danger-9/20" : undefined}
+                tooltip={tip}
               >
-                <Trash2Icon className="size-3.5" /> Delete
+                <Icon className={cn("size-3.5", !danger && "text-fg-muted")} /> {label}
               </Button>
-            </>
-          )}
+            </Fragment>
+          ))}
         </div>
       </div>
 

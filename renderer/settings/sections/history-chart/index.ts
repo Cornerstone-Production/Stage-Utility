@@ -9,35 +9,16 @@
 // (baptisms/trends-card.tsx — a different file, easy to confuse with the one
 // above) does not use this module at all: it reuses Sparkline and pctChange
 // from history-trends directly.
-//
-// Most consumers import everything they need from this barrel; session-chart.tsx
-// and history-trends/trends-card.tsx also import a submodule export directly
-// alongside it — pre-existing, and left as it is.
 
 export {
-  AXIS_LABEL_GAP,
   HistoryChart,
-  fitLabel,
   keepAxisLabels,
   type ChartMilestone,
   type HistoryChartProps,
 } from "./history-chart";
 export { CustomizePopover, type CustomizeGroup, type CustomizeOption } from "./customize";
 export { StatStrip, type StatFigure, type StripHover, type StripValue } from "./stat-strip";
-export {
-  addDefaultOnce,
-  readStoredKeys,
-  subscribeStoredKeys,
-  useStoredKeys,
-} from "./prefs";
+export { addDefaultOnce, useStoredKeys } from "./prefs";
 export { serviceWindowOf, type ServiceWindow } from "./service-window";
-export {
-  dateTicks,
-  niceAxis,
-  splitRuns,
-  tenMinuteDomainEnd,
-  type ChartPoint,
-  type ChartSeries,
-  type YScale,
-} from "./geometry";
+export { type ChartPoint, type ChartSeries, type YScale } from "./geometry";
 export { laneLabel, laneSegments, peakInstant, segmentAt, type LaneItem, type LaneSegment } from "./lane";
