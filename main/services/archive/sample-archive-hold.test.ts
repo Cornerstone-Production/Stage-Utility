@@ -726,3 +726,52 @@ test("one service's kept rows, some kept with its folder there and some before i
   assert.equal(await fsp.readFile(path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!), "utf8"), was(1));
   await fsp.rm(path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!));
 });
+
+// The set-aside file is written before the spill is removed: when writing it
+// fails, the spill is still there whole for the next start, and no row is lost.
+test("a set-aside file that cannot be written leaves the kept file as it was", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const K = "kept-aside-fails";
+  const text = keptLine(K, 1) + keptLine(K, 2).slice(0, 20);
+  await fsp.writeFile(keptFile(), text);
+  const real = fsp.rename;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    if (String(to).includes(".unreadable-")) throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+    return (real as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  let r;
+  try {
+    r = await sampleArchive.recoverExitRows();
+  } finally {
+    (fsp as any).rename = real;
+    syncBuiltinESMExports();
+  }
+  await sampleArchive.flush();
+  assert.equal(await fsp.readFile(keptFile(), "utf8").catch(() => "(gone)"), text, lines.join("\n"));
+  assert.deepEqual([r.recovered, r.unreadable], [1, 1]);
+  assert.match(lines.join("\n"), /archive-exit-rows\.jsonl could not be set aside or removed after its rows were written/);
+  await fsp.rm(keptFile());
+});
+
+// One reader that throws does not keep the next from being told.
+test("a reader that throws does not keep the next reader from being told of held rows", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const K = "held-two-readers";
+  await seed(K, []);
+  const told: string[] = [];
+  const first = sampleArchive.onHeldRowsWritten(() => {
+    throw new Error("a reader that fails on purpose");
+  });
+  const second = sampleArchive.onHeldRowsWritten((ctx, base) => void told.push(`${ctx.serviceKey} ${base}`));
+  t.after(() => {
+    first();
+    second();
+  });
+  const notTold: string[] = [];
+  await sampleArchive.withHold([folderOf(K)], async () => att(K, 1), { notTold });
+  await sampleArchive.flush();
+  assert.deepEqual(told, [`${K} attendance`]);
+  assert.deepEqual(notTold, [`${folderOf(K)} (attendance)`]);
+  assert.deepEqual(await values(K), ["1"]);
+});
