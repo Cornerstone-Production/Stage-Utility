@@ -1437,7 +1437,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       }))) return;
       if (!stillOn(source, "Merge")) return;
       try {
-        await invoke("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
+        const merged = await invoke<{ readersNotTold?: string[] }>("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
         setMergingFor(closeFor(source));
         setMergeTarget("");
         setSelectedKey(tgt.serviceKey); // jump to the record we merged into
@@ -1451,7 +1451,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // deleteService's optimistic removal just above.
         setAttList((prev) => prev.filter((a) => a.serviceKey !== source));
         setReloadKey((k) => k + 1);
-        toast.success("Merged");
+        // Rows a hold kept back were written, but a page that shows them (the
+        // Baptisms lane) was not told: the merge is done, that page is stale.
+        if ((merged.readersNotTold?.length ?? 0) > 0) {
+          toast.error("Merged, but a page showing this service may be out of date until it is reloaded. The server log says which.");
+        } else toast.success("Merged");
       } catch (e) {
         reportEditFailure("history", "merge services", e, "Merge failed");
       }
