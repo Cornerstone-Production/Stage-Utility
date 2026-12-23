@@ -385,7 +385,14 @@ export interface UpdateStatus {
   /** While GitHub's releases list cannot be read: nothing it has not confirmed is
    *  offered, and the schedule applies nothing. `lastReadAt` is the last time it
    *  answered, null when it has not since the server started. Absent otherwise. */
-  releasesUnreadable?: { since: string; lastReadAt: string | null };
+  releasesUnreadable?: {
+    since: string;
+    lastReadAt: string | null;
+    /** Why, as the panel words it: no answer in time or no connection, an error
+     *  status (`status`, the code alone), a rate limit, or an answer that is not the list. */
+    cause: "no-answer" | "error" | "rate-limit" | "unreadable";
+    status?: number;
+  };
   /** Non-null when the last check failed (e.g. no network). */
   error: string | null;
 }

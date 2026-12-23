@@ -211,6 +211,9 @@ describe("a checkout while GitHub's releases cannot be read", () => {
       assert.equal(during.targetTag, "v1.27.0", `${name}: offered a tag nothing confirmed, or dropped the one that was`);
       assert.equal(during.releasesBehind, 1);
       assert.ok(during.releasesUnreadable, `${name}: the status does not say the releases cannot be read`);
+      const cause = { timeout: { cause: "no-answer" }, "503": { cause: "error", status: 503 }, "403 rate limit": { cause: "rate-limit" }, "garbage body": { cause: "unreadable" } }[name];
+      const { since: _since, lastReadAt: _last, ...why } = during.releasesUnreadable ?? {};
+      assert.deepEqual(why, cause, `${name}: read as the wrong cause`);
       assert.equal(during.releasesUnreadable?.lastReadAt, before.lastCheckedAt, "one check stamped its read and its end at two times");
       clearReleaseCache();
       doFetch = listing(["v1.28.0", "v1.27.0", "v1.26.0"]);

@@ -172,10 +172,17 @@ track the list names no release for offers nothing. The `[updater]` log says
 `v1.28.0 is tagged but its release is not published yet; waiting for it` once per tag
 newer than the newest published release on the track.
 
-**When GitHub cannot be read** (no answer within 15 seconds, an error status, a rate
-limit, an answer that is not the list), Settings → Advanced → Updates says `Can't check
-for updates` and `Updates can't be checked right now: GitHub did not answer. It last
-answered <time>.` (`It has not answered since the server started.` when it has not).
+**When GitHub cannot be read**, Settings → Advanced → Updates says `Can't check for
+updates` and `Updates can't be checked right now:` with why, then `It last answered
+<time>.` (`It has not answered since the server started.` when it has not):
+
+| What happened | The panel says |
+|---|---|
+| No answer within 15 seconds, or no connection | `GitHub did not answer.` |
+| An error status | `GitHub answered with an error (503).`, the status code alone |
+| A rate limit (a 403 saying the hourly quota is used up, or a 429) | `GitHub is limiting requests from this network; it will be tried again.` |
+| An answer that is not the list (does not parse, is over 4 MB, redirects) | `GitHub's answer could not be read.` |
+
 Nothing new is offered, and the schedule applies nothing, not even a release confirmed
 before the outage. What was confirmed stays offered, and **Update now** installs it,
 its signed manifest checked as always. What was confirmed is kept in memory, so after a

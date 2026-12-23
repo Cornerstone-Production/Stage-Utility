@@ -260,6 +260,21 @@ function UpdateProgress({ step }: { step: UpdateStatus["step"] }) {
 
 // Exported for update-lock-affordance.test.tsx, which renders it directly — the
 // whole AdvancedSection needs a full StageState it has no opinion about.
+/** Why GitHub's releases cannot be read, in the operator's words: the cause the
+ *  server read, never its error text. */
+function unreadWhy(u: NonNullable<UpdateStatus["releasesUnreadable"]>): string {
+  switch (u.cause) {
+    case "no-answer":
+      return "GitHub did not answer.";
+    case "error":
+      return u.status ? `GitHub answered with an error (${u.status}).` : "GitHub answered with an error.";
+    case "rate-limit":
+      return "GitHub is limiting requests from this network; it will be tried again.";
+    case "unreadable":
+      return "GitHub's answer could not be read.";
+  }
+}
+
 export function UpdatesPanel({
   updateStatus,
   autoUpdate,
@@ -581,7 +596,7 @@ export function UpdatesPanel({
                   failure either. It moves at the next release. */}
               {unread && !updating ? (
                 <p className="mt-1 text-caption2 text-gray-9">
-                  Updates can&apos;t be checked right now: GitHub did not answer.{" "}
+                  Updates can&apos;t be checked right now: {unreadWhy(unread)}{" "}
                   {unread.lastReadAt ? (
                     <>It last answered <span className="font-mono">{formatDateTime(unread.lastReadAt)}</span>.</>
                   ) : (

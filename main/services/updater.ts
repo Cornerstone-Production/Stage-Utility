@@ -36,7 +36,7 @@ import type { UpdateStatus } from "../types/stage.js";
 import { getUserDataPath } from "./app-paths.js";
 import { serverPort } from "./server-port.js";
 import { detectInstallKind, type InstallKind } from "./update/install-kind.js";
-import { fetchReleases, fetchTagCommit, type ReleaseInfo } from "./update/release-check.js";
+import { fetchReleases, fetchTagCommit, readFailureOf, type ReleaseInfo } from "./update/release-check.js";
 import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
 import { CheckoutCheck } from "./update/git-strategy.js";
 import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
@@ -221,10 +221,12 @@ export class Updater {
     try {
       releases = await (this.deps.fetchReleases ?? fetchReleases)();
     } catch (err) {
+      const why = readFailureOf(err);
       if (!this.releasesUnreadable) {
-        this.releasesUnreadable = { since: this.checkAt ?? new Date().toISOString(), lastReadAt: this.releasesReadAt };
         logUpdateEvent(`cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can — ${scrubCause(errorMessage(err))}`);
       }
+      // The cause shown is the latest one; the line above is said once per outage.
+      this.releasesUnreadable = { since: this.releasesUnreadable?.since ?? this.checkAt ?? new Date().toISOString(), lastReadAt: this.releasesReadAt, ...why };
       throw err;
     }
     this.releasesReadAt = this.checkAt ?? new Date().toISOString();
