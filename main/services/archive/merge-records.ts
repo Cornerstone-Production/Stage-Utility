@@ -23,14 +23,30 @@ export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | nu
   return [...mine, ...extra];
 }
 
-/** Each item's run key: its itemId and which appearance of that itemId it is. */
-function runKeysOf<T extends { itemId: string }>(items: T[]): string[] {
-  const seenPerId = new Map<string, number>();
-  return items.map((i) => {
-    const n = seenPerId.get(i.itemId) ?? 0;
-    seenPerId.set(i.itemId, n + 1);
-    return `${i.itemId}#${n}`;
-  });
+/**
+ * Which of `theirs`' runs is the same run as one of `mine`'s: an item's nth run
+ * in each, counted in the order each record lists them. Not by `sequence`: each
+ * box numbers its own items. The one pairing for two recordings' runs: a merge
+ * (which run it keeps), a History merge or import carrying a correction onto the
+ * run it keeps, and a rebuild carrying what the stored record knew onto the
+ * runs it derives.
+ */
+export function pairRuns<M extends { itemId: string }, T extends { itemId: string }>(mine: readonly M[], theirs: readonly T[]): Map<T, M> {
+  const mineRuns = new Map<string, M[]>();
+  for (const m of mine) {
+    const list = mineRuns.get(m.itemId);
+    if (list) list.push(m);
+    else mineRuns.set(m.itemId, [m]);
+  }
+  const seen = new Map<string, number>();
+  const pairs = new Map<T, M>();
+  for (const t of theirs) {
+    const n = seen.get(t.itemId) ?? 0;
+    seen.set(t.itemId, n + 1);
+    const m = mineRuns.get(t.itemId)?.[n];
+    if (m) pairs.set(t, m);
+  }
+  return pairs;
 }
 
 /**
@@ -42,9 +58,8 @@ function runKeysOf<T extends { itemId: string }>(items: T[]): string[] {
  * run count can only lose a run of that item, never duplicate one.
  */
 export function mergeItemRuns<T extends { itemId: string }>(mine: T[], theirs: T[]): T[] {
-  const mineKeys = new Set(runKeysOf(mine));
-  const theirKeys = runKeysOf(theirs);
-  return [...mine, ...theirs.filter((_, i) => !mineKeys.has(theirKeys[i]!))];
+  const paired = pairRuns(mine, theirs);
+  return [...mine, ...theirs.filter((t) => !paired.has(t))];
 }
 
 /**
@@ -462,12 +477,7 @@ export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: Timeline
   bind(theirs);
 
   // Their run that lost the union, and the local run that stands for it.
-  const standsFor = new Map<TimelineItem, TimelineItem>();
-  const mineByKey = new Map(runKeysOf(mine.items ?? []).map((k, i) => [k, mine.items![i]!]));
-  runKeysOf(theirs.items ?? []).forEach((k, i) => {
-    const local = mineByKey.get(k);
-    if (local) standsFor.set(theirs.items![i]!, local);
-  });
+  const standsFor = pairRuns(mine.items ?? [], theirs.items ?? []);
 
   const merged = mergeRunsInTimeOrder(mine.items ?? [], theirs.items ?? []);
 

@@ -15,6 +15,7 @@
 //     an edit is a statement about the summary, and Reset puts the summary back.
 
 import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
+import { pairRuns } from "./archive/merge-records.js";
 import { broadcast } from "./broadcaster.js";
 import { scrub } from "./scrub.js";
 
@@ -99,19 +100,6 @@ export function broadcastTimeline(record: ServiceTimeline): void {
   broadcast("service-timeline:history", overlaidTimeline(record));
 }
 
-/** A record's runs of each item, in the order the record lists them: the nth
- *  entry is the item's nth run, the pairing a merge (`mergeItemRuns`) and a
- *  rebuild use to say two records' runs are the same run. */
-function runsByItemId(items: readonly ServiceTimelineItem[]): Map<string, ServiceTimelineItem[]> {
-  const runs = new Map<string, ServiceTimelineItem[]>();
-  for (const i of items) {
-    const list = runs.get(i.itemId);
-    if (list) list.push(i);
-    else runs.set(i.itemId, [i]);
-  }
-  return runs;
-}
-
 /** Two corrections that set the same times. When each was made is not part of it. */
 function sameCorrection(a: ServiceItemTimeEdit, b: ServiceItemTimeEdit): boolean {
   return a.startedAt === b.startedAt && a.endedAt === b.endedAt;
@@ -150,10 +138,9 @@ export function bindItemTimeEdits(kept: ServiceTimeline, incoming?: ServiceTimel
   const byItem = own(kept);
   if (!incoming) return { byItem, unbound };
 
-  const keptRuns = runsByItemId(kept.items);
-  const incomingRuns = runsByItemId(incoming.items);
+  const counterparts = pairRuns(kept.items, incoming.items);
   for (const [item, edit] of own(incoming)) {
-    const counterpart = keptRuns.get(item.itemId)?.[incomingRuns.get(item.itemId)!.indexOf(item)];
+    const counterpart = counterparts.get(item);
     const onto = counterpart ?? item; // no counterpart: the merge adds this run, and its correction rides along
     const there = byItem.get(onto);
     if (!there) byItem.set(onto, edit);
@@ -225,15 +212,12 @@ export function carryItemTimeEdits(
   const byRun = new Map<string, ServiceItemTimeEdit>();
   for (const e of edits) byRun.set(runKey(e), e);
 
-  const priorRuns = runsByItemId(prior.items);
+  const priorRun = pairRuns(prior.items, items);
 
   const out: ServiceItemTimeEdit[] = [];
   const carried = new Set<ServiceItemTimeEdit>();
-  const runIndex = new Map<string, number>();
   for (const item of items) {
-    const n = runIndex.get(item.itemId) ?? 0;
-    runIndex.set(item.itemId, n + 1);
-    const before = priorRuns.get(item.itemId)?.[n];
+    const before = priorRun.get(item);
     if (!before) continue; // a run the prior record did not have — nothing to carry
     const edit = byRun.get(runKey({ itemId: item.itemId, sequence: before.sequence }));
     if (!edit) continue;

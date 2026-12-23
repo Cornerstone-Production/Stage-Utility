@@ -19,6 +19,7 @@ import { isSafeFieldName } from "../safe-key.js";
 import { scrub } from "../scrub.js";
 import { carryItemTimeEdits, logOrphanedItemTimeEdits } from "../history-item-times.js";
 import { serviceDirPath } from "./archive-paths.js";
+import { pairRuns } from "./merge-records.js";
 import { readArchiveRows, readableStamp, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 
 /** How many SPL sample rows a service has archived, or 0 if none. */
@@ -137,17 +138,9 @@ export async function rebuildSplRecord(record: ServiceSplHistory): Promise<Servi
   // Carry itemType (from the plan) and the primary-metric fields, which the raw
   // rows do not hold. Paired by RUN, not id: pairing on id alone would hand a
   // second run the first run's plan row.
-  const priorRuns = new Map<string, SplItemHistory[]>();
-  for (const i of record.items) {
-    const list = priorRuns.get(i.itemId);
-    if (list) list.push(i);
-    else priorRuns.set(i.itemId, [i]);
-  }
-  const runIndex = new Map<string, number>();
+  const priorRun = pairRuns(record.items, items);
   for (const it of items) {
-    const n = runIndex.get(it.itemId) ?? 0;
-    runIndex.set(it.itemId, n + 1);
-    const prior = priorRuns.get(it.itemId)?.[n];
+    const prior = priorRun.get(it);
     if (prior) it.itemType = prior.itemType;
     const pk = record.metricKey;
     const m = pk ? it.metrics[pk] : undefined;
@@ -337,24 +330,18 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
   // rebuildSplRecord uses), and a run with no prior counterpart keeps the auto
   // default.
   const operatorOverrides = new Map<string, boolean>();
-  const priorRuns = new Map<string, ServiceTimelineItem[]>();
   for (const i of prior.items) {
     if (i.counted != null && i.countedByOperator) operatorOverrides.set(i.itemId, i.counted);
-    const list = priorRuns.get(i.itemId);
-    if (list) list.push(i);
-    else priorRuns.set(i.itemId, [i]);
   }
-  const runIndex = new Map<string, number>();
+  const priorRun = pairRuns(prior.items, items);
   for (const it of items) {
-    const n = runIndex.get(it.itemId) ?? 0;
-    runIndex.set(it.itemId, n + 1);
     const operator = operatorOverrides.get(it.itemId);
     if (operator != null) {
       it.counted = operator;
       it.countedByOperator = true;
       continue;
     }
-    const sameRun = priorRuns.get(it.itemId)?.[n];
+    const sameRun = priorRun.get(it);
     if (sameRun?.counted != null) it.counted = sameRun.counted;
   }
 
