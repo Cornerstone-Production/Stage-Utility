@@ -392,7 +392,7 @@ export class Updater {
         : await this.packaged.check(this.version());
       this.builtForHead = checkout ? await this.readBuiltForHead() : null;
     } catch (err) {
-      console.warn(`[updater] the update check failed: ${scrubCause(errorMessage(err))}`);
+      // Said by noteCheck, once per stretch of checks that cannot be completed, with why.
       found = { fields: {}, error: replyText(errorMessage(err)) };
       stamp.failure ??= { ...(err instanceof TagFetchError ? { cause: "fetch" as const } : { cause: "check" as const }), text: errorMessage(err) };
     }

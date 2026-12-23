@@ -344,6 +344,7 @@ describe("a check whose fetch of the tags fails", () => {
     const after = await u.checkForUpdate();
     assert.equal(after.checkIncomplete, undefined);
     assert.ok(!lines.some((l) => l.includes("FAKE_TOKEN_123")), "a credential in the remote's URL reached the log");
+    assert.deepEqual(lines.filter((l) => /the update check failed/.test(l)), [], "each failed check said so again beside the once-per-change line");
     const said = lines.filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l)).map((l) => l.replace(/ — .*/, ""));
     assert.deepEqual(said, [
       "[updater] cannot check for updates: the release tags could not be fetched; nothing new is offered until they can",
