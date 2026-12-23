@@ -853,6 +853,25 @@ describe("a checkout after an update that failed", () => {
     assert.equal(retryHeld({ ...s, targetTag: NEW }), true, "the schedule could retry the release that failed");
   });
 
+  // A record of the last build that cannot be read (a directory where the file
+  // should be, permissions) says nothing either way: no half-built notice, and the
+  // check is not thrown away for it. Said once.
+  it("a build record that cannot be read claims nothing and costs the check nothing", async (t: TestContext) => {
+    const { lines } = await failedOnce(t);
+    await updateNoticesStore.reload();
+    const builtRev = path.join(ROOT, "build", ".built-rev");
+    fs.rmSync(builtRev, { recursive: true, force: true });
+    fs.mkdirSync(builtRev, { recursive: true });
+    t.after(() => fs.rmSync(path.join(ROOT, "build"), { recursive: true, force: true }));
+    const box = make([], NEW.slice(1));
+    await box.checkForUpdate();
+    const s = await box.checkForUpdate();
+    assert.equal(s.error, null, "an unreadable build record threw the whole check away");
+    assert.equal(s.targetTag, NEW);
+    assert.equal(s.failedUpdate?.halfInstalled, undefined, "an unreadable record was taken as an unfinished build");
+    assert.equal(lines.filter((l) => /^\[updater\] could not read the record of the last finished build/.test(l)).length, 1, JSON.stringify(lines));
+  });
+
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
     const { u } = await failedOnce(t);
     const s = await u.dismissFailedUpdate();

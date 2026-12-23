@@ -347,13 +347,23 @@ export class Updater {
     const head = await this.git(["rev-parse", "HEAD"]).catch(() => "");
     if (!head) return null;
     try {
-      return fs.readFileSync(path.join(REPO_ROOT, "build", ".built-rev"), "utf8").split("\n")[0].trim() === head;
+      const known = fs.readFileSync(path.join(REPO_ROOT, "build", ".built-rev"), "utf8").split("\n")[0].trim() === head;
+      this.builtRecordUnread = null;
+      return known;
     } catch (err) {
       // No record: no install and build has finished since the update script last removed it.
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
-      throw err;
+      // Unreadable says nothing either way: no half-built notice is claimed for it,
+      // and the check it is part of stands. Said once per cause.
+      const why = (err as NodeJS.ErrnoException).code ?? errorMessage(err);
+      if (this.builtRecordUnread !== why) logUpdateEvent(`could not read the record of the last finished build (build/.built-rev): ${scrubCause(errorMessage(err))}; no half-finished update is reported`);
+      this.builtRecordUnread = why;
+      return null;
     }
   }
+
+  /** Why build/.built-rev could not be read at the last check, so it is said once. */
+  private builtRecordUnread: string | null = null;
 
   /** Hide the failed-update notice. The release is still offered, and still not
    *  applied by the schedule. */
