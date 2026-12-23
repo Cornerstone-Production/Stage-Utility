@@ -52,7 +52,20 @@ The server stays alive through pull/install/build, polling two files the script
 writes (`update-progress.json`, `update-result.json`) and broadcasting sub-phase
 progress on the `update:status` SSE channel. On success the script writes the
 result file, sleeps briefly, then **kills the server** — the service manager
-relaunches it on the new build. On failure it writes the result and leaves the
+relaunches it on the new build. A pid alone does not name the server for the length
+of an update, since a server that exits meanwhile frees its number for any other
+process: each script reads the server's start time and command line (on Windows its
+start time and name) as it starts, and signals the pid only while it still names
+that process (`[update] not signalling pid N, which is no longer the server this
+update started beside …` otherwise, which also lands in `update.log`). One whose
+identity could not be read at the start is not signalled either (`[update] restart
+held: the server's process (pid N) could not be identified …`). Either way the
+restart is left pending, for the operator to take from Settings. A restart-pending
+marker that cannot be written leaves nothing in the app saying a restart waits, so
+the line says so (`… the restart-pending marker at <path> could not be written, so
+the app will not show that a restart is waiting`, or `[update] could not write the
+restart-pending marker at <path> …` for a restart held or deferred). On failure it
+writes the result and leaves the
 server running on the old build. A result stamped in the second the update started
 counts as this update's.
 
@@ -690,11 +703,15 @@ is always listed. Fixed and Improved each state their own held-back count at the
 end of the section, so the filter is never silent. Prereleases list everything:
 on the beta track, the fix is the reason to update.
 
-The after-update dialog's notes are captured **before** the update runs.
-Afterwards the update status describes the next pending release rather than the
-one just installed, so for that dialog there is no later moment when the right
-answer is still knowable. What's new, below, reads the kept notes or the
-release itself instead.
+The after-update dialog's notes are captured as the update starts, before it can
+restart the server. Afterwards the update status describes the next pending release
+rather than the one just installed, so for that dialog there is no later moment when
+the right answer is still knowable. What's new, below, reads the kept notes or the
+release itself instead. An update that fails, is marked stalled, or is stopped takes
+the dialog back, so the next page load does not announce a version that never
+installed; a stalled one that finishes after all puts it back. A take-back that
+cannot be saved says so on `[updater]` (`could not take back the update notice of a
+failed update: <why>`).
 
 ### What's new, at any time
 
