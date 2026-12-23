@@ -166,7 +166,7 @@ export function assertNotLive(serviceKey: string, action: string): void {
   if (recordingOpen(serviceKey) === "recording") {
     const { state, text } = stillRecording();
     console.warn(
-      `[history] ${scrub(serviceKey)}: refused to be ${scrub(action)}: its record is still open and no live item has come from Planning Center in ${scrub(SERVICE_GAP_MS / 60_000)} minutes (${state})`,
+      `[history] ${scrub(serviceKey)}: refused to be ${scrub(action)}: its record is still open and no live item has come from Planning Center in ${scrub(SERVICE_GAP_MS / 60_000)} minutes (${scrub(state)})`,
     );
     throw new Refused(text, 409);
   }
