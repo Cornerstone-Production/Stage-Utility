@@ -1411,10 +1411,13 @@ export class StageController {
 
   /**
    * Follow another service type: in Auto with its nearest upcoming plan (none
-   * when it has none), in Manual with no plan until one is picked. ONE
-   * operation with one turn: the type and its plan are looked up first and
-   * written together, never a second operation stepping on from whatever is
-   * followed by the time the first lands.
+   * when it has none), in Manual with no plan until one is picked, by the mode
+   * in force when it applies. ONE operation with one turn: the type and its
+   * plans are read first and written together, never a second operation
+   * stepping on from whatever is followed by the time the first lands. The
+   * type is what the operator asked for: a plan read that fails does not lose
+   * it. The type is followed with no plan, and the failure is said and handed
+   * back once it is.
    */
   async setServiceType(id: string): Promise<StageState> {
     const acct = pcoHttp.account();
@@ -1422,12 +1425,21 @@ export class StageController {
     const types = await pcoServicesApi.listServiceTypes(acct);
     const found = types.find((t) => t.id === id);
     if (!found) throw new Error(`Service type ${id} not found`);
-    const plan = this.state.planMode === "auto" ? ((await pcoServicesApi.listUpcomingPlans(id, acct))[0] ?? null) : null;
+    const plans = await pcoServicesApi.listUpcomingPlans(id, acct).then(
+      (list) => ({ list }),
+      (err: unknown) => ({ err }),
+    );
     if (this.planTurnSuperseded(turn, "choice", `setServiceType ${id}`)) return this.state;
     this.planTurnApplied(turn, "service type");
 
+    const auto = this.state.planMode === "auto";
+    const plan = auto && "list" in plans ? (plans.list[0] ?? null) : null;
     console.log(`[stage-controller] setServiceType → ${scrub(id)} (${scrub(found.name)}), plan ${scrub(plan?.id ?? "none")}`);
+    if (auto && "err" in plans) {
+      console.warn("[stage-controller] setServiceType: the type's plans could not be read, so it is followed with no plan until they can be:", scrub(id), scrubError(plans.err));
+    }
     await this.applyFollowed(found, plan);
+    if (auto && "err" in plans) throw plans.err;
     return this.state;
   }
 
