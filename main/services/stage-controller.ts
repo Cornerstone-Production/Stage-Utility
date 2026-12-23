@@ -2583,13 +2583,15 @@ export class StageController {
     const acct = pcoHttp.account();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
     const turn = ++this.planTurns;
+    const type = this.followedType();
     // Any plan the manual picker offers, the last 30 days included.
-    const found = await this.findPlan(this.state.serviceTypeId, id, undefined, acct);
+    const found = await this.findPlan(type.id, id, undefined, acct);
     if (!found) throw new Error(`Plan ${id} not found`);
     if (this.planTurnSuperseded(turn, "choice", `setPlan ${id}`)) return this.state;
     this.planTurnApplied(turn, "pick");
 
     console.log(`[stage-controller] setPlan → ${scrub(id)} (${scrub(found.title)})`);
+    await this.restorePickedType(type, `setPlan ${id}`);
     await this.applyPlan(found);
     return this.state;
   }
@@ -2599,12 +2601,16 @@ export class StageController {
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
 
     const turn = ++this.planTurns;
-    const plans = await pcoServicesApi.listUpcomingPlans(this.state.serviceTypeId, acct);
+    // Next after the plan followed when it was pressed, of that plan's type.
+    const type = this.followedType();
+    const from = this.state.planId;
+    const plans = await pcoServicesApi.listUpcomingPlans(type.id, acct);
     if (this.planTurnSuperseded(turn, "choice", "selectNextPlan")) return this.state;
 
     if (plans.length === 0) {
       console.log("[stage-controller] selectNextPlan: no upcoming plans");
       this.planTurnApplied(turn, "pick");
+      await this.restorePickedType(type, "selectNextPlan");
       await this.clearPlan();
       return this.state;
     }
@@ -2614,7 +2620,7 @@ export class StageController {
     // "Next plan" stuck on the current plan. Find the current plan and step to the
     // one after it; if it isn't in the upcoming list (it's already past), jump to
     // the nearest upcoming.
-    const idx = this.state.planId ? plans.findIndex((p) => p.id === this.state.planId) : -1;
+    const idx = from ? plans.findIndex((p) => p.id === from) : -1;
     const next = idx >= 0 ? plans[idx + 1] : plans[0];
     if (!next) {
       console.log("[stage-controller] selectNextPlan: already at the last upcoming plan");
@@ -2622,8 +2628,32 @@ export class StageController {
     }
     console.log(`[stage-controller] selectNextPlan → ${scrub(next.id)} (${scrub(next.title)})`);
     this.planTurnApplied(turn, "pick");
+    await this.restorePickedType(type, "selectNextPlan");
     await this.applyPlan(next);
     return this.state;
+  }
+
+  /** The service type followed now, as a pick remembers what it looked up. */
+  private followedType(): { id: string; name: string } {
+    const id = this.state.serviceTypeId!;
+    return { id, name: this.state.serviceTypeName ?? id };
+  }
+
+  /**
+   * A pick is a plan of the type it was looked up in. An auto-mode scan that
+   * started after the pick can move the service type while the pick reads
+   * Planning Center; the pick still wins (it applied later), so its own type is
+   * put back first, through the one type switch, then its plan: never a plan of
+   * one type followed under another. Should the plan's save fail after that, the
+   * pick's type is followed with its plan in memory and no plan on disk, which a
+   * restart reads as that type with no plan: never the other type's.
+   */
+  private async restorePickedType(type: { id: string; name: string }, what: string): Promise<void> {
+    if (this.state.serviceTypeId === type.id) return;
+    console.log(
+      `[stage-controller] ${scrub(what)} puts back its service type ${scrub(type.id)}: a scan moved to ${scrub(this.state.serviceTypeId ?? "none")} while it read Planning Center`,
+    );
+    await this.applyServiceType(type);
   }
 
   /** Whether something that started after `turn` has applied: an operator

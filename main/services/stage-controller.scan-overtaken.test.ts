@@ -424,3 +424,122 @@ describe("a scan superseded half-way through moving to another service type", ()
     }
   });
 });
+
+// ── A pick whose service type a scan moves while the pick is looked up ──
+//
+// The pick wins (a hand pick is not replaced by a scan that started before it
+// applied, and this one applies last), and it is a plan of the type it was
+// looked up in: that type comes back with it. Never a plan of one type followed
+// under another, in memory, on any display, or in settings.json.
+
+const TYPE_TWO_PLAN = { id: "3001", title: "Type 2's next", seriesTitle: null, sortDate: "2026-12-23T15:00:00Z", dates: "Dec 23" };
+let typedFrames: { t: string | null; p: string | null }[] = [];
+addBroadcastListener((channel, payload) => {
+  if (channel !== "stage:state-changed") return;
+  const s = payload as StageState;
+  typedFrames.push({ t: s.serviceTypeId, p: s.planId });
+});
+
+describe("a pick looked up in type 1 while a scan moves to type 2", () => {
+  /** Type 1's first upcoming read (the pick's lookup) is held; everything else answers. */
+  async function pickTypeOne(): Promise<Gate> {
+    await overlapping(["1", "2"]);
+    const lookup = gate();
+    let n = 0;
+    pco.listUpcomingPlans = async (typeId: string) => {
+      if (typeId === "2") return [TYPE_TWO_PLAN];
+      if (n++ === 0) {
+        lookup.ask();
+        await lookup.wait;
+      }
+      return [NEXT, PICK];
+    };
+    typedFrames = [];
+    return lookup;
+  }
+  const typeOfPlan = (p: string | null): string | null => (p === null ? null : p.startsWith("3") ? "2" : "1");
+  function assertNeverCrossed(): void {
+    const crossed = typedFrames.filter((f) => f.p !== null && typeOfPlan(f.p) !== f.t);
+    assert.deepEqual(crossed, [], `a display was sent a plan under another type: ${JSON.stringify(typedFrames)}`);
+  }
+  async function assertTyped(t: string, p: string, what: string): Promise<void> {
+    const s = stageController.getState();
+    const saved = await settingsStore.load();
+    assert.deepEqual({ t: s.serviceTypeId, p: s.planId }, { t, p }, `${what}: following ${s.serviceTypeId}:${s.planId}; ${JSON.stringify(lines.filter((l) => l.includes("dropped") || l.includes("puts back")))}`);
+    assert.deepEqual({ t: saved.serviceTypeId, p: saved.planId }, { t, p }, `${what}: settings.json holds ${saved.serviceTypeId}:${saved.planId}`);
+    assert.deepEqual(typedFrames.at(-1), { t, p }, `${what}: the displays were last sent ${JSON.stringify(typedFrames.at(-1))}`);
+    assertNeverCrossed();
+  }
+
+  for (const how of ["setPlan", "Next plan"] as const) {
+    const choose = () => (how === "setPlan" ? stageController.setPlan(PICK.id) : stageController.selectNextPlan());
+    // Next after the followed plan (HELD, not in the upcoming list) is the first.
+    const chosen = how === "setPlan" ? PICK.id : NEXT.id;
+
+    it(`${how}: the scan lands first, then the pick: the pick is followed, with its own type`, async () => {
+      const lookup = await pickTypeOne();
+      try {
+        const picking = choose();
+        await within(lookup.asked, "the pick's lookup");
+        await within(stageController.selectGlobalNextPlan(), "the scan to type 2");
+        assert.deepEqual({ t: stageController.getState().serviceTypeId, p: stageController.getState().planId }, { t: "2", p: TYPE_TWO_PLAN.id }, "precondition: the scan moved to type 2");
+        lookup.release();
+        await within(picking, "the pick");
+        await assertTyped("1", chosen, `${how} after the scan landed`);
+        assert.ok(lines.some((l) => l === `[stage-controller] ${how === "setPlan" ? `setPlan ${PICK.id}` : "selectNextPlan"} puts back its service type 1: a scan moved to 2 while it read Planning Center`), JSON.stringify(lines));
+      } finally {
+        await restoreReads();
+      }
+    });
+
+    it(`${how}: the pick lands first, then the scan: the scan (newer) is followed, with its own type`, async () => {
+      const lookup = await pickTypeOne();
+      const scanRead = gate();
+      const held = pco.listUpcomingPlans as (t: string) => Promise<unknown>;
+      pco.listUpcomingPlans = async (typeId: string) => {
+        if (typeId === "2") {
+          scanRead.ask();
+          await scanRead.wait;
+        }
+        return held(typeId);
+      };
+      try {
+        const picking = choose();
+        await within(lookup.asked, "the pick's lookup");
+        const scan = stageController.selectGlobalNextPlan();
+        await within(scanRead.asked, "the scan's read of type 2");
+        lookup.release();
+        await within(picking, "the pick");
+        assert.deepEqual({ t: stageController.getState().serviceTypeId, p: stageController.getState().planId }, { t: "1", p: chosen }, "precondition: the pick applied");
+        scanRead.release();
+        await within(scan, "the scan");
+        await assertTyped("2", TYPE_TWO_PLAN.id, `${how} before the scan landed`);
+      } finally {
+        await restoreReads();
+      }
+    });
+  }
+
+  it("a pick whose plan cannot be saved after its type was put back leaves that type, never the other type's plan", async (t) => {
+    const lookup = await pickTypeOne();
+    try {
+      const picking = stageController.setPlan(PICK.id);
+      await within(lookup.asked, "the pick's lookup");
+      await within(stageController.selectGlobalNextPlan(), "the scan to type 2");
+      const real = settingsStore.patch.bind(settingsStore);
+      t.mock.method(settingsStore, "patch", (p: Parameters<typeof real>[0]) =>
+        p.planId === PICK.id ? Promise.reject(new Error("ENOSPC: no space left on device")) : real(p),
+      );
+      lookup.release();
+      await assert.rejects(within(picking, "the pick"), /ENOSPC/);
+      t.mock.restoreAll();
+      const s = stageController.getState();
+      const saved = await settingsStore.load();
+      assert.equal(s.serviceTypeId, "1", "the pick's type is followed");
+      assert.deepEqual({ t: saved.serviceTypeId, p: saved.planId }, { t: "1", p: null }, "a restart reads the pick's type with no plan, never type 2's plan or this plan under type 2");
+      assertNeverCrossed();
+    } finally {
+      await restoreReads();
+    }
+  });
+});
