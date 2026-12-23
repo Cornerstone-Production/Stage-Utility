@@ -207,8 +207,10 @@ export class RunMonitor {
   }
 
   /** Before a spawn: the files the script reports through, and the env keys
-   *  that name them. Stale progress, result and live log are cleared, so the
-   *  poller only reacts to this run. */
+   *  that name them. Stale progress and live log are cleared, so the poller only
+   *  reacts to this run. The last result is cleared by follow(), once the spawn
+   *  has succeeded: it holds the last failure, which names a release the schedule
+   *  must not retry, and a launch that throws before the spawn must keep it. */
   prepare(target: string | null): Record<string, string> {
     this.target = target;
     this.applyStartedAt = Date.now();
@@ -221,11 +223,6 @@ export class RunMonitor {
     this.noticeSince = this.applyStartedAt;
     try {
       fs.writeFileSync(this.progressFile(), JSON.stringify({ step: "pull", at: new Date().toISOString() }));
-    } catch {
-      /* best-effort */
-    }
-    try {
-      fs.rmSync(this.resultFile(), { force: true });
     } catch {
       /* best-effort */
     }
@@ -243,8 +240,15 @@ export class RunMonitor {
     };
   }
 
-  /** After a spawn: hold the script until it exits, and poll what it writes. */
+  /** After a spawn: clear the last result (prepare() says why it waits until now),
+   *  hold the script until it exits, and poll what it writes. The script writes its
+   *  result long after this: a fetch and a release check come first. */
   follow(child: ReturnType<typeof spawn>): void {
+    try {
+      fs.rmSync(this.resultFile(), { force: true });
+    } catch {
+      /* best-effort: an older result is not this run's (isThisRunsResult) */
+    }
     this.trackApplyChild(child);
     this.startProgressPolling();
   }

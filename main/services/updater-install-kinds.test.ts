@@ -621,12 +621,17 @@ describe("a checkout after an update that failed", () => {
   const NEW = "v1.10.0-beta.31";
   let head = OLD;
   let outcome: "fail" | "ok" = "fail";
+  // The script's verdict lands a moment after it starts, never inside spawn() itself:
+  // a real one fetches and checks the release first.
   const script = (env: Record<string, string>) => {
-    if (outcome === "fail") head = NEW; // the move happens before the build that fails
-    fs.writeFileSync(
-      env.STAGE_UPDATE_RESULT,
-      JSON.stringify({ ok: outcome === "ok", finishedAt: new Date().toISOString(), log: outcome === "ok" ? "" : "[update] npm run build\n[update] npm run build failed" }),
-    );
+    const ok = outcome === "ok";
+    setTimeout(() => {
+      if (!ok) head = NEW; // the move happens before the build that fails
+      fs.writeFileSync(
+        env.STAGE_UPDATE_RESULT,
+        JSON.stringify({ ok, finishedAt: new Date().toISOString(), log: ok ? "" : "[update] npm run build\n[update] npm run build failed" }),
+      );
+    }, 20);
   };
   const make = (spawned: Spawned[] = [], version?: string) => updaterFor(true, { head: () => head, spawned, version, onSpawn: script });
 
@@ -805,6 +810,28 @@ describe("a checkout after an update that failed", () => {
     await until(() => box.getStatus().step === "restarting", "the poller to read the success", 5000);
     assert.equal(box.getStatus().failedUpdate, undefined, "a Try again that succeeded left the notice");
   });
+
+  // The launch clears the last result for its run; one that throws after that point
+  // must not take the failure, and with it the schedule's hold, along with it.
+  for (const where of ["the spawn", "the strategy's plan"] as const) {
+    it(`a Try again that throws at ${where} keeps the failure and its hold`, async (t: TestContext) => {
+      const { u } = await failedOnce(t);
+      if (where === "the spawn") {
+        (u as unknown as { deps: { spawn: unknown } }).deps.spawn = () => {
+          throw new Error("spawn bash EAGAIN");
+        };
+      } else {
+        (u as unknown as { strategy: { plan: unknown } }).strategy.plan = () => {
+          throw new Error("no plan");
+        };
+      }
+      await assert.rejects(() => u.applyUpdate());
+      const s = u.getStatus();
+      assert.equal(s.failedUpdate?.tag, NEW, `a launch that threw at ${where} lost the failure`);
+      assert.equal(s.phase, "idle");
+      assert.equal(retryHeld({ ...s, targetTag: NEW }), true, "the schedule could retry the release that failed");
+    });
+  }
 
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
     const { u } = await failedOnce(t);
