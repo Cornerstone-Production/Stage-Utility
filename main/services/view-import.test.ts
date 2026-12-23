@@ -993,6 +993,15 @@ describe("presets", () => {
     assert.equal((await presetsStore.load())[0]!.name, "Mine");
   });
 
+  test("an entry here that is not a saved layout is kept, and does not fail the import", async (t) => {
+    // A hand edit's null: the merge read `.id` off it and failed the presets.
+    captureConsole(t, "warn");
+    await presetsStore.save([p("p0", "Mine"), null] as never);
+    const report = await applyViewBundle(withPresets());
+    assert.deepEqual(report.presets, { added: 1, kept: 0, replaced: 0 });
+    assert.deepEqual((await presetsStore.load()).map((x) => (x === null ? null : x.id)), ["p0", "p1", null]);
+  });
+
   test("Replace overwrites it, and does not duplicate the id", async () => {
     await presetsStore.save([p("p1", "Mine")] as never);
     const report = await applyViewBundle(withPresets(), { onClash: "replace" });
