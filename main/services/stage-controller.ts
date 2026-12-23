@@ -6894,28 +6894,49 @@ export class StageController {
 
   /**
    * THE guarded load of anything that hangs off the followed pair (the roster,
-   * the boards): read into a local value, then apply it only if `pair` is still
-   * followed. A newer pair landing while it read has its own load; this one
-   * changes nothing (no apply, no re-resolve, no broadcast) and says so through
-   * `dropped`. Resolves to whether it applied.
+   * the boards): read into local values, one per key (a board, the roster),
+   * then apply them only if `pair` is still followed. A newer pair landing
+   * while it read has its own load; this one changes nothing (no apply, no
+   * re-resolve, no broadcast) and says so through `dropped`.
+   *
+   * Per key, the load that BEGAN last wins: a key already applied by a load
+   * that began after this one (a slot edit's read of its board, a newer roster
+   * read) is left as it is, so an older read finishing late never puts back
+   * what was there before a newer one. Resolves to whether the pair held.
    */
-  private async whileFollowed<T>(pair: FollowedPair, load: () => Promise<T>, apply: (value: T) => void, dropped?: (value: T) => void): Promise<boolean> {
-    const value = await load();
+  private async whileFollowed<T>(
+    pair: FollowedPair,
+    domain: "board" | "roster",
+    load: () => Promise<Map<string, T>>,
+    apply: (key: string, value: T) => void,
+    dropped?: (values: Map<string, T>) => void,
+  ): Promise<boolean> {
+    const began = ++this.loadsBegun;
+    const values = await load();
     if (!isReadFor(pair, this.state)) {
-      dropped?.(value);
+      dropped?.(values);
       return false;
     }
-    apply(value);
+    for (const [key, value] of values) {
+      const stamp = `${domain}:${key}`;
+      if ((this.loadedBy.get(stamp) ?? 0) > began) continue;
+      this.loadedBy.set(stamp, began);
+      apply(key, value);
+    }
     return true;
   }
+  /** Loads begun (whileFollowed), counted: each key remembers the one its value came from. */
+  private loadsBegun = 0;
+  private readonly loadedBy = new Map<string, number>();
 
   /** One board's rows for the pair followed now, kept only while it still is. */
   private loadBoard(boardId: string): Promise<boolean> {
     const pair = this.followed();
     return this.whileFollowed(
       pair,
-      () => slotsStore.resolve(boardId, pair.serviceTypeId, pair.planId),
-      (rows) => this.rawSlotsByBoard.set(boardId, rows),
+      "board",
+      async () => new Map([[boardId, await slotsStore.resolve(boardId, pair.serviceTypeId, pair.planId)]]),
+      (id, rows) => this.rawSlotsByBoard.set(id, rows),
     );
   }
 
@@ -6946,13 +6967,15 @@ export class StageController {
       // blanked the new plan's. Discarded, not applied.
       await this.whileFollowed(
         { serviceTypeId, planId },
+        "roster",
         () =>
           pcoServicesApi.listTeamMembers(serviceTypeId, planId).then(
-            (fetched): { fetched: TeamMemberDTO[] } | { err: unknown } => ({ fetched }),
-            (err: unknown) => ({ err }),
+            (fetched): Map<string, { fetched: TeamMemberDTO[] } | { err: unknown }> => new Map([["roster", { fetched }]]),
+            (err: unknown) => new Map([["roster", { err }]]),
           ),
-        (read) => this.takeRoster(key, read),
-        (read) => {
+        (_roster, read) => this.takeRoster(key, read),
+        (reads) => {
+          const read = reads.get("roster")!;
           // A failure still says why: a Planning Center outage during a plan
           // switch is otherwise invisible on /log.
           if ("err" in read) {
@@ -7008,15 +7031,20 @@ export class StageController {
    * service type did not. The primary View's board additionally adopts the
    * legacy "default" bucket if present.
    */
-  private loadAllViewRawSlots(serviceTypeId: string | null, planId: string | null): Promise<boolean> {
+  private async loadAllViewRawSlots(serviceTypeId: string | null, planId: string | null): Promise<boolean> {
     const pair = { serviceTypeId, planId };
-    return this.whileFollowed(
+    const held = await this.whileFollowed(
       pair,
+      "board",
       () => this.readShownBoards(pair),
-      (rows) => {
-        this.rawSlotsByBoard = rows;
-      },
+      (id, rows) => this.rawSlotsByBoard.set(id, rows),
     );
+    // A board nothing shows any more is not kept.
+    if (held) {
+      const shown = this.shownBoardIds();
+      for (const id of [...this.rawSlotsByBoard.keys()]) if (!shown.has(id)) this.rawSlotsByBoard.delete(id);
+    }
+    return held;
   }
 
   /** Every shown board's rows for `pair`, read into a map of their own. */

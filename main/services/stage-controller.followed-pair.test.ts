@@ -67,11 +67,12 @@ function gate(): Gate {
 /** Each board read's rows, tagged with the pair it was read for. */
 const readFor = new WeakMap<object, string>();
 const rowsHeld = (): string[] => [...ctl.rawSlotsByBoard.values()].map((v) => readFor.get(v as object) ?? "empty");
-let boardHold: { type: string; gate: Gate; done: boolean } | null = null;
-async function tagged(type: string, plan: string | null, read: () => Promise<unknown>): Promise<unknown> {
+/** Hold the first board read for `type` (of `board` only, when given), after it has read. */
+let boardHold: { type: string; gate: Gate; done: boolean; board?: string } | null = null;
+async function tagged(board: string, type: string, plan: string | null, read: () => Promise<unknown>): Promise<unknown> {
   const rows = [...((await read()) as unknown[])];
   readFor.set(rows, `${type}:${plan}`);
-  if (boardHold && !boardHold.done && boardHold.type === type) {
+  if (boardHold && !boardHold.done && boardHold.type === type && (boardHold.board === undefined || boardHold.board === board)) {
     boardHold.done = true;
     boardHold.gate.ask();
     await boardHold.gate.wait;
@@ -118,8 +119,8 @@ before(async () => {
   await stageController.createView("Stage left", "slots");
   const resolve = (real.resolve as (...a: unknown[]) => Promise<unknown>).bind(slotsStore);
   const adopt = (real.adoptDefaultInto as (...a: unknown[]) => Promise<unknown>).bind(slotsStore);
-  slots.resolve = (b: string, t: string, p: string | null) => tagged(t, p, () => resolve(b, t, p));
-  slots.adoptDefaultInto = (b: string, t: string, p: string | null) => tagged(t, p, () => adopt(b, t, p));
+  slots.resolve = (b: string, t: string, p: string | null) => tagged(b, t, p, () => resolve(b, t, p));
+  slots.adoptDefaultInto = (b: string, t: string, p: string | null) => tagged(b, t, p, () => adopt(b, t, p));
 });
 after(() => {
   Object.assign(pco, real.pco);
@@ -358,4 +359,36 @@ describe("a service type picked by hand in Auto is one operation", () => {
     await within(choosing, "the service type");
     await assertFollowsWhole("1", A.id, "a later pick during the service type's save");
   });
+});
+
+describe("a slot edit while a plan's boards are read", () => {
+  // The plan's load reads every shown board, one after another; an edit saved
+  // and re-read while it is out is newer than what the load read, and stays.
+  let views: string[] = [];
+  before(async () => {
+    await stageController.createView("Stage right", "slots");
+    views = ctl.state.views.filter((v) => v.kind === "slots" && v.name.startsWith("Stage ")).map((v) => v.id);
+  });
+  const boardOf = (view: string): string => (stageController as unknown as { boardFor: (s: string, k: string) => string }).boardFor("view", view);
+  const slotIds = (view: string): string[] => ((ctl.rawSlotsByBoard.get(boardOf(view)) ?? []) as { id: string }[]).map((x) => x.id);
+  const edited = (id: string) => ({ id, channel: "09", order: 0, link: { kind: "pco", matchBy: "position", positions: [{ name: "Vocals" }] }, deviceBinding: null, device: { status: "none", rf: null, battery: null, freq: null, audioLevel: null, charge: null, iemCharge: null, label: null, iemLabel: null } }) as never;
+
+  for (const which of ["one board", "two boards"] as const) {
+    it(`keeps the edit of ${which} saved while the plan's load was out`, async () => {
+      await start("manual");
+      pco.listUpcomingPlans = async () => [A, B];
+      // Both boards read by the pick's load, the load held after the last of them.
+      boardHold = { type: "1", gate: gate(), done: false, board: boardOf(views[1]!) };
+      const picking = stageController.setPlan(A.id);
+      await within(boardHold.gate.asked, "the pick's load, both boards read");
+      const edits = which === "one board" ? [views[0]!] : [views[0]!, views[1]!];
+      for (const [i, view] of edits.entries()) await within(stageController.setViewSlots(view, [edited(`edit-${i}`)]), `the edit of board ${i + 1}`);
+      boardHold.gate.release();
+      await within(picking, "the pick");
+      for (const [i, view] of edits.entries()) {
+        assert.deepEqual(slotIds(view), [`edit-${i}`], `board ${i + 1} shows ${JSON.stringify(slotIds(view))}: the pick's earlier read put back what was there before the edit`);
+      }
+      await assertFollowsWhole("1", A.id, `an edit of ${which} during the pick's load`);
+    });
+  }
 });
