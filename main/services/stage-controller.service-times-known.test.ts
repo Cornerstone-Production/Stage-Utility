@@ -13,7 +13,7 @@ import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-service-times-", { home: true });
 
-const { stageController, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
+const { stageController, StageController, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
 const { pcoHttp } = await import("./pco-http.js");
 const { pcoLive } = await import("./pco-live.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
@@ -206,18 +206,24 @@ describe("shouldAutoApply and the cached service windows", () => {
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
     const applied: string[] = [];
-    // Nothing owed from an earlier case: off its hour the schedule then declines for "schedule", not "failed".
-    (stageController as unknown as { updateOwed: unknown }).updateOwed = null;
+    // A controller of its own: nothing owed or said by an earlier case can stand in
+    // for what this one must show (off its hour the schedule declines for "schedule").
+    const own = new StageController() as unknown as { state: Record<string, unknown>; lastLive: unknown; updateCheckTick(now: Date): Promise<void>; setServiceActivitySource: typeof stageController.setServiceActivitySource };
+    // Wired as service-activity.ts wires the app's own when it loads.
+    own.setServiceActivitySource(restartLock, () => {});
+    own.state = { ...own.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } };
+    own.lastLive = { mode: "none" };
     const failedUpdate = { tag: "v2.0.0", failedAt: new Date(now.getTime() - 3_600_000).toISOString(), dismissed: false };
     let targetTag = "v2.0.0";
     u.checkForUpdate = async () => ({ behind: 3, targetTag, failedUpdate });
     u.applyUpdate = async () => { applied.push(targetTag); };
     t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
-    const tick = (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick.bind(stageController);
+    const tick = own.updateCheckTick.bind(own);
     // Its scheduled hour today, the hours after it, and the same hour on the next two days.
     const hour = 3_600_000;
     for (const at of [0, 0, hour, 2 * hour, 24 * hour, 25 * hour, 48 * hour]) await tick(new Date(now.getTime() + at));
     assert.deepEqual(applied, [], "the schedule applied the release that failed again");
+    assert.deepEqual(lines.filter((l) => /update check failed/.test(l)), [], "the tick itself failed");
     assert.deepEqual(
       lines.filter((l) => l.includes("not retrying")).map((l) => l.replace(/failed at .*;/, "failed at <time>;")),
       ["[updater] not retrying v2.0.0 automatically, it failed at <time>; Try again in Settings"],
