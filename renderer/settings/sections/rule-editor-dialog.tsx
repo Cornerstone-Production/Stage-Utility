@@ -938,27 +938,25 @@ function CueStateFields({
    * and "off" out explicitly would turn a field the operator left alone into
    * one they had filled in.
    */
-  const setVariable = (next: string) =>
-    onChange(
-      stateBindingParams(
-        next.trim()
-          ? // Picking the INFERRED variable brings its two values with it. A kasa
-            // plug's `power_state` holds `On`, not `on`, and the comparison is
-            // case-sensitive — chosen without them the pair reads unknown
-            // forever, with the field on screen looking right.
-            next.trim() === inferred?.variable
-            ? inferred
-            : // An APP source reports exactly two values and this app knows
-              // which — written out, so the pair is not left comparing against
-              // whatever was typed for the variable it used to read.
-              appBindingFor(next.trim()) ?? {
-                variable: next,
-                onValue: String(params.stateOnValue ?? ""),
-                offValue: String(params.stateOffValue ?? ""),
-              }
-          : null,
-      ),
+  const bindingFor = (v: string) => {
+    if (!v) return null;
+    // Picking the INFERRED variable brings its two values with it. A kasa
+    // plug's `power_state` holds `On`, not `on`, and the comparison is
+    // case-sensitive — chosen without them the pair reads unknown
+    // forever, with the field on screen looking right.
+    if (v === inferred?.variable) return inferred;
+    // An APP source reports exactly two values and this app knows
+    // which — written out, so the pair is not left comparing against
+    // whatever was typed for the variable it used to read.
+    return (
+      appBindingFor(v) ?? {
+        variable: v,
+        onValue: String(params.stateOnValue ?? ""),
+        offValue: String(params.stateOffValue ?? ""),
+      }
     );
+  };
+  const setVariable = (next: string) => onChange(stateBindingParams(bindingFor(next.trim())));
   return (
     <>
       <Row
@@ -1165,14 +1163,13 @@ export function RuleEditorBody({
   const trigger = specOf(registry.triggers, draft.trigger.id) ?? null;
   const action = specOf(registry.actions, draft.action.id) ?? null;
   const isCue = draft.trigger.id === CALL_TRIGGER_ID;
-  const triggerIssues = Object.fromEntries(
-    issues.filter((i) => i.step === "trigger").map((i) => [i.key, i.message]),
-  );
-  const actionIssues = Object.fromEntries(issues.filter((i) => i.step === "action").map((i) => [i.key, i.message]));
-  const conditionIssues = (index: number): Record<string, string> =>
+  const issuesFor = (step: RuleIssue["step"], index?: number): Record<string, string> =>
     Object.fromEntries(
-      issues.filter((i) => i.step === "condition" && i.index === index).map((i) => [i.key, i.message]),
+      issues.filter((i) => i.step === step && (index === undefined || i.index === index)).map((i) => [i.key, i.message]),
     );
+  const triggerIssues = issuesFor("trigger");
+  const actionIssues = issuesFor("action");
+  const conditionIssues = (index: number) => issuesFor("condition", index);
 
   /**
    * A MANUAL CUE: a called cue that is not half of an ON/OFF pair. It runs only
@@ -1184,6 +1181,8 @@ export function RuleEditorBody({
   /** The trigger is not chosen yet: an operator pressed Make it automatic. */
   const pickingTrigger = draft.trigger.id === "";
 
+  const patchTrigger = (patch: Record<string, string | number>) =>
+    setDraft({ ...draft, trigger: { ...draft.trigger, params: { ...draft.trigger.params, ...patch } } });
   const nameRow = (
     <Row label="Name">
       <Input
@@ -1232,7 +1231,7 @@ export function RuleEditorBody({
         spec={p}
         value={draft.trigger.params[p.key]}
         optionSources={optionSources}
-        onChange={(v) => setDraft({ ...draft, trigger: { ...draft.trigger, params: { ...draft.trigger.params, [p.key]: v } } })}
+        onChange={(v) => patchTrigger({ [p.key]: v })}
         issue={triggerIssues[p.key]}
         attempted={attempted}
       />
@@ -1241,9 +1240,7 @@ export function RuleEditorBody({
   const formerNamesRow = isCue && (
     <FormerNamesField
       params={draft.trigger.params}
-      onChange={(aliases) =>
-        setDraft({ ...draft, trigger: { ...draft.trigger, params: { ...draft.trigger.params, aliases } } })
-      }
+      onChange={(aliases) => patchTrigger({ aliases })}
     />
   );
 
@@ -1261,12 +1258,7 @@ export function RuleEditorBody({
     <HomeVisibilityField
       hidden={isHiddenFromHome(draft.trigger.params)}
       pairName={null}
-      onChange={(hidden) =>
-        setDraft({
-          ...draft,
-          trigger: { ...draft.trigger, params: { ...draft.trigger.params, ...homeVisibilityParams(hidden) } },
-        })
-      }
+      onChange={(hidden) => patchTrigger(homeVisibilityParams(hidden))}
     />
   );
 
@@ -1491,9 +1483,7 @@ export function RuleEditorBody({
           onAction={draft.action}
           appSources={appSources}
           pvpLayers={pvpLayers}
-          onChange={(patch) =>
-            setDraft({ ...draft, trigger: { ...draft.trigger, params: { ...draft.trigger.params, ...patch } } })
-          }
+          onChange={patchTrigger}
         />
       )}
 
