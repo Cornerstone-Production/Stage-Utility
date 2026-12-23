@@ -468,7 +468,6 @@ export function humaniseCueName(cue: string): string {
     .join(" ");
 }
 
-/** Has the operator given this cue a spoken name of their own? */
 export function hasSpokenName(params: Record<string, string | number>): boolean {
   return String(params.says ?? "").trim() !== "";
 }
