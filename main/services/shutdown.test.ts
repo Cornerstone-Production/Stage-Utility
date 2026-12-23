@@ -235,6 +235,29 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
     assert.equal(r.code, 0, r.out);
   });
 
+  // A stop arriving during a restart's way out makes it a stop: on a disk that
+  // does not answer, it exits 1, whichever of the two exits runs first.
+  test("a SIGTERM during a restart's way out on a disk that does not answer exits 1", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "never", CHILD_HOLD_WAIT_MS: "200", CHILD_EXIT: "restart" }, "SIGUSR2", [["SIGTERM", 1_000]]);
+    assert.deepEqual([r.values, r.kept], [["1"], 3], r.out);
+    assert.equal((r.out.match(/STOP CALLED/g) ?? []).length, 1, `two ways out ran:\n${r.out}`);
+    assert.match(r.out, /\[server\] exiting 1: 3 recorded row\(s\) were not confirmed written; kept for the next start/, r.out);
+    assert.equal(r.code, 1, r.out);
+  });
+
+  // wayOut() rejecting (here its last line throws) still exits: a restart with
+  // the code it asked for, a stop with 1.
+  for (const [how, signal, extra, code] of [
+    ["a stop", "SIGTERM", {}, 1],
+    ["a restart", "SIGUSR2", { CHILD_EXIT: "restart" }, 0],
+  ] as const) {
+    test(`${how} whose way out rejects says so and exits ${code}`, async (t) => {
+      const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_HOLD_WAIT_MS: "200", CHILD_BREAK: "wayout", ...extra }, signal);
+      assert.match(r.out, new RegExp(`\\[server\\] the way out failed: Error: a way out that fails on purpose[\\s\\S]*; exiting ${code}`), r.out);
+      assert.equal(r.code, code, r.out);
+    });
+  }
+
   // The other order: a stop asks 0, and must not lower a crash's 1 that came first.
   test("a SIGTERM during a crash's way out joins it, and it still exits 1", async (t) => {
     const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "crash", CHILD_HOLD_WAIT_MS: "200" }, "SIGUSR2", [["SIGTERM", 1_000]]);

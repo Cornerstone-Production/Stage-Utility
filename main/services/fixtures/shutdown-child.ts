@@ -20,7 +20,8 @@
 //                       called, as a baptism press during the way out would.
 //   CHILD_BREAK         something in the archive's own way out throws:
 //                       "listener", a reader told of written held rows;
-//                       "settle", settleForExit itself.
+//                       "settle", settleForExit itself; "wayout", the way
+//                       out's last line, so wayOut() itself rejects.
 
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -66,6 +67,13 @@ if (env.CHILD_BREAK === "listener") {
 if (env.CHILD_BREAK === "settle") {
   sampleArchive.settleForExit = () => {
     throw new Error("a settle that fails on purpose");
+  };
+}
+if (env.CHILD_BREAK === "wayout") {
+  const log = console.log.bind(console);
+  console.log = (...a: unknown[]) => {
+    if (String(a[0]).startsWith("[server] shutdown complete")) throw new Error("a way out that fails on purpose");
+    log(...a);
   };
 }
 // As server.ts registers it, so a rejection is not what ends the process.
