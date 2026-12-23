@@ -6736,8 +6736,13 @@ export class StageController {
       planDates: plan.dates,
     });
 
-    if (this.state.serviceTypeId) {
-      await this.fetchTeamMembers(this.state.serviceTypeId, plan.id);
+    const serviceTypeId = this.state.serviceTypeId;
+    if (serviceTypeId) {
+      await this.fetchTeamMembers(serviceTypeId, plan.id);
+      // Another plan was applied while the roster was read (two quick picks, or
+      // a pick beside auto mode): its own applyPlan loads its boards and
+      // broadcasts, and this plan's boards must not land under it.
+      if (!isReadFor({ serviceTypeId, planId: plan.id }, this.state)) return;
     }
 
     // A board can be saved against one plan, so the rows every screen shows are

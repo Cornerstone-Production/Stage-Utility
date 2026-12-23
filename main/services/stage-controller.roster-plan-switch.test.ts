@@ -91,11 +91,15 @@ function rosterRead(planId: string, nth = 1): Promise<Read> {
 /** What a display is sent for the one mic slot, frame by frame. */
 type Shown = { planId: string | null; name: string | null; photo: string | null };
 let frames: Shown[] = [];
+/** The channels of the mic slots each frame put on the screen. */
+let boards: string[][] = [];
 let viewId = "";
 addBroadcastListener((channel, payload) => {
   if (channel !== "stage:state-changed") return;
   frames.push(shownOf(payload as StageState));
+  boards.push(channelsOf(payload as StageState));
 });
+const channelsOf = (s: StageState): string[] => (s.slotsByView[viewId] ?? []).map((slot) => slot.channel);
 /** The photo without the crop the resolver asks Planning Center for. */
 function shownOf(s: StageState): Shown {
   const slot = s.slotsByView[viewId]?.[0];
@@ -149,6 +153,7 @@ beforeEach(async (t) => {
   await followA();
   reads = [];
   frames = [];
+  boards = [];
 });
 
 // A test that fails part-way leaves its reads out, and a tick still out holds
@@ -276,5 +281,44 @@ describe("a roster read for the plan still followed", () => {
     await within(picking, "the pick of plan B");
     assert.deepEqual(shownNow(), { planId: B, name: null, photo: null });
     assert.deepEqual(frames.at(-1), { planId: B, name: null, photo: null });
+  });
+});
+
+describe("plan A's own board, saved for it alone", () => {
+  // The screen shows a different board on plan A: a pick of A that is still
+  // reading its roster when the operator moves on to B must not put it up.
+  const A_ONLY = { ...VOCALS, id: "s7", channel: "07" } as Slot;
+  before(async () => {
+    await stageController.setViewSlots(viewId, [A_ONLY], { kind: "plan", planId: A, serviceTypeId: TYPE });
+  });
+  after(async () => {
+    await stageController.clearSlotsOverride("view", viewId, A);
+  });
+
+  for (const outcome of ["succeeds", "fails"] as const) {
+    it(`stays off the screen when plan A's roster read ${outcome} after the pick of plan B`, async () => {
+      ctl.state = { ...ctl.state, planId: null };
+      const pickA = stageController.setPlan(A);
+      const a = await rosterRead(A);
+      const pickB = stageController.setPlan(B);
+      (await rosterRead(B)).ok([PERSON_B]);
+      await within(pickB, "the pick of plan B");
+      assert.deepEqual(channelsOf(stageController.getState()), ["01"], "precondition: plan B shows the type's board");
+      if (outcome === "succeeds") a.ok([PERSON_A]);
+      else a.fail(new Error("Planning Center answered 503"));
+      await within(pickA, "the pick of plan A");
+      assert.deepEqual(boards.at(-1), ["01"], `plan A's board was sent while plan B is followed; every frame: ${JSON.stringify(boards)}`);
+      assert.deepEqual(channelsOf(stageController.getState()), ["01"], "a page loading now is served plan A's board under plan B");
+      await assertBShown(`plan A's read ${outcome} after the pick of plan B`);
+    });
+  }
+
+  it("is on the screen while plan A is followed", async () => {
+    // The control: without it, a board that never loads would pass the cases above.
+    ctl.state = { ...ctl.state, planId: null };
+    const pickA = stageController.setPlan(A);
+    (await rosterRead(A)).ok([PERSON_A]);
+    await within(pickA, "the pick of plan A");
+    assert.deepEqual(boards.at(-1), ["07"]);
   });
 });
