@@ -806,6 +806,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/main/use-record-live.ts` | Is this History record the one a recorder is writing now? (an open record is not, on its own) | `useRecordLive`, `isRecordLive` |
 | `renderer/settings/sections/param-fields.tsx` | One automation param rendered from its spec, a key-value table, or an action's whole param block (the rule editor, the New cue dialog and the layout editor's Button inspector all call these) | `ParamField`, `ActionParamsFields`, `seededParams`, `hasCustomParamsPicker`, `Row` |
 | `renderer/test-dom.ts` | A renderer test waiting for React, or setting the page's clock to its fixture's day | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper. `pinPageClock` for dated fixtures that render anything reading the page's clock |
+| `scripts/release-tag-test-helpers.ts` | Running a workflow step's shell in a test: what it called, in order (it records, it is not a sandbox: `escapesIn` refuses what it cannot stop); a GitHub URL sent to a local repository; git with no global config | `StepJail`, `runJailed`, `escapesIn`, `gitRewrite`, `gitEnv`, `git` |
 
 ## Live data and storage
 
