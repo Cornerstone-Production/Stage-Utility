@@ -6,10 +6,11 @@
 //
 // The one completeness check. Releases here are immutable once published, so nothing can be
 // added afterwards: a stable release missing any asset is stopped before it is created, naming
-// every missing file and the jobs to re-run. A beta is published as it is, with the gap named
-// on the run page, since a tag with no release is a deployment that cannot update and the next
-// hour's beta carries what is missing. A release published already (a re-run after a beta went
-// out) is only named.
+// every missing file and the jobs to re-run. So is any release whose signature set is not
+// attached, a beta included: a release is published signed or not at all. A beta short of an
+// archive or a helper zip is published as it is, with the gap named on the run page, since a
+// tag with no release is a deployment that cannot update and the next hour's beta carries what
+// is missing. A release published already (a re-run after a beta went out) is only named.
 //
 //   V               the version
 //   HELPER          "true" when the tagged tree builds the Mac output helper
@@ -21,6 +22,8 @@
 //                   tagged, and re-running it would stand the run down with the tag unpublished
 //   GATE_RESULT     the helper-gate job's result; when it did not succeed, a re-run of `helper`
 //                   alone skips again, so the gate is the job to re-run
+//   UNSIGNED        why the choose step attached no signature set, when it did not (the file
+//                   the create step refuses on); empty when the set is attached
 
 import * as fs from "node:fs";
 import { isMain } from "./is-main.ts";
@@ -72,18 +75,21 @@ export function jobsFor(missing: string[]): string[] {
 }
 
 /**
- * Why a stable release missing these files is not published, and how to recover it. Which
- * re-run is safe depends on the release job: when it succeeded, "Re-run failed jobs" leaves it
- * and its outputs alone; when it failed after it tagged, that button runs it again, it finds
- * the version already tagged and stands down, and every job after it is skipped. The jobs to
- * re-run by hand then start at `helper-gate` in place of `helper` when the gate did not
- * succeed: `helper` builds only on the gate's answer, which a re-run of `helper` does not redo.
+ * Why a release missing these files is not published, and how to recover it: a stable release
+ * because it cannot be added to once it is out, any release when `unsigned` says why its
+ * signature set is not attached. Which re-run is safe depends on the release job: when it
+ * succeeded, "Re-run failed jobs" leaves it and its outputs alone; when it failed after it
+ * tagged, that button runs it again, it finds the version already tagged and stands down, and
+ * every job after it is skipped. The jobs to re-run by hand then start at `helper-gate` in
+ * place of `helper` when the gate did not succeed: `helper` builds only on the gate's answer,
+ * which a re-run of `helper` does not redo.
  */
-export function stableStop(version: string, missing: string[], releaseResult: string, gateResult: string): string {
+export function stopLine(version: string, missing: string[], releaseResult: string, gateResult: string, unsigned = ""): string {
   const jobs = jobsFor(missing).map((j) => `\`${j}\``).join(", ");
-  const why = `[release] v${version} is not published: it is missing ${missing.join(", ")}, and a stable release cannot be added to once it is out.`;
+  const because = unsigned ? `a release is published signed or not at all, a beta included (${unsigned})` : "a stable release cannot be added to once it is out";
+  const why = `[release] v${version} is not published: it is missing ${missing.join(", ")}, and ${because}.`;
   if (releaseResult === "success") {
-    return `${why} Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; ${jobs} make these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.`;
+    return `${why} Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; ${jobs} ${jobsFor(missing).length > 1 ? "make" : "makes"} these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.`;
   }
   const rerun = jobsFor(missing).map((j) => (j === "helper" && gateResult !== "success" ? "helper-gate" : j));
   return `${why} The release job ended ${releaseResult || "without a result"} after it tagged, so re-run ${rerun.map((j) => `\`${j}\``).join(", ")} from ${rerun.length > 1 ? "their own pages" : "its own page"} on this run (each also re-runs the jobs after it, this one included), and nothing else: a re-run of the release job stands the run down and leaves v${version} unpublished.`;
@@ -103,8 +109,11 @@ function main() {
     console.log(`[release] v${version} has all ${expected.length} assets`);
     return;
   }
-  const stop = env.PUBLISHED !== "true" && env.PRE !== "true";
-  const line = stop ? stableStop(version, missing, env.RELEASE_RESULT ?? "", env.GATE_RESULT ?? "") : missingLine(version, missing)!;
+  // The choose step attaches the whole signature set and the manifest or none of them, so an
+  // unsigned release is always missing them, and the create step would refuse it.
+  const unsigned = env.PUBLISHED === "true" ? "" : (env.UNSIGNED ?? "").trim();
+  const stop = env.PUBLISHED !== "true" && (env.PRE !== "true" || unsigned !== "");
+  const line = stop ? stopLine(version, missing, env.RELEASE_RESULT ?? "", env.GATE_RESULT ?? "", unsigned) : missingLine(version, missing)!;
   console.log(line);
   console.log(`::error title=Release assets::${line}`);
   if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `\n${line}\n`);

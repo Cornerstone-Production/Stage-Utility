@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { FIRST_SIGNED } from "../main/services/release-tags.ts";
 import { pushedTag } from "./release-tag-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -249,16 +250,19 @@ describe("release.yml", () => {
     assert.equal(checkout?.with?.["persist-credentials"], false);
   });
 
-  /** A tree that is a git repository with the launcher tagged v1.2.3, and the scripts the steps call. */
+  /** The version the tree is tagged at: 1.2.3, but for a test that cuts another. */
+  let cutting = "1.2.3";
+
+  /** A tree that is a git repository with the launcher tagged v<cutting>, and the scripts the steps call. */
   function tagged(launcher: Buffer): void {
     payload("scripts/kiosk/kiosk-windows.ps1", launcher);
     fs.copyFileSync(KEY.publicFile(), path.join(tree, "scripts", "kiosk", "release-signing.pub.pem"));
     const g = (args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd: tree, encoding: "utf8" });
-    for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "v"], ["tag", "v1.2.3"]]) assert.equal(g(args).status, 0, args.join(" "));
+    for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "v"], ["tag", `v${cutting}`]]) assert.equal(g(args).status, 0, args.join(" "));
   }
 
-  /** The commit v1.2.3 is at in `tree`. */
-  const taggedCommit = () => spawnSync("git", ["rev-parse", "v1.2.3^{commit}"], { cwd: tree, encoding: "utf8" }).stdout.trim();
+  /** The commit v<cutting> is at in `tree`. */
+  const taggedCommit = () => spawnSync("git", ["rev-parse", `v${cutting}^{commit}`], { cwd: tree, encoding: "utf8" }).stdout.trim();
 
   /** A step's shell, run in `tree` with the signing script where the checkout has it. */
   function runStep(step: Step, env: Record<string, string>) {
@@ -364,9 +368,17 @@ describe("release.yml", () => {
     assert.equal(choose?.env?.["COMMIT"], "${{ needs.release.outputs.commit }}", "the choose step is not given the commit the release job tagged");
   });
 
-  /** The choose and create steps' shells with `gh` stood in for; the files attached and what they said. */
-  function runCreate(populate: () => void): { status: number | null; err: string; attached: string[] } {
+  const check = artifacts.find((s) => s.name === "Check the release is complete");
+
+  /**
+   * The choose, completeness-check and create steps' shells in the order the job runs them,
+   * on one RUNNER_TEMP, with `gh` stood in for. The create is run whatever the check said,
+   * so each of the two is held to refusing an unsigned release on its own. A prerelease
+   * when the version is one, as FIRST_SIGNED is.
+   */
+  function runCreate(populate: () => void, version = "1.2.3"): { status: number | null; err: string; attached: string[]; check: { status: number | null; out: string } } {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-sign-bin-"));
+    cutting = version;
     try {
       const log = path.join(tree, "gh.log");
       fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >>"$GH_LOG"; done\n', { mode: 0o755 });
@@ -374,27 +386,45 @@ describe("release.yml", () => {
       tagged(LAUNCHER);
       installSigner();
       installManifest();
+      // The completeness check runs scripts/release-assets.ts from the checkout.
+      for (const f of ["release-assets.ts", "is-main.ts"]) fs.copyFileSync(path.join(HERE, f), path.join(tree, "scripts", f));
       // The workspace differs from the tag: the set must verify against the tag's.
       fs.writeFileSync(path.join(tree, "scripts", "kiosk", "kiosk-windows.ps1"), "Write-Output 'changed after the tag'\r\n");
-      payload("dist/stage-utility-1.2.3-linux-x64.tar.gz", "x");
+      for (const p of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"]) payload(`dist/stage-utility-${version}-${p}.tar.gz`, "x");
       populate();
       // The create step checks the tag on GitHub; here it is where the release job pushed it.
-      const { commit } = pushedTag(tree);
+      const { commit } = pushedTag(tree, `v${version}`);
       const script = create!.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md"));
-      const env = { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tmp, COMMIT: commit };
+      const pre = version.includes("-") ? "true" : "false";
+      const env = { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: version, LAST: "v1.2.2", STABLE: "v1.2.0", PRE: pre, LATEST: "true", RUNNER_TEMP: tmp, COMMIT: commit };
       const chosen = spawnSync("bash", ["-c", choose!.run!], { cwd: tree, encoding: "utf8", env });
       assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
+      // The check with the real node, as the runner's; the tree has no helper build script.
+      const checked = spawnSync("bash", ["-c", check!.run!], {
+        cwd: tree,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", V: version, PRE: pre, RELEASE_RESULT: "success", GATE_RESULT: "success", PUBLISHED: "false", RUNNER_TEMP: tmp, ARCHES: "arm64 x86_64" },
+      });
       const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env });
       const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-      return { status: r.status, err: chosen.stderr + chosen.stdout + r.stderr + r.stdout, attached: args.map((a) => a.replace(`${tmp}/`, "$RUNNER_TEMP/")).filter((a) => /^(dist|helper-dist|sig-dist|\$RUNNER_TEMP)\//.test(a)).sort() };
+      return {
+        status: r.status,
+        err: chosen.stderr + chosen.stdout + r.stderr + r.stdout,
+        attached: args.map((a) => a.replace(`${tmp}/`, "$RUNNER_TEMP/")).filter((a) => /^(dist|helper-dist|sig-dist|\$RUNNER_TEMP)\//.test(a)).sort(),
+        check: { status: checked.status, out: checked.stdout + checked.stderr },
+      };
     } finally {
+      cutting = "1.2.3";
       fs.rmSync(bin, { recursive: true, force: true });
     }
   }
   const sigOf = (name: string, bytes: Buffer | string, key = KEY) => payload(`sig-dist/${name}.sig`, key.sign(bytes));
-  const UNSIGNED = /::error title=Release signing::v1\.2\.3 is not published: (.+)\. A release is published signed or not at all; rerun the failed jobs to sign it\./;
+  const UNSIGNED = /::error title=Release signing::v[\w.-]+ is not published: (.+)\. A release is published signed or not at all; re-run `sign` from its own page on this run, which re-runs this job after it\./;
+  /** The check's stop for a release without its signatures: the files, why, and the job to re-run. */
+  const CHECK_UNSIGNED = /::error title=Release assets::\[release\] v[\w.-]+ is not published: it is missing (.+?), and a release is published signed or not at all, a beta included \((.+?)\)\. Re-run failed jobs on this run: .*`sign` makes these files/;
   /** The manifest the sign job signs for the tree runCreate tags. */
-  const manifestOf = () => `v1.2.3 ${taggedCommit()}\n`;
+  const manifestOf = () => `v${cutting} ${taggedCommit()}\n`;
+  const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `dist/stage-utility-1.2.3-${p}.tar.gz`);
 
   it("attaches a whole set that verifies to the one release-create call", () => {
     const r = runCreate(() => {
@@ -405,7 +435,9 @@ describe("release.yml", () => {
     });
     assert.equal(r.status, 0, r.err);
     assert.doesNotMatch(r.err, /title=Release signing/);
-    assert.deepEqual(r.attached, ["$RUNNER_TEMP/payloads/release-commit.txt", "dist/stage-utility-1.2.3-linux-x64.tar.gz", "helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig"]);
+    assert.equal(r.check.status, 0, r.check.out);
+    assert.doesNotMatch(r.check.out, /::error/);
+    assert.deepEqual(r.attached, ["$RUNNER_TEMP/payloads/release-commit.txt", ...ARCHIVES, "helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig"].sort());
     assert.equal(fs.readFileSync(path.join(tmp, "payloads", "release-commit.txt"), "utf8"), manifestOf(), "the manifest attached is the line the sign job signed");
   });
 
@@ -433,14 +465,35 @@ describe("release.yml", () => {
     // Every release the release job lets through is FIRST_SIGNED or later
     // (scripts/release-first-signed.ts), which a git install verifies: one published
     // unsigned is a release no box can take, so it is not published at all.
+    // A beta: the check stops it too, and never says it was published without anything.
     it(`publishes nothing, and says why, for ${label}`, () => {
-      const r = runCreate(populate);
+      const r = runCreate(populate, "1.2.3-beta.4");
+      assert.equal(r.check.status, 1, r.check.out);
+      assert.doesNotMatch(r.check.out, /published without/);
+      const stopped = CHECK_UNSIGNED.exec(r.check.out);
+      assert.ok(stopped, r.check.out);
+      assert.ok(stopped[1]!.split(", ").includes("release-commit.txt.sig"), stopped[1]);
+      assert.match(stopped[2]!, why);
       assert.equal(r.status, 1, r.err);
       assert.match(r.err, UNSIGNED);
       assert.match(UNSIGNED.exec(r.err)?.[1] ?? "", why);
       assert.deepEqual(r.attached, [], "gh release create is not run");
     });
   }
+
+  // The release FIRST_SIGNED names is the one every git install starts verifying at, and
+  // scripts/release-first-signed.ts stops every later cut while it has no signed manifest.
+  // Two layers hold it: the completeness check stops it, and the create refuses it on its own.
+  it(`never publishes FIRST_SIGNED (${FIRST_SIGNED}) without its manifest and signature: the check stops it, and the create refuses it`, () => {
+    const version = FIRST_SIGNED.slice(1);
+    const v = version.replaceAll(".", "\\.");
+    const r = runCreate(() => sigOf("kiosk-windows.ps1", LAUNCHER), version);
+    assert.equal(r.check.status, 1, `the completeness check let ${FIRST_SIGNED} through unsigned: ${r.check.out}`);
+    assert.match(r.check.out, new RegExp(`::error title=Release assets::\\[release\\] v${v} is not published: it is missing kiosk-windows\\.ps1\\.sig, release-commit\\.txt, release-commit\\.txt\\.sig, and a release is published signed or not at all`));
+    assert.equal(r.status, 1, `the create published ${FIRST_SIGNED} unsigned: ${r.err}`);
+    assert.match(r.err, new RegExp(`::error title=Release signing::v${v} is not published: `));
+    assert.deepEqual(r.attached, [], "gh release create is not run");
+  });
 });
 
 // FIRST_SIGNED is a constant in the tree; the release job checks it against the release

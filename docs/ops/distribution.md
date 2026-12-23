@@ -180,7 +180,8 @@ A red run is a problem when `helper fallback (Intel)` failed, when `sign` or
 `artifacts` failed, or when **Check the release is complete** stopped the release
 and named what is missing. Recover those as
 [Recovering a stopped stable release](#recovering-a-stopped-stable-release)
-describes; a beta short of a file is published without it, as
+describes. A beta short of an archive or a helper zip is published without it; one
+short of its signatures is stopped and published not at all, as
 [below](#a-release-is-checked-complete-before-it-is-published).
 
 ### A release is checked complete before it is published
@@ -196,13 +197,20 @@ builds, `kiosk-windows.ps1.sig`, the release manifest `release-commit.txt` and i
 A `sign` job that failed or never ran leaves every signature and the manifest missing,
 and so does a set that does not verify, since a partial set is never attached.
 
-- **A beta** is published without what is missing, with an error annotation naming each
-  file. The next beta carries it. Signatures are the exception: a release without its
-  whole set is not published at all, a beta included (signed or not at all, under
-  [What a release contains](#what-a-release-contains)).
+- **A beta** short of an archive or a helper zip is published without it, with an error
+  annotation naming each file. The next beta carries it.
 
   ```
   [release] v1.29.1-beta.5 published without: StageUtilityOutput-x86_64.zip, StageUtilityOutput-x86_64.zip.sig; a published release cannot be added to, so the next release carries them
+  ```
+
+- **A release without its signature set**, a beta included, is not published: a release
+  is published signed or not at all (under
+  [What a release contains](#what-a-release-contains)). The step stops the job, naming the missing files,
+  why the set was not attached, and the jobs to re-run, as for a stable release below:
+
+  ```
+  [release] v1.32.0-beta.2 is not published: it is missing kiosk-windows.ps1.sig, release-commit.txt, release-commit.txt.sig, and a release is published signed or not at all, a beta included (the sign job left 0 signature(s) for 2 payload(s)). Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; `sign` makes these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.
   ```
 
 - **A stable release** is not published. The step stops the job, naming every missing
@@ -389,13 +397,14 @@ helper's zips from the helper job's artifact, and verifies each signature agains
 committed public key. The artifacts job checks the set again before it attaches it: one
 signature per payload, each verifying. No secret, or a secret that is not the committed
 key's private half, stops the run before it tags. A release is published signed or
-not at all: after a signing failure, or a partial or mismatched set, the artifacts job
-publishes nothing and says why on the run page (`Release signing: v1.32.0 is not
-published: <why>. A release is published signed or not at all; rerun the failed jobs to
-sign it.`); a stable release stops a step earlier, at the
-[completeness check](#a-release-is-checked-complete-before-it-is-published), which
-names each missing signature. The tag stays pushed with no release, which no server
-updates to, until a rerun of the failed jobs signs and publishes it.
+not at all, stable or beta: after a signing failure, or a partial or mismatched set, the
+[completeness check](#a-release-is-checked-complete-before-it-is-published) stops the
+artifacts job, naming each missing file, why the set was not attached and the jobs to
+re-run. The create step refuses an unsigned release on its own too (``Release signing:
+v1.32.0 is not published: <why>. A release is published signed or not at all; re-run
+`sign` from its own page on this run, which re-runs this job after it.``). The tag stays
+pushed with no release, which no server updates to, until a re-run of `sign` signs and
+publishes it.
 
 ### The first signed release
 
