@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
-import { git, moveTag, pushedTag, signableTree, signedSet } from "./release-tag-test-helpers.ts";
+import { git, gitRewrite, moveTag, pushedTag, signableTree, signedSet, StepJail } from "./release-tag-test-helpers.ts";
 
 const KEY = testSigningKey();
 
@@ -39,7 +39,7 @@ interface Job {
 }
 const jobs = (parse(fs.readFileSync(WORKFLOW, "utf8")) as { jobs: Record<string, Job> }).jobs;
 const push = jobs["release"]?.steps?.find((s) => s.id === "push");
-const create = jobs["artifacts"]?.steps?.find((s) => s.run?.includes("gh release create"));
+const create = jobs["artifacts"]?.steps?.find((s) => s.name === "Create the release with its assets");
 
 let dir: string;
 beforeEach(() => {
@@ -53,54 +53,64 @@ describe("the release job hands over the commit it tagged", () => {
   const REPO = "owner/repo";
   const TOKEN = "x";
 
+  const REMOTE = `https://x-access-token:${TOKEN}@github.com/${REPO}.git`;
+
   /**
-   * The push step's shell in a repository on `beta`, pushing to a bare `origin`
-   * (its hard-coded GitHub URL rewritten to it), with `npm version` stood in for.
+   * The push step's shell in a repository on `beta`, in a jail: git for real (recorded),
+   * `npm version` stood in for, nothing else on PATH. Its hard-coded GitHub URL is rewritten
+   * to a bare `origin`, and git may reach local repositories only, so a step that pushes
+   * anywhere else fails here rather than dialling GitHub. Returns every git call it made.
    */
-  function runPush(beforePush: (origin: string) => void = () => undefined): { status: number | null; out: Record<string, string[]>; err: string; origin: string } {
+  function runPush(beforePush: (origin: string) => void = () => undefined): { status: number | null; out: Record<string, string[]>; err: string; origin: string; base: string; calls: string[][] } {
     assert.ok(push?.run, "no push step");
     const tree = path.join(dir, "tree");
     const origin = path.join(dir, "origin.git");
-    const bin = path.join(dir, "bin");
     fs.mkdirSync(tree);
-    fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "npm"), '#!/bin/sh\nprintf \'{"version":"%s"}\\n\' "$2" > package.json\nprintf \'{"version":"%s"}\\n\' "$2" > package-lock.json\n', { mode: 0o755 });
     for (const f of ["package.json", "package-lock.json"]) fs.writeFileSync(path.join(tree, f), '{"version":"1.2.2"}\n');
     git(tree, ["init", "-q", "-b", "beta"]);
     git(tree, ["add", "."]);
     git(tree, ["commit", "-q", "-m", "x"]);
+    const base = git(tree, ["rev-parse", "HEAD"]);
     git(dir, ["clone", "-q", "--bare", tree, origin]);
     beforePush(origin);
-    const output = path.join(dir, "output");
-    fs.writeFileSync(output, "");
-    const r = spawnSync("bash", ["-c", push.run], {
-      cwd: tree,
-      encoding: "utf8",
-      env: {
-        PATH: `${bin}:${process.env.PATH ?? ""}`,
-        HOME: dir,
-        V: "1.2.3",
-        GH_TOKEN: TOKEN,
-        GITHUB_REPOSITORY: REPO,
-        GITHUB_REF_NAME: "beta",
-        GITHUB_OUTPUT: output,
-        GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
-        GIT_CONFIG_COUNT: "3",
-        GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`,
-        GIT_CONFIG_VALUE_0: `https://x-access-token:${TOKEN}@github.com/${REPO}.git`,
-        GIT_CONFIG_KEY_1: "commit.gpgsign",
-        GIT_CONFIG_VALUE_1: "false",
-        GIT_CONFIG_KEY_2: "tag.gpgsign",
-        GIT_CONFIG_VALUE_2: "false",
-      },
-    });
-    const out: Record<string, string[]> = {};
-    for (const line of fs.readFileSync(output, "utf8").split("\n").filter(Boolean)) {
-      const [k, ...v] = line.split("=");
-      (out[k] ??= []).push(v.join("="));
+    const jail = new StepJail({ real: ["git"], stubs: { npm: 'printf \'{"version":"%s"}\\n\' "$2" > package.json; printf \'{"version":"%s"}\\n\' "$2" > package-lock.json' } });
+    try {
+      const r = jail.run(push.run, {
+        cwd: tree,
+        env: {
+          V: "1.2.3",
+          GH_TOKEN: TOKEN,
+          GITHUB_REPOSITORY: REPO,
+          GITHUB_REF_NAME: "beta",
+          ...gitRewrite([[origin, REMOTE]]),
+          GIT_CONFIG_COUNT: "3",
+          GIT_CONFIG_KEY_1: "commit.gpgsign",
+          GIT_CONFIG_VALUE_1: "false",
+          GIT_CONFIG_KEY_2: "tag.gpgsign",
+          GIT_CONFIG_VALUE_2: "false",
+        },
+      });
+      const out: Record<string, string[]> = {};
+      for (const line of r.outputs) {
+        const [k, ...v] = line.split("=");
+        (out[k] ??= []).push(v.join("="));
+      }
+      return { status: r.status, out, err: r.out, origin, base, calls: jail.calls().filter((c) => c[0] === "git") };
+    } finally {
+      jail.dispose();
     }
-    return { status: r.status, out, err: r.stdout + r.stderr, origin };
   }
+
+  // A push made with the app's token starts workflows: the bump must say [skip ci]. The
+  // branch moves fast-forward only and with its tag, in one push, to the token's URL.
+  it("commits the bump once, [skip ci], and pushes it and its tag in one atomic, unforced push with the app token", () => {
+    const r = runPush();
+    assert.equal(r.status, 0, r.err);
+    assert.deepEqual(r.calls.filter((c) => c[1] === "push"), [["git", "push", "--atomic", REMOTE, "HEAD:beta", "v1.2.3"]]);
+    // What reached the remote: one commit on the branch, the bump, with that message.
+    assert.deepEqual(git(r.origin, ["log", "--format=%s", `${r.base}..refs/heads/beta`]).split("\n"), ["chore(release): v1.2.3 [skip ci]"]);
+    assert.equal(git(r.origin, ["rev-parse", "refs/heads/beta^"]), r.base, "the bump is not a fast-forward of the branch");
+  });
 
   it("writes bump=, the commit the pushed tag is at on the remote", () => {
     const r = runPush();
@@ -164,31 +174,30 @@ describe("the release job hands over the commit it tagged", () => {
 });
 
 describe("the create step publishes only a tag still where the release job pushed it", () => {
-  /** The create step's shell on a tagged tree with a bare origin; what it said and whether it published. */
+  /**
+   * The create step's shell on a tagged tree with a bare origin, in a jail: git for real
+   * (local repositories only), `gh` and `node` stood in for. What it said and whether it published.
+   */
   function runCreate(commit: (tagged: string) => string, onOrigin: (origin: string, tree: string) => void = () => undefined) {
     assert.ok(create?.run, "no create step");
     const tree = path.join(dir, "tree");
-    const bin = path.join(dir, "bin");
     fs.mkdirSync(path.join(tree, "dist"), { recursive: true });
-    fs.mkdirSync(bin);
     fs.writeFileSync(path.join(tree, "dist", "stage-utility-1.2.3-linux-x64.tar.gz"), "x");
     // What the choose step hands the create step.
     fs.writeFileSync(path.join(dir, "release-assets"), "dist/stage-utility-1.2.3-linux-x64.tar.gz\n");
-    const log = path.join(dir, "gh.log");
-    fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >>"$GH_LOG"; done\n', { mode: 0o755 });
-    fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     signableTree(tree, KEY);
     const { commit: tagged, origin } = pushedTag(tree);
     signedSet(tree, KEY, tagged);
     onOrigin(origin, tree);
     const script = create.run.replaceAll("/tmp/notes.md", path.join(dir, "notes.md"));
-    const r = spawnSync("bash", ["-c", script], {
-      cwd: tree,
-      encoding: "utf8",
-      env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: dir, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: dir, COMMIT: commit(tagged) },
-    });
-    const gh = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
-    return { status: r.status, err: r.stdout + r.stderr, published: /^release\ncreate\n/m.test(gh), args: gh.split("\n").filter(Boolean), tagged };
+    const jail = new StepJail({ real: ["git"], stubs: { gh: "exit 0", node: "exit 0" } });
+    try {
+      const r = jail.run(script, { cwd: tree, env: { GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: dir, COMMIT: commit(tagged) } });
+      const gh = jail.calls().filter((c) => c[0] === "gh");
+      return { status: r.status, err: r.out, published: gh.some((c) => c[1] === "release" && c[2] === "create"), args: gh.flatMap((c) => c.slice(1)), tagged };
+    } finally {
+      jail.dispose();
+    }
   }
   const MOVED = /::error title=Release commit::v1\.2\.3 is at (.+?) on GitHub, but the release job tagged ([0-9a-f]{40}), so v1\.2\.3 is not published/;
 
@@ -255,4 +264,34 @@ describe("the create step publishes only a tag still where the release job pushe
       assert.match(r.err, /::error title=Release commit::the release job handed over '[^]*' as the commit it tagged, which is not a commit, so v1\.2\.3 cannot be checked and is not published/);
     });
   }
+});
+
+// The runners above put nothing on PATH but what a test names: a command a step reaches
+// for that the test did not provide fails the step, loudly, rather than finding the real
+// one; and git cannot leave the machine.
+describe("a jailed step reaches no real tool it was not given", () => {
+  it("fails, not found, on gh, npm or curl when none was stood in for", () => {
+    const jail = new StepJail({ real: ["git"] });
+    try {
+      for (const cmd of ["gh release create v1.2.3", "npm ci", "curl -fsS https://example.invalid/"]) {
+        const r = jail.run(cmd, { cwd: dir });
+        assert.equal(r.status, 127, `${cmd}: ${r.out}`);
+        assert.match(r.out, new RegExp(`${cmd.split(" ")[0]}: command not found`));
+      }
+      assert.deepEqual(jail.calls(), [], "a command not provided was found");
+    } finally {
+      jail.dispose();
+    }
+  });
+
+  it("lets git reach a local repository only", () => {
+    const jail = new StepJail({ real: ["git"] });
+    try {
+      const r = jail.run("git ls-remote https://github.com/owner/repo.git", { cwd: dir });
+      assert.notEqual(r.status, 0, r.out);
+      assert.match(r.out, /transport 'https' not allowed/);
+    } finally {
+      jail.dispose();
+    }
+  });
 });
