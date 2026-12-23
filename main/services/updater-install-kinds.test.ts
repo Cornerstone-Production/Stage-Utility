@@ -58,6 +58,7 @@ const { parseReleases } = await import("./update/release-check.js");
 const { platformAsset } = await import("./update/package-availability.js");
 const { BREW_PATHS } = await import("./update/homebrew-strategy.js");
 const { TarballStrategy } = await import("./update/tarball-strategy.js");
+const { updateNoticesStore } = await import("./update-notices-store.js");
 
 const asset = (tag: string) => {
   const a = platformAsset(tag.replace(/^v/, ""), process.platform, process.arch);
@@ -114,7 +115,7 @@ interface Spawned {
  *  `if ($env:X)`), so both are shown as "". */
 const READS: Record<string, string[]> = {
   bash: [],
-  git: ["STAGE_UPDATE_BRANCH", "STAGE_UPDATE_CHECKOUT", "STAGE_UPDATE_DEFER_RESTART", "STAGE_UPDATE_TAG", "STAGE_UPDATE_TAG_COMMIT"],
+  git: ["STAGE_UPDATE_ALLOW_UNSIGNED", "STAGE_UPDATE_BRANCH", "STAGE_UPDATE_CHECKOUT", "STAGE_UPDATE_DEFER_RESTART", "STAGE_UPDATE_STEP_DOWN", "STAGE_UPDATE_TAG", "STAGE_UPDATE_TAG_COMMIT"],
   tarball: ["STAGE_TRACK", "STAGE_UPDATE_DEFER_RESTART", "STAGE_UPDATE_MODE", "STAGE_VERSION"],
   homebrew: [],
 };
@@ -221,6 +222,7 @@ const CHECKOUT_STATUS = {
   releasesBehind: 1,
   unreleasedCommits: 1,
   tagBased: true,
+  aheadOfRelease: false,
   changelogSections: [{ section: "Fixed", lines: ["x — the newest fix"], omitted: 0 }],
   changelogIntro: null,
 };
@@ -345,12 +347,14 @@ describe("the check where the cells above do not reach", () => {
 
 const GIT_SPAWN = { command: "bash", args: ["<root>/scripts/update.sh"], cwd: "<root>" };
 /** The download-then-run script tarball-strategy.test.ts runs; here only that the updater spawns it. */
-const TARBALL_SCRIPT = new TarballStrategy("linux").plan({ track: "beta", checkout: false, deferRestart: false, version: null, env: {} }).args[1];
+const TARBALL_SCRIPT = new TarballStrategy("linux").plan({ track: "beta", checkout: false, deferRestart: false, version: null, stepDown: null, env: {} }).args[1];
 const TARBALL_SPAWN = { command: "bash", args: ["-c", TARBALL_SCRIPT], cwd: "/" };
 const gitEnv = (over: Record<string, string> = {}) => ({
+  STAGE_UPDATE_ALLOW_UNSIGNED: "",
   STAGE_UPDATE_BRANCH: "beta",
   STAGE_UPDATE_CHECKOUT: "",
   STAGE_UPDATE_DEFER_RESTART: "",
+  STAGE_UPDATE_STEP_DOWN: "",
   STAGE_UPDATE_TAG: "v1.10.0-beta.31",
   STAGE_UPDATE_TAG_COMMIT: "a".repeat(40),
   ...over,
@@ -489,7 +493,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
     assert.equal(got.env.STAGE_UPDATE_TAG, "", "a tagless apply must not hand the script a tag the server inherited");
     assert.equal(got.env.STAGE_UPDATE_BRANCH, "main");
     assert.equal(got.env.STAGE_UPDATE_CHECKOUT, "1");
-    assert.match(got.said[0], /^\[updater\] could not resolve the newest release on main; applying unpinned — .*malformed object name/);
+    assert.match(got.said[0], /^\[updater\] could not resolve the newest release on main, so none is pinned — .*malformed object name/);
   });
 
   it("a track switch on a tarball install pins the newest published release on that track", async (t: TestContext) => {
@@ -514,10 +518,10 @@ describe("the restart decision, once the script reports", () => {
     await u.checkForUpdate();
     await u.applyUpdate();
     assert.equal(u.getStatus().phase, "updating");
-    const report = (ok: boolean) =>
+    const report = (ok: boolean, extra: Record<string, unknown> = {}) =>
       fs.writeFileSync(
         path.join(TMP, "update-result.json"),
-        JSON.stringify({ ok, finishedAt: new Date(Date.now() + 1000).toISOString(), log: ok ? "" : "npm ci failed" }),
+        JSON.stringify({ ok, finishedAt: new Date(Date.now() + 1000).toISOString(), log: ok ? "" : "npm ci failed", ...extra }),
       );
     return { u, lines, report };
   }
@@ -539,6 +543,21 @@ describe("the restart decision, once the script reports", () => {
     assert.equal(s.step, null);
     assert.equal(s.restartPending, true);
     assert.ok(lines.includes("[updater] build applied — restart deferred until the operator takes it"), JSON.stringify(lines));
+  });
+
+  it("a script that finished with nothing to install restarts nothing, and is not a failure", async (t: TestContext) => {
+    const { u, lines, report } = await started(t);
+    assert.notEqual((await updateNoticesStore.load()).justUpdated, null, "the apply wrote its notice before the run");
+    report(true, { unchanged: true });
+    await until(() => u.getStatus().phase === "idle", "the poller to read the result", 5000);
+    const s = u.getStatus();
+    assert.equal(s.step, null, "not left waiting on a restart nothing will make");
+    assert.equal(s.restartPending, false);
+    assert.equal(s.lastResult?.ok, true);
+    assert.equal(s.lastResult?.unchanged, true);
+    await until(async () => (await updateNoticesStore.load()).justUpdated === null, "the notice written before the run to be taken back", 5000);
+    assert.ok(lines.includes("[updater] the update finished with nothing to install; the server keeps running"), JSON.stringify(lines));
+    assert.ok(!lines.some((l) => /restarting|FAILED/.test(l)), JSON.stringify(lines));
   });
 
   it("a failed script leaves the server running and says so", async (t: TestContext) => {

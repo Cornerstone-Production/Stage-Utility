@@ -9,6 +9,15 @@
 //
 // update.ps1 runs under pwsh where there is one. CI's `worker` job runs on ubuntu, which
 // has pwsh, and sets UPDATE_REQUIRE_PWSH so that a missing pwsh there is a failure.
+//
+// A pinned release is checked before the checkout moves: its signed manifest
+// (release-commit.txt) is downloaded from GitHub and verified against the release signing
+// key of the tree installed now, by scripts/verify-release.ts. GitHub is the one thing
+// stood in for: a module every node of the run loads first (NODE_OPTIONS=--import)
+// replaces fetch, and serves each release's assets from the case's folder the way GitHub
+// does (a redirect to its asset host, then the file).
+// The key pair is made for this run (main/services/fixtures/test-signing-key.ts) and its
+// public half committed into the scratch checkout, where a real install has the real one.
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -17,12 +26,35 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
 import { killIfStillOurs, ownProcess, pidOrThrow, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
+import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
+import { FIRST_SIGNED } from "./update-gate.ts";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "update-scripts-"));
 after(() => fs.rmSync(SCRATCH, { recursive: true, force: true }));
+
+const KEY = testSigningKey();
+const OTHER_KEY = testSigningKey(3072, "other");
+
+// Versions either side of FIRST_SIGNED, so moving it moves nothing here: the installed
+// version and the next release above it, a signed release older than what is installed,
+// and a release from before anything was signed.
+const MAJOR = Number(/^v(\d+)\./.exec(FIRST_SIGNED)?.[1]) + 1;
+const INSTALLED = `${MAJOR}.0.0`;
+const NEXT = `v${MAJOR}.0.1`;
+// A stable release, so it is on the main track the scratch checkout follows.
+const OLDER_SIGNED = FIRST_SIGNED.replace(/-.*/, "");
+const UNSIGNED_ERA = "v0.1.0";
+/** What a box that follows a branch tip runs: it has never had a signed release, which
+ *  is the only kind of box the gate lets follow one. */
+const TIP_INSTALL = "1.0.0";
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const DOWNLOAD = `${GITHUB_RELEASE_DOWNLOAD}/`;
 
 const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" }).status === 0;
 const pwshRequired = process.env.UPDATE_REQUIRE_PWSH === "1";
@@ -51,6 +83,55 @@ function stubBin(dir: string): string {
     { mode: 0o755 },
   );
   return bin;
+}
+
+/** A stand-in for GitHub's release downloads, as a module node loads before the script:
+ *  it replaces fetch. A download from DOWNLOAD/<tag>/<name> answers with a redirect to the
+ *  asset host (or to `assets/.redirect`'s host), and the asset host serves
+ *  `assets/<tag>/<name>` or a 404. `assets/.unreachable` makes GitHub fail as an outage
+ *  would (a refused connection). Every https request is recorded in `fetch-calls`, with
+ *  how it was asked to treat a redirect and whether it carried a timeout; one to any other
+ *  host is answered 200 and empty, so a download steered there would show. */
+function stubFetch(dir: string): string {
+  const assets = path.join(dir, "assets");
+  fs.mkdirSync(assets, { recursive: true });
+  const file = path.join(dir, "fetch-stub.mjs");
+  fs.writeFileSync(
+    file,
+    `import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+const assets = ${JSON.stringify(assets)};
+const calls = ${JSON.stringify(path.join(dir, "fetch-calls"))};
+const DOWNLOAD = ${JSON.stringify(DOWNLOAD)};
+const ASSET = "https://release-assets.githubusercontent.com/";
+const real = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = String(input);
+  if (!url.startsWith("https://")) return real(input, init);
+  fs.appendFileSync(calls, url + " redirect=" + init?.redirect + " signal=" + Boolean(init?.signal) + "\\n");
+  if (url.startsWith(DOWNLOAD)) {
+    // What a concurrent \`git fetch --tags --force\` from an origin that moved the tag does
+    // while the signature downloads: the tag now names another commit.
+    if (fs.existsSync(assets + "/.move-tag")) {
+      const [repo, tag, to] = fs.readFileSync(assets + "/.move-tag", "utf8").trim().split(" ");
+      fs.rmSync(assets + "/.move-tag");
+      execFileSync("git", ["-C", repo, "update-ref", "refs/tags/" + tag, to]);
+    }
+    if (fs.existsSync(assets + "/.unreachable")) throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) });
+    const rest = url.slice(DOWNLOAD.length);
+    if (!fs.existsSync(assets + "/" + rest)) return new Response("", { status: 404 });
+    const host = fs.existsSync(assets + "/.redirect") ? fs.readFileSync(assets + "/.redirect", "utf8") : "release-assets.githubusercontent.com";
+    return new Response(null, { status: 302, headers: { location: "https://" + host + "/" + rest + "?sig=signed-url-token" } });
+  }
+  if (url.startsWith(ASSET)) {
+    const rest = url.slice(ASSET.length).replace(/\\?.*/, "");
+    return fs.existsSync(assets + "/" + rest) ? new Response(fs.readFileSync(assets + "/" + rest)) : new Response("", { status: 404 });
+  }
+  return new Response("", { status: 200 });
+};
+`,
+  );
+  return file;
 }
 
 /** A stand-in for the running server: a process the script may signal. Started
@@ -298,8 +379,44 @@ interface Case {
   marker?: "this-commit" | "older-commit";
   /** The checkout's change helpers exit non-zero without answering (3 and 4, so the log can tell them apart), as an unrunnable one does. */
   brokenHelpers?: boolean;
-  /** The release tag the server pinned, and whether origin has it on the update's commit. */
+  /** The release tag the server pinned, and whether origin has it on the update's commit.
+   *  By default NEXT, pushed and signed, as every unattended run has one. */
   tag?: { name: string; pushed: boolean; commit?: "the-tagged-one" | "another" };
+  /** No release is pinned (STAGE_UPDATE_TAG empty): the run asks to follow the branch tip. */
+  tip?: boolean;
+  /** What the tag's GitHub release publishes. By default a release-commit.txt naming the
+   *  tag at the update's commit and its signature by the installed key. */
+  release?: Release;
+  /** The installed tree's version (package.json at the commit it is on). INSTALLED, a
+   *  signed release, when a tag is pinned; TIP_INSTALL when the run follows the tip. */
+  installed?: string;
+  /** The update's commit replaces the release signing key with another one. */
+  keySwapped?: boolean;
+  /** Before the run, the checkout takes the new key by hand, as docs/ops/distribution.md
+   *  says a box stranded by a key rotation does (run it as a track switch, too). */
+  trustNewKey?: boolean;
+  /** STAGE_UPDATE_STEP_DOWN, as switchTrack's launch passes it. */
+  stepDown?: string;
+  /** STAGE_UPDATE_ALLOW_UNSIGNED=1, as set by hand. */
+  allowUnsigned?: boolean;
+  /** Origin has a release tag older than the update, on the commit the checkout is on. */
+  olderTagOnTrack?: boolean;
+  /** Then origin force-moves that tag off the branch's history, as an origin that lies
+   *  can, so after the fetch the branch has no release tags to show. */
+  tagMovedOffTrack?: boolean;
+  /** A release tag on a commit the checkout's commit is built on: a rollback target. */
+  tagOnAncestor?: string;
+  /** The checkout already has origin's update and a commit of its own on top: the tip it
+   *  follows is an ancestor of where it is. */
+  aheadOfOrigin?: boolean;
+  /** The installed release check cannot decide: it exits with this status and says nothing, as a crash or a node too old to run it does. */
+  brokenGate?: number;
+  /** What that broken release check prints before it exits. */
+  brokenGateSays?: string;
+  /** While the signature downloads, the release tag is moved to a commit nothing signed, which the checkout already has. */
+  tagMovedDuringVerify?: boolean;
+  /** The installed signature check exits with this status and says nothing. */
+  brokenVerifier?: number;
   /** The run is expected to fail: exit non-zero with ok:false. */
   fails?: boolean;
   /** Restart for real: no auto-install deferral, a stand-in server pid to signal,
@@ -311,17 +428,43 @@ interface Case {
   markerUnwritable?: boolean;
 }
 
+interface Release {
+  /** The manifest's bytes, when not the line for the tag at the update's commit. */
+  manifest?: (tag: string, commit: string, before: string) => string;
+  /** The bytes the signature is over, when not the manifest's: one changed after signing. */
+  signed?: string;
+  /** Signed by a key other than the installed one. */
+  key?: "other";
+  /** This asset is not published. */
+  missing?: "release-commit.txt" | "release-commit.txt.sig";
+  /** GitHub cannot be reached. */
+  unreachable?: boolean;
+  /** GitHub's redirect names this host instead of its asset host. */
+  redirectTo?: string;
+  /** The signature is padded past the size cap. */
+  oversize?: boolean;
+}
+
 /** One update, whole: what npm was asked to do, and the run's log as the result file carries it. */
 function runUpdate(
   script: "update.sh" | "update.ps1",
-  c: Case,
-): { calls: string[]; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
+  given: Case,
+): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; readme: string; serverPid: number; restartPending: boolean } {
+  const c: Case = given.tip ? given : { tag: { name: NEXT, pushed: true }, ...given };
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
   git(dir, "init", "-q", "--bare", "-b", "main", origin);
   git(dir, "clone", "-q", origin, repo);
   git(repo, "checkout", "-q", "-b", "main");
+  let ancestor: string | null = null;
+  if (c.tagOnAncestor) {
+    write(repo, "README.md", "zero\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "zero");
+    git(repo, "tag", c.tagOnAncestor);
+    ancestor = git(repo, "rev-parse", "HEAD").trim();
+  }
 
   // What the scripts call from the checkout, and a manifest that never changes.
   for (const f of ["manifest-changed.ts", "build-inputs.ts", "is-main.ts"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
@@ -329,12 +472,23 @@ function runUpdate(
     write(repo, "scripts/manifest-changed.ts", "process.exit(3);\n");
     write(repo, "scripts/build-inputs.ts", "process.exit(4);\n");
   }
-  write(repo, "package.json", '{"name":"x","version":"1.0.0","scripts":{}}\n');
+  // What the release check runs from the installed tree, and the key it trusts.
+  for (const f of ["update-gate.ts", "update-log-text.ts", "verify-release.ts"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
+  for (const f of ["release-tags.ts", "github-repo.ts"]) write(repo, `main/services/${f}`, fs.readFileSync(path.join(SCRIPTS, "..", "main", "services", f), "utf8"));
+  write(repo, "scripts/kiosk/release-signing.pub.pem", KEY.publicPem);
+  if (c.brokenGate !== undefined) write(repo, "scripts/update-gate.ts", `${c.brokenGateSays ? `console.log(${JSON.stringify(c.brokenGateSays)}); ` : ""}process.exit(${c.brokenGate});\n`);
+  if (c.brokenVerifier !== undefined) write(repo, "scripts/verify-release.ts", `process.exit(${c.brokenVerifier});\n`);
+  write(repo, "package.json", `{"name":"x","version":"${c.installed ?? (c.tag ? INSTALLED : TIP_INSTALL)}","scripts":{}}\n`);
   write(repo, "package-lock.json", '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0"}}}\n');
   write(repo, "README.md", "first\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "first");
   git(repo, "push", "-q", "origin", "main");
+  if (c.tagOnAncestor) git(repo, "push", "-q", "origin", c.tagOnAncestor);
+  if (c.olderTagOnTrack) {
+    git(repo, "tag", OLDER_SIGNED);
+    git(repo, "push", "-q", "origin", OLDER_SIGNED);
+  }
 
   // The checkout has been built before, on the commit it is on.
   const before = git(repo, "rev-parse", "HEAD").trim();
@@ -347,21 +501,61 @@ function runUpdate(
   const other = path.join(dir, "other");
   git(dir, "clone", "-q", origin, other);
   for (const f of c.changes) write(other, f, `changed ${f}\n`);
+  if (c.keySwapped) write(other, "scripts/kiosk/release-signing.pub.pem", OTHER_KEY.publicPem);
   if (c.bump) write(other, "package.json", `{"name":"x","version":"${c.bump}","scripts":{}}\n`);
   git(other, "add", "-A");
   git(other, "commit", "-q", "-m", "second");
   git(other, "push", "-q", "origin", "main");
   const second = git(other, "rev-parse", "HEAD").trim();
+  if (c.tagMovedOffTrack) {
+    git(other, "checkout", "-q", "--orphan", "elsewhere");
+    git(other, "commit", "-q", "-m", "elsewhere");
+    git(other, "tag", "-f", OLDER_SIGNED);
+    git(other, "push", "-q", "-f", "origin", OLDER_SIGNED);
+    git(other, "checkout", "-q", "main");
+  }
   if (c.tag?.pushed) {
     git(other, "tag", c.tag.name);
     git(other, "push", "-q", "origin", c.tag.name);
   }
 
+  if (c.aheadOfOrigin) {
+    git(repo, "pull", "-q", "--ff-only", "origin", "main");
+    write(repo, "local.txt", "local\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "local");
+  }
   const bin = stubBin(dir);
+  if (c.tag) {
+    const rel = c.release ?? {};
+    const assets = path.join(dir, "assets");
+    const manifest = rel.manifest ? rel.manifest(c.tag.name, second, before) : `${c.tag.name} ${second}\n`;
+    const key = rel.key === "other" || c.keySwapped ? OTHER_KEY : KEY;
+    let sig = key.sign(rel.signed ?? manifest);
+    if (rel.oversize) sig = Buffer.concat([sig, Buffer.alloc(5000)]);
+    if (rel.missing !== "release-commit.txt") write(assets, `${c.tag.name}/release-commit.txt`, manifest);
+    if (rel.missing !== "release-commit.txt.sig") {
+      fs.mkdirSync(path.join(assets, c.tag.name), { recursive: true });
+      fs.writeFileSync(path.join(assets, c.tag.name, "release-commit.txt.sig"), sig);
+    }
+    if (rel.unreachable) write(assets, ".unreachable", "");
+    if (c.tagMovedDuringVerify) {
+      // A commit nothing signed, already in the checkout (an earlier fetch brought it).
+      git(other, "checkout", "-q", "-b", "unsigned");
+      write(other, "README.md", "UNSIGNED\n");
+      git(other, "commit", "-q", "-am", "unsigned");
+      git(other, "push", "-q", "origin", "unsigned");
+      git(repo, "fetch", "-q", "origin", "unsigned");
+      write(assets, ".move-tag", `${repo} ${c.tag.name} ${git(other, "rev-parse", "HEAD").trim()}`);
+      git(other, "checkout", "-q", "main");
+    }
+    if (rel.redirectTo) write(assets, ".redirect", rel.redirectTo);
+  }
   const server = !c.restart ? undefined : "start" in c.restart ? c.restart.start(repo) : { url: c.restart.url, serverPid: c.restart.serverPid ?? standInServer() };
   const env = {
     ...process.env,
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    NODE_OPTIONS: `--import=${pathToFileURL(stubFetch(dir)).href}`,
     STAGE_UPDATE_REPO: repo,
     STAGE_UPDATE_BRANCH: "main",
     STAGE_UPDATE_RESULT: path.join(dir, "result.json"),
@@ -373,9 +567,17 @@ function runUpdate(
     STAGE_UPDATE_RESTART_PENDING: path.join(dir, c.markerUnwritable ? "missing/restart-pending" : "restart-pending"),
     ...(server ? { STAGE_UPDATE_SERVER_URL: server.url, STAGE_UPDATE_SERVER_PID: String(server.serverPid) } : {}),
     STAGE_UPDATE_TAG: c.tag?.name ?? "",
+    STAGE_UPDATE_STEP_DOWN: c.stepDown ?? "",
+    STAGE_UPDATE_ALLOW_UNSIGNED: c.allowUnsigned ? "1" : "",
     // What the server read from GitHub for the tag: the commit origin tagged, or another one.
     STAGE_UPDATE_TAG_COMMIT: c.tag?.commit === "the-tagged-one" ? second : c.tag?.commit === "another" ? before : "",
   };
+  if (c.trustNewKey && c.tag) {
+    // docs/ops/distribution.md, "Rotating it", for a git install.
+    git(repo, "fetch", "-q", "--tags", "--force", "origin", "main");
+    git(repo, "checkout", c.tag.name, "--", "scripts/kiosk/release-signing.pub.pem");
+    git(repo, "commit", "-q", "-m", "Trust the new release signing key", "scripts/kiosk/release-signing.pub.pem");
+  }
   const calls = path.join(dir, "npm-calls");
   const runOnce = (fails: boolean) => {
     const run =
@@ -385,7 +587,7 @@ function runUpdate(
     const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
     if (fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
     else assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
-    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string };
+    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string; unchanged?: boolean };
     assert.equal(result.ok, !fails, log);
     return result;
   };
@@ -404,8 +606,11 @@ function runUpdate(
   const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
   const marker = path.join(repo, "build/servicecue.failed");
   const builtRev = path.join(repo, "build/.built-rev");
+  const fetchCalls = path.join(dir, "fetch-calls");
   return {
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
+    fetchCalls: fs.existsSync(fetchCalls) ? fs.readFileSync(fetchCalls, "utf8").trim().split("\n") : [],
+    ancestor,
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
     builtRev: fs.existsSync(builtRev) ? fs.readFileSync(builtRev, "utf8").trim() : null,
     updateLog: fs.readFileSync(path.join(dir, "update.log"), "utf8"),
@@ -417,6 +622,8 @@ function runUpdate(
     before,
     second,
     log: result.log,
+    unchanged: result.unchanged === true,
+    readme: fs.readFileSync(path.join(repo, "README.md"), "utf8"),
   };
 }
 
@@ -488,7 +695,8 @@ for (const [script, available] of SCRIPT_LIST) {
     // npm ci empties node_modules before it fails. A retry landing on a commit whose lockfile
     // matches the last finished build's would find nothing to install, if that record survived.
     test("a retry after a failed npm ci reinstalls, even onto a commit that undoes the update", () => {
-      const r = runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev", revertAfterFailure: true });
+      // A retry that lands on another commit: the tip, followed by hand with the override.
+      const r = runUpdate(script, { changes: ["package-lock.json"], failOnce: "ci --include=dev", revertAfterFailure: true, tip: true, allowUnsigned: true });
       assert.notEqual(r.head, r.second, "the retry landed on the revert");
       assert.deepEqual(r.calls, ["ci --include=dev", "run build"]);
     });
@@ -506,21 +714,21 @@ for (const [script, available] of SCRIPT_LIST) {
     });
 
     test("a pinned release tag on origin is where the checkout lands", () => {
-      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true } });
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true } });
       assert.equal(r.head, r.second);
-      assert.match(r.log, /\[update\] now on release v1\.0\.1/);
+      assert.match(r.log, new RegExp(`\\[update\\] now on release ${esc(NEXT)}`));
     });
 
     test("a pinned release tag at the commit GitHub names is where the checkout lands", () => {
-      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true, commit: "the-tagged-one" } });
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true, commit: "the-tagged-one" } });
       assert.equal(r.head, r.second);
     });
 
     test("a fetched tag at a commit other than the one GitHub names fails the run, and nothing moves", () => {
-      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true, commit: "another" }, fails: true });
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true, commit: "another" }, fails: true });
       assert.equal(r.head, r.before, "the checkout must not move to a tag GitHub does not name");
       assert.deepEqual(r.calls, [], "nothing is installed or built");
-      assert.match(r.log, /\[update\] release tag v1\.0\.1 is at [0-9a-f]{12} after the fetch, but GitHub names [0-9a-f]{12} for it - refusing/);
+      assert.match(r.log, new RegExp(`\\[update\\] release tag ${esc(NEXT)} is at [0-9a-f]{12} after the fetch, but GitHub names [0-9a-f]{12} for it - refusing`));
     });
 
     test("a restart the server holds leaves the new build installed, a restart pending, and the server running", async () => {
@@ -592,12 +800,12 @@ for (const [script, available] of SCRIPT_LIST) {
       try {
         const r = runUpdate(script, {
           changes: ["README.md"],
-          bump: "1.0.1",
-          tag: { name: "v1.0.1", pushed: true, commit: "the-tagged-one" },
+          bump: NEXT.slice(1),
+          tag: { name: NEXT, pushed: true, commit: "the-tagged-one" },
           restart: {
             start: (repo) => {
               sup = supervisedServer(repo);
-              assert.equal(versionAt(sup.url), "1.0.0", "the server answers with the version it started on");
+              assert.equal(versionAt(sup.url), INSTALLED, "the server answers with the version it started on");
               return sup;
             },
           },
@@ -609,7 +817,7 @@ for (const [script, available] of SCRIPT_LIST) {
         const next = waitFor(() => s.started()[1], "restarted server");
         assert.notEqual(next, r.serverPid);
         assert.equal(alive(next), true, "the restarted server runs");
-        assert.equal(waitFor(() => versionAt(s.url), "answer from the restarted server"), "1.0.1", "and answers with the new version");
+        assert.equal(waitFor(() => versionAt(s.url), "answer from the restarted server"), NEXT.slice(1), "and answers with the new version");
         assert.equal(r.restartPending, false, "nothing is left pending");
       } finally {
         sup?.end();
@@ -623,10 +831,241 @@ for (const [script, available] of SCRIPT_LIST) {
     });
 
     test("a pinned release tag missing from origin fails the run, and the branch tip is not installed", () => {
-      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: false }, fails: true });
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: false }, fails: true });
       assert.equal(r.head, r.before, "the checkout must not move to the branch tip");
       assert.deepEqual(r.calls, [], "nothing is installed or built");
-      assert.match(r.log, /\[update\] release tag v1\.0\.1 is not on origin after the fetch - refusing/);
+      assert.match(r.log, new RegExp(`\\[update\\] release tag ${esc(NEXT)} is not on origin after the fetch - refusing`));
+    });
+
+    // ---- the release is ours: its signed manifest, checked before the checkout moves ----
+
+    test("a release whose signed manifest verifies is installed, and the log says it was checked", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true } });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, new RegExp(`\\[update\\] release-commit\\.txt is signed by the installed release signing key and names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
+      // GitHub, then its asset host, for each of the two files; never more than one hop, never unbounded.
+      assert.deepEqual(r.fetchCalls.map((c) => c.split(" ")[0].replace(/\?.*/, "")), [
+        `${DOWNLOAD}${NEXT}/release-commit.txt`,
+        `https://release-assets.githubusercontent.com/${NEXT}/release-commit.txt`,
+        `${DOWNLOAD}${NEXT}/release-commit.txt.sig`,
+        `https://release-assets.githubusercontent.com/${NEXT}/release-commit.txt.sig`,
+      ]);
+      // Redirects by hand, under a timeout: the cap and the timeout themselves are scripts/verify-release.test.ts's.
+      for (const call of r.fetchCalls) assert.match(call, / redirect=manual signal=true$/);
+    });
+
+    /** A refused release: the run fails, the checkout stays where it was, nothing is built, and the log says why. */
+    const refused = (c: Omit<Case, "fails">, why: RegExp) => {
+      const r = runUpdate(script, { ...c, fails: true });
+      assert.equal(r.head, r.before, "the checkout must not move");
+      assert.deepEqual(r.calls, [], "nothing is installed or built");
+      assert.match(r.log, why);
+      assert.doesNotMatch(r.log, /now on release/);
+      return r;
+    };
+    const next = { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true } };
+    const refusing = `- refusing ${esc(NEXT)}; nothing was changed`;
+
+    test("a manifest changed after it was signed is refused", () => {
+      refused({ ...next, release: { signed: `${NEXT} ${"0".repeat(40)}\n` } }, new RegExp(`\\[update\\] release-commit\\.txt\\.sig does not verify against the installed release signing key ${refusing}`));
+    });
+
+    test("a manifest signed by another key is refused", () => {
+      refused({ ...next, release: { key: "other" } }, /release-commit\.txt\.sig does not verify against the installed release signing key - refusing/);
+    });
+
+    test("an update that brings its own signing key is checked against the installed one, and refused", () => {
+      refused({ ...next, keySwapped: true }, /release-commit\.txt\.sig does not verify against the installed release signing key - refusing/);
+    });
+
+    test("a box stranded by a key rotation recovers with the documented commands, and still verifies the release", () => {
+      const r = runUpdate(script, { ...next, keySwapped: true, trustNewKey: true, trackSwitch: true });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, new RegExp(`release-commit\\.txt is signed by the installed release signing key and names ${esc(NEXT)}`));
+    });
+
+    test("a signed manifest naming another commit is refused", () => {
+      refused({ ...next, release: { manifest: (tag, _commit, before) => `${tag} ${before}\n` } }, new RegExp(`the signed manifest names '${esc(NEXT)} [0-9a-f]{40}', not ${esc(NEXT)} at [0-9a-f]{40} ${refusing}`));
+    });
+
+    test("a signed manifest naming another tag is refused", () => {
+      refused({ ...next, release: { manifest: (_tag, commit) => `${OLDER_SIGNED} ${commit}\n` } }, new RegExp(`the signed manifest names '${esc(OLDER_SIGNED)} [0-9a-f]{40}', not ${esc(NEXT)} at`));
+    });
+
+    test("a release with no signature is refused", () => {
+      refused({ ...next, release: { missing: "release-commit.txt.sig" } }, new RegExp(`could not download release-commit\\.txt\\.sig for ${esc(NEXT)} \\(HTTP 404\\) ${refusing}`));
+    });
+
+    test("a release with no manifest is refused", () => {
+      refused({ ...next, release: { missing: "release-commit.txt" } }, new RegExp(`could not download release-commit\\.txt for ${esc(NEXT)} \\(HTTP 404\\) ${refusing}`));
+    });
+
+    test("a download that fails is refused: no way past a check that could not be made", () => {
+      refused({ ...next, release: { unreachable: true } }, new RegExp(`could not download release-commit\\.txt for ${esc(NEXT)} \\(ECONNREFUSED\\) ${refusing}`));
+    });
+
+    test("a redirect anywhere but GitHub's asset host is refused, and not followed", () => {
+      const r = refused({ ...next, release: { redirectTo: "release-assets.githubusercontent.com.example.net" } }, /GitHub sent the download of release-commit\.txt for .* to https:\/\/release-assets\.githubusercontent\.com\.example\.net\/.*, which is not its release asset host - refusing/);
+      assert.equal(r.fetchCalls.length, 1, "only the GitHub request was made");
+      assert.doesNotMatch(r.log, /signed-url-token/, "the redirect's query string is not logged");
+    });
+
+    test("an asset larger than the cap is refused", () => {
+      refused({ ...next, release: { oversize: true } }, new RegExp(`release-commit\\.txt\\.sig for ${esc(NEXT)} is larger than 4096 bytes ${refusing}`));
+    });
+
+    // ---- which versions may be installed at all ----
+
+    test("a tag older than the first signed release is refused", () => {
+      refused({ changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: true } }, new RegExp(`\\[update\\] ${esc(UNSIGNED_ERA)} is older than ${esc(FIRST_SIGNED)}, the first release with a signed manifest - refusing a rollback`));
+    });
+
+    test("the override set by hand installs a tag older than the first signed release, unverified, and says so", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: true }, release: { missing: "release-commit.txt" }, allowUnsigned: true });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, new RegExp(`\\[update\\] ${esc(UNSIGNED_ERA)} is older than ${esc(FIRST_SIGNED)}, the first release with a signed manifest: installing it unverified over v${esc(INSTALLED)} because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`));
+      assert.deepEqual(r.fetchCalls, [], "nothing to download: no release before the first signed one has a manifest");
+    });
+
+    test("a release older than the installed version is refused, signed or not", () => {
+      refused({ changes: ["renderer/app/x.tsx"], tag: { name: OLDER_SIGNED, pushed: true } }, new RegExp(`\\[update\\] ${esc(OLDER_SIGNED)} is older than the installed v${esc(INSTALLED)} - refusing a downgrade; nothing was changed`));
+    });
+
+    test("the override set by hand installs an older signed release, still checks its signature, and says so", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: OLDER_SIGNED, pushed: true }, allowUnsigned: true });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, new RegExp(`\\[update\\] ${esc(OLDER_SIGNED)} is older than the installed v${esc(INSTALLED)}: allowed because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set`));
+      assert.match(r.log, /release-commit\.txt is signed by the installed release signing key/);
+      refused({ changes: ["renderer/app/x.tsx"], tag: { name: OLDER_SIGNED, pushed: true }, allowUnsigned: true, release: { key: "other" } }, /does not verify against the installed release signing key - refusing/);
+    });
+
+    test("a rollback to an older release the checkout is built on moves it there only as a checkout, and never reports a move that did not happen", () => {
+      const rollback = { changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: false }, tagOnAncestor: UNSIGNED_ERA, allowUnsigned: true };
+      // A fast-forward to an ancestor succeeds and moves nothing.
+      const r = refused(rollback, new RegExp(`\\[update\\] the checkout is not at ${esc(UNSIGNED_ERA)} \\([0-9a-f]{12}\\) after the move \\(a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it\\) - refusing`));
+      assert.doesNotMatch(r.log, /nothing was changed/);
+      // The documented rollback, with STAGE_UPDATE_CHECKOUT=1, lands on the tag.
+      const done = runUpdate(script, { ...rollback, trackSwitch: true });
+      assert.equal(done.head, done.ancestor);
+      assert.match(done.log, new RegExp(`\\[update\\] now on release ${esc(UNSIGNED_ERA)}`));
+    });
+
+    test("following a tip the checkout is already past fails rather than reporting an update it did not make", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tip: true, allowUnsigned: true, aheadOfOrigin: true, fails: true });
+      assert.notEqual(r.head, r.second, "the checkout stays on its own commit");
+      assert.deepEqual(r.calls, [], "nothing is installed or built");
+      assert.match(r.log, /\[update\] the checkout is not at origin\/main \([0-9a-f]{12}\) after the move \(a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it\) - refusing/);
+    });
+
+    test("a track switch steps down to the release it was given, checks its signature, and names both versions", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: OLDER_SIGNED, pushed: true }, trackSwitch: true, stepDown: OLDER_SIGNED });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, new RegExp(`\\[update\\] the track switch to main steps down from v${esc(INSTALLED)} to ${esc(OLDER_SIGNED)}, the newest release on main: allowed for this switch only`));
+      assert.match(r.log, /release-commit\.txt is signed by the installed release signing key/);
+      refused({ changes: ["renderer/app/x.tsx"], tag: { name: OLDER_SIGNED, pushed: true }, trackSwitch: true, stepDown: OLDER_SIGNED, release: { key: "other" } }, /does not verify against the installed release signing key - refusing/);
+    });
+
+    test("the track-switch permission moves nothing but the switch it was given for", () => {
+      const older = { changes: ["renderer/app/x.tsx"], tag: { name: OLDER_SIGNED, pushed: true } };
+      // An ordinary update carrying it, as an inherited environment would.
+      refused({ ...older, stepDown: OLDER_SIGNED }, /refusing a downgrade \(a step down is allowed only on a track switch\)/);
+      // A switch whose permission names another release.
+      refused({ ...older, trackSwitch: true, stepDown: NEXT }, new RegExp(`refusing a downgrade \\(this track switch may step down only to ${esc(NEXT)}\\)`));
+      // A switch to main may not step down to a prerelease, which main never offers.
+      refused({ changes: ["renderer/app/x.tsx"], tag: { name: FIRST_SIGNED, pushed: true }, trackSwitch: true, stepDown: FIRST_SIGNED }, new RegExp(`refusing a downgrade \\(${esc(FIRST_SIGNED)} is not a release on main\\)`));
+      // Never below the first signed release.
+      refused({ changes: ["renderer/app/x.tsx"], tag: { name: UNSIGNED_ERA, pushed: true }, trackSwitch: true, stepDown: UNSIGNED_ERA }, /the first release with a signed manifest - refusing a rollback/);
+    });
+
+    test("with no release tag and the override, a track that has releases refuses to follow its tip", () => {
+      refused({ changes: ["renderer/app/x.tsx"], tip: true, allowUnsigned: true, olderTagOnTrack: true }, new RegExp(`\\[update\\] no release tag was given, but main has releases \\(newest ${esc(OLDER_SIGNED)}\\) - refusing to follow its tip unverified; nothing was changed`));
+    });
+
+    test("an origin that moves the release tags off the branch cannot lead a box onto its tip", () => {
+      for (const installed of [INSTALLED, TIP_INSTALL]) {
+        refused(
+          { changes: ["renderer/app/x.tsx"], tip: true, installed, olderTagOnTrack: true, tagMovedOffTrack: true },
+          /\[update\] no release tag was given - refusing to follow the tip of main unverified \(to follow it on purpose, run the update by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1\); nothing was changed/,
+        );
+      }
+      // The override set by hand follows it on purpose, and says it is unverified.
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tip: true, installed: INSTALLED, olderTagOnTrack: true, tagMovedOffTrack: true, allowUnsigned: true });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, /\[update\] following the tip of origin\/main UNVERIFIED, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set/);
+    });
+
+    test("only a release check's explicit pass installs a pinned release: every other exit refuses, said or silent, 3 included", () => {
+      const said = "[update] something the release check printed";
+      // The unverified go-ahead is kept for a hand run with the override alone, and silent
+      // it refuses there too. Without the override a tip is refused like a pinned release.
+      refused({ changes: ["renderer/app/x.tsx"], tip: true, allowUnsigned: true, brokenGate: 3 }, /\[update\] the release check \(scripts\/update-gate\.ts\) exited 3 without deciding - refusing; nothing was changed/);
+      refused({ ...next, brokenGate: 3, allowUnsigned: true }, /\[update\] the release check \(scripts\/update-gate\.ts\) exited 3 without deciding - refusing; nothing was changed/);
+      refused({ changes: ["renderer/app/x.tsx"], tip: true, brokenGate: 3, brokenGateSays: said }, /\[update\] the release check \(scripts\/update-gate\.ts\) let origin\/main through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed/);
+      // Its reason is a line of its own that starts with "[update] ", in both scripts:
+      // the tag anywhere else in what it printed is not a decision.
+      for (const status of [1, 3]) {
+        refused({ ...next, allowUnsigned: true, brokenGate: status, brokenGateSays: "node: [update] a crash that quotes the tag" }, new RegExp(`\\[update\\] the release check \\(scripts/update-gate\\.ts\\) exited ${status} without deciding - refusing; nothing was changed`));
+      }
+      for (const status of [1, 2, 3, 7, 42]) {
+        for (const says of [undefined, said]) {
+          const why =
+            status === 1 && says
+              ? /\[update\] something the release check printed/
+              : status === 3 && says
+                ? new RegExp(`\\[update\\] the release check \\(scripts/update-gate\\.ts\\) let ${esc(NEXT)} through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed`)
+                : new RegExp(`\\[update\\] the release check \\(scripts/update-gate\\.ts\\) exited ${status} without deciding - refusing; nothing was changed`);
+          const r = refused({ ...next, brokenGate: status, brokenGateSays: says }, why);
+          assert.deepEqual(r.fetchCalls, [], `exit ${status}${says ? " with output" : ""}: nothing is downloaded`);
+        }
+      }
+      // The pass: said or silent, it still has the release verified, and installs it.
+      for (const says of [undefined, said]) {
+        const r = runUpdate(script, { ...next, brokenGate: 0, brokenGateSays: says });
+        assert.equal(r.head, r.second);
+        assert.match(r.log, /release-commit\.txt is signed by the installed release signing key/, "exit 0 still verifies the release");
+      }
+    });
+
+    test("installs the commit it verified, even when the tag moves while the signature downloads", () => {
+      const r = runUpdate(script, { ...next, tagMovedDuringVerify: true });
+      assert.equal(r.head, r.second, "the checkout is on the signed commit");
+      assert.equal(r.readme, "first\n", "nothing of the unsigned commit is in the tree");
+      assert.match(r.log, new RegExp(`names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
+      assert.match(r.log, new RegExp(`\\[update\\] git merge --ff-only ${r.second} \\(${esc(NEXT)}\\)`));
+    });
+
+    test("a track switch moves to the commit it verified, even when the tag moves while the signature downloads", () => {
+      const r = runUpdate(script, { ...next, trackSwitch: true, tagMovedDuringVerify: true });
+      assert.equal(r.head, r.second, "the checkout is on the signed commit");
+      assert.equal(r.readme, "first\n", "nothing of the unsigned commit is in the tree");
+      assert.match(r.log, new RegExp(`\\[update\\] git checkout -B main ${r.second} \\(${esc(NEXT)}\\)`));
+    });
+
+    test("a checkout already past the newest release has nothing to install, and does not fail", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true }, installed: NEXT.slice(1), aheadOfOrigin: true });
+      assert.notEqual(r.head, r.second, "the checkout stays on its own commit");
+      assert.equal(r.unchanged, true, "the result says nothing was installed");
+      assert.deepEqual(r.calls, [], "nothing is installed or built");
+      assert.deepEqual(r.fetchCalls, [], "nothing is downloaded");
+      assert.match(r.log, new RegExp(`\\[update\\] this install is newer than ${esc(NEXT)}, the latest release; it will update at the next one - nothing was changed`));
+      assert.match(r.updateLog, /finished: nothing to do/);
+      assert.equal(r.restartPending, false, "no restart is waiting");
+    });
+
+    test("a signature check that cannot decide refuses, and says so, whatever it exits with, a silent 0 included", () => {
+      for (const status of [0, 1, 3]) {
+        refused({ ...next, brokenVerifier: status }, new RegExp(`\\[update\\] the signature check \\(scripts/verify-release\\.ts\\) exited ${status} without deciding ${refusing}`));
+      }
+    });
+
+    test("with no release tag, a track that has never released follows its tip only with the override, and says it is unverified", () => {
+      for (const installed of [INSTALLED, TIP_INSTALL]) {
+        refused({ changes: ["renderer/app/x.tsx"], tip: true, installed }, /\[update\] no release tag was given - refusing to follow the tip of main unverified/);
+      }
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tip: true, allowUnsigned: true });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, /\[update\] following the tip of origin\/main UNVERIFIED, because STAGE_UPDATE_ALLOW_UNSIGNED=1 is set/);
+      assert.deepEqual(r.fetchCalls, []);
     });
   });
 }

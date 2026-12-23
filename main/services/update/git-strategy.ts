@@ -7,7 +7,7 @@ import type { UpdateStatus } from "../../types/stage.js";
 import { summarizeChangelog } from "../changelog.js";
 import { errorMessage } from "../errors.js";
 import { latestOnTrack, newerThan, unpublishedTags } from "../release-tags.js";
-import { scrubCause } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { logUpdateEvent } from "../update-log.js";
 import type { InstallKind } from "./install-kind.js";
 import { CHANGELOG_CAP, NOTES_CAP, type ReleaseInfo } from "./release-check.js";
@@ -46,7 +46,13 @@ export class GitStrategy implements UpdateStrategy {
       STAGE_UPDATE_BRANCH: o.track,
       // Switching tracks: check out the branch, force-pointed at origin, first.
       STAGE_UPDATE_CHECKOUT: o.checkout ? "1" : "",
-      // The release to land on; a track never released follows its tip.
+      // The release a track switch may step down to, and nothing on any other run,
+      // whatever this server inherited (scripts/update-gate.ts reads it).
+      STAGE_UPDATE_STEP_DOWN: o.checkout && o.stepDown ? o.stepDown : "",
+      // A rollback past the version rules is for a person at a shell, never a run
+      // the server starts: a service unit that set it would carry it into every update.
+      STAGE_UPDATE_ALLOW_UNSIGNED: "",
+      // The release to land on. Without one the script refuses to follow the tip.
       ...(o.version ? { STAGE_UPDATE_TAG: o.version } : {}),
     };
     if (this.platform === "win32") {
@@ -71,12 +77,15 @@ interface CheckoutIo {
  * from GitStrategy: a declared tarball inside a checkout checks this way.
  *
  * Tags, not the branch tip: the release workflow tests and builds before it
- * tags, and the tip may still be in CI. A track with no tags follows its tip.
+ * tags, and the tip may still be in CI. A track with no tags has nothing to install:
+ * the update script refuses its tip unless run by hand with the override.
  */
 export class CheckoutCheck {
   /** Tags whose hold has been logged, so an hourly check says it once. */
   private readonly heldLogged = new Set<string>();
   private publishedReadFailed = false;
+  /** The release this checkout was last logged as newer than, so an hourly check says it once. */
+  private aheadLogged: string | null = null;
 
   constructor(private readonly io: CheckoutIo) {}
 
@@ -104,6 +113,15 @@ export class CheckoutCheck {
     const latestDate = await git(["show", "-s", "--format=%cI", targetRef]);
     const behind = Number.parseInt(await git(["rev-list", "--count", `HEAD..${targetRef}`]).catch(() => "0"), 10) || 0;
     const releasesBehind = tagBased ? newerThan(tags, branch, currentTag).length : 0;
+    // Commits on top of the newest release, none of them released yet: a clone built
+    // past it. Not a failure, and nothing to install until the next release.
+    const aheadOfRelease =
+      target !== null && behind === 0 && currentTag === target.tag &&
+      (Number.parseInt(await git(["rev-list", "--count", `${targetRef}..HEAD`]).catch(() => "0"), 10) || 0) > 0;
+    if (aheadOfRelease && this.aheadLogged !== target.tag) {
+      logUpdateEvent(scrub(`this install is newer than ${target.tag}, the latest release on ${branch}; it will update at the next one`));
+    }
+    this.aheadLogged = aheadOfRelease ? (target?.tag ?? null) : null;
 
     // Merged but not released: non-zero while a release builds, and stays so when
     // one fails. Curated like the changelog, since a `ci:` or `docs:` commit never
@@ -156,6 +174,7 @@ export class CheckoutCheck {
       releasesBehind,
       unreleasedCommits,
       tagBased,
+      aheadOfRelease,
       latestSha,
       latestDate,
       changelog: pending.slice(0, CHANGELOG_CAP),

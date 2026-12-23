@@ -340,6 +340,9 @@ export interface UpdateStatus {
   unreleasedCommits?: number;
   /** False when the track has no tags and the updater is following the tip. */
   tagBased?: boolean;
+  /** A checkout with commits on top of `targetTag`, the newest release, and no newer
+   *  release yet: newer than the latest release, it updates at the next one. */
+  aheadOfRelease?: boolean;
   /**
    * A release that exists but cannot be installed here YET — the archives are
    * still uploading, or the Homebrew tap has not been regenerated.
@@ -372,7 +375,8 @@ export interface UpdateStatus {
    *  set by an auto-install update that deferred its restart. */
   restartPending: boolean;
   /** Outcome of the most recent apply (read from the updater's result file). */
-  lastResult: { ok: boolean; finishedAt: string; log: string | null } | null;
+  /** `unchanged`: the run finished with nothing to install (a checkout already past the newest release). */
+  lastResult: { ok: boolean; finishedAt: string; log: string | null; unchanged?: true } | null;
   /** Non-null when the last check failed (e.g. no network). */
   error: string | null;
 }

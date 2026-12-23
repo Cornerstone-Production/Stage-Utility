@@ -127,6 +127,12 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      # The release manifest a git install checks before it moves to a tag, signed
+      # and checked with a key made for this run, and refused once tampered with.
+      # No secret, no npm: it runs the shell the sign job runs and the check
+      # (scripts/verify-release.ts) update.sh and update.ps1 run.
+      - name: Signing dry run
+        run: scripts/release-signing-dry-run.sh
       - name: Lint, type-check, build
         run: |
           set -euo pipefail
@@ -426,6 +432,18 @@ jobs:
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: scripts/sign-release-assets.sh --check
+
+      # FIRST_SIGNED (main/services/release-tags.ts) is the first release a git install
+      # can verify, and it is a constant in the tree. So it is checked against the
+      # release, before the tag: the cut stops when FIRST_SIGNED is newer than this
+      # version, or names a tag already released without a signed manifest
+      # (scripts/release-first-signed.ts). Every release past this is FIRST_SIGNED or
+      # later, which the create step publishes signed or not at all.
+      - name: Check FIRST_SIGNED against this release
+        if: steps.version.outputs.skip == 'false'
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: node --no-warnings scripts/release-first-signed.ts "$V"
 
       # Where beta and main have a ruleset, it admits the maintainer and the
       # release GitHub App, and GITHUB_TOKEN cannot be put on a ruleset's bypass
@@ -752,13 +770,17 @@ jobs:
   #
   # A job of its own so the signing key is in a job that installs and runs
   # nothing from npm: it checks out the tag, signs the Windows launcher as the
-  # tagged blob (`git show`, not the workspace) and the helper's zips from the
+  # tagged blob (`git show`, not the workspace), the release manifest a git
+  # install checks (release-commit.txt: the tag and the commit the release job
+  # tagged, scripts/release-manifest.sh) and the helper's zips from the
   # helper job's artifact, verifies each against the committed public key
   # (scripts/sign-release-assets.sh), and hands the .sig files on as an
-  # artifact. Only its signing step is given RELEASE_SIGNING_KEY. A failure here
-  # leaves every signature missing: the artifacts job's completeness check stops
-  # a stable release for it, and publishes a beta without them, saying so, since
-  # a tag with no release is a deployment that cannot update.
+  # artifact, with the manifest beside its signature. Only its signing step is
+  # given RELEASE_SIGNING_KEY. A failure here
+  # leaves the tag pushed with no release: every release is FIRST_SIGNED or later
+  # (the release job checked), so the artifacts job publishes it signed or not at
+  # all. Re-running this job from its own page signs and publishes it: that
+  # re-runs the artifacts job after it, and never the release job.
   sign:
     needs: [release, helper, helper-fallback]
     if: ${{ always() && needs.release.outputs.published == 'true' }}
@@ -793,13 +815,25 @@ jobs:
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           V: ${{ needs.release.outputs.version }}
+          COMMIT: ${{ needs.release.outputs.commit }}
         run: |
           set -euo pipefail
           mkdir -p payloads
           # The bytes in the tag, which is what every server's checkout of it has
           # (.gitattributes pins them).
           git show "v$V:scripts/kiosk/kiosk-windows.ps1" > payloads/kiosk-windows.ps1
-          payloads=(payloads/kiosk-windows.ps1)
+          # The commit the release job tagged, not whatever the tag names now: a
+          # tag moved since is refused here rather than signed.
+          if [ "$(git rev-parse "v$V^{commit}")" != "$COMMIT" ]; then
+            echo "::error title=Release signing::v$V is not at $COMMIT, the commit the release job tagged, so its manifest is not signed."
+            exit 1
+          fi
+          # Into sig-dist, so the release-signatures artifact carries the manifest
+          # beside its signature: a release published by hand from this run's
+          # artifacts attaches the bytes signed here.
+          mkdir -p sig-dist
+          scripts/release-manifest.sh write "$V" "$COMMIT" > sig-dist/release-commit.txt
+          payloads=(payloads/kiosk-windows.ps1 sig-dist/release-commit.txt)
           if [ -d helper-dist ]; then payloads+=(helper-dist/StageUtilityOutput-*.zip); fi
           scripts/sign-release-assets.sh sig-dist "${payloads[@]}"
 
@@ -904,7 +938,8 @@ jobs:
     # macOS runner. A
     # missing asset (archive, helper zip or signature) stops a stable release before
     # it is published, and is announced on a beta: the "Check the release is
-    # complete" step below.
+    # complete" step below. A release whose signatures are missing is not published
+    # at all, a beta included: that step stops it, and the create step refuses it.
     needs: [release, archives, helper-gate, helper, helper-fallback, sign]
     # `always()`, not the default success(): once the tag is pushed the
     # archives must follow whatever happens to the release job afterwards — a
@@ -959,8 +994,8 @@ jobs:
           path: helper-dist
 
       - name: Fetch the release signatures
-        # Only from a sign job that succeeded. Without them no signature is
-        # attached, and the check below names each one missing.
+        # Only from a sign job that succeeded. Without them the create step
+        # publishes nothing and says why.
         if: ${{ needs.sign.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1028,17 +1063,32 @@ jobs:
       # the archives, the helper's zips by pattern (so nothing else that lands in
       # helper-dist is published), and the sign job's signatures, exactly one per
       # payload a machine updates from, each verifying against the committed public
-      # key, or none at all. A set that is missing one or does not verify is not
-      # attached; the check below then finds every signature missing.
+      # key, with the release manifest (release-commit.txt) they sign, or none of
+      # them. A set that is missing one or does not verify, or no set, is not
+      # attached: the check below finds every signature and the manifest missing,
+      # and the create step publishes nothing, a beta included. Every release is
+      # FIRST_SIGNED or later (the release job checked), and a git install verifies
+      # those, so one published unsigned would be a release no box can take and a
+      # FIRST_SIGNED that names an unsigned one. The tag stays pushed with no
+      # release, which no updater installs, until a re-run of `sign` signs it.
       - name: Choose the release's assets
         if: steps.existing.outputs.exists == 'false'
         env:
           V: ${{ needs.release.outputs.version }}
+          COMMIT: ${{ needs.release.outputs.commit }}
         run: |
           set -euo pipefail
           assets=(dist/*.tar.gz)
           if [ -d helper-dist ]; then assets+=(helper-dist/StageUtilityOutput-*.zip); fi
-          want=("kiosk-windows.ps1")
+          # The sign job's signatures: exactly one per payload a machine updates
+          # from, each verifying against the committed public key. A set that is
+          # missing one or does not verify, or no set, publishes nothing: every
+          # release is FIRST_SIGNED or later (the release job checked), and a git
+          # install verifies those, so one published unsigned would be a release
+          # no box can take and a FIRST_SIGNED that names an unsigned one. The tag
+          # stays pushed with no release, which no updater installs, until a re-run
+          # of `sign` signs it.
+          want=("kiosk-windows.ps1" "release-commit.txt")
           if [ -d helper-dist ]; then
             for zip in helper-dist/StageUtilityOutput-*.zip; do want+=("$(basename "$zip")"); done
           fi
@@ -1048,6 +1098,12 @@ jobs:
           if ! git show "v$V:scripts/kiosk/kiosk-windows.ps1" > "$RUNNER_TEMP/payloads/kiosk-windows.ps1"; then
             signed=false
             why="the launcher could not be read from v$V to check its signature"
+          fi
+          # The manifest is written again here, from the commit the release job
+          # tagged, and the sign job's signature must hold for these bytes.
+          if ! scripts/release-manifest.sh write "$V" "${COMMIT:-}" > "$RUNNER_TEMP/payloads/release-commit.txt"; then
+            signed=false
+            why="the release manifest could not be written for v$V at '${COMMIT:-}'"
           fi
           shopt -s nullglob
           sigs=(sig-dist/*.sig)
@@ -1059,7 +1115,7 @@ jobs:
           if [ "$signed" = true ]; then
             for name in "${want[@]}"; do
               file="helper-dist/$name"
-              if [ "$name" = kiosk-windows.ps1 ]; then file="$RUNNER_TEMP/payloads/$name"; fi
+              case "$name" in kiosk-windows.ps1 | release-commit.txt) file="$RUNNER_TEMP/payloads/$name" ;; esac
               if ! openssl dgst -sha256 -verify scripts/kiosk/release-signing.pub.pem -signature "sig-dist/$name.sig" "$file" >/dev/null 2>&1; then
                 signed=false
                 why="sig-dist/$name.sig is missing or does not verify against scripts/kiosk/release-signing.pub.pem"
@@ -1067,10 +1123,14 @@ jobs:
               fi
             done
           fi
+          # Unsigned: nothing of the set is attached, and why is handed to the create
+          # step, which publishes nothing and says so once the commit checks pass.
           if [ "$signed" = true ]; then
-            assets+=("${sigs[@]}")
+            assets+=("${sigs[@]}" "$RUNNER_TEMP/payloads/release-commit.txt")
+            rm -f "$RUNNER_TEMP/release-unsigned"
           else
-            echo "::error title=Release signing::no signature is attached to v$V: $why. Every Mac helper and Windows kiosk refuses an unsigned update, so they stay on the version they have until a signed release."
+            printf '%s\n' "$why" > "$RUNNER_TEMP/release-unsigned"
+            echo "[release] v$V's signatures are not attached: $why"
           fi
           printf '%s\n' "${assets[@]}" > "$RUNNER_TEMP/release-assets"
 
@@ -1081,9 +1141,11 @@ jobs:
       # already. Whether the tree has the helper is read from the tagged tree, not
       # the helper-gate's answer, so a gate that failed cannot read as "no helper".
       #
-      # A beta is published with the gap named on the run page: a tag with no
-      # release is a deployment that cannot update, and the next hour's beta
-      # carries it. A stable release is not. It cannot be added to once it is out,
+      # A beta short of an archive or a helper zip is published with the gap named
+      # on the run page: a tag with no release is a deployment that cannot update,
+      # and the next hour's beta carries it. A beta whose signature set is not
+      # attached is stopped here, since it is published signed or not at all, and
+      # so is a stable release short of anything. It cannot be added to once it is out,
       # and the next stable can be weeks away (v1.31.0 went out without arm64), so
       # the run stops here, naming every missing file, and the tag stays pushed
       # with no release, which no updater installs. How to recover depends on the
@@ -1101,12 +1163,16 @@ jobs:
           set -euo pipefail
           HELPER=false
           if [ -f helper/macos/build-app.sh ]; then HELPER=true; fi
+          UNSIGNED=""
           if [ "$PUBLISHED" = true ]; then
             PRESENT=$(gh release view "v$V" --json assets --jq '.assets[].name')
           else
             PRESENT=$(sed 's#.*/##' "$RUNNER_TEMP/release-assets")
+            # The choose step's reason for attaching no signature set, which the create
+            # step refuses on: such a release is stopped here, a beta included.
+            if [ -e "$RUNNER_TEMP/release-unsigned" ]; then UNSIGNED=$(cat "$RUNNER_TEMP/release-unsigned"); fi
           fi
-          export HELPER PRESENT
+          export HELPER PRESENT UNSIGNED
           node --no-warnings scripts/release-assets.ts
 
       # A stable release is Latest only when it is newer than every published stable
@@ -1167,6 +1233,15 @@ jobs:
           at=$(awk -v t="refs/tags/v$V" '$2 == t "^{}" { p = $1 } $2 == t { l = $1 } END { print (p != "" ? p : l) }' <<<"$remote")
           if [ "$at" != "$COMMIT" ]; then
             echo "::error title=Release commit::v$V is at ${at:-no commit} on GitHub, but the release job tagged $COMMIT, so v$V is not published: the release would lock the moved tag for good. Put the tag back at $COMMIT and rerun this job."
+            exit 1
+          fi
+          # Signed or not at all. The completeness check stops an unsigned release
+          # first; this refuses one on its own, at the call that publishes. Why is the
+          # choose step's. Re-running `sign` from its page re-runs this job after it
+          # and never the release job, whatever the release job's result.
+          if [ -e "$RUNNER_TEMP/release-unsigned" ]; then
+            why=$(cat "$RUNNER_TEMP/release-unsigned")
+            echo "::error title=Release signing::v$V is not published: $why. A release is published signed or not at all; re-run \`sign\` from its own page on this run, which re-runs this job after it."
             exit 1
           fi
           if [ "$PRE" = true ]; then

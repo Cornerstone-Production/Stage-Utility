@@ -18,8 +18,11 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { isRecord } from "../main/types/is-record.ts";
-import { pushedTag } from "./release-tag-test-helpers.ts";
+import { pushedTag, signableTree, signedSet } from "./release-tag-test-helpers.ts";
+
+const KEY = testSigningKey();
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW = path.join(HERE, "..", ".github", "workflows", "release.yml");
@@ -433,12 +436,13 @@ describe("the helper's download reaches the release", () => {
       fs.mkdirSync(path.join(tree, "dist"));
       for (const n of ["stage-utility-1.2.3-linux-x64.tar.gz", "stage-utility-1.2.3-darwin-arm64.tar.gz"]) fs.writeFileSync(path.join(tree, "dist", n), "x");
       populate(tree);
+      signableTree(tree, KEY);
       // The create step checks the tag on GitHub; here it is where the release job pushed it.
       const { commit } = pushedTag(tree);
+      // A whole signature set (scripts/release-signing-workflow.test.ts covers the rest).
+      signedSet(tree, KEY, commit);
       // The step writes its notes to /tmp/notes.md; keep that inside the temp tree.
       const script = create.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md"));
-      // No signatures here (scripts/release-signing-workflow.test.ts covers them):
-      // the release is still created, which is what these test.
       const env = { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: pre, LATEST: latest, RUNNER_TEMP: tree, COMMIT: commit };
       const chosen = spawnSync("bash", ["-c", choose.run!], { cwd: tree, encoding: "utf8", env });
       assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
@@ -496,8 +500,14 @@ describe("the helper's download reaches the release", () => {
   const check = artifacts.steps?.find((st) => st.name === "Check the release is complete");
   const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `dist/stage-utility-1.2.3-${p}.tar.gz`);
   const ZIPS = ["helper-dist/StageUtilityOutput-arm64.zip", "helper-dist/StageUtilityOutput-x86_64.zip"];
-  const SIGS = ["sig-dist/kiosk-windows.ps1.sig", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/StageUtilityOutput-x86_64.zip.sig"];
-  const COMPLETE = [...ARCHIVES, ...ZIPS, ...SIGS];
+  const SIGS = ["sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/StageUtilityOutput-x86_64.zip.sig"];
+  /** The release manifest, which the choose step attaches only with a whole signature set. */
+  const MANIFEST = "payloads/release-commit.txt";
+  /** What a sign job that failed leaves out. */
+  const SIGNED = [...SIGS, MANIFEST];
+  /** What a tree with no helper must carry besides its archives. */
+  const NO_HELPER_SIGNED = ["sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig", MANIFEST];
+  const COMPLETE = [...ARCHIVES, ...ZIPS, ...SIGNED];
 
   /**
    * The check step's own shell, run on a temp tree: the assets the choose step wrote, a
@@ -551,7 +561,7 @@ describe("the helper's download reaches the release", () => {
     ["a helper zip", ["helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig"]],
     ["an archive", ["dist/stage-utility-1.2.3-linux-arm64.tar.gz"]],
     ["a signature", ["sig-dist/StageUtilityOutput-x86_64.zip.sig"]],
-    ["every signature, as after a sign job that failed", SIGS],
+    ["every signature, as after a sign job that failed", SIGNED],
   ] as const) {
     it(`stops a stable release missing ${label}, before it is published, naming every missing file`, () => {
       const r = runCheck({ pre: "false", assets: without(...gone) });
@@ -568,7 +578,7 @@ describe("the helper's download reaches the release", () => {
   });
 
   it("says Re-run failed jobs when the release job succeeded, and that nothing is tagged again", () => {
-    const r = runCheck({ pre: "false", assets: without(...SIGS), result: "success" });
+    const r = runCheck({ pre: "false", assets: without(...SIGNED), result: "success" });
     assert.equal(r.status, 1);
     assert.match(r.out, /Re-run failed jobs on this run/);
     assert.match(r.out, /The release job succeeded, so it is not re-run, and nothing is tagged or bumped again/);
@@ -576,7 +586,7 @@ describe("the helper's download reaches the release", () => {
 
   for (const result of ["failure", "cancelled", ""]) {
     it(`never says Re-run failed jobs when the release job's result is '${result}': it names the jobs to re-run from their own pages`, () => {
-      const r = runCheck({ pre: "false", assets: without(ZIPS[0]!, ...SIGS), result });
+      const r = runCheck({ pre: "false", assets: without(ZIPS[0]!, ...SIGNED), result });
       assert.equal(r.status, 1);
       assert.doesNotMatch(r.out, /re-run failed jobs/i, "that button re-runs the release job, which stands down and strands the tag");
       assert.match(r.out, /re-run `helper`, `sign` from their own pages on this run/);
@@ -587,7 +597,7 @@ describe("the helper's download reaches the release", () => {
   // The helper job runs only on the gate's answer, and a re-run of `helper` from its page
   // does not ask the gate again: a failed gate leaves it skipped.
   it("names helper-gate, not helper, to re-run when the gate failed as well as the release job", () => {
-    const r = runCheck({ pre: "false", assets: without(...ZIPS, ...SIGS), result: "failure", gate: "failure" });
+    const r = runCheck({ pre: "false", assets: without(...ZIPS, ...SIGNED), result: "failure", gate: "failure" });
     assert.equal(r.status, 1);
     assert.match(r.out, /re-run `helper-gate`, `sign` from their own pages on this run/);
     assert.doesNotMatch(r.out, /re-run `helper`/);
@@ -605,11 +615,11 @@ describe("the helper's download reaches the release", () => {
       assert.equal(r.status, 0, r.out);
       assert.doesNotMatch(r.out, /::error/);
     }
-    const none = runCheck({ pre: "false", assets: [...ARCHIVES, SIGS[0]!], script: false });
+    const none = runCheck({ pre: "false", assets: [...ARCHIVES, ...NO_HELPER_SIGNED], script: false });
     assert.equal(none.status, 0, none.out);
     assert.doesNotMatch(none.out, /::error/);
     // With the script in the tree, the same set is short both zips.
-    assert.equal(runCheck({ pre: "false", assets: [...ARCHIVES, SIGS[0]!] }).status, 1);
+    assert.equal(runCheck({ pre: "false", assets: [...ARCHIVES, ...NO_HELPER_SIGNED] }).status, 1);
     // The create step is not itself conditional on the helper: only an existing release skips it.
     assert.equal(create?.if, "steps.existing.outputs.exists == 'false'");
     assert.ok((artifacts.if as string).includes("always()"));

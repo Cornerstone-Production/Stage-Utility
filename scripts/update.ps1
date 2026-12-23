@@ -7,7 +7,10 @@
 #
 # Spawned detached by main/services/updater.ts. Inputs come from env vars:
 #   STAGE_UPDATE_REPO / STAGE_UPDATE_BRANCH / STAGE_UPDATE_NODE_DIR /
-#   STAGE_UPDATE_SERVER_PID / STAGE_UPDATE_RESULT
+#   STAGE_UPDATE_SERVER_PID / STAGE_UPDATE_RESULT / STAGE_UPDATE_TAG /
+#   STAGE_UPDATE_TAG_COMMIT, and the two that let an older release in, as in
+#   update.sh: STAGE_UPDATE_STEP_DOWN (a track switch's target, set by the server's
+#   switchTrack only) and STAGE_UPDATE_ALLOW_UNSIGNED (set by hand, never by the server).
 $ErrorActionPreference = "Continue"
 
 $repo   = if ($env:STAGE_UPDATE_REPO)   { $env:STAGE_UPDATE_REPO }   else { Split-Path -Parent $PSScriptRoot }
@@ -132,14 +135,16 @@ function Stop-Server {
 }
 $script:ServerId = Get-ServerIdentity
 
-function Write-Result($ok) {
+# `Write-Result $true -unchanged`: finished, and nothing was moved, installed or restarted.
+function Write-Result($ok, [switch]$unchanged) {
   $logText = ""
   try { $logText = Get-Content -Raw $log } catch {}
   if ($logText -and $logText.Length -gt 4000) { $logText = $logText.Substring($logText.Length - 4000) }
+  $r = @{ ok = [bool]$ok; finishedAt = (Get-Date).ToUniversalTime().ToString("o"); log = $logText }
+  if ($unchanged) { $r.unchanged = $true }
   # No byte-order mark: Windows PowerShell 5.1's -Encoding utf8 writes one, and the server's JSON.parse rejects it.
-  $json = @{ ok = [bool]$ok; finishedAt = (Get-Date).ToUniversalTime().ToString("o"); log = $logText } | ConvertTo-Json -Compress
-  [IO.File]::WriteAllText($result, $json, (New-Object System.Text.UTF8Encoding $false))
-  Persist-Run $(if ($ok) { "success" } else { "FAILED" })
+  [IO.File]::WriteAllText($result, ($r | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding $false))
+  Persist-Run $(if (-not $ok) { "FAILED" } elseif ($unchanged) { "nothing to do" } else { "success" })
 }
 
 # Publish the current step so the (still-running) server can broadcast progress.
@@ -154,45 +159,110 @@ try {
   Write-Progress-Step "pull"
   # A tag is verified code (the release workflow tests and builds before tagging);
   # the branch tip may still be in CI or have failed it. The tag is resolved by the
-  # server, which orders versions properly. Empty = the track has never released,
-  # so follow the tip rather than refusing to update at all. Set and missing fails.
+  # server, which orders versions properly. Empty = the server pinned no release: the
+  # tip is followed only by a hand run with the override (scripts/update-gate.ts).
+  # Set and missing fails.
   $tag = $env:STAGE_UPDATE_TAG
   "[update] git fetch --tags --force origin $branch" | Out-File -Append $log
   git fetch --tags --force origin $branch *>> $log; if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
 
-  # The server pinned this release; landing anywhere else is not this update. The
-  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # The one commit this run decides on, resolved once, as in update.sh: every check
+  # below is of this commit, and the move goes to it by sha, never by name, which a
+  # concurrent `git fetch --tags --force` could move between the check and the move.
+  # The branch tip may still be in CI, so a missing tag fails the run rather than
   # quietly installing whatever merged last.
   if ($tag) {
-    git rev-parse -q --verify "refs/tags/$tag^{commit}" *>> $log
-    if ($LASTEXITCODE -ne 0) {
+    $target = $tag
+    $want = [string](git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
+    if (-not $want) {
       "[update] release tag $tag is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed" | Out-File -Append $log
       throw "release tag $tag missing"
     }
-    # `fetch --tags --force` takes whatever origin says the tag is, so the commit
-    # GitHub names for it (passed by the server when it could read it) has the
-    # final say. A mismatch is a tag moved or served from somewhere else.
-    $tagCommit = $env:STAGE_UPDATE_TAG_COMMIT
-    if ($tagCommit) {
-      $have = (git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
-      if ($have -ne $tagCommit) {
-        $haveShort = if ($have) { $have.Substring(0, 12) } else { "" }
-        "[update] release tag $tag is at $haveShort after the fetch, but GitHub names $($tagCommit.Substring(0, [Math]::Min(12, $tagCommit.Length))) for it - refusing; nothing was changed" | Out-File -Append $log
-        throw "release tag $tag moved"
+  } else {
+    $target = "origin/$branch"
+    $want = [string](git rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>$null)
+    if (-not $want) {
+      "[update] $target does not name a commit after the fetch - refusing; nothing was changed" | Out-File -Append $log
+      throw "$target missing"
+    }
+  }
+  # `fetch --tags --force` takes whatever origin says the tag is, so the commit
+  # GitHub names for it (passed by the server when it could read it) has the
+  # final say. A mismatch is a tag moved or served from somewhere else.
+  $tagCommit = $env:STAGE_UPDATE_TAG_COMMIT
+  if ($tag -and $tagCommit -and $want -ne $tagCommit) {
+    "[update] release tag $tag is at $($want.Substring(0, 12)) after the fetch, but GitHub names $($tagCommit.Substring(0, [Math]::Min(12, $tagCommit.Length))) for it - refusing; nothing was changed" | Out-File -Append $log
+    throw "release tag $tag moved"
+  }
+  # A checkout already past the newest release has nothing to install, and that is not
+  # a failure. Told from a rollback by the installed version, as in update.sh.
+  if ($tag -and -not $env:STAGE_UPDATE_CHECKOUT -and [string](git rev-parse HEAD 2>$null) -ne $want) {
+    git merge-base --is-ancestor $want HEAD 2>$null
+    if ($LASTEXITCODE -eq 0) {
+      $running = ""
+      try { $running = [string]((git show HEAD:package.json 2>$null | Out-String | ConvertFrom-Json).version) } catch {}
+      if ($running -and "v$($running.TrimStart('v'))" -eq $tag) {
+        "[update] this install is newer than $tag, the latest release; it will update at the next one - nothing was changed" | Out-File -Append $log
+        Write-Result $true -unchanged
+        exit 0
       }
     }
   }
-  $target = if ($tag) { $tag } else { "origin/$branch" }
+  # May this box move to $tag at all (scripts/update-gate.ts: no older version, no
+  # unsigned release, no unverified tip without the override), and is it ours?
+  # Any doubt refuses, as in update.sh. The branch goes first: an empty tag is dropped
+  # from a native command's arguments by Windows PowerShell.
+  $gate = @(node --no-warnings (Join-Path $repo "scripts/update-gate.ts") $branch $tag 2>&1)
+  $gateRc = $LASTEXITCODE
+  if ($gate.Count -gt 0) { ($gate | ForEach-Object { "$_" }) | Out-File -Append $log }
+  # Only a decision goes ahead, as in update.sh: 0 (verify the release) or 3 (unverified,
+  # saying why on a line that starts with "[update] "). Anything else, either silent, or
+  # any other status, refuses.
+  $said = [bool]($gate | Where-Object { "$_".StartsWith("[update] ") })
+  if ($gateRc -ne 0 -and -not (($gateRc -eq 1 -or $gateRc -eq 3) -and $said)) {
+    "[update] the release check (scripts/update-gate.ts) exited $gateRc without deciding - refusing; nothing was changed" | Out-File -Append $log
+    throw "release $tag refused"
+  }
+  if ($gateRc -eq 1) { throw "release $tag refused" }
+  # Fail closed, as in update.sh: unverified only for a hand run with the override, a
+  # pinned release and a branch tip alike.
+  if ($gateRc -eq 3 -and $env:STAGE_UPDATE_ALLOW_UNSIGNED -ne "1") {
+    "[update] the release check (scripts/update-gate.ts) let $target through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed" | Out-File -Append $log
+    throw "release $target refused"
+  }
+  if ($gateRc -eq 0) {
+    # Is it ours? As in update.sh: scripts/verify-release.ts, run from this working
+    # tree, which the fetch has not touched, checks $tag at $want, the commit this run
+    # moves to. Only its own exit 0 goes ahead.
+    $said = @(node --no-warnings (Join-Path $repo "scripts/verify-release.ts") $tag $want 2>$null)
+    $verifyRc = $LASTEXITCODE
+    $why = if ($said.Count -gt 0) { "$($said[0])" } else { "" }
+    if ($verifyRc -eq 0 -and $why) {
+      "[update] $why" | Out-File -Append $log
+    } else {
+      if ($verifyRc -ne 1 -or -not $why) { $why = "the signature check (scripts/verify-release.ts) exited $verifyRc without deciding" }
+      "[update] $why - refusing $tag; nothing was changed" | Out-File -Append $log
+      throw "release $tag refused"
+    }
+  }
 
   if ($env:STAGE_UPDATE_CHECKOUT) {
     # Switching tracks: point the local branch at the target, wherever it was.
-    "[update] git checkout -B $branch $target" | Out-File -Append $log
-    git checkout -B $branch $target *>> $log; if ($LASTEXITCODE -ne 0) { throw "git checkout failed" }
+    "[update] git checkout -B $branch $want ($target)" | Out-File -Append $log
+    git checkout -B $branch $want *>> $log; if ($LASTEXITCODE -ne 0) { throw "git checkout failed" }
   } else {
     # --ff-only so a box that has somehow diverged fails loudly instead of having
     # its history rewritten underneath it.
-    "[update] git merge --ff-only $target" | Out-File -Append $log
-    git merge --ff-only $target *>> $log; if ($LASTEXITCODE -ne 0) { throw "git merge failed" }
+    "[update] git merge --ff-only $want ($target)" | Out-File -Append $log
+    git merge --ff-only $want *>> $log; if ($LASTEXITCODE -ne 0) { throw "git merge failed" }
+  }
+  # A fast-forward to an ancestor (an older tag, or a tip the checkout is already
+  # past) succeeds and moves nothing, so every move is judged by where HEAD is,
+  # never by the command's status.
+  $at = [string](git rev-parse HEAD 2>$null)
+  if ($at -ne $want) {
+    "[update] the checkout is not at $target ($($want.Substring(0, 12))) after the move (a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it) - refusing" | Out-File -Append $log
+    throw "$target not reached"
   }
   if ($tag) { "[update] now on release $tag" | Out-File -Append $log }
   # Decide what's actually needed. The backend runs via tsx (no build), so a

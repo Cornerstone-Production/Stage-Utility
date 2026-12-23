@@ -11,6 +11,8 @@
 //     the notes could not be loaded with the release link. Never an empty body;
 //   - with an update waiting, the card's pending list is "Coming in <tag>", so
 //     the card does not carry two "What's new" labels meaning different things.
+//   - with nothing to install, a checkout past the newest release says so
+//     instead of "You're on the latest release", and neither reads as a failure.
 //
 // WHAT THIS FILE CANNOT SEE — browser-only, checked by hand against the
 // production bundle on a local server, in both themes and two accent colours:
@@ -301,5 +303,22 @@ describe("the pending list beside it", () => {
       changelog: ["fix: a tip commit"],
     });
     assert.ok(screen.getByText("Coming in the next update"));
+  });
+});
+
+describe("the status line with nothing to install", () => {
+  const P = (text: string) => screen.queryByText((_, el) => el?.tagName === "P" && el.textContent === text);
+
+  test("a checkout past the newest release says it updates at the next one, and is not 'latest' or a failure", async () => {
+    await mount({ isGitRepo: true, aheadOfRelease: true, lastResult: { ok: true, finishedAt: "2020-01-02T00:00:00.000Z", log: null, unchanged: true } });
+    assert.ok(P("This install is newer than v9.8.1, the latest release. It will update at the next one."));
+    assert.equal(P(" You're on the latest release."), null);
+    assert.equal(screen.queryByText(/Last update failed/), null);
+  });
+
+  test("a checkout on the release itself is on the latest release", async () => {
+    await mount({ isGitRepo: true, aheadOfRelease: false });
+    assert.ok(P(" You're on the latest release."));
+    assert.equal(screen.queryByText(/newer than/), null);
   });
 });

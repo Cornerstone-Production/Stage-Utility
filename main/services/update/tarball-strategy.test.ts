@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { isThisRunsResult } from "./run-monitor.js";
 import { installerUrl, TarballStrategy } from "./tarball-strategy.js";
 
-const base = { track: "main", checkout: false, deferRestart: false, version: null, env: {} };
+const base = { track: "main", checkout: false, deferRestart: false, version: null, stepDown: null, env: {} };
 
 describe("TarballStrategy", () => {
   it("always asks the installer for swap mode, so the service is never stopped first", () => {

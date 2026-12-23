@@ -170,15 +170,18 @@ the release is published complete, but GitHub marks the run failed because a job
 it was cancelled. That is expected. To confirm the release is whole:
 
 - the `artifacts` job succeeded, and its **Check the release is complete** step
-  printed `[release] v<version> has all <n> assets`;
+  printed `[release] v<version> has all 12 assets` (8 for a tree without the
+  helper);
 - the release page lists both `StageUtilityOutput-arm64.zip` and
-  `StageUtilityOutput-x86_64.zip`, each beside its `.sig`.
+  `StageUtilityOutput-x86_64.zip`, each beside its `.sig`, and the release
+  manifest `release-commit.txt` beside its `.sig`.
 
 A red run is a problem when `helper fallback (Intel)` failed, when `sign` or
 `artifacts` failed, or when **Check the release is complete** stopped the release
 and named what is missing. Recover those as
 [Recovering a stopped stable release](#recovering-a-stopped-stable-release)
-describes; a beta short of a file is published without it, as
+describes. A beta short of an archive or a helper zip is published without it; one
+short of its signatures is stopped and published not at all, as
 [below](#a-release-is-checked-complete-before-it-is-published).
 
 ### A release is checked complete before it is published
@@ -189,16 +192,25 @@ cannot be uploaded afterwards, by a rerun or by hand. Just before `gh release cr
 the artifacts job's **Check the release is complete** step compares what the release
 would carry with every file a release of that tree must carry
 (`scripts/release-assets.ts`): an archive for each platform `scripts/build-artifacts.sh`
-builds, `kiosk-windows.ps1.sig`, and, when the tagged tree has the helper, each
-architecture's zip and its `.sig`. A `sign` job that failed or never ran leaves every
-signature missing, and so does a set that does not verify, since a partial set is never
-attached.
+builds, `kiosk-windows.ps1.sig`, the release manifest `release-commit.txt` and its
+`.sig`, and, when the tagged tree has the helper, each architecture's zip and its `.sig`.
+A `sign` job that failed or never ran leaves every signature and the manifest missing,
+and so does a set that does not verify, since a partial set is never attached.
 
-- **A beta** is published without what is missing, with an error annotation naming each
-  file. The next beta carries it.
+- **A beta** short of an archive or a helper zip is published without it, with an error
+  annotation naming each file. The next beta carries it.
 
   ```
   [release] v1.29.1-beta.5 published without: StageUtilityOutput-x86_64.zip, StageUtilityOutput-x86_64.zip.sig; a published release cannot be added to, so the next release carries them
+  ```
+
+- **A release without its signature set**, a beta included, is not published: a release
+  is published signed or not at all ([When signing is
+  broken](#when-signing-is-broken)). The step stops the job, naming the missing files,
+  why the set was not attached, and the jobs to re-run, as for a stable release below:
+
+  ```
+  [release] v1.32.0-beta.2 is not published: it is missing kiosk-windows.ps1.sig, release-commit.txt, release-commit.txt.sig, and a release is published signed or not at all, a beta included (the sign job left 0 signature(s) for 2 payload(s)). Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; `sign` makes these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.
   ```
 
 - **A stable release** is not published. The step stops the job, naming every missing
@@ -306,7 +318,7 @@ at `npm version`. Two ways out:
   node --no-warnings scripts/release-notes.ts <version> v<previous stable> > notes.md
   gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'
   gh release create v<version> --verify-tag --title v<version> --notes-file notes.md --latest=<true|false> \
-    dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig
+    dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig sig-dist/release-commit.txt
   ```
 
   `--latest=true` only when `<version>` is above every stable release the list prints,
@@ -314,9 +326,13 @@ at `npm version`. Two ways out:
 
   Check each signature first (`openssl dgst -sha256 -verify
   scripts/kiosk/release-signing.pub.pem -signature sig-dist/<name>.sig <file>`, the
-  launcher's file being `git show v<version>:scripts/kiosk/kiosk-windows.ps1`), and that
-  the asset list is the one above, before you create it: a published release cannot be
-  corrected. The check matters because `gh run download -n` takes the first artifact the
+  launcher's file being `git show v<version>:scripts/kiosk/kiosk-windows.ps1`), that the
+  manifest the `release-signatures` artifact carries beside its signature checks out the
+  way a git install checks it (`node scripts/verify-release.ts check
+  sig-dist/release-commit.txt sig-dist/release-commit.txt.sig
+  scripts/kiosk/release-signing.pub.pem v<version> "$(git rev-parse 'v<version>^{commit}')"`),
+  and that the asset list is the one above, before you create it: a published release
+  cannot be corrected. The check matters because `gh run download -n` takes the first artifact the
   run lists under that name, and attempts of a re-run upload under the same names, so a
   zip and its signature can come from different attempts.
 
@@ -360,9 +376,22 @@ Every release also carries a signature of each payload a machine
 
 ```
 kiosk-windows.ps1.sig              the Windows kiosk's launcher, as in scripts/kiosk
+release-commit.txt                 the release manifest: `v<version> <commit>`
+release-commit.txt.sig             what a git checkout checks before it moves to the tag
 StageUtilityOutput-arm64.zip.sig   when the helper was built
 StageUtilityOutput-x86_64.zip.sig  when the helper was built
 ```
+
+`release-commit.txt` names the tag and the full commit the release job tagged
+(`scripts/release-manifest.sh write`). The sign job refuses to sign it when the tag is
+no longer at that commit, and the artifacts job writes the line again from the same
+commit and checks the signature against those bytes before it attaches the two. A git
+checkout verifies it before every update ([A release must be
+signed](updates-and-logs.md#a-release-must-be-signed)). The release gate runs
+`scripts/release-signing-dry-run.sh` before anything is tagged: a manifest signed with
+a key made for the run must verify with the check a git install runs
+(`scripts/verify-release.ts check`), and a tampered one, another key, another tag and
+another commit must each be refused.
 
 Each is RSA-3072, PKCS#1 v1.5 over SHA-256, made by
 `scripts/sign-release-assets.sh` in a `sign` job of its own, with the private key in
@@ -371,12 +400,103 @@ out the tag, signs the launcher as the tagged blob (`git show v<version>:…`) a
 helper's zips from the helper job's artifact, and verifies each signature against the
 committed public key. The artifacts job checks the set again before it attaches it: one
 signature per payload, each verifying. No secret, or a secret that is not the committed
-key's private half, stops the run before it tags. A signing failure after the tag does
-not lose the tag: a beta is published without signatures and the run carries an
-error annotation, and every Mac helper and Windows kiosk refuses that release, staying
-on the version it has, until a signed one; a stable release is stopped by the
-[completeness check](#a-release-is-checked-complete-before-it-is-published) and
-re-run. A partial or mismatched set is never attached.
+key's private half, stops the run before it tags. A release is published signed or
+not at all, stable or beta: after a signing failure, or a partial or mismatched set, the
+[completeness check](#a-release-is-checked-complete-before-it-is-published) stops the
+artifacts job, naming each missing file, why the set was not attached and the jobs to
+re-run. The create step refuses an unsigned release on its own too (``Release signing:
+v1.32.0 is not published: <why>. A release is published signed or not at all; re-run
+`sign` from its own page on this run, which re-runs this job after it.``). The tag stays
+pushed with no release, which no server updates to, until a re-run of `sign` signs and
+publishes it.
+
+### The first signed release
+
+`FIRST_SIGNED` in `main/services/release-tags.ts` names the first release that
+publishes a signed manifest. A git checkout verifies every release from it on, and
+treats anything older as code nothing can verify ([A release must be
+signed](updates-and-logs.md#a-release-must-be-signed)). It is a constant in the tree,
+so before it tags, the release job checks it against the release being cut
+(`scripts/release-first-signed.ts`) and stops the run when it is wrong:
+
+- **Newer than this release.** The release being cut is signed, so `FIRST_SIGNED`
+  must not name a later one: `First signed release: FIRST_SIGNED in
+  main/services/release-tags.ts is v1.32.0, newer than v1.31.0, the signed release
+  this run cuts. Set it to v1.31.0`.
+- **Tagged with no manifest on GitHub.** A `FIRST_SIGNED` tag that exists must have a
+  `release-commit.txt` signed by the release signing key in the tree, naming it at its
+  commit, the check a git checkout runs. GitHub has none when the tag's run stopped
+  before it was signed, which leaves the tag with no release (see [When signing is
+  broken](#when-signing-is-broken)), or when the release
+  was published without one, by an older workflow or by hand. Every later cut then stops with:
+
+  ```
+  First signed release: FIRST_SIGNED in main/services/release-tags.ts is v1.32.0-beta.1, which is tagged but has no signed manifest on GitHub (could not download release-commit.txt for v1.32.0-beta.1 (HTTP 404)), so this run cuts nothing. If v1.32.0-beta.1 was tagged and never published, its run having stopped before it was signed, re-run `sign` from its own page on that run within 7 days, which publishes v1.32.0-beta.1 signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to v1.32.0-beta.2, the release this run cuts
+  ```
+
+- **A manifest that does not verify.** After a rotation of the release signing key,
+  `FIRST_SIGNED`'s manifest no longer verifies against the key in the tree, so every
+  cut stops until `FIRST_SIGNED` names a release signed with the new key: `First signed
+  release: FIRST_SIGNED in main/services/release-tags.ts is v1.32.0-beta.1, whose signed
+  manifest does not verify against scripts/kiosk/release-signing.pub.pem in this tree
+  (release-commit.txt.sig does not verify against the installed release signing key).
+  Set FIRST_SIGNED to v1.33.0, the release this run cuts`. A manifest naming another
+  commit stops the cut the same way.
+- **GitHub could not be reached.** `... whose signed manifest could not be checked
+  (<why>). Rerun this job`. Nothing is wrong with `FIRST_SIGNED`; set nothing.
+
+`FIRST_SIGNED` is changed like any other code, through a pull request. The run that
+stopped tagged nothing, so the next run after the change lands cuts the same version.
+
+Every release the check lets through is `FIRST_SIGNED` or later, which is why the
+artifacts job publishes it signed or not at all.
+
+### When signing is broken
+
+A release is published signed or not at all, stable and beta alike. When signing
+cannot be done, nothing is published and no server is offered anything. Where the run
+stops decides the way out.
+
+**The secret is absent or is not the committed key's private half.** The `release` job
+stops at **Check the release signing key** (`scripts/sign-release-assets.sh --check`),
+before anything is tagged or pushed, with one of:
+
+```
+Release signing: the RELEASE_SIGNING_KEY secret is not set, so this release cannot be signed. Set it to the private half of scripts/kiosk/release-signing.pub.pem (docs/ops/distribution.md, The release signing key).
+Release signing: RELEASE_SIGNING_KEY is not a PEM private key openssl can read.
+Release signing: the signature of <probe> does not verify against scripts/kiosk/release-signing.pub.pem: RELEASE_SIGNING_KEY is not the private half of the committed public key.
+```
+
+Set the `RELEASE_SIGNING_KEY` secret ([The release signing
+key](#the-release-signing-key)), then press **Re-run failed jobs** on that run, or on
+`beta` let the next hour's run take it (`gh workflow run release.yml --ref beta` runs it
+now). Nothing was tagged, so nothing is cut twice.
+
+**The `sign` job failed, or its set does not verify.** The tag is pushed and stays
+with no release, which no server updates to. **Check the release is complete** stops
+the `artifacts` job, naming the missing signatures, why the set was not attached
+(`the sign job left 0 signature(s) for 2 payload(s)`, or `sig-dist/<name>.sig is
+missing or does not verify against scripts/kiosk/release-signing.pub.pem`) and the jobs
+to re-run ([above](#a-release-is-checked-complete-before-it-is-published)). **Create the
+release with its assets** refuses an unsigned release on its own as well. Fix what
+stopped `sign` (a secret removed after the tag: set it again), then re-run `sign` from
+its own page on that run, within 7 days, while the run's artifacts last. That re-runs
+`artifacts` after it, which publishes the same tag with every asset; the `release` job
+is not re-run, so nothing is tagged or bumped again. When the `release` job succeeded,
+**Re-run failed jobs** does the same, as the message says. A stable release that cannot
+be signed is recovered as [Recovering a stopped stable
+release](#recovering-a-stopped-stable-release) describes. A beta that cannot be is left
+unpublished: the next beta with anything new releases past it and carries its code, though
+its notes start from the unpublished tag and do not list what that one added.
+
+**The stopped release is `FIRST_SIGNED`.** Every later cut then stops at **Check
+FIRST_SIGNED against this release** until the re-run of `sign` publishes it, or
+`FIRST_SIGNED` names a later release ([The first signed
+release](#the-first-signed-release)).
+
+A published release whose signature a machine refuses is not this: that is a key the
+machine does not hold, as after a rotation ([The release signing
+key](#the-release-signing-key)).
 
 ### A tag that moved is not published
 
@@ -434,6 +554,39 @@ runs the first release with the new key, run the installer on every Mac with
 `--replace-signing-key` (`curl -fsSL http://<server>/kiosk/install-macos.sh | sudo sh -s -- --replace-signing-key`)
 and on every Windows kiosk with `$env:STAGE_REPLACE_SIGNING_KEY = '1'` set first. Until
 then they stay on the version they have.
+
+**Every git install is stranded by a rotation.** A git checkout checks each release
+against the key in the tree it runs. The first release signed with the new key is the
+one that carries the new public key, and the checkout still holds the old one, so it
+refuses that release and every one after it (`[update] release-commit.txt.sig does not
+verify against the installed release signing key`). The release workflow stops too,
+until `FIRST_SIGNED` names a release signed with the new key ([The first signed
+release](#the-first-signed-release)). Updates in the app keep failing
+until the box is moved by hand. Do it once per git install, in the checkout, as the
+account the service runs as, with `<tag>` the first release signed with the new key
+and `<branch>` the track the box follows:
+
+```sh
+git fetch --tags --force origin <branch>
+git show <tag>:scripts/kiosk/release-signing.pub.pem | node -e "const c=require('crypto');console.log(c.createHash('sha256').update(c.createPublicKey(require('fs').readFileSync(0)).export({type:'spki',format:'der'})).digest('hex'))"
+git checkout <tag> -- scripts/kiosk/release-signing.pub.pem
+git -c user.name=stage-utility -c user.email=stage-utility@localhost commit -m "Trust the new release signing key" scripts/kiosk/release-signing.pub.pem
+STAGE_UPDATE_CHECKOUT=1 STAGE_UPDATE_TAG=<tag> STAGE_UPDATE_BRANCH=<branch> scripts/update.sh
+```
+
+The key comes from the fetch, which is what the signature exists to distrust, so
+before going on compare the fingerprint the second line prints with the new key's,
+taken on the trusted machine that made it (`openssl pkey -pubin -in
+scripts/kiosk/release-signing.pub.pem -outform DER | shasum -a 256`), and stop if they
+differ: nothing in the checkout has changed yet. The next two lines take the key into
+the tree and commit it, since the update script reads the key from `HEAD:` and an
+uncommitted file changes nothing. `STAGE_UPDATE_CHECKOUT=1` is needed because that commit is the box's own:
+a fast-forward would refuse it as diverged, and the checkout moves the branch onto
+the release, which is checked against the new key like any other. On Windows run the
+same lines in PowerShell, setting the three variables with `$env:` and running
+`powershell -NoProfile -File scripts\update.ps1` last. A hand run installs and builds
+but does not restart the server; restart it from Settings → Advanced → Updates. From
+then on its updates verify against the new key.
 
 The runtime ships inside the archive, so a server needs neither Node, nor npm, nor a
 build toolchain — installed or to update. About 45 to 55 MB compressed and 150 MB on
@@ -531,7 +684,7 @@ track, and how it gets there depends on how the server was installed:
 | | git checkout | packaged install |
 |---|---|---|
 | discover | tags reachable from the tracked branch | GitHub releases |
-| fetch | `git merge --ff-only <tag>` | download the archive, verify SHA256 |
+| fetch | verify the tag's signed manifest, then `git merge --ff-only <the tag's commit>` | download the archive, verify SHA256 |
 | install | `npm ci` + `npm run build`, only if needed | extract, move the pointer |
 
 Both compare versions with the same semver ordering. Ordering is not delegated to
@@ -544,7 +697,11 @@ A server follows **tags, not the tip of its branch**. A tag is cut only after li
 type-check, tests and the build have all passed, so a failed build cannot reach a
 display. Work that has merged but not yet released is reported as such rather than
 counted as an available update, so a track stalled on a red build reads as *waiting*
-rather than *up to date*. A branch with no tags falls back to following its tip.
+rather than *up to date*. A branch with no tags has nothing signed to install: its tip
+is followed only by an update run by hand with `STAGE_UPDATE_ALLOW_UNSIGNED=1`. A git checkout moves to a tag only once the release's signed manifest
+verifies against the key it already has, and never to an older version unless the
+operator switched tracks ([A release must be
+signed](updates-and-logs.md#a-release-must-be-signed)).
 
 A packaged install discovers releases from the GitHub API — the paged list plus
 `releases/latest`, because the list is newest-first regardless of prerelease flag

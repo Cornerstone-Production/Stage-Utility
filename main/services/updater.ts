@@ -12,8 +12,10 @@
 // merged most recently — it may still be in CI, or may have failed it. Following
 // the tip meant a red build could land on a stage display minutes after a merge.
 //
-// A track with no tags at all (a fork, or a branch that has never released) falls
-// back to following the tip, so the updater never becomes a silent no-op.
+// A track with no tags at all (a fork, or a branch that has never released) has
+// nothing signed to move to: the update script refuses to follow its tip unless a
+// person runs it by hand with STAGE_UPDATE_ALLOW_UNSIGNED=1 (scripts/update-gate.ts),
+// and says so on an [update] line rather than doing nothing silently.
 //
 // Degrades gracefully when this isn't a git checkout (isGitRepo:false → the UI
 // tells the operator to update from the CLI).
@@ -44,9 +46,10 @@ import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
 
 import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
-import { latestOnTrack } from "./release-tags.js";
+import { compareTags, FIRST_SIGNED, latestOnTrack, parseTag, type ParsedTag } from "./release-tags.js";
+import { Refused } from "./refused.js";
 import { logUpdateEvent, updateLogPath } from "./update-log.js";
-import { scrubCause, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -371,7 +374,8 @@ export class Updater {
     }
     const tag = this.status.targetTag ?? null;
     const tagCommit = await this.tagCommitFor(tag);
-    const started = this.launch(branch, false, opts.deferRestart === true, tag, tagCommit);
+    // Never a step down: only an operator's track switch may install an older release.
+    const started = this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null);
     // Queued in the notices store at once, so a take-back the run's result causes lands after it.
     await this.captureJustUpdated(tag);
     return started;
@@ -383,19 +387,18 @@ export class Updater {
    * Track-switching has to fetch the other branch before it can see its tags.
    * Resolved here rather than in the update script so that both paths order
    * versions through the same tested comparator — a shell `sort` would rank a
-   * prerelease above its own release. Null means the track has no tags and the
-   * script should follow its tip.
+   * prerelease above its own release. Null means the track has no tags, and the
+   * script, given no release, refuses to follow its tip.
    */
   private async targetTagFor(branch: string): Promise<string | null> {
     try {
       return latestOnTrack(await this.candidateTags(branch), branch)?.tag ?? null;
     } catch (err) {
-      // Null is a real answer ("no pin — resolve the newest at apply time"),
-      // but the failure that produced it must not vanish: unpinned, the
-      // installer lands on whatever is newest when IT runs, which may not be
-      // what the operator was shown.
+      // Null pins no release, which a git checkout's update script refuses to
+      // follow (scripts/update-gate.ts), but the failure that produced it must
+      // not vanish behind what the install does with it.
       logUpdateEvent(
-        `could not resolve the newest release on ${branch}; applying unpinned — ${errorMessage(err)}`,
+        `could not resolve the newest release on ${branch}, so none is pinned — ${errorMessage(err)}`,
       );
       return null;
     }
@@ -405,7 +408,7 @@ export class Updater {
    * The commit GitHub names for the tag a checkout is about to land on, which
    * the update script checks the fetched tag against (`fetch --tags --force`
    * takes whatever the fetch says the tag is). Empty when there is nothing to
-   * check: no tag (the track follows its tip), a packaged install (it installs
+   * check: no tag (the script refuses it), a packaged install (it installs
    * from release assets, not a fetched tag), or GitHub could not be read, which
    * goes ahead unchecked and says so, as the published-release hold does.
    */
@@ -458,7 +461,19 @@ export class Updater {
     await this.refuseDirtyTree("switching tracks");
 
     const tag = await this.targetTagFor(branch);
-    return this.launch(branch, true, false, tag, await this.tagCommitFor(tag));
+    // A git checkout refuses a release from before signing began (scripts/update-gate.ts),
+    // so a switch to a track whose newest is one would only fail in the script, after
+    // this request has answered. Refused here, where the operator reads why.
+    const target = tag ? parseTag(tag) : null;
+    if (target && compareTags(target, parseTag(FIRST_SIGNED) as ParsedTag) < 0 && (await this.isCheckout())) {
+      const why = `no signed release on this track yet: the newest release on ${branch} is ${target.tag}, older than ${FIRST_SIGNED}, the first with a signed manifest, which this install checks every update against. It stays on its current track until ${branch} has a signed release.`;
+      logUpdateEvent(scrub(`refused the switch to ${branch}: ${why}`));
+      throw new Refused(`Cannot switch to ${branch}: ${why}`, 409);
+    }
+    // The newest release on the chosen track, worked out here, may be older than
+    // the one installed (beta to stable). This run, and only this run, may install
+    // it; its signed manifest must still verify (scripts/update-gate.ts).
+    return this.launch(branch, true, false, tag, await this.tagCommitFor(tag), tag);
   }
 
   /**
@@ -491,8 +506,12 @@ export class Updater {
     return { ...this.getStatus(), ...(relaunch.failure ? { relaunchFailure: relaunch.failure } : {}) };
   }
 
-  /** Spawn the detached update/switch script and enter the "updating" phase. */
-  private launch(branch: string, checkout: boolean, deferRestart: boolean, tag: string | null, tagCommit = ""): UpdateStatus {
+  /** Spawn the detached update/switch script and enter the "updating" phase.
+   *  `stepDown` is the one older release this run may install: switchTrack's
+   *  target, null from every other caller. It is an argument, never state, so
+   *  nothing after this launch (a retry, the next scheduled update, a relaunch)
+   *  can carry it. */
+  private launch(branch: string, checkout: boolean, deferRestart: boolean, tag: string | null, tagCommit: string, stepDown: string | null): UpdateStatus {
     // Again here, after the awaits in applyUpdate and switchTrack: the one place
     // that spawns is the one place that must not spawn twice.
     this.refuseWhileApplying();
@@ -547,6 +566,7 @@ export class Updater {
       checkout,
       deferRestart,
       version: tag,
+      stepDown,
       env: env as Record<string, string>,
     });
 

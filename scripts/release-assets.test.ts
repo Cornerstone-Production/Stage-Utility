@@ -13,18 +13,19 @@ import { ARCHIVE_PLATFORMS, expectedAssets, jobsFor, missingAssets, missingLine 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `stage-utility-1.29.1-beta.5-${p}.tar.gz`);
 const EXPECTED = expectedAssets({ version: "1.29.1-beta.5", helper: true, arches: ["arm64", "x86_64"] });
-// v1.29.1-beta.5 as published: the x86_64 build never got a runner, and arm64's zip was dropped with it.
-const BETA_5 = [...ARCHIVES, "kiosk-windows.ps1.sig"];
+/** The signed payloads every release carries: the launcher's signature, and the manifest a git install checks with its own. */
+const SIGNED = ["kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig"];
+// v1.29.1-beta.5's assets, with the manifest it predates: the x86_64 build never got a runner, and arm64's zip was dropped with it.
+const BETA_5 = [...ARCHIVES, ...SIGNED];
 const HELPER = ["StageUtilityOutput-arm64.zip", "StageUtilityOutput-arm64.zip.sig", "StageUtilityOutput-x86_64.zip", "StageUtilityOutput-x86_64.zip.sig"];
 
 describe("expectedAssets", () => {
-  it("is the archives, the launcher's signature, and each architecture's zip with its signature", () => {
-    assert.deepEqual(EXPECTED, [...HELPER, "kiosk-windows.ps1.sig", ...ARCHIVES].sort());
-    assert.equal(EXPECTED.length, 10);
+  it("is the archives, the launcher's signature, the release manifest with its signature, and each architecture's zip with its signature", () => {
+    assert.deepEqual(EXPECTED, [...HELPER, ...SIGNED, ...ARCHIVES].sort());
   });
 
   it("leaves the helper out of a tree that does not build it", () => {
-    assert.deepEqual(expectedAssets({ version: "1.29.1-beta.5", helper: false, arches: ["arm64", "x86_64"] }), [...ARCHIVES, "kiosk-windows.ps1.sig"].sort());
+    assert.deepEqual(expectedAssets({ version: "1.29.1-beta.5", helper: false, arches: ["arm64", "x86_64"] }), [...ARCHIVES, ...SIGNED].sort());
   });
 
   it("names an archive for every platform build-artifacts.sh builds, exactly", () => {
@@ -83,6 +84,7 @@ describe("jobsFor", () => {
   it("names the job that makes each missing file, once, in run order", () => {
     assert.deepEqual(jobsFor(["kiosk-windows.ps1.sig", "StageUtilityOutput-arm64.zip", ARCHIVES[0]!]), ["archives", "helper", "sign"]);
     assert.deepEqual(jobsFor(HELPER), ["helper", "sign"]);
+    assert.deepEqual(jobsFor(["release-commit.txt", "release-commit.txt.sig"]), ["sign"], "the manifest is attached with the signatures, so the sign job makes it");
     assert.deepEqual(jobsFor([]), []);
   });
 });
@@ -116,16 +118,16 @@ describe("the release workflow's completeness check, on a release published alre
   it("names what the published release lacks, read from GitHub, and stops nothing, since nothing can be added", () => {
     const linuxArm = "stage-utility-1.29.1-beta.5-linux-arm64.tar.gz";
     for (const pre of ["true", "false"]) {
-      const r = runStep([...ARCHIVES.filter((a) => a !== linuxArm), "kiosk-windows.ps1.sig"], pre);
+      const r = runStep([...ARCHIVES.filter((a) => a !== linuxArm), ...SIGNED], pre);
       assert.equal(r.status, 0, r.out);
       assert.match(r.out, new RegExp(`::error title=Release assets::\\[release\\] v1\\.29\\.1-beta\\.5 published without: ${linuxArm.replace(/\./g, "\\.")};`));
     }
   });
 
   it("finds nothing missing on a complete release", () => {
-    const r = runStep([...ARCHIVES, "kiosk-windows.ps1.sig"], "false");
+    const r = runStep([...ARCHIVES, ...SIGNED], "false");
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /\[release\] v1\.29\.1-beta\.5 has all 6 assets/);
+    assert.match(r.out, /\[release\] v1\.29\.1-beta\.5 has all 8 assets/);
     assert.doesNotMatch(r.out, /::error/);
   });
 });
