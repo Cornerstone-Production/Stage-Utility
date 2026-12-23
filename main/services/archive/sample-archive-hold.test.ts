@@ -480,6 +480,8 @@ test("on the way out, rows parked by a hold taken after it began are reported un
   const kept = sampleArchive.keepUnwritten();
   assert.deepEqual(kept, { rows: 1, kept: true });
   assert.match(await fsp.readFile(keptFile(), "utf8"), /"row":\["[^"]+","91","91","91"\]/);
+  // Its folder was never made, so the next start makes it and writes the row.
+  assert.match(await fsp.readFile(keptFile(), "utf8"), /"folderExisted":false/);
   await fsp.rm(keptFile());
 });
 
