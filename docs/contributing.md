@@ -795,6 +795,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
 | `renderer/lib/use-element-size.ts` | An element's measured size; the one place a `ResizeObserver` is made | `useElementSize`, `observeResize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |
+| `renderer/lib/use-menu-editor-focus.ts` | A menu item that opens an inline editor ("Rename"): the caret goes to the field, and back to the trigger on Enter or Escape | `useMenuEditorFocus` |
 | `renderer/lib/use-name-draft.ts` | A name field that saves when it is left | `useNameDraft` |
 | `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
 | `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
