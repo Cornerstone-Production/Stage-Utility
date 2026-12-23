@@ -23,7 +23,8 @@ import { atomicWrite } from "../write-queue.js";
 import { archiveRoot, exitRowsFile, serviceDirName, serviceDirPath } from "./archive-paths.js";
 import { readArchiveRows, rolledFiles, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
-import { encodeRow, parseRows } from "../csv.js";
+import { canonicalJson } from "../canonical-json.js";
+import { cellsUnder, encodeRow, parseRows } from "../csv.js";
 
 export interface ServiceCtx {
   serviceKey: string;
@@ -1043,12 +1044,14 @@ class SampleArchive {
       // Copies of each row on disk that a kept row has not yet matched.
       const unmatched = new Map<string, number>();
       for (const r of onDisk) {
-        const k = rowKey(Object.keys(r), Object.values(r));
+        const k = canonicalJson(r);
         unmatched.set(k, (unmatched.get(k) ?? 0) + 1);
       }
       const appender = this.appender(this.entry({ serviceKey, serviceDate })!, base);
       for (const kept of group) {
-        const k = rowKey(kept.headers, kept.row);
+        // Keyed as a record, as the row read back is: canonicalJson does not
+        // depend on column order, which a column named like a number upsets.
+        const k = canonicalJson(Object.fromEntries(kept.headers.map((h, i) => [h, kept.row[i] ?? ""])));
         const n = unmatched.get(k) ?? 0;
         if (n > 0) {
           unmatched.set(k, n - 1);
@@ -1228,18 +1231,7 @@ function keptRow(line: string): KeptRow | null {
 
 /** A row's cells as its file holds them once written and read back: a number as its text, NaN as `NaN`, null as empty. */
 function fileCells(headers: string[], row: Cell[]): string[] {
-  const cells = parseRows(encodeRow(row))[0] ?? [];
-  return headers.map((_, i) => cells[i] ?? "");
-}
-
-/**
- * A row as one string, whatever order its columns come in, for the replay's
- * "already on disk" count: a row read back (archiveFileRows) enumerates a
- * column named like a number before the rest, and a kept row is in its
- * header's order. Both sides are built here, from the cells the file holds.
- */
-function rowKey(headers: string[], cells: string[]): string {
-  return JSON.stringify(headers.map((h, i) => [h, cells[i] ?? ""]).sort(([a], [b]) => (a! < b! ? -1 : a! > b! ? 1 : 0)));
+  return cellsUnder(headers, parseRows(encodeRow(row))[0] ?? []);
 }
 
 /** One turn of the event loop's I/O phase: callbacks of writes that finished while it was busy run before this resolves. */
