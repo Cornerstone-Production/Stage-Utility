@@ -215,12 +215,19 @@ export class CheckoutCheck {
       return null;
     }
     this.published = new Set(releases.map((r) => r.tag));
-    for (const h of unpublishedTags(tags, branch, releases.map((r) => r.tag))) {
+    this.holdUnpublished(tags, branch, releases);
+    return releases;
+  }
+
+  /** The tags on a track newer than its newest published release, each said once on [updater]. */
+  private holdUnpublished(tags: string[], branch: string, releases: ReleaseInfo[]): ReturnType<typeof unpublishedTags> {
+    const held = unpublishedTags(tags, branch, releases.map((r) => r.tag));
+    for (const h of held) {
       if (this.heldLogged.has(h.tag)) continue;
       this.heldLogged.add(h.tag);
       logUpdateEvent(`${h.tag} is tagged but its release is not published yet; waiting for it`);
     }
-    return releases;
+    return held;
   }
 
   /** The published release tags on a track, for pinning a track switch. */
@@ -266,12 +273,7 @@ export class CheckoutCheck {
       return { tags, releases: null };
     }
     this.publishedReadFailed = false;
-    const held = unpublishedTags(tags, branch, releases.map((r) => r.tag));
-    for (const h of held) {
-      if (this.heldLogged.has(h.tag)) continue;
-      this.heldLogged.add(h.tag);
-      logUpdateEvent(`${h.tag} is tagged but its release is not published yet; waiting for it`);
-    }
+    const held = this.holdUnpublished(tags, branch, releases);
     const heldSet = new Set(held.map((h) => h.tag));
     const kept = tags.filter((t) => !heldSet.has(t));
     // Holding every tag would leave no target, and no target means the branch
