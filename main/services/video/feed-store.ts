@@ -33,11 +33,11 @@ function feedProblem(f: unknown): string | null {
  * in this file (it lives in the secrets store, which a restore cannot write),
  * so one found here is dropped.
  */
-const restoreCheck = checked((raw, leaveOut) => {
+const restoreCheck = checked((raw, _leaveOut, kept) => {
   const file = asObject(raw, "the video feeds");
   const seen = new Set<string>();
   // A feed the store keeps aside (feedProblem) is restored as it is: see restoreKept.
-  const feeds = restoreKept(asArray(file.feeds ?? [], "the video feeds"), "video-feeds.json's feeds", "video", feedProblem, leaveOut, (entry, i) => {
+  const feeds = restoreKept(asArray(file.feeds ?? [], "the video feeds"), "video-feeds.json's feeds", "video", feedProblem, kept, (entry, i) => {
     const feed = asObject(entry, `video feed ${i + 1}`);
     const id = feed.id;
     if (typeof id !== "string" || !FEED_ID_PATTERN.test(id)) refuse(`video feed ${i + 1} has an id this server cannot use`);

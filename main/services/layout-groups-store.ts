@@ -12,7 +12,7 @@ const FILE = "layout-groups.json";
 /** POST /api/layout-groups, restored around: see libraryEntries. A stored
  *  group is held to an object, as it always was; the route holds a new one to
  *  isLayoutObjectBody. */
-const restoreCheck = checked((raw, leaveOut) => libraryEntries(raw, "the layout groups", "saved group", (g) => isRecord(g.object), FILE, leaveOut));
+const restoreCheck = checked((raw, _leaveOut, kept) => libraryEntries(raw, "the layout groups", "saved group", (g) => isRecord(g.object), FILE, kept));
 
 export const layoutGroupsStore = new DataStore<LayoutGroup[]>(FILE, [], "config", {
   restoreCheck,

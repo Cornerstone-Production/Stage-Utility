@@ -78,7 +78,7 @@ export async function readSwitchedOnTargets(): Promise<{ switchedOn: OscTargetCo
  * own API grew, and it hid update() and reload() from callers for no reason.
  */
 export const oscStore = new DataStore<OscTargetConfig[]>(FILE, [], "config", {
-  restoreCheck: checked((raw, leaveOut) => targetEntries(raw, "the OSC targets", "osc", OSC_CONFIG_RULES, FILE, leaveOut)),
+  restoreCheck: checked((raw, _leaveOut, kept) => targetEntries(raw, "the OSC targets", "osc", OSC_CONFIG_RULES, FILE, kept)),
   keep: keepUnreadableEntries(FILE, "osc", storedTargetProblem),
   normalize: (targets) => readAsSwitchedOn(targets).list,
 });

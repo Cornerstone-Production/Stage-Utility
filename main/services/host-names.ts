@@ -574,7 +574,7 @@ export class HostNames {
  * MAX_LISTED of each. This list decides which names the server answers to, so
  * a restore must not be a way onto it that the card is not.
  */
-const restoreCheck = checked((raw, leaveOut) => {
+const restoreCheck = checked((raw, _leaveOut, kept) => {
   const cfg = asObject(raw, "the host names");
   optional(cfg.enforce, "boolean", "enforce");
   const accepted = asArray(cfg.accepted ?? [], "the accepted host names");
@@ -597,11 +597,11 @@ const restoreCheck = checked((raw, leaveOut) => {
   // A name the store keeps aside (KEPT) is restored as it is: see restoreKept.
   return {
     ...cfg,
-    accepted: restoreKept(accepted, "host-names.json's accepted", "security", KEPT.accepted, leaveOut, (a) => {
+    accepted: restoreKept(accepted, "host-names.json's accepted", "security", KEPT.accepted, kept, (a) => {
       const entry = a as Record<string, unknown>;
       return { ...entry, name: listable(entry.name, "accepted", seenAccepted) };
     }),
-    dismissed: restoreKept(dismissed, "host-names.json's dismissed", "security", KEPT.dismissed, leaveOut, (d) => listable(d, "dismissed", seenDismissed)),
+    dismissed: restoreKept(dismissed, "host-names.json's dismissed", "security", KEPT.dismissed, kept, (d) => listable(d, "dismissed", seenDismissed)),
   };
 });
 

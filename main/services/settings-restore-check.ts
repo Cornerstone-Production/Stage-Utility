@@ -76,7 +76,7 @@ import {
 } from "./settings-rules.js";
 import { idProblem } from "./kept-entries.js";
 
-type KeyCheck = (value: unknown, key: string, leaveOut?: (sentence: string) => void) => unknown;
+type KeyCheck = (value: unknown, key: string, keptAsIs?: (sentence: string) => void) => unknown;
 
 /** Why a stored screen is not one a reader can use, or null: a screen is found by
  *  its text id, so settings-store keeps one without it aside, and a restore takes
@@ -220,10 +220,10 @@ function addressesBesides(list: readonly Record<string, unknown>[], self: Record
  * at addresses, so a real install can hold one, and the start-up migration
  * leaves it as it is. It is logged here, at start-up and on a restore.
  */
-const outputs: KeyCheck = (v, k, leaveOut) => {
+const outputs: KeyCheck = (v, k, keptAsIs) => {
   const all = asArray(v, k);
   const list = all.filter((o) => screenProblem(o) === null) as Record<string, unknown>[];
-  const checked = restoreKept(all, "settings.json's outputs", "settings", screenProblem, leaveOut ?? (() => {}), (entry, i) => {
+  const checked = restoreKept(all, "settings.json's outputs", "settings", screenProblem, keptAsIs ?? (() => {}), (entry, i) => {
     const o = entry as Record<string, unknown>;
     const what = `screen "${typeof o.name === "string" ? o.name.slice(0, 40) : i + 1}"`;
     required(o.id, "string", `${what}'s id`);
@@ -554,7 +554,7 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
 /** The keys the table checks, sorted: for the test that pins it. */
 export const CHECKED_SETTINGS_KEYS = Object.keys(KEYS).sort();
 
-export const settingsRestoreCheck = checked(async (raw, leaveOut) => {
+export const settingsRestoreCheck = checked(async (raw, _leaveOut, kept) => {
   const settings = asObject(raw, "the settings");
   safeKeys(settings, "the settings");
   const out: Record<string, unknown> = {};
@@ -564,7 +564,7 @@ export const settingsRestoreCheck = checked(async (raw, leaveOut) => {
       dropped.push(key);
       continue;
     }
-    const checked = await KEYS[key as keyof SettingsData](value, key, leaveOut);
+    const checked = await KEYS[key as keyof SettingsData](value, key, kept);
     if (checked !== LEFT_OUT) out[key] = checked;
   }
   const iconProblem = iconSetProblem(out);

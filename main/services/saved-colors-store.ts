@@ -17,8 +17,8 @@ const colorProblem = (c: unknown): string | null => (typeof c === "string" ? nul
  *  text) is restored as it is (restoreKept); text that is not a colour the picker
  *  reads is dropped on one [config-snapshot] line, and only the newest
  *  MAX_SAVED_COLORS are kept. Only a file that is not a list is refused. */
-const restoreCheck = checked((raw, leaveOut) => {
-  const list = restoreKept(asArray(raw, "the saved colors"), FILE, "saved-colors", colorProblem, leaveOut, (c) => c);
+const restoreCheck = checked((raw, _leaveOut, kept) => {
+  const list = restoreKept(asArray(raw, "the saved colors"), FILE, "saved-colors", colorProblem, kept, (c) => c);
   let colors = 0;
   // add() keeps the newest MAX_SAVED_COLORS, newest first, and so does this.
   const out = list.filter((c) => colorProblem(c) !== null || (isColorText(c) && ++colors <= MAX_SAVED_COLORS));

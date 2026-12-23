@@ -79,23 +79,26 @@ export type RestoreSay = (what: string, value: unknown, outcome: string) => void
 /**
  * What a check returns. `leftOut` is one plain sentence for the operator per
  * check that leaves whole entries out, naming them all, for the restore's
- * reply; absent when none.
+ * reply; `kept` the same for entries restored as they are that nothing reads
+ * (restoreKept), which were not left out. Each absent when none.
  */
-export type RestoreResult = { ok: true; value: unknown; leftOut?: string[] } | { ok: false; reason: string };
+export type RestoreResult = { ok: true; value: unknown; leftOut?: string[]; kept?: string[] } | { ok: false; reason: string };
 export type RestoreCheck = (raw: unknown) => RestoreResult | Promise<RestoreResult>;
 
 /**
  * A check written as a function that returns the value to write and throws to
  * refuse. Any throw is a refusal and its message the reason: the throw is
  * returned to the caller, not swallowed. `leaveOut` takes the sentence naming
- * the whole entries the check leaves out (RestoreResult's `leftOut`).
+ * the whole entries the check leaves out (RestoreResult's `leftOut`), and
+ * `keptAsIs` the one naming entries restored as they are (`kept`).
  */
-export function checked(fn: (raw: unknown, leaveOut: (sentence: string) => void) => unknown): RestoreCheck {
+export function checked(fn: (raw: unknown, leaveOut: (sentence: string) => void, keptAsIs: (sentence: string) => void) => unknown): RestoreCheck {
   return async (raw) => {
     const leftOut: string[] = [];
+    const kept: string[] = [];
     try {
-      const value = await fn(raw, (sentence) => leftOut.push(sentence));
-      return { ok: true, value, ...(leftOut.length > 0 ? { leftOut } : {}) };
+      const value = await fn(raw, (sentence) => leftOut.push(sentence), (sentence) => kept.push(sentence));
+      return { ok: true, value, ...(leftOut.length > 0 ? { leftOut } : {}), ...(kept.length > 0 ? { kept } : {}) };
     } catch (err) {
       return { ok: false, reason: errorMessage(err) };
     }
@@ -228,8 +231,8 @@ export function libraryProblem(e: unknown): string | null {
  * and a name a rename would refuse is fitted (restoredName), each on one
  * [config-snapshot] line. Only a file that is not a list is refused.
  */
-export function libraryEntries(raw: unknown, what: string, noun: string, body: (e: Record<string, unknown>) => boolean, file: string, leaveOut: (sentence: string) => void): unknown[] {
-  return restoreKept(asArray(raw, what), file, "layout-library", libraryProblem, leaveOut, (entry, i) => {
+export function libraryEntries(raw: unknown, what: string, noun: string, body: (e: Record<string, unknown>) => boolean, file: string, keptAsIs: (sentence: string) => void): unknown[] {
+  return restoreKept(asArray(raw, what), file, "layout-library", libraryProblem, keptAsIs, (entry, i) => {
     const e = entry as Record<string, unknown>;
     if (typeof e.id !== "string" || !body(e)) {
       restoredAround("layout-library", `${noun} ${i + 1}`, e, "not one a reader can use; left out");
@@ -257,13 +260,13 @@ export function restoreKept(
   file: string,
   area: string,
   problem: EntryProblem,
-  leaveOut: (sentence: string) => void,
+  keptAsIs: (sentence: string) => void,
   check: (entry: unknown, i: number) => unknown,
 ): unknown[] {
   const kept = unreadIn(list, problem);
   if (kept.length > 0 && !checkingOnDisk) {
     for (const k of kept) restoredAround(area, `${file} entry ${k.at + 1}`, k.entry, `kept as it is; nothing reads it (${k.why})`);
-    leaveOut(`${file}: kept as it is, and read by nothing until it is fixed or removed: ${describeKept(kept)}.`);
+    keptAsIs(`${file}: kept as it is, and read by nothing until it is fixed or removed: ${describeKept(kept)}.`);
   }
   const at = new Set(kept.map((k) => k.at));
   return list.map((entry, i) => (at.has(i) ? entry : check(entry, i)));
@@ -281,10 +284,10 @@ export function targetEntries(
   area: string,
   configRules: Record<string, ConfigFieldRule>,
   file: string,
-  leaveOut: (sentence: string) => void,
+  keptAsIs: (sentence: string) => void,
   each: (t: Record<string, unknown>, i: number) => unknown = (t) => t,
 ): unknown[] {
-  const list = restoreKept(asArray(raw, what), file, area, storedTargetProblem, leaveOut, (entry, i) => {
+  const list = restoreKept(asArray(raw, what), file, area, storedTargetProblem, keptAsIs, (entry, i) => {
     const t = asObject(entry, `${what} entry ${i + 1}`);
     required(t.name, "string", `${what} entry ${i + 1}'s name`);
     optional(t.enabled, "boolean", `${what} entry ${i + 1}'s enabled`);

@@ -12,7 +12,7 @@ import { ROSSTALK_CONFIG_RULES, storedTargetProblem } from "./target-list.js";
 // The RossTalk target route checks no types on a PATCH; a restore holds the
 // targets to the shape the OSC and wireless routes check for the same fields.
 export const rosstalkTargets = new DataStore<RossTalkTargetConfig[]>("rosstalk-targets.json", [], "config", {
-  restoreCheck: checked((raw, leaveOut) => targetEntries(raw, "the RossTalk targets", "rosstalk", ROSSTALK_CONFIG_RULES, "rosstalk-targets.json", leaveOut)),
+  restoreCheck: checked((raw, _leaveOut, kept) => targetEntries(raw, "the RossTalk targets", "rosstalk", ROSSTALK_CONFIG_RULES, "rosstalk-targets.json", kept)),
   keep: keepUnreadableEntries("rosstalk-targets.json", "rosstalk", storedTargetProblem),
 });
 // POST /api/rosstalk/simulate: a boolean.

@@ -38,10 +38,10 @@ function ruleProblem(r: unknown): string | null {
   return idProblem(r);
 }
 
-const rulesRestoreCheck = checked(async (raw, leaveOut) => {
+const rulesRestoreCheck = checked(async (raw, _leaveOut, kept) => {
   const list = asArray(raw, "the rules");
   // An entry the store keeps aside (ruleProblem) is restored as it is; see restoreKept.
-  const all = restoreKept(list, FILE, "automation", ruleProblem, leaveOut, (entry, i) => {
+  const all = restoreKept(list, FILE, "automation", ruleProblem, kept, (entry, i) => {
     const what = `rule ${i + 1}`;
     const rule = asObject(entry, what);
     required(rule.id, "string", `${what}'s id`);

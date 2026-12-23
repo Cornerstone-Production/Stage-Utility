@@ -263,12 +263,13 @@ describe("config restore checks", () => {
 
     // A fresh box: nothing on disk but what the restore writes.
     for (const name of await fs.readdir(TMP)) if (name !== "home") await fs.rm(path.join(TMP, name), { recursive: true, force: true });
-    const report = { replacesOriginal: true, leftOut: [] as string[] };
+    const report = { replacesOriginal: true, leftOut: [] as string[], kept: [] as string[] };
     await configSnapshot.apply(bundle, report);
     for (const [file, field, entry] of KEPT) {
       assert.deepEqual(listOf(await readOnDisk(file), field).at(-1), entry, `${file}: the kept entry is not on disk as it was`);
       assert.ok(listOf(await readOnDisk(file), field).length >= 2, `${file}: the good entry is gone`);
-      assert.ok(report.leftOut.some((l) => l.startsWith(file) && l.includes("kept as it is")), `${file}: the reply did not say so: ${JSON.stringify(report.leftOut)}`);
+      assert.ok(report.kept.some((l) => l.startsWith(file) && l.includes("kept as it is")), `${file}: the reply did not say so: ${JSON.stringify(report.kept)}`);
+      assert.deepEqual(report.leftOut, [], "a kept entry was reported as left out");
     }
     const booted = await bootServer(TMP, 120_000);
     assert.equal(booted.ended, "listening", `the restored server did not start:\n${booted.output.slice(-3000)}`);

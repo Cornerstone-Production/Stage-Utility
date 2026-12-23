@@ -10,7 +10,7 @@ const FILE = "layout-templates.json";
 
 /** POST /api/layout-templates, restored around: see libraryEntries. A stored
  *  layout is held to isLayoutShape, as a stored view's is. */
-const restoreCheck = checked((raw, leaveOut) => libraryEntries(raw, "the layout templates", "saved layout", (t) => isLayoutShape(t.layout), FILE, leaveOut));
+const restoreCheck = checked((raw, _leaveOut, kept) => libraryEntries(raw, "the layout templates", "saved layout", (t) => isLayoutShape(t.layout), FILE, kept));
 
 export const layoutTemplatesStore = new DataStore<LayoutTemplate[]>(FILE, [], "config", {
   restoreCheck,

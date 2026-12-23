@@ -21,10 +21,10 @@ const DEFAULT: ScoresConfig = { favourites: [] };
  *  this build cannot poll (favouriteProblem, a league it lacks) is kept aside by
  *  the store, as the server the backup came from kept it (restoreKept). A save is
  *  held to more: see checkFavourites. */
-const restoreCheck = checked((raw, leaveOut) => {
+const restoreCheck = checked((raw, _leaveOut, kept) => {
   const file = asObject(raw, "the followed teams");
   const list = asArray(file.favourites, "the followed teams' favourites");
-  return { ...file, favourites: restoreKept(list, "scores-favourites.json's favourites", "scores", favouriteProblem, leaveOut, (f) => f) };
+  return { ...file, favourites: restoreKept(list, "scores-favourites.json's favourites", "scores", favouriteProblem, kept, (f) => f) };
 });
 
 /**

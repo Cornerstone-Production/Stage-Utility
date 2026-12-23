@@ -160,7 +160,8 @@ describe("a list store's entries no reader can use", () => {
       const list = (field ? (r.value as Record<string, unknown>)[field] : r.value) as unknown[];
       const missing = field ? FIELDS.find(([f]) => f === file)![3] : LISTS.find(([f]) => f === file)![2];
       assert.deepEqual(list.slice(1), [null, {}, missing], `${file} did not restore them as they are`);
-      assert.ok(r.leftOut?.some((l) => l.startsWith(`${file}`) && l.includes("kept as it is")), `${file}'s reply did not say so: ${JSON.stringify(r.leftOut)}`);
+      assert.ok(r.kept?.some((l) => l.startsWith(`${file}`) && l.includes("kept as it is")), `${file}'s reply did not say so: ${JSON.stringify(r)}`);
+      assert.equal(r.leftOut, undefined, `${file}: a kept entry was reported as left out`);
     }
   });
 

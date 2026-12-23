@@ -363,8 +363,9 @@ Fix the entry in the file, or remove it, and restart.
 A backup carries the file as it is, the kept entry included, and says so on a
 `[config-snapshot]` line when it is taken (`this backup carries entries nothing
 reads …`, naming each). A restore of it takes the entry as it is, in its place,
-and the restore's reply names it (`osc-targets.json: kept as it is, and read by
-nothing until it is fixed or removed: entry 2 …`): the restored server skips,
+and the restore names it on a notice that stays until it is read, apart from the
+red list of what a restore left out (`osc-targets.json: kept as it is, and read
+by nothing until it is fixed or removed: entry 2 …`): the restored server skips,
 names and keeps it exactly as this one does. A restore never fills in a missing
 `config`, and an entry bad in a way its store does not keep aside (a target
 whose name is not text, a rule whose trigger is not an object) still refuses
