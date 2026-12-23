@@ -100,9 +100,11 @@ describe("a merge that cannot be done is refused", () => {
 });
 
 describe("item time corrections a merge cannot keep", () => {
-  it("a source correction on a run the target already has is logged, not dropped silently", async (t) => {
+  it("a source correction that differs from the target's own for the run, or names no run, is logged, not dropped silently", async (t) => {
     const lines = captureConsole(t, "warn");
-    await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "song", sequence: 0, at: 0 }]));
+    const tgt = timeline("m-tgt", [{ itemId: "song", sequence: 0, at: 0 }]);
+    tgt.itemTimeEdits = [{ itemId: "song", sequence: 0, startedAt: iso(30_000), editedAt: iso(0) }];
+    await serviceTimelineStore.upsert(tgt);
     const src = timeline("m-src", [{ itemId: "song", sequence: 0, at: 60_000 }]);
     src.itemTimeEdits = [
       { itemId: "song", sequence: 0, startedAt: iso(90_000), editedAt: iso(0) },
@@ -117,6 +119,7 @@ describe("item time corrections a merge cannot keep", () => {
     assert.equal(said.length, 1, lines.join("\n"));
     assert.match(said[0], /song#0/);
     assert.match(said[0], /ghost#3/);
+    assert.deepEqual((await serviceTimelineStore.get("m-tgt"))?.itemTimeEdits?.map((e) => e.startedAt), [iso(30_000)], "the target keeps its own");
   });
 
   it("a merge that keeps every correction says nothing about them", async (t) => {
