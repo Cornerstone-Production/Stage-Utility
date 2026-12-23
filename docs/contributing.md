@@ -791,7 +791,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
 | `renderer/lib/mask-field.ts` | A secret input over a stored credential: empty, the mask as its placeholder, Backspace to clear | `secretInputProps` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
-| `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
+| `renderer/lib/report-failure.ts` | A failure the operator is told about; a History edit the server refused for a service that is recording (its sentence alone, nothing logged) | `reportFailure` (toast and `/log`), `logFailure`, `reportEditFailure`, `refusalSentence` |
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry; spreading out clients that failed together | `nextRetryDelay`, `withJitter` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
@@ -805,6 +805,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/main/use-record-live.ts` | Is this History record the one a recorder is writing now? (an open record is not, on its own) | `useRecordLive`, `isRecordLive` |
 | `renderer/settings/sections/param-fields.tsx` | One automation param rendered from its spec, a key-value table, or an action's whole param block (the rule editor, the New cue dialog and the layout editor's Button inspector all call these) | `ParamField`, `ActionParamsFields`, `seededParams`, `hasCustomParamsPicker`, `Row` |
 | `renderer/test-dom.ts` | A renderer test waiting for React, or setting the page's clock to its fixture's day | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper. `pinPageClock` for dated fixtures that render anything reading the page's clock |
+| `scripts/release-tag-test-helpers.ts` | Running a workflow step's shell in a test: what it called, in order (it records, it is not a sandbox: `escapesIn` refuses what it cannot stop); a GitHub URL sent to a local repository; git with no global config | `StepJail`, `runJailed`, `escapesIn`, `gitRewrite`, `gitEnv`, `git` |
 
 ## Live data and storage
 

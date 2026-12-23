@@ -111,9 +111,12 @@ describe("a recorder tick while a History merge is running", () => {
     await tick("2026-10-18T18:10:00.000Z", "occ-c", "other"); // and B
     for (let i = 0; i < 100 && !((await rec.store.get(keyA)) && (await rec.store.get(keyB))); i++) await settle();
     assert.ok((await rec.store.get(keyA)) && (await rec.store.get(keyB)), "setup: the two services were never saved");
-    // The source open again in the recorders, then quiet past the service gap: held, not live.
+    // The source resumed in the recorders and closed again: each still holds
+    // its record (the taper and a resume read it), closed. One still open is
+    // refused a merge (assertNotLive), so it never reaches the mark.
     if (opts.sourceOpen) {
       await tick("2026-10-18T20:00:00.000Z", "occ-a", "doors");
+      await tick("2026-10-18T20:01:00.000Z", "occ-a", null);
       assert.equal(rec.getCurrent()?.serviceKey, keyA, "setup: the source is not this recorder's record");
     }
     // Long enough after that occ-c is no longer live.
