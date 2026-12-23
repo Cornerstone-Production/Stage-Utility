@@ -1000,8 +1000,9 @@ class SampleArchive {
    * again, counting copies (a write the last process did not see finish may
    * have landed after it, and a start cut short in the middle of this leaves the
    * file to run again). A row that cannot be written now leaves the file for
-   * the next start. A line that does not read keeps the file aside, renamed,
-   * never deleted. Says what it did on [archive] lines and returns it.
+   * the next start. Lines that do not read, and rows for a folder that is
+   * gone, are written to a file set aside beside it, never deleted, before the
+   * file is removed. Says what it did on [archive] lines and returns it.
    */
   async recoverExitRows(): Promise<ExitRowsRecovery> {
     const out: ExitRowsRecovery = { recovered: 0, alreadyOnDisk: 0, failed: 0, folderGone: 0, unreadable: 0, keptAs: null, readError: null };
