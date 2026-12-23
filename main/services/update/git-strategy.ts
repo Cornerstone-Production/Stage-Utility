@@ -6,7 +6,7 @@ import * as path from "node:path";
 import type { UpdateStatus } from "../../types/stage.js";
 import { summarizeChangelog } from "../changelog.js";
 import { errorMessage } from "../errors.js";
-import { latestOnTrack, newerThan, unpublishedTags } from "../release-tags.js";
+import { latestOnTrack, newerThan, releaseTagOf, unpublishedTags } from "../release-tags.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { logUpdateEvent } from "../update-log.js";
 import type { InstallKind } from "./install-kind.js";
@@ -69,6 +69,8 @@ export class GitStrategy implements UpdateStrategy {
 interface CheckoutIo {
   git(args: string[], timeoutMs?: number): Promise<string>;
   fetchReleases(): Promise<ReleaseInfo[]>;
+  /** The version this process started with (app-version.ts pkgVersion). */
+  running(): string;
 }
 
 /**
@@ -95,29 +97,37 @@ export class CheckoutCheck {
     const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
     const upstream = `origin/${branch}`;
     const allTags = await this.trackTags(branch, true);
-    const currentSha = await git(["rev-parse", "--short", "HEAD"]);
-    const currentDate = await git(["show", "-s", "--format=%cI", "HEAD"]);
     // One request serves both the hold and the notes; a track with no tags needs neither.
     const { tags, releases } =
       allTags.length > 0 ? await this.publishedTags(allTags, branch) : { tags: allTags, releases: null };
 
     const target = latestOnTrack(tags, branch);
     const tagBased = target !== null;
-    // The newest tag at or behind HEAD: what this box is actually running.
-    const currentTag = tagBased
+    // The newest tag at or behind HEAD.
+    const headTag = tagBased
       ? (await git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"]).catch(() => "")) || null
       : null;
+    // What this box runs: HEAD, unless an update moved HEAD to another release and
+    // failed before the restart (update.sh moves first, then installs and builds).
+    // Then it is the release this process started on, and everything below is
+    // counted from there, so the release that failed is still offered.
+    const runningTag = releaseTagOf(this.io.running());
+    const moved = headTag !== null && runningTag !== null && runningTag !== headTag && allTags.includes(runningTag);
+    const currentRef = moved ? runningTag : "HEAD";
+    const currentTag = moved ? runningTag : headTag;
+    const currentSha = await git(["rev-parse", "--short", currentRef]);
+    const currentDate = await git(["show", "-s", "--format=%cI", currentRef]);
 
     const targetRef = target ? target.tag : upstream;
     const latestSha = await git(["rev-parse", "--short", targetRef]);
     const latestDate = await git(["show", "-s", "--format=%cI", targetRef]);
-    const behind = Number.parseInt(await git(["rev-list", "--count", `HEAD..${targetRef}`]).catch(() => "0"), 10) || 0;
+    const behind = Number.parseInt(await git(["rev-list", "--count", `${currentRef}..${targetRef}`]).catch(() => "0"), 10) || 0;
     const releasesBehind = tagBased ? newerThan(tags, branch, currentTag).length : 0;
     // Commits on top of the newest release, none of them released yet: a clone built
     // past it. Not a failure, and nothing to install until the next release.
     const aheadOfRelease =
       target !== null && behind === 0 && currentTag === target.tag &&
-      (Number.parseInt(await git(["rev-list", "--count", `${targetRef}..HEAD`]).catch(() => "0"), 10) || 0) > 0;
+      (Number.parseInt(await git(["rev-list", "--count", `${targetRef}..${currentRef}`]).catch(() => "0"), 10) || 0) > 0;
     if (aheadOfRelease && this.aheadLogged !== target.tag) {
       logUpdateEvent(scrub(`this install is newer than ${target.tag}, the latest release on ${branch}; it will update at the next one`));
     }
@@ -135,7 +145,7 @@ export class CheckoutCheck {
     // notice (the release workflow's own version bump is not news). Scoped to the
     // target: commits awaiting release are not what Update brings.
     const pending =
-      behind > 0 ? summarizeChangelog((await git(["log", "--no-merges", "--format=%s", `HEAD..${targetRef}`])).split("\n")) : [];
+      behind > 0 ? summarizeChangelog((await git(["log", "--no-merges", "--format=%s", `${currentRef}..${targetRef}`])).split("\n")) : [];
 
     // The grouping the "Updated to" dialog renders exists only in the release
     // notes, so a checkout reads them too. A failure costs the grouping, not the

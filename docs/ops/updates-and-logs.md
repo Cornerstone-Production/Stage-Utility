@@ -264,6 +264,14 @@ memory, so nothing breaks until it restarts. Before restarting it, finish the up
 by hand in the checkout, as the account the service runs as: `npm ci --include=dev &&
 npm run build`, then restart from Settings → Advanced → Updates.
 
+### After an update fails
+
+The update script moves the checkout to the release before it installs and builds, so
+a run that fails at `npm ci` or the build leaves the checkout on the new release under
+a server still running the old one. On a git checkout, Settings → Advanced → Updates
+reports what the server runs, the version it started with, rather than what the
+checkout now names, and the release that failed is still offered.
+
 ### Automatic updates
 
 Settings → Advanced → Updates can install a new release on its own: **Install**

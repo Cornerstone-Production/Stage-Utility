@@ -95,6 +95,7 @@ export class Updater {
     this.checkout = new CheckoutCheck({
       git: (args, timeoutMs) => this.git(args, timeoutMs),
       fetchReleases: () => this.fetchReleases(),
+      running: () => this.version(),
     });
     this.packaged = new PackagedCheck(this.kind, {
       fetchReleases: () => this.fetchReleases(),
