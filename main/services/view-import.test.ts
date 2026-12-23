@@ -1005,7 +1005,7 @@ describe("presets", () => {
     assert.deepEqual(stored.map((x) => (x === null ? null : x.id)), ["p0", null, "p1"]);
     // The list's read after the import does not say it again.
     readablePresets(stored);
-    assert.equal(lines.filter((l) => l.includes("saved layout entry")).length, 1, JSON.stringify(lines));
+    assert.equal(lines.filter((l) => l.includes("presets.json entry")).length, 1, JSON.stringify(lines));
   });
 
   test("Replace overwrites it, and does not duplicate the id", async () => {

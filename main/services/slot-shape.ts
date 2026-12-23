@@ -230,7 +230,7 @@ export function isSavedLayout(p: unknown, i: number, all: readonly unknown[]): p
   const shape = notALayout(p);
   const nth = all.slice(0, i).filter((q) => !isRecord(q) && notALayout(q) === shape).length + 1;
   if (firstTime(`preset|${shape}|${nth}`)) {
-    console.warn(`[slots] saved layout entry ${scrub(i + 1)} is ${scrub(shape)}, not a saved layout, and is left out; it stays saved as it is`);
+    console.warn(`[slots] presets.json entry ${scrub(i + 1)} is ${scrub(shape)}, not a saved layout, and is left out; it stays saved as it is`);
   }
   return false;
 }

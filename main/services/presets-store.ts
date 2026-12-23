@@ -2,9 +2,9 @@
 
 import type { SlotPreset } from "../types/stage.js";
 import { DataStore } from "./data-store.js";
-import { asArray, checked, restoredAround } from "./restore-check.js";
+import { asArray, checked, checkingOnDiskNow, restoredAround } from "./restore-check.js";
 import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
-import { slotReadProblem } from "./slot-shape.js";
+import { isSavedLayout, slotReadProblem } from "./slot-shape.js";
 
 /** Longest name a saved layout may carry. */
 export const MAX_PRESET_NAME = 80;
@@ -18,8 +18,11 @@ export const MAX_PRESET_NAME = 80;
  *  the backup holds them, recalling that layout refused until it is saved over.
  *  Each on one [config-snapshot] line. */
 const restoreCheck = checked((raw) =>
-  asArray(raw, "the presets").flatMap((p, i) => {
+  asArray(raw, "the presets").flatMap((p, i, all) => {
     const what = `preset ${i + 1}`;
+    // At boot, an entry that is not a saved layout is said by the readers' own
+    // line, once: they leave it out and every save keeps it, as the boot does.
+    if (checkingOnDiskNow() && !isSavedLayout(p, i, all)) return [];
     if (!isRecord(p) || typeof p.id !== "string" || !p.id) {
       restoredAround("slots", what, p, "not a saved layout with an id; left out");
       return [];

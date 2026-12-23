@@ -106,6 +106,18 @@ describe("a saved layout beside an entry that is not one", () => {
     });
   }
 
+  it("says a null entry once a boot, in one line, across the boot check, three list reads and a rename", async (t) => {
+    // The boot's stored-file check and the readers each said it, in their own words.
+    resetSkippedSlotLog();
+    const lines = captureConsole(t, "log", "warn", "error");
+    const { configSnapshot } = await import("./config-snapshot.js");
+    await configSnapshot.checkOnDisk();
+    for (let i = 0; i < 3; i++) readablePresets(await stageController.listPresets());
+    await stageController.renamePreset("p2", "Renamed");
+    const said = lines.filter((l) => /preset|saved layout/i.test(l) && /null/.test(l));
+    assert.deepEqual(said, ["[slots] presets.json entry 2 is null, not a saved layout, and is left out; it stays saved as it is"]);
+  });
+
   it("reorder keeps two saved layouts that share an id, or have none, rather than one of each", async (t) => {
     // Keyed by id, the reorder kept only the last of each: a save that deleted
     // saved layouts.
@@ -136,7 +148,7 @@ describe("a saved layout beside an entry that is not one", () => {
     await presetsStore.save(FILE as unknown as SlotPreset[]);
     await stageController.deletePreset("p1");
     readablePresets(await stageController.listPresets());
-    const said = lines.filter((l) => l.includes("saved layout entry"));
-    assert.deepEqual(said, ["[slots] saved layout entry 2 is null, not a saved layout, and is left out; it stays saved as it is"]);
+    const said = lines.filter((l) => l.includes("presets.json entry"));
+    assert.deepEqual(said, ["[slots] presets.json entry 2 is null, not a saved layout, and is left out; it stays saved as it is"]);
   });
 });

@@ -15,7 +15,7 @@ it("a non-record entry is left out and logged once", (t) => {
   const input = [null, 7, "oops", [], good] as unknown as SlotPreset[];
   assert.deepEqual(readablePresets(input), [good]);
   assert.equal(lines.length, 4, lines.join("\n"));
-  for (const l of lines) assert.match(l, /^\[slots\] saved layout entry \d is .+, not a saved layout/);
+  for (const l of lines) assert.match(l, /^\[slots\] presets.json entry \d is .+, not a saved layout/);
   // The same bad entries on the next read are not said again.
   readablePresets(input);
   assert.equal(lines.length, 4, "said again on a second read");
