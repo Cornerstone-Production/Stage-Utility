@@ -257,8 +257,10 @@ describe("deleteServiceRecords", () => {
   });
 
   it("releases every recorder, so the delete is not written back", async () => {
+    // Closed and still held, as each recorder keeps its last record (one
+    // still open is refused: see the open-record tests).
     for (const [, r] of RECORDERS) {
-      r.current = { serviceKey: LIVE_KEY };
+      r.current = { serviceKey: LIVE_KEY, endedAt: "2026-07-26T12:00:00.000Z" };
       r.currentKey = LIVE_KEY;
       r.dirty = true;
       r.persistTimer = setTimeout(() => {}, 60_000);
@@ -345,7 +347,7 @@ describe("editServiceWindow and recalcAttendance", () => {
     // Without forget(), this pending persist fires and writes the untrimmed
     // record straight back over the trimmed one.
     const att = attendanceRecorder as unknown as Held;
-    att.current = { serviceKey: LIVE_KEY };
+    att.current = { serviceKey: LIVE_KEY, endedAt: "2026-07-26T12:00:00.000Z" }; // closed, in its taper
     att.currentKey = LIVE_KEY;
     att.dirty = true;
     att.persistTimer = setTimeout(() => {}, 60_000);
@@ -442,7 +444,7 @@ describe("editServiceWindow and recalcAttendance", () => {
 
   it("recalcAttendance releases the recorder too", async () => {
     const att = attendanceRecorder as unknown as Held;
-    att.current = { serviceKey: LIVE_KEY };
+    att.current = { serviceKey: LIVE_KEY, endedAt: "2026-07-26T12:00:00.000Z" }; // closed, in its taper
     att.currentKey = LIVE_KEY;
     att.dirty = true;
     att.persistTimer = setTimeout(() => {}, 60_000);

@@ -1793,6 +1793,18 @@ export class StageController {
     this.leftLive = left;
   }
 
+  /**
+   * Why fetchLive is, or is not, giving the recorders a reading: the same three
+   * tests, in the same order, as its early returns and its catch. Read-only; for
+   * a caller that must say why nothing is ticking (History's refusal of an edit
+   * to a recording that is still open).
+   */
+  liveFeedState(): "off" | "no-plan" | "unreachable" | "reading" {
+    if (!pcoHttp.configured) return "off";
+    if (!this.state.serviceTypeId || !this.state.planId) return "no-plan";
+    return this.liveStale ? "unreachable" : "reading";
+  }
+
   /** Whether Planning Center's live reading is current: always without Planning
    *  Center or a followed plan; with them, once a read has succeeded and none has
    *  failed since. */

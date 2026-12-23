@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
-import { git } from "./release-tag-test-helpers.ts";
+import { git, gitRewrite } from "./release-tag-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW = path.join(HERE, "..", ".github", "workflows", "kiosk-image.yml");
@@ -53,9 +53,7 @@ describe("the Pi image's pi-gen", () => {
         PATH: process.env.PATH ?? "",
         HOME: dir,
         PI_GEN_SHA: pinned,
-        GIT_CONFIG_COUNT: "1",
-        GIT_CONFIG_KEY_0: `url.file://${origin}.insteadOf`,
-        GIT_CONFIG_VALUE_0: PI_GEN,
+        ...gitRewrite([[`file://${origin}`, PI_GEN]]),
       },
     });
     assert.equal(r.status, 0, r.stdout + r.stderr);

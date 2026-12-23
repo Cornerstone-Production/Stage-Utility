@@ -18,5 +18,10 @@
     "commit": "f5e2abdca",
     "betaOnly": true,
     "reason": "The move on import and the repeated [slots] line came with a5a164233 in this cycle; on v1.31.1 the import failed on such an entry, so it never moved."
+  },
+  {
+    "commit": "f44b38d5e",
+    "betaOnly": true,
+    "reason": "The timer move it reports on was added in this cycle (12d734a10); nothing to fix on the last stable release."
   }
 ]
