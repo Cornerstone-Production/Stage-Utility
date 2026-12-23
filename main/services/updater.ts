@@ -209,9 +209,16 @@ export class Updater {
   /** GitHub's releases list could not be read at the last try: since when, and when it last could. */
   private releasesUnreadable: UpdateStatus["releasesUnreadable"] = undefined;
   private releasesReadAt: string | null = null;
-  /** The one time a check stamps everything it learns with, while it runs: when it
-   *  read the releases and when it checked are the same moment, not two clocks. */
-  private checkAt: string | null = null;
+  /** The one time a check stamps everything it learns with, while it runs: taken at
+   *  its first read of GitHub (or its end, when it reads none), so when it read the
+   *  releases and when it checked are the same moment, not two clocks. */
+  private checkStamp: { at: string | null } | null = null;
+
+  /** Now, as the running check's stamp when there is one. */
+  private stampNow(): string {
+    const now = () => new Date().toISOString();
+    return this.checkStamp ? (this.checkStamp.at ??= now()) : now();
+  }
 
   /**
    * Every read of GitHub's releases, the check's and a track switch's. Whether it
@@ -240,10 +247,10 @@ export class Updater {
         logUpdateEvent(`cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can — ${scrubCause(errorMessage(err))}`);
       }
       // The cause shown is the latest one; the line above is said once per outage.
-      this.releasesUnreadable = { since: this.releasesUnreadable?.since ?? this.checkAt ?? new Date().toISOString(), lastReadAt: this.releasesReadAt, ...why };
+      this.releasesUnreadable = { since: this.releasesUnreadable?.since ?? this.stampNow(), lastReadAt: this.releasesReadAt, ...why };
       throw err;
     }
-    this.releasesReadAt = this.checkAt ?? new Date().toISOString();
+    this.releasesReadAt = this.stampNow();
     if (this.releasesUnreadable) {
       this.releasesUnreadable = undefined;
       logUpdateEvent("GitHub's releases can be read again; checking for updates as usual");
@@ -339,8 +346,8 @@ export class Updater {
     if (this.status.phase === "updating") return this.getStatus();
     this.status.phase = "checking";
     this.status.error = null;
-    const checkAt = new Date().toISOString();
-    this.checkAt = checkAt;
+    const stamp: { at: string | null } = { at: null };
+    this.checkStamp = stamp;
     let found: { fields: Partial<UpdateStatus>; error: string | null };
     try {
       // getStatus reads the last attempt synchronously; this read fills the store.
@@ -359,7 +366,7 @@ export class Updater {
       ...this.status,
       ...found.fields,
       version: this.version(),
-      lastCheckedAt: checkAt,
+      lastCheckedAt: this.stampNow(),
       // Read now, not at the start: an apply can launch while the check
       // awaits, and the phase is then the run's. The result is kept, since a
       // failed or deferred-restart apply leaves this process to pin from it.
@@ -367,7 +374,7 @@ export class Updater {
       error: found.error,
     };
     // A track switch's read after this is stamped with its own time.
-    if (this.checkAt === checkAt) this.checkAt = null;
+    if (this.checkStamp === stamp) this.checkStamp = null;
     this.broadcast();
     return this.getStatus();
   }
