@@ -48,7 +48,7 @@ function run(tags: string[] | "fails") {
   });
   const j = jail;
   j.file(j.dir, "scripts/release-level.sh", "echo minor");
-  const r = j.run(versionStep(), { cwd: j.dir, env: { GITHUB_REF_NAME: "main" } });
+  const r = j.run(versionStep(), { cwd: j.dir, env: { GITHUB_REF_NAME: "main" }, name: "Decide the version", noBuild: true });
   const outputs = Object.fromEntries(r.outputs.map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
   const calls = j.calls();
   return { status: r.status, out: r.out, outputs, levels: calls.filter((c) => c[0] === "scripts/release-level.sh"), tagLists: calls.filter((c) => c[0] === "git" && c[1] === "tag") };

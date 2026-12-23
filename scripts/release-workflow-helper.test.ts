@@ -9,7 +9,6 @@
 // without the script, so a gate that no longer looks at the file goes red.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -20,7 +19,7 @@ import { parse } from "yaml";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { isRecord } from "../main/types/is-record.ts";
-import { evaluate, gitRewrite, pushedTag, signableTree, signedSet, StepJail, stepEnv } from "./release-tag-test-helpers.ts";
+import { assertNoEscapes, evaluate, git, gitRewrite, pushedTag, runJailed, shellCommands, signableTree, signedSet, StepJail, stepEnv } from "./release-tag-test-helpers.ts";
 
 const KEY = testSigningKey();
 
@@ -85,12 +84,13 @@ function runArchBuilds(): ArchBuild[] {
   });
   try {
     jail.file(tree, "helper/macos/build-app.sh", 'mkdir -p "$OUT/StageUtilityOutput.app/Contents/MacOS"; echo "$2" > "$OUT/StageUtilityOutput.app/Contents/MacOS/StageUtilityOutput"');
-    // The one absolute path in the step, stood in for like the rest.
+    // The one absolute path in the step (allowed by name in ESCAPES_ALLOWED), stood in for like the rest.
+    assertNoEscapes(actionBuild.run, { name: actionBuild.name! });
     const script = actionBuild.run.replaceAll("/usr/libexec/PlistBuddy", "PlistBuddy");
     const temp = path.join(tree, "tmp");
     archBuildsRun = ["arm64", "x86_64"].map((arch) => {
       const before = jail.calls().length;
-      const r = jail.run(script, { cwd: tree, env: { RUNNER_TEMP: temp, ARCH: arch, V: "1.2.3" } });
+      const r = jail.run(script, { cwd: tree, env: { RUNNER_TEMP: temp, ARCH: arch, V: "1.2.3" }, name: actionBuild.name! });
       const dir = path.join(tree, String(upload?.with?.["path"]).replace("${{ inputs.arch }}", arch));
       const files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
       const codesign = jail.calls().slice(before).filter((c) => c[0] === "codesign").map((c) => c.slice(1));
@@ -107,50 +107,20 @@ const archBuilds = (j: Job): { step: Step; arch: string }[] =>
   (j.steps ?? []).filter((st) => st.uses?.startsWith(HELPER_ARCH)).map((step) => ({ step, arch: String(step.with?.["arch"]) }));
 const needsOf = (j: Job): string[] => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
 /**
- * The subcommand of every git call in a step's shell, read as the shell splits words:
- * quotes joined into their word and dropped, comments out, and `;`, `&`, `|`, `(`, `)`,
- * backticks and `$(` ending a word, inside double quotes too. So `git push`, `git "push"`,
- * `git -c user.name="A B" push` and `"$(git -C dir push)"` are all "push". For the one
- * property here that is read rather than run.
+ * The subcommand of every git call in a step's shell, read as the shell splits it
+ * (shellCommands: quotes joined and dropped, comments out, `$(` and backticks starting a
+ * command): `git push`, `git "push"`, `git -c user.name="A B" push` and `"$(git -C dir
+ * push)"` are all "push". For the one property here that is read rather than run.
  */
 function gitSubcommands(run: string): string[] {
-  const words: string[] = [];
-  let word = "";
-  let quote = "";
-  let started = false;
-  const end = () => {
-    if (started) words.push(word);
-    word = "";
-    started = false;
-  };
-  for (let i = 0; i < run.length; i++) {
-    const c = run[i]!;
-    if (quote === "'") {
-      if (c === "'") quote = "";
-      else word += c;
-    } else if (quote === '"' && c !== '"' && !(c === "$" && run[i + 1] === "(") && c !== ")" && c !== "`") {
-      word += c;
-    } else if (c === "'" || c === '"') {
-      quote = quote === c ? "" : c;
-      started = true;
-    } else if (c === "#" && !started && quote === "") {
-      while (i < run.length && run[i] !== "\n") i++;
-      end();
-    } else if (/[\s;&|()`]/.test(c) || (c === "$" && run[i + 1] === "(")) {
-      end();
-    } else {
-      word += c;
-      started = true;
-    }
-  }
-  end();
   const found: string[] = [];
-  words.forEach((w, i) => {
-    if (w !== "git") return;
-    let at = i + 1;
+  for (const words of shellCommands(run)) {
+    let at = words.findIndex((w) => !/^(!|if|then|elif|else|do|while|until|[A-Za-z_][A-Za-z0-9_]*=.*)$/.test(w));
+    if (at < 0 || words[at] !== "git") continue;
+    at++;
     while (at < words.length && words[at]!.startsWith("-")) at += ["-c", "-C"].includes(words[at]!) ? 2 : 1;
     if (at < words.length) found.push(words[at]!);
-  });
+  }
   return found;
 }
 /**
@@ -207,8 +177,8 @@ describe("the helper job is gated on the build script being in the tree", () => 
         }
         const out = path.join(tree, "output");
         fs.writeFileSync(out, "");
-        const r = spawnSync("bash", ["-c", script], { cwd: tree, env: { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: out, V: "1.2.3" }, encoding: "utf8" });
-        assert.equal(r.status, 0, r.stderr);
+        const r = runJailed(script, { cwd: tree, env: { GITHUB_OUTPUT: out, V: "1.2.3" }, name: probe.name! });
+        assert.equal(r.status, 0, r.out);
         assert.equal(fs.readFileSync(out, "utf8").trim(), `present=${expected}`, `with${withScript ? "" : "out"} the script`);
       } finally {
         fs.rmSync(tree, { recursive: true, force: true });
@@ -267,7 +237,7 @@ describe("the helper job is gated on the build script being in the tree", () => 
       assert.ok(toolchain?.run, "no step reads the Xcode version");
       const jail = new StepJail({ stubs: { xcodebuild: '[ "$*" = -version ] || exit 2; printf "Xcode 16.4\\nBuild version 16F6\\n"' } });
       try {
-        const r = jail.run(toolchain.run, { cwd: jail.dir });
+        const r = jail.run(toolchain.run, { cwd: jail.dir, name: toolchain.name! });
         assert.equal(r.status, 0, r.out);
         assert.deepEqual(r.outputs, ["xcode=Xcode-16.4-Build-version-16F6"], "the cache key is not the selected Xcode's version");
         assert.deepEqual(jail.calls().filter((c) => c[0] === "xcodebuild"), [["xcodebuild", "-version"]]);
@@ -298,10 +268,10 @@ describe("the helper job is gated on the build script being in the tree", () => 
       assert.equal(last.if, undefined);
       // Every build step's outcome reaches it.
       assert.deepEqual(last.env?.["OUTCOMES"], archBuilds(job).map(({ arch }) => `${arch}=\${{ steps.${arch}.outcome }}`).join(" "));
-      const run = (OUTCOMES: string) => spawnSync("bash", ["-c", last.run!], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", OUTCOMES } });
+      const run = (OUTCOMES: string) => runJailed(last.run!, { cwd: os.tmpdir(), env: { OUTCOMES }, name: last.name! });
       const failed = run("arm64=success x86_64=failure");
       assert.equal(failed.status, 1, "a failed x86_64 build left the job green");
-      assert.match(failed.stdout, /::error title=Mac output helper::the x86_64 build did not succeed/);
+      assert.match(failed.out, /::error title=Mac output helper::the x86_64 build did not succeed/);
       assert.equal(run("arm64=cancelled x86_64=success").status, 1);
       assert.equal(run("arm64=success x86_64=success").status, 0);
       // The fallback skips what the helper job built.
@@ -354,10 +324,10 @@ describe("the Intel fallback builds what the helper job did not", () => {
       fs.writeFileSync(path.join(dir, "StageUtilityOutput-x86_64.zip"), "x");
       const out = path.join(tree, "out");
       fs.writeFileSync(out, "");
-      const r = spawnSync("bash", ["-c", probe.run], { cwd: tree, encoding: "utf8", env: { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: out, ARCHES: String(fallback.env?.["ARCHES"]) } });
-      assert.equal(r.status, 0, r.stderr);
+      const r = runJailed(probe.run, { cwd: tree, env: { GITHUB_OUTPUT: out, ARCHES: String(fallback.env?.["ARCHES"]) }, name: probe.name! });
+      assert.equal(r.status, 0, r.out);
       assert.deepEqual(fs.readFileSync(out, "utf8").trim().split("\n").sort(), ["arm64=true", "x86_64=false"]);
-      assert.match(r.stdout, /\[release\] building arm64 on the Intel fallback/);
+      assert.match(r.out, /\[release\] building arm64 on the Intel fallback/);
       assert.equal(fs.existsSync(dir), false, "the downloaded zips are left where a build could pick them up");
     } finally {
       fs.rmSync(tree, { recursive: true, force: true });
@@ -472,12 +442,12 @@ describe("the helper's download reaches the release", () => {
    */
   function runCreate(
     populate: (tree: string) => void,
-    { pre = "true", latest = "", edit }: { pre?: string; latest?: string; edit?: (assets: string[]) => string[] } = {},
+    { pre = "true", latest = "", edit, gh = "exit 0" }: { pre?: string; latest?: string; edit?: (assets: string[]) => string[]; gh?: string } = {},
   ): { status: number | null; err: string; attached: string[]; args: string[]; gh: string[][]; notes: string } {
     assert.ok(create?.run, "no create step");
     assert.ok(choose?.run, "no step chooses the assets");
     const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-create-"));
-    const jail = new StepJail({ real: ["git", "openssl"], stubs: { gh: "exit 0", node: "exit 0" } });
+    const jail = new StepJail({ real: ["git", "openssl"], stubs: { gh, node: "exit 0" } });
     try {
       fs.mkdirSync(path.join(tree, "dist"));
       for (const n of ["stage-utility-1.2.3-linux-x64.tar.gz", "stage-utility-1.2.3-darwin-arm64.tar.gz"]) fs.writeFileSync(path.join(tree, "dist", n), "x");
@@ -491,13 +461,13 @@ describe("the helper's download reaches the release", () => {
       const notes = path.join(tree, "notes.md");
       const script = create.run!.replaceAll("/tmp/notes.md", notes);
       const env = { GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: pre, LATEST: latest, RUNNER_TEMP: tree, COMMIT: commit };
-      const chosen = jail.run(choose.run!, { cwd: tree, env });
+      const chosen = jail.run(choose.run!, { cwd: tree, env, name: choose.name!, noBuild: true });
       assert.equal(chosen.status, 0, chosen.out);
       if (edit) {
         const list = path.join(tree, "release-assets");
         fs.writeFileSync(list, edit(fs.readFileSync(list, "utf8").split("\n").filter(Boolean)).map((a) => `${a}\n`).join(""));
       }
-      const r = jail.run(script, { cwd: tree, env });
+      const r = jail.run(script, { cwd: tree, env, name: CREATE, noBuild: true });
       const gh = jail.calls().filter((c) => c[0] === "gh");
       const args = gh.flatMap((c) => c.slice(1));
       return { status: r.status, err: r.out, attached: args.filter((a) => !a.startsWith("-") && /\.(tar\.gz|zip|sha256)$/.test(a)).sort(), args, gh, notes };
@@ -547,6 +517,19 @@ describe("the helper's download reaches the release", () => {
     assert.equal(r.status, 0, r.err);
     assert.ok(given.includes(`${dir}/${HELPER_FILES[0]}`) && !given.includes(dropped), given.join(" "));
     assert.deepEqual(r.gh, [["gh", "release", "create", "v1.2.3", "--verify-tag", "--title", "v1.2.3", "--notes-file", r.notes, "--prerelease", ...given]]);
+  });
+
+  // A create GitHub refuses is a release that does not exist: the step fails, so the job
+  // stops there and nothing after it (the tap) runs for a release that is not out.
+  it("fails when gh release create fails, and no later step of the job runs after it", () => {
+    const r = runCreate(() => undefined, { gh: '[ "$1 $2" = "release create" ] && { echo "HTTP 422: Validation Failed" >&2; exit 1; }; exit 0' });
+    assert.notEqual(r.status, 0, `a failed create read as published: ${r.err}`);
+    assert.doesNotMatch(r.err, /published v1\.2\.3/);
+    assert.equal(r.gh.length, 1, "the create was not the call that failed");
+    const steps = artifacts.steps ?? [];
+    const later = steps.slice(steps.findIndex((st) => st.name === CREATE) + 1);
+    assert.deepEqual(later.map((st) => st.name), ["Update the Homebrew tap"]);
+    for (const st of later) assert.doesNotMatch(st.if ?? "", /\b(always|failure|cancelled|success)\s*\(/, `${st.name} runs after a failed create`);
   });
 
   // A stopped stable release re-run after a newer one shipped must not take Latest back.
@@ -600,12 +583,15 @@ describe("the helper's download reaches the release", () => {
       assert.equal(check.env?.["RELEASE_RESULT"], "${{ needs.release.result }}");
       assert.equal(check.env?.["GATE_RESULT"], "${{ needs.helper-gate.result }}");
       assert.equal(check.env?.["PUBLISHED"], "${{ steps.existing.outputs.exists }}");
-      const r = spawnSync("bash", ["-c", check.run], {
+      // node for real (scripts/release-assets.ts), nothing else but the plumbing.
+      const r = runJailed(check.run, {
         cwd: tree,
-        encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre, RELEASE_RESULT: result, GATE_RESULT: gate, PUBLISHED: "false", RUNNER_TEMP: tree },
+        env: { ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre, RELEASE_RESULT: result, GATE_RESULT: gate, PUBLISHED: "false", RUNNER_TEMP: tree },
+        name: check.name!,
+        noBuild: true,
+        real: ["node"],
       });
-      return { status: r.status, out: r.stdout + r.stderr };
+      return { status: r.status, out: r.out };
     } finally {
       fs.rmSync(tree, { recursive: true, force: true });
     }
@@ -721,10 +707,7 @@ describe("a draft left by an interrupted create counts as not published", () => 
       const output = path.join(dir, "output");
       fs.writeFileSync(state, releases.map((r, i) => `${r} ${100 + i}\n`).join(""));
       fs.writeFileSync(output, "");
-      fs.writeFileSync(
-        path.join(dir, "gh"),
-        [
-          "#!/bin/bash",
+      const gh = [
           'echo "$*" >> "$GH_LOG"',
           'if [ -n "${VIEW_ERROR:-}" ]; then echo "$VIEW_ERROR" >&2; exit 1; fi',
           'drop() { grep -v -x "$1" "$STATE" > "$STATE.n"; mv "$STATE.n" "$STATE"; }',
@@ -746,16 +729,16 @@ describe("a draft left by an interrupted create counts as not published", () => 
           '    drop "$hit" ;;',
           '  *) echo "unexpected: $*" >&2; exit 2 ;;',
           "esac",
-          "",
-        ].join("\n"),
-        { mode: 0o755 },
-      );
-      const r = spawnSync("bash", ["-c", existing.run], {
-        encoding: "utf8",
-        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, GH_LOG: log, STATE: state, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: "1.2.3", ...(viewError ? { VIEW_ERROR: viewError } : {}) },
+        ].join("\n");
+      const r = runJailed(existing.run, {
+        cwd: dir,
+        name: existing.name!,
+        noBuild: true,
+        stubs: { gh },
+        env: { GH_LOG: log, STATE: state, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: "1.2.3", ...(viewError ? { VIEW_ERROR: viewError } : {}) },
       });
       const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-      return { status: r.status, out: r.stdout + r.stderr, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean), calls, left: fs.readFileSync(state, "utf8").split("\n").filter(Boolean) };
+      return { status: r.status, out: r.out, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean), calls, left: fs.readFileSync(state, "utf8").split("\n").filter(Boolean) };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -846,26 +829,24 @@ describe("a stable release is Latest only when it is the newest", () => {
       const log = path.join(dir, "gh.log");
       fs.writeFileSync(output, "");
       PAGES.forEach((page, i) => fs.writeFileSync(path.join(dir, `page${i}.json`), JSON.stringify(page)));
-      fs.writeFileSync(
-        path.join(dir, "gh"),
-        [
-          "#!/bin/bash",
+      const gh = [
           'echo "$*" >> "$GH_LOG"',
           '[ -z "${FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }',
           '[ "$1" = api ] || { echo "unexpected: $*" >&2; exit 2; }',
           "paginate=false; jq=''",
           'while [ $# -gt 0 ]; do case "$1" in --paginate) paginate=true ;; --jq) jq=$2; shift ;; esac; shift; done',
           'for page in "$PAGES"/page*.json; do jq -r "$jq" "$page"; [ "$paginate" = true ] || break; done',
-          "",
-        ].join("\n"),
-        { mode: 0o755 },
-      );
-      const r = spawnSync("bash", ["-c", step.run], {
+      ].join("\n");
+      // jq for real behind gh (it applies the --jq filter), node for real (scripts/release-latest.ts).
+      const r = runJailed(step.run, {
         cwd: path.join(HERE, ".."),
-        encoding: "utf8",
-        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, GH_LOG: log, PAGES: dir, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: version, ...(fail ? { FAIL: "1" } : {}) },
+        name: step.name!,
+        noBuild: true,
+        real: ["jq", "node"],
+        stubs: { gh },
+        env: { GH_LOG: log, PAGES: dir, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: version, ...(fail ? { FAIL: "1" } : {}) },
       });
-      return { status: r.status, out: r.stdout + r.stderr, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean) };
+      return { status: r.status, out: r.out, outputs: fs.readFileSync(output, "utf8").split("\n").filter(Boolean) };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -950,7 +931,7 @@ describe("the archives are built beside the helper, not after it", () => {
     try {
       jail.file(tree, "scripts/build-artifacts.sh");
       for (const st of steps.slice(0, smoke).filter((x) => x.run)) {
-        const r = jail.run(st.run!, { cwd: tree, env: stepEnv(st.env, { "needs.release.outputs.version": "1.2.3" }) });
+        const r = jail.run(st.run!, { cwd: tree, env: stepEnv(st.env, { "needs.release.outputs.version": "1.2.3" }), name: st.name! });
         assert.equal(r.status, 0, `${st.name}: ${r.out}`);
       }
       assert.deepEqual(jail.calls(), [
@@ -1001,7 +982,7 @@ describe("the archives are built beside the helper, not after it", () => {
       signedSet(tree, KEY, commit);
       // The Homebrew tap, a repository of its own on GitHub, here an empty local one.
       const tap = path.join(jail.dir, "tap.git");
-      spawnSync("git", ["init", "-q", "--bare", tap]);
+      git(jail.dir, ["init", "-q", "--bare", tap]);
       const values: Record<string, string> = {
         "github.token": "x",
         "secrets.STAGE_TAP_TOKEN": "x",
@@ -1026,7 +1007,7 @@ describe("the archives are built beside the helper, not after it", () => {
         "Update the Homebrew tap",
       ]);
       for (const st of ran) {
-        const r = jail.run(st.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md")), { cwd: tree, env: { ...env, ...stepEnv(st.env, values) } });
+        const r = jail.run(st.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md")), { cwd: tree, env: { ...env, ...stepEnv(st.env, values) }, name: st.name!, noBuild: true });
         assert.equal(r.status, 0, `${st.name}: ${r.out}`);
       }
       const calls = jail.calls();
@@ -1101,13 +1082,12 @@ describe("a release run releases its own ref", () => {
     assert.ok(step?.run);
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "su-release-target-"));
     try {
-      spawnSync("git", ["init", "-q"], { cwd: repo });
-      spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: repo });
+      git(repo, ["init", "-q"]);
+      git(repo, ["commit", "-q", "--allow-empty", "-m", "x"]);
+      // Only what the step is handed: not this process's environment, its HOME or any token.
       const run = (GITHUB_REF_NAME: string) => {
-        const out = path.join(repo, ".out");
-        fs.writeFileSync(out, "");
-        const r = spawnSync("bash", ["-c", step.run!], { cwd: repo, encoding: "utf8", env: { ...process.env, GITHUB_REF_NAME, GITHUB_SHA: "abc", GITHUB_OUTPUT: out } });
-        return { status: r.status, out: fs.readFileSync(out, "utf8"), err: r.stdout + r.stderr };
+        const r = runJailed(step.run!, { cwd: repo, env: { GITHUB_REF_NAME, GITHUB_SHA: "abc" }, name: step.name!, noBuild: true });
+        return { status: r.status, out: r.outputs.join("\n"), err: r.out };
       };
       assert.equal(run("beta").status, 0);
       assert.equal(run("main").status, 0);

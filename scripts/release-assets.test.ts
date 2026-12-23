@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 import { ARCHIVE_PLATFORMS, expectedAssets, jobsFor, missingAssets, missingLine } from "./release-assets.ts";
+import { runJailed } from "./release-tag-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `stage-utility-1.29.1-beta.5-${p}.tar.gz`);
@@ -101,15 +102,17 @@ describe("the release workflow's completeness check, on a release published alre
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-assets-"));
     try {
       fs.symlinkSync(HERE, path.join(dir, "scripts"));
-      fs.mkdirSync(path.join(dir, "bin"));
       fs.writeFileSync(path.join(dir, "present"), present.join("\n"));
-      fs.writeFileSync(path.join(dir, "bin", "gh"), `#!/bin/sh\ncat "${path.join(dir, "present")}"\n`, { mode: 0o755 });
-      const r = spawnSync("bash", ["-c", step.run], {
+      // In a jail: gh answers with the release's assets, node runs scripts/release-assets.ts for real.
+      const r = runJailed(step.run, {
         cwd: dir,
-        encoding: "utf8",
-        env: { PATH: `${path.join(dir, "bin")}:${process.env.PATH ?? ""}`, V: "1.29.1-beta.5", ARCHES: wf.jobs["artifacts"]?.env?.["ARCHES"] ?? "", PRE: pre, PUBLISHED: "true", RELEASE_RESULT: "success", RUNNER_TEMP: dir },
+        env: { V: "1.29.1-beta.5", ARCHES: wf.jobs["artifacts"]?.env?.["ARCHES"] ?? "", PRE: pre, PUBLISHED: "true", RELEASE_RESULT: "success", RUNNER_TEMP: dir },
+        name: step.name!,
+        noBuild: true,
+        real: ["node"],
+        stubs: { gh: `cat ${JSON.stringify(path.join(dir, "present"))}` },
       });
-      return { status: r.status, out: r.stdout + r.stderr };
+      return { status: r.status, out: r.out };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

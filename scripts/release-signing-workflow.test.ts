@@ -21,7 +21,7 @@ import { parse } from "yaml";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { FIRST_SIGNED } from "../main/services/release-tags.ts";
-import { evaluate, pushedTag, StepJail } from "./release-tag-test-helpers.ts";
+import { evaluate, git, pushedTag, runJailed, StepJail } from "./release-tag-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -245,9 +245,9 @@ describe("release.yml", () => {
     // Its shell, for real: a missing secret stops it, and the right one passes.
     const missing = runStep(check, {});
     assert.equal(missing.status, 1);
-    assert.match(missing.stderr, /::error title=Release signing::the RELEASE_SIGNING_KEY secret is not set/);
+    assert.match(missing.out, /::error title=Release signing::the RELEASE_SIGNING_KEY secret is not set/);
     const good = runStep(check, { RELEASE_SIGNING_KEY: KEY.privatePem });
-    assert.equal(good.status, 0, good.stdout + good.stderr);
+    assert.equal(good.status, 0, good.out);
   });
 
   it("signs in a job of its own that installs and runs nothing it does not list", () => {
@@ -278,7 +278,7 @@ describe("release.yml", () => {
       jail.file(tree, "scripts/release-manifest.sh", 'printf "v%s %s\\n" "$2" "$3"');
       jail.file(tree, "scripts/sign-release-assets.sh");
       const commit = taggedCommit();
-      const r = jail.run(signStep.run, { cwd: tree, env: { RELEASE_SIGNING_KEY: "a key", V: "1.2.3", COMMIT: commit } });
+      const r = jail.run(signStep.run, { cwd: tree, env: { RELEASE_SIGNING_KEY: "a key", V: "1.2.3", COMMIT: commit }, name: signStep.name!, noBuild: true });
       assert.equal(r.status, 0, r.out);
       assert.deepEqual(jail.calls(), [
         ["mkdir", "-p", "payloads"],
@@ -304,17 +304,16 @@ describe("release.yml", () => {
   function tagged(launcher: Buffer): void {
     payload("scripts/kiosk/kiosk-windows.ps1", launcher);
     fs.copyFileSync(KEY.publicFile(), path.join(tree, "scripts", "kiosk", "release-signing.pub.pem"));
-    const g = (args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd: tree, encoding: "utf8" });
-    for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "v"], ["tag", `v${cutting}`]]) assert.equal(g(args).status, 0, args.join(" "));
+    for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "v"], ["tag", `v${cutting}`]]) git(tree, args);
   }
 
   /** The commit v<cutting> is at in `tree`. */
-  const taggedCommit = () => spawnSync("git", ["rev-parse", `v${cutting}^{commit}`], { cwd: tree, encoding: "utf8" }).stdout.trim();
+  const taggedCommit = () => git(tree, ["rev-parse", `v${cutting}^{commit}`]);
 
-  /** A step's shell, run in `tree` with the signing script where the checkout has it. */
+  /** A step's shell, run in `tree` in a jail (git and openssl for real) with the signing script where the checkout has it. */
   function runStep(step: Step, env: Record<string, string>) {
     installSigner();
-    return run(["-c", step.run!], { V: "1.2.3", RUNNER_TEMP: tmp, ...env });
+    return runJailed(step.run!, { cwd: tree, env: { V: "1.2.3", RUNNER_TEMP: tmp, TMPDIR: tmp, ...env }, name: step.name ?? stepId(step), noBuild: true, real: ["git", "openssl"] });
   }
 
   /** The manifest script where the checkout has it. */
@@ -335,6 +334,26 @@ describe("release.yml", () => {
   const choose = artifacts.find((s) => s.name === "Choose the release's assets");
   const LAUNCHER = Buffer.from("Write-Output 'launcher'\n");
 
+  // A manifest that could not be written is not signed: the step fails before the signing
+  // script, and the upload after it (no status function) does not hand anything on.
+  it("fails, signing nothing, when the release manifest cannot be written, and uploads nothing after it", () => {
+    assert.ok(signStep?.run, "no signing step");
+    tagged(LAUNCHER);
+    const jail = new StepJail({ real: ["git"] });
+    try {
+      jail.file(tree, "scripts/release-manifest.sh", 'echo "release-manifest.sh: refused" >&2; exit 1');
+      jail.file(tree, "scripts/sign-release-assets.sh");
+      const r = jail.run(signStep.run, { cwd: tree, env: { RELEASE_SIGNING_KEY: "a key", V: "1.2.3", COMMIT: taggedCommit() }, name: signStep.name!, noBuild: true });
+      assert.notEqual(r.status, 0, `a manifest that was not written was signed: ${r.out}`);
+      assert.deepEqual(jail.calls().filter((c) => c[0].startsWith("scripts/")).map((c) => c[0]), ["scripts/release-manifest.sh"]);
+    } finally {
+      jail.dispose();
+    }
+    const later = sign.slice(sign.indexOf(signStep) + 1);
+    assert.deepEqual(later.map(stepId), ["uses actions/upload-artifact"]);
+    for (const st of later) assert.doesNotMatch(st.if ?? "", /\b(always|failure|cancelled|success)\s*\(/, `${stepId(st)} runs after a failed signing step`);
+  });
+
   it("signs the tagged launcher, not the workspace's, and the helper's zips after they are fetched", () => {
     assert.ok(signStep?.run);
     const download = sign.findIndex((s) => s.uses?.startsWith("actions/download-artifact@"));
@@ -346,7 +365,7 @@ describe("release.yml", () => {
     payload("helper-dist/StageUtilityOutput-arm64.zip", "arm");
     payload("helper-dist/StageUtilityOutput-x86_64.zip", "x86");
     const r = runSign(signStep, { RELEASE_SIGNING_KEY: KEY.privatePem });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.status, 0, r.out);
     assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["StageUtilityOutput-arm64.zip.sig", "StageUtilityOutput-x86_64.zip.sig", "kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig"]);
     assert.ok(crypto.verify("sha256", LAUNCHER, KEY.publicPem, fs.readFileSync(path.join(tree, "sig-dist", "kiosk-windows.ps1.sig"))), "the tagged launcher's signature");
     assert.ok(crypto.verify("sha256", Buffer.from("arm"), KEY.publicPem, fs.readFileSync(path.join(tree, "sig-dist", "StageUtilityOutput-arm64.zip.sig"))));
@@ -355,12 +374,12 @@ describe("release.yml", () => {
   it("signs the launcher alone when no helper was built, and fails without the secret", () => {
     tagged(LAUNCHER);
     const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.status, 0, r.out);
     assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig"]);
     fs.rmSync(path.join(tree, "sig-dist"), { recursive: true });
     const missing = runSign(signStep!, {});
     assert.equal(missing.status, 1);
-    assert.match(missing.stderr, /the RELEASE_SIGNING_KEY secret is not set/);
+    assert.match(missing.out, /the RELEASE_SIGNING_KEY secret is not set/);
   });
 
   // The manifest goes into the release-signatures artifact beside its signature, so a
@@ -368,7 +387,7 @@ describe("release.yml", () => {
   it("signs a manifest naming the tag and the commit the release job tagged, which a git install checks byte for byte, and hands it on beside its signature", () => {
     tagged(LAUNCHER);
     const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.status, 0, r.out);
     const manifest = fs.readFileSync(path.join(tree, "sig-dist", "release-commit.txt"), "utf8");
     assert.equal(manifest, `v1.2.3 ${taggedCommit()}\n`);
     const sig = path.join(tree, "sig-dist", "release-commit.txt.sig");
@@ -381,8 +400,8 @@ describe("release.yml", () => {
   it("signs no manifest for a tag that moved since the release job pushed it", () => {
     tagged(LAUNCHER);
     const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem, COMMIT: "b".repeat(40) });
-    assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stderr + r.stdout, /::error title=Release signing::v1\.2\.3 is not at b{40}, the commit the release job tagged, so its manifest is not signed\./);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /::error title=Release signing::v1\.2\.3 is not at b{40}, the commit the release job tagged, so its manifest is not signed\./);
     assert.ok(!fs.existsSync(path.join(tree, "sig-dist")), "nothing is signed");
   });
 
@@ -426,12 +445,8 @@ describe("release.yml", () => {
    * when the version is one, as FIRST_SIGNED is.
    */
   function runCreate(populate: () => void, version = "1.2.3"): { status: number | null; err: string; attached: string[]; check: { status: number | null; out: string; summary: string } } {
-    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-sign-bin-"));
     cutting = version;
     try {
-      const log = path.join(tree, "gh.log");
-      fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >>"$GH_LOG"; done\n', { mode: 0o755 });
-      fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
       tagged(LAUNCHER);
       installSigner();
       installManifest();
@@ -445,27 +460,29 @@ describe("release.yml", () => {
       const { commit } = pushedTag(tree, `v${version}`);
       const script = create!.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md"));
       const pre = version.includes("-") ? "true" : "false";
-      const env = { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: version, LAST: "v1.2.2", STABLE: "v1.2.0", PRE: pre, LATEST: "true", RUNNER_TEMP: tmp, COMMIT: commit };
-      const chosen = spawnSync("bash", ["-c", choose!.run!], { cwd: tree, encoding: "utf8", env });
-      assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
-      // The check with the real node, as the runner's; the tree has no helper build script.
-      const checked = spawnSync("bash", ["-c", check!.run!], {
+      const env = { GH_TOKEN: "x", V: version, LAST: "v1.2.2", STABLE: "v1.2.0", PRE: pre, LATEST: "true", RUNNER_TEMP: tmp, COMMIT: commit };
+      // Each step in a jail: the choose with git and openssl, the check with the real node
+      // (scripts/release-assets.ts), the create with gh and node (the notes) stood in for.
+      const chosen = runJailed(choose!.run!, { cwd: tree, env, name: choose!.name!, noBuild: true, real: ["git", "openssl"] });
+      assert.equal(chosen.status, 0, chosen.out);
+      // The tree has no helper build script.
+      const checked = runJailed(check!.run!, {
         cwd: tree,
-        encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", V: version, PRE: pre, RELEASE_RESULT: "success", GATE_RESULT: "success", PUBLISHED: "false", RUNNER_TEMP: tmp, ARCHES: "arm64 x86_64", GITHUB_STEP_SUMMARY: path.join(tree, "summary.md") },
+        env: { V: version, PRE: pre, RELEASE_RESULT: "success", GATE_RESULT: "success", PUBLISHED: "false", RUNNER_TEMP: tmp, ARCHES: "arm64 x86_64" },
+        name: check!.name!,
+        noBuild: true,
+        real: ["node"],
       });
-      const summary = fs.existsSync(path.join(tree, "summary.md")) ? fs.readFileSync(path.join(tree, "summary.md"), "utf8") : "";
-      const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env });
-      const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+      const r = runJailed(script, { cwd: tree, env, name: create!.name!, noBuild: true, real: ["git"], stubs: { gh: "exit 0", node: "exit 0" } });
+      const args = r.calls.filter((c) => c[0] === "gh").flatMap((c) => c.slice(1));
       return {
         status: r.status,
-        err: chosen.stderr + chosen.stdout + r.stderr + r.stdout,
+        err: chosen.out + r.out,
         attached: args.map((a) => a.replace(`${tmp}/`, "$RUNNER_TEMP/")).filter((a) => /^(dist|helper-dist|sig-dist|\$RUNNER_TEMP)\//.test(a)).sort(),
-        check: { status: checked.status, out: checked.stdout + checked.stderr, summary },
+        check: { status: checked.status, out: checked.out, summary: checked.summary },
       };
     } finally {
       cutting = "1.2.3";
-      fs.rmSync(bin, { recursive: true, force: true });
     }
   }
   const sigOf = (name: string, bytes: Buffer | string, key = KEY) => payload(`sig-dist/${name}.sig`, key.sign(bytes));
@@ -546,8 +563,8 @@ describe("release.yml", () => {
     sigOf("release-commit.txt", manifestOf());
     const marker = path.join(tmp, "release-unsigned");
     const chose = (commit: string) => {
-      const r = spawnSync("bash", ["-c", choose!.run!], { cwd: tree, encoding: "utf8", env: { PATH: process.env.PATH ?? "", V: "1.2.3", COMMIT: commit, RUNNER_TEMP: tmp } });
-      assert.equal(r.status, 0, r.stdout + r.stderr);
+      const r = runJailed(choose!.run!, { cwd: tree, env: { V: "1.2.3", COMMIT: commit, RUNNER_TEMP: tmp }, name: choose!.name!, noBuild: true, real: ["git", "openssl"] });
+      assert.equal(r.status, 0, r.out);
       return fs.readFileSync(path.join(tmp, "release-assets"), "utf8").split("\n").filter(Boolean);
     };
     assert.deepEqual(chose(""), ["dist/stage-utility-1.2.3-linux-x64.tar.gz"], "a set attached with no commit to check the manifest against");
@@ -594,9 +611,7 @@ describe("release.yml checks FIRST_SIGNED before it tags", () => {
    *  given, a v1.2.3 tag whose release publishes what it returns for the tagged commit. */
   function cut(version: string, published?: (commit: string) => Record<string, Buffer | string>, { unreachable = false, answers }: { unreachable?: boolean; answers?: { status: number; body: string } } = {}) {
     const g = (args: string[]) => {
-      const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd: tree, encoding: "utf8" });
-      assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
-      return r.stdout.trim();
+      return git(tree, args);
     };
     // A fresh checkout and release each time, so a test can cut more than once.
     for (const d of [tree, path.join(tmp, "assets")]) fs.rmSync(d, { recursive: true, force: true });
@@ -640,8 +655,9 @@ globalThis.fetch = async (input) => {
 };
 `,
     );
-    const r = run(["-c", step!.run!], { V: version, NODE_OPTIONS: `--import=${stub}` });
-    return { status: r.status, out: r.stdout + r.stderr };
+    // node and git for real (release-first-signed.ts asks git for the tag); GitHub through the fetch stub.
+    const r = runJailed(step!.run!, { cwd: tree, env: { V: version, TMPDIR: tmp, NODE_OPTIONS: `--import=${stub}` }, name: step!.name!, noBuild: true, real: ["git", "node"] });
+    return { status: r.status, out: r.out };
   }
   const REFUSED = /^::error title=First signed release::(.+)$/m;
 

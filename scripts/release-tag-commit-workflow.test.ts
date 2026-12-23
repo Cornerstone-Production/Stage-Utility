@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
-import { git, gitRewrite, moveTag, pushedTag, signableTree, signedSet, StepJail } from "./release-tag-test-helpers.ts";
+import { assertNoEscapes, git, gitEnv, gitRewrite, moveTag, pushedTag, signableTree, signedSet, StepJail } from "./release-tag-test-helpers.ts";
 
 const KEY = testSigningKey();
 
@@ -77,6 +77,7 @@ describe("the release job hands over the commit it tagged", () => {
     try {
       const r = jail.run(push.run, {
         cwd: tree,
+        name: push.name!,
         env: {
           V: "1.2.3",
           GH_TOKEN: TOKEN,
@@ -132,13 +133,13 @@ describe("the release job hands over the commit it tagged", () => {
     assert.equal(r.status, 0, r.err);
     assert.deepEqual(r.out["pushed"], ["false"]);
     assert.equal(r.out["bump"], undefined);
-    assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/tags/v1.2.3"], { cwd: r.origin }).status, 1, "no tag pushed");
+    assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/tags/v1.2.3"], { cwd: r.origin, env: gitEnv() }).status, 1, "no tag pushed");
   });
 
   /** Origin's beta tip and whether it has the tag, to compare before and after a push. */
   const originState = (origin: string) => ({
     beta: git(origin, ["rev-parse", "refs/heads/beta"]),
-    tagged: spawnSync("git", ["rev-parse", "-q", "--verify", "refs/tags/v1.2.3"], { cwd: origin }).status === 0,
+    tagged: spawnSync("git", ["rev-parse", "-q", "--verify", "refs/tags/v1.2.3"], { cwd: origin, env: gitEnv() }).status === 0,
   });
 
   it("pushes neither the bump nor the tag when the remote refuses the tag", () => {
@@ -192,7 +193,7 @@ describe("the create step publishes only a tag still where the release job pushe
     const script = create.run.replaceAll("/tmp/notes.md", path.join(dir, "notes.md"));
     const jail = new StepJail({ real: ["git"], stubs: { gh: "exit 0", node: "exit 0" } });
     try {
-      const r = jail.run(script, { cwd: tree, env: { GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: dir, COMMIT: commit(tagged) } });
+      const r = jail.run(script, { cwd: tree, env: { GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: dir, COMMIT: commit(tagged) }, name: create.name!, noBuild: true });
       const gh = jail.calls().filter((c) => c[0] === "gh");
       return { status: r.status, err: r.out, published: gh.some((c) => c[1] === "release" && c[2] === "create"), args: gh.flatMap((c) => c.slice(1)), tagged };
     } finally {
@@ -266,11 +267,13 @@ describe("the create step publishes only a tag still where the release job pushe
   }
 });
 
-// The runners above put nothing on PATH but what a test names: a command a step reaches
-// for that the test did not provide fails the step, loudly, rather than finding the real
-// one; and git cannot leave the machine.
-describe("a jailed step reaches no real tool it was not given", () => {
-  it("fails, not found, on gh, npm or curl when none was stood in for", () => {
+// The jail records what a step calls by name; it is not a sandbox. A command called by name
+// that the test did not provide is not found, git refuses non-file transports, and what it
+// cannot stop (a step that resets PATH, uses `command -p` or `env`, names a tool by its
+// absolute path, sets GIT_ALLOW_PROTOCOL or opens /dev/tcp) is refused by reading the step
+// before it runs.
+describe("a jailed step", () => {
+  it("fails, not found, on gh, npm or curl called by name when none was stood in for", () => {
     const jail = new StepJail({ real: ["git"] });
     try {
       for (const cmd of ["gh release create v1.2.3", "npm ci", "curl -fsS https://example.invalid/"]) {
@@ -284,7 +287,7 @@ describe("a jailed step reaches no real tool it was not given", () => {
     }
   });
 
-  it("lets git reach a local repository only", () => {
+  it("refuses a non-file git transport by default", () => {
     const jail = new StepJail({ real: ["git"] });
     try {
       const r = jail.run("git ls-remote https://github.com/owner/repo.git", { cwd: dir });
@@ -294,4 +297,31 @@ describe("a jailed step reaches no real tool it was not given", () => {
       jail.dispose();
     }
   });
+
+  // Each of these would run a real tool, or reach the network, unrecorded.
+  for (const script of [
+    "PATH=/usr/bin:/bin npm ci || true",
+    "command -p npm run build || true",
+    "/usr/local/bin/npm ci",
+    "env PATH=/usr/bin npm ci",
+    "env -i curl https://example.invalid/",
+    "export PATH=/usr/bin",
+    "exec 3<>/dev/tcp/example.invalid/80",
+    "GIT_ALLOW_PROTOCOL=https git ls-remote https://example.invalid/x.git",
+    'out=$(exec /usr/bin/curl -s https://example.invalid/)',
+    "bash -c 'PATH=/bin curl https://example.invalid/'",
+  ]) {
+    it(`is refused before it runs: ${script}`, () => {
+      const jail = new StepJail();
+      try {
+        assert.throws(() => jail.run(script, { cwd: dir, name: "a step" }), /a step: does what a jailed step may not/);
+        assert.deepEqual(jail.calls(), [], "it ran");
+      } finally {
+        jail.dispose();
+      }
+    });
+    it(`is not refused for the same words in a comment or a string: ${script}`, () => {
+      assert.doesNotThrow(() => assertNoEscapes(`# ${script}\necho ${JSON.stringify(script)}`, { name: "a step" }));
+    });
+  }
 });
