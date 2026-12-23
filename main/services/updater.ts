@@ -242,9 +242,20 @@ export class Updater {
    * Is THIS DIRECTORY a checkout — not merely inside somebody's? The single
    * predicate for "packaged or not", shared by the check and the track-switch
    * pin so the two can never disagree about what kind of install this is.
+   *
+   * No checkout is an answer git gives (`not a git repository`) or no git at all
+   * (ENOENT). Any other failure says nothing either way and throws: read as packaged, it
+   * would take a checkout whose release failed off the schedule's hold
+   * (autoApplyRefusal holds nothing for a packaged install).
    */
   private async isCheckout(): Promise<boolean> {
-    const top = await this.git(["rev-parse", "--show-toplevel"]).catch(() => "");
+    let top: string;
+    try {
+      top = await this.git(["rev-parse", "--show-toplevel"]);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT" || /not a git repository/i.test(errorMessage(err))) return false;
+      throw new Error(`Could not tell whether this install is a git checkout (git rev-parse --show-toplevel): ${errorMessage(err)}`, { cause: err });
+    }
     if (top === "") return false;
     // realpath, not resolve: --show-toplevel dereferences symlinks (macOS's
     // /var IS one), so a literal comparison calls a real checkout packaged.
@@ -422,7 +433,7 @@ export class Updater {
   private autoApplyRefusal(status: UpdateStatus, result: UpdateStatus["lastResult"]): UpdateStatus["autoApplyBlocked"] {
     const notices = updateNoticesStore.peek();
     const checkout = this.knownCheckout;
-    if (checkout !== false && updateNoticesStore.unreadable()) return { why: "unreadable" };
+    if (checkout !== false && updateNoticesStore.refusingSaves()) return { why: "unreadable" };
     if (checkout !== false && ((updateNoticesStore.loadedFromCorrupt && !this.recordRewritten) || notices?.recordLost)) return { why: "record" };
     if (status.checkIncomplete) return { why: "check" };
     if (checkout === false) return undefined; // a packaged install: retried as before
@@ -540,6 +551,10 @@ export class Updater {
     // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
     this.knownCheckout = await this.isCheckout();
     this.builtForHead = this.knownCheckout ? await this.readBuiltForHead() : null;
+    // The track a checkout follows is local as well (the check reads it the same way), so
+    // one that then fails at the network still knows it: Update now and Try again run,
+    // and the script says why it could not, rather than being refused for want of a track.
+    if (this.knownCheckout && !this.status.branch) this.status.branch = await this.git(["rev-parse", "--abbrev-ref", "HEAD"]);
   }
 
   private async runCheck(): Promise<UpdateStatus> {

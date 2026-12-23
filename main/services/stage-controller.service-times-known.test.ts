@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach, after, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
+import type { AutoApplyBlocked } from "../types/state.js";
 
 tempDataDir("stage-service-times-", { home: true });
 
@@ -233,6 +234,43 @@ describe("shouldAutoApply and the cached service windows", () => {
     targetTag = "v2.1.0";
     await tick(now);
     assert.deepEqual(applied, ["v2.1.0"], "a newer release is a different version, and the schedule applies it");
+  });
+
+  // Every reason the updater holds the schedule for (Updater.autoApplyRefusal), through the
+  // controller's own tick: nothing applied, and its sentence said once on [updater]
+  // however many ticks pass. A Record, so a new reason does not compile until it has a row.
+  it("says why automatic updates wait, once per reason, and applies nothing", async (t) => {
+    setPcoAccount(pcoHttp, null, null);
+    serviceWindow.setWindows([]);
+    const SAID: Record<AutoApplyBlocked["why"], [AutoApplyBlocked, string]> = {
+      build: [{ why: "build" }, "Automatic updates wait: whether the last build finished cannot be read. They resume once it can, or after the next update you start here."],
+      check: [{ why: "check" }, "Automatic updates wait until a check completes."],
+      failed: [{ why: "failed", tag: "v2.1.0" }, "Automatic updates will not apply v2.1.0 again: it did not install here. Try again installs it; a newer release is applied as usual."],
+      orphan: [{ why: "orphan" }, "Automatic updates wait: the last update's result names no release. The next update you start here resumes them."],
+      record: [{ why: "record" }, "Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them."],
+      restart: [{ why: "restart", tag: "v2.1.0" }, "Automatic updates wait: v2.1.0 is installed and waits for a restart."],
+      unreadable: [{ why: "unreadable" }, "Automatic updates wait: the record of past updates cannot be read. Fix the permissions or the disk, then restart the server."],
+    };
+    const u = updater as unknown as Record<string, unknown>;
+    const realCheck = u.checkForUpdate;
+    const realApply = u.applyUpdate;
+    t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
+    for (const [why, [blocked, sentence]] of Object.entries(SAID)) {
+      const lines: string[] = [];
+      const log = t.mock.method(console, "log", (...a: unknown[]) => { lines.push(a.map(String).join(" ")); });
+      const own = new StageController() as unknown as { state: Record<string, unknown>; lastLive: unknown; updateCheckTick(now: Date): Promise<void>; setServiceActivitySource: typeof stageController.setServiceActivitySource };
+      own.setServiceActivitySource(restartLock, () => {});
+      own.state = { ...own.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } };
+      own.lastLive = { mode: "none" };
+      let applied = 0;
+      u.checkForUpdate = async () => ({ behind: 2, targetTag: "v2.1.0", autoApplyBlocked: blocked });
+      u.applyUpdate = async () => { applied++; };
+      await own.updateCheckTick(now);
+      await own.updateCheckTick(new Date(now.getTime() + 60_000));
+      log.mock.restore();
+      assert.equal(applied, 0, `the schedule applied while ${why}`);
+      assert.deepEqual(lines.filter((l) => l.startsWith("[updater] auto-update waits:")), [`[updater] auto-update waits: ${sentence}`], `${why}: ${JSON.stringify(lines)}`);
+    }
   });
 
   it("applies nothing while a check cannot be completed (a fetch of the tags failing included), in its hour or owed, even an update confirmed before", async (t) => {

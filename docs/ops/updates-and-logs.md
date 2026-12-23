@@ -405,8 +405,14 @@ cannot name is said once, `[updater] could not read which commit the checkout is
 (git rev-parse HEAD): <why>; whether its build finished is not known`. The build record
 is read before anything on the network, so a server started offline still knows
 whether the release it runs finished building, and an installed release is never shown
-as failed for want of a check. An install with no record and no result at all (a fresh
-one) has nothing that failed here, and the schedule applies as usual.
+as failed for want of a check, and knows the track it follows, so **Update now** and
+**Try again** still start and the update says why it could not reach the remote. A
+checkout git cannot answer for at all (`git rev-parse --show-toplevel` failing for any
+reason but "not a git repository") is not read as a packaged install: the check is not
+completed, and an update is refused with `Could not tell whether this install is a git
+checkout (git rev-parse --show-toplevel): <why>`. An install with no record and no
+result at all has nothing that failed here, and the schedule applies as usual; a record
+and a result both deleted by hand read the same way, as a fresh install.
 
 ### Automatic updates
 
