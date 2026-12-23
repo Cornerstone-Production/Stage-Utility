@@ -15,6 +15,7 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { isRecord } from "@main/types/is-record";
 import { onNotification } from "../lib/api";
+import { toast } from "../components/ui/toast";
 import { reloadStageState } from "../main/use-stage-state";
 import { QUERY_KEYS } from "./queries";
 import {
@@ -23,6 +24,29 @@ import {
   noteServerVersion,
   pendingUpdate,
 } from "./update-lifecycle";
+
+const STALE_PAGE = "This page is from an earlier version of the server. Reload to use the version now running.";
+
+/**
+ * The server runs another version than the one this page was served by
+ * (window.__APP_VERSION__, stamped into the page by the server), and no update
+ * this page started is about to reload it: a run marked stalled that finished
+ * after all, an update started elsewhere. Displays reload themselves
+ * (use-stage-state.ts); Settings never does under an operator, so it says so and
+ * waits for Reload. Once per page.
+ */
+let staleOffered = false;
+function offerReloadIfStale(version: string): void {
+  const own = (window as unknown as { __APP_VERSION__?: string }).__APP_VERSION__;
+  if (staleOffered || !own || version === own) return;
+  staleOffered = true;
+  toast.info(STALE_PAGE, { sticky: true, action: { label: "Reload", onSelect: () => window.location.reload() } });
+}
+
+/** Tests only. */
+export function __resetStaleOfferForTests(): void {
+  staleOffered = false;
+}
 
 /** Mount once, in the Shell. */
 export function useStageLiveWiring(): void {
@@ -57,6 +81,7 @@ export function useStageLiveWiring(): void {
       noteServerVersion(version);
       const pending = pendingUpdate();
       if (pending && version !== pending.fromVersion) finishUpdateAndReload(version);
+      else if (!pending) offerReloadIfStale(version);
     });
   }, []);
 

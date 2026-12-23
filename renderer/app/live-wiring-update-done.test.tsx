@@ -20,9 +20,11 @@ const teardown = installRenderDom();
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { useStageLiveWiring } = await import("./live-wiring.js");
+const { useStageLiveWiring, __resetStaleOfferForTests } = await import("./live-wiring.js");
 const { markUpdatePending, pendingUpdate, takeJustUpdated, __resetForTests } = await import("./update-lifecycle.js");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
+const { __resetToastsForTests, Toaster } = await import("../components/ui/toast.js");
+const { screen } = await import("@testing-library/react");
 
 const clients: InstanceType<typeof QueryClient>[] = [];
 after(() => {
@@ -33,7 +35,10 @@ beforeEach(() => {
   cleanup();
   __resetForTests();
   __resetReplayCacheForTests();
+  __resetToastsForTests();
+  __resetStaleOfferForTests();
   sessionStorage.clear();
+  delete (window as unknown as { __APP_VERSION__?: string }).__APP_VERSION__;
 });
 
 function mount() {
@@ -43,7 +48,7 @@ function mount() {
     useStageLiveWiring();
     return null;
   }
-  render(React.createElement(QueryClientProvider, { client: qc }, React.createElement(Wired)));
+  render(React.createElement(QueryClientProvider, { client: qc }, React.createElement(Wired), React.createElement(Toaster)));
 }
 
 const status = (lastResult: { ok: boolean } | null) => ({
@@ -75,4 +80,31 @@ test("a run that failed is not taken for a finished update: no reload, no succes
 test("a run that succeeded still reloads onto the success banner", async () => {
   await pressedUpdateThenStatus({ ok: true });
   assert.deepEqual(takeJustUpdated(), { version: "9.0.0" });
+});
+
+// Settings is never reloaded under an operator (use-stage-state.ts), so a server
+// that changed version with no update pending from this page (a run marked stalled
+// that finished after all, or an update started elsewhere) left Settings on old
+// client code with nothing saying so. It says so, with a Reload the operator presses.
+const hello = (version: string) => act(async () => FakeEventSource.last?.push("server:hello", { version }));
+const STALE = "This page is from an earlier version of the server. Reload to use the version now running.";
+
+test("a server now on another version than this page offers a Reload, and does not reload by itself", async () => {
+  (window as unknown as { __APP_VERSION__?: string }).__APP_VERSION__ = "aaa1111";
+  mount();
+  await settle();
+  await hello("bbb2222");
+  await settle();
+  assert.ok(screen.getByText(STALE), "nothing said this page is older than the server");
+  assert.ok(screen.getByRole("button", { name: "Reload" }));
+  assert.equal(takeJustUpdated(), null, "it reloaded onto the success banner");
+});
+
+test("a server on this page's own version says nothing", async () => {
+  (window as unknown as { __APP_VERSION__?: string }).__APP_VERSION__ = "aaa1111";
+  mount();
+  await settle();
+  await hello("aaa1111");
+  await settle();
+  assert.equal(screen.queryByText(STALE), null);
 });

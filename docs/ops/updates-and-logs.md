@@ -514,7 +514,15 @@ state — it can't get stuck on the last-seen step. Two independent signals then
 reload the page onto the new assets (guarded so only one fires):
 
 - `server:hello` carrying a new code version, and
-- `update:status` returning to a non-`updating` phase with no error.
+- `update:status` returning to a non-`updating` phase with no error and a
+  result that did not fail. A failed run clears the wait instead, and the panel
+  shows the failure.
+
+A page that started no update, or whose run was marked stalled and finished after
+all, is not reloaded under the operator. When the server's version differs from
+the one the page was served by, it shows `This page is from an earlier version of
+the server. Reload to use the version now running.` with a **Reload** button, once,
+until it is reloaded. Displays reload themselves.
 
 ## The /log page
 
