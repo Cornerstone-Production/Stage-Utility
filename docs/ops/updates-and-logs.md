@@ -324,8 +324,10 @@ restarted on v1.32.0 but its build did not finish, so these pages are still
 v1.31.0's. Try again to finish the update.`, which Dismiss does not hide, and offers
 **Try again**. A Try again that fails again, after a restart or not, keeps naming the
 release the first attempt started from, until one succeeds. A `build/.built-rev` that
-cannot be read (permissions, a directory in its place) says nothing either way: no
-half-finished update is reported, the check stands, and `[updater]` says `could not
+cannot be read (permissions, a directory in its place) cannot tell whether the build
+finished: the check stands, and when the server runs a release whose update failed the
+panel says `The server restarted on v1.32.0 but its build record could not be read, so
+these pages may still be v1.31.0's. Try again to rebuild.` `[updater]` says `could not
 read the record of the last finished build (build/.built-rev): <why>; no half-finished
 update is reported` once.
 

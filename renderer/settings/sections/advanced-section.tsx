@@ -582,8 +582,17 @@ export function UpdatesPanel({
                 <p className="mt-1 flex items-start gap-1.5 text-caption2 text-red-10">
                   <AlertTriangleIcon className="size-3.5 shrink-0 mt-0.5" />
                   <span className="min-w-0 flex-1">
-                    The server restarted on <span className="font-mono">{half.tag}</span> but its build did not finish, so these pages are{" "}
-                    {half.halfInstalled?.pagesFrom ? <>still <span className="font-mono">{half.halfInstalled.pagesFrom}</span>&apos;s</> : "from an earlier version"}. Try again to finish the update.
+                    {half.halfInstalled?.unsure ? (
+                      <>
+                        The server restarted on <span className="font-mono">{half.tag}</span> but its build record could not be read, so these pages may{" "}
+                        {half.halfInstalled.pagesFrom ? <>still be <span className="font-mono">{half.halfInstalled.pagesFrom}</span>&apos;s</> : "still be from an earlier version"}. Try again to rebuild.
+                      </>
+                    ) : (
+                      <>
+                        The server restarted on <span className="font-mono">{half.tag}</span> but its build did not finish, so these pages are{" "}
+                        {half.halfInstalled?.pagesFrom ? <>still <span className="font-mono">{half.halfInstalled.pagesFrom}</span>&apos;s</> : "from an earlier version"}. Try again to finish the update.
+                      </>
+                    )}
                   </span>
                 </p>
               ) : null}

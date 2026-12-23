@@ -902,7 +902,7 @@ describe("a checkout after an update that failed", () => {
   // A record of the last build that cannot be read (a directory where the file
   // should be, permissions) says nothing either way: no half-built notice, and the
   // check is not thrown away for it. Said once.
-  it("a build record that cannot be read claims nothing and costs the check nothing", async (t: TestContext) => {
+  it("a build record that cannot be read costs the check nothing, and the notice says what it cannot tell", async (t: TestContext) => {
     const { lines } = await failedOnce(t);
     await updateNoticesStore.reload();
     const builtRev = path.join(ROOT, "build", ".built-rev");
@@ -914,7 +914,9 @@ describe("a checkout after an update that failed", () => {
     const s = await box.checkForUpdate();
     assert.equal(s.error, null, "an unreadable build record threw the whole check away");
     assert.equal(s.targetTag, NEW);
-    assert.equal(s.failedUpdate?.halfInstalled, undefined, "an unreadable record was taken as an unfinished build");
+    // What is true: the server runs the failed release, and whether its build finished
+    // cannot be told. The notice says the pages MAY still be the earlier release's.
+    assert.deepEqual(s.failedUpdate?.halfInstalled, { pagesFrom: OLD, unsure: true }, "a half-built server with an unreadable record said nothing of its pages");
     assert.equal(lines.filter((l) => /^\[updater\] could not read the record of the last finished build/.test(l)).length, 1, JSON.stringify(lines));
   });
 

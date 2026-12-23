@@ -484,6 +484,11 @@ describe("after a failed update", () => {
     }
   });
 
+  test("with the build record unreadable, says the pages may still be the earlier release's", async () => {
+    await mount({ ...failed, version: "9.9.10", currentTag: "v9.9.10", releasesBehind: 0, behind: 0, failedUpdate: { ...failed.failedUpdate, halfInstalled: { pagesFrom: "v9.9.9", unsure: true } } });
+    assert.ok((document.body.textContent ?? "").includes("The server restarted on v9.9.10 but its build record could not be read, so these pages may still be v9.9.9's. Try again to rebuild."), document.body.textContent ?? "");
+  });
+
   test("Dismiss hides the notice; the release stays offered", async () => {
     await mount(failed);
     fireEvent.click(button("Dismiss"));

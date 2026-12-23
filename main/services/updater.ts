@@ -362,13 +362,16 @@ export class Updater {
     // schedule and offered with Try again (the UPDATE FAILURE POINTS table, above the class).
     // Running the failed release's code (a restart onto the moved tree) while the
     // last finished build is not of it: the pages are still the release it left.
-    const halfInstalled = releaseTagOf(this.version()) === attempt.tag && this.builtForHead === false;
+    // An unreadable build record cannot tell: the pages only may be the earlier ones.
+    const runsIt = releaseTagOf(this.version()) === attempt.tag;
+    const unsure = runsIt && this.builtForHead === null && this.builtRecordUnread !== null;
+    const halfInstalled = runsIt && (this.builtForHead === false || unsure);
     return {
       tag: attempt.tag,
       failedAt: own?.finishedAt ?? attempt.at,
       dismissed: attempt.dismissed,
       ...(own ? {} : { unfinished: true as const }),
-      ...(halfInstalled ? { halfInstalled: { pagesFrom: attempt.from } } : {}),
+      ...(halfInstalled ? { halfInstalled: { pagesFrom: attempt.from, ...(unsure ? { unsure: true as const } : {}) } } : {}),
     };
   }
 

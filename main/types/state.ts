@@ -391,8 +391,9 @@ export interface UpdateStatus {
     /** The server restarted onto that release's code while its build had not
      *  finished (build/.built-rev does not name the commit it runs): these pages
      *  are still the build of `pagesFrom`, the release it updated from (null when
-     *  that is not known). Not dismissible. */
-    halfInstalled?: { pagesFrom: string | null };
+     *  that is not known). `unsure`: the build record could not be read, so the pages
+     *  only may be. Not dismissible. */
+    halfInstalled?: { pagesFrom: string | null; unsure?: true };
   };
   /** The newest tag on the track, newer than what runs, that GitHub lists no
    *  published release for (looked up by its tag when the list's page does not
