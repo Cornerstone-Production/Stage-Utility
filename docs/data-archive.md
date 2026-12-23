@@ -369,11 +369,13 @@ an archive, and it treats the raw layer differently in each direction:
   both recorded the same run of an item (its nth run in each), the merge keeps
   the target's run. A correction the source made to it moves onto the target's
   run when the two runs are the same moment (their recorded spans overlap; a
-  run with no end reaches past every later moment) and it still leaves the run
-  ending after it starts there. When both corrected that run, the same times
-  are kept once, and different ones keep the target's. A correction the merge
-  does not apply (its run is gone, it does not fit the run it would land on, or
-  the target has its own) is named on a `[history]` line.
+  run left open ends where its record ends) and the edit could be typed on the
+  merged record: the run still ends after it starts, inside the merged window
+  (the target's start to the later end). When both corrected that run, the same
+  times are kept once, and different ones keep the target's. A correction of
+  the source's the merge does not apply (its run is gone, it does not fit the
+  run it would land on, or the target has its own) is named on a `[history]`
+  line, and after the merge History says how many.
 - **A corrected item does not move its neighbours.** Shortening an item leaves a
   gap before the next one, and the table shows the gap. Closing it would invent
   timings for items nobody asked about.

@@ -10,7 +10,7 @@ import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTim
 import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
-import { carryPrimaryReading, correctionFits, mergeRunsInTimeOrder, mergeRunsKeepingCorrections } from "./archive/merge-records.js";
+import { carryPrimaryReading, correctionFits, correctionInWindow, mergeRunsInTimeOrder, mergeRunsKeepingCorrections } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
@@ -519,19 +519,13 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
     refuseItemTimes(serviceKey, run, "The end has to come after the start.");
   }
   // Inside the recording's window. Fix the window first.
-  const winStart = Date.parse(tl.startedAt);
-  const winEnd = tl.endedAt ? Date.parse(tl.endedAt) : Infinity;
-  for (const t of [effStart, effEnd]) {
-    if (t == null) continue;
-    const ms = Date.parse(t);
-    if (ms < winStart || ms > winEnd) {
-      refuseItemTimes(
-        serviceKey,
-        run,
-        `That is outside the recording's own window (${span(tl.startedAt, tl.endedAt)}). ` +
-          "Fix the service start and end first, then the item.",
-      );
-    }
+  if (!correctionInWindow(tl, item, { startedAt, endedAt })) {
+    refuseItemTimes(
+      serviceKey,
+      run,
+      `That is outside the recording's own window (${span(tl.startedAt, tl.endedAt)}). ` +
+        "Fix the service start and end first, then the item.",
+    );
   }
 
   // After every refusal above, so a refused edit changes nothing; before the record is touched. See editServiceWindow.
@@ -1467,11 +1461,13 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       serviceTimelineStore.get(targetKey),
     ]);
     if (srcTl && tgtTl) {
-      const merged = mergeRunsKeepingCorrections(tgtTl, srcTl);
+      const endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
+      // The merged record's window: the target's start, the later end.
+      const merged = mergeRunsKeepingCorrections(tgtTl, srcTl, { startedAt: tgtTl.startedAt, endedAt });
       tgtTl.items = merged.items;
       if (merged.edits.length) tgtTl.itemTimeEdits = merged.edits;
       else delete tgtTl.itemTimeEdits;
-      tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
+      tgtTl.endedAt = endedAt;
       await serviceTimelineStore.upsert(tgtTl);
       logNotAppliedByMerge(sourceKey, targetKey, merged.notApplied);
       if (merged.notApplied.length) {

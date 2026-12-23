@@ -230,6 +230,46 @@ describe("a History merge and the item time corrections on the two services", ()
   });
 });
 
+describe("a History merge never writes a correction the edit route would refuse", () => {
+  it("does not carry a correction that falls outside the merged record's window", async (t) => {
+    // The source began ten minutes before the target; the merged record keeps
+    // the target's start, so a start the source's operator set inside the
+    // source's own window is outside the merged one. Editing Started to it on
+    // the merged record is refused, so the merge must not write it either.
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      timeline(TGT, [run("a", 0, 60, 600)]),
+      { ...timeline(SRC, [run("a", 0, 60, 600)], [edit("a", 0, { startedAt: iso(-300) })]), startedAt: iso(-600) },
+    );
+
+    const outcome = await mergeServiceRecords(SRC, TGT);
+
+    const tl = (await serviceTimelineStore.get(TGT))!;
+    assert.equal(tl.itemTimeEdits, undefined, "a start before the merged record begins is not carried");
+    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"] }]);
+    assert.equal(notApplied(lines).length, 1, lines.join("\n"));
+  });
+
+  it("does not carry a correction of a run left open in a closed record onto a later run of the item", async (t) => {
+    // The source closed at 20:00 with the item still open from 01:00: it ran at
+    // most until the record closed, not for ever. The target caught only the
+    // reprise at 40:00, which is not the same moment.
+    const lines = captureConsole(t, "log", "warn");
+    const open = { ...run("a", 0, 60, 0), endedAt: null, actualDurationSec: null };
+    await seed(
+      timeline(TGT, [run("a", 0, 2400, 2700)]),
+      { ...timeline(SRC, [open], [edit("a", 0, { startedAt: iso(120) })]), endedAt: iso(1200) },
+    );
+
+    const outcome = await mergeServiceRecords(SRC, TGT);
+
+    const tl = (await serviceTimelineStore.get(TGT))!;
+    assert.equal(tl.itemTimeEdits, undefined, "the reprise keeps its own times");
+    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"] }]);
+    assert.equal(notApplied(lines).length, 1, lines.join("\n"));
+  });
+});
+
 describe("(h) a History merge that fails part-way over the corrections", () => {
   it("writes the correction with the target's record or not at all", async (t) => {
     await seed(target(), source([edit("song", 0, { startedAt: iso(620) })]));

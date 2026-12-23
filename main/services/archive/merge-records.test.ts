@@ -324,6 +324,34 @@ test("a correction of a run both recorded lands only on a run that is the same m
   assert.deepEqual(unread.notApplied, [edit]);
 });
 
+test("the same instant spelled two ways is the same correction", () => {
+  const r = mergeRunsKeepingCorrections(
+    { items: [runAt("song", 0, 10, 20)], itemTimeEdits: [{ itemId: "song", sequence: 0, startedAt: "2026-09-17T20:12:00Z", editedAt: "mine" }] },
+    { items: [runAt("song", 0, 10, 20)], itemTimeEdits: [{ itemId: "song", sequence: 0, startedAt: "2026-09-17T20:12:00.000Z", editedAt: "theirs" }] },
+  );
+  assert.deepEqual(r.notApplied, [], "one instant is not a conflict");
+  assert.equal(r.edits.length, 1);
+});
+
+test("an import never writes a correction this box's edit route would refuse: outside its window", () => {
+  const mine = { startedAt: atMin(0), endedAt: atMin(30), items: [runAt("a", 0, 1, 10)] };
+  const early = mergeTimelineRecord(mine, { startedAt: atMin(-10), endedAt: atMin(60), items: [runAt("a", 0, 1, 10)], itemTimeEdits: [{ itemId: "a", sequence: 0, startedAt: atMin(-5), editedAt: "t" }] });
+  assert.equal(early.record.itemTimeEdits, undefined, "a start before this box's window");
+  assert.deepEqual(labels(early.droppedItemTimeEdits), ["a#0"]);
+  const late = mergeTimelineRecord(structuredClone(mine), { startedAt: atMin(0), endedAt: atMin(60), items: [runAt("a", 0, 1, 10)], itemTimeEdits: [{ itemId: "a", sequence: 0, endedAt: atMin(50), editedAt: "t" }] });
+  assert.equal(late.record.itemTimeEdits, undefined, "an end past this box's window");
+  assert.deepEqual(labels(late.droppedItemTimeEdits), ["a#0"]);
+});
+
+test("a run left open in a closed record ran at most until the record closed", () => {
+  const r = mergeTimelineRecord(
+    { items: [runAt("a", 0, 40, 45)] },
+    { endedAt: atMin(20), items: [runAt("a", 0, 1, null)], itemTimeEdits: [{ itemId: "a", sequence: 0, startedAt: atMin(2), editedAt: "t" }] },
+  );
+  assert.equal(r.record.itemTimeEdits, undefined, "not carried onto the reprise at 40");
+  assert.deepEqual(labels(r.droppedItemTimeEdits), ["a#0"]);
+});
+
 test("the same correction on both sides is one copy, whenever each was made", () => {
   const r = mergeRunsKeepingCorrections(
     { items: [runAt("song", 0, 10, 20)], itemTimeEdits: [{ itemId: "song", sequence: 0, endedAt: atMin(18), editedAt: "mine" }] },
