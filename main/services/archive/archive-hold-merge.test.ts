@@ -386,3 +386,37 @@ for (const [label, date] of [["an empty", ""], ["a null", null]] as const) {
     assert.equal(lines.filter((l) => l.includes("no service date on one side")).length, 1, lines.join("\n"));
   });
 }
+
+// KNOWN LIMITATION, pinned red and skipped. A merge stopped after it moved the
+// source's raw files into the target leaves the source's record with no raw
+// folder. An import of an older archive that holds the source writes back any raw
+// file this install lacks, so the source's rows return, and pressing Merge again
+// moves them into the target a second time (mergeInto does not de-duplicate).
+test(
+  "a merge stopped after its raw step, then an older archive imported, then merged again, holds each source row in the target once",
+  {
+    skip: "accepted limitation of the hold PR; closed by the archive rewrite's step 3 (an import leaves out the source of an unfinished merge); remove the skip in that step",
+  },
+  async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const { A, T, aDir, tDir } = await pair("stopimp");
+    const zip = await buildArchive(); // holds A, with its two rows
+    // The merge stops at its first record leg, after the raw rows moved: A's record stays.
+    const realUpsert = attendanceStore.upsert.bind(attendanceStore);
+    const stop = t.mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => {
+      if (r.serviceKey === T) throw new Error("disk full");
+      return realUpsert(r as never);
+    });
+    await assert.rejects(mergeServiceRecords(A, T));
+    stop.mock.restore();
+    assert.equal(await exists(aDir), false, "setup: the stopped merge left the source's raw folder");
+    assert.ok(await attendanceStore.get(A), "setup: the stopped merge dropped the source's record");
+    await importArchive(zip, { mode: "merge" });
+    await mergeServiceRecords(A, T);
+    await sampleArchive.flush();
+    const rows = (await readArchiveRows(tDir, "attendance")) ?? [];
+    for (const at of ["14:10:00", "14:11:00"]) {
+      assert.equal(rows.filter((x) => String(x.at).includes(`T${at}`)).length, 1, `the source's ${at} row is in the target more than once`);
+    }
+  },
+);

@@ -176,6 +176,9 @@ returned service in History removes it from History and trends, but its raw
 samples stay in the archive and nothing in the app removes them. Export a fresh
 archive after merging.
 
+Finish a stopped merge (press **Merge** again) before importing an archive. Importing an older archive in
+between can bring the merged-away service's raw samples back, and the merge then counts them twice.
+
 Merge is for one service recorded on two machines, neither with the whole thing. It
 unions plan items, attendance samples and raw rows, keeping the local entry on any
 clash. Each machine counts attendance from its own start, so the two attendance
