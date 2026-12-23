@@ -67,8 +67,12 @@ type Read = { plan: string; ok: (members: TeamMemberDTO[]) => void; fail: (err: 
 let reads: Read[] = [];
 let readWaiters: (() => void)[] = [];
 
+/** Plans whose roster reads answer at once rather than being held. */
+let answered = new Map<string, TeamMemberDTO[]>();
 const heldRoster = (_type: string, planId: string): Promise<TeamMemberDTO[]> =>
   new Promise<TeamMemberDTO[]>((ok, fail) => {
+    const now = answered.get(planId);
+    if (now) return ok(now);
     reads.push({ plan: planId, ok, fail });
     for (const w of readWaiters.splice(0)) w();
   });
@@ -146,6 +150,7 @@ beforeEach(async (t) => {
   captureConsole(t, "log", "warn", "error");
   reads = [];
   readWaiters = [];
+  answered = new Map();
   frames = [];
   stubPcoRequest(pcoHttp, () => jsonApi([]));
   ctl.state = { ...ctl.state, planId: null };
@@ -320,5 +325,68 @@ describe("plan A's own board, saved for it alone", () => {
     (await rosterRead(A)).ok([PERSON_A]);
     await within(pickA, "the pick of plan A");
     assert.deepEqual(boards.at(-1), ["07"]);
+  });
+});
+
+describe("two quick picks, A then B", () => {
+  it("follow B when A's plan lookup answers after B's whole pick", async () => {
+    // Both picks look the plan up in the same list: the first lookup is held.
+    let releaseA!: () => void;
+    const aHeld = new Promise<void>((r) => (releaseA = r));
+    let lookups = 0;
+    pco.listUpcomingPlans = async () => {
+      if (++lookups === 1) await aHeld;
+      return [plan(A), plan(B)];
+    };
+    try {
+      ctl.state = { ...ctl.state, planId: null };
+      const pickA = stageController.setPlan(A);
+      const pickB = stageController.setPlan(B);
+      (await rosterRead(B)).ok([PERSON_B]);
+      await within(pickB, "the pick of plan B");
+      answered.set(A, [PERSON_A]);
+      releaseA();
+      await within(pickA, "the pick of plan A");
+      await assertBShown("plan A's lookup answered after the pick of plan B");
+    } finally {
+      pco.listUpcomingPlans = async () => [plan(A), plan(B)];
+    }
+  });
+
+  it("follow the Next plan button when a pick's lookup answers after it", async () => {
+    // The other way the operator picks: Next plan, from plan A to plan B, while a
+    // pick of plan C is still being looked up.
+    const C = "2003";
+    let releaseC!: () => void;
+    const cHeld = new Promise<void>((r) => (releaseC = r));
+    let lookups = 0;
+    pco.listUpcomingPlans = async () => {
+      if (++lookups === 1) await cHeld;
+      return [plan(A), plan(B), plan(C)];
+    };
+    try {
+      const pickC = stageController.setPlan(C);
+      const next = stageController.selectNextPlan();
+      (await rosterRead(B)).ok([PERSON_B]);
+      await within(next, "Next plan");
+      answered.set(C, [PERSON_A]);
+      releaseC();
+      await within(pickC, "the pick of plan C");
+      await assertBShown("the pick of plan C answered after Next plan");
+    } finally {
+      pco.listUpcomingPlans = async () => [plan(A), plan(B)];
+    }
+  });
+
+  it("follow B when A's roster read finishes after B's whole pick", async () => {
+    ctl.state = { ...ctl.state, planId: null };
+    const pickA = stageController.setPlan(A);
+    const a = await rosterRead(A);
+    const pickB = stageController.setPlan(B);
+    (await rosterRead(B)).ok([PERSON_B]);
+    await within(pickB, "the pick of plan B");
+    a.ok([PERSON_A]);
+    await within(pickA, "the pick of plan A");
+    await assertBShown("plan A's roster read finished after the pick of plan B");
   });
 });

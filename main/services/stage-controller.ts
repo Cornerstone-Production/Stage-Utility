@@ -666,6 +666,9 @@ export class StageController {
   // again while it was running. See scheduleGlobalReselect.
   private reselectInFlight: Promise<void> | null = null;
   private reselectAgain = false;
+  // The operator's plan picks (setPlan, Next plan), counted: one whose Planning
+  // Center lookup answers after a later pick began is dropped, so the last wins.
+  private planPicks = 0;
 
   // Latest PCO live state (set by fetchLive) — used by the auto-update guard.
   private lastLive: PcoLiveDTO | null = null;
@@ -2561,9 +2564,11 @@ export class StageController {
   async setPlan(id: string): Promise<StageState> {
     const acct = pcoHttp.account();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
+    const pick = ++this.planPicks;
     // Any plan the manual picker offers, the last 30 days included.
     const found = await this.findPlan(this.state.serviceTypeId, id, undefined, acct);
     if (!found) throw new Error(`Plan ${id} not found`);
+    if (this.pickOvertaken(pick, `setPlan ${id}`)) return this.state;
 
     console.log(`[stage-controller] setPlan → ${scrub(id)} (${scrub(found.title)})`);
     await this.applyPlan(found);
@@ -2574,7 +2579,9 @@ export class StageController {
     const acct = pcoHttp.account();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
 
+    const pick = ++this.planPicks;
     const plans = await pcoServicesApi.listUpcomingPlans(this.state.serviceTypeId, acct);
+    if (this.pickOvertaken(pick, "selectNextPlan")) return this.state;
 
     if (plans.length === 0) {
       console.log("[stage-controller] selectNextPlan: no upcoming plans");
@@ -2596,6 +2603,13 @@ export class StageController {
     console.log(`[stage-controller] selectNextPlan → ${scrub(next.id)} (${scrub(next.title)})`);
     await this.applyPlan(next);
     return this.state;
+  }
+
+  /** Whether a later pick began while this one read Planning Center; said when it did. */
+  private pickOvertaken(pick: number, what: string): boolean {
+    if (pick === this.planPicks) return false;
+    console.log(`[stage-controller] ${scrub(what)} dropped: a later plan pick was made while Planning Center was read`);
+    return true;
   }
 
   /**
