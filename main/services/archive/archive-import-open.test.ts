@@ -549,6 +549,63 @@ test("a service with no raw files in the archive that goes live before its first
   for (const s of STORES) assert.equal((await s.get(live.key))?.planTitle, "Local", "the live service's record was replaced");
 });
 
+// ── The last check before the sessions are added ──
+
+test("a service that goes live after its other parts were planned, before the sessions are added, keeps its session out", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  // Not open when the import plans: identical here and in the archive, with
+  // a session the archive has and this box does not.
+  const planId = nextPlan();
+  const live = await tick(planId);
+  const records = recorded();
+  for (const r of RECORDERS) r.forget(live.key);
+  release(t, live.key);
+  const other = "st1:pOther-late-session:t1";
+  await retitle(records, "Archived");
+  await splHistoryStore.upsert(closedSpl(other, OTHER_DATE, "Archived") as never);
+  spl(live.key, live.date, 80);
+  spl(other, OTHER_DATE, 60);
+  await sampleArchive.flush();
+  await baptismStore.addSession(sessionOf(live, "b-late"));
+  const zip = await buildArchive();
+  await baptismStore.deleteSession("b-late");
+  // Only the other service differs, so Replace mine writes it, and only it.
+  await splHistoryStore.upsert(closedSpl(other, OTHER_DATE, "Local") as never);
+
+  // While the other service's files are written, the live one starts.
+  const otherDir = serviceDirPath(other, OTHER_DATE);
+  const realRename = fsp.rename;
+  let fired = false;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    if (!fired && String(to).startsWith(otherDir + path.sep)) {
+      fired = true;
+      await tick(planId);
+      assert.equal(splRecorder.getOpenRecord()?.serviceKey, live.key, "the tick did not open the service");
+    }
+    return (realRename as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  let out: Outcome;
+  try {
+    out = await importAs(zip, "replace");
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  assert.ok(fired, "the hook never fired");
+  assert.deepEqual(leftOut(out), [`${live.key} recording`]);
+  assert.equal((out.leftOut[0] as unknown as { newBaptismSessions: number }).newBaptismSessions, 1);
+  assert.deepEqual(out.replaced, [other]);
+  assert.ok(!(await baptismStore.listSessions()).some((x) => x.id === "b-late"), "the live service's session was added");
+
+  // Once it has closed, importing again brings the session in.
+  for (const r of RECORDERS) r.forget(live.key);
+  const again = await importAs(zip, "replace");
+  assert.deepEqual(leftOut(again), []);
+  assert.ok((await baptismStore.listSessions()).some((x) => x.id === "b-late"), "the session did not come in once the service closed");
+  await baptismStore.deleteSession("b-late");
+});
+
 // ── A taper that ends between the two reads ──
 
 test("a taper that ends between the check and the read of its times is imported as a closed service, not a failed import", async (t) => {
