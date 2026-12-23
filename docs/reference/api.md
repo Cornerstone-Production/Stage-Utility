@@ -513,11 +513,13 @@ Two things to know:
   the service starts, which is sampled with nothing yet live. The recorder holds the same record and would write its own copy
   back over any change, and releasing it only makes the next live tick start a
   fresh empty record in its place. Correcting a recording is a post-hoc repair.
-  A record still open with no live item from Planning Center in ten minutes (an
-  outage) is refused too, with no `code` and "This service is still being
-  recorded and Planning Center is not answering. It can be edited once Planning
-  Center is back, or after a restart.": a tick that closes the record, or a
-  restart, clears it. `GET /api/history/live` answers `false` for such a record.
+  A record still open with no live item in ten minutes is refused too, with no
+  `code` and a sentence that names the cause: Planning Center switched off, no
+  plan selected, Planning Center not answering, or none of those (the last says
+  to restart). A tick that closes the record clears the first three; after a
+  restart History allows the edit, and a service still running in Planning
+  Center then records as a new recording. `GET /api/history/live` answers
+  `false` for such a record.
   A service whose record a recorder could not save yet is refused the same way,
   with `code: "unsaved"`, until the retried save lands: see
   [When a recorded service cannot be saved](../ops/reliability.md#when-a-recorded-service-cannot-be-saved).

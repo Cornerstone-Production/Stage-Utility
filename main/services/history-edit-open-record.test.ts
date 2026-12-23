@@ -6,9 +6,12 @@
 // two folders; any other edit was written over by the recorder's next save.
 //
 // Every edit path is refused while a recorder holds the record open, with a
-// sentence that says why and how it clears: a tick that closes the record, or
-// a restart (a fresh process holds no record open). A service ticking now keeps
-// its own refusal, unchanged.
+// sentence that says why and how it clears, chosen from what the server knows:
+// Planning Center switched off, no plan followed, Planning Center not answering,
+// or none of those (a stuck poller or recorder). None of the first three offers
+// a restart: after one History allows the edit, and a service still running in
+// Planning Center then records as a new recording under its own key, which a
+// test below pins. A service ticking now keeps its own refusal, unchanged.
 //
 // Driven through the real routes, with the real recorders opened and closed by
 // live ticks, on a clock the test moves. Each recorder's debounced save is
@@ -32,7 +35,7 @@ const { historyRoutes } = await import("./routes/history-routes.js");
 const { statusRoutes } = await import("./routes/status-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
 const { replyMessage, replyStatus } = await import("./reply-error.js");
-const { ServiceIsLiveError, STILL_RECORDING_NO_PCO, recordingOpen } = await import("./history-edit.js");
+const { ServiceIsLiveError, STILL_RECORDING, recordingOpen } = await import("./history-edit.js");
 const { sensourceService } = await import("./sensource-service.js");
 const { sampleArchive } = await import("./archive/sample-archive.js");
 const { readArchiveRows } = await import("./archive/archive-rows.js");
@@ -43,6 +46,8 @@ const { attendanceStore } = await import("./attendance-store.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { baptismStore } = await import("./baptism-store.js");
 const { stageController } = await import("./stage-controller.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { setPcoAccount } = await import("./fixtures/pco-request.js");
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
@@ -68,6 +73,20 @@ function useClock(t: TestContext): void {
 function advance(t: TestContext, ms: number): void {
   clock += ms;
   t.mock.timers.setTime(clock);
+}
+
+/** What the controller knows about the feed the recorders tick from, for one case. */
+type Feed = keyof typeof STILL_RECORDING;
+function setFeed(t: TestContext, feed: Feed): void {
+  const c = stageController as unknown as { state: Record<string, unknown>; liveStale: boolean };
+  const was = { account: setPcoAccount(pcoHttp, feed === "pco-off" ? null : "app", feed === "pco-off" ? null : "secret"), state: c.state, stale: c.liveStale };
+  c.state = { ...c.state, serviceTypeId: "st1", planId: feed === "no-plan" ? null : "p1" };
+  c.liveStale = feed === "pco-unreachable";
+  t.after(() => {
+    setPcoAccount(pcoHttp, ...was.account);
+    c.state = was.state;
+    c.liveStale = was.stale;
+  });
 }
 
 let n = 0;
@@ -115,7 +134,8 @@ interface Scene {
  * the debounced save would, raw rows and a baptism.csv written), and a closed
  * service the same day (`other`) to merge with.
  */
-async function scene(t: TestContext): Promise<Scene> {
+async function scene(t: TestContext, feed: Feed = "pco-unreachable"): Promise<Scene> {
+  setFeed(t, feed);
   const plan = `pOpen${++n}`;
   await tick(plan);
   const open = RECORDERS.map((r) => structuredClone(r.getOpenRecord()));
@@ -214,13 +234,13 @@ test("open, with no tick in 11 minutes: every edit path is refused, says why, lo
 
   for (const p of PATHS) {
     const a = await p.call(s);
-    assert.deepEqual(a, { status: 409, error: STILL_RECORDING_NO_PCO, code: null }, p.name);
+    assert.deepEqual(a, { status: 409, error: STILL_RECORDING["pco-unreachable"], code: null }, p.name);
   }
 
   assert.equal(await snapshot(s), before, "a refused edit changed a record or a raw file");
   const refusals = lines.filter((l) => l.startsWith(`[history] ${s.live}: refused to be `));
   assert.equal(refusals.length, PATHS.length, refusals.join("\n"));
-  assert.ok(refusals.every((l) => l.endsWith("its record is still open and no live item has come from Planning Center in 10 minutes")), refusals[0]);
+  assert.ok(refusals.every((l) => l.endsWith("its record is still open and no live item has come from Planning Center in 10 minutes (pco-unreachable)")), refusals[0]);
 });
 
 test("ticking now: every edit path keeps its own refusal, unchanged", async (t) => {
@@ -237,13 +257,48 @@ test("ticking now: every edit path keeps its own refusal, unchanged", async (t) 
   assert.equal(await snapshot(s), before);
 });
 
+// The sentence is chosen from what the server knows about the feed the recorders
+// tick from, and says how it clears. Verbatim, so a reworded or merged state shows.
+const SAID: { feed: Feed; text: string }[] = [
+  {
+    feed: "pco-off",
+    text: "This service is still being recorded, but Planning Center is switched off, so nothing can end the recording. It can be edited once Planning Center is switched back on.",
+  },
+  {
+    feed: "no-plan",
+    text: "This service is still being recorded, but no plan is selected, so nothing can tell it has ended. It can be edited once a plan is selected.",
+  },
+  {
+    feed: "pco-unreachable",
+    text: "This service is still being recorded and Planning Center is not answering. It can be edited once Planning Center is back.",
+  },
+  {
+    feed: "no-update",
+    text: "This service is still being recorded but has had no update in over ten minutes. It can be edited after a restart.",
+  },
+];
+for (const { feed, text } of SAID) {
+  test(`open with no tick, ${feed}: every edit path says so, verbatim, and the log names the state`, async (t) => {
+    useClock(t);
+    const lines = captureConsole(t, "log", "warn", "error", "info");
+    const s = await scene(t, feed);
+    advance(t, 11 * MIN);
+    for (const p of PATHS) {
+      assert.deepEqual(await p.call(s), { status: 409, error: text, code: null }, `${feed}: ${p.name}`);
+    }
+    const refusals = lines.filter((l) => l.startsWith(`[history] ${s.live}: refused to be `));
+    assert.equal(refusals.length, PATHS.length);
+    assert.ok(refusals.every((l) => l.endsWith(`(${feed})`)), refusals[0]);
+  });
+}
+
 for (const p of PATHS) {
   test(`${p.name}: goes through once a tick closes the record`, async (t) => {
     useClock(t);
     captureConsole(t, "log", "warn", "error", "info");
     const s = await scene(t);
     advance(t, 11 * MIN);
-    assert.equal((await p.call(s)).error, STILL_RECORDING_NO_PCO);
+    assert.equal((await p.call(s)).error, STILL_RECORDING["pco-unreachable"]);
     await stoppedTick();
     const a = await p.call(s);
     assert.equal(a.status, 200, `${a.status} ${a.error}`);
@@ -254,7 +309,7 @@ for (const p of PATHS) {
     captureConsole(t, "log", "warn", "error", "info");
     const s = await scene(t);
     advance(t, 11 * MIN);
-    assert.equal((await p.call(s)).error, STILL_RECORDING_NO_PCO);
+    assert.equal((await p.call(s)).error, STILL_RECORDING["pco-unreachable"]);
     // A fresh process: no recorder holds the record, which is still open on disk.
     for (const r of RECORDERS) r.forget(s.live);
     assert.equal((await serviceTimelineStore.get(s.live))?.endedAt, null);
@@ -281,7 +336,34 @@ test("a live service merged away during a Planning Center outage is refused, so 
   assert.deepEqual({ live: await dbA(s.live), other: await dbA(s.other) }, { live: ["80", "81", "82"], other: ["60"] });
   assert.equal(serviceTimelineRecorder.getOpenRecord()?.serviceKey, s.live);
   for (const k of [s.live, s.other]) assert.ok(await serviceTimelineStore.get(k), `${k} has no timeline record`);
-  assert.equal(merge.error, STILL_RECORDING_NO_PCO);
+  assert.equal(merge.error, STILL_RECORDING["pco-unreachable"]);
+});
+
+// What a restart does today, pinned so it is documented and not hidden. After a
+// restart nothing is held in memory, so History allows the edit, even a merge
+// that removes the service; if Planning Center is still running that service,
+// its next tick starts a new recording under the merged-away key, and the
+// service is split again. The refusal is not built to prevent it.
+test("after a restart, a merge of a service still running in Planning Center is allowed, and it then records as a new recording under its own key", async (t) => {
+  useClock(t);
+  captureConsole(t, "log", "warn", "error", "info");
+  const s = await scene(t);
+  advance(t, 11 * MIN);
+  assert.equal((await send(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: s.live, targetKey: s.other } })).error, STILL_RECORDING["pco-unreachable"]);
+
+  // A fresh process: nothing is held in memory, and the record is still open on disk.
+  for (const r of RECORDERS) r.forget(s.live);
+  const merge = await send(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: s.live, targetKey: s.other } });
+  assert.equal(merge.status, 200, `${merge.status} ${merge.error}`);
+  assert.equal(await serviceTimelineStore.get(s.live), null, "the merge left the source's record");
+
+  // Planning Center answers, still on that service.
+  await tick(`pOpen${n}`);
+  sampleArchive.recordSpl({ serviceKey: s.live, serviceDate: s.date }, "i1", "Song", { dbA: 82 });
+  await sampleArchive.flush();
+  const dbA = async (k: string) => ((await readArchiveRows(serviceDirPath(k, s.date), "spl")) ?? []).map((r) => r.dbA);
+  assert.deepEqual({ live: await dbA(s.live), other: await dbA(s.other) }, { live: ["82"], other: ["60", "80", "81"] });
+  assert.equal(serviceTimelineRecorder.getOpenRecord()?.serviceKey, s.live, "a new recording did not start under the merged-away key");
 });
 
 // The taper is not refused: the edit's forget() drops the attendance

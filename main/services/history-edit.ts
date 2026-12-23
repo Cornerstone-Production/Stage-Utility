@@ -23,6 +23,7 @@ import { serviceTimelineStore } from "./service-timeline-store.js";
 import { attendanceStore } from "./attendance-store.js";
 import { baptismStore, MAX_SESSIONS as MAX_BAPTISM_SESSIONS } from "./baptism-store.js";
 import { baptismTimerService } from "./baptism-timer-service.js";
+import { stageController } from "./stage-controller.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
 import { splHistoryStore } from "./spl-history-store.js";
 import { broadcast } from "./broadcaster.js";
@@ -120,27 +121,54 @@ export function isServiceLive(serviceKey: string): boolean {
   return RECORDERS.some((r) => r.isRecording(serviceKey));
 }
 
-/** What an edit of a service whose record is open, with no live item ticked lately, is told. */
-export const STILL_RECORDING_NO_PCO =
-  "This service is still being recorded and Planning Center is not answering. It can be edited once Planning Center is back, or after a restart.";
+/**
+ * Why a recording that is still open has had no tick, and what an edit of it is
+ * told. The recorders tick only when the controller's fetchLive returns a
+ * reading, so the reason is read from the same tests (liveFeedState); the first
+ * three say how it clears, and none offers a restart: after a restart History
+ * allows the edit, and a service still running in Planning Center then records
+ * as a new recording (see the docs).
+ */
+export const STILL_RECORDING = {
+  "pco-off":
+    "This service is still being recorded, but Planning Center is switched off, so nothing can end the recording. It can be edited once Planning Center is switched back on.",
+  "no-plan":
+    "This service is still being recorded, but no plan is selected, so nothing can tell it has ended. It can be edited once a plan is selected.",
+  "pco-unreachable":
+    "This service is still being recorded and Planning Center is not answering. It can be edited once Planning Center is back.",
+  "no-update":
+    "This service is still being recorded but has had no update in over ten minutes. It can be edited after a restart.",
+} as const;
+
+export type StillRecordingState = keyof typeof STILL_RECORDING;
+
+/** The one place that decides which state an open, silent recording is in, and its text. */
+export function stillRecording(): { state: StillRecordingState; text: string } {
+  const feed = stageController.liveFeedState();
+  const state: StillRecordingState =
+    feed === "off" ? "pco-off" : feed === "no-plan" ? "no-plan" : feed === "unreachable" ? "pco-unreachable" : "no-update";
+  return { state, text: STILL_RECORDING[state] };
+}
 
 /**
  * Refuse to edit a service a recorder holds open. Live (ticking) says so.
- * Open with no tick within the gap (a Planning Center outage) is refused too:
- * the edit would forget the open record, and when Planning Center comes back
- * the recorder writes it again, so a merged-away service reappears and its
- * rows split across two folders. It clears when a tick closes the record, or
- * at a restart, which starts with no record open. An attendance taper or a
- * baptism session still running does not refuse: forget() ends the taper
- * without a write after the edit, and a merge moves the session (mergeHeld).
+ * Open with no tick within the gap is refused too, whatever the cause (see
+ * stillRecording): the edit would forget the open record, and when ticks come
+ * back the recorder writes it again, so a merged-away service reappears and its
+ * rows split across two folders. It clears when a tick closes the record. A
+ * restart also lifts it: a fresh process holds no record open, so nothing is
+ * left to refuse. An attendance taper or a baptism session still running does
+ * not refuse: forget() ends the taper without a write after the edit, and a
+ * merge moves the session (mergeHeld).
  */
 export function assertNotLive(serviceKey: string, action: string): void {
   if (isServiceLive(serviceKey)) throw new ServiceIsLiveError(action);
   if (recordingOpen(serviceKey) === "recording") {
+    const { state, text } = stillRecording();
     console.warn(
-      `[history] ${scrub(serviceKey)}: refused to be ${scrub(action)}: its record is still open and no live item has come from Planning Center in ${scrub(SERVICE_GAP_MS / 60_000)} minutes`,
+      `[history] ${scrub(serviceKey)}: refused to be ${scrub(action)}: its record is still open and no live item has come from Planning Center in ${scrub(SERVICE_GAP_MS / 60_000)} minutes (${state})`,
     );
-    throw new Refused(STILL_RECORDING_NO_PCO, 409);
+    throw new Refused(text, 409);
   }
 }
 

@@ -881,9 +881,11 @@ merged away move with it, the one the Baptisms timer is still running included:
 it finishes under the recording it was merged into, and a save-failure note for
 it offers Rebuild from raw for that one. The log says so on a `[baptism]` line.
 
-A merge is refused while either recording is live, or still open through a
-Planning Center outage (see
-[Editing a recording in History](../data-archive.md#editing-a-recording-in-history)). If Planning Center brings
+A merge is refused while either recording is live, or still open with no update
+from Planning Center (see
+[Editing a recording in History](../data-archive.md#editing-a-recording-in-history)).
+After a restart History allows the merge, and a service still running in
+Planning Center then records as a new recording under its own key. If Planning Center brings
 either occurrence live while a merge is running, the recorders wait for it to
 finish and pick the service up on their next tick: the one merged away starts
 as a new recording rather than resuming the one just removed. Each recorder
