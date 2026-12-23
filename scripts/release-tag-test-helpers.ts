@@ -10,8 +10,9 @@
 //   test asserts what the step INVOKED, in what order and with what arguments, rather
 //   than what its text says. A comment, a dead branch or a reordered line in the step
 //   changes what runs, which text matching cannot see. A command the test did not
-//   provide is not found (exit 127), so a step can never fall through to the real gh,
-//   npm or curl; git is let through only for local repositories.
+//   provide is not found (exit 127), so a step does not fall through to the real gh,
+//   npm or curl by name (a command named by its absolute path still would); git is let
+//   through only for local repositories.
 // - evaluate(): the subset of the Actions expression language the release jobs' `if`s
 //   use, so a test asserts what an `if` decides rather than what it contains.
 
@@ -43,10 +44,11 @@ function which(name: string, dirs: string[] = []): string | undefined {
 const BASH = which("bash") ?? "/bin/bash";
 
 /**
- * The plumbing a step's shell may call for real, each recorded like any other command.
- * Nothing that installs, builds, signs or reaches the network is here (bash is, for a
- * script whose shebang is `/usr/bin/env bash`; it finds nothing more on PATH): gh, npm, npx,
- * node, curl, openssl and git only enter a jail by name.
+ * The plumbing a step's shell may call for real. Nothing that installs, builds, signs or
+ * reaches the network is here (bash is, for a script whose shebang is `/usr/bin/env bash`;
+ * it finds nothing more on PATH): gh, npm, npx, node, curl, openssl and git only enter a
+ * jail by name. Plumbing is linked, not wrapped, unless a test asks for it in the record:
+ * a recording wrapper is a bash start per call, and a step makes dozens.
  */
 const PLUMBING = ["awk", "basename", "bash", "cat", "chmod", "cp", "cut", "dirname", "env", "grep", "head", "ls", "mkdir", "mktemp", "mv", "paste", "rm", "sed", "sort", "tail", "touch", "tr", "wc"];
 
@@ -67,8 +69,9 @@ export class StepJail {
   /**
    * @param real tools the step may run for real (recorded), beyond the plumbing
    * @param stubs tools stood in for: name -> shell body, run with the call's arguments
+   * @param recordPlumbing record the plumbing's calls too
    */
-  constructor({ real = [], stubs = {} }: { real?: string[]; stubs?: Record<string, string> } = {}) {
+  constructor({ real = [], stubs = {}, recordPlumbing = false }: { real?: string[]; stubs?: Record<string, string>; recordPlumbing?: boolean } = {}) {
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-step-jail-"));
     this.bin = path.join(this.dir, "bin");
     this.log = path.join(this.dir, "calls");
@@ -80,9 +83,11 @@ export class StepJail {
     const all: Record<string, string> = { sleep: "exit 0", ...stubs };
     for (const name of [...PLUMBING, ...real]) {
       if (name in all) continue;
-      const tool = which(name, PLUMBING.includes(name) ? ["/usr/bin", "/bin"] : []);
+      const plumbing = PLUMBING.includes(name) && !real.includes(name);
+      const tool = which(name, plumbing ? ["/usr/bin", "/bin"] : []);
       assert.ok(tool, `${name} is not installed, so a step cannot be run with it`);
-      this.write(path.join(this.bin, name), name, `exec ${JSON.stringify(tool)} "$@"`);
+      if (plumbing && !recordPlumbing) fs.symlinkSync(tool, path.join(this.bin, name));
+      else this.write(path.join(this.bin, name), name, `exec ${JSON.stringify(tool)} "$@"`);
     }
     for (const [name, body] of Object.entries(all)) this.write(path.join(this.bin, name), name, body);
   }

@@ -273,7 +273,7 @@ describe("release.yml", () => {
     tagged(LAUNCHER);
     payload("helper-dist/StageUtilityOutput-arm64.zip", "arm");
     payload("helper-dist/StageUtilityOutput-x86_64.zip", "x86");
-    const jail = new StepJail({ real: ["git"] });
+    const jail = new StepJail({ real: ["git"], recordPlumbing: true });
     try {
       jail.file(tree, "scripts/release-manifest.sh", 'printf "v%s %s\\n" "$2" "$3"');
       jail.file(tree, "scripts/sign-release-assets.sh");

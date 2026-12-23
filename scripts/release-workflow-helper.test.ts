@@ -983,6 +983,7 @@ describe("the archives are built beside the helper, not after it", () => {
     const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-publish-"));
     const jail = new StepJail({
       real: ["git", "openssl"],
+      recordPlumbing: true,
       stubs: {
         gh: ['case "$1 $2" in', '  "release view") echo "release not found" >&2; exit 1 ;;', '  "release create" | "api --paginate") ;;', '  *) echo "unexpected: gh $*" >&2; exit 2 ;;', "esac"].join("\n"),
         node: "exit 0",
