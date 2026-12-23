@@ -315,17 +315,19 @@ export function operatorCounted(items: readonly ServiceTimelineItem[]): Map<stri
 }
 
 /**
- * After a merge, the incoming record's counted override of an item the kept
- * record has none for, on every run of that item. Where both recorded a run the
- * merge keeps the kept record's run object, so the incoming override would go
- * with the run it rode on. The kept record's own override wins over a different
- * one. Changes `merged` in place.
+ * After a merge, an override of an item only one of the two records set, on
+ * every run of that item. Where both recorded a run the merge keeps the kept
+ * record's run object, so an incoming override would go with the run it rode
+ * on; and a run the incoming record adds would not carry the kept record's.
+ * Where both set one, each run keeps its own: which the item follows is not
+ * the merge's to decide. Changes `merged` in place.
  */
 export function carryOperatorCounted(merged: ServiceTimelineItem[], incoming: readonly ServiceTimelineItem[]): void {
   const fromIncoming = new Set(incoming);
   const kept = operatorCounted(merged.filter((i) => !fromIncoming.has(i)));
-  for (const [itemId, counted] of operatorCounted(incoming)) {
-    if (kept.has(itemId)) continue;
+  const theirs = operatorCounted(incoming);
+  const oneSided = [...kept].filter(([id]) => !theirs.has(id)).concat([...theirs].filter(([id]) => !kept.has(id)));
+  for (const [itemId, counted] of oneSided) {
     for (const it of merged) {
       if (it.itemId !== itemId) continue;
       it.counted = counted;

@@ -264,6 +264,33 @@ describe("a History merge and the operator's counted override", () => {
     assert.deepEqual(counted(tl, "welcome"), [[undefined, undefined]], "an item the override does not name is untouched");
   });
 
+  it("keeps the target's override on a run of the item the source adds", async () => {
+    await seed(
+      timeline(TGT, [{ ...run("song", 0, 600, 900), counted: false, countedByOperator: true }]),
+      timeline(SRC, [run("song", 0, 605, 900), run("song", 1, 1205, 1500)]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    assert.deepEqual(counted((await serviceTimelineStore.get(TGT))!, "song"), [[false, true], [false, true]]);
+  });
+
+  it("leaves each run's own override where the two set different ones", async () => {
+    // Which one the item should follow is not the merge's to decide: each run
+    // keeps what its own service said, as before.
+    await seed(
+      timeline(TGT, [{ ...run("song", 0, 600, 900), counted: true, countedByOperator: true }]),
+      timeline(SRC, [
+        { ...run("song", 0, 605, 900), counted: false, countedByOperator: true },
+        { ...run("song", 1, 1205, 1500), counted: false, countedByOperator: true },
+      ]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    assert.deepEqual(counted((await serviceTimelineStore.get(TGT))!, "song"), [[true, true], [false, true]]);
+  });
+
   it("keeps the target's own override where both set one", async () => {
     await seed(
       timeline(TGT, [{ ...run("song", 0, 600, 900), counted: true, countedByOperator: true }]),

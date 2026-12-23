@@ -367,7 +367,8 @@ an archive, and it treats the raw layer differently in each direction:
 - **Merging keeps an item left out of the timers left out.** Leaving an item
   out of, or putting it back in, the timers is about the plan item, so the
   merged record carries it on every run of that item when only one service set
-  it. When both set it, the target's stays. The recorder's own "not counted"
+  it. When both set it, each run keeps its own service's, and the target's run
+  of an item both recorded is the target's. The recorder's own "not counted"
   (an item already live when its record opened) describes one run on one
   machine and is not carried onto another.
 - **A corrected item does not move its neighbours.** Shortening an item leaves a
