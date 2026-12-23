@@ -30,12 +30,17 @@ export interface UpdateNotices {
   /** Every release an update on this checkout set out to install and that does not
    *  yet run here, oldest first: a later run, of another release or of none, never
    *  takes one off. The schedule does not apply a release on this list
-   *  (Updater.autoApplyRefusal); it leaves once the release, or a newer one, runs. */
+   *  (Updater.autoApplyRefusal); it leaves once the release, or a newer one, runs here
+   *  built in full (build/.built-rev names the commit it runs). */
   attempted: string[];
   /** When the latest run on this checkout started, a tagged one or not: a result in the
    *  file is that run's, so the last attempt's own result is the file only when this is
    *  its `at`, and the one moved aside before it otherwise. */
   lastRunAt: string | null;
+  /** This file was found corrupt and set aside, so what was tried here is not known:
+   *  the schedule applies nothing until an update started here records a release
+   *  (Updater.autoApplyRefusal). Kept on disk so a restart does not forget it. */
+  recordLost: boolean;
 }
 
 export interface UpdateAttempt {
@@ -65,6 +70,7 @@ export const UPDATE_NOTICES_DEFAULT: UpdateNotices = {
   lastAttempt: null,
   attempted: [],
   lastRunAt: null,
+  recordLost: false,
 };
 
 function sectionsOf(v: unknown): ReleaseSection[] {
@@ -116,6 +122,7 @@ function normalizeNotices(raw: unknown): UpdateNotices {
     // A record from before `attempted` existed: its last attempt is the one known.
     attempted: isStringList(raw.attempted) ? raw.attempted : attemptOf(raw.lastAttempt) ? [attemptOf(raw.lastAttempt)!.tag] : [],
     lastRunAt: typeof raw.lastRunAt === "string" ? raw.lastRunAt : (attemptOf(raw.lastAttempt)?.at ?? null),
+    recordLost: raw.recordLost === true,
   };
 }
 

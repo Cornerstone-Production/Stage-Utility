@@ -583,7 +583,7 @@ describe("automatic updates that wait", () => {
   test("say why and what clears it, in an automatic mode only", async () => {
     const blocked = { why: "record" } as const;
     await mount({ restartPending: false, autoApplyBlocked: blocked }, { autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: 3 } });
-    assert.ok((document.body.textContent ?? "").includes("Automatic updates wait: the record of past updates could not be read and was set aside. The next update you start here resumes them."), document.body.textContent ?? "");
+    assert.ok((document.body.textContent ?? "").includes("Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them."), document.body.textContent ?? "");
     assert.equal(button("Update now").disabled, false, "the operator's own update is held by it");
     cleanup();
     await mount({ restartPending: false, autoApplyBlocked: blocked });

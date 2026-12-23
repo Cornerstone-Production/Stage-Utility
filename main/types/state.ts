@@ -426,11 +426,12 @@ export interface UpdateStatus {
 /** Why automatic updates wait (UpdateStatus.autoApplyBlocked). `failed`: the release on
  *  offer failed or did not finish here; `restart`: it installed here and waits for its
  *  restart; `check`: the last check could not be completed;
- *  `record`: the record of past updates could not be read and was set aside; `orphan`:
+ *  `record`: the record of past updates was found corrupt and set aside; `unreadable`:
+ *  it cannot be read at all (permissions, the disk); `orphan`:
  *  the last update's result names no release; `build`: whether the last build finished
  *  cannot be read. */
 export interface AutoApplyBlocked {
-  why: "failed" | "restart" | "check" | "record" | "orphan" | "build";
+  why: "failed" | "restart" | "check" | "record" | "unreadable" | "orphan" | "build";
   /** The release, for `failed`. */
   tag?: string;
 }

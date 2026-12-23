@@ -203,7 +203,7 @@ beforeEach(async () => {
   clearRunFiles();
   // An earlier cell's attempt with its run files cleared is an unfinished update of
   // its release (Updater.failedUpdate); each cell starts with none on file.
-  await updateNoticesStore.update((cur) => ({ ...cur, lastAttempt: null, attempted: [], lastRunAt: null }));
+  await updateNoticesStore.update((cur) => ({ ...cur, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false }));
 });
 afterEach(() => {
   if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
@@ -679,7 +679,7 @@ describe("a checkout after an update that failed", () => {
     outcome = "fail";
     finishAt = null;
     declare("git");
-    await updateNoticesStore.save({ ...(await updateNoticesStore.load()), justUpdated: null, lastAttempt: null, attempted: [], lastRunAt: null });
+    await updateNoticesStore.save({ ...(await updateNoticesStore.load()), justUpdated: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
   });
 
   /** An updater whose apply of NEW has just failed. */
@@ -736,6 +736,8 @@ describe("a checkout after an update that failed", () => {
       assert.equal(s.failedUpdate?.tag, NEW, `a restart on ${version} forgot which release failed`);
       assert.equal(s.currentTag, `v${version}`);
       assert.equal(retryHeld(s), true, `a restart on ${version} let the schedule retry the release that failed`);
+      // What the schedule reads: held on the release that failed, the moved tree included.
+      assert.deepEqual(s.autoApplyBlocked, { why: "failed", tag: NEW }, `a restart on ${version} left the schedule free to retry it`);
     }
   });
 
@@ -761,6 +763,7 @@ describe("a checkout after an update that failed", () => {
       assert.ok(s.checkIncomplete);
       assert.equal(s.targetTag, NEW);
       assert.equal(retryHeld(s), true, "the failed release lost its Try again in the outage");
+      assert.deepEqual(s.autoApplyBlocked, { why: "check" }, "the schedule was free while the check could not be completed");
     }
   });
 
@@ -1043,6 +1046,7 @@ describe("a checkout after an update that failed", () => {
     const s = await u.dismissFailedUpdate();
     assert.equal(s.failedUpdate?.dismissed, true);
     assert.equal(retryHeld(s), true, "a dismiss let the schedule retry the release that failed");
+    assert.deepEqual(s.autoApplyBlocked, { why: "failed", tag: NEW }, "a dismiss freed the schedule");
   });
 
   it("an update that succeeds clears the failure", async (t: TestContext) => {

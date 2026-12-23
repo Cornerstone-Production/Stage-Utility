@@ -1,0 +1,226 @@
+// THE AUTO-APPLY INVARIANT, one row per state (Updater.autoApplyRefusal): the schedule
+// applies a release only when it can positively read that the release has not already
+// failed or been left unfinished here. Each row builds its state through the real
+// updater (git, GitHub and the spawn are stubs; the data dir and the update record are
+// real files), then reads five things:
+//
+//   applies   what the schedule's gate (auto-apply-gate.ts, the one the controller's
+//             update tick calls) decides from the row's status, in its hour
+//   blocked   status.autoApplyBlocked: the panel's sentence and the schedule's
+//             "auto-update waits:" line are both autoApplyWaitSentence of it
+//   panel     the failure notice: "failed", "unfinished" or none
+//   log       the tagged line the row's cause is said on
+//   works     the operator's Update now / Try again: it spawns, or why it cannot
+//
+// An installed run is never shown as failed ("panel: none" on those rows), and a
+// failure is never hidden. Rows sorted by name, one per line: a new state is a new line.
+
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, type TestContext } from "node:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { until } from "./fixtures/within.js";
+
+const TMP = tempDataDir("stage-fail-closed-", { home: true });
+const ROOT = path.join(TMP, "app");
+fs.mkdirSync(path.join(ROOT, ".git"), { recursive: true });
+fs.mkdirSync(path.join(ROOT, "scripts"), { recursive: true });
+fs.writeFileSync(path.join(ROOT, "package.json"), "{}");
+for (const script of ["update.sh", "update.ps1"]) fs.writeFileSync(path.join(ROOT, "scripts", script), "");
+process.env.STAGE_UTILITY_ROOT = ROOT;
+process.env.STAGE_UTILITY_INSTALL_KIND = "git";
+
+const { APP_ROOT } = await import("./app-root.js");
+assert.equal(APP_ROOT, ROOT, "app-root.ts was loaded before the synthetic root was set");
+const { Updater } = await import("./updater.js");
+const { parseReleases } = await import("./update/release-check.js");
+const { updateNoticesStore } = await import("./update-notices-store.js");
+const { autoApplyDecision } = await import("./auto-apply-gate.js");
+import type { AutoApplyBlocked, UpdateStatus } from "../types/state.js";
+
+const OLD = "v1.10.0-beta.30";
+const NEW = "v1.10.0-beta.31";
+const RELEASES = parseReleases([
+  { tag_name: NEW, name: NEW, draft: false, published_at: "2026-08-13T00:00:00Z", body: "## Fixed\n\n- **x** — the newest fix" },
+  { tag_name: OLD, name: OLD, draft: false, published_at: "2026-08-12T00:00:00Z", body: "## Fixed\n\n- **y** — an older fix" },
+]);
+const HEAD_SHA = "f".repeat(40);
+const BUILT_REV = path.join(ROOT, "build", ".built-rev");
+const RESULT = path.join(TMP, "update-result.json");
+const PREV = `${RESULT}.prev`;
+const NOTICES = path.join(TMP, "update-notices.json");
+
+/** The world a row's updaters see; each row starts from `fresh()`. */
+interface World {
+  head: string;
+  /** What the next run's script does: fails after moving HEAD, fails before, installs, or dies writing nothing. */
+  outcome: "fail" | "fail-before-move" | "ok" | "dies";
+  /** When the next run says it finished, once; the clock otherwise. */
+  finishAt: string | null;
+  tagsFail: boolean;
+  revParseFails: boolean;
+  offline: boolean;
+  releasesFail: boolean;
+  spawns: number;
+}
+let w: World;
+const fresh = (): World => ({ head: OLD, outcome: "fail", finishAt: null, tagsFail: false, revParseFails: false, offline: false, releasesFail: false, spawns: 0 });
+
+async function git(args: string[]): Promise<string> {
+  const a = args.join(" ");
+  if (w.tagsFail && a.startsWith("tag --list")) throw new Error("fatal: malformed object name origin/main");
+  if (w.offline && a.startsWith("fetch")) throw new Error("fatal: unable to access the remote: Could not resolve host");
+  if (w.revParseFails && a === "rev-parse HEAD") throw new Error("fatal: bad object HEAD");
+  if (a === "rev-parse --show-toplevel") return APP_ROOT;
+  if (a === "rev-parse --abbrev-ref HEAD") return "beta";
+  if (a.startsWith("fetch")) return "";
+  if (a.startsWith("tag --list")) return [NEW, OLD].join("\n");
+  if (a.startsWith("describe")) return w.head;
+  if (a === "rev-parse --short HEAD") return "abc1234";
+  if (a === "rev-parse HEAD") return HEAD_SHA;
+  if (a.startsWith("rev-parse --short")) return "def5678";
+  if (a.startsWith("show -s")) return "2026-08-12T00:00:00Z";
+  if (a.startsWith("rev-list --count")) return "1";
+  if (a.startsWith("log")) return "fix(x): the newest fix";
+  if (a === "status --porcelain") return "";
+  throw new Error(`unexpected git call: git ${a}`);
+}
+
+/** An updater as a process running `version` sees it: a restart is a new one. */
+function boot(version = OLD) {
+  return new Updater({
+    git,
+    fetchReleases: async () => {
+      if (w.releasesFail) throw new Error("Release check failed: GitHub answered 503");
+      return RELEASES;
+    },
+    fetchTagCommit: async () => "a".repeat(40),
+    version: () => version.slice(1),
+    pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
+    stallMs: 60_000,
+    spawn: ((_c: string, _a: string[], o: { env: Record<string, string> }) => {
+      w.spawns++;
+      const outcome = w.outcome;
+      const finishedAt = w.finishAt ?? new Date().toISOString();
+      w.finishAt = null;
+      if (outcome !== "dies") {
+        setTimeout(() => {
+          if (outcome === "fail") w.head = o.env.STAGE_UPDATE_TAG || NEW; // the move comes before the build that fails
+          if (outcome === "ok") fs.writeFileSync(BUILT_REV, `${HEAD_SHA}\n`);
+          // A deferred restart: the script leaves the marker and this process running.
+          if (outcome === "ok" && o.env.STAGE_UPDATE_DEFER_RESTART) fs.writeFileSync(o.env.STAGE_UPDATE_RESTART_PENDING, "");
+          const ok = outcome === "ok";
+          fs.writeFileSync(o.env.STAGE_UPDATE_RESULT, JSON.stringify({ ok, finishedAt, log: ok ? "" : "[update] npm run build failed" }));
+        }, 20);
+      }
+      return { unref() {}, on() {}, once() {} };
+    }) as never,
+  });
+}
+
+type Box = InstanceType<typeof Updater>;
+/** The run over, and the record writes it queued (a failed run takes back its notice) on disk. */
+async function settle(u: Box): Promise<void> {
+  await until(() => u.getStatus().phase === "idle" && !(u as unknown as { monitor: { running(): boolean } }).monitor.running(), "the run to finish", 5000);
+  await updateNoticesStore.update((c) => c);
+}
+
+/** NEW tried here and failed, as the scheduled check left it. */
+async function failedNew(): Promise<Box> {
+  const u = boot();
+  await u.checkForUpdate();
+  await u.applyUpdate();
+  await settle(u);
+  return u;
+}
+
+/** A restart: the store read again from disk, as a new process reads it. */
+async function restart(): Promise<void> {
+  await updateNoticesStore.reload();
+  // A new process has not seen the corrupt file this one set aside.
+  (updateNoticesStore as unknown as { corruptLoad: boolean }).corruptLoad = false;
+}
+
+interface Row {
+  name: string;
+  /** Builds the row's state, ending on the status the schedule reads. */
+  arrange: (t: TestContext) => Promise<{ u: Box; s: UpdateStatus }>;
+  applies: boolean;
+  blocked: AutoApplyBlocked | undefined;
+  panel: "failed" | "unfinished" | "none";
+  log: RegExp | null;
+  /** true: Update now / Try again spawns a run. A RegExp: it is refused, saying this. */
+  works: true | RegExp;
+}
+
+// prettier-ignore
+const ROWS: Row[] = [
+  { name: "attempt with no result (the power went mid-run)", arrange: async () => { const u = boot(); await u.checkForUpdate(); w.outcome = "dies"; await u.applyUpdate(); w.outcome = "fail"; await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "unfinished", log: null, works: true },
+  { name: "build record missing, nothing tried here", arrange: async () => { fs.rmSync(BUILT_REV, { force: true }); const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
+  { name: "build record unreadable", arrange: async () => { fs.rmSync(BUILT_REV, { force: true }); fs.mkdirSync(BUILT_REV, { recursive: true }); const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "build" }, panel: "none", log: /^\[updater\] could not read the record of the last finished build \(build\/\.built-rev\): /, works: true },
+  { name: "check throws after the local read (GitHub down)", arrange: async () => { const u = boot(); await u.checkForUpdate(); w.releasesFail = true; return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "check" }, panel: "none", log: /^\[updater\] cannot check for updates: /, works: true },
+  { name: "check throws in the local read", arrange: async (t) => { const u = boot(); await u.checkForUpdate(); t.mock.method(updateNoticesStore, "load", async () => { throw new Error("EIO: i/o error"); }); const s = await u.checkForUpdate(); t.mock.restoreAll(); return { u, s }; }, applies: false, blocked: { why: "check" }, panel: "none", log: /^\[updater\] cannot check for updates: .*EIO/, works: true },
+  { name: "clock stepped back during the failed run", arrange: async () => { w.finishAt = new Date(Date.now() - 3_600_000).toISOString(); const u = await failedNew(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
+  { name: "installed, its result lost, started offline", arrange: async () => { await failedNew(); fs.rmSync(RESULT, { force: true }); await restart(); w.offline = true; const b = boot(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "check" }, panel: "none", log: /^\[updater\] cannot check for updates: /, works: /Cannot tell which release track this install follows/ },
+  { name: "installed, waiting for its restart", arrange: async () => { w.outcome = "ok"; const u = boot(); await u.checkForUpdate(); await u.applyUpdate({ deferRestart: true }); await settle(u); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "restart", tag: NEW }, panel: "none", log: null, works: true },
+  { name: "no attempt record, nothing tried here", arrange: async () => { const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
+  { name: "notices store corrupt and set aside", arrange: async () => { await failedNew(); fs.writeFileSync(NOTICES, "{not json"); await updateNoticesStore.reload(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "record" }, panel: "none", log: /^\[data-store\] update-notices\.json could not be parsed/, works: true },
+  { name: "notices store corrupt and set aside, then a restart", arrange: async () => { await failedNew(); fs.writeFileSync(NOTICES, "{not json"); await updateNoticesStore.reload(); await boot().checkForUpdate(); fs.rmSync(RESULT, { force: true }); await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "record" }, panel: "none", log: /^\[data-store\] update-notices\.json could not be parsed/, works: true },
+  { name: "notices store missing, a failed result kept", arrange: async () => { await failedNew(); fs.rmSync(NOTICES, { force: true }); await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "orphan" }, panel: "none", log: null, works: true },
+  { name: "notices store unreadable", arrange: async (t) => { const u = boot(); await u.checkForUpdate(); t.mock.method(updateNoticesStore, "unreadable", () => new Error("EACCES")); t.mock.method(updateNoticesStore, "update", async () => { throw new Error("update-notices.json cannot be read; refusing saves"); }); return { u, s: u.getStatus() }; }, applies: false, blocked: { why: "unreadable" }, panel: "none", log: null, works: /Could not record which release this update installs, so it was not started/ },
+  { name: "other track's tags unreadable during a switch", arrange: async () => { const u = await failedNew(); w.tagsFail = true; await u.switchTrack("main").catch(() => {}); await settle(u); w.tagsFail = false; return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
+  { name: "restart onto the half-built release", arrange: async () => { await failedNew(); fs.rmSync(BUILT_REV, { force: true }); await restart(); const b = boot(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
+  { name: "restart onto the half-built release, its result lost, started offline", arrange: async () => { await failedNew(); fs.rmSync(BUILT_REV, { force: true }); fs.rmSync(RESULT, { force: true }); await restart(); w.offline = true; const b = boot(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "check" }, panel: "unfinished", log: /^\[updater\] cannot check for updates: /, works: /Cannot tell which release track this install follows/ },
+  { name: "result with no attempt", arrange: async () => { fs.writeFileSync(RESULT, JSON.stringify({ ok: false, finishedAt: new Date().toISOString(), log: "[update] git fetch failed" })); const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "orphan" }, panel: "none", log: null, works: true },
+  { name: "rev-parse fails", arrange: async () => { w.revParseFails = true; const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "build" }, panel: "none", log: /^\[updater\] could not read which commit the checkout is on \(git rev-parse HEAD\): .*; whether its build finished is not known$/, works: true },
+  { name: "stale .prev present, a tagless run since", arrange: async () => { const at = new Date(Date.now() - 60_000).toISOString(); fs.writeFileSync(PREV, JSON.stringify({ ok: true, finishedAt: new Date(Date.now() - 3_600_000).toISOString(), log: "" })); fs.writeFileSync(RESULT, JSON.stringify({ ok: false, finishedAt: new Date().toISOString(), log: "[update] no tags" })); await updateNoticesStore.update((c) => ({ ...c, lastAttempt: { tag: NEW, at, from: OLD, dismissed: false }, attempted: [NEW], lastRunAt: new Date(Date.now() - 30_000).toISOString() })); const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "unfinished", log: null, works: true },
+  { name: "tag listing fails", arrange: async () => { w.tagsFail = true; const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "check" }, panel: "none", log: /^\[updater\] cannot check for updates: /, works: /Cannot tell which release track this install follows/ },
+  { name: "tagged run fails before the move", arrange: async () => { w.outcome = "fail-before-move"; const u = await failedNew(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
+];
+
+describe("the schedule applies only what it can read has not failed here", () => {
+  beforeEach(async () => {
+    // The last row's writes still queued (a failed run takes back its notice) land first,
+    // or one lands after the file is removed below and carries that row's record over.
+    await updateNoticesStore.update((c) => c);
+    w = fresh();
+    for (const f of [RESULT, PREV, "update-progress.json", "update-live.log", "update-restart-pending", "update-script.json", "update-track"]) fs.rmSync(path.resolve(TMP, f), { force: true });
+    fs.rmSync(path.join(ROOT, "build"), { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(BUILT_REV), { recursive: true });
+    fs.writeFileSync(BUILT_REV, `${HEAD_SHA}\n`);
+    fs.rmSync(NOTICES, { force: true });
+    await restart();
+  });
+
+  it("rows are sorted by name, one each", () => {
+    const names = ROWS.map((r) => r.name);
+    assert.deepEqual(names, [...names].sort(), "rows out of order");
+    assert.equal(new Set(names).size, names.length, "a row named twice");
+  });
+
+  for (const row of ROWS) {
+    it(row.name, async (t: TestContext) => {
+      const lines = captureConsole(t, "log", "warn", "error");
+      const { u, s } = await row.arrange(t);
+      const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, blocked: s.autoApplyBlocked ?? null, now: { weekday: 0, hour: 3 } });
+      const seen = `blocked=${JSON.stringify(s.autoApplyBlocked)} behind=${s.behind} target=${s.targetTag} failedUpdate=${JSON.stringify(s.failedUpdate)}`;
+      assert.equal(decision.apply, row.applies, `the schedule ${decision.apply ? "applies" : "does not apply"}: ${seen}`);
+      assert.deepEqual(s.autoApplyBlocked, row.blocked, `blocked: ${seen}`);
+      const panel = !s.failedUpdate ? "none" : s.failedUpdate.unfinished ? "unfinished" : "failed";
+      assert.equal(panel, row.panel, `panel: ${seen}`);
+      if (row.log) assert.ok(lines.some((l) => row.log!.test(l)), `no line ${row.log}: ${JSON.stringify(lines)}`);
+      const before = w.spawns;
+      if (row.works === true) {
+        await u.applyUpdate();
+        assert.equal(w.spawns, before + 1, "Update now / Try again did not start a run");
+        await settle(u);
+      } else {
+        await assert.rejects(() => u.applyUpdate(), row.works);
+        assert.equal(w.spawns, before);
+      }
+    });
+  }
+});

@@ -28,7 +28,9 @@ export function autoApplyWaitSentence(blocked: AutoApplyBlocked): string {
     case "check":
       return "Automatic updates wait until a check completes.";
     case "record":
-      return "Automatic updates wait: the record of past updates could not be read and was set aside. The next update you start here resumes them.";
+      return "Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them.";
+    case "unreadable":
+      return "Automatic updates wait: the record of past updates cannot be read. Fix the permissions or the disk, then restart the server.";
     case "orphan":
       return "Automatic updates wait: the last update's result names no release. The next update you start here resumes them.";
     case "build":
