@@ -205,7 +205,6 @@ let FAIL_RUN = false;
   let body: unknown = {};
   if (url.includes("/api/automation/registry")) body = REGISTRY;
   else if (url.includes("/api/automation/rules")) {
-    if (method === "GET") rulesReads++;
     body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
   } else if (url.includes("/api/automation/log")) body = { entries: [] };
   else if (url.includes("/api/automation/plan-items")) body = { items: [] };
@@ -293,7 +292,6 @@ async function typeIn(el: HTMLInputElement | null, value: string, what: string) 
 }
 
 const writes = () => requests.filter((r) => r.url.includes("/api/automation/rules/"));
-let rulesReads = 0;
 
 beforeEach(() => {
   RULES = [];
@@ -374,6 +372,29 @@ describe("a param edited on each kind of step", () => {
       { id: "time.between", params: { from: "08:30", to: "12:00" } },
     ]);
     assert.deepEqual(p.action?.params, { argument: 5 });
+  });
+});
+
+describe("a condition's issue", () => {
+  test("is shown on that condition's field and not on a sibling that shares the key", async () => {
+    RULES = [
+      ruleOf({
+        id: "rule-two",
+        name: "Two windows",
+        trigger: { id: "pco.plan-item", params: {} },
+        conditions: [
+          { id: "time.between", params: { from: "08:00", to: "09:00" } },
+          { id: "time.between", params: { from: "9am", to: "17:00" } },
+        ],
+        action: { id: "log.message", params: { message: "x" } },
+      }),
+    ];
+    await mount();
+    await openRow("Two windows");
+    await press(button("Save"), "Save");
+    assert.deepEqual(writes(), []);
+    const shown = (document.body.textContent ?? "").match(/From must be a 24-hour time in HH:MM format/g) ?? [];
+    assert.equal(shown.length, 1, `the second window's From issue was shown ${shown.length} times`);
   });
 });
 
