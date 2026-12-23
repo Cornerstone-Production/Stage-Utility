@@ -1206,7 +1206,7 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
     Note 'read the token'
   } catch { Note "token: $(Why $_)" }
   $round++
-  try { [IO.File]::WriteAllText($Rounds, "$label $round") } catch { }
+  # TEMPORARY RED PROOF: counter not written
 }
 [void](Append 'stopped')
 '@)
