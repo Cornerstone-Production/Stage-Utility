@@ -1,0 +1,89 @@
+// An archive import reports an item time correction as dropped only when it
+// should have applied and did not. A correction the import kept, because it is
+// the same one this box already carries (re-importing this box's own archive),
+// is not dropped, and neither is one a later correction for the same run
+// superseded. The merge's own cases live in merge-records.test.ts.
+
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+
+import { captureConsole } from "../fixtures/capture-console.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
+
+tempDataDir("archive-item-time-dropped-");
+
+const { buildArchive, importArchive } = await import("./archive-bundle.js");
+const { serviceTimelineStore } = await import("../service-timeline-store.js");
+
+const DATE = "2026-11-08";
+const at = (hm: string) => `${DATE}T${hm}:00.000Z`;
+
+type Edit = { itemId: string; sequence: number; endedAt: string; editedAt: string };
+const edit = (itemId: string, sequence: number, end: string, editedAt = "e"): Edit => ({ itemId, sequence, endedAt: at(end), editedAt });
+
+function timeline(key: string, itemTimeEdits: Edit[], planTitle = "Plan", itemId = "song") {
+  return {
+    serviceKey: key,
+    serviceTypeId: "st1",
+    planId: "p1",
+    planTitle,
+    seriesTitle: null,
+    serviceDate: DATE,
+    serviceTimeId: key.split(":")[2]!,
+    serviceTimeStartsAt: null,
+    startedAt: at("09:00"),
+    endedAt: at("10:00"),
+    items: [{ itemId, sequence: 0, title: "Song", startedAt: at("09:10"), endedAt: at("09:30") }],
+    itemTimeEdits,
+  };
+}
+
+/** The archive carries `theirs`; this box then holds `mine`, a different record of the same service. */
+async function importOver(key: string, theirs: Edit[], mine: Edit[], itemId = "song") {
+  await serviceTimelineStore.upsert(timeline(key, theirs, "Plan", itemId) as never);
+  const zip = await buildArchive();
+  await serviceTimelineStore.upsert(timeline(key, mine, "Edited here", itemId) as never);
+  return zip;
+}
+
+const droppedLines = (lines: string[]) => lines.filter((l) => l.includes("item time correction(s)"));
+
+test("re-importing this box's own archive keeps the correction and reports nothing dropped", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:own";
+  const zip = await importOver(key, [edit("song", 0, "09:25")], [edit("song", 0, "09:25")]);
+  const res = await importArchive(zip, { mode: "merge" });
+  assert.deepEqual(res.merged, [key], "precondition: the import merged this service");
+  const kept = (await serviceTimelineStore.get(key))!.itemTimeEdits;
+  assert.deepEqual(kept?.map((e) => e.endedAt), [at("09:25")], "the correction is kept");
+  assert.deepEqual(res.itemTimeEditsDropped, []);
+  assert.deepEqual(droppedLines(lines), []);
+});
+
+test("a correction that lost to this box's different one for the run is reported once, with its count and label", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:differ";
+  // A newline in an id from the archive must not break the log line in two.
+  const id = "so\nng";
+  const zip = await importOver(key, [edit(id, 0, "09:25", "theirs")], [edit(id, 0, "09:20", "mine")], id);
+  const res = await importArchive(zip, { mode: "merge" });
+  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: [`${id}#0`] }]);
+  const logged = droppedLines(lines);
+  assert.equal(logged.length, 1, lines.join("\n"));
+  assert.ok(
+    logged[0]!.includes("1 item time correction(s) were not applied (so\\nng#0): the run was gone after the merge, or this machine has its own correction for it."),
+    logged[0],
+  );
+  assert.ok(!logged[0]!.includes("\n"), "the label from the archive is scrubbed");
+  assert.deepEqual((await serviceTimelineStore.get(key))!.itemTimeEdits?.map((e) => e.endedAt), [at("09:20")], "local wins");
+});
+
+test("a correction whose run exists on neither side is reported dropped", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:norun";
+  const zip = await importOver(key, [edit("song", 7, "09:25")], [edit("song", 0, "09:25")]);
+  const res = await importArchive(zip, { mode: "merge" });
+  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#7"] }]);
+  assert.equal(droppedLines(lines).length, 1, lines.join("\n"));
+  assert.ok(droppedLines(lines)[0]!.includes("(song#7)"), lines.join("\n"));
+});
