@@ -97,11 +97,15 @@ bound, so a step that does not finish is named on `/log` and the next one runs:
 So the way out takes at most 15.5 seconds (`EXIT_BOUND_MS` in
 `main/services/shutdown.ts`), plus the 0.6 to 1.2 seconds a restart waits first
 for its reply to reach the browser. `[server] shutdown complete in N s` ends it,
-naming any step that did not finish. A stop exits 1 rather than 0 when recorded
-rows were not confirmed written, so the service manager's own log shows an
-unclean stop; a restart and a crash exit as they always do, so the server comes
-back. Rows not confirmed are kept in `archive-exit-rows.jsonl` and written on
-the next start ([What it keeps](../data-archive.md#what-it-keeps)).
+naming any step that did not finish. A step that throws is said and the rest
+still run; rows not confirmed written are kept whatever threw. The exit is 1
+rather than 0 (a crash's is 1 regardless) when recorded rows were not
+confirmed written or a step of the archive's way out failed, so the service
+manager's own log shows an unclean stop. A restart that exits 1 still comes
+back: the launchd kick is spawned before the way out, and the systemd unit
+`install.sh` writes restarts always. Rows not confirmed are kept in
+`archive-exit-rows.jsonl` and written on the next start ([What it
+keeps](../data-archive.md#what-it-keeps)).
 
 A service manager that stops the server waits before it kills it: systemd 90
 seconds by default (the unit `install.sh` writes sets no `TimeoutStopSec`),

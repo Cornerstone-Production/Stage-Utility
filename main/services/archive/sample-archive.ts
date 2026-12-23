@@ -81,6 +81,8 @@ interface Leaving {
   held: number;
   heldWritten: number;
   heldFolders: Set<string>;
+  /** Readers told of written held rows whose listener threw (writeHeld). */
+  listenerFailures: number;
 }
 
 /** What the way out wrote, for its caller to say and to exit on (shutdown.ts). */
@@ -98,6 +100,8 @@ export interface ExitWrite {
   bound: "stall" | "budget" | null;
   /** Real seconds from the start of settleForExit to its answer. */
   seconds: number;
+  /** Readers told of written held rows whose listener threw meanwhile, each said on an [archive] line. */
+  listenerFailures: number;
 }
 
 /** One line of exitRowsFile: a row the way out could not confirm written. */
@@ -633,7 +637,20 @@ class SampleArchive {
         const key = `${ctx.serviceKey}\n${p.base}`;
         if (said.has(key)) continue;
         said.add(key);
-        for (const fn of this.heldRowsWritten) fn(ctx, p.base);
+        for (const fn of this.heldRowsWritten) {
+          // The rows are with their writers already: one reader's push that
+          // throws stops neither the next reader nor the way out this may be
+          // running inside. Said here, and counted into the way out's report,
+          // whose exit is then 1.
+          try {
+            fn(ctx, p.base);
+          } catch (err) {
+            console.error(
+              `[archive] ${scrub(serviceDirName(ctx.serviceKey, ctx.serviceDate))}: telling a reader that rows a hold kept back were written failed: ${scrubCause(errorMessage(err))}`,
+            );
+            if (this.leaving) this.leaving.listenerFailures++;
+          }
+        }
       }
     }
   }
@@ -743,7 +760,7 @@ class SampleArchive {
 
   private async settle(): Promise<ExitWrite> {
     const started = Date.now();
-    const leaving: Leaving = { held: 0, heldWritten: 0, heldFolders: new Set() };
+    const leaving: Leaving = { held: 0, heldWritten: 0, heldFolders: new Set(), listenerFailures: 0 };
     for (const r of this.inFlight) {
       if (!r.held) continue;
       leaving.held++;
@@ -836,7 +853,7 @@ class SampleArchive {
 
   /** What the way out wrote, from the rows' own answers, on [archive] lines. */
   private sayExit(started: number, bound: ExitWrite["bound"]): ExitWrite {
-    const { held, heldWritten, heldFolders } = this.leaving!;
+    const { held, heldWritten, heldFolders, listenerFailures } = this.leaving!;
     const byFolder = new Map<string, number>();
     for (const { folder } of this.unwrittenRows()) byFolder.set(folder, (byFolder.get(folder) ?? 0) + 1);
     const unwritten = [...byFolder].sort(([a], [b]) => a.localeCompare(b)).map(([folder, rows]) => ({ folder, rows }));
@@ -849,6 +866,7 @@ class SampleArchive {
       unwrittenRows,
       bound: unwrittenRows === 0 ? null : bound,
       seconds: Math.round((Date.now() - started) / 100) / 10,
+      listenerFailures,
     };
     const heldPart = `row(s) recorded while a merge or import held ${scrub(report.heldFolders)} folder(s)`;
     if (unwrittenRows === 0) {

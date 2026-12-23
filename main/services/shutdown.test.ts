@@ -31,6 +31,8 @@ interface Exited {
   values: string[];
   /** The child's data dir, removed when the test ends. */
   data: string;
+  /** Lines in the file the way out keeps unwritten rows in (archive-exit-rows.jsonl). */
+  kept: number;
 }
 
 /** Run the child with `env`, send it `signal` once it is READY, and read the disk after it exits. */
@@ -61,7 +63,9 @@ async function sigterm(t: TestContext, env: Record<string, string>, signal: Node
   const code = await Promise.race([exited, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 30_000))]);
   assert.notEqual(code, "hung", `still running 30 s after ${signal}:\n${out}`);
   const ms = Date.now() - sent;
-  return { code: code as number | null, out, ms, values: attendanceOnDisk(data), data };
+  const keptFile = path.join(data, "archive-exit-rows.jsonl");
+  const kept = fs.existsSync(keptFile) ? fs.readFileSync(keptFile, "utf8").split("\n").filter(Boolean).length : 0;
+  return { code: code as number | null, out, ms, values: attendanceOnDisk(data), data, kept };
 }
 
 /** The attendance values in the child's service folder, sorted. */
@@ -166,6 +170,34 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
     assert.match(r.out, /\[archive\] on the way out: wrote 3 row\(s\) recorded while a merge or import held 1 folder\(s\)/, r.out);
     assert.equal(r.code, 0, r.out);
   });
+
+  // A throw in the archive's own way out once skipped keeping the rows, and a
+  // stop then never exited (a supervisor's SIGKILL after 90 s) while a restart
+  // exited 0 with three held rows neither on disk nor kept. A listener that
+  // throws no longer stops the writes, so its rows land; a settle that throws
+  // writes nothing, so its rows are kept. Either way it is said and exits 1.
+  for (const [how, signal, extra] of [
+    ["a stop", "SIGTERM", {}],
+    ["a restart", "SIGUSR2", { CHILD_EXIT: "restart" }],
+  ] as const) {
+    test(`${how}: a reader's listener that throws on the way out is said, every row lands, and it exits 1`, async (t) => {
+      const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_HOLD_WAIT_MS: "200", CHILD_BREAK: "listener", ...extra }, signal);
+      assert.deepEqual([r.values, r.kept], [["1", "2", "3", "4"], 0], r.out);
+      assert.match(r.out, /\[archive\] 2026-12-20_shutdown-child: telling a reader that rows a hold kept back were written failed: a listener that fails on purpose/, r.out);
+      assert.match(r.out, /\[server\] exiting 1: a step of the archive's way out failed, as the \[archive\] lines above say/, r.out);
+      assert.equal(r.code, 1, r.out);
+      assert.ok(r.ms < EXIT_BOUND_MS + 1_200, `the way out took ${r.ms} ms:\n${r.out}`);
+    });
+
+    test(`${how}: a settleForExit that throws keeps every row not on disk, is said, and exits 1`, async (t) => {
+      const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_BREAK: "settle", ...extra }, signal);
+      assert.deepEqual([r.values, r.kept], [["1"], 3], r.out);
+      assert.match(r.out, /\[archive\] on the way out: writing the rows failed: Error: a settle that fails on purpose/, r.out);
+      assert.match(r.out, /\[server\] exiting 1: 3 recorded row\(s\) were not confirmed written; kept for the next start; a step of the archive's way out failed, as the \[archive\] lines above say/, r.out);
+      assert.equal(r.code, 1, r.out);
+      assert.ok(r.ms < EXIT_BOUND_MS + 1_200, `the way out took ${r.ms} ms:\n${r.out}`);
+    });
+  }
 
   test("a crash writes every held row on a slow disk before it exits 1", async (t) => {
     const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "crash", CHILD_HOLD_WAIT_MS: "200" }, "SIGUSR2");

@@ -16,6 +16,9 @@
 //   CHILD_EXIT          what SIGUSR2 does: "restart", exitForRestart as the
 //                       updater calls it; "crash", an uncaught exception
 //                       with exitOnCrash registered as server.ts registers it.
+//   CHILD_BREAK         something in the archive's own way out throws:
+//                       "listener", a reader told of written held rows;
+//                       "settle", settleForExit itself.
 
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -52,6 +55,19 @@ void sampleArchive
   })
   .catch(() => undefined);
 for (let n = 2; n <= 4; n++) sampleArchive.recordAttendance(ctx, { attendance: n });
+
+if (env.CHILD_BREAK === "listener") {
+  sampleArchive.onHeldRowsWritten(() => {
+    throw new Error("a listener that fails on purpose");
+  });
+}
+if (env.CHILD_BREAK === "settle") {
+  sampleArchive.settleForExit = () => {
+    throw new Error("a settle that fails on purpose");
+  };
+}
+// As server.ts registers it, so a rejection is not what ends the process.
+process.on("unhandledRejection", (reason) => console.error("[server] unhandled rejection (kept running):", String(reason)));
 
 exitOnCrash();
 exitOnSignals(async () => {

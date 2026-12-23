@@ -141,7 +141,7 @@ many rows recorded during a hold were written, and, when any row was not
 confirmed, how many, after how long, and in which folders.
 
 Rows still not confirmed are then kept in `archive-exit-rows.jsonl` in the data
-directory, beside `archive/`, one row a line, and a stop exits 1. The next start
+directory, beside `archive/`, one row a line, and the exit is 1. The next start
 writes them into their services' files before anything records, and removes the
 file only once they have landed (`recovered N row(s) left from the last
 shutdown`). A row already on disk is not written again, so a write that landed

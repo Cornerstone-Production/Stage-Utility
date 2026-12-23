@@ -382,11 +382,12 @@ describe("a crash loop at boot backs off", () => {
     const order: string[] = [];
     let settled!: () => void;
     const settling = new Promise<void>((resolve) => (settled = resolve));
+    const real = sampleArchive.settleForExit.bind(sampleArchive);
     t.mock.method(sampleArchive, "settleForExit", async () => {
       order.push("settle");
       await settling;
       order.push("settled");
-      return null;
+      return real();
     });
     let exited!: () => void;
     const exiting = new Promise<void>((resolve) => (exited = resolve));

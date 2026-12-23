@@ -43,12 +43,15 @@ export const wayLimits = { stopByMs: 14_000, baptismSaveMs: 1_500 };
 
 /** What the way out did, for its caller to exit on. */
 export interface WayOut {
-  wrote: ExitWrite;
+  /** What the archive wrote; null when writing its rows threw. */
+  wrote: ExitWrite | null;
   /** Recorded rows not on disk at the exit, and whether they were kept for the next start (sampleArchive.keepUnwritten). */
   unwrittenRows: number;
   kept: boolean;
   /** Steps that failed or did not finish within their bound, each said on its own line. */
   unfinished: string[];
+  /** A step of the archive's way out threw, or a reader it told of written rows did (said on [archive] lines). */
+  failed: boolean;
 }
 
 let stopServices: (() => Promise<void>) | null = null;
@@ -56,7 +59,9 @@ let leaving: Promise<WayOut> | null = null;
 
 /**
  * Run the way out. A second call while it runs (a signal during a restart's
- * way out) gets the same answer rather than a second run. Never rejects.
+ * way out) gets the same answer rather than a second run. A throw in any step
+ * is caught, said and counted in `failed`, and rows not on disk are kept
+ * whatever threw; exitAfterWayOut still exits if it rejects regardless.
  */
 export function wayOut(): Promise<WayOut> {
   leaving ??= leave().finally(() => (leaving = null));
@@ -75,20 +80,40 @@ async function leave(): Promise<WayOut> {
   // marked handled now, so it is not an unhandled rejection meanwhile. step()
   // still reads the rejection and says it.
   stopping?.catch(() => undefined);
-  // Rows still queued, or held by a merge or an import that will not finish.
-  // Bounded, never rejects, and says on [archive] lines what it could not write.
-  const wrote = await sampleArchive.settleForExit();
-  if (stopping) await step("[server]", "stopping the services", stopping, started + wayLimits.stopByMs - Date.now(), unfinished);
-  // A press in the last 800 ms is still waiting on the timer's debounced save:
-  // last, once nothing can press anything.
-  await step("[baptism-timer]", "saving its state", baptismTimerService.flush(), wayLimits.baptismSaveMs, unfinished);
-  // Last, with nothing left to wait for: rows the archive still has not written
-  // (some may have landed during the steps above) go to a file the next start
-  // writes from. Synchronous, so it is the one step without a bound of its own.
-  const { rows: unwrittenRows, kept } = sampleArchive.keepUnwritten();
+  let wrote: ExitWrite | null = null;
+  let failed: boolean;
+  let unwritten = { rows: 0, kept: false };
+  try {
+    // Rows still queued, or held by a merge or an import that will not finish.
+    // Bounded, and says on [archive] lines what it could not write. A throw in
+    // it leaves those rows to the step in `finally`.
+    try {
+      wrote = await sampleArchive.settleForExit();
+      failed = wrote.listenerFailures > 0;
+    } catch (err) {
+      console.error(`[archive] on the way out: writing the rows failed: ${scrubError(err)}`);
+      unfinished.push("writing the archive's rows");
+      failed = true;
+    }
+    if (stopping) await step("[server]", "stopping the services", stopping, started + wayLimits.stopByMs - Date.now(), unfinished);
+    // A press in the last 800 ms is still waiting on the timer's debounced save:
+    // last, once nothing can press anything.
+    await step("[baptism-timer]", "saving its state", (async () => baptismTimerService.flush())(), wayLimits.baptismSaveMs, unfinished);
+  } finally {
+    // Last, whatever threw above: rows the archive still has not written (some
+    // may have landed during the steps above) go to a file the next start
+    // writes from. Synchronous, so it is the one step without a bound of its own.
+    try {
+      unwritten = sampleArchive.keepUnwritten();
+    } catch (err) {
+      console.error(`[archive] on the way out: keeping the rows not written failed: ${scrubError(err)}`);
+      unfinished.push("keeping the archive's rows");
+      failed = true;
+    }
+  }
   const seconds = Math.round((Date.now() - started) / 100) / 10;
   console.log(`[server] shutdown complete in ${scrub(seconds)} s` + (unfinished.length > 0 ? `; not finished: ${scrub(unfinished.join(", "))}` : ""));
-  return { wrote, unwrittenRows, kept, unfinished };
+  return { wrote, unwrittenRows: unwritten.rows, kept: unwritten.kept, unfinished, failed };
 }
 
 /**
@@ -107,26 +132,41 @@ async function step(tag: string, what: string, work: Promise<unknown>, ms: numbe
 }
 
 /**
- * On SIGTERM or SIGINT: the way out, then exit 0, or 1 when recorded rows were
- * not confirmed written, so a supervisor's own log shows an unclean stop.
+ * After `delayMs`, the way out, then `exit`: with `code`, or 1 when recorded
+ * rows were not confirmed written or a step of the archive's failed, so a
+ * supervisor's own log shows it. Exits from both arms: a way out that rejects
+ * all the same is said and exits 1. A restart's 1 does not keep the server
+ * down: exitForRestart spawned the launchd kick before this, and the systemd
+ * unit install.sh writes restarts it always.
  */
+function exitAfterWayOut(code: number, delayMs: number, exit: (code: number) => void): void {
+  armTimeout(() => {
+    wayOut().then(
+      ({ unwrittenRows, kept, failed }) => {
+        const why: string[] = [];
+        if (unwrittenRows > 0) why.push(`${scrub(unwrittenRows)} recorded row(s) were not confirmed written` + (kept ? "; kept for the next start" : ""));
+        if (failed) why.push("a step of the archive's way out failed, as the [archive] lines above say");
+        if (why.length > 0) console.error(`[server] exiting 1: ${why.join("; ")}`);
+        exit(why.length > 0 ? 1 : code);
+      },
+      (err: unknown) => {
+        console.error(`[server] the way out failed: ${scrubError(err)}; exiting 1`);
+        exit(1);
+      },
+    );
+  }, delayMs);
+}
+
+/** On SIGTERM or SIGINT: the way out, then exit 0, or 1 as exitAfterWayOut says. */
 export function exitOnSignals(stop: () => Promise<void>): void {
   stopServices = stop;
   const shutdown = (signal: string): void => {
     console.log(`[server] received ${scrub(signal)}, shutting down...`);
-    void wayOut().then(({ unwrittenRows, kept }) => {
-      if (unwrittenRows > 0) {
-        console.error(`[server] exiting 1: ${scrub(unwrittenRows)} recorded row(s) were not confirmed written` + (kept ? "; kept for the next start" : ""));
-      }
-      process.exit(unwrittenRows > 0 ? 1 : 0);
-    });
+    exitAfterWayOut(0, 0, (code) => process.exit(code));
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-// A restart or a crash (exitForRestart) leaves the same way: after its delay,
-// the way out, then its exit. Rows the way out could not write are said on its
-// [archive] line; the restart goes ahead with `code` all the same, since a
-// server left down records nothing.
-setWayOut((code, delayMs, exit) => armTimeout(() => void wayOut().finally(() => exit(code)), delayMs));
+// A restart or a crash (exitForRestart) leaves the same way, after its delay.
+setWayOut(exitAfterWayOut);
