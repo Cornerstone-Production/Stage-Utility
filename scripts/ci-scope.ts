@@ -64,6 +64,8 @@ export const WORKER_TESTS = [
   "main/services/servicecue-publisher.test.ts",
   "main/services/stageplots-publish.test.ts",
   "main/services/stageplots-restore-drive.test.ts",
+  // Lists every call that restarts the server with the TypeScript checker over main's program, which takes in the Worker sources.
+  "main/services/update/exit-paths.test.ts",
   // Builds its import graph over the Worker's own source, which test:affected selects tests from.
   "scripts/affected-tests.test.ts",
   "scripts/build-inputs.test.ts",

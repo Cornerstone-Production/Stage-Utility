@@ -13,6 +13,9 @@ import { armTimeout, cleared } from "./timers.js";
 /** Ticks closer than this belong to one service when the gap is the only evidence. See shouldHoldThroughServiceTimeChange for back-to-back occurrences. */
 export const SERVICE_GAP_MS = 10 * 60_000;
 
+/** Did a recorder's last running tick (0: none yet) fall within SERVICE_GAP_MS of `nowMs`? isRecording and the update lock both ask it. */
+export const tickedWithinGap = (lastLiveAt: number, nowMs: number): boolean => lastLiveAt !== 0 && nowMs - lastLiveAt < SERVICE_GAP_MS;
+
 /**
  * The occurrence segment of a service key: PCO's service-time id for this
  * occurrence, or the service's date when PCO names none. The segment that tells
@@ -442,7 +445,12 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    */
   isRecording(serviceKey: string): boolean {
     if (this.currentKey !== serviceKey || !this.getOpenRecord()) return false;
-    return this.lastLiveAt !== 0 && Date.now() - this.lastLiveAt < SERVICE_GAP_MS;
+    return tickedWithinGap(this.lastLiveAt, Date.now());
+  }
+
+  /** When a running service last ticked this recorder (epoch ms), 0 before the first since this server started. */
+  lastLiveTickAt(): number {
+    return this.lastLiveAt;
   }
 
   /** Is this recorder holding a closed record for `serviceKey` that it could

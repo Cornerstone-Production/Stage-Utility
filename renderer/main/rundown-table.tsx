@@ -147,20 +147,126 @@ export function nearestScroller(el: HTMLElement): HTMLElement | null {
  * scrolling itself would also scroll the page around it. Computing the offset
  * against one container keeps the effect where it belongs.
  *
+ * `scale` is what an ancestor's transform does to every rect (a layout's canvas
+ * scaled to its screen): rects come back scaled, while scrollTop and clientHeight
+ * are in the scroller's own pixels. 1 is no transform.
+ *
  * Exported for the guard — the arithmetic is the part worth pinning.
  */
-export function rowScrollTop(rowTop: number, rowHeight: number, scrollerTop: number, scrollerScrollTop: number, scrollerHeight: number): number {
-  const offsetWithin = rowTop - scrollerTop + scrollerScrollTop;
-  return Math.max(0, offsetWithin - (scrollerHeight - rowHeight) / 2);
+export function rowScrollTop(rowTop: number, rowHeight: number, scrollerTop: number, scrollerScrollTop: number, scrollerHeight: number, scale = 1): number {
+  const offsetWithin = (rowTop - scrollerTop) / scale + scrollerScrollTop;
+  return Math.max(0, offsetWithin - (scrollerHeight - rowHeight / scale) / 2);
 }
 
-function scrollRowIntoView(row: HTMLElement): void {
+/**
+ * Centre `row` in its scroller: animated when `smooth`, at once otherwise.
+ *
+ * At once is a scrollTop write rather than `scrollTo({ behavior })`: an old panel
+ * engine has no Element.scrollTo, and one that has it may not know every
+ * behavior value. Smooth asks for scrollTo only where there is one.
+ */
+function scrollRowIntoView(row: HTMLElement, smooth: boolean): void {
   const scroller = nearestScroller(row);
   if (!scroller) return;
   const r = row.getBoundingClientRect();
   const s = scroller.getBoundingClientRect();
-  const top = rowScrollTop(r.top, r.height, s.top, scroller.scrollTop, scroller.clientHeight);
-  scroller.scrollTo({ top, behavior: "smooth" });
+  // The rect is the border box, scaled; offsetHeight is the same box, unscaled.
+  // jsdom, or a box with no layout, answers 0/0: no scale.
+  const k = s.height / scroller.offsetHeight;
+  const top = rowScrollTop(r.top, r.height, s.top, scroller.scrollTop, scroller.clientHeight, Number.isFinite(k) && k > 0 ? k : 1);
+  if (smooth && typeof scroller.scrollTo === "function") scroller.scrollTo({ top, behavior: "smooth" });
+  else scroller.scrollTop = top;
+}
+
+/** Keys that scroll whatever has the focus. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
+/**
+ * Keep the live row centred, and leave a person who scrolled by hand alone.
+ *
+ * Two kinds of change move the row.
+ *
+ * `resume` is what auto-scroll has always followed: the live item, the rows (a
+ * refetch hands over new ones, which is also how a display opened mid-service
+ * finds its row once the rundown lands after mount) and the text size. Each
+ * scrolls whatever the person did, as it always has: a new live item is the
+ * moment to follow again. The first scroll after mount is at once (the page
+ * opens on the live row rather than animating down from the top of the plan);
+ * every later one animates.
+ *
+ * `layout` is the rundown settling under a row that has not changed: the box's
+ * width (and so the shape it picks), the department columns arriving in a read of
+ * their own, the width fit shrinking the type a step per render, a web font
+ * loading (the measured height). Measured once, the row was scrolled to where a
+ * layout about to change had put it, and on a wall it was often off screen when
+ * the layout landed. These re-centre at once, and never over a hand scroll. Both
+ * in one commit (a refetch that brings columns with the item that went live) is
+ * a `resume`: its animation is not overwritten by the instant one.
+ *
+ * A hand scroll is told by its input, not by watching scrollTop: this hook's own
+ * smooth scroll moves scrollTop too, and the browser's scroll anchoring moves it
+ * when rows above grow. A wheel or touch drag over the rundown's scroller, a
+ * press on the scroller itself (its scrollbar; a press on a row is not one), or a
+ * scrolling key. The next `resume` change clears it.
+ */
+function useKeepLiveRowCentred(
+  rowRef: React.RefObject<HTMLElement | null>,
+  wrapRef: React.RefObject<HTMLDivElement | null>,
+  enabled: boolean,
+  resume: { currentItemId: string | null | undefined; items: unknown; textScale: number },
+  layout: { width: number; height: number; fitScale: number; columnKeys: string; textSizeClass: string },
+): void {
+  const scrolledRef = useRef(false);
+  const byHandRef = useRef(false);
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!enabled || !wrap) return;
+    const doc = wrap.ownerDocument;
+    // Every wheel and touchmove in the document lands here, nearly all of them
+    // nowhere near the rundown, and finding the scroller reads layout and computed
+    // style up the ancestors. It is found per event and never kept: the nearest
+    // scroller changes (a plan that grows until its own body scrolls, under a
+    // canvas that scrolled first), and a kept one would be the wrong object from
+    // then on. What spares the reads is the early return once a hand scroll is noted.
+    const scroller = () => nearestScroller(wrap);
+    const within = (t: EventTarget | null) => {
+      const s = scroller();
+      return !!s && !!t && s.contains(t as Node);
+    };
+    // Nothing to learn once a hand scroll is noted: the next `resume` clears it.
+    const onDrag = (e: Event) => { if (!byHandRef.current && within(e.target)) byHandRef.current = true; };
+    const onPress = (e: Event) => { if (!byHandRef.current && e.target != null && e.target === scroller()) byHandRef.current = true; };
+    const onKey = (e: KeyboardEvent) => {
+      if (byHandRef.current) return;
+      if (SCROLL_KEYS.has(e.key) && (within(e.target) || e.target === doc.body)) byHandRef.current = true;
+    };
+    const listen: [string, (e: Event) => void][] = [["wheel", onDrag], ["touchmove", onDrag], ["mousedown", onPress], ["keydown", onKey as (e: Event) => void]];
+    // Passive: they only note that a person is scrolling, and never stop it. An
+    // engine that predates the options object reads it as `capture`, which it is.
+    const opts = { capture: true, passive: true };
+    for (const [type, fn] of listen) doc.addEventListener(type, fn, opts);
+    return () => { for (const [type, fn] of listen) doc.removeEventListener(type, fn, opts); };
+  }, [wrapRef, enabled]);
+
+  const { currentItemId, items, textScale } = resume;
+  const { width, height, fitScale, columnKeys, textSizeClass } = layout;
+  // What the last scroll followed, to tell a `resume` change from a `layout` one
+  // when both land in one commit: the resume wins, its smooth scroll is not
+  // overwritten by an instant one. null while disabled, so enabling is a resume.
+  const followedRef = useRef<typeof resume | null>(null);
+  useLayoutEffect(() => {
+    if (!enabled) { followedRef.current = null; return; }
+    const prev = followedRef.current;
+    followedRef.current = { currentItemId, items, textScale };
+    const resumed = !prev || prev.currentItemId !== currentItemId || prev.items !== items || prev.textScale !== textScale;
+    if (resumed) byHandRef.current = false;
+    else if (byHandRef.current) return;
+    const row = rowRef.current;
+    if (!row) return;
+    scrollRowIntoView(row, resumed && scrolledRef.current);
+    scrolledRef.current = true;
+  }, [rowRef, enabled, currentItemId, items, textScale, width, height, fitScale, columnKeys, textSizeClass]);
 }
 
 export interface RundownColumn {
@@ -241,13 +347,25 @@ export function RundownTable({
   // the settings live preview, which is a narrow container on a wide screen — a
   // viewport media query would get that case exactly backwards.
   const wrapRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(1280);
-  useEffect(() => {
+  // Measured before the first paint, so the first frame already has the shape
+  // its box calls for: a 1280 placeholder drew the wide table on a narrow box for
+  // a frame, and the live row was scrolled to where that table put it. The height
+  // is followed too: it is how a web font, or anything else outside React,
+  // moving the rows reaches the auto-scroll.
+  const [box, setBox] = useState({ width: 1280, height: 0 });
+  useLayoutEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    // A box with no width yet (no layout, or not shown) keeps the default shape.
-    return observeResize(el, (entry) => setWidth(contentBox(el, entry).width || 1280));
+    const measure = (entry?: ResizeObserverEntry) => {
+      const { width: w, height: h } = contentBox(el, entry);
+      // A box with no width yet (no layout, or not shown) keeps the default shape.
+      const next = { width: w || 1280, height: h };
+      setBox((prev) => (prev.width === next.width && prev.height === next.height ? prev : next));
+    };
+    measure();
+    return observeResize(el, measure);
   }, []);
+  const width = box.width;
   // No page max-width anywhere: a centerd column leaves dead margins on a stage panel
   // and shrinks the text relative to the viewport. The SHAPE changes instead.
   // From the width the table actually has: inside a zoomed element the wrapper's
@@ -283,28 +401,17 @@ export function RundownTable({
     const pco = resolveItemColor(it, itemTypeColors);
     return pco ? mapPcoColor(pco) : null;
   };
-  // Keep the live item in view. Two things here are deliberate.
-  //
-  // `items` is in the deps, not just `currentItemId`. The rundown arrives from
-  // the server after mount, so opening a display DURING a service had the live id
-  // already set and unchanged by the time the rows existed — the effect had
-  // already run against an empty table, found no row, and never fired again. The
-  // display then sat on the top of the plan for the whole service, which is
-  // exactly the case auto-scroll exists for.
-  //
-  // And it scrolls the rundown's OWN scroller rather than calling
-  // scrollIntoView, which walks every scrollable ancestor. On the standalone page
-  // nothing above it scrolls so the difference never showed; embedded in a
-  // layout it can drag the whole page, moving objects that have nothing to do
-  // with the rundown.
-  useEffect(() => {
-    if (!autoScroll) return;
-    const row = currentRef.current;
-    if (!row) return;
-    scrollRowIntoView(row);
-    // `textScale`: a size change moves every row, and the live one should not be
-    // left off the screen by it.
-  }, [currentItemId, autoScroll, items, textScale]);
+  // Keep the live item in view. It scrolls the rundown's OWN scroller rather
+  // than calling scrollIntoView, which walks every scrollable ancestor: embedded
+  // in a layout that can drag the whole page, moving objects that have nothing to
+  // do with the rundown.
+  useKeepLiveRowCentred(currentRef, wrapRef, autoScroll,
+    { currentItemId, items, textScale },
+    // The columns by their keys, not the array: a caller rebuilds the array when a
+    // column's values change (the SPL history lands as an item ends), and that is
+    // no new column. Keyed on the array, that push cut the item change's smooth
+    // scroll short with a jump. A value that does move the rows moves the height.
+    { width, height: box.height, fitScale, columnKeys: columns.map((c) => c.key).join(" "), textSizeClass });
 
   if (shape === "stacked") {
     return (

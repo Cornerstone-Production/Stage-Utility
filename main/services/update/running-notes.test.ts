@@ -17,7 +17,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 const TMP = tempDataDir("su-running-notes-");
 
 const { updateNoticesStore } = await import("../update-notices-store.js");
-const { runningReleaseNotes, dismissJustUpdated, sameVersion } = await import("./running-notes.js");
+const { runningReleaseNotes, dismissJustUpdated, sameVersion, pendingJustUpdated } = await import("./running-notes.js");
 import type { JustUpdated, UpdateNotices } from "../update-notices-store.js";
 import type { ReleaseInfo } from "./release-check.js";
 
@@ -449,5 +449,78 @@ describe("a file that is not an object at all", () => {
     assert.equal(aside.length, 1);
     await updateNoticesStore.save({ announcedTag: "v1.0.0", justUpdated: null, releaseNotes: null });
     assert.equal(JSON.parse(await fs.readFile(FILE, "utf8")).announcedTag, "v1.0.0");
+  });
+});
+
+describe("the after-update notice is shown only for the version that is running", () => {
+  const stored = async () => (await updateNoticesStore.load()).justUpdated;
+
+  test("a notice for the running version is shown, and stays until dismissed", async () => {
+    await seed({ justUpdated: notice("9.8.1", "x") });
+    assert.equal((await pendingJustUpdated(deps({ version: "9.8.1" })))?.version, "9.8.1");
+    assert.equal((await pendingJustUpdated(deps({ version: "9.8.1" })))?.version, "9.8.1");
+    assert.deepEqual(logged, []);
+    await dismissJustUpdated("9.8.1");
+    assert.equal(await pendingJustUpdated(deps({ version: "9.8.1" })), null);
+  });
+
+  test("a notice newer than the running version (an update that did not land) is dropped and logged once", async () => {
+    await seed({ justUpdated: notice("v9.9.0", "x") });
+    assert.equal(await pendingJustUpdated(deps({ version: "9.8.1" })), null);
+    assert.equal(await stored(), null, "the stale notice was kept");
+    assert.equal(await pendingJustUpdated(deps({ version: "9.8.1" })), null);
+    assert.deepEqual(logged, ["[updater] a notice for v9.9.0 was discarded because the server is running 9.8.1"]);
+  });
+
+  test("a notice older than the running version (superseded by a later update) is dropped", async () => {
+    await seed({ justUpdated: notice("v9.7.0", "x") });
+    assert.equal(await pendingJustUpdated(deps({ version: "9.8.1" })), null);
+    assert.equal(await stored(), null);
+    assert.equal(logged.length, 1);
+  });
+
+  test("a prerelease is compared exactly, never by prefix", async () => {
+    for (const [noticeV, running] of [["v9.9.0", "9.9.0-beta.3"], ["v9.9.0-beta.3", "9.9.0"], ["v9.9.0-beta.1", "9.9.0-beta.10"], ["v9.8.1", "9.8.10"]]) {
+      logged = [];
+      await seed({ justUpdated: notice(noticeV!, "x") });
+      assert.equal(await pendingJustUpdated(deps({ version: running })), null, `${noticeV} vs ${running}`);
+      assert.equal(await stored(), null);
+      assert.equal(logged.length, 1);
+    }
+    await seed({ justUpdated: notice("v9.9.0-beta.3", "x") });
+    assert.ok(await pendingJustUpdated(deps({ version: "9.9.0-beta.3" })), "the same prerelease must show");
+  });
+
+  test("with no running version known yet, nothing is shown and nothing is dropped", async () => {
+    await seed({ justUpdated: notice("v9.8.1", "x") });
+    for (const unknown of ["", "0.0.0", "unknown"]) {
+      assert.equal(await pendingJustUpdated(deps({ version: unknown })), null, unknown);
+      assert.ok(await stored(), `dropped on version "${unknown}"`);
+    }
+    assert.deepEqual(logged, []);
+  });
+
+  test("dropping a stale notice leaves the kept release notes alone", async () => {
+    const keep = { version: "9.8.1", notes: [], lines: ["kept"], intro: null };
+    await seed({ justUpdated: notice("v9.9.0", "x"), releaseNotes: keep });
+    await pendingJustUpdated(deps({ version: "9.8.1" }));
+    assert.deepEqual((await updateNoticesStore.load()).releaseNotes, keep);
+  });
+
+  test("a notice whose version is no release tag cannot be judged: shown, never dropped, nothing logged", async () => {
+    for (const odd of ["unknown", "", "not a version", "v1.2"]) {
+      await seed({ justUpdated: notice(odd, "x") });
+      assert.equal((await pendingJustUpdated(deps({ version: "9.8.1" })))?.version, odd, `"${odd}" was not shown`);
+      assert.ok(await stored(), `"${odd}" was dropped`);
+    }
+    assert.deepEqual(logged, []);
+  });
+
+  test("the discard line is scrubbed: a control character in a stored version is escaped, not written", async () => {
+    // Only surrounding whitespace survives the tag parse, so that is what can reach the line.
+    await seed({ justUpdated: notice("v9.9.0\n\r\t", "x") });
+    await pendingJustUpdated(deps({ version: "9.8.1" }));
+    assert.deepEqual(logged, ["[updater] a notice for v9.9.0\\n\\r\\t was discarded because the server is running 9.8.1"]);
+    assert.ok(!/[\n\r\t]/.test(logged[0]!), "a raw control character reached the log line");
   });
 });

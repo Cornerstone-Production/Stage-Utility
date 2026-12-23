@@ -13,7 +13,7 @@ import { sensourceService } from "./sensource-service.js";
 import { stageController } from "./stage-controller.js";
 import { classifyPhase, inTaper, type Phase } from "./attendance-phase.js";
 import { serviceRunning } from "./live-service-gate.js";
-import { SERVICE_GAP_MS, ServiceRecorder, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
+import { ServiceRecorder, tickedWithinGap, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
 
 /** Minimum gap between recorded trend points (attendance changes slowly). */
 const SAMPLE_INTERVAL_MS = 30_000;
@@ -163,7 +163,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
   override isRecording(serviceKey: string): boolean {
     if (super.isRecording(serviceKey)) return true;
     if (this.currentKey !== serviceKey || !this.getOpenRecord()) return false;
-    return this.lastRecordTickAt !== 0 && Date.now() - this.lastRecordTickAt < SERVICE_GAP_MS;
+    return tickedWithinGap(this.lastRecordTickAt, Date.now());
   }
 
   /** What (if anything) to sample this tick — see attendance-phase.ts. */
