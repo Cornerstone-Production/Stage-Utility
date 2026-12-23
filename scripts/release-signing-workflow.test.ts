@@ -21,7 +21,7 @@ import { parse } from "yaml";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { FIRST_SIGNED } from "../main/services/release-tags.ts";
-import { pushedTag } from "./release-tag-test-helpers.ts";
+import { evaluate, pushedTag, StepJail } from "./release-tag-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -253,7 +253,11 @@ describe("release.yml", () => {
   it("signs in a job of its own that installs and runs nothing it does not list", () => {
     assert.ok(jobs["sign"], "no sign job");
     assert.deepEqual(needsOf(jobs["sign"]).sort(), ["helper", "helper-fallback", "release"]);
-    assert.ok((jobs["sign"].if ?? "").includes("always()") && (jobs["sign"].if ?? "").includes("needs.release.outputs.published == 'true'"));
+    // What the `if` decides, not what it contains: whatever the helper did, and only for a published tag.
+    for (const helperResult of ["success", "failure", "cancelled", "skipped"]) {
+      assert.equal(evaluate(jobs["sign"].if ?? "", { published: "true", present: "true", helperResult }), true, `the helper job's ${helperResult} skips signing`);
+      assert.equal(evaluate(jobs["sign"].if ?? "", { published: "false", present: "true", helperResult }), false, "signs without a published tag");
+    }
     // Exactly these steps, and the signing step runs exactly these commands.
     assert.deepEqual(sign.map(stepId), [
       "uses actions/checkout",
@@ -261,12 +265,32 @@ describe("release.yml", () => {
       "Sign the update payloads",
       "uses actions/upload-artifact",
     ]);
-    const commands = (signStep?.run ?? "")
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l && !l.startsWith("#"))
-      .map((l) => l.split(/[\s(=]/)[0]);
-    assert.deepEqual([...new Set(commands)].sort(), ["echo", "exit", "fi", "git", "if", "mkdir", "payloads", "scripts/release-manifest.sh", "scripts/sign-release-assets.sh", "set"]);
+    // The signing step's own shell, in a jail: git for real on the tagged tree, the two
+    // scripts it calls stood in for (they are run for real below), and nothing else on PATH.
+    // So what it runs is what it invokes, in order, with these arguments: not the words its
+    // lines start with, which a `; cmd` or a `$(cmd)` mid-line, or a dead branch, gets past.
+    assert.ok(signStep?.run, "no signing step");
+    tagged(LAUNCHER);
+    payload("helper-dist/StageUtilityOutput-arm64.zip", "arm");
+    payload("helper-dist/StageUtilityOutput-x86_64.zip", "x86");
+    const jail = new StepJail({ real: ["git"] });
+    try {
+      jail.file(tree, "scripts/release-manifest.sh", 'printf "v%s %s\\n" "$2" "$3"');
+      jail.file(tree, "scripts/sign-release-assets.sh");
+      const commit = taggedCommit();
+      const r = jail.run(signStep.run, { cwd: tree, env: { RELEASE_SIGNING_KEY: "a key", V: "1.2.3", COMMIT: commit } });
+      assert.equal(r.status, 0, r.out);
+      assert.deepEqual(jail.calls(), [
+        ["mkdir", "-p", "payloads"],
+        ["git", "show", "v1.2.3:scripts/kiosk/kiosk-windows.ps1"],
+        ["git", "rev-parse", "v1.2.3^{commit}"],
+        ["mkdir", "-p", "sig-dist"],
+        ["scripts/release-manifest.sh", "write", "1.2.3", commit],
+        ["scripts/sign-release-assets.sh", "sig-dist", "payloads/kiosk-windows.ps1", "sig-dist/release-commit.txt", "helper-dist/StageUtilityOutput-arm64.zip", "helper-dist/StageUtilityOutput-x86_64.zip"],
+      ]);
+    } finally {
+      jail.dispose();
+    }
     assert.equal(signStep?.env?.["COMMIT"], "${{ needs.release.outputs.commit }}", "the manifest names the commit the release job tagged");
     const checkout = sign.find((s) => s.uses?.startsWith("actions/checkout@"));
     assert.equal(checkout?.with?.["ref"], "v${{ needs.release.outputs.version }}");
@@ -307,7 +331,7 @@ describe("release.yml", () => {
   }
 
   const signStep = sign.find((s) => s.name === "Sign the update payloads");
-  const create = artifacts.find((s) => s.run?.includes("gh release create"));
+  const create = artifacts.find((s) => s.name === "Create the release with its assets");
   const choose = artifacts.find((s) => s.name === "Choose the release's assets");
   const LAUNCHER = Buffer.from("Write-Output 'launcher'\n");
 
