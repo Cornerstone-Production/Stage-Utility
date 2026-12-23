@@ -1,23 +1,20 @@
-// What carrying a one-sided correction may change in a merge, and what it may
-// not, over generated pairs of recordings, through both merges: an archive
-// import's (mergeTimelineRecord) and History's (mergeServiceRecords, on real
-// stores).
+// What a merge may write, over generated pairs of recordings, through both
+// merges: an archive import's (mergeTimelineRecord) and History's
+// (mergeServiceRecords, on real stores).
 //
-// The reference is the same merge with every correction the source made of a
-// run both recorded taken out first. Then there is nothing to carry across, and
-// the merge does what it always did: keep the target's runs and corrections,
-// and take a source run the target never had with its correction. Against it:
+// The rule, judged on the merged record itself: every correction on it is one
+// the edit route (setItemTimes) would take on it (its run is there, it leaves
+// the run a span, inside the record's window), checked with the route's own
+// functions; and every correction either record held that is not on it is in
+// what the merge reported. A carried correction comes from a source run at
+// the same moment (a run left open ends where its record ends).
 //
-//   - with no one-sided correction (each source correction of a run both
-//     recorded meets a target correction of that run), the merged records are
-//     deep-equal;
-//   - otherwise the only difference is corrections carried onto a target run
-//     that had none, from a source run that overlaps it in time (a run left
-//     open ends where its record ends), that leave the run a span inside the
-//     merged record's window.
+// Everything else is held to a reference: the same merge with every correction
+// the source made of a run both recorded taken out first, which must leave the
+// runs and every other field as they are.
 //
-// The pairs include runs left open, in records open (import only: History
-// refuses an open recording) and closed, and windows that differ.
+// The pairs include runs left open, records open (History merges one that is
+// not live) and closed, and windows that differ.
 //
 // Seeded, so a failure names a pair that fails again.
 
@@ -39,7 +36,7 @@ const T = Date.parse("2026-10-04T14:00:00.000Z");
 const iso = (sec: number) => new Date(T + sec * 1000).toISOString();
 
 interface Shape {
-  /** Records still open (no end), which only an import meets: History refuses them. */
+  /** Records still open (no end): an import meets them, and History merges one that is not live. */
   openRecords: boolean;
   /** One in this many pairs is the same service seen by two machines; the rest
    *  are unrelated recordings or a tail that starts later. */
@@ -154,19 +151,48 @@ const endOf = (run: ServiceTimelineItem, rec: ServiceTimeline) =>
 const overlaps = (a: ServiceTimelineItem, aRec: ServiceTimeline, b: ServiceTimelineItem, bRec: ServiceTimeline) =>
   Date.parse(a.startedAt) < endOf(b, bRec) && Date.parse(b.startedAt) < endOf(a, aRec);
 
+/** Two stamps that are the same instant, or both absent. */
+const sameInstant = (a: string | undefined, b: string | undefined) => a === b || (a != null && b != null && Date.parse(a) === Date.parse(b));
+
 /** The checks above, for one pair's merged record against its reference. */
-function judge(n: number, target: ServiceTimeline, source: ServiceTimeline, got: ServiceTimeline, ref: ServiceTimeline): "same" | "carried" {
+function judge(
+  n: number,
+  target: ServiceTimeline,
+  source: ServiceTimeline,
+  got: ServiceTimeline,
+  ref: ServiceTimeline,
+  reported: (side: "target" | "source", e: ServiceItemTimeEdit) => boolean,
+): "same" | "carried" {
   const pair = `pair ${n}: ${JSON.stringify({ target, source })}`;
   const strip = (r: ServiceTimeline) => ({ ...r, itemTimeEdits: undefined });
   assert.deepEqual(strip(got), strip(ref), `${pair}: only corrections may differ`);
   const gotEdits = got.itemTimeEdits ?? [];
-  const refEdits = ref.itemTimeEdits ?? [];
-  for (const e of refEdits) assert.ok(gotEdits.some((g) => isDeepStrictEqual(g, e)), `${pair}: a correction the reference keeps is gone`);
-  const extra = gotEdits.filter((g) => !refEdits.some((e) => isDeepStrictEqual(g, e)));
-  if (!oneSided(target, source)) {
-    assert.deepEqual(extra, [], `${pair}: nothing one-sided, yet the record differs`);
-    return "same";
+
+  // Every correction on the merged record is one the edit route takes on it.
+  for (const e of gotEdits) {
+    const run = got.items.find((i) => i.itemId === e.itemId && i.sequence === e.sequence);
+    assert.ok(run, `${pair}: a correction names no run in the merged record`);
+    assert.ok(correctionFits(run, e), `${pair}: a correction leaves no span`);
+    assert.ok(correctionInWindow(got, run, e), `${pair}: a correction lies outside the merged record's window`);
   }
+
+  // Every correction either side held is on it, or reported.
+  for (const [side, rec] of [["target", target], ["source", source]] as const) {
+    const last = new Set(lastByRun(rec).values());
+    for (const e of rec.itemTimeEdits ?? []) {
+      const hasRun = rec.items.some((i) => i.itemId === e.itemId && i.sequence === e.sequence);
+      if (hasRun && !last.has(e)) continue; // superseded by a later one for its run
+      const same = (g: ServiceItemTimeEdit) => g.itemId === e.itemId && sameInstant(g.startedAt, e.startedAt) && sameInstant(g.endedAt, e.endedAt);
+      const on = gotEdits.some(same);
+      // The source's copy of the target's own correction goes as one with it: reported once, as the target's.
+      const asTargets = side === "source" && (target.itemTimeEdits ?? []).some((t) => same(t) && reported("target", t));
+      assert.ok(on || reported(side, e) || asTargets, `${pair}: the ${side}'s ${e.itemId}#${e.sequence} is neither on the merged record nor reported`);
+    }
+  }
+
+  // A correction the reference does not hold came across from a source run at the same moment.
+  const refEdits = ref.itemTimeEdits ?? [];
+  const extra = gotEdits.filter((g) => !refEdits.some((e) => isDeepStrictEqual(g, e)));
   for (const e of extra) {
     const onto = got.items[e.sequence]!;
     const raw = target.items.find((i) => i.startedAt === onto.startedAt && i.itemId === onto.itemId);
@@ -174,43 +200,47 @@ function judge(n: number, target: ServiceTimeline, source: ServiceTimeline, got:
     assert.ok(!refEdits.some((r) => r.sequence === e.sequence), `${pair}: carried onto a run that has its own`);
     const from = source.items.find((i) => i.itemId === e.itemId && overlaps(i, source, raw, target) && (source.itemTimeEdits ?? []).some((s) => s.sequence === i.sequence && s.editedAt === e.editedAt));
     assert.ok(from, `${pair}: carried from no source run at the same moment`);
-    assert.ok(correctionFits(raw, e), `${pair}: carried a correction that leaves no span`);
-    // The merged record's own window: what the edit route would check it against.
-    assert.ok(correctionInWindow(got, raw, e), `${pair}: carried a correction outside the merged record's window`);
   }
+  if (!oneSided(target, source)) assert.deepEqual(extra, [], `${pair}: nothing one-sided, yet the record differs`);
   return extra.length ? "carried" : "same";
 }
 
-describe("carrying a one-sided correction changes nothing else (generated pairs)", () => {
+describe("a merge writes only corrections the edit route would take, and reports the rest (generated pairs)", () => {
   it("through an archive import's merge", () => {
     const next = generator(20261223, { openRecords: true, sameServiceOneIn: 3 });
     const seen = { same: 0, carried: 0 };
     for (let n = 0; n < 3000; n++) {
       const { target, source } = next();
-      const got = mergeTimelineRecord(target as never, source as never).record as unknown as ServiceTimeline;
+      const result = mergeTimelineRecord(target as never, source as never);
+      const got = result.record as unknown as ServiceTimeline;
       const ref = mergeTimelineRecord(target as never, withoutCarry(target, source) as never).record as unknown as ServiceTimeline;
-      seen[judge(n, target, source, got, ref)] += 1;
+      const dropped = result.droppedItemTimeEdits;
+      seen[judge(n, target, source, got, ref, (_, e) => dropped.some((d) => isDeepStrictEqual(d, e)))] += 1;
     }
     assert.ok(seen.same > 1000 && seen.carried > 100, JSON.stringify(seen));
   });
 
   it("through History's merge, on real stores", async (t) => {
     captureConsole(t, "log", "warn");
-    const next = generator(2026, { openRecords: false, sameServiceOneIn: 2 });
+    const next = generator(2026, { openRecords: true, sameServiceOneIn: 2 });
     const seen = { same: 0, carried: 0 };
     const merge = async (target: ServiceTimeline, source: ServiceTimeline) => {
       await serviceTimelineStore.upsert(target);
       await serviceTimelineStore.upsert(source);
-      await mergeServiceRecords(source.serviceKey, target.serviceKey);
+      const outcome = await mergeServiceRecords(source.serviceKey, target.serviceKey);
       const out = (await serviceTimelineStore.get(target.serviceKey))!;
       await serviceTimelineStore.delete(target.serviceKey);
-      return out;
+      return { out, outcome };
     };
     for (let n = 0; n < 40; n++) {
       const { target, source } = next();
-      const got = await merge(structuredClone(target), structuredClone(source));
-      const ref = await merge(structuredClone(target), withoutCarry(target, source));
-      seen[judge(n, target, source, got, ref)] += 1;
+      const { out: got, outcome } = await merge(structuredClone(target), structuredClone(source));
+      const { out: ref } = await merge(structuredClone(target), withoutCarry(target, source));
+      const labels = (list: { runs: string[] }[]) => new Set(list.flatMap((d) => d.runs));
+      const fromSource = labels(outcome.itemTimeEditsDropped);
+      const own = labels(outcome.ownItemTimeEditsDropped);
+      const said = (side: "target" | "source", e: ServiceItemTimeEdit) => (side === "source" ? fromSource : own).has(`${e.itemId}#${e.sequence}`);
+      seen[judge(n, target, source, got, ref, said)] += 1;
     }
     assert.ok(seen.same > 10 && seen.carried >= 3, JSON.stringify(seen));
   });
